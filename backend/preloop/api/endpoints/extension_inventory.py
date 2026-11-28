@@ -112,8 +112,10 @@ def _audit_decision(
             old_value={**identity, "approval_state": old_state},
             new_value={**identity, **new_value},
         )
-    except Exception:
-        logger.warning("Extension decision audit row was not written", exc_info=True)
+    except Exception as exc:
+        logger.warning(
+            "Extension decision audit row was not written: %s", type(exc).__name__
+        )
 
 
 @router.get("/agents/discovery-extensions", response_model=DiscoveredExtensionList)
