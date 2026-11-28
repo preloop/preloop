@@ -715,4 +715,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert flow_state.down_revision == definition.revision
     precheck = script.get_revision("20270105_flow_precheck")
     assert precheck.down_revision == flow_state.revision
-    assert script.get_heads() == [precheck.revision]
+    decisions = script.get_revision("20270106_extension_decisions")
+    assert decisions.down_revision == precheck.revision
+    assert script.get_heads() == [decisions.revision]
