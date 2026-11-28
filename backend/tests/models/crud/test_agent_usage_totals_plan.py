@@ -80,6 +80,12 @@ def vacuumed_usage(db_engine: Engine) -> Iterator[str]:
     ``PARALLEL 0``: a parallel vacuum allocates dynamic shared memory, which a
     small container ``/dev/shm`` cannot provide once the table has grown.
 
+    The indexes are rebuilt first. Earlier tests in the same database insert
+    and roll back usage rows; vacuum frees their index entries but does not
+    shrink a B-tree, and the planner costs an index-only scan by index pages.
+    The widest index, the covering one, bloats the most, so without the rebuild
+    the plan depended on which tests ran before this one.
+
     Yields:
         The id of the account that owns the usage rows.
     """
@@ -118,6 +124,7 @@ def vacuumed_usage(db_engine: Engine) -> Iterator[str]:
         with db_engine.connect().execution_options(
             isolation_level="AUTOCOMMIT"
         ) as connection:
+            connection.execute(text("REINDEX TABLE api_usage"))
             connection.execute(text("VACUUM (PARALLEL 0, ANALYZE) api_usage"))
         yield account_id
     finally:
