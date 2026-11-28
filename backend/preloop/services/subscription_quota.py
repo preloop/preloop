@@ -87,11 +87,18 @@ class QuotaObservation:
 
     def fingerprint(self) -> Tuple[Any, ...]:
         """Return a hashable summary used to skip unchanged writes."""
+        # Resets are compared to the minute: a reset derived from a
+        # relative "reset after N seconds" moves with every response.
         return (
             self.provider,
             self.status,
             tuple(
-                (w["key"], w.get("used_percent"), w.get("resets_at"), w.get("status"))
+                (
+                    w["key"],
+                    w.get("used_percent"),
+                    (w.get("resets_at") or "")[:16],
+                    w.get("status"),
+                )
                 for w in self.windows
             ),
         )

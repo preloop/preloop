@@ -276,3 +276,50 @@ def test_subscriptions_endpoint_lists_rows_and_provider_notes(
     assert notes["cursor"]["tracked"] is False
     assert "no API" in notes["cursor"]["note"]
     assert notes["github-copilot"]["tracked"] is False
+
+
+def test_codex_relative_reset_does_not_defeat_throttle():
+    headers = {
+        "x-codex-primary-used-percent": "20",
+        "x-codex-primary-window-minutes": "300",
+        "x-codex-primary-reset-after-seconds": "600",
+    }
+    first = subscription_quota.parse_quota_headers(
+        headers, now=datetime(2026, 11, 28, 12, 0, 0, 100, tzinfo=timezone.utc)
+    )
+    later = subscription_quota.parse_quota_headers(
+        {**headers, "x-codex-primary-reset-after-seconds": "590"},
+        now=datetime(2026, 11, 28, 12, 0, 10, 250, tzinfo=timezone.utc),
+    )
+    assert subscription_quota.should_record("codex", first)
+    assert not subscription_quota.should_record("codex", later)
+
+
+def test_snapshot_carries_header_arrival_time():
+    before = datetime.now(timezone.utc)
+    snapshot = parse_rate_limit_headers(ANTHROPIC_HEADERS)
+    assert snapshot is not None
+    assert before <= snapshot.observed_at <= datetime.now(timezone.utc)
+
+
+def test_older_capture_written_later_does_not_overwrite(db_session, test_user):
+    """A long stream's reading, written after a shorter request's, loses."""
+    secret = _secret(db_session, test_user.account_id)
+    model = _model(db_session, test_user.account_id, secret)
+    service = OpenAIGatewayService(
+        db_session, ModelGatewayAuthContext(token="t", user=test_user)
+    )
+    stream_opened = datetime.now(timezone.utc) - timedelta(minutes=3)
+    short_request = datetime.now(timezone.utc)
+    fresh = {**ANTHROPIC_HEADERS, "anthropic-ratelimit-unified-7d-utilization": "0.9"}
+    service._record_subscription_quota(
+        model, fresh, observed_at=short_request, agent_name=None
+    )
+    subscription_quota.reset_write_cache()
+    service._record_subscription_quota(
+        model, ANTHROPIC_HEADERS, observed_at=stream_opened, agent_name=None
+    )
+    db_session.expire_all()
+    row = db_session.query(models.SubscriptionQuota).one()
+    weekly = next(w for w in row.windows if w["key"] == "7d")
+    assert weekly["used_percent"] == 90.0

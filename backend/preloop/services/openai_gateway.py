@@ -10403,6 +10403,7 @@ class OpenAIGatewayService:
         ai_model: Any,
         headers: Dict[str, str],
         *,
+        observed_at: datetime,
         agent_name: Optional[str],
     ) -> None:
         """Store the quota windows a subscription response reported.
@@ -10414,6 +10415,7 @@ class OpenAIGatewayService:
         Args:
             ai_model: Model that served the request.
             headers: Rate-limit headers captured from the upstream response.
+            observed_at: When those headers arrived, not when this runs.
             agent_name: Agent or principal that sent the request.
         """
         from preloop.models.crud import crud_subscription_quota
@@ -10422,7 +10424,7 @@ class OpenAIGatewayService:
         secret_id = getattr(ai_model, "credentials_secret_id", None)
         if secret_id is None:
             return
-        observation = subscription_quota.parse_quota_headers(headers)
+        observation = subscription_quota.parse_quota_headers(headers, now=observed_at)
         if observation is None or not observation.windows:
             return
         if not subscription_quota.should_record(str(secret_id), observation):
@@ -10438,7 +10440,7 @@ class OpenAIGatewayService:
                 windows=observation.windows,
                 status=observation.status,
                 details=observation.details,
-                observed_at=datetime.now(timezone.utc),
+                observed_at=observed_at,
                 ai_model_id=getattr(ai_model, "id", None),
                 user_id=user_id,
                 agent_name=agent_name,
@@ -12180,6 +12182,7 @@ class OpenAIGatewayService:
             self._record_subscription_quota(
                 ai_model,
                 rate_limit_snapshot.raw,
+                observed_at=rate_limit_snapshot.observed_at,
                 agent_name=runtime_principal.get("name"),
             )
 

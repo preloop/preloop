@@ -82,6 +82,7 @@ class RateLimitSnapshot:
         tokens_reset_at: Token-window reset timestamp (verbatim string).
         tokens_reset_after_ms: Token-window reset duration.
         raw: Every observed rate-limit-related header, verbatim.
+        observed_at: When the response carrying the headers arrived.
     """
 
     retry_after_ms: Optional[int] = None
@@ -94,6 +95,9 @@ class RateLimitSnapshot:
     tokens_reset_at: Optional[str] = None
     tokens_reset_after_ms: Optional[int] = None
     raw: Dict[str, str] = field(default_factory=dict)
+    # When the headers arrived: a stream's usage row is written after it
+    # ends, so write time would date an old reading as new.
+    observed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def has_signal(self) -> bool:
         """Return True when at least one rate-limit header was observed."""
