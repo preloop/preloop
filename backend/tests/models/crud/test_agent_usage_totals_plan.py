@@ -17,10 +17,9 @@ from typing import Iterator
 
 import pytest
 
-from sqlalchemy import Engine, event, text
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.orm import Session
 
-from preloop.models.crud import crud_account
 from preloop.models.crud.managed_agent import _usage_aggregates_for_principals
 
 INDEX = "ix_api_usage_principal_totals"
@@ -66,39 +65,62 @@ def test_gateway_predicate_is_a_literal(db_session: Session) -> None:
     assert "model_gateway" not in parameters.values()
 
 
+USAGE_PLAN_ACCOUNT = "00000000-0000-0000-0000-0000000000b2"
+
+
 @pytest.fixture
-def vacuumed_usage(db_engine: Engine) -> Iterator[str]:
-    """Commit a principal's usage history and vacuum it, as production is.
+def vacuumed_usage(db_engine: Engine) -> Iterator[Connection]:
+    """Plan against a private, vacuumed copy of ``api_usage``.
 
     An index-only scan is only cheaper than a plain index scan when the
-    visibility map says the heap pages are all-visible. Rows inserted inside
-    the test transaction never are, so ``relallvisible`` stays 0 and the
-    planner's choice between the covering index and the narrower
-    ``ix_api_usage_account_principal_ts`` falls to index size and whatever
-    statistics earlier tests left behind. Production tables are vacuumed, so
-    the rows are committed and vacuumed here and removed afterwards.
-    ``PARALLEL 0``: a parallel vacuum allocates dynamic shared memory, which a
-    small container ``/dev/shm`` cannot provide once the table has grown.
+    visibility map says the heap pages are all-visible, so the rows must be
+    committed and vacuumed, as production tables are. ``PARALLEL 0``: a
+    parallel vacuum allocates dynamic shared memory, which a small container
+    ``/dev/shm`` cannot provide.
 
-    The indexes are rebuilt first. Earlier tests in the same database insert
-    and roll back usage rows; vacuum frees their index entries but does not
-    shrink a B-tree, and the planner costs an index-only scan by index pages.
-    The widest index, the covering one, bloats the most, so without the rebuild
-    the plan depended on which tests ran before this one.
+    The shared table is not usable for this. Earlier tests insert and roll
+    back usage rows; vacuum frees their index entries but does not shrink a
+    B-tree, and the planner costs an index-only scan by index pages. The
+    covering index is the widest, so it bloats the most, and the plan depended
+    on which tests ran first. Rebuilding the shared indexes instead waits on
+    any transaction another test left open on the table.
+
+    A temporary ``api_usage`` comes first on this connection's search path,
+    so the unqualified query plans against it. It carries every index of the
+    real table under the same name, and only this test's rows.
 
     Yields:
-        The id of the account that owns the usage rows.
+        An autocommit connection on which ``api_usage`` is the private copy.
     """
-    with Session(bind=db_engine) as session:
-        account_id = str(
-            crud_account.create(
-                session, obj_in={"organization_name": "Usage plan account"}
-            ).id
-        )
-        session.execute(
+    with db_engine.connect().execution_options(
+        isolation_level="AUTOCOMMIT"
+    ) as connection:
+        schema, definitions = connection.execute(
             text(
                 """
-                INSERT INTO api_usage (
+                SELECT schemaname, array_agg(indexdef)
+                FROM pg_indexes
+                WHERE tablename = 'api_usage'
+                  AND schemaname = current_schema()
+                GROUP BY schemaname
+                """
+            )
+        ).one()
+        connection.execute(
+            text(
+                "CREATE TEMPORARY TABLE api_usage "
+                f"(LIKE {schema}.api_usage INCLUDING DEFAULTS)"
+            )
+        )
+        table = re.compile(rf" ON (ONLY )?{re.escape(schema)}\.api_usage ")
+        for definition in definitions:
+            connection.execute(
+                text(table.sub(" ON pg_temp.api_usage ", definition, count=1))
+            )
+        connection.execute(
+            text(
+                """
+                INSERT INTO pg_temp.api_usage (
                     id, account_id, endpoint, method, status_code, duration,
                     action_type, runtime_principal_type, runtime_principal_id,
                     cost_source,
@@ -117,30 +139,16 @@ def vacuumed_usage(db_engine: Engine) -> Iterator[str]:
                 FROM generate_series(1, 5000) AS n
                 """
             ),
-            {"account": account_id},
+            {"account": USAGE_PLAN_ACCOUNT},
         )
-        session.commit()
-    try:
-        with db_engine.connect().execution_options(
-            isolation_level="AUTOCOMMIT"
-        ) as connection:
-            connection.execute(text("REINDEX TABLE api_usage"))
-            connection.execute(text("VACUUM (PARALLEL 0, ANALYZE) api_usage"))
-        yield account_id
-    finally:
-        with db_engine.begin() as connection:
-            connection.execute(
-                text("DELETE FROM api_usage WHERE account_id = :account"),
-                {"account": account_id},
-            )
-            connection.execute(
-                text("DELETE FROM account WHERE id = :account"),
-                {"account": account_id},
-            )
+        connection.execute(text("VACUUM (PARALLEL 0, ANALYZE) pg_temp.api_usage"))
+        connection.execute(text("SET enable_seqscan = off"))
+        connection.execute(text("SET enable_bitmapscan = off"))
+        yield connection
 
 
 def test_principal_totals_plan_is_index_only(
-    db_session: Session, vacuumed_usage: str
+    db_session: Session, vacuumed_usage: Connection
 ) -> None:
     """The planner picks the covering index over every valid competitor.
 
@@ -148,13 +156,11 @@ def test_principal_totals_plan_is_index_only(
     ``ix_api_usage_account_principal_ts`` and ``..._principal_id_ts``, on a
     populated, vacuumed table; only sequential and bitmap scans are off.
     """
-    statement, parameters = _captured_usage_select(db_session, vacuumed_usage)
+    statement, parameters = _captured_usage_select(db_session, USAGE_PLAN_ACCOUNT)
     inlined = re.sub(
         r"%\(([^)]+)\)s", lambda m: _literal(parameters[m.group(1)]), statement
     )
-    db_session.execute(text("SET LOCAL enable_seqscan = off"))
-    db_session.execute(text("SET LOCAL enable_bitmapscan = off"))
-    rows = db_session.connection().exec_driver_sql("EXPLAIN " + inlined)
+    rows = vacuumed_usage.exec_driver_sql("EXPLAIN " + inlined)
     plan = "\n".join(row[0] for row in rows)
     assert plan.count(f"Index Only Scan using {INDEX}") == 2, plan
     assert f"Index Scan using {SUBSCRIPTION_INDEX}" in plan, plan
@@ -182,7 +188,7 @@ def test_principal_totals_plan_is_index_only(
     generic_sql = re.sub(r"%\(([^)]+)\)s", generic_parameter, statement)
     generic_plan = "\n".join(
         row[0]
-        for row in db_session.connection().exec_driver_sql(
+        for row in vacuumed_usage.exec_driver_sql(
             "EXPLAIN (GENERIC_PLAN TRUE) " + generic_sql
         )
     )
