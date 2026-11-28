@@ -9,7 +9,7 @@ from sqlalchemy.dialects import postgresql
 from preloop.schemas.extension_capabilities import capability_keys
 
 revision = "20270106_extension_capabilities"
-down_revision = "20270105_flow_state"
+down_revision = "20270105_flow_precheck"
 branch_labels = None
 depends_on = None
 
