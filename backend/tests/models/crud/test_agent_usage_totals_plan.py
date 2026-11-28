@@ -12,6 +12,7 @@ filter its entire gateway history from heap rows.
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Iterator
 
@@ -68,8 +69,8 @@ def test_gateway_predicate_is_a_literal(db_session: Session) -> None:
 USAGE_PLAN_ACCOUNT = "00000000-0000-0000-0000-0000000000b2"
 
 
-@pytest.fixture
-def vacuumed_usage(db_engine: Engine) -> Iterator[Connection]:
+@contextmanager
+def _private_usage_table(engine: Engine) -> Iterator[Connection]:
     """Plan against a private, vacuumed copy of ``api_usage``.
 
     An index-only scan is only cheaper than a plain index scan when the
@@ -87,14 +88,18 @@ def vacuumed_usage(db_engine: Engine) -> Iterator[Connection]:
 
     A temporary ``api_usage`` comes first on this connection's search path,
     so the unqualified query plans against it. It carries every index of the
-    real table under the same name, and only this test's rows.
+    real table under the same name, and only this test's rows. The connection
+    goes back to a shared pool, so ``DISCARD ALL`` drops the copy and resets
+    the planner settings before it does.
+
+    Args:
+        engine: Engine whose pool provides the connection.
 
     Yields:
         An autocommit connection on which ``api_usage`` is the private copy.
     """
-    with db_engine.connect().execution_options(
-        isolation_level="AUTOCOMMIT"
-    ) as connection:
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        connection.execute(text("DROP TABLE IF EXISTS pg_temp.api_usage"))
         schema, definitions = connection.execute(
             text(
                 """
@@ -144,7 +149,43 @@ def vacuumed_usage(db_engine: Engine) -> Iterator[Connection]:
         connection.execute(text("VACUUM (PARALLEL 0, ANALYZE) pg_temp.api_usage"))
         connection.execute(text("SET enable_seqscan = off"))
         connection.execute(text("SET enable_bitmapscan = off"))
+        try:
+            yield connection
+        finally:
+            connection.execute(text("DISCARD ALL"))
+
+
+@pytest.fixture
+def vacuumed_usage(db_engine: Engine) -> Iterator[Connection]:
+    """Yield a connection on which ``api_usage`` is a private vacuumed copy.
+
+    Args:
+        db_engine: Session-wide test engine.
+
+    Yields:
+        The connection from :func:`_private_usage_table`.
+    """
+    with _private_usage_table(db_engine) as connection:
         yield connection
+
+
+def test_private_usage_table_leaves_pooled_connection_clean(
+    db_engine: Engine,
+) -> None:
+    """The pooled connection loses the copy and the planner settings."""
+    with _private_usage_table(db_engine) as connection:
+        raw = connection.connection.dbapi_connection
+        assert raw is not None
+        with raw.cursor() as cursor:
+            cursor.execute("SELECT to_regclass('pg_temp.api_usage') IS NOT NULL")
+            assert cursor.fetchone()[0] is True
+    with raw.cursor() as cursor:
+        cursor.execute("SELECT to_regclass('pg_temp.api_usage')")
+        assert cursor.fetchone()[0] is None
+        cursor.execute("SHOW enable_seqscan")
+        assert cursor.fetchone()[0] == "on"
+        cursor.execute("SHOW enable_bitmapscan")
+        assert cursor.fetchone()[0] == "on"
 
 
 def test_principal_totals_plan_is_index_only(
