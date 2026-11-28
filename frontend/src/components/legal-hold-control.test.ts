@@ -104,6 +104,80 @@ describe('LegalHoldControl', () => {
     expect(calls.some((call) => call.method === 'POST')).to.equal(true);
   });
 
+  it('keeps the placed hold when the initial lookup returns late', async () => {
+    // The place button shows as soon as the profile loads, while the first
+    // hold lookup can still be in flight. A slow lookup that answers "no
+    // hold" after the place succeeded must not clear the new badge.
+    install([]);
+    let releaseLookup!: () => void;
+    const lookupGate = new Promise<void>((resolve) => {
+      releaseLookup = resolve;
+    });
+    fetchStub.restore();
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      const method = String(init?.method || 'GET').toUpperCase();
+      calls.push({ url, method });
+      const json = (data: unknown, status = 200) =>
+        new Response(JSON.stringify(data), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      if (url.includes('/auth/users/me')) {
+        return json({ username: 'operator', permissions: null });
+      }
+      if (method === 'POST') {
+        return json(HOLD, 201);
+      }
+      if (url.includes('/retention/holds')) {
+        await lookupGate;
+        return json([]);
+      }
+      return json({});
+    });
+    const el = await fixture<LegalHoldControl>(html`
+      <legal-hold-control
+        resource-type="approval"
+        resource-id=${RESOURCE}
+      ></legal-hold-control>
+    `);
+    await waitUntil(
+      () => el.shadowRoot?.querySelector('[data-testid="place-hold"]'),
+      'place was not offered',
+      WAIT
+    );
+    (
+      el.shadowRoot!.querySelector('[data-testid="place-hold"]') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    const reason = el.shadowRoot!.querySelector(
+      '[data-testid="hold-reason"]'
+    ) as HTMLInputElement;
+    reason.value = 'incident review in progress';
+    reason.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="hold-confirm"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(
+      () => el.shadowRoot?.querySelector('[data-testid="hold-badge"]'),
+      'badge did not appear',
+      WAIT
+    );
+    releaseLookup();
+    await waitUntil(
+      () => calls.some((call) => call.url.includes('/retention/holds')),
+      'lookup never ran',
+      WAIT
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="hold-badge"]')
+    ).to.not.equal(null);
+  });
+
   it('releases the hold that is already on the resource', async () => {
     install([HOLD]);
     const el = await fixture<LegalHoldControl>(html`
