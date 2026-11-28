@@ -32,6 +32,8 @@ export const consoleRouteLoaders = {
   'plan-view': () => import('../views/authed/settings/plan-view'),
   'records-view': () => import('../views/authed/settings/records-view'),
   'emergency-view': () => import('../views/authed/settings/emergency-view'),
+  'subscriptions-view': () =>
+    import('../views/authed/settings/subscriptions-view'),
   'user-management-view': () =>
     import('../views/authed/settings/user-management-view'),
   'user-detail-view': () => import('../views/authed/settings/user-detail-view'),

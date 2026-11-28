@@ -17,7 +17,9 @@ Header families handled:
 Unrecognized ``*ratelimit*`` headers (for example Anthropic's unified
 subscription headers, whose semantics are not publicly documented) are kept
 in ``raw`` only, so nothing is lost and nothing undocumented is presented as
-a normalized fact.
+a normalized fact. Codex subscription window headers
+(``x-codex-primary-*`` / ``x-codex-secondary-*``) are kept in ``raw`` too;
+``preloop.services.subscription_quota`` reads both families as quota windows.
 
 The transient-vs-quota-exhausted subtype classification delegates to the
 shared upstream-error taxonomy from #141 (``preloop.services.upstream_errors``)
@@ -200,10 +202,12 @@ def parse_rate_limit_headers(headers: Any) -> Optional[RateLimitSnapshot]:
     normalized = _headers_to_dict(headers)
     if not normalized:
         return None
+    from preloop.services.subscription_quota import is_quota_header
+
     raw = {
         key: value
         for key, value in normalized.items()
-        if "ratelimit" in key or key == "retry-after"
+        if "ratelimit" in key or key == "retry-after" or is_quota_header(key)
     }
     if not raw:
         return None

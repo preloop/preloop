@@ -10398,6 +10398,56 @@ class OpenAIGatewayService:
         if snapshot is not None and snapshot.has_signal():
             self._last_rate_limit_snapshot = snapshot
 
+    def _record_subscription_quota(
+        self,
+        ai_model: Any,
+        headers: Dict[str, str],
+        *,
+        agent_name: Optional[str],
+    ) -> None:
+        """Store the quota windows a subscription response reported.
+
+        Keyed by the model's credential secret, so every model sharing one
+        login updates one row. Never raises: a failed write is logged and
+        rolled back, and the request it rode on is unaffected.
+
+        Args:
+            ai_model: Model that served the request.
+            headers: Rate-limit headers captured from the upstream response.
+            agent_name: Agent or principal that sent the request.
+        """
+        from preloop.models.crud import crud_subscription_quota
+        from preloop.services import subscription_quota
+
+        secret_id = getattr(ai_model, "credentials_secret_id", None)
+        if secret_id is None:
+            return
+        observation = subscription_quota.parse_quota_headers(headers)
+        if observation is None or not observation.windows:
+            return
+        if not subscription_quota.should_record(str(secret_id), observation):
+            return
+        user_id = getattr(self.auth_context.user, "id", None)
+        try:
+            crud_subscription_quota.record_observation(
+                self.db,
+                account_id=self.auth_context.account_id,
+                secret_reference_id=secret_id,
+                provider=observation.provider,
+                source=subscription_quota.SOURCE_GATEWAY_HEADERS,
+                windows=observation.windows,
+                status=observation.status,
+                details=observation.details,
+                observed_at=datetime.now(timezone.utc),
+                ai_model_id=getattr(ai_model, "id", None),
+                user_id=user_id,
+                agent_name=agent_name,
+            )
+            self.db.commit()
+        except Exception:  # noqa: BLE001 - quota display must not fail requests
+            logger.warning("Could not record subscription quota", exc_info=True)
+            self.db.rollback()
+
     def _stash_forwardable_response_headers(self, headers: Any) -> None:
         """Keep upstream response headers Anthropic clients act on.
 
@@ -12120,6 +12170,15 @@ class OpenAIGatewayService:
             str(usage_identity[0]) if usage_identity is not None else str(usage_row.id)
         )
         observed_at = usage_row.timestamp
+
+        if rate_limit_snapshot is not None and (
+            self._last_upstream_credential_type == "oauth"
+        ):
+            self._record_subscription_quota(
+                ai_model,
+                rate_limit_snapshot.raw,
+                agent_name=runtime_principal.get("name"),
+            )
 
         if truncation_signal and runtime_context.get("flow_execution_id"):
             context_truncation.record_execution_truncation(

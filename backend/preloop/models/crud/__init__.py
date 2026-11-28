@@ -223,6 +223,7 @@ from .runtime_session_optimization_result import (
 )
 from .runtime_session_replay_run import CRUDRuntimeSessionReplayRun
 from .secret_reference import CRUDSecretReference, crud_secret_reference
+from .subscription_quota import CRUDSubscriptionQuota, crud_subscription_quota
 from .security_maintenance import crud_security_maintenance
 from .session_embedding_setting import (
     CRUDSessionEmbeddingSetting,
@@ -473,6 +474,8 @@ __all__ = [
     "crud_comment",
     "crud_ai_model",
     "crud_secret_reference",
+    "CRUDSubscriptionQuota",
+    "crud_subscription_quota",
     "crud_restricted_runtime",
     "crud_webauthn_credential",
     "crud_webhook",

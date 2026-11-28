@@ -10539,3 +10539,69 @@ export async function refinalizeExecution(
   }
   return response.json();
 }
+
+export interface SubscriptionQuotaWindow {
+  key: string;
+  label: string;
+  used_percent: number | null;
+  resets_at: string | null;
+  window_minutes: number | null;
+  status: string | null;
+}
+
+export interface SubscriptionPerson {
+  id: string;
+  name: string;
+}
+
+export interface SubscriptionRow {
+  id: string;
+  provider: string;
+  provider_label: string;
+  plan: string | null;
+  credential_status: string;
+  owners: SubscriptionPerson[];
+  models: { id: string; name: string }[];
+  agents: {
+    id: string;
+    name: string;
+    hostname: string | null;
+    owner: SubscriptionPerson | null;
+    last_seen_at: string | null;
+  }[];
+  quota: {
+    source: string;
+    status: string | null;
+    windows: SubscriptionQuotaWindow[];
+    details: Record<string, unknown>;
+    observed_at: string;
+    last_model_name: string | null;
+    last_user_name: string | null;
+    last_agent_name: string | null;
+  } | null;
+  created_at: string | null;
+}
+
+export interface SubscriptionProviderNote {
+  provider: string;
+  label: string;
+  tracked: boolean;
+  subscriptions: number;
+  note: string;
+}
+
+export interface SubscriptionListResponse {
+  subscriptions: SubscriptionRow[];
+  providers: SubscriptionProviderNote[];
+}
+
+/** Every subscription login on the account and its latest quota windows. */
+export async function getSubscriptions(): Promise<SubscriptionListResponse> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/account/subscriptions`
+  );
+  if (!response.ok) {
+    throw new Error('Failed to load subscriptions');
+  }
+  return response.json();
+}

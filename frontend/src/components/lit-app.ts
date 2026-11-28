@@ -547,6 +547,10 @@ export class LitApp extends LitElement {
           { path: 'settings/plan', component: 'plan-view' },
           { path: 'settings/records', component: 'records-view' },
           { path: 'settings/emergency', component: 'emergency-view' },
+          {
+            path: 'settings/subscriptions',
+            component: 'subscriptions-view',
+          },
           { path: 'settings/users', component: 'user-management-view' },
           {
             path: 'settings/users/:userId',
