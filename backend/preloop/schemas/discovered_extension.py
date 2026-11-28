@@ -112,6 +112,22 @@ def validate_detail_text(value: str) -> str:
     return value
 
 
+SCHEMA5_DETAIL_FIELDS = (
+    "marketplace",
+    "homepage_host",
+    "repository_host",
+    "license",
+    "modified_at",
+    "tools_declared",
+    "allowed_tools",
+    "hook_events",
+    "bundle_names",
+    "transport",
+    "command",
+    "url_host",
+)
+
+
 class ExtensionDetails(BaseModel):
     """Bounded descriptive metadata; bodies and command strings are forbidden."""
 
@@ -166,22 +182,6 @@ class ExtensionDetails(BaseModel):
         return self
 
 
-SCHEMA5_DETAIL_FIELDS = (
-    "marketplace",
-    "homepage_host",
-    "repository_host",
-    "license",
-    "modified_at",
-    "tools_declared",
-    "allowed_tools",
-    "hook_events",
-    "bundle_names",
-    "transport",
-    "command",
-    "url_host",
-)
-
-
 class ExtensionMetadata(BaseModel):
     """Identifiers, hashes and optional bounded descriptive metadata."""
 
@@ -212,6 +212,18 @@ class ExtensionMetadata(BaseModel):
         data: dict[str, Any] = handler(self)
         if self.details is None:
             data.pop("details", None)
+            return data
+        # Empty schema 5 fields are not written, so a replayed observation
+        # validates as the version it was sent as, with its original bytes.
+        details = data.get("details") or {}
+        for key in SCHEMA5_DETAIL_FIELDS:
+            if key in details and not details[key]:
+                details.pop(key)
+        for matcher in details.get("hook_matchers") or []:
+            for command in matcher.get("commands") or []:
+                for key in ("script", "in_project"):
+                    if not command.get(key):
+                        command.pop(key, None)
         return data
 
     def uses_schema5(self) -> bool:
@@ -223,8 +235,11 @@ class ExtensionMetadata(BaseModel):
             self.kind == "mcp_server" or details.script_count is not None
         ):
             return True
-        return any(getattr(details, field) for field in SCHEMA5_DETAIL_FIELDS) or any(
-            command.script or command.in_project
+        # A field sent explicitly is schema 5 even when it is empty or false.
+        if details.model_fields_set.intersection(SCHEMA5_DETAIL_FIELDS):
+            return True
+        return any(
+            command.model_fields_set & {"script", "in_project"}
             for matcher in details.hook_matchers
             for command in matcher.commands
         )
@@ -273,8 +288,10 @@ class ExtensionMetadata(BaseModel):
                 details.tools_declared or details.allowed_tools
             ):
                 raise ValueError("Only skills, commands and plugins declare tools")
-            if self.kind not in {"skill", "plugin"} and details.hook_events:
-                raise ValueError("Only skills and plugins register hook events")
+            if self.kind not in {"skill", "command", "plugin"} and details.hook_events:
+                raise ValueError(
+                    "Only skills, commands and plugins register hook events"
+                )
             if details.hook_matchers:
                 if (
                     self.kind != "hook"

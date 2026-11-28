@@ -50,6 +50,11 @@ class DiscoveredExtension(Base):
             postgresql_using="gin",
         ).ddl_if(dialect="postgresql"),
         Index(
+            "ix_discovered_extension_capabilities",
+            "capabilities",
+            postgresql_using="gin",
+        ).ddl_if(dialect="postgresql"),
+        Index(
             "ix_discovered_extension_description_search",
             text("(CAST(details ->> 'description' AS VARCHAR)) gin_trgm_ops"),
             postgresql_using="gin",

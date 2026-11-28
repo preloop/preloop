@@ -221,3 +221,48 @@ func TestSchema5FallsBackToSchema4(t *testing.T) {
 		t.Fatal("the caller's report was modified")
 	}
 }
+
+// protects=the home-name boundary for tools and bundle names (review
+// finding); fails_when=a tool or bundled component named after the account
+// is reported because it has no parenthesized rule.
+func TestToolAndBundleNamesKeepHomeNameBoundary(t *testing.T) {
+	scan := &extensionScan{home: "/Users/jane"}
+	got := scan.safeTools([]string{"mcp__jane__lookup", "Bash(/Users/jane/x.sh)", "Read"})
+	if strings.Join(got, ",") != "Bash,Read" {
+		t.Fatalf("tools: %v", got)
+	}
+	if names := scan.safeNames([]string{"jane-notes", "review"}); strings.Join(names, ",") != "review" {
+		t.Fatalf("bundle names: %v", names)
+	}
+}
+
+// protects=commands carry their own front-matter hook events and licence,
+// and bundled skills their version (review findings); fails_when=a command
+// with hooks is reported in a shape the server rejects or loses its licence.
+func TestCommandHooksLicenceAndBundledVersion(t *testing.T) {
+	home := extensionMetadataHome(t)
+	writeInventoryFixture(t, home, ".claude/commands/deploy.md", "---\ndescription: Deploy\nlicense: MIT\nhooks:\n  Stop:\n    - hooks: []\n---\nPRIVATE")
+	writeClaudePlugin(t, home, "reviewer", "community", "1.0.0")
+	base := ".claude/plugins/marketplaces/community/plugins/reviewer/"
+	writeInventoryFixture(t, home, base+".claude-plugin/plugin.json", `{"name":"reviewer"}`)
+	writeInventoryFixture(t, home, base+"skills/check/SKILL.md", "---\nname: check\nversion: 2.1.0\ndescription: Check\n---\nPRIVATE")
+	exts, _ := collectInventoryExtensions(home, "claude-code", "", false)
+	seen := 0
+	for _, ext := range exts {
+		switch {
+		case ext.Kind == "command":
+			seen++
+			if ext.Details.License != "MIT" || strings.Join(ext.Details.HookEvents, ",") != "Stop" {
+				t.Fatalf("command: %+v", ext.Details)
+			}
+		case ext.Kind == "skill" && ext.ID == "reviewer:check":
+			seen++
+			if ext.Version != "2.1.0" {
+				t.Fatalf("bundled version: %q", ext.Version)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("missing rows: %+v", exts)
+	}
+}

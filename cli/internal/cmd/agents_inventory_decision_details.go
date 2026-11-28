@@ -220,8 +220,13 @@ func (s *extensionScan) safeTools(raw []string) []string {
 		}
 		safe, hidden := s.detailText(tool)
 		if hidden || !detailToolPattern.MatchString(safe) {
-			safe, _, _ = strings.Cut(tool, "(")
-			if !detailToolPattern.MatchString(safe) {
+			// Only a rule in parentheses can be dropped to keep the tool name;
+			// the name itself must pass the same text boundary on its own.
+			base, _, ruled := strings.Cut(tool, "(")
+			if !ruled {
+				continue
+			}
+			if safe, hidden = s.detailText(strings.TrimSpace(base)); hidden || !detailToolPattern.MatchString(safe) {
 				continue
 			}
 		}
@@ -233,11 +238,12 @@ func (s *extensionScan) safeTools(raw []string) []string {
 	return uniqueSorted(tools)
 }
 
-// safeNames bounds bundle component names for display.
-func safeNames(names []string) []string {
+// safeNames bounds bundle component names for display, under the same
+// home-name boundary as other authored text.
+func (s *extensionScan) safeNames(names []string) []string {
 	out := []string{}
 	for _, name := range uniqueSorted(names) {
-		if detailBundleNamePattern.MatchString(name) && !detailLocationPattern.MatchString(strings.ToLower(name)) {
+		if _, hidden := s.detailText(name); !hidden && detailBundleNamePattern.MatchString(name) {
 			out = append(out, name)
 		}
 		if len(out) == detailNameLimit {

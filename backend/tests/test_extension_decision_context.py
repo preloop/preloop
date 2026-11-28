@@ -252,3 +252,70 @@ def test_capabilities_are_stored_for_filtering(
         db_session, account_id=test_user.account_id, capability="hooks"
     )
     assert len(rows) == 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "details"),
+    [
+        ("skill", {"tools_declared": False, "allowed_tools": []}),
+        ("skill", {"hook_events": []}),
+        ("mcp_server", {"transport": ""}),
+        (
+            "hook",
+            {
+                "hook_matchers": [
+                    {
+                        "count": 1,
+                        "commands": [
+                            {
+                                "executable": "x",
+                                "preloop_managed": False,
+                                "script": False,
+                            }
+                        ],
+                    }
+                ]
+            },
+        ),
+    ],
+)
+def test_schema4_rejects_explicit_empty_schema5_fields(
+    kind: str, details: dict[str, Any]
+) -> None:
+    """protects=the v4 contract (review finding); fails_when=an explicitly
+    sent but empty or false schema 5 field passes as version 4."""
+    changes: dict[str, Any] = {"kind": kind, "details": details}
+    if kind == "hook":
+        changes.update(event="Stop", count=1)
+    payload = report([extension(**changes)])
+    payload["evidence"]["schema_version"] = 4
+    with pytest.raises(ValidationError):
+        DiscoveryReportRequest.model_validate(payload)
+
+
+def test_command_hook_events_are_accepted() -> None:
+    """protects=commands registering front-matter hooks (review finding);
+    fails_when=the collector's command shape is rejected with 422."""
+    DiscoveryReportRequest.model_validate(
+        v5(
+            [
+                extension(
+                    kind="command",
+                    id="deploy",
+                    source_kind="local",
+                    details={"hook_events": ["Stop"], "license": "MIT"},
+                )
+            ]
+        )
+    )
+
+
+def test_capability_index_is_declared_in_model_metadata() -> None:
+    """protects=the migrated GIN index (review finding); fails_when=autogenerate
+    would drop it or create_all would not build it."""
+    table = models.DiscoveredExtension.__table__
+    index = next(
+        i for i in table.indexes if i.name == "ix_discovered_extension_capabilities"
+    )
+    assert [column.name for column in index.columns] == ["capabilities"]
+    assert index.dialect_options["postgresql"]["using"] == "gin"

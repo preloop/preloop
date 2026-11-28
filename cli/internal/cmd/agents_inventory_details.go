@@ -251,6 +251,7 @@ func (r *extensionRoot) markdownDetails(path, id string, skill bool, plugin stri
 		}
 	} else {
 		details.ModifiedAt = r.modifiedDate([]string{file})
+		details.License = licenseName(front.License, nil)
 	}
 	details.Plugin, _ = r.scan.detailText(plugin)
 	if _, market, ok := strings.Cut(plugin, "@"); ok {
@@ -431,7 +432,7 @@ func (r *extensionRoot) pluginDetails(path string, manifest map[string]json.RawM
 			addTools(d.AllowedTools, d.ToolsDeclared)
 			hash, status := treeHash(r.root, skillPath)
 			r.captureBundledSkill(ext.ID, path, strings.Split(ext.ID, "@")[0]+":"+id, skillPath, hash)
-			ext.Bundled = append(ext.Bundled, inventoryExtension{Kind: "skill", ID: strings.Split(ext.ID, "@")[0] + ":" + id, Details: d, Local: local, ContentHash: hash, HashStatus: status})
+			ext.Bundled = append(ext.Bundled, inventoryExtension{Version: local.Version, Kind: "skill", ID: strings.Split(ext.ID, "@")[0] + ":" + id, Details: d, Local: local, ContentHash: hash, HashStatus: status})
 		}
 		if strings.HasSuffix(rel, ".md") && componentContains(rel, commands, false) {
 			details.Bundles.Commands++
@@ -538,10 +539,10 @@ func (r *extensionRoot) pluginDetails(path string, manifest map[string]json.RawM
 	for name := range serverNames {
 		names = append(names, name)
 	}
-	details.BundleNames.Skills = safeNames(details.BundleNames.Skills)
-	details.BundleNames.Commands = safeNames(details.BundleNames.Commands)
-	details.BundleNames.Agents = safeNames(details.BundleNames.Agents)
-	details.BundleNames.MCPServers = safeNames(names)
+	details.BundleNames.Skills = r.scan.safeNames(details.BundleNames.Skills)
+	details.BundleNames.Commands = r.scan.safeNames(details.BundleNames.Commands)
+	details.BundleNames.Agents = r.scan.safeNames(details.BundleNames.Agents)
+	details.BundleNames.MCPServers = r.scan.safeNames(names)
 	if details.Bundles.Hooks > 10000 || details.Bundles.MCPServers > 10000 {
 		r.scan.fail("extension_limit")
 		details.Bundles = nil
