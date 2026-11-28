@@ -179,13 +179,18 @@ def test_private_usage_table_leaves_pooled_connection_clean(
         with raw.cursor() as cursor:
             cursor.execute("SELECT to_regclass('pg_temp.api_usage') IS NOT NULL")
             assert cursor.fetchone()[0] is True
-    with raw.cursor() as cursor:
-        cursor.execute("SELECT to_regclass('pg_temp.api_usage')")
-        assert cursor.fetchone()[0] is None
-        cursor.execute("SHOW enable_seqscan")
-        assert cursor.fetchone()[0] == "on"
-        cursor.execute("SHOW enable_bitmapscan")
-        assert cursor.fetchone()[0] == "on"
+    # The pool has the connection back in transactional mode; close the
+    # transaction these reads open so it is not left idle in transaction.
+    try:
+        with raw.cursor() as cursor:
+            cursor.execute("SELECT to_regclass('pg_temp.api_usage')")
+            assert cursor.fetchone()[0] is None
+            cursor.execute("SHOW enable_seqscan")
+            assert cursor.fetchone()[0] == "on"
+            cursor.execute("SHOW enable_bitmapscan")
+            assert cursor.fetchone()[0] == "on"
+    finally:
+        raw.rollback()
 
 
 def test_principal_totals_plan_is_index_only(
