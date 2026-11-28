@@ -10444,8 +10444,11 @@ class OpenAIGatewayService:
                 agent_name=agent_name,
             )
             self.db.commit()
-        except Exception:  # noqa: BLE001 - quota display must not fail requests
-            logger.warning("Could not record subscription quota", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - quota must not fail requests
+            logger.warning(
+                "Could not record subscription quota: error_type=%s",
+                type(exc).__name__,
+            )
             self.db.rollback()
 
     def _stash_forwardable_response_headers(self, headers: Any) -> None:
