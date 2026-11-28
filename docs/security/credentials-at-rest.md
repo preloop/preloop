@@ -230,6 +230,7 @@ tracked as follow-up work.
 | `security_maintenance_release.release_key` | Not a secret: identifier, dedupe or lookup key | `20260907_security_maintenance` |
 | `service_cursor.lease_token` | Not a secret: lease ownership marker | `20261027_chat_support` |
 | `session_search_document.api_key_id` | Not a secret: identifier, dedupe or lookup key | `20260915_session_search_document` |
+| `subscription_quota.secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20270106_subscription_quota` |
 | `support_outbox.lease_token` | Not a secret: lease ownership marker | `20261027_chat_support` |
 | `tag_key_policy.key` | Not a secret: identifier, dedupe or lookup key | `20260928_share_tag_rule` |
 | `telemetry_ingest_dedup.dedup_key` | Not a secret: identifier, dedupe or lookup key | `20261010_otlp_telemetry_ingest` |

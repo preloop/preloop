@@ -10927,6 +10927,32 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/account/subscriptions:
+    get:
+      tags:
+      - Subscriptions
+      summary: List Subscriptions
+      description: "List every subscription login on the account with its latest quota.\n\
+        \nArgs:\n    account: The caller's account.\n    current_user: The caller.\n\
+        \    db: Database session.\n\nReturns:\n    One row per stored subscription\
+        \ credential that a model uses, and a\n    coverage note per provider."
+      operationId: list_subscriptions_api_v1_account_subscriptions_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionListResponse'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/event-webhooks/catalogue:
     get:
       tags:
@@ -64574,6 +64600,250 @@ components:
       - subject_id
       - config
       title: SubjectGovernanceResponse
+    SubscriptionAgent:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        hostname:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Hostname
+        owner:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionPerson'
+          - type: 'null'
+        last_seen_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Seen At
+      type: object
+      required:
+      - id
+      - name
+      title: SubscriptionAgent
+      description: An active agent bound to one of the credential's models.
+    SubscriptionListResponse:
+      properties:
+        subscriptions:
+          items:
+            $ref: '#/components/schemas/SubscriptionRead'
+          type: array
+          title: Subscriptions
+        providers:
+          items:
+            $ref: '#/components/schemas/SubscriptionProviderNote'
+          type: array
+          title: Providers
+      type: object
+      required:
+      - subscriptions
+      - providers
+      title: SubscriptionListResponse
+      description: Every subscription on the account, plus per-provider coverage.
+    SubscriptionModel:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+      type: object
+      required:
+      - id
+      - name
+      title: SubscriptionModel
+      description: A model row that authenticates with the credential.
+    SubscriptionPerson:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+      type: object
+      required:
+      - id
+      - name
+      title: SubscriptionPerson
+      description: A user referenced from a subscription row.
+    SubscriptionProviderNote:
+      properties:
+        provider:
+          type: string
+          title: Provider
+        label:
+          type: string
+          title: Label
+        tracked:
+          type: boolean
+          title: Tracked
+          description: Whether Preloop can show quota windows for it.
+        subscriptions:
+          type: integer
+          title: Subscriptions
+        note:
+          type: string
+          title: Note
+      type: object
+      required:
+      - provider
+      - label
+      - tracked
+      - subscriptions
+      - note
+      title: SubscriptionProviderNote
+      description: What the console can and cannot know about one provider.
+    SubscriptionQuotaRead:
+      properties:
+        source:
+          type: string
+          title: Source
+          description: '''gateway_headers''.'
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+        windows:
+          items:
+            $ref: '#/components/schemas/SubscriptionQuotaWindow'
+          type: array
+          title: Windows
+        details:
+          additionalProperties: true
+          type: object
+          title: Details
+        observed_at:
+          type: string
+          format: date-time
+          title: Observed At
+        last_model_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Model Name
+        last_user_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last User Name
+        last_agent_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Agent Name
+      type: object
+      required:
+      - source
+      - windows
+      - observed_at
+      title: SubscriptionQuotaRead
+      description: Latest quota observation for one credential.
+    SubscriptionQuotaWindow:
+      properties:
+        key:
+          type: string
+          title: Key
+          description: Provider's window key, e.g. '5h', '7d'.
+        label:
+          type: string
+          title: Label
+          description: Human label, e.g. '5-hour', 'Weekly'.
+        used_percent:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Used Percent
+          description: 0 to 100.
+        resets_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Resets At
+        window_minutes:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Window Minutes
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+          description: Provider verdict for this window, when sent.
+      type: object
+      required:
+      - key
+      - label
+      title: SubscriptionQuotaWindow
+      description: One usage window as the provider last reported it.
+    SubscriptionRead:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Credential secret reference id.
+        provider:
+          type: string
+          title: Provider
+        provider_label:
+          type: string
+          title: Provider Label
+        plan:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Plan
+          description: Plan name; null when the provider does not say.
+        credential_status:
+          type: string
+          title: Credential Status
+        owners:
+          items:
+            $ref: '#/components/schemas/SubscriptionPerson'
+          type: array
+          title: Owners
+        models:
+          items:
+            $ref: '#/components/schemas/SubscriptionModel'
+          type: array
+          title: Models
+        agents:
+          items:
+            $ref: '#/components/schemas/SubscriptionAgent'
+          type: array
+          title: Agents
+        quota:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionQuotaRead'
+          - type: 'null'
+        created_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Created At
+      type: object
+      required:
+      - id
+      - provider
+      - provider_label
+      - credential_status
+      - owners
+      - models
+      - agents
+      title: SubscriptionRead
+      description: One subscription login stored on the account.
     SubscriptionUsageSummary:
       properties:
         request_count:

@@ -17,7 +17,9 @@ Header families handled:
 Unrecognized ``*ratelimit*`` headers (for example Anthropic's unified
 subscription headers, whose semantics are not publicly documented) are kept
 in ``raw`` only, so nothing is lost and nothing undocumented is presented as
-a normalized fact.
+a normalized fact. Codex subscription window headers
+(``x-codex-primary-*`` / ``x-codex-secondary-*``) are kept in ``raw`` too;
+``preloop.services.subscription_quota`` reads both families as quota windows.
 
 The transient-vs-quota-exhausted subtype classification delegates to the
 shared upstream-error taxonomy from #141 (``preloop.services.upstream_errors``)
@@ -80,6 +82,7 @@ class RateLimitSnapshot:
         tokens_reset_at: Token-window reset timestamp (verbatim string).
         tokens_reset_after_ms: Token-window reset duration.
         raw: Every observed rate-limit-related header, verbatim.
+        observed_at: When the response carrying the headers arrived.
     """
 
     retry_after_ms: Optional[int] = None
@@ -92,6 +95,9 @@ class RateLimitSnapshot:
     tokens_reset_at: Optional[str] = None
     tokens_reset_after_ms: Optional[int] = None
     raw: Dict[str, str] = field(default_factory=dict)
+    # When the headers arrived: a stream's usage row is written after it
+    # ends, so write time would date an old reading as new.
+    observed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def has_signal(self) -> bool:
         """Return True when at least one rate-limit header was observed."""
@@ -200,10 +206,12 @@ def parse_rate_limit_headers(headers: Any) -> Optional[RateLimitSnapshot]:
     normalized = _headers_to_dict(headers)
     if not normalized:
         return None
+    from preloop.services.subscription_quota import is_quota_header
+
     raw = {
         key: value
         for key, value in normalized.items()
-        if "ratelimit" in key or key == "retry-after"
+        if "ratelimit" in key or key == "retry-after" or is_quota_header(key)
     }
     if not raw:
         return None

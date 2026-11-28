@@ -87,6 +87,7 @@ const NAV_PERMISSIONS: Record<string, string[]> = {
   // The controls used to sit on the account page, where a reader who could
   // not use them still saw them.
   '/console/settings/emergency': ['manage_kill_switch'],
+  '/console/settings/subscriptions': ['view_cost'],
 };
 
 /**
@@ -1464,6 +1465,12 @@ export class ConsoleShell extends LitElement {
                                   html`<span class="nav-row">Plan</span>`
                                 )
                               : nothing,
+                            // Subscription logins (Claude, ChatGPT/Codex) and
+                            // how much of each usage window they have left.
+                            this._renderNavLink(
+                              '/console/settings/subscriptions',
+                              html`<span class="nav-row">Subscriptions</span>`
+                            ),
                           ])}
                           ${this._renderNavGroup('People & access', [
                             hasCapability(this.features, 'fleet_coverage')

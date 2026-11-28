@@ -1181,7 +1181,7 @@ describe('ConsoleShell', () => {
       .exist;
   });
 
-  it('puts Plan directly under Account and above Users', async () => {
+  it('puts Plan and Subscriptions under Account and above Users', async () => {
     // What the account pays for belongs with the account, not below the list
     // of people in it, where it read as a per-person setting.
     invalidateApiCaches();
@@ -1228,12 +1228,13 @@ describe('ConsoleShell', () => {
         'a[href^="/console/settings/"]'
       ) ?? []
     ).map((link) => link.getAttribute('href'));
-    const order = ['account', 'plan', 'users'].map((page) =>
+    const order = ['account', 'plan', 'subscriptions', 'users'].map((page) =>
       settingsPaths.indexOf(`/console/settings/${page}`)
     );
     expect(order[0]).to.be.greaterThan(-1);
     expect(order[1]).to.equal(order[0] + 1);
     expect(order[2]).to.equal(order[1] + 1);
+    expect(order[3]).to.equal(order[2] + 1);
   });
 
   describe('Records placement', () => {

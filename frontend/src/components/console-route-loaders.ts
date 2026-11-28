@@ -33,6 +33,8 @@ export const consoleRouteLoaders = {
   'records-view': () => import('../views/authed/settings/records-view'),
   'compliance-view': () => import('../views/authed/settings/compliance-view'),
   'emergency-view': () => import('../views/authed/settings/emergency-view'),
+  'subscriptions-view': () =>
+    import('../views/authed/settings/subscriptions-view'),
   'user-management-view': () =>
     import('../views/authed/settings/user-management-view'),
   'user-detail-view': () => import('../views/authed/settings/user-detail-view'),
