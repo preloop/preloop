@@ -178,6 +178,89 @@ describe('LegalHoldControl', () => {
     ).to.not.equal(null);
   });
 
+  it('drops a stale lookup that returns the old hold after a release', async () => {
+    // Release bumps holdVersion. A lookup that started earlier and then
+    // answers with the still-active hold must not put the badge back.
+    install([HOLD]);
+    const el = await fixture<LegalHoldControl>(html`
+      <legal-hold-control
+        resource-type="approval"
+        resource-id=${RESOURCE}
+      ></legal-hold-control>
+    `);
+    await waitUntil(
+      () => el.shadowRoot?.querySelector('[data-testid="release-hold"]'),
+      'release was not offered',
+      WAIT
+    );
+    let releaseLookup!: () => void;
+    const lookupGate = new Promise<void>((resolve) => {
+      releaseLookup = resolve;
+    });
+    const holdsBefore = calls.filter((call) =>
+      call.url.includes('/retention/holds')
+    ).length;
+    fetchStub.restore();
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      const method = String(init?.method || 'GET').toUpperCase();
+      calls.push({ url, method });
+      const json = (data: unknown, status = 200) =>
+        new Response(JSON.stringify(data), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      if (url.includes('/auth/users/me')) {
+        return json({ username: 'operator', permissions: null });
+      }
+      if (url.includes('/release')) {
+        return json({ ...HOLD, active: false });
+      }
+      if (url.includes('/retention/holds')) {
+        await lookupGate;
+        return json([HOLD]);
+      }
+      return json({});
+    });
+    const parent = el.parentElement!;
+    el.remove();
+    parent.appendChild(el);
+    await waitUntil(
+      () =>
+        calls.filter((call) => call.url.includes('/retention/holds')).length >
+        holdsBefore,
+      'second lookup never started',
+      WAIT
+    );
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="release-hold"]'
+      ) as HTMLElement
+    ).click();
+    await el.updateComplete;
+    const reason = el.shadowRoot!.querySelector(
+      '[data-testid="hold-reason"]'
+    ) as HTMLInputElement;
+    reason.value = 'review closed today';
+    reason.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="hold-confirm"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(
+      () => el.shadowRoot?.querySelector('[data-testid="place-hold"]'),
+      'release did not clear the badge',
+      WAIT
+    );
+    releaseLookup();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="hold-badge"]')).to.equal(
+      null
+    );
+  });
+
   it('releases the hold that is already on the resource', async () => {
     install([HOLD]);
     const el = await fixture<LegalHoldControl>(html`
