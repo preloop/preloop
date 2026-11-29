@@ -4,9 +4,9 @@ import asyncio
 import logging
 import re
 from time import monotonic
-from typing import Any
 
 import httpx
+from pydantic import BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)
 _RELEASES_URL = "https://api.github.com/repos/preloop/preloop/releases"
@@ -66,24 +66,41 @@ async def _published_releases() -> tuple[tuple[str, bool], ...]:
     )
 
 
-def _eligible_release(release: dict[str, Any]) -> tuple[str, bool] | None:
+class _Asset(BaseModel):
+    name: str
+    size: int
+    state: str
+
+
+class _Release(BaseModel):
+    tag_name: str
+    draft: bool
+    prerelease: bool
+    published_at: str | None
+    assets: list[_Asset]
+
+
+def _eligible_release(record: object) -> tuple[str, bool] | None:
     """Return the version and stability of a published, installable release."""
-    match = _RELEASE_TAG.fullmatch(release.get("tag_name", ""))
+    try:
+        release = _Release.model_validate(record, strict=True)
+    except ValidationError:
+        return None
     if (
-        not match
-        or release.get("draft") is not False
-        or not release.get("published_at")
+        release.draft
+        or not release.published_at
+        or not _RELEASE_TAG.fullmatch(release.tag_name)
     ):
         return None
     assets = {
-        asset["name"]
-        for asset in release.get("assets", [])
-        if asset.get("state") == "uploaded" and asset.get("size", 0) > 0
+        asset.name
+        for asset in release.assets
+        if asset.state == "uploaded" and asset.size > 0
     }
     if not _REQUIRED_ASSETS.issubset(assets):
         return None
-    version = match[0][1:]
-    stable = release.get("prerelease") is False and "-" not in version.partition("+")[0]
+    version = release.tag_name.removeprefix("v")
+    stable = not release.prerelease and "-" not in version.partition("+")[0]
     return version, stable
 
 

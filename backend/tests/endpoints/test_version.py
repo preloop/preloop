@@ -400,3 +400,30 @@ def test_legacy_get_selects_only_published_updates(
     assert result.status_code == 200
     assert result.json()["server_version"] == "1.1.0-rc.4"
     assert result.json()["latest_version"] == expected
+
+
+@pytest.mark.parametrize("body", [b"", b"invalid", b"[]", b"null", b"\xff"])
+def test_malformed_tracker_success_returns_empty_offer(
+    monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    """A bad tracker success body cannot break the check-in or advertise an update."""
+    from fastapi import FastAPI, Response
+    from preloop.api.middleware.cli_checkin import CliCheckinReleaseMiddleware
+
+    app = FastAPI()
+    app.add_middleware(CliCheckinReleaseMiddleware)
+    lookup = AsyncMock()
+    monkeypatch.setattr(
+        "preloop.api.middleware.cli_checkin.cli_release_version", lookup
+    )
+
+    @app.post("/api/v1/cli/version-check")
+    def tracker() -> Response:
+        return Response(body, media_type="text/plain")
+
+    response = TestClient(app).post("/api/v1/cli/version-check")
+    assert response.status_code == 200
+    assert response.json() == {"latest_version": ""}
+    assert response.headers["content-type"] == "application/json"
+    assert int(response.headers["content-length"]) == len(response.content)
+    lookup.assert_not_awaited()

@@ -36,10 +36,20 @@ class CliCheckinReleaseMiddleware:
             elif start is not None and message["type"] == "http.response.body":
                 body.extend(message.get("body", b""))
                 if not message.get("more_body"):
-                    payload = json.loads(body)
-                    payload["latest_version"] = await cli_release_version()
+                    try:
+                        payload = json.loads(body)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        payload = None
+                    if isinstance(payload, dict):
+                        payload["latest_version"] = await cli_release_version()
+                    else:
+                        payload = {"latest_version": ""}
                     encoded = json.dumps(payload, separators=(",", ":")).encode()
-                    MutableHeaders(scope=start)["content-length"] = str(len(encoded))
+                    headers = MutableHeaders(scope=start)
+                    headers["content-length"] = str(len(encoded))
+                    headers["content-type"] = "application/json"
+                    del headers["content-encoding"]
+                    del headers["etag"]
                     await send(start)
                     await send({"type": "http.response.body", "body": encoded})
             else:

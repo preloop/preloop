@@ -87,3 +87,24 @@ async def test_lookup_failure_offers_no_update(monkeypatch: pytest.MonkeyPatch) 
     assert await cli_releases.cli_release_version() == ""
     assert await cli_releases.cli_release_version(pre=True) == ""
     get.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_malformed_records_do_not_hide_complete_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Skip malformed records without turning a valid release page into a 500."""
+    page = [
+        None,
+        release("v4.0.0", tag_name=None),
+        release("v4.0.0", assets=None),
+        release("v4.0.0", assets=[None]),
+        release("v4.0.0", assets=[*ASSETS, {"state": "uploaded", "size": 100}]),
+        release("v4.0.0", assets=[*ASSETS[:-1], {**ASSETS[-1], "size": "123"}]),
+        release("v1.0.2"),
+    ]
+    response = httpx.Response(
+        200, json=page, request=httpx.Request("GET", "https://api.github.com")
+    )
+    monkeypatch.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=response))
+    assert await cli_releases.cli_release_version() == "1.0.2"

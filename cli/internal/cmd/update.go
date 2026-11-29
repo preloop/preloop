@@ -30,8 +30,9 @@ Existing runner services are always refreshed and restarted after an update.
 Interactive updates without --yes offer runner setup and discovered agent integration
 installation or reconciliation, including managed hooks and plugins.
 
-Version lookup uses the same check-in as 'preloop version --check' and is
-skipped when PRELOOP_DISABLE_TELEMETRY is set.`,
+The default lookup uses the same check-in as 'preloop version --check'.
+--pre and --version query the public release endpoint directly.
+PRELOOP_DISABLE_TELEMETRY skips version lookup for all three modes.`,
 	RunE: runUpdate,
 }
 

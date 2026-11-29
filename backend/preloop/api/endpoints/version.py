@@ -109,7 +109,7 @@ async def get_version_info(
     ] = None,
     db: Session = Depends(get_db_session),  # Use synchronous Session type hint
     # Removed token dependency: token: Optional[str] = Depends(oauth2_scheme),
-):
+) -> VersionInfo:
     """
     Returns the server version information and logs the client version.
 
