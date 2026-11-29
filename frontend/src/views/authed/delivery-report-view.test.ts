@@ -120,6 +120,33 @@ describe('delivery-report-view', () => {
     ).to.equal('/console/flows/executions/new-run');
   });
 
+  it('fetches a configured reviewer week with the pinned cutoff as the reader', async () => {
+    const ref = {
+      project_id: 'project-1',
+      reviewer_flow_id: 'reviewer-1',
+      as_of: '2025-02-10T00:00:00Z',
+    };
+    payload.report.reviewer_week = ref;
+    const el = await mount();
+    const blob = sinon.stub(URL, 'createObjectURL').returns('blob:assessment');
+    sinon.stub(HTMLAnchorElement.prototype, 'click');
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="reviewer-week"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(() => blob.calledOnce);
+    const request = fetchStub
+      .getCalls()
+      .find((call) => String(call.args[0]).includes('/reviewer-week?'))!;
+    const url = new URL(String(request.args[0]), window.location.origin);
+    expect(url.pathname).to.equal('/api/v1/projects/project-1/reviewer-week');
+    expect(url.searchParams.get('reviewer_flow_id')).to.equal(
+      ref.reviewer_flow_id
+    );
+    expect(url.searchParams.get('as_of')).to.equal(ref.as_of);
+  });
+
   it('does not offer a rerun when the policy permits no connected project', async () => {
     payload.rerun_projects = [];
     const el = await mount();

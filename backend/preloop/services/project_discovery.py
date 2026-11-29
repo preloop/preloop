@@ -49,7 +49,7 @@ def _path(value: object) -> str | None:
     return path
 
 
-def _host(value: object) -> str | None:
+def repository_web_host(value: object) -> str | None:
     """Read a host or tracker URL without leaking URL credentials or guessing ports."""
     if not isinstance(value, str) or not value:
         return None
@@ -84,7 +84,9 @@ class _Catalog:
         for p in projects:
             tracker = p.organization.tracker
             path = _path(p.slug) if tracker.tracker_type in _DEFAULT_HOST else None
-            host = _host(tracker.url or _DEFAULT_HOST.get(tracker.tracker_type))
+            host = repository_web_host(
+                tracker.url or _DEFAULT_HOST.get(tracker.tracker_type)
+            )
             self.hosts[p.id] = host
             self.trackers[p.id] = str(tracker.id)
             self.projects[p.id] = ProjectDiscoveryCandidate(
@@ -269,7 +271,11 @@ def discover_projects(
         )
     for merge in merges[:cap]:
         parsed = parse_pr_key(merge.pr_key)
-        if parsed and (path := _path(parsed[0])) and (host := _host(merge.pr_key)):
+        if (
+            parsed
+            and (path := _path(parsed[0]))
+            and (host := repository_web_host(merge.pr_key))
+        ):
             candidate = catalog.repository(path, host)
             if candidate.project_id or candidate.possible_project_ids:
                 record(
@@ -292,7 +298,9 @@ def discover_projects(
         if kind not in ("issue", "pull_request"):
             continue
         candidate = catalog.repository(
-            path, _host(ref.get("host")), session_id=call.runtime_session_id
+            path,
+            repository_web_host(ref.get("host")),
+            session_id=call.runtime_session_id,
         )
         number = ref.get("ref")
         key = f"activity:{call.id}"
