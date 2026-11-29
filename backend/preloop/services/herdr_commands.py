@@ -22,6 +22,9 @@ MAX_PROMPT_BYTES = 16 * 1024
 REASONS = {
     "device_busy": "The device is busy. Try again after the current command finishes.",
     "command_conflict": "The command identity conflicts with a prior request. Send a new command.",
+    "server_not_running": "The local herdr server is not running.",
+    "launch_failed": "Herdr could not start. Check the local installation.",
+    "invalid_arguments": "Herdr rejected the prompt arguments before submission.",
     "invalid_command": "The device rejected an invalid command envelope.",
     "command_expired": "The command expired before device submission.",
     "journal_unavailable": "The device could not safely record this command. Check its local storage.",
@@ -36,7 +39,7 @@ REASONS = {
     "session_changed": "The pane identity changed. Select the current session before prompting.",
     "note_required": "The agent is working. Send a note through Talk instead.",
     "agent_not_ready": "The agent is not ready for interactive input. Check the pane locally.",
-    "invalid_prompt": "The prompt is empty or exceeds the 16 KiB limit.",
+    "invalid_prompt": "Use nonempty text under 16 KiB that herdr can accept as a literal prompt.",
     "invalid_target": "The terminal session identity is not valid.",
     "herdr_protocol_unsupported": "Update the adapter to support this herdr protocol.",
     "snapshot_unavailable": "The device could not verify the pane. Check herdr locally.",

@@ -142,6 +142,7 @@ def test_route_and_dispatch_fail_closed(
     if guard == "blocked":
         location["state"] = "blocked"
     if guard == "closed":
+        data["session"].turn_state = "working"
         location["pane_closed_at"] = datetime.now(UTC).isoformat()
     if guard == "other_device":
         location["device_id"] = "b" * 64
@@ -487,6 +488,7 @@ def test_control_schema_and_operator_note_share_refusals(
     if guard == "blocked":
         location["state"] = "blocked"
     if guard == "closed":
+        data["session"].turn_state = "working"
         location["pane_closed_at"] = datetime.now(UTC).isoformat()
     if guard == "working":
         data["session"].turn_state = "working"
@@ -503,6 +505,9 @@ def test_control_schema_and_operator_note_share_refusals(
         db=db_session,
     )
     assert control.mode == "note"
+    if guard in {"closed", "disabled"}:
+        assert guard in control.reason.lower()
+        assert control.delivery_preview.state == "unavailable"
     kwargs = {
         "request": Request({"type": "http", "headers": []}),
         "payload": OperatorNoteCreate(

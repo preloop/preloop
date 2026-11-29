@@ -132,6 +132,8 @@ def authorize(
         if user is None or not user.is_active:
             return None
     if claim:
+        agent.control_reachable_session_ids = None
+        agent.control_session_mode = None
         agent.control_connection_id = uuid.UUID(connection.connection_id)
         agent.runtime_session_id = uuid.UUID(connection.runtime_session_id)
         db.flush()

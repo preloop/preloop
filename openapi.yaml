@@ -5551,6 +5551,7 @@ paths:
           anyOf:
           - type: string
             minLength: 1
+            maxLength: 512
           - type: 'null'
           title: Query
       - name: session_source_type
@@ -25332,6 +25333,7 @@ paths:
         required: true
         schema:
           type: string
+          format: uuid
           title: Agent Id
       responses:
         '200':
@@ -33174,6 +33176,12 @@ components:
           - type: 'null'
           title: Source
           description: Agent adapter, e.g. 'claude_code'
+        cwd:
+          anyOf:
+          - type: string
+            maxLength: 4096
+          - type: 'null'
+          title: Cwd
         subagent_role:
           anyOf:
           - type: string
@@ -40887,6 +40895,25 @@ components:
       - type
       title: DefaultBranchCiCheck
       description: The combined check state of a branch head.
+    DeliveryPreview:
+      properties:
+        state:
+          type: string
+          enum:
+          - delivered_now
+          - next_step
+          - resumes_session
+          - unavailable
+          title: State
+        description:
+          type: string
+          title: Description
+      type: object
+      required:
+      - state
+      - description
+      title: DeliveryPreview
+      description: Describe how the next line will reach the selected session.
     DeliveryReportActionRequest:
       properties:
         kind:
@@ -50120,7 +50147,9 @@ components:
         status:
           anyOf:
           - type: string
-            const: herdr_protocol_unsupported
+            enum:
+            - herdr_protocol_unsupported
+            - snapshot_unavailable
           - type: 'null'
           title: Status
         agents:
@@ -60283,6 +60312,8 @@ components:
           type: string
           format: uuid
           title: Runtime Session Id
+        delivery_preview:
+          $ref: '#/components/schemas/DeliveryPreview'
         mode:
           type: string
           enum:
@@ -60346,6 +60377,7 @@ components:
       type: object
       required:
       - runtime_session_id
+      - delivery_preview
       - mode
       title: RuntimeSessionControlResponse
       description: 'Whether a line typed on an attached session starts a new turn
@@ -67245,7 +67277,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

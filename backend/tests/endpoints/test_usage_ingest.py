@@ -1279,6 +1279,7 @@ class TestRuntimeSessions:
             "thread-01a054f7",
             "codex:thread-01a054f7:session_meta",
             10,
+            metadata={"start_directory": "/work/example"},
             model="gpt-5",
         )
         usage = self._lifecycle(
@@ -1300,6 +1301,7 @@ class TestRuntimeSessions:
             db_session, test_user.account_id, "thread-01a054f7", source="codex"
         )
         assert session is not None
+        assert session.start_directory == "/work/example"
         assert session.runtime_principal_id == agent.session_source_id
         rows = (
             db_session.query(ApiUsage)

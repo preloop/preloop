@@ -560,7 +560,8 @@ agent, attaching its current session or waiting for the next. See
 [Attaching to a session from the terminal](sessions-attach.md).
 
 `sessions search` ranks session content by relevance with the same server
-query the console uses; `preloop sessions search --help` lists its flags.
+query the console uses. A hexadecimal session ID prefix of at least four
+characters puts matching sessions before content mentions.
 
 ## Artifacts
 

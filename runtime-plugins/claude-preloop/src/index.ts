@@ -296,6 +296,7 @@ export class PreloopClaudeSidecar {
             tool_approval: true,
           },
           session_mode: this.currentMode(),
+          owned_session_ids: this.sessions?.ownedSessionIds() ?? [],
           reachable_session_ids: this.reachableSessionIds(),
           queued_count: 0,
           runtime_principal_id: config.runtime_principal_id,

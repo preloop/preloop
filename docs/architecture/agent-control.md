@@ -471,17 +471,18 @@ inside the resident runner. Local `observe` and `prompt` permissions are separat
 and default to false. The server cannot grant either permission. No additional
 daemon or credential is required. The runner's authenticated inventory channel
 carries changes from protocol 22 snapshots on its normal heartbeat. Snapshot
-polls are spaced at least five seconds apart. Unknown protocol versions fail
-closed and report `herdr_protocol_unsupported` once; an absent executable is
-silent. Failed snapshots do not mean that every pane closed.
+polls are spaced at least five seconds apart unless the switches change. The
+next report carries changed permissions even if the snapshot fails. A failed
+snapshot preserves the last observed panes and prevents prompt dispatch.
 
 A terminal location belongs to an existing runtime session and contains device,
 workspace, tab, and pane identity, display labels, observed state, and closure
 time. Matching requires account, device, normalized harness kind, and native
 session identity. A foreign or ambiguous match cannot attach a pane to a session.
 Unmatched panes remain unmanaged inventory entries without session content.
-Closing or replacing a pane retires its old location on reconciliation. Active
-Preloop turns and pending approvals take precedence over terminal observations.
+Closing or replacing a pane retires its old location on reconciliation. A closed
+pane displays as closed even when its last turn was working. Pending approvals
+remain available in the session record.
 Display labels are untrusted, length-limited text, and location data follows the
 session's retention.
 
@@ -537,7 +538,7 @@ principal/native source key as the session-start hook and gateway, then records
 that command, its progress and its result on that one runtime session. Replayed
 results also carry the identity so a reconnect can recover a missed start frame.
 
-Session-targeted prompts and operator notes use the same server decision: an
+Session-targeted prompts and operator notes use the same routing decision. A
 sidecar-owned active turn receives a user prompt. Claude streams it into the
 running query with `priority: "next"`, preserving active work. The SDK consumes
 it after current tools finish, or starts the next turn if the current turn ends
@@ -557,8 +558,7 @@ recent directories and a typed path. Checkout identities come from native cwd
 history, hook repository observations and runner authorized directories, matched
 by tracker host and repository path. Selection never clones a repository. The
 sidecar expands `~` on its host and validates real paths against its configured
-workspace and existing runner authorizations. Without a selection or recorded
-or configured default, Talk asks for a directory rather than using home. The
+workspace and existing runner authorizations. A plain start can use the sidecar's configured workspace. An explicit directory requires directory support. The
 session header and `preloop sessions list --wide` / `--json` expose the native
 harness id, original directory and shell-quoted resume command. Existing rows
 with no recorded launch directory do not invent one from a later cwd.
@@ -574,9 +574,10 @@ Native sidecars announce their plugin version, `start_directory`,
 `command_session`, `followup_prompts` and `prompt_delivery` capabilities. The
 server stores these in the existing enrollment validation record with the
 connection generation. An older replacement cannot inherit them. The picker
-checks capabilities before a new send, and the server rejects unsupported
-requests before socket delivery. Capabilities are authoritative; a CLI version
-alone does not prove which npm sidecar is running.
+offers directories from the connected process. A plain start also works with
+older sidecars. If that sidecar completes the command without reporting its
+session ID, select the session with `/resume` to continue. A feature-specific
+refusal includes the install command and the reported restart impact.
 
 The Claude implementation uses Agent SDK 0.3.296 streaming input and result UUIDs;
 see [streaming input](https://platform.claude.com/docs/en/agent-sdk/streaming-vs-single-mode)

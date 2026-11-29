@@ -30,7 +30,7 @@ from preloop.models.crud import (
     crud_managed_agent_enrollment,
     crud_runtime_session,
 )
-from preloop.schemas.agent_control import AgentControlEnvelope
+from preloop.schemas.agent_control import AgentControlEnvelope, DeliveryPreview
 
 logger = logging.getLogger(__name__)
 
@@ -589,6 +589,47 @@ class SessionControlMode:
     send_path: Optional[str] = None
     herdr_target: Optional[dict[str, str]] = None
 
+    def preview(self, session: Any) -> DeliveryPreview:
+        """Describe the same route used when the operator sends a line."""
+        if self.mode == "command":
+            if self.reason_code == "runner_away":
+                return DeliveryPreview(
+                    state="resumes_session",
+                    description=self.reason
+                    or "The runner resumes this session when it reconnects",
+                )
+            if (
+                session.session_source_type in {"claude_code", "codex"}
+                and self.herdr_target is None
+                and (
+                    session.ended_at is not None
+                    or getattr(session, "turn_state", None)
+                    not in {"working", "waiting_for_approval"}
+                )
+            ):
+                return DeliveryPreview(
+                    state="resumes_session",
+                    description="Resumes this session with your prompt",
+                )
+            return DeliveryPreview(
+                state="delivered_now", description="Sends a prompt to this session"
+            )
+        if (
+            self.reason_code in {"turn_in_progress", "terminal_session", "not_managed"}
+            or (
+                session.session_source_type not in {"claude_code", "codex"}
+                and self.reason_code != "session_ended"
+            )
+        ) and getattr(session, "control_owned", None) is not True:
+            return DeliveryPreview(
+                state="next_step",
+                description=self.reason or "Delivered at the agent's next step",
+            )
+        return DeliveryPreview(
+            state="unavailable",
+            description=self.reason or "This session is unavailable",
+        )
+
     @property
     def delivery(self) -> str:
         """``turn`` when a line starts an agent turn, ``note`` otherwise."""
@@ -643,8 +684,34 @@ def native_session_id(session: Any) -> Optional[str]:
     if session.session_reference == COMMAND_HISTORY_SESSION_REFERENCE:
         return None
     if session.session_source_type in {"claude_code", "codex"}:
-        return source.split(":", 1)[-1] or None
+        from preloop.services.agent_session_headers import harness_resume_id
+
+        return harness_resume_id(
+            session.session_source_type,
+            source,
+            getattr(session, "runtime_principal_id", None),
+        )
     return source or None
+
+
+def sidecar_owns_live_session(db: Session, agent: Any, session: Any) -> bool:
+    """Recognize a current SDK session, including rows created before ownership hooks."""
+    reachable = getattr(agent, "control_reachable_session_ids", None)
+    if (
+        getattr(session, "control_owned", None) is False
+        or getattr(session, "ended_at", None) is not None
+        or getattr(agent, "control_session_mode", None) != "remote"
+        or not isinstance(reachable, list)
+    ):
+        return False
+    native = native_session_id(session)
+    if not native or native not in reachable:
+        return False
+    if getattr(session, "control_owned", None) is True:
+        return True
+    from preloop.services.talk_capabilities import sidecar_features
+
+    return native in (sidecar_features(db, agent).get("owned_session_ids") or [])
 
 
 def session_reachable_by_control(agent: Any, session: Any) -> bool:
@@ -844,12 +911,22 @@ def resolve_session_control_mode(
     if session.session_source_type == RUNNER_SESSION_SOURCE_TYPE:
         return _runner_session_control_mode(db, account_id=account_id, session=session)
     agent = session_managed_agent(db, account_id=account_id, session=session)
+    location = getattr(session, "terminal_location", None) or {}
+    live_owner = sidecar_owns_live_session(db, agent, session)
+    owned = live_owner or getattr(session, "control_owned", None)
+    if (
+        location.get("multiplexer") == "herdr"
+        and (location.get("pane_closed_at") or location.get("state") == "closed")
+        and not live_owner
+    ):
+        return SessionControlMode(
+            "note", "herdr_unavailable", "The herdr pane has closed.", agent
+        )
     ownership_unavailable = None
     if (
         session.session_source_type in {"claude_code", "codex"}
         and session.ended_at is None
     ):
-        owned = getattr(session, "control_owned", None)
         if owned is False:
             ownership_unavailable = SessionControlMode(
                 "note", TERMINAL_SESSION_REASON_CODE, TERMINAL_SESSION_REASON, agent
@@ -886,11 +963,15 @@ def resolve_session_control_mode(
     if ownership_unavailable is not None and location.get("multiplexer") != "herdr":
         return ownership_unavailable
     if agent is None:
+        if session.session_source_type in {"claude_code", "codex"}:
+            return SessionControlMode(
+                "note",
+                "session_unavailable",
+                "No managed agent can resume this session.",
+            )
         return SessionControlMode(
             "note",
-            "session_unavailable"
-            if session.session_source_type in {"claude_code", "codex"}
-            else "not_managed",
+            "not_managed",
             "this session is governed through hooks or the gateway, not run by "
             "an Agent Control agent; a line is a note read at its next tool or "
             "model call",
@@ -898,7 +979,7 @@ def resolve_session_control_mode(
     if (
         session.session_source_type in {"claude_code", "codex"}
         and session.ended_at is None
-        and getattr(session, "control_owned", None) is not True
+        and owned is not True
         and getattr(session, "turn_state", None) in {"working", "waiting_for_approval"}
     ):
         return SessionControlMode(
@@ -927,10 +1008,7 @@ def resolve_session_control_mode(
         unavailable = SessionControlMode(
             "note",
             "no_control_plugin",
-            f"{name} is governed through hooks or the gateway and has no "
-            "verified Agent Control plugin; a line is a note read at its next "
-            "tool or model call ('preloop agents install-plugin' adds command "
-            "mode)",
+            f"{name} has no verified Agent Control plugin. Run preloop agents install-plugin to configure it.",
             agent,
         )
     elif agent.runtime_session_id is None or not control_heartbeat_is_fresh(
@@ -941,18 +1019,27 @@ def resolve_session_control_mode(
             "note",
             "control_offline",
             f"{name} has no live Agent Control connection (no heartbeat in the "
-            f"last {seconds}s); a line is a note until it reconnects",
+            f"last {seconds}s). Reconnect the sidecar to send a prompt.",
             agent,
         )
     elif not session_reachable_by_control(agent, session):
+        if owned is True:
+            return SessionControlMode(
+                "note",
+                "session_unavailable",
+                "No resumable harness session id was reported.",
+                agent,
+            )
         unavailable = SessionControlMode(
             "note",
             TERMINAL_SESSION_REASON_CODE,
             TERMINAL_SESSION_REASON,
             agent,
         )
-    elif session.session_source_type in {"claude_code", "codex"} and not getattr(
-        session, "start_directory", None
+    elif (
+        not live_owner
+        and session.session_source_type in {"claude_code", "codex"}
+        and not getattr(session, "start_directory", None)
     ):
         unavailable = SessionControlMode(
             "note",
@@ -963,7 +1050,8 @@ def resolve_session_control_mode(
     else:
         if (
             session.session_source_type in {"claude_code", "codex"}
-            and getattr(session, "control_owned", None) is True
+            and owned is True
+            and not live_owner
             and getattr(session, "turn_state", None)
             in {"working", "waiting_for_approval"}
         ):
@@ -982,16 +1070,20 @@ def resolve_session_control_mode(
         if (
             getattr(session, "turn_state", None) in {"working", "waiting_for_approval"}
             and session.ended_at is None
-            and getattr(session, "control_owned", None) is not True
+            and owned is not True
         ):
             return SessionControlMode(
                 "note", "turn_in_progress", "Delivers at the agent's next step", agent
             )
         return SessionControlMode("command", None, None, agent)
+    if owned is True:
+        return unavailable
     # One additional delivery rung, only after sidecar resume was unavailable.
-    from preloop.models.crud.herdr_command import eligible_target
+    from preloop.models.crud.herdr_command import assess_target
 
-    target = eligible_target(db, account_id=account_id, session=session, agent=agent)
+    target, pane_reason = assess_target(
+        db, account_id=account_id, session=session, agent=agent
+    )
     if target is not None:
         return SessionControlMode("command", None, None, agent, herdr_target=target)
     location = getattr(session, "terminal_location", None) or {}
@@ -1010,7 +1102,7 @@ def resolve_session_control_mode(
         return SessionControlMode(
             "note",
             "herdr_unavailable",
-            "The pane or device is unavailable for prompting. Check the pane and enable herdr prompting locally.",
+            pane_reason,
             agent,
         )
     return unavailable

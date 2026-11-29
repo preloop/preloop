@@ -89,18 +89,21 @@ describe('terminal session metadata', () => {
     expect(paneClosesActivity(row)).to.equal(false);
   });
 
-  it('ends inferred transcript activity for closed panes but preserves own signals', () => {
+  it('ends stale turn activity when the pane closes', () => {
     const closed = { terminal_location: { ...location, state: 'closed' } };
     expect(paneClosesActivity(session(closed))).to.equal(true);
     for (const turn_state of ['working', 'waiting_for_approval']) {
-      expect(session({ ...closed, turn_state }).status).to.equal('active_now');
+      expect(session({ ...closed, turn_state }).status).to.equal('ended');
+      expect(
+        terminalSessionChip(session({ ...closed, turn_state })).label
+      ).to.contain('Pane closed');
       expect(paneClosesActivity(session({ ...closed, turn_state }))).to.equal(
-        false
+        true
       );
     }
     expect(
       paneClosesActivity(session({ ...closed, pending_approval_count: 1 }))
-    ).to.equal(false);
+    ).to.equal(true);
   });
 
   it('renders untrusted labels as bounded text in one chip', async () => {

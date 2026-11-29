@@ -1207,3 +1207,34 @@ def test_summary_row_to_schema_keeps_the_start_directory():
     )
     assert summary.start_directory == "/tmp/example"
     assert summary.cwd == "/tmp/later"
+
+
+def test_child_title_falls_back_to_first_prompt() -> None:
+    """A captured child prompt supplies a bounded display title."""
+    summary = RuntimeSessionExplorerService._summary_row_to_schema(
+        _make_summary_row(
+            parent_session_id="parent", title=None, first_prompt="Find\nthe example"
+        )
+    )
+    assert summary.title == "Find the example"
+
+
+def test_native_child_resume_identity() -> None:
+    """A Codex child thread has a native resume id. A Claude agent id names a part of its parent."""
+    codex = RuntimeSessionExplorerService._summary_row_to_schema(
+        _make_summary_row(
+            session_source_type="codex",
+            session_source_id="child-thread",
+            runtime_principal_id="device",
+            parent_session_id="parent",
+            start_directory="/work/example",
+        )
+    )
+    assert codex.resume_command == "cd /work/example && codex resume child-thread"
+    claude = codex.model_copy(
+        update={
+            "session_source_type": "claude_code",
+            "session_source_id": "device:parent:agent",
+        }
+    )
+    assert claude.resume_command is None

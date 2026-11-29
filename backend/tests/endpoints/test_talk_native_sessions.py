@@ -9,6 +9,9 @@ import pytest
 from sqlalchemy.orm import Session
 from fastapi.testclient import TestClient
 
+from preloop.api.endpoints.agent_control import _mark_control_verified_from_capabilities
+from preloop.models.crud.agent_control_connection import AgentControlConnectionContext
+from preloop.schemas.agent_control import AgentControlInboundEnvelope
 from preloop.models import models
 from preloop.models.crud import (
     crud_runtime_session,
@@ -491,12 +494,51 @@ def test_non_native_terminal_session_is_refused(
     send.assert_not_called()
 
 
+def report_owned(db: Session, agent: models.ManagedAgent, owned: list[str]) -> None:
+    """Deliver the ownership presence emitted by native sidecars."""
+    context = AgentControlConnectionContext(
+        account_id=str(agent.account_id),
+        managed_agent_id=str(agent.id),
+        runtime_session_id=str(agent.runtime_session_id),
+        session_source_type=agent.session_source_type,
+        session_source_id=agent.session_source_id,
+        managed_agent_session_source_type=agent.session_source_type,
+        managed_agent_session_source_id=agent.session_source_id,
+        agent_kind=agent.agent_kind,
+        connection_id=str(agent.control_connection_id),
+    )
+    _mark_control_verified_from_capabilities(
+        db,
+        context,
+        AgentControlInboundEnvelope(
+            type="presence", name="session_mode", payload={"owned_session_ids": owned}
+        ),
+    )
+
+
 def test_old_sidecar_start_directory_is_refused(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """A replaced old process must not start in an ignored directory."""
     agent, _ = native_session(client, db_session, test_user)
-    agent.control_connection_id = uuid4()
+    enrollment = crud_managed_agent_enrollment.get_latest_for_agent_by_type(
+        db_session,
+        account_id=str(agent.account_id),
+        agent_id=str(agent.id),
+        enrollment_type="cli_managed_config",
+    ) or crud_managed_agent_enrollment.get_latest_for_agent_by_type(
+        db_session,
+        account_id=str(agent.account_id),
+        agent_id=str(agent.id),
+        enrollment_type="runtime_plugin_control",
+    )
+    enrollment.validation_result = {
+        **enrollment.validation_result,
+        "talk_capabilities": {},
+    }
+    agent.control_session_mode = "remote"
+    agent.control_reachable_session_ids = ["first", "second", "local-launcher"]
+    report_owned(db_session, agent, ["first", "second"])
     db_session.commit()
     with patch(
         "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
@@ -512,6 +554,8 @@ def test_old_sidecar_start_directory_is_refused(
         )
     assert response.status_code == 409
     assert "working directories" in response.text
+    assert "Restarting will stop 2 owned sessions" in response.text
+    assert "npm ci" in response.text
     send.assert_not_called()
 
 
@@ -523,6 +567,7 @@ def test_start_options_exposes_current_sidecar_features(
     response = client.get(f"/api/v1/agents/{agent.id}/control/start-options")
     assert response.status_code == 200, response.text
     options = response.json()
+    assert "owned_session_ids" not in options
     assert options["capabilities"]["start_directory"] is True
     assert options["recent_directories"] == ["/tmp/example project"]
     assert options["projects"] == []
@@ -675,3 +720,87 @@ def test_expired_acknowledged_prompt_does_not_keep_session_working(
         completed=True,
     )
     assert session.turn_state == "your_turn"
+
+
+def test_legacy_plain_start_uses_sidecar_workspace(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A suggested recent directory is optional for a plain start."""
+    agent, _ = native_session(client, db_session, test_user)
+    agent.control_connection_id = uuid4()
+    db_session.commit()
+    with patch(
+        "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
+        new_callable=AsyncMock,
+        return_value=True,
+    ) as send:
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={"message": "Example task", "start_new_session": True},
+        )
+    assert response.status_code == 202, response.text
+    assert not send.call_args.kwargs["envelope"].payload.get("working_directory")
+
+
+@pytest.mark.parametrize(
+    "owned,state,expected",
+    [
+        (True, "working", "delivered_now"),
+        (True, "your_turn", "resumes_session"),
+        (False, "working", "next_step"),
+    ],
+)
+def test_session_delivery_preview(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    owned: bool,
+    state: str,
+    expected: str,
+) -> None:
+    """The preview describes the route the prompt endpoint will take."""
+    _, session = native_session(client, db_session, test_user)
+    session.turn_state, session.control_owned = state, owned
+    db_session.commit()
+    control = client.get(f"/api/v1/runtime-sessions/{session.id}/control").json()
+    assert control["delivery_preview"]["state"] == expected
+    assert control["delivery_preview"]["description"]
+
+
+def test_invalid_start_options_id(client: TestClient) -> None:
+    """Malformed ids fail at the path boundary."""
+    response = client.get("/api/v1/agents/abc/control/start-options")
+    assert response.status_code in (404, 422)
+
+
+def test_live_legacy_owner_receives_a_prompt(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """A sidecar's current ownership report supports sessions predating ownership hooks."""
+    agent, session = native_session(client, db_session, test_user)
+    agent.control_session_mode = "remote"
+    agent.control_reachable_session_ids = ["example-native"]
+    report_owned(db_session, agent, ["example-native"])
+    session.control_owned = None
+    session.start_directory = None
+    session.turn_state = "working"
+    db_session.commit()
+    with patch(
+        "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
+        new_callable=AsyncMock,
+        return_value=True,
+    ) as send:
+        control = client.get(f"/api/v1/runtime-sessions/{session.id}/control").json()
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={"message": "Continue", "target_session_id": str(session.id)},
+        )
+    assert control["delivery_preview"]["state"] == "delivered_now"
+    assert response.status_code == 202, response.text
+    assert response.json()["note_id"] is None
+    assert (
+        send.call_args.kwargs["envelope"].payload["session_source_id"]
+        == "example-native"
+    )

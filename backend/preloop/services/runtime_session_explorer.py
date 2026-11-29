@@ -529,14 +529,6 @@ class RuntimeSessionExplorerService:
         pending = {str(key): int(value or 0) for key, value in rows}
         for item in items:
             item.pending_approval_count = pending.get(item.id, 0)
-            if (
-                item.pending_approval_count
-                and item.terminal_location
-                and item.terminal_location.pane_closed_at
-                and item.ended_at is None
-            ):
-                item.is_active_now = True
-                item.activity_status = "active_now"
 
     def _attach_artifact_counts(
         self,
@@ -764,6 +756,12 @@ class RuntimeSessionExplorerService:
             limit=20,
         )
 
+        summary_row["first_prompt"] = session_discovery.opening_prompts(
+            self.db,
+            account_id=str(account.id),
+            session_ids=[runtime_session_id],
+            since=history_window.cutoff,
+        ).get(runtime_session_id)
         session = self._summary_row_to_schema(summary_row)
         self._attach_managed_agents(
             account=account, items=[session], session_ids=[runtime_session_id]
@@ -771,17 +769,9 @@ class RuntimeSessionExplorerService:
         self._attach_tool_call_counts(
             account=account, items=[session], session_ids=[runtime_session_id]
         )
-        # Same pending-approval normalization as the list, so a closed pane
-        # with a pending approval reads the same in both views.
         self._attach_pending_approval_counts(
             account=account, items=[session], session_ids=[runtime_session_id]
         )
-        session.first_prompt = session_discovery.opening_prompts(
-            self.db,
-            account_id=str(account.id),
-            session_ids=[session.id],
-            since=history_window.cutoff,
-        ).get(session.id)
         related, truncated = self.session_family(
             account=account,
             items=[session],
@@ -1339,6 +1329,8 @@ class RuntimeSessionExplorerService:
 
     @staticmethod
     def _summary_row_to_schema(row: dict) -> RuntimeSessionSummary:
+        from preloop.services.agent_session_lineage import title_from_prompt
+
         return RuntimeSessionSummary(
             id=row["id"],
             session_source_type=row["session_source_type"],
@@ -1352,7 +1344,12 @@ class RuntimeSessionExplorerService:
             runtime_principal_type=row["runtime_principal_type"],
             runtime_principal_id=row["runtime_principal_id"],
             runtime_principal_name=row["runtime_principal_name"],
-            title=row.get("title"),
+            title=row.get("title")
+            or (
+                title_from_prompt(row.get("first_prompt"))
+                if row.get("parent_session_id")
+                else None
+            ),
             first_prompt=row.get("first_prompt"),
             summary=row.get("summary"),
             summary_updated_at=row.get("summary_updated_at"),

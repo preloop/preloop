@@ -457,7 +457,9 @@ def authenticate_runtime_bearer_token(
             runtime_principal_id=principal.get("id"),
             runtime_principal_name=principal.get("name"),
             started_at=now,
-            last_activity_at=now,
+            last_activity_at=None
+            if managed_agent.session_source_type in {"claude_code", "codex"}
+            else now,
             reopen_if_ended=True,
         )
         session.commit()

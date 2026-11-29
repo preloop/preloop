@@ -53,7 +53,11 @@ func init() {
 	group.AddCommand(statusCmd)
 	for _, action := range []string{"enable", "disable"} {
 		action := action
-		c := &cobra.Command{Use: action, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		help := "Choose --observe and/or --prompt. Enable --observe to report pane locations and --prompt to allow prompts to idle panes."
+		if action == "disable" {
+			help = "Disable --observe or --prompt individually, or omit both flags to disable both."
+		}
+		c := &cobra.Command{Use: action, Short: strings.ToUpper(action[:1]) + action[1:] + " local herdr observation or prompting", Long: help, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 			observe, _ := cmd.Flags().GetBool("observe")
 			prompt, _ := cmd.Flags().GetBool("prompt")
 			if action == "enable" && !observe && !prompt {
@@ -127,6 +131,7 @@ type herdrPublisher struct {
 	mu          sync.Mutex
 	lastPoll    time.Time
 	last        string
+	settings    herdr.Settings
 	unsupported bool
 	ever        bool
 }
@@ -144,7 +149,8 @@ func (p *herdrPublisher) addToHeartbeat(msg map[string]any) {
 	if e != nil {
 		return
 	}
-	if time.Since(p.lastPoll) < herdr.MinPollInterval {
+	changed := s != p.settings
+	if !changed && time.Since(p.lastPoll) < herdr.MinPollInterval {
 		return
 	}
 	p.lastPoll = time.Now()
@@ -152,13 +158,17 @@ func (p *herdrPublisher) addToHeartbeat(msg map[string]any) {
 	if s.Observe {
 		r, e = herdr.Snapshot(context.Background())
 		if errors.Is(e, herdr.ErrUnsupported) {
-			if p.unsupported {
+			if p.unsupported && !changed {
 				return
 			}
 			p.unsupported = true
 			r.Status = herdr.ErrUnsupported.Error()
 		} else if e != nil {
-			return
+			if !changed {
+				return
+			}
+			r = herdr.Report{Status: "snapshot_unavailable", Agents: []herdr.Agent{}}
+			p.unsupported = false
 		} else {
 			// Re-arm so the next downgrade is reported again.
 			p.unsupported = false
@@ -176,6 +186,7 @@ func (p *herdrPublisher) addToHeartbeat(msg map[string]any) {
 	if e != nil || string(b) == p.last {
 		return
 	}
+	p.settings = s
 	p.last = string(b)
 	p.ever = true
 	r.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
