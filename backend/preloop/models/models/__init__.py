@@ -182,6 +182,7 @@ from .runtime_session_optimization_result import RuntimeSessionOptimizationResul
 from .runtime_session_replay_run import RuntimeSessionReplayRun
 from .secret_reference import SecretReference
 from .subscription_quota import SubscriptionQuota
+from .work_rule import WorkRule
 from .session_embedding_setting import SessionEmbeddingSetting
 from .delivery_report_policy import DeliveryReportPolicySetting
 from .session_search_backfill_state import SessionSearchBackfillState
@@ -304,6 +305,7 @@ __all__ = [
     "Account",
     "AccountHalt",
     "SubscriptionQuota",
+    "WorkRule",
     "HALT_SCOPES",
     "AgentControlCommand",
     "Tracker",

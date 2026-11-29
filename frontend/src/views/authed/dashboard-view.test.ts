@@ -12,6 +12,15 @@ import { invalidateApiCaches } from '../../api';
 import './dashboard-control-plane-view';
 import type { DashboardView } from './dashboard-control-plane-view';
 
+/**
+ * Reads the Overview bands make for themselves (Pulse, Work delivered and
+ * the Fleet health strip's extension counts), like the Activity feed's own.
+ */
+const bandOwned = (url: string): boolean =>
+  url.startsWith('/api/v1/overview/pulse') ||
+  url.startsWith('/api/v1/overview/work-delivered') ||
+  url.startsWith('/api/v1/agents/discovery-extensions/state-counts');
+
 describe('DashboardView', () => {
   let fetchStub: sinon.SinonStub;
   let connectStub: sinon.SinonStub;
@@ -639,6 +648,44 @@ describe('DashboardView', () => {
           return json(fleetResponse);
         }
 
+        if (url.startsWith('/api/v1/overview/pulse')) {
+          const start = Date.now() - 24 * 3600_000;
+          return json({
+            window: '1d',
+            since: new Date(start).toISOString(),
+            until: new Date(start + 24 * 3600_000).toISOString(),
+            bucket_seconds: 3600,
+            buckets: Array.from({ length: 24 }, (_, i) => ({
+              start: new Date(start + i * 3600_000).toISOString(),
+              activity: i,
+              failures: i % 5 === 0 ? 1 : 0,
+            })),
+            markers: [],
+            elapsed_ms: 1,
+          });
+        }
+
+        if (url.startsWith('/api/v1/overview/work-delivered')) {
+          const start = Date.now() - 24 * 3600_000;
+          return json({
+            window: '1d',
+            since: new Date(start).toISOString(),
+            until: new Date(start + 24 * 3600_000).toISOString(),
+            bucket_seconds: 3600,
+            rules: [],
+            totals: [
+              { kind: 'pull_request_merged', label: 'PRs merged', count: 1 },
+            ],
+            buckets: Array.from({ length: 24 }, (_, i) => ({
+              start: new Date(start + i * 3600_000).toISOString(),
+              counts: i === 23 ? { pull_request_merged: 1 } : {},
+            })),
+            items: [],
+            truncated: false,
+            elapsed_ms: 1,
+          });
+        }
+
         return json({ detail: `Unhandled ${url}` });
       });
 
@@ -822,8 +869,14 @@ describe('DashboardView', () => {
     ).to.equal(2);
     // One list of agents for the whole load: the attention rules are handed
     // the list the fold already fetched.
+    // The Fleet health strip reads the Compliance page's extension counts
+    // (/agents/discovery-extensions/state-counts); that is not an agent list.
     expect(
-      urls.filter((url) => url.startsWith('/api/v1/agents')).length
+      urls.filter(
+        (url) =>
+          url.startsWith('/api/v1/agents') &&
+          !url.startsWith('/api/v1/agents/discovery-extensions')
+      ).length
     ).to.equal(1);
     expect(urls.some((url) => url === '/api/v1/auth/api-usage')).to.be.false;
     // One people list for the page and the activity feed: the feed waits for
@@ -2123,49 +2176,37 @@ describe('DashboardView', () => {
     });
 
     for (const width of [1280, 1440, 1920]) {
-      it(`keeps the Inventory under the Gateway at ${width}px`, async () => {
+      it(`stacks the bands with no card spanning rows at ${width}px`, async () => {
         await setViewport({ width, height: 900 });
         try {
           meSuperuser = true;
           const element = await mountLoaded();
           const root = element.shadowRoot!;
-          const inventory = () =>
-            root.querySelector('inventory-card') as HTMLElement;
-          const original = inventory();
-          const side = root.querySelector('.side-column') as HTMLElement;
-          // Prod's Activity feed is far taller than the Gateway card. A
-          // spanning column that tall stretched row 1 and opened a gap
-          // above the Inventory, then pushed it below the column in Map.
-          side.style.minHeight = '2400px';
-          const gateway = root.querySelector('.main-column')!
-            .firstElementChild as HTMLElement;
-          // The card is the table, always: the map opens full screen.
-          expect(inventory().shadowRoot!.querySelector('[data-inventory-view]'))
-            .to.not.exist;
-          const check = async (view: 'table') => {
-            await (inventory() as any).updateComplete;
-            await element.updateComplete;
-            await new Promise((r) => requestAnimationFrame(r));
-            const g = gateway.getBoundingClientRect();
-            const inv = inventory().getBoundingClientRect();
-            const s = side.getBoundingClientRect();
-            const gap = inv.top - g.bottom;
-            expect(gap, `${view}: gap under Gateway`).to.be.within(0, 32);
-            expect(inv.right, `${view}: left of the side column`).to.be.at.most(
-              s.left
-            );
-            expect(inv.top, `${view}: beside the side column`).to.be.below(
-              s.bottom
-            );
-            expect(inventory(), 'the card was not recreated').to.equal(
-              original
-            );
-          };
-          await check('table');
+          await new Promise((r) => requestAnimationFrame(r));
+          const top = (selector: string) =>
+            (
+              root.querySelector(selector) as HTMLElement
+            ).getBoundingClientRect();
+          const pulse = top('overview-pulse');
+          const usage = top('usage-card');
+          const work = top('overview-work');
+          const gateway = top('.gateway-card');
+          const inventory = top('inventory-card');
+          const feed = top('activity-feed');
+          // Pulse spans the page; Usage and Work delivered share one row in
+          // two equal columns; Gateway, Inventory and Activity follow.
+          expect(pulse.width).to.be.closeTo(gateway.width, 2);
+          expect(usage.top).to.be.at.least(pulse.bottom);
+          expect(work.top).to.be.closeTo(usage.top, 2);
+          expect(work.width).to.be.closeTo(usage.width, 2);
+          expect(gateway.top).to.be.at.least(
+            Math.max(usage.bottom, work.bottom)
+          );
+          expect(inventory.top).to.be.at.least(gateway.bottom);
+          expect(inventory.width).to.be.closeTo(gateway.width, 2);
+          expect(feed.top).to.be.at.least(inventory.bottom);
+          expect(root.querySelector('.side-column')).to.not.exist;
         } finally {
-          for (const key of Object.keys(localStorage))
-            if (key.startsWith('preloop:inventory:view:'))
-              localStorage.removeItem(key);
           await setViewport({ width: 800, height: 600 });
         }
       });
@@ -2238,7 +2279,7 @@ describe('DashboardView', () => {
       const inventory = element.shadowRoot?.querySelector(
         'inventory-card'
       ) as HTMLElement;
-      expect(strip.closest('.inventory-stack'), 'inventory area').to.exist;
+      expect(strip.closest('.dashboard-bands'), 'inventory area').to.exist;
       expect(strip.getBoundingClientRect().top).to.be.greaterThan(
         inventory.getBoundingClientRect().top
       );
@@ -2367,7 +2408,7 @@ describe('DashboardView', () => {
       ).to.not.exist;
     });
 
-    it('puts the Inventory under the Gateway card and the feed under Usage', async () => {
+    it('puts the Inventory under the Gateway card and Activity last', async () => {
       const element = await mountLoaded();
 
       const inventory = element.shadowRoot?.querySelector(
@@ -2379,16 +2420,12 @@ describe('DashboardView', () => {
       const gateway = element.shadowRoot?.querySelector(
         '.gateway-card'
       ) as HTMLElement;
-      const usage = element.shadowRoot?.querySelector(
-        'usage-card'
-      ) as HTMLElement;
 
-      expect(inventory.closest('.inventory-stack'), 'Inventory area').to.exist;
-      expect(feed.closest('.side-column'), 'Activity column').to.exist;
+      expect(inventory.closest('.dashboard-bands'), 'Inventory area').to.exist;
       expect(gateway.getBoundingClientRect().top).to.be.lessThan(
         inventory.getBoundingClientRect().top
       );
-      expect(usage.getBoundingClientRect().top).to.be.lessThan(
+      expect(inventory.getBoundingClientRect().top).to.be.lessThan(
         feed.getBoundingClientRect().top
       );
     });
@@ -3037,9 +3074,17 @@ describe('DashboardView', () => {
             !url.startsWith('/api/v1/audit-logs') &&
             !url.startsWith('/api/v1/teams') &&
             !url.startsWith('/api/v1/roles') &&
-            !url.startsWith('/api/v1/users')
+            !url.startsWith('/api/v1/users') &&
+            !bandOwned(url)
         );
       expect(pageUrls.length, pageUrls.join('\n')).to.equal(31);
+      // The bands are separate elements with one bounded read each.
+      expect(
+        fetchStub
+          .getCalls()
+          .map((c) => String(c.args[0]))
+          .filter(bandOwned)
+      ).to.have.length.at.most(3);
       expect(
         pageUrls.filter((url) =>
           url.startsWith('/api/v1/attention/extension-items')
@@ -3437,46 +3482,17 @@ describe('DashboardView', () => {
       expect(feed.budgetPolicies.length).to.equal(3);
     });
 
-    it('scrolls the side column with the page on a wide viewport', async () => {
+    it('caps the Activity card height and leaves scrolling to the page', async () => {
       await setViewport({ width: 1440, height: 900 });
       try {
         const element = await mountLoaded();
-        const side = element.shadowRoot?.querySelector(
-          '.side-column'
-        ) as HTMLElement;
         const feed = element.shadowRoot?.querySelector(
           'activity-feed'
         ) as HTMLElement & { updateComplete: Promise<unknown> };
         await feed.updateComplete;
-        const column = getComputedStyle(side);
-        // A sticky, viewport-capped rail hid Activity under Usage and did
-        // not move with the page scroll.
-        expect(column.position).to.equal('static');
-        expect(column.maxHeight).to.equal('none');
-        expect(column.overflowY).to.equal('visible');
         const list = feed.shadowRoot?.querySelector('.rows') as HTMLElement;
-        expect(getComputedStyle(list).maxHeight).to.equal('none');
-      } finally {
-        await setViewport({ width: 800, height: 600 });
-      }
-    });
-
-    it('keeps Activity in the page scroll on a short wide window', async () => {
-      // 1280x720 at 110% zoom, the window where a rail used to clip the feed.
-      await setViewport({ width: 1164, height: 655 });
-      try {
-        const element = await mountLoaded();
-        const side = element.shadowRoot?.querySelector(
-          '.side-column'
-        ) as HTMLElement;
-        const feed = element.shadowRoot?.querySelector(
-          'activity-feed'
-        ) as HTMLElement & { updateComplete: Promise<unknown> };
-        await feed.updateComplete;
-        expect(getComputedStyle(side).position).to.equal('static');
-        expect(getComputedStyle(side).maxHeight).to.equal('none');
-        const list = feed.shadowRoot?.querySelector('.rows') as HTMLElement;
-        expect(getComputedStyle(list).maxHeight).to.equal('none');
+        expect(getComputedStyle(list).maxHeight).to.equal('360px');
+        expect(element.shadowRoot?.querySelector('.side-column')).to.not.exist;
       } finally {
         await setViewport({ width: 800, height: 600 });
       }
@@ -3689,6 +3705,7 @@ describe('DashboardView', () => {
             !url.startsWith('/api/v1/teams') &&
             !url.startsWith('/api/v1/roles') &&
             !url.startsWith('/api/v1/ai-models') &&
+            !bandOwned(url) &&
             // Identity lists start with the fold but do not block it.
             !url.startsWith('/api/v1/flows/summary') &&
             url !== '/api/v1/flows' &&

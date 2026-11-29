@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON, DateTime
@@ -89,6 +89,13 @@ class Issue(Base):
         # deliveries upsert against this constraint (#1194).
         UniqueConstraint(
             "project_id", "external_id", name="uq_issue_project_external_id"
+        ),
+        # Work delivered reads issues updated in a window per tracker;
+        # created by migration 20270107_issue_upd_idx.
+        Index(
+            "ix_issue_tracker_updated_external",
+            "tracker_id",
+            text("last_updated_external DESC"),
         ),
     )
 

@@ -729,17 +729,15 @@ describe('pass 3 usage and hosts', () => {
     await inventory.updateComplete;
     expect(root(inventory).querySelector('[data-inventory-view]')).toBeNull();
     const gateway = root(dashboard)
-      .querySelector('.main-column')!
-      .getBoundingClientRect();
-    const side = root(dashboard)
-      .querySelector('.side-column')!
+      .querySelector('.gateway-card')!
       .getBoundingClientRect();
     const bounds = inventory.getBoundingClientRect();
-    // Under the Gateway, beside Usage and Activity: not a full-width row
-    // after the side column (founder, pass 4 item 1).
+    // Gateway and Inventory are full-width bands, Inventory right under the
+    // Gateway; no side column spans them (Overview option A bands).
     expect(bounds.top - gateway.bottom).toBeLessThanOrEqual(32);
-    expect(bounds.right).toBeLessThanOrEqual(side.left);
-    expect(bounds.top).toBeLessThan(side.bottom);
+    expect(bounds.top).toBeGreaterThanOrEqual(gateway.bottom);
+    expect(Math.abs(bounds.width - gateway.width)).toBeLessThanOrEqual(2);
+    expect(root(dashboard).querySelector('.side-column')).toBeNull();
     // The map is a full screen surface opened from the header, right side.
     const launcher: any = root(dashboard).querySelector('fleet-map-launcher');
     const updated = root(dashboard)

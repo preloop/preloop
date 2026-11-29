@@ -25,6 +25,12 @@ import '../../components/activity-feed.ts';
 import '../../components/fleet-map-launcher';
 import '../../components/inventory-card.ts';
 import '../../components/usage-card.ts';
+import '../../components/overview-pulse';
+import '../../components/overview-work';
+import '../../components/overview-fleet-health';
+import type { WaitingInputs } from '../../components/overview-fleet-health';
+import type { BandWindow } from '../../overview-bands-api';
+import { tightestBudget } from '../../utils/tightest-budget';
 import {
   DEFAULT_USAGE_RANGE,
   USAGE_RANGE_STORAGE_KEY,
@@ -133,6 +139,7 @@ import {
   osLabel,
   runnerStateChip,
   type DeviceFleetDevice,
+  type DeviceFleetPage,
 } from '../../device-fleet-api';
 import { userHref } from '../../utils/user-href';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -513,6 +520,8 @@ export class DashboardView extends AuthedElement {
   /** Device fleet rows for the Inventory, when this reader may see them. */
   @state() private fleetDevices: DeviceFleetDevice[] = [];
   @state() private fleetDevicesTotal = 0;
+  /** The fleet page as read, shared with the Fleet health strip. */
+  @state() private fleetPage: DeviceFleetPage | null = null;
   @state() private fetchingDevices = true;
   @state() private canViewFleet = false;
   /** The last fleet read failed; the tab says so instead of "0". */
@@ -585,6 +594,60 @@ export class DashboardView extends AuthedElement {
    * sessions and audit events sitting under the new range's label.
    */
   @state() private fetchingAuditTrail = false;
+  /** Window shared by Pulse and Work delivered, so their bars line up. */
+  @state() private bandWindow: BandWindow = '1d';
+  /** Bucket selected in either band; null shows the whole window. */
+  @state() private bandBucket: number | null = null;
+
+  private onBandWindowChange = (event: CustomEvent<BandWindow>): void => {
+    if (event.detail === this.bandWindow) return;
+    this.bandWindow = event.detail;
+    this.bandBucket = null;
+  };
+
+  private onBandBucketSelect = (event: CustomEvent<number | null>): void => {
+    this.bandBucket = event.detail;
+  };
+
+  private hostFleetMemo:
+    { view: boolean; page: DeviceFleetPage | null } | undefined;
+
+  /**
+   * The fleet read handed to Fleet health, one object per completed read so
+   * the strip does not reload on every render.
+   */
+  private get hostFleet():
+    { view: boolean; page: DeviceFleetPage | null } | undefined {
+    if (this.fetchingDevices) return undefined;
+    const memo = this.hostFleetMemo;
+    if (memo?.view !== this.canViewFleet || memo.page !== this.fleetPage)
+      this.hostFleetMemo = { view: this.canViewFleet, page: this.fleetPage };
+    return this.hostFleetMemo;
+  }
+
+  /** Open approvals, sessions waiting on a person and the tightest budget. */
+  private get waitingInputs(): WaitingInputs {
+    const pending = this.pendingApprovals.filter((a) =>
+      this.isUnexpiredPendingApproval(a)
+    );
+    const oldest = pending
+      .map((a) => a.requested_at)
+      .filter(Boolean)
+      .sort()[0];
+    const waiting = this.runtimeSessions.filter(
+      (session) =>
+        session.turn_state === 'waiting_for_approval' ||
+        (session.terminal_location?.state === 'blocked' &&
+          !session.terminal_location?.pane_closed_at)
+    ).length;
+    return {
+      approvals: this.fetchingApprovals
+        ? null
+        : { count: pending.length, oldestAt: oldest ?? null },
+      sessionsWaiting: this.fetchingRecentExecutions ? null : waiting,
+      budget: tightestBudget(this.budgetPolicies),
+    };
+  }
 
   private unsubscribeRealtime?: () => void;
   private refreshInFlight = false;
@@ -1236,53 +1299,41 @@ export class DashboardView extends AuthedElement {
         gap: var(--sl-spacing-medium);
       }
 
-      .main-column,
-      .side-column {
+      /* Bands, top to bottom: Pulse; Usage beside Work delivered; Fleet
+         health; then Gateway, Inventory and Activity at full width. No
+         card spans two rows, so nothing leaves a half-empty row beside it.
+         The shell's .main-content stays the only page scroller. */
+      .dashboard-bands {
+        display: flex;
+        flex-direction: column;
         gap: var(--sl-spacing-medium);
       }
-      /* Keep Inventory mounted while its view changes. Reparenting it
-         dropped its map, requests, selection and fullscreen host. */
-      .column-layout.dashboard {
+      .band-pair {
+        display: grid;
         grid-template-columns: minmax(0, 1fr);
+        gap: var(--sl-spacing-medium);
+        align-items: stretch;
       }
-      .dashboard > .main-column {
-        grid-column: 1;
-        grid-row: 1;
+      @media (min-width: 1024px) {
+        .band-pair {
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        }
       }
-      .dashboard > .inventory-stack {
-        grid-column: 1;
-        grid-row: 2;
+      .band-pair > * {
         min-width: 0;
       }
-      .dashboard > .side-column {
-        grid-column: 1;
-        grid-row: 3;
+      /* Exception cards share a row only when both have rows to show. */
+      .exception-cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+        gap: var(--sl-spacing-medium);
       }
-      @media (min-width: 1200px) {
-        /* Inventory sits under the main column (Gateway, and Next steps
-           when shown). Row 1 is sized by that
-           column alone and row 2 takes what the spanning
-           side column needs beyond it. With two auto rows the long Activity
-           feed stretched row 1 (a gap above Inventory), and a full-width
-           Map row pushed Inventory below the whole side column. */
-        .column-layout.dashboard {
-          grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-          grid-template-rows: auto 1fr;
-          align-items: start;
-        }
-        .dashboard > .side-column {
-          grid-column: 2;
-          grid-row: 1 / span 2;
-        }
+      .exception-cards:empty {
+        display: none;
       }
-
-      /* Usage and Activity sit beside the main column and scroll with it.
-         The shell's .main-content is the only page scroller. A sticky
-         viewport rail hid Activity under Usage and swallowed the wheel
-         that should move the page. The feed grows with its rows (thirty
-         in memory) so a wheel over the column reaches that same scroller. */
-      .column-layout.dashboard > .side-column > activity-feed {
-        --activity-feed-list-max-height: none;
+      /* Activity is a fixed-height card; its own footer links the Audit page. */
+      .dashboard-bands activity-feed {
+        --activity-feed-list-max-height: 360px;
       }
 
       .summary-grid,
@@ -3044,6 +3095,7 @@ export class DashboardView extends AuthedElement {
       this.canViewFleet = access.view;
       if (!access.view) return;
       const page = await getDeviceFleet();
+      this.fleetPage = page;
       this.fleetDevices = page.items || [];
       this.fleetDevicesTotal = page.total ?? this.fleetDevices.length;
       this.devicesUnavailable = false;
@@ -5013,18 +5065,30 @@ export class DashboardView extends AuthedElement {
         ${this.renderAttentionStrip()} ${this.renderWelcomeCard()}
       </div>
 
-      <div class="column-layout dashboard extra-wide">
-        <div class="main-column">
-          <div class="dashboard-stack">
-            ${this.renderGatewayCard()} ${this.renderNextStepsCard()}
-          </div>
+      <div class="dashboard-bands extra-wide">
+        <overview-pulse
+          .window=${this.bandWindow}
+          .selected=${this.bandBucket}
+          @band-window-change=${this.onBandWindowChange}
+          @band-bucket-select=${this.onBandBucketSelect}
+        ></overview-pulse>
+        <div class="band-pair">
+          ${this.renderUsageCard()}
+          <overview-work
+            .window=${this.bandWindow}
+            .selected=${this.bandBucket}
+            @band-window-change=${this.onBandWindowChange}
+            @band-bucket-select=${this.onBandBucketSelect}
+          ></overview-work>
         </div>
-
-        <div class="side-column">
-          ${this.renderUsageCard()} ${this.renderActivityFeed()}
-        </div>
-        <div class="dashboard-stack inventory-stack">
-          ${this.renderInventoryStack()}
+        <overview-fleet-health
+          fleet-from-host
+          .hostFleet=${this.hostFleet}
+          .waiting=${this.waitingInputs}
+        ></overview-fleet-health>
+        ${this.renderGatewayCard()} ${this.renderNextStepsCard()}
+        ${this.renderInventoryStack()}
+        ${this.renderActivityFeed()}
         </div>
         <mcp-setup-dialog
           ?open=${this.showSetupDialog}
@@ -5046,17 +5110,12 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
-  /**
-   * The Inventory, the audit trail line and the two exception cards, under
-   * the main column and beside Usage and Activity.
-   */
+  /** The Inventory, the audit trail line and the two exception cards. */
   private renderInventoryStack() {
     return html`
       ${this.renderInventoryCard()} ${this.renderAuditTrail()}
-      <div
-        style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--sl-spacing-medium);"
-      >
-        ${this.renderGatewayFailuresCard()} ${this.renderAuditExceptionsCard()}
+      <div class="exception-cards">
+        ${this.renderGatewayFailuresCard()}${this.renderAuditExceptionsCard()}
       </div>
     `;
   }

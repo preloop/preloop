@@ -99,6 +99,90 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/overview/pulse:
+    get:
+      tags:
+      - overview
+      summary: Read Overview Pulse
+      description: Activity and failures/denials per bucket, with first-seen markers.
+      operationId: read_overview_pulse_api_v1_overview_pulse_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: window
+        in: query
+        required: false
+        schema:
+          enum:
+          - 10m
+          - 1h
+          - 1d
+          - 7d
+          type: string
+          default: 1d
+          title: Window
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PulseResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/overview/work-delivered:
+    get:
+      tags:
+      - overview
+      summary: Read Overview Work Delivered
+      description: PRs, issues and artifacts delivered in the window, per work rule.
+      operationId: read_overview_work_delivered_api_v1_overview_work_delivered_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: window
+        in: query
+        required: false
+        schema:
+          enum:
+          - 10m
+          - 1h
+          - 1d
+          - 7d
+          type: string
+          default: 7d
+          title: Window
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkDeliveredResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/auth/register:
     post:
       tags:
@@ -57180,6 +57264,107 @@ components:
       - fetched_at
       title: PullRequestListResponse
       description: Paginated live list of open pull/merge requests.
+    PulseBucket:
+      properties:
+        start:
+          type: string
+          format: date-time
+          title: Start
+        activity:
+          type: integer
+          title: Activity
+        failures:
+          type: integer
+          title: Failures
+      type: object
+      required:
+      - start
+      - activity
+      - failures
+      title: PulseBucket
+      description: One bar of both histograms.
+    PulseMarker:
+      properties:
+        dimension:
+          type: string
+          enum:
+          - error_type
+          - agent
+          - device
+          - flow
+          title: Dimension
+        key:
+          type: string
+          title: Key
+        label:
+          type: string
+          title: Label
+        at:
+          type: string
+          format: date-time
+          title: At
+        bucket:
+          type: integer
+          title: Bucket
+        href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Href
+      type: object
+      required:
+      - dimension
+      - key
+      - label
+      - at
+      - bucket
+      title: PulseMarker
+      description: Something seen for the first time in the window.
+    PulseResponse:
+      properties:
+        window:
+          type: string
+          enum:
+          - 10m
+          - 1h
+          - 1d
+          - 7d
+          title: Window
+        since:
+          type: string
+          format: date-time
+          title: Since
+        until:
+          type: string
+          format: date-time
+          title: Until
+        bucket_seconds:
+          type: integer
+          title: Bucket Seconds
+        buckets:
+          items:
+            $ref: '#/components/schemas/PulseBucket'
+          type: array
+          title: Buckets
+        markers:
+          items:
+            $ref: '#/components/schemas/PulseMarker'
+          type: array
+          title: Markers
+        elapsed_ms:
+          type: number
+          title: Elapsed Ms
+      type: object
+      required:
+      - window
+      - since
+      - until
+      - bucket_seconds
+      - buckets
+      - markers
+      - elapsed_ms
+      title: PulseResponse
+      description: Activity and failures/denials on one time axis.
     QRCodeResponse:
       properties:
         token:
@@ -68469,6 +68654,84 @@ components:
       - at
       title: WeeklySchedule
       description: 'Friendly schedule form: run on selected weekdays at a fixed time.'
+    WorkBucket:
+      properties:
+        start:
+          type: string
+          format: date-time
+          title: Start
+        counts:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Counts
+      type: object
+      required:
+      - start
+      - counts
+      title: WorkBucket
+      description: 'One bar: counts per kind.'
+    WorkDeliveredResponse:
+      properties:
+        window:
+          type: string
+          enum:
+          - 10m
+          - 1h
+          - 1d
+          - 7d
+          title: Window
+        since:
+          type: string
+          format: date-time
+          title: Since
+        until:
+          type: string
+          format: date-time
+          title: Until
+        bucket_seconds:
+          type: integer
+          title: Bucket Seconds
+        rules:
+          items:
+            $ref: '#/components/schemas/WorkRuleOut'
+          type: array
+          title: Rules
+        totals:
+          items:
+            $ref: '#/components/schemas/WorkKindTotal'
+          type: array
+          title: Totals
+        buckets:
+          items:
+            $ref: '#/components/schemas/WorkBucket'
+          type: array
+          title: Buckets
+        items:
+          items:
+            $ref: '#/components/schemas/WorkItemOut'
+          type: array
+          title: Items
+        truncated:
+          type: boolean
+          title: Truncated
+        elapsed_ms:
+          type: number
+          title: Elapsed Ms
+      type: object
+      required:
+      - window
+      - since
+      - until
+      - bucket_seconds
+      - rules
+      - totals
+      - buckets
+      - items
+      - truncated
+      - elapsed_ms
+      title: WorkDeliveredResponse
+      description: Delivered work in the window.
     WorkItemCostReport:
       properties:
         period_start:
@@ -68596,6 +68859,59 @@ components:
       - kind
       title: WorkItemGroup
       description: An issue with the pull requests that implement or reference it.
+    WorkItemOut:
+      properties:
+        kind:
+          type: string
+          title: Kind
+        label:
+          type: string
+          title: Label
+        at:
+          type: string
+          format: date-time
+          title: At
+        bucket:
+          type: integer
+          title: Bucket
+        title:
+          type: string
+          title: Title
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+        sources:
+          items:
+            type: string
+          type: array
+          title: Sources
+        session_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Id
+        session_title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Title
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+      type: object
+      required:
+      - kind
+      - label
+      - at
+      - bucket
+      - title
+      - sources
+      title: WorkItemOut
+      description: One latest item.
     WorkItemRef:
       properties:
         kind:
@@ -68673,6 +68989,46 @@ components:
       - label
       title: WorkItemSlice
       description: One contributor dimension (agent, flow, model or user) of a group.
+    WorkKindTotal:
+      properties:
+        kind:
+          type: string
+          title: Kind
+        label:
+          type: string
+          title: Label
+        count:
+          type: integer
+          title: Count
+      type: object
+      required:
+      - kind
+      - label
+      - count
+      title: WorkKindTotal
+      description: Count of one kind in the window.
+    WorkRuleOut:
+      properties:
+        key:
+          type: string
+          title: Key
+        kind:
+          type: string
+          title: Kind
+        source:
+          type: string
+          title: Source
+        label:
+          type: string
+          title: Label
+      type: object
+      required:
+      - key
+      - kind
+      - source
+      - label
+      title: WorkRuleOut
+      description: A rule in effect.
     WorkspaceSeedInput:
       properties:
         path:
