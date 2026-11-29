@@ -277,27 +277,47 @@ func mountForPath(mounts []mountInfoEntry, path string) *mountInfoEntry {
 // filesystem; stripping them leaves the path the user knows.
 var hostPathPrefixes = []string{"/host_mnt", "/run/host_mark", "/run/desktop/mnt/host"}
 
+// hostMount reports whether mountinfo could describe a host-backed mount.
+func (m *mountInfoEntry) hostMount() bool {
+	if m == nil || m.MountPoint == "/" {
+		return false
+	}
+	switch m.FSType {
+	case "overlay", "tmpfs", "proc", "sysfs", "devpts", "devtmpfs", "cgroup", "cgroup2", "mqueue", "shm":
+		return false
+	}
+	return true
+}
+
+// composeMountHint names the container target even when a shared filesystem
+// exposes only a filename relative to its own root.
+func (p configWriteProbe) composeMountHint() string {
+	if p.Mount.hostMount() && p.HostSource() == "" {
+		if detectContainerRuntime() != "Docker" {
+			return "Check the mount source for " + p.Mount.MountPoint + " in the host mount table or container configuration."
+		}
+		return "For a Compose service, run docker compose config on the host. Find the volume with target " + p.Mount.MountPoint + " and use its source."
+	}
+	return ""
+}
+
 // hostSourceFor maps path inside the mount to the path on the mount's source
 // filesystem. It returns "" for the container's own root and for virtual
 // filesystems, where there is no host path to name.
 func (m *mountInfoEntry) hostSourceFor(path string) string {
-	if m == nil || m.MountPoint == "/" {
-		return ""
-	}
-	switch m.FSType {
-	case "overlay", "tmpfs", "proc", "sysfs", "devpts", "devtmpfs", "cgroup", "cgroup2", "mqueue", "shm":
+	if !m.hostMount() || m.Root == "" || m.Root == "/" {
 		return ""
 	}
 	root := m.Root
-	if root == "" {
-		return ""
-	}
 	rel := strings.TrimPrefix(filepath.Clean(path), m.MountPoint)
 	source := filepath.Clean(root + rel)
 	for _, prefix := range hostPathPrefixes {
 		if strings.HasPrefix(source, prefix+"/") {
 			return strings.TrimPrefix(source, prefix)
 		}
+	}
+	if filepath.Dir(root) == "/" {
+		return ""
 	}
 	return source
 }

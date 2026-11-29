@@ -44,6 +44,7 @@ type manualFileChange struct {
 	// Remove lists dotted key paths that must not remain.
 	Remove     []string `json:"remove,omitempty"`
 	HostSource string   `json:"host_source,omitempty"`
+	HostHint   string   `json:"host_hint,omitempty"`
 	Reason     string   `json:"reason,omitempty"`
 	// full is the complete resulting document (never sent to the server).
 	full map[string]interface{}
@@ -248,6 +249,8 @@ func renderManualInstructions(displayName string, plan manualApplyPlan, bundleDi
 		}
 		if file.HostSource != "" {
 			fmt.Fprintf(&out, "   Edit it on the host, probably at: %s\n", file.HostSource)
+		} else if file.HostHint != "" {
+			fmt.Fprintf(&out, "   %s\n", file.HostHint)
 		}
 		if file.Exists {
 			fmt.Fprintln(&out, "   Merge these keys into the file and keep everything else:")

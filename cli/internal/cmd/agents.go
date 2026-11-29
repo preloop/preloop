@@ -3926,32 +3926,102 @@ func enrichDiscoveredAgentWithRemote(agent AgentConfig, remote *managedAgentSumm
 		return agent, nil
 	}
 
-	validation := managedMCPAdapterForAgent(agent).ValidateManagedConfig(
-		currentConfig,
-		clientBaseURLForFlags(),
-	)
+	adapter := managedMCPAdapterForAgent(agent)
+	baseURL := clientBaseURLForFlags()
+	validation := adapter.ValidateManagedConfig(currentConfig, baseURL)
 	if agent.OnboardingState == "" {
 		agent.OnboardingState = onboardingStateFromValidation(validation)
 	}
-	if passed, _ := validation["validation_passed"].(bool); !passed {
+	// Some adapters validate an optional gateway separately from the MCP
+	// bridge. A lost gateway route needs attention even if MCP still passes.
+	var expected map[string]interface{}
+	if len(state.ManagedConfig) > 0 {
+		enrolledBaseURL, ok := strings.CutSuffix(state.ManagedServerURL, "/mcp/v1")
+		if !ok || enrolledBaseURL == "" {
+			enrolledBaseURL = baseURL
+		}
+		expected = adapter.ValidateManagedConfig(state.ManagedConfig, enrolledBaseURL)
+	}
+	failed := failedEnrollmentRouteChecks(agent, expected, validation)
+	if len(failed) > 0 {
 		agent.ConfigDrift = true
 		agent.ReonboardRecommended = true
-		agent.DriftReasons = append(agent.DriftReasons, "Current managed config no longer matches the expected Preloop-managed shape.")
+		agent.DriftReasons = append(agent.DriftReasons, "Managed route checks failed: "+strings.Join(failed, ", ")+".")
 	}
 
 	currentSnapshot, snapshotErr := deepCopyMap(currentConfig)
-	if snapshotErr == nil {
+	if snapshotErr == nil && len(state.ManagedConfig) > 0 {
 		sanitizeConfigSnapshot(currentSnapshot)
-		if len(state.ManagedConfig) > 0 && !equalJSONMap(currentSnapshot, state.ManagedConfig) {
+		if fields := changedSnapshotFields(state.ManagedConfig, currentSnapshot); len(fields) > 0 {
 			agent.ConfigDrift = true
-			agent.ReonboardRecommended = true
-			agent.DriftReasons = append(agent.DriftReasons, "Local tool or model configuration has changed since the last onboarding.")
+			agent.DriftReasons = append(agent.DriftReasons, "Changed local configuration: "+strings.Join(fields, ", ")+".")
 		}
 	}
 	if agent.OnboardingState == "" {
 		agent.OnboardingState = "incomplete"
 	}
 	return agent, nil
+}
+
+// Compare the routes this enrollment actually used. An optional gateway
+// may have been off from the start and a saved bearer header is redacted.
+func failedEnrollmentRouteChecks(agent AgentConfig, expected, current map[string]interface{}) []string {
+	failed := []string{}
+	for _, key := range []string{
+		"preloop_server_present", "preloop_url_ok", "transport_ok", "authorization_header_ok",
+		"gateway_base_url_ok", "gateway_provider_ok", "gateway_token_ok", "gateway_wire_api_ok",
+		"gateway_api_ok", "model_provider_rewritten", "control_channel_configured",
+	} {
+		required := expected[key] == true
+		if key == "authorization_header_ok" && expected["preloop_server_present"] == true {
+			required = true
+		}
+		if key == "model_provider_rewritten" && isClaudeCodeAgent(agent) {
+			// Claude's built-in model selector still uses ANTHROPIC_BASE_URL.
+			continue
+		}
+		if required && current[key] != true {
+			failed = append(failed, key)
+		}
+	}
+	if isOpenClawAgent(agent) && openClawManagedRoutesOK(current) {
+		// OpenClaw's full enrollment check also tests exclusive MCP ownership.
+		return failed
+	}
+	if len(failed) == 0 && current["validation_passed"] != true && (expected == nil || expected["validation_passed"] == true) {
+		failed = append(failed, "validation_passed")
+	}
+	return failed
+}
+
+// Report component names only. Arbitrary top-level keys can be project
+// paths, and values can include credentials or hook command lines.
+func changedSnapshotFields(before, after map[string]interface{}) []string {
+	changed, removed := diffConfigDocuments(before, after)
+	components := map[string]bool{}
+	for key := range changed {
+		components[key] = true
+	}
+	for _, path := range removed {
+		key, _, _ := strings.Cut(path, ".")
+		components[key] = true
+	}
+	var fields []string
+	other := false
+	for key := range components {
+		switch key {
+		case "env", "hooks", "permissions", "model", "models", "model_provider", "model_providers",
+			"providers", "provider", "servers", "mcp", "mcpServers", "mcp_servers", "preloop", "baseUrl", "apiKey":
+			fields = append(fields, key)
+		default:
+			other = true
+		}
+	}
+	if other {
+		fields = append(fields, "other top-level settings")
+	}
+	sort.Strings(fields)
+	return fields
 }
 
 func onboardingStateFromValidation(validation map[string]interface{}) string {
@@ -7072,18 +7142,20 @@ func (a openClawManagedMCPAdapter) ValidateManagedConfig(doc map[string]interfac
 	if modelRef := extractOpenClawPrimaryModel(doc); strings.HasPrefix(modelRef, openClawManagedProviderID+"/") {
 		result["model_provider_rewritten"] = true
 	}
-	result["validation_passed"] =
-		result["nested_mcp_servers_ok"] == true &&
-			result["only_preloop_mcp_ok"] == true &&
-			result["preloop_server_present"] == true &&
-			result["preloop_url_ok"] == true &&
-			result["transport_ok"] == true &&
-			result["authorization_header_ok"] == true &&
-			result["gateway_provider_ok"] == true &&
-			result["gateway_base_url_ok"] == true &&
-			result["gateway_api_ok"] == true &&
-			result["model_provider_rewritten"] == true
+	result["validation_passed"] = openClawManagedRoutesOK(result) && result["only_preloop_mcp_ok"] == true
 	return result
+}
+
+func openClawManagedRoutesOK(result map[string]interface{}) bool {
+	return result["nested_mcp_servers_ok"] == true &&
+		result["preloop_server_present"] == true &&
+		result["preloop_url_ok"] == true &&
+		result["transport_ok"] == true &&
+		result["authorization_header_ok"] == true &&
+		result["gateway_provider_ok"] == true &&
+		result["gateway_base_url_ok"] == true &&
+		result["gateway_api_ok"] == true &&
+		result["model_provider_rewritten"] == true
 }
 
 func managedMCPAdapterForAgent(agent AgentConfig) managedMCPAdapter {
