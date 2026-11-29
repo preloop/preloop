@@ -274,7 +274,7 @@ func syncClaudeOAuthCredentials(
 	}
 	if bundle.Credential == nil {
 		if force {
-			return claudeOAuthSyncOutcome{}, fmt.Errorf("claude code oauth sync: no local Claude subscription login found")
+			return claudeOAuthSyncOutcome{}, errors.New(`claude code oauth sync: no usable local Claude subscription login found; run preloop agents reconnect "Claude Code" to sign in and repair this enrollment`)
 		}
 		return claudeOAuthSyncOutcome{Unchanged: true}, nil
 	}

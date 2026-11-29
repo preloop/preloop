@@ -16,6 +16,7 @@ package cmd
 // Preloop-held model credential.
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -181,6 +182,14 @@ func defaultReadClaudeOffboardKeychain() (string, error) {
 	blob := strings.TrimSpace(string(output))
 	if blob == "" {
 		return "", errors.New("active Claude Code keychain credential is empty")
+	}
+	// security -w can render a JSON item as hex, for example when it
+	// contains non-ASCII metadata. Decode only a JSON object so plain
+	// credential strings retain their original meaning.
+	if decoded, err := hex.DecodeString(blob); err == nil {
+		if candidate := strings.TrimSpace(string(decoded)); strings.HasPrefix(candidate, "{") && json.Valid([]byte(candidate)) {
+			return candidate, nil
+		}
 	}
 	return blob, nil
 }
