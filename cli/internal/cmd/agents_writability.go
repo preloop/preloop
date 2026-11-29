@@ -293,7 +293,10 @@ func (m *mountInfoEntry) hostMount() bool {
 // exposes only a filename relative to its own root.
 func (p configWriteProbe) composeMountHint() string {
 	if p.Mount.hostMount() && p.HostSource() == "" {
-		return "Run docker compose config on the host. Find the volume with target " + p.Mount.MountPoint + " and use its source."
+		if detectContainerRuntime() != "Docker" {
+			return "Check the mount source for " + p.Mount.MountPoint + " in the host mount table or container configuration."
+		}
+		return "For a Compose service, run docker compose config on the host. Find the volume with target " + p.Mount.MountPoint + " and use its source."
 	}
 	return ""
 }

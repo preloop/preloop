@@ -1500,6 +1500,14 @@ func TestEnrichDiscoveredAgentMarksManagedConfigDrift(t *testing.T) {
 		t.Fatalf("expected the changed snapshot field, got %v", enriched.DriftReasons)
 	}
 
+	t.Run("active instance changed", func(t *testing.T) {
+		t.Setenv("PRELOOP_URL", "https://other.example.com")
+		moved, err := enrichDiscoveredAgentWithRemote(AgentConfig{Name: "Claude Code", ConfigPath: configPath}, nil)
+		if err != nil || !moved.ConfigDrift || !moved.ReonboardRecommended || !strings.Contains(strings.Join(moved.DriftReasons, " "), "preloop_url_ok") {
+			t.Fatalf("previous instance route: %v, %v", moved.DriftReasons, err)
+		}
+	})
+
 	// The MCP bridge remains valid after the model route disappears.
 	state.ManagedConfig["env"] = map[string]interface{}{
 		"ANTHROPIC_BASE_URL": "https://preloop.example/anthropic",
@@ -4289,7 +4297,7 @@ func TestLookupMCPServerContainerSupportsNestedConfig(t *testing.T) {
 
 func TestOpenClawAdapterValidateManagedConfig(t *testing.T) {
 	adapter := managedMCPAdapterForAgent(AgentConfig{Name: "OpenClaw"})
-	result := adapter.ValidateManagedConfig(map[string]interface{}{
+	doc := map[string]interface{}{
 		"mcp": map[string]interface{}{
 			"servers": map[string]interface{}{
 				"preloop": map[string]interface{}{
@@ -4316,7 +4324,8 @@ func TestOpenClawAdapterValidateManagedConfig(t *testing.T) {
 				},
 			},
 		},
-	}, "https://preloop.example")
+	}
+	result := adapter.ValidateManagedConfig(doc, "https://preloop.example")
 
 	if result["adapter_key"] != "openclaw" {
 		t.Fatalf("expected OpenClaw adapter key, got %+v", result)
@@ -4330,4 +4339,15 @@ func TestOpenClawAdapterValidateManagedConfig(t *testing.T) {
 	if result["validation_passed"] != true {
 		t.Fatalf("expected OpenClaw validation to pass, got %+v", result)
 	}
+
+	servers, _ := asObjectMap(lookupValue(doc, "mcp", "servers"))
+	servers["example"] = map[string]interface{}{"url": "https://mcp.example.com"}
+	current := adapter.ValidateManagedConfig(doc, "https://preloop.example")
+	if current["only_preloop_mcp_ok"] != false {
+		t.Fatal("expected a direct server beside Preloop")
+	}
+	if failed := failedEnrollmentRouteChecks(AgentConfig{Name: "OpenClaw"}, result, current); len(failed) != 0 {
+		t.Fatalf("adding a direct server should not invalidate the managed route: %v", failed)
+	}
+
 }

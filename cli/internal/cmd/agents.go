@@ -3936,7 +3936,11 @@ func enrichDiscoveredAgentWithRemote(agent AgentConfig, remote *managedAgentSumm
 	// bridge. A lost gateway route needs attention even if MCP still passes.
 	var expected map[string]interface{}
 	if len(state.ManagedConfig) > 0 {
-		expected = adapter.ValidateManagedConfig(state.ManagedConfig, baseURL)
+		enrolledBaseURL, ok := strings.CutSuffix(state.ManagedServerURL, "/mcp/v1")
+		if !ok || enrolledBaseURL == "" {
+			enrolledBaseURL = baseURL
+		}
+		expected = adapter.ValidateManagedConfig(state.ManagedConfig, enrolledBaseURL)
 	}
 	failed := failedEnrollmentRouteChecks(agent, expected, validation)
 	if len(failed) > 0 {
@@ -3979,6 +3983,10 @@ func failedEnrollmentRouteChecks(agent AgentConfig, expected, current map[string
 		if required && current[key] != true {
 			failed = append(failed, key)
 		}
+	}
+	if isOpenClawAgent(agent) && openClawManagedRoutesOK(current) {
+		// OpenClaw's full enrollment check also tests exclusive MCP ownership.
+		return failed
 	}
 	if len(failed) == 0 && current["validation_passed"] != true && (expected == nil || expected["validation_passed"] == true) {
 		failed = append(failed, "validation_passed")
@@ -7134,18 +7142,20 @@ func (a openClawManagedMCPAdapter) ValidateManagedConfig(doc map[string]interfac
 	if modelRef := extractOpenClawPrimaryModel(doc); strings.HasPrefix(modelRef, openClawManagedProviderID+"/") {
 		result["model_provider_rewritten"] = true
 	}
-	result["validation_passed"] =
-		result["nested_mcp_servers_ok"] == true &&
-			result["only_preloop_mcp_ok"] == true &&
-			result["preloop_server_present"] == true &&
-			result["preloop_url_ok"] == true &&
-			result["transport_ok"] == true &&
-			result["authorization_header_ok"] == true &&
-			result["gateway_provider_ok"] == true &&
-			result["gateway_base_url_ok"] == true &&
-			result["gateway_api_ok"] == true &&
-			result["model_provider_rewritten"] == true
+	result["validation_passed"] = openClawManagedRoutesOK(result) && result["only_preloop_mcp_ok"] == true
 	return result
+}
+
+func openClawManagedRoutesOK(result map[string]interface{}) bool {
+	return result["nested_mcp_servers_ok"] == true &&
+		result["preloop_server_present"] == true &&
+		result["preloop_url_ok"] == true &&
+		result["transport_ok"] == true &&
+		result["authorization_header_ok"] == true &&
+		result["gateway_provider_ok"] == true &&
+		result["gateway_base_url_ok"] == true &&
+		result["gateway_api_ok"] == true &&
+		result["model_provider_rewritten"] == true
 }
 
 func managedMCPAdapterForAgent(agent AgentConfig) managedMCPAdapter {

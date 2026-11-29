@@ -163,6 +163,16 @@ func TestAmbiguousMountPointsToComposeSource(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Linux mountinfo paths")
 	}
+	probeRoot := t.TempDir()
+	restore := stubContainerProbe(probeRoot, nil)
+	defer restore()
+	local := configWriteProbe{Mount: &mountInfoEntry{Root: "/", MountPoint: "/home", FSType: "ext4"}}
+	if hint := local.composeMountHint(); strings.Contains(hint, "docker compose") || !strings.Contains(hint, "/home") {
+		t.Fatalf("expected plain host mount guidance: %s", hint)
+	}
+	if err := os.WriteFile(filepath.Join(probeRoot, ".dockerenv"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	path := "/home/agent/.claude/settings.json"
 	for _, root := range []string{"/settings.json", "/"} {
 		mount := &mountInfoEntry{MountPoint: path, Root: root, FSType: "virtiofs", ReadOnly: true}
