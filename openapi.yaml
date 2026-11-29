@@ -47143,7 +47143,8 @@ components:
             per-execution ceiling the flow did not set), repeated_upstream_failure
             (the gateway stopped a run whose model calls kept failing identically),
             model_config, context_truncated_suspected, no_confirmation, agent_no_progress,
-            publication_missing, result_schema_invalid (result.json does not match
+            publication_missing, publication_failed (the code host refused the push
+            of a committed change), result_schema_invalid (result.json does not match
             the flow result schema), result_selection_failed (the agent''s answer
             arrived but Preloop could not select the result from it), review_binding_mismatch
             (a read-only review result names another revision than the admitted one),
@@ -68111,7 +68112,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

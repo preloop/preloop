@@ -1,6 +1,7 @@
 """Container-based agent executor for Docker and Kubernetes."""
 
 import asyncio
+import dataclasses
 import base64
 import binascii
 import gzip
@@ -40,6 +41,12 @@ from .failure_analysis import (
     AgentFailureAnalysis,
     analyze_agent_failure,
     runtime_log_text,
+)
+from .publication_failure import (
+    PUBLICATION_FAILED_MARKER,
+    PUSH_REASON_APP_WORKFLOWS,
+    PUSH_REASON_REJECTED,
+    PUSH_REASON_TOKEN_WORKFLOW,
 )
 from .kubernetes_placement import (
     client_tolerations as agent_client_tolerations,
@@ -121,6 +128,28 @@ def _termination_timestamp(value: Any) -> Optional[str]:
     if isinstance(value, datetime):
         return value.isoformat()
     return value if isinstance(value, str) else None
+
+
+def _log_override_analysis(
+    analysis: AgentFailureAnalysis, reason: Optional[str]
+) -> AgentFailureAnalysis:
+    """Name the log rule that failed a clean exit, unless the logs say more.
+
+    When the container exited 0 and only the log heuristic failed the run,
+    the analyser's fallback is whatever error-shaped line it found last,
+    which can be any line of agent output. Keep a classified verdict (an
+    upstream status or error class); otherwise report the rule that fired.
+
+    Args:
+        analysis: The full-log failure analysis.
+        reason: The heuristic's sentence, or None when it did not decide.
+
+    Returns:
+        The analysis to store on the result.
+    """
+    if reason is None or not analysis.fallback or analysis.transient:
+        return analysis
+    return dataclasses.replace(analysis, message=reason, evidence=analysis.message)
 
 
 def _oom_failure_analysis(termination: ContainerTermination) -> AgentFailureAnalysis:
@@ -2563,7 +2592,8 @@ class ContainerAgentExecutor(AgentExecutor):
             # Check for error patterns in logs even if exit code is 0
             error_message = None
             logs_text = "\n".join(logs) if logs else ""
-            has_error_pattern = self._detect_error_in_logs(logs_text)
+            log_failure_reason = self._critical_log_reason(logs_text)
+            has_error_pattern = log_failure_reason is not None
 
             # Override status if we detect errors in logs
             log_failure_override = has_error_pattern and status == AgentStatus.SUCCEEDED
@@ -2592,7 +2622,10 @@ class ContainerAgentExecutor(AgentExecutor):
                 # only the message survives into FlowExecution.error_message,
                 # so the transient/terminal classification must travel on the
                 # result itself for the orchestrator's retry decision.
-                failure_analysis = analyze_agent_failure(logs_text)
+                failure_analysis = _log_override_analysis(
+                    analyze_agent_failure(logs_text),
+                    log_failure_reason if log_failure_override else None,
+                )
                 error_message = (
                     info["State"].get("Error")
                     or failure_analysis.message
@@ -2654,7 +2687,8 @@ class ContainerAgentExecutor(AgentExecutor):
             # Check for error patterns in logs
             error_message = None
             logs_text = "\n".join(logs) if logs else ""
-            has_error_pattern = self._detect_error_in_logs(logs_text)
+            log_failure_reason = self._critical_log_reason(logs_text)
+            has_error_pattern = log_failure_reason is not None
 
             # Override status if we detect errors in logs
             log_failure_override = has_error_pattern and status == AgentStatus.SUCCEEDED
@@ -2730,7 +2764,10 @@ class ContainerAgentExecutor(AgentExecutor):
             elif status == AgentStatus.FAILED:
                 # Same as the Docker path: keep the full-log verdict on the
                 # result, not just the message.
-                failure_analysis = analyze_agent_failure(logs_text)
+                failure_analysis = _log_override_analysis(
+                    analyze_agent_failure(logs_text),
+                    log_failure_reason if log_failure_override else None,
+                )
                 error_message = failure_analysis.message or (
                     f"Job exited with code {exit_code}"
                     if exit_code is not None
@@ -3653,6 +3690,17 @@ class ContainerAgentExecutor(AgentExecutor):
         return data
 
     def _detect_error_in_logs(self, logs_text: str) -> bool:
+        """Whether the logs hold a critical error (see ``_critical_log_reason``).
+
+        Args:
+            logs_text: Full log text
+
+        Returns:
+            True if critical error patterns detected, False otherwise
+        """
+        return self._critical_log_reason(logs_text) is not None
+
+    def _critical_log_reason(self, logs_text: str) -> Optional[str]:
         """
         Detect if logs contain critical error patterns that indicate failure.
 
@@ -3668,7 +3716,9 @@ class ContainerAgentExecutor(AgentExecutor):
             logs_text: Full log text
 
         Returns:
-            True if critical error patterns detected, False otherwise
+            A sentence naming the matched pattern when the logs hold a
+            critical error, otherwise None. The sentence is what the
+            execution reports, so it names the rule, never a raw log line.
         """
         logs_text = runtime_log_text(logs_text)
         # Extract only the agent output (after the exec start marker)
@@ -3710,7 +3760,7 @@ class ContainerAgentExecutor(AgentExecutor):
                 "[Sentinel] Success sentinel found in agent output — "
                 "treating as successful execution"
             )
-            return False
+            return None
 
         logs_lower = logs_text.lower()
 
@@ -3735,7 +3785,20 @@ class ContainerAgentExecutor(AgentExecutor):
                     f"Critical error pattern '{pattern}' found in logs - "
                     "treating as failed execution"
                 )
-                return True
+                line = next(
+                    (
+                        candidate.strip()
+                        for candidate in logs_text.splitlines()
+                        if pattern in candidate.lower()
+                    ),
+                    "",
+                )
+                detail = self._mask_execution_output(scrub_secrets(line))[:300]
+                return (
+                    "The agent exited cleanly, but its output contained the "
+                    f"critical error marker {pattern!r}"
+                    + (f": {detail}" if detail else ".")
+                )
 
         # Heuristic: multiple "ERROR:" lines without benign context
 
@@ -3771,9 +3834,12 @@ class ContainerAgentExecutor(AgentExecutor):
                     f"Heuristic detection: {error_count} 'error:' occurrences found "
                     "without benign patterns - treating as failed execution"
                 )
-                return True
+                return (
+                    "The agent exited cleanly, but its own output contained "
+                    f"{error_count} 'error:' lines."
+                )
 
-        return False
+        return None
 
     def _extract_error_from_logs(self, logs_text: str) -> str:
         """
@@ -5699,6 +5765,41 @@ cd /workspace
 true
 """.strip()
 
+    @staticmethod
+    def _classified_push(push: str, indent: str) -> str:
+        """Run ``push`` and name a refusal the control plane can explain.
+
+        git's stderr is still printed. A rejected push additionally prints
+        ``PUBLICATION_FAILED_MARKER reason=<reason>`` so the execution
+        reports why publication failed instead of a log line. The push's
+        exit status is preserved, so ``set -e`` and a caller's status checks
+        behave exactly as for a bare ``git push``.
+
+        Args:
+            push: The complete ``git push ...`` command.
+            indent: Leading whitespace for each emitted line.
+
+        Returns:
+            The shell lines, joined by newlines.
+        """
+        lines = [
+            '_pl_push_err="$(mktemp)"',
+            f'if {push} 2>"$_pl_push_err"; then _pl_push_rc=0; else _pl_push_rc=$?; fi',
+            'cat "$_pl_push_err" >&2',
+            'if [ "$_pl_push_rc" -ne 0 ]; then',
+            "  if grep -q 'without .workflows. permission' \"$_pl_push_err\"; then",
+            f'    echo "{PUBLICATION_FAILED_MARKER} reason={PUSH_REASON_APP_WORKFLOWS}"',
+            "  elif grep -q 'without .workflow. scope' \"$_pl_push_err\"; then",
+            f'    echo "{PUBLICATION_FAILED_MARKER} reason={PUSH_REASON_TOKEN_WORKFLOW}"',
+            "  else",
+            f'    echo "{PUBLICATION_FAILED_MARKER} reason={PUSH_REASON_REJECTED}"',
+            "  fi",
+            "fi",
+            'rm -f "$_pl_push_err"',
+            '[ "$_pl_push_rc" -eq 0 ] || (exit "$_pl_push_rc")',
+        ]
+        return "\n".join(indent + line for line in lines)
+
     def _build_git_push_shell(
         self, safe_target: str, *, resume_rebase: bool, repo_index: int = 0
     ) -> str:
@@ -5711,7 +5812,7 @@ true
         """
 
         if not resume_rebase:
-            return f"  git push origin {safe_target}"
+            return self._classified_push(f"git push origin {safe_target}", "  ")
         rebased_marker, refused_log = self._resume_repo_evidence(repo_index)
         rebased_env = f"PRELOOP_RESUME_REBASED_{repo_index}"
         remote_ref = f"origin/{safe_target}"
@@ -5721,9 +5822,11 @@ true
                     f"  if [ -f {rebased_marker} ] || "
                     f'[ "${{{rebased_env}:-}}" = "1" ]; then'
                 ),
-                f"    git push --force-with-lease origin {safe_target}",
+                self._classified_push(
+                    f"git push --force-with-lease origin {safe_target}", "    "
+                ),
                 f"  elif git merge-base --is-ancestor {remote_ref} HEAD; then",
-                f"    git push origin {safe_target}",
+                self._classified_push(f"git push origin {safe_target}", "    "),
                 "  else",
                 f"    mkdir -p {EVIDENCE_DIR_PATH}",
                 "    {",

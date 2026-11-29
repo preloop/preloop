@@ -281,6 +281,8 @@ class FlowExecutionBase(BaseModel):
             "repeated_upstream_failure (the gateway stopped a run whose "
             "model calls kept failing identically), model_config, "
             "context_truncated_suspected, no_confirmation, agent_no_progress, publication_missing, "
+            "publication_failed (the code host refused the push of a "
+            "committed change), "
             "result_schema_invalid (result.json does not match the flow "
             "result schema), result_selection_failed (the agent's answer "
             "arrived but Preloop could not select the result from it), "

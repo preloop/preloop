@@ -2655,6 +2655,11 @@ class FlowExecutionOrchestrator:
         # success-confirmation instruction, which must stay last.
         resolved_prompt = resolved_prompt + resume_prompt_hints(self.trigger_event_data)
 
+        # Publication preflight: a GitHub App installation without
+        # workflows: write refuses any push touching .github/workflows/, so
+        # say so before the agent starts rather than lose its commit at push.
+        resolved_prompt = resolved_prompt + self._workflow_restriction_prompt()
+
         if (self.trigger_event_data or {}).get("_conversation_id"):
             message = str(self.trigger_event_data.get("_conversation_message") or "")
             if self.trigger_event_data.get("_resume"):
@@ -3216,6 +3221,31 @@ class FlowExecutionOrchestrator:
         except Exception as e:
             logger.debug(f"Error extracting PR branch: {e}")
             return None
+
+    def _workflow_restriction_prompt(self) -> str:
+        """Prompt paragraph for repositories whose App cannot push workflows.
+
+        Returns:
+            The paragraph from
+            :func:`preloop.services.publication_preflight.workflow_restriction_prompt`,
+            or ``""`` when it does not apply or the check itself failed (the
+            preflight is advice and must never stop a run).
+        """
+        from preloop.services.publication_preflight import (
+            workflow_restriction_prompt,
+        )
+
+        try:
+            return workflow_restriction_prompt(
+                self.db,
+                self._effective_git_clone_config(),
+                (self.trigger_event_data or {}).get("tracker_id"),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Workflow permission preflight skipped: %s", type(exc).__name__
+            )
+            return ""
 
     def _effective_git_clone_config(self) -> Any:
         """Clone config this execution runs with.
@@ -9921,9 +9951,12 @@ class FlowExecutionOrchestrator:
                     final_status = result.status.value
                     error_message = result.error_message
                     failure_category: Optional[str] = None
+                    # The log heuristic is a safety net for a clean exit with
+                    # no word from the agent. An explicit success in the
+                    # agent's result.json is that word, and wins over it: a
+                    # CI review reads failing jobs' tracebacks on purpose.
                     if (
-                        native_valid
-                        and artifact_confirmation == "success"
+                        artifact_confirmation == "success"
                         and getattr(result, "log_failure_override", False) is True
                     ):
                         final_status = "SUCCEEDED"
