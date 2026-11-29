@@ -571,3 +571,45 @@ def test_flow_outputs_carry_their_execution_and_use_its_spend(
         db_session, account_id=account.id, window=window, outputs=found.outputs
     )
     assert spend.cost(found.outputs).per_outcome_usd == 0.3
+
+
+def test_a_tool_call_inside_a_flow_run_is_charged_the_runs_spend(
+    db_session: Session,
+) -> None:
+    """Protects the execution spend key on built-in tool-call outputs: an
+    issue opened inside a flow run gets the run's gateway spend (rejects
+    "cost unknown" because the run's rows carry a flow_execution_id)."""
+    from tests import outcomes_support
+
+    account = _account(db_session)
+    flow = outcomes_support.flow(db_session, account.id)
+    run = outcomes_support.execution(db_session, flow, end_time=NOW)
+    session = _session(db_session, account.id, "Flow agent")
+    db_session.add(
+        models.RuntimeSessionActivity(
+            account_id=account.id,
+            runtime_session_id=session.id,
+            flow_execution_id=run.id,
+            activity_type="tool_call",
+            tool_name="create_issue",
+            status="succeeded",
+            metadata_={
+                "work_ref": {
+                    "kind": "issue",
+                    "repo": "example-org/api",
+                    "ref": "#5",
+                    "action": "issue_opened",
+                }
+            },
+            timestamp=NOW,
+        )
+    )
+    _spend(db_session, account.id, 0.2, NOW, flow_execution_id=run.id)
+    window = pulse.resolve_window(SINCE, UNTIL, "day")
+    found = pulse.delivery(db_session, account_id=account.id, window=window)
+    [output] = found.outputs
+    assert output.execution_id == str(run.id)
+    spend = pulse.attributed_spend(
+        db_session, account_id=account.id, window=window, outputs=found.outputs
+    )
+    assert spend.cost(found.outputs).per_outcome_usd == 0.2

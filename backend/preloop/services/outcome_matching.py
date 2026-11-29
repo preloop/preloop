@@ -30,7 +30,7 @@ from preloop.models.crud import (
     crud_outcome_event,
 )
 from preloop.models.crud import outcome as outcome_crud
-from preloop.models.crud.overview_pulse import _url_key
+from preloop.models.crud.overview_pulse import OUTPUT_ACTIONS, _url_key
 from preloop.utils.secret_scrubbing import scrub_secrets
 
 logger = logging.getLogger(__name__)
@@ -46,25 +46,22 @@ DUPLICATE_WINDOW_DAYS = 30
 REPORT_OUTCOME_TOOL_NAME = "report_outcome"
 #: Server name of Preloop's own MCP tools on activity rows.
 BUILTIN_SERVER_NAME = "preloop-mcp"
-#: Tools the built-in kinds already count (the partial ``work_tools`` index
-#: on ``runtime_session_activity``); a definition may not name them.
+#: Tools whose every succeeded call the built-in kinds already count (an
+#: opened, merged or updated pull/merge request or issue, or a published
+#: file); a definition may not name them. Comment and review tools are not
+#: here: their calls are not built-in outputs, so they can be outcomes.
 BUILTIN_WORK_TOOLS = frozenset(
     {
-        "add_comment",
-        "add_comment_to_pending_review",
-        "approve_merge_request",
+        "create_issue",
         "create_merge_request",
-        "create_merge_request_note",
         "create_pull_request",
-        "create_pull_request_review",
         "merge_merge_request",
         "merge_pull_request",
-        "pull_request_review_write",
-        "submit_pending_pull_request_review",
-        "update_pull_request",
-        "create_issue",
         "update_issue",
         "update_merge_request",
+        "update_pull_request",
+        # Publishes a session file, which the built-in artifact kind counts.
+        "deposit_artifact",
     }
 )
 #: Longest ``subject`` and ``summary`` stored on an event.
@@ -146,6 +143,9 @@ def enabled_definitions(db: Session, account_id: Any) -> tuple[DefinitionSnapsho
         for row in crud_outcome_definition.enabled_for_account(db, account_id)
     )
     with _cache_lock:
+        # The TTL is also the eviction rule: drop every expired entry.
+        for stale in [k for k, (until, _) in _cache.items() if until <= now]:
+            del _cache[stale]
         _cache[key] = (now + CACHE_TTL_SECONDS, snapshots)
     return snapshots
 
@@ -302,6 +302,20 @@ def _is_pending_report(activity: Any, metadata: dict[str, Any]) -> bool:
     )
 
 
+def _counted_builtin(activity: Any, metadata: dict[str, Any]) -> bool:
+    """Whether a built-in kind already counts this call as an output.
+
+    Only the work actions the built-in reader counts (``OUTPUT_ACTIONS``)
+    are skipped: a classified comment or review is not a built-in output.
+    """
+    if activity.tool_name in BUILTIN_WORK_TOOLS:
+        return True
+    ref = metadata.get("work_ref")
+    if not isinstance(ref, dict):
+        return False
+    return ref.get("action") in OUTPUT_ACTIONS.get(str(ref.get("kind")), ())
+
+
 def _tool_call_candidates(
     db: Session, *, activity: Any, arguments: Optional[dict[str, Any]]
 ) -> Optional[list[DefinitionSnapshot]]:
@@ -311,7 +325,7 @@ def _tool_call_candidates(
     """
     metadata = activity.metadata_ if isinstance(activity.metadata_, dict) else {}
     pending = _is_pending_report(activity, metadata)
-    if "work_ref" in metadata:
+    if _counted_builtin(activity, metadata):
         # The built-in kinds count this call; once per object.
         return [] if pending else None
     candidates = [

@@ -206,8 +206,11 @@ matches one of three things:
   server), with up to five top-level argument equality filters. Matching runs
   in `_persist_tool_call_activity` right after the activity row is written,
   because argument values exist only in memory there; they are compared and
-  never stored. Calls with a `work_ref` (built-in kinds) and the built-in work
-  tools are excluded so nothing counts twice.
+  never stored. Calls a built-in kind already counts (an opened, merged or
+  updated pull/merge request or issue, and `deposit_artifact`, whose files
+  count as artifacts) are refused as definitions and skipped when matching,
+  so nothing counts twice. Comment and review calls are not built-in
+  outputs and can be outcomes.
 - `flow_result`: a finished run of one flow with a listed status and
   matching top-level `result` keys, next to each
   `record_execution_finished_safely` call site. Runs whose `result.pr_url`

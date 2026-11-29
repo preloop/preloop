@@ -334,6 +334,7 @@ def _tool_call_outputs(
             a.id,
             a.timestamp,
             a.metadata_["work_ref"].label("work_ref"),
+            a.flow_execution_id,
             s.id.label("session_id"),
             s.title.label("session_title"),
             s.runtime_principal_name.label("agent"),
@@ -384,6 +385,9 @@ def _tool_call_outputs(
                 agent=row.agent,
                 session_id=str(row.session_id),
                 sources=["tool_call"],
+                execution_id=(
+                    str(row.flow_execution_id) if row.flow_execution_id else None
+                ),
             )
             outputs.append(output)
             if action in ("opened", "issue_opened") and caller[1]:
@@ -411,6 +415,9 @@ def _tool_call_outputs(
                 url=work_url(ref),
                 session_id=str(row.session_id),
                 sources=["tool_call"],
+                execution_id=(
+                    str(row.flow_execution_id) if row.flow_execution_id else None
+                ),
             )
         )
     return outputs, len(rows) >= SOURCE_ROW_LIMIT
@@ -579,6 +586,7 @@ def merge_outputs(outputs: list[Output]) -> list[Output]:
             current.action = f"{current.action}+{output.action}"
         current.url = current.url or output.url
         current.session_id = current.session_id or output.session_id
+        current.execution_id = current.execution_id or output.execution_id
         if current.agent is None or "flow_run" not in output.sources:
             current.agent = current.agent or output.agent
     return sorted(merged.values(), key=lambda o: naive_utc(o.at), reverse=True)

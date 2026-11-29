@@ -112,7 +112,9 @@ def test_a_call_with_a_work_ref_writes_nothing(db_session: Session) -> None:
     rt = support.session(db_session, acct.id)
     support.definition(db_session, acct.id)
     call = support.activity(
-        db_session, rt, metadata={"work_ref": {"kind": "issue", "action": "x"}}
+        db_session,
+        rt,
+        metadata={"work_ref": {"kind": "issue", "action": "issue_opened"}},
     )
     assert _match(db_session, call, {}) == 0
 
@@ -504,3 +506,52 @@ def test_backfill_of_a_flow_result_and_a_reported_definition(
     )
     db_session.refresh(reported)
     assert reported.backfill_count == 0
+
+
+def test_a_comment_with_a_work_ref_can_be_an_outcome(db_session: Session) -> None:
+    """Protects the action-aware skip: a classified comment is not a
+    built-in output, so it may be an outcome (rejects skipping every call
+    with a work_ref, which made comment and review work uncountable)."""
+    acct = support.account(db_session)
+    rt = support.session(db_session, acct.id)
+    support.definition(db_session, acct.id, tool_name="add_comment")
+    call = support.activity(
+        db_session,
+        rt,
+        tool_name="add_comment",
+        metadata={"work_ref": {"kind": "issue", "action": "commented"}},
+    )
+    assert _match(db_session, call, {}) == 1
+
+
+def test_deposit_artifact_is_left_to_the_built_in_artifact_kind(
+    db_session: Session,
+) -> None:
+    """Protects the once-per-deposit rule: a published file is counted by
+    the artifact kind, so a deposit never also writes an outcome (rejects
+    one deposit adding two to the Delivery total)."""
+    acct = support.account(db_session)
+    rt = support.session(db_session, acct.id)
+    row = matching.DefinitionSnapshot.of(
+        support.definition(db_session, acct.id, tool_name="other")
+    )
+    scoped = matching.DefinitionSnapshot(
+        **{**row.__dict__, "tool_name": "deposit_artifact", "tool_server_name": None}
+    )
+    with patch.object(matching, "enabled_definitions", return_value=(scoped,)):
+        call = support.activity(db_session, rt, tool_name="deposit_artifact")
+        assert _match(db_session, call, {}) == 0
+
+
+def test_the_cache_drops_expired_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Protects the cache bound: an expired entry of an account that went
+    quiet is evicted on the next write (rejects unbounded growth)."""
+    clock = [100.0]
+    monkeypatch.setattr(matching.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        matching.crud_outcome_definition, "enabled_for_account", lambda db, a: []
+    )
+    matching.enabled_definitions(None, "quiet")  # type: ignore[arg-type]
+    clock[0] += matching.CACHE_TTL_SECONDS + 1
+    matching.enabled_definitions(None, "busy")  # type: ignore[arg-type]
+    assert set(matching._cache) == {"busy"}

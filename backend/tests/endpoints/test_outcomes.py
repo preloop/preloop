@@ -112,6 +112,10 @@ def test_the_fifty_first_definition_is_refused(
             ),
             "already_builtin",
         ),
+        (
+            _tool_call(matcher={"type": "tool_call", "tool_name": "deposit_artifact"}),
+            "already_builtin",
+        ),
         (_tool_call(dedupe_key="execution"), "invalid_dedupe_key"),
         (_tool_call(dedupe_key="arg:"), "invalid_dedupe_key"),
         (_reported(dedupe_key="call"), "invalid_dedupe_key"),
