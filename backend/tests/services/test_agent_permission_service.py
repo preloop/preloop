@@ -2220,15 +2220,20 @@ async def test_first_native_read_evaluates_scoped_rules() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("required_rule", [False, True])
-async def test_pending_native_approval_without_interactive_destination_returns_guidance(
-    required_rule: bool,
+@pytest.mark.parametrize("warning", [None, "No mobile or chat destination"])
+@pytest.mark.parametrize(
+    "status,decision", [("approved", "allow"), ("declined", "deny")]
+)
+async def test_pending_native_approval_waits_for_console_decision(
+    warning: str | None,
+    status: str,
+    decision: str,
 ) -> None:
-    """Persist the banner evidence and return promptly instead of silently polling."""
+    """An inherited Enforce policy waits with and without a notification channel."""
     workflow = models.ApprovalWorkflow(id=uuid.uuid4(), timeout_seconds=300)
     config = MagicMock(id=uuid.uuid4(), is_enabled=True)
     approval = models.ApprovalRequest(id=uuid.uuid4(), status="pending")
-    warning = "Email only. Open Approvals or run `preloop agents pause`."
+    decided = models.ApprovalRequest(id=approval.id, status=status)
     with (
         patch(
             "preloop.services.agent_permission_service.get_async_db_session"
@@ -2240,15 +2245,11 @@ async def test_pending_native_approval_without_interactive_destination_returns_g
         ),
         patch(
             "preloop.services.agent_permission_service.apply_native_access_rules",
-            new=AsyncMock(
-                return_value=("require_approval", "Explicit rule", None, None)
-                if required_rule
-                else None
-            ),
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "preloop.services.agent_permission_service.native_tool_approvals_disabled",
-            new=AsyncMock(return_value=required_rule),
+            new=AsyncMock(return_value=False),
         ),
         patch(
             "preloop.services.agent_permission_service.resolve_workflow",
@@ -2258,6 +2259,10 @@ async def test_pending_native_approval_without_interactive_destination_returns_g
             "preloop.services.agent_permission_service.native_delivery_warning",
             return_value=warning,
         ),
+        patch(
+            "preloop.models.crud.approval_request.get_approval_request_async",
+            new=AsyncMock(return_value=decided),
+        ) as poll,
         patch("preloop.services.approval_service.ApprovalService") as service,
         patch(
             "preloop.services.agent_permission_service.asyncio.sleep", new=AsyncMock()
@@ -2265,14 +2270,14 @@ async def test_pending_native_approval_without_interactive_destination_returns_g
     ):
         session.return_value.__aenter__.return_value = AsyncMock()
         service.return_value.create_and_notify = AsyncMock(return_value=approval)
-        result = await request_agent_permission(**_permission_kwargs())
-    assert result[0] == "deny" and result[2] == str(approval.id)
-    assert "preloop agents pause" in result[1]
-    assert "/console/approval/" in result[1]
-    assert not result[3]
-    sleep.assert_not_awaited()
+        result = await request_agent_permission(
+            **_permission_kwargs(tool_name="Agent", tool_input={})
+        )
+    assert result[0] == decision and result[2] == str(approval.id)
+    sleep.assert_awaited_once()
+    poll.assert_awaited_once()
     args = service.return_value.create_and_notify.await_args.kwargs["tool_args"]
-    assert args["_preloop_native_delivery_warning"] == warning
+    assert args.get("_preloop_native_delivery_warning") == warning
 
 
 @pytest.mark.asyncio

@@ -22,20 +22,7 @@ func ValidateFlowExecutionConsent(value string) error {
 // RunnerFlowExecutionConsent reads managed policy before personal config.
 // An explicitly selected managed file must exist; invalid policy fails closed.
 func RunnerFlowExecutionConsent() (value string, managed bool, err error) {
-	path := os.Getenv("PRELOOP_MANAGED_CONFIG")
-	explicit := path != ""
-	if !explicit {
-		switch runtime.GOOS {
-		case "darwin":
-			path = "/Library/Application Support/Preloop/managed-config.yaml"
-		case "windows":
-			if base := os.Getenv("ProgramData"); base != "" {
-				path = filepath.Join(base, "Preloop", "managed-config.yaml")
-			}
-		default:
-			path = "/etc/preloop/managed-config.yaml"
-		}
-	}
+	path, explicit := managedConfigPath()
 	if path != "" {
 		v := viper.New()
 		v.SetConfigFile(path)
@@ -71,4 +58,44 @@ func SetRunnerFlowExecutionConsent(value string) error {
 	}
 	v.Set("runner.flow_execution_consent", value)
 	return writeFile(v)
+}
+
+func managedConfigPath() (string, bool) {
+	path := os.Getenv("PRELOOP_MANAGED_CONFIG")
+	explicit := path != ""
+	if !explicit {
+		switch runtime.GOOS {
+		case "darwin":
+			path = "/Library/Application Support/Preloop/managed-config.yaml"
+		case "windows":
+			if base := os.Getenv("ProgramData"); base != "" {
+				path = filepath.Join(base, "Preloop", "managed-config.yaml")
+			}
+		default:
+			path = "/etc/preloop/managed-config.yaml"
+		}
+	}
+	return path, explicit
+}
+
+// SidecarAutoUpdate reads machine policy first. A managed installation must
+// opt in to unattended package changes.
+func SidecarAutoUpdate() (bool, error) {
+	path, explicit := managedConfigPath()
+	const key = "sidecar.auto_update"
+	if path != "" {
+		v := viper.New()
+		v.SetConfigFile(path)
+		v.SetConfigType("yaml")
+		if err := v.ReadInConfig(); err == nil {
+			return v.GetBool(key), nil
+		} else if explicit || !os.IsNotExist(err) {
+			return false, fmt.Errorf("read managed sidecar configuration: %w", err)
+		}
+	}
+	_, v, err := readFile()
+	if err != nil {
+		return false, err
+	}
+	return !v.IsSet(key) || v.GetBool(key), nil
 }

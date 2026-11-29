@@ -419,3 +419,26 @@ test("a new conversation does not take over an unrelated local terminal", async 
     assert.equal(takeovers, 0);
   } finally { sidecar.stop(); }
 });
+
+test("a handed-over session is reachable and resumes in its previous directory", async () => {
+  const opened = [];
+  const factory = makeEchoFactory({texts: [], interrupts: 0});
+  const sidecar = new PreloopClaudeSidecar(undefined, async params => {
+    opened.push(params.options);
+    return factory(params);
+  });
+  sidecar.configure(baseConfig);
+  const { SessionManager } = await import("../dist/sessions.js");
+  sidecar.sessions = new SessionManager(baseConfig, sidecar.queryFactory);
+  sidecar.sessions.restored.set("other-session", null);
+  assert.equal(await sidecar.sessions.release(), undefined);
+  assert.equal(sidecar.sessions.restored.has("other-session"), true);
+  assert.equal(await sidecar.sessions.release("other-session"), "other-session");
+  sidecar.sessions.restored.set("session-1", "/previous-workspace");
+  assert.deepEqual(sidecar.reachableSessionIds(), ["session-1"]);
+  await sidecar.dispatch({type: "command", name: "send_message",
+    payload: {text: "follow up", session_source_id: "session-1"}});
+  assert.equal(opened[0].resume, "session-1");
+  assert.equal(opened[0].cwd, "/previous-workspace");
+  sidecar.stop();
+});

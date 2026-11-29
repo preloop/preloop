@@ -316,7 +316,9 @@ def _runner_report_context(
     """Grant report_discovery only to an active runner with inventory capability.
 
     Runner credentials remain separate from user/API-key authentication. Only
-    the two routes below accept them, so they cannot list or read any reports.
+    the reporting routes below, the extension content upload routes and the
+    runner's own enforcement delivery report accept them, so they cannot list
+    or read any reports.
     """
     runner = crud_flow_runner.get(db, id=runner_id)
     scheme, _, token = authorization.partition(" ")

@@ -1121,6 +1121,7 @@ def _register_control_plane_routes(
 
     app.include_router(managed_bundle.router, prefix="/api/v1")
     app.include_router(extension_policy.router, prefix="/api/v1")
+    app.include_router(extension_policy.runner_router, prefix="/api/v1")
     from preloop.api.endpoints import account_health
 
     app.include_router(account_health.router, prefix="/api/v1")

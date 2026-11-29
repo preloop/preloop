@@ -618,6 +618,24 @@ profiles:
 	}
 }
 
+func TestExplicitUpdateReportsDisabledLookup(t *testing.T) {
+	for flag, value := range map[string]string{"pre": "true", "version": "1.2.0b2"} {
+		t.Run(flag, func(t *testing.T) {
+			resetUpdateFlags(t)
+			t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+			f := updateCmd.Flags().Lookup(flag)
+			t.Cleanup(func() { _ = f.Value.Set(f.DefValue); f.Changed = false })
+			if err := updateCmd.Flags().Set(flag, value); err != nil {
+				t.Fatal(err)
+			}
+			err := runUpdate(updateCmd, nil)
+			if err == nil || !strings.Contains(err.Error(), "PRELOOP_DISABLE_TELEMETRY") {
+				t.Fatalf("expected disabled release lookup, got %v", err)
+			}
+		})
+	}
+}
+
 func TestUpdateSelectsOnlyRequestedRelease(t *testing.T) {
 	oldVersion := version.Version
 	version.Version = "0.16.0"

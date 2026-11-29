@@ -5689,6 +5689,7 @@ def get_native_approval_readiness(
         ),
         agent_id=agent_id,
         owner_id=agent.owner_user_id if agent else None,
+        fallback_user_id=(agent.owner_user_id if agent else None) or current_user.id,
     )
     defaults = get_account_governance_defaults(account.meta_data or {})
     config = (

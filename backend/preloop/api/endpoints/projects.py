@@ -14,6 +14,7 @@ from preloop.api.common import get_accessible_projects
 from preloop.api.traffic_attribution import mark_empty_after_create
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
+from preloop.schemas.reviewer_week import ReviewerWeek
 from preloop.schemas.project_discovery import ProjectDiscovery
 from preloop.services.project_discovery import discover_projects
 from preloop.schemas.readiness import ReadinessPolicy, ReadinessPolicyInput
@@ -433,6 +434,66 @@ def get_project_discovery(
         end=end,
         limit=limit,
     )
+
+
+@router.get("/projects/{project_id}/reviewer-week", response_model=ReviewerWeek)
+@require_permission("view_projects")
+@require_permission("view_flows")
+@require_permission("view_cost")
+def get_reviewer_week(
+    project_id: uuid.UUID,
+    reviewer_flow_id: uuid.UUID,
+    as_of: Optional[AwareDatetime] = Query(None, description="Exclusive UTC cutoff."),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> ReviewerWeek:
+    """Compare two completed seven-day windows for one visible GitHub project."""
+    from preloop.api.common import project_scope_denial
+    from preloop.models.crud import crud_flow
+    from preloop.models.crud.reviewer_week import EvidenceLimitError
+    from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
+    from preloop.services.reviewer_week import assessment
+
+    projects = crud_project.get_accessible_for_user(
+        db, account_id=str(current_user.account_id), project_ids=[str(project_id)]
+    )
+    if not projects or not projects[0].is_active:
+        raise HTTPException(404, "Project not found")
+    project = projects[0]
+    org = project.organization
+    if project_scope_denial(db, org.tracker, org, project):
+        raise HTTPException(404, "Project not found")
+    reviewer = crud_flow.get(
+        db, id=reviewer_flow_id, account_id=current_user.account_id
+    )
+    if reviewer is None or not filter_viewable(
+        db, current_user, VISIBLE_FLOW, [reviewer]
+    ):
+        raise HTTPException(404, "Reviewer flow not found")
+    if (
+        org.tracker.tracker_type != "github"
+        or not project.slug
+        or "/" not in project.slug
+    ):
+        raise HTTPException(422, "Choose a GitHub project with a repository slug")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        cutoff = (as_of or now).astimezone(datetime.timezone.utc)
+        if cutoff > now:
+            raise HTTPException(422, "Choose a completed interval")
+        return ReviewerWeek.model_validate(
+            assessment(
+                db,
+                account=current_user.account_id,
+                project=project,
+                reviewer=reviewer_flow_id,
+                as_of=cutoff,
+            )
+        )
+    except EvidenceLimitError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except OverflowError as exc:
+        raise HTTPException(422, "Window is outside the supported date range") from exc
 
 
 @router.get("/projects/{project_id}", response_model=ProjectResponse)

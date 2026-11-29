@@ -50,7 +50,7 @@ export class LauncherBridge {
   private onReleased?: () => void;
   private logger: (message: string) => void = () => {};
 
-  constructor(private readonly socketPath: string = defaultSocketPath()) {}
+  constructor(readonly socketPath: string = defaultSocketPath()) {}
 
   setLogger(logger: (message: string) => void): void {
     this.logger = logger;
@@ -68,7 +68,7 @@ export class LauncherBridge {
     return this.client !== undefined && !this.client.destroyed;
   }
 
-  async listen(): Promise<void> {
+  async listen(accept: () => boolean = () => true): Promise<void> {
     await fs.promises.mkdir(path.dirname(this.socketPath), { recursive: true });
     try {
       fs.unlinkSync(this.socketPath);
@@ -76,6 +76,7 @@ export class LauncherBridge {
       // no previous socket
     }
     this.server = net.createServer((socket) => {
+      if (!accept()) { socket.end(); return; }
       if (this.client && !this.client.destroyed) {
         this.client.destroy();
       }

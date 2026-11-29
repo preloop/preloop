@@ -535,7 +535,7 @@ class CRUDDiscoveredExtension:
         *,
         account_id: UUID,
         keys: list[tuple[str, str, str]],
-    ) -> dict[tuple[str, str, str], list[tuple[str | None, str, int]]]:
+    ) -> dict[tuple[str, str, str], list[tuple[str | None, str, int, list[str]]]]:
         """Count present (device, profile) pairs per content hash for each key.
 
         Null hashes form one bucket whose status is the greatest reported one
@@ -555,6 +555,7 @@ class CRUDDiscoveredExtension:
                         tuple_(model.workstation_fingerprint, model.profile_ref)
                     )
                 ),
+                func.array_agg(func.distinct(model.scope)),
             )
             .where(
                 model.account_id == account_id,
@@ -563,16 +564,18 @@ class CRUDDiscoveredExtension:
             )
             .group_by(*columns, model.content_hash)
         )
-        result: dict[tuple[str, str, str], list[tuple[str | None, str, int]]] = (
-            defaultdict(list)
-        )
-        for kind, ext_kind, ext_id, content_hash, status, count in rows:
-            result[(kind, ext_kind, ext_id)].append((content_hash, status, count))
+        result: dict[
+            tuple[str, str, str], list[tuple[str | None, str, int, list[str]]]
+        ] = defaultdict(list)
+        for kind, ext_kind, ext_id, content_hash, status, count, scopes in rows:
+            result[(kind, ext_kind, ext_id)].append(
+                (content_hash, status, count, sorted(scopes))
+            )
         return result
 
 
 def hash_buckets(
-    observed: list[tuple[str | None, str, int]], pinned: set[str]
+    observed: list[tuple[str | None, str, int, list[str]]], pinned: set[str]
 ) -> list[dict[str, Any]]:
     """Most common hashes first (ties by hash, null last), top 20, plus all pins."""
     ordered = sorted(observed, key=lambda b: (-b[2], b[0] is None, b[0] or ""))
@@ -580,15 +583,16 @@ def hash_buckets(
     shown = {b[0] for b in top}
     counts = {b[0]: b for b in ordered}
     for content_hash in sorted(pinned - shown):
-        top.append(counts.get(content_hash, (content_hash, "ok", 0)))
+        top.append(counts.get(content_hash, (content_hash, "ok", 0, [])))
     return [
         dict(
             content_hash=content_hash,
             status=status if content_hash is None else "ok",
             device_count=count,
+            scopes=scopes,
             pinned=content_hash in pinned,
         )
-        for content_hash, status, count in top
+        for content_hash, status, count, scopes in top
     ]
 
 

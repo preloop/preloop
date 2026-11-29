@@ -12,6 +12,7 @@ export interface ContentHashBucket {
   status: ContentHashStatus;
   device_count: number;
   pinned: boolean;
+  scopes?: InstalledExtension['scope'][];
 }
 export interface ExtensionPin {
   id: string;

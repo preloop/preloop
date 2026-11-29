@@ -136,8 +136,9 @@ keeps the last successful timestamp. An older server without runner reporting
 support fails closed and is retried; it never falls back to a user's login token.
 
 The runner uses its own credential. Its inventory capability grants only
-`report_discovery` on its policy, inventory and content upload routes, scoped to
-its account and workstation. Content negotiation is limited to hashes this device
+`report_discovery` on its policy, inventory and content upload routes, and on
+`POST /api/v1/runners/{id}/extension-enforcement/deliveries` for its own
+extension enforcement result, all scoped to its account and workstation. Content negotiation is limited to hashes this device
 has already reported. It has no content read permission. It cannot list candidates or read another device's reports. Token
 rotation and removal revoke this reporting access too.
 
@@ -778,9 +779,11 @@ per-device `effective_state`. Device rows carry `effective_state`,
 `content_hash` and `content_hash_status`. `group=extension` returns
 account aggregates with distinct device counts, versions, source kinds,
 `pin_count`, and `content_hashes`: up to 20 `{content_hash, status,
-device_count, pinned}` buckets, most common first (ties by hash), where
+device_count, pinned, scopes}` buckets, most common first (ties by hash), where
 `device_count` counts distinct present device/profile pairs (the console labels
-it "device profiles"). The aggregate's `effective_state` is the worst per-device
+it "device profiles"). The `scopes` list contains each distinct `user` or
+`project` scope currently reporting the hash. A pinned hash with no current
+installation has an empty list. The aggregate's `effective_state` is the worst per-device
 state among the rows it counts (`content_changed`, then `content_unverified`,
 then `approved`), so it follows the active filters and does not depend on the
 20-bucket cut. All null hashes share

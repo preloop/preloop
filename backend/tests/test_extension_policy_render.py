@@ -204,3 +204,25 @@ def test_determinism() -> None:
         first.policy_revision_hash
         == hashlib.sha256(first.settings_json.encode()).hexdigest()
     )
+
+
+def test_mcp_server_denials() -> None:
+    """protects=deniedMcpServers names only Unapproved Claude Code servers;
+    fails_when=approved, other agents' or plugin rows are emitted; no_claim=URL or
+    command matchers, which Claude Code also supports but were not tested.
+    """
+    result = render_overlay(
+        policy(block_unapproved_mcp_servers=True),
+        [
+            approval("evil", extension_kind="mcp_server"),
+            approval("alpha", extension_kind="mcp_server"),
+            approval("good", "approved", extension_kind="mcp_server"),
+            approval("other", extension_kind="mcp_server", agent_kind="codex"),
+            approval("p@m"),
+        ],
+        platform="linux",
+    )
+    assert json.loads(result.settings_json) == {
+        "deniedMcpServers": [{"serverName": "alpha"}, {"serverName": "evil"}]
+    }
+    assert "deniedMcpServers" in VERIFIED_KEYS

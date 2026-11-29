@@ -243,6 +243,9 @@ export async function ensureSdkClient(
 }
 
 export class SessionManager {
+  // Idle native sessions handed over by the previous service process.
+  restored = new Map<string, string | null>();
+
   private sessions = new Map<string, OwnedThread>();
   private registrar: SessionRegistrar;
   private commandSessions = new Map<string, OwnedThread>();
@@ -289,7 +292,7 @@ export class SessionManager {
   async sendMessage(params: SendMessageParams): Promise<TurnOutcome> {
     const target = params.targetSessionId;
     const resume = params.resumeSessionId ?? target;
-    const cwd = params.cwd;
+    const cwd = (!params.startNewSession && resume && this.restored.get(resume)) || params.cwd;
     let session: OwnedThread | undefined;
     if (!params.startNewSession && target) {
       session = this.find(target);
@@ -327,6 +330,7 @@ export class SessionManager {
       this.remember(session);
       await session.registrar.register(thread.id ?? undefined, options.workingDirectory);
     }
+    if (!params.startNewSession && resume) this.restored.delete(resume);
     if (params.commandId) this.commandSessions.set(params.commandId, session);
     const limits = params.metadata?.["run_limits"] as Record<string, number> | undefined;
     if (limits?.max_history_chars && params.text.length > limits.max_history_chars) {
@@ -450,7 +454,9 @@ export class SessionManager {
         this.sessions.delete(session.thread.id);
       }
     }
-    return sessionId;
+    const released = sessionId ?? (targetSessionId && this.restored.has(targetSessionId) ? targetSessionId : undefined);
+    if (released) this.restored.delete(released);
+    return released;
   }
 
   private mostRecent(): OwnedThread | undefined {
@@ -464,9 +470,13 @@ export class SessionManager {
   }
 
   ownedSessionIds(): string[] {
-    const ids = new Set<string>();
+    return this.snapshot().map(([id]) => id);
+  }
+
+  snapshot(): [string, string | null][] {
+    const ids = new Map(this.restored);
     for (const session of this.sessions.values()) {
-      if (session.thread.id) ids.add(session.thread.id);
+      if (session.thread.id) ids.set(session.thread.id, session.cwd ?? null);
     }
     return [...ids];
   }

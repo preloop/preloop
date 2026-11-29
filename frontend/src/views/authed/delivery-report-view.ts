@@ -4,6 +4,7 @@ import consoleStyles from '../../styles/console-styles.css?inline';
 import {
   actOnDeliveryReport,
   getDeliveryReport,
+  getReviewerWeek,
   type ClosedIssue,
   type DeliveryReportAction,
   type Criterion,
@@ -26,6 +27,7 @@ import {
   verdictCounts,
 } from '../../utils/delivery-report';
 import { isSafeSubjectUrl } from '../../utils/execution-subject';
+import { downloadBlob } from '../../utils/records-format';
 import { spendLabel } from './delivery-reports-view';
 import '../../components/view-header';
 import '../../components/permission-denied';
@@ -371,6 +373,32 @@ export class DeliveryReportView extends LitElement {
     }
     await this.updateComplete;
     this.scrollToAnchor();
+  }
+
+  @state() private downloadingAssessment = false;
+  @state() private assessmentError = '';
+
+  private async downloadReviewerWeek(): Promise<void> {
+    const ref = this.detail?.report.reviewer_week;
+    if (!ref || this.downloadingAssessment) return;
+    this.downloadingAssessment = true;
+    this.assessmentError = '';
+    try {
+      const report = await getReviewerWeek(ref);
+      downloadBlob(
+        new Blob([JSON.stringify(report, null, 2)], {
+          type: 'application/json',
+        }),
+        `reviewer-week-${ref.as_of.slice(0, 10)}.json`
+      );
+    } catch (error) {
+      this.assessmentError =
+        error instanceof Error
+          ? error.message
+          : 'Could not load the reviewer assessment.';
+    } finally {
+      this.downloadingAssessment = false;
+    }
   }
 
   private async rerun(): Promise<void> {
@@ -1180,6 +1208,19 @@ export class DeliveryReportView extends LitElement {
       <div class="column-layout wide">
         <div class="main-column">
           ${this.renderStrip(detail)}
+          ${
+            detail.report.reviewer_week
+              ? html`<sl-button
+                  size="small"
+                  data-testid="reviewer-week"
+                  ?loading=${this.downloadingAssessment}
+                  @click=${this.downloadReviewerWeek}
+                >
+                  Download weekly reviewer assessment</sl-button
+                >`
+              : nothing
+          }
+          ${this.assessmentError ? html`<span role="alert">${this.assessmentError}</span>` : nothing}
           ${
             detail.report.summary?.assessments_skipped_for_budget
               ? html`<p class="notice" data-testid="budget-notice">

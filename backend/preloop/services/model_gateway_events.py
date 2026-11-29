@@ -36,7 +36,9 @@ logger = logging.getLogger(__name__)
 _REDACTED_TEXT = "***REDACTED***"
 # Bump when a rule starts or stops masking a shape. Stored records keep the
 # version they were written with; they are not rewritten.
-REDACTION_RULESET = "2026-11-28"
+# 2026-11-29: known-token scrubber masks are named (url_userinfo,
+# url_query_secret, authorization_header, ...) instead of credential_scrub.
+REDACTION_RULESET = "2026-11-29"
 REDACTION_RULE_ORDER: tuple[str, ...] = (
     "private_key",
     "authorization_bearer",
@@ -51,6 +53,12 @@ REDACTION_RULE_ORDER: tuple[str, ...] = (
     "slack_token",
     "preloop_key",
     "preloop_run_token",
+    "url_userinfo",
+    "url_query_secret",
+    "authorization_header",
+    "private_token_header",
+    "gitlab_token",
+    "google_api_key",
     "sensitive_field",
 )
 _ENUM_WORDS = frozenset({"write", "read", "none", "true", "false", "null"})

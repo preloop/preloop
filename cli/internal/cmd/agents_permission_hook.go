@@ -154,6 +154,7 @@ type hookDecision struct {
 	// SystemMessage is shown to the terminal user (not the model): who
 	// decided a Preloop approval the call waited on.
 	SystemMessage string
+	Parked        bool
 }
 
 // permissionHookCredential is the small per-agent file written at onboarding
@@ -468,6 +469,7 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 		Reason:        reason,
 		OperatorNote:  note,
 		SystemMessage: approvalDecidedMessage(behavior, resp),
+		Parked:        resp.Parked,
 	}
 }
 
@@ -1153,8 +1155,18 @@ func renderHookDecision(source string, decision hookDecision) map[string]interfa
 			specific["additionalContext"] = decision.OperatorNote
 		}
 		payload := map[string]interface{}{"hookSpecificOutput": specific}
-		if decision.SystemMessage != "" {
-			payload["systemMessage"] = decision.SystemMessage
+		message := decision.SystemMessage
+		if behavior == "deny" && !decision.Parked {
+			if message == "" {
+				message = "Denied by Preloop."
+			}
+			if reason := strings.TrimSpace(decision.Reason); reason != "" && !strings.Contains(message, reason) {
+				message += " " + reason
+			}
+			message += " The tool did not run. Check the tool permission or review the request in Console > Approvals before asking Claude to retry."
+		}
+		if message != "" {
+			payload["systemMessage"] = message
 		}
 		return payload
 	case permissionSourceCodexCLI:

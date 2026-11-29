@@ -225,10 +225,12 @@ Codex's own file. `preloop codex sidecar run` execs
 `sidecar enable` writes HOME and the PATH it was run with (plugin and node
 directories first) into the launchd plist or systemd unit, and sends the
 sidecar's output to `~/.preloop/logs/<command>-sidecar.log`
-(`claude-sidecar.log`, `codex-sidecar.log`). `sidecar status` prints the last
-exit status and the log path when the socket is down. After upgrading the
-CLI, or moving node, run `sidecar enable` again to rewrite the service file.
-The same applies to `preloop claude sidecar`.
+(`claude-sidecar.log`, `codex-sidecar.log`). Run `preloop update` to refresh
+the installed plugins and drain running user services. The status command
+shows installed and required versions, the service state, and the running
+version when the sidecar supports maintenance. After moving Node or the CLI
+to a different path, run `sidecar enable` again to refresh the service file.
+The same commands work with `preloop claude sidecar`.
 
 ### Cursor Agent CLI
 
@@ -589,9 +591,42 @@ offer runner setup and installation or refresh of discovered agent integrations
 already current also offers interactive setup. `--yes` skips new runner setup
 and agent integration prompts; it is required when stdin is not a TTY.
 
+An update also checks installed runtime plugins when the CLI is current.
+The CLI release bundles its Claude, Codex, OpenCode and harness packages.
+Node and npm must be available to install dependencies. Claude and Codex
+services pin an absolute plugin entry. Status shows the installed and loaded
+paths and any other npm installations. Updates redirect recognized npm bin
+links in user-owned home prefixes, including stale links. The plugins move
+from global npm installations to versioned directories under
+`~/.preloop/runtime-plugins/`. OpenCode, Pi, DeepSeek and OpenClaw load
+updated plugins on their next launch.
+
+A running Claude or Codex service stops accepting new turns during its
+restart. The replacement announces the native session IDs it can resume.
+After 30 seconds, interactive updates offer to keep waiting. With `--yes`
+or without a terminal, busy services resume accepting turns and the update
+reports how many are outstanding. Rerun `preloop update` later. For a
+legacy service that cannot report its workload or hand over session IDs,
+finish any active conversations and confirm the first restart interactively.
+
+User sidecars check for updates at startup and when the server advertises
+a minimum plugin version. Set `sidecar.auto_update: false` in personal
+configuration to disable unattended installs. A machine with a Preloop
+managed configuration defaults to disabled. Administrators can opt in with
+the following entry in the managed YAML file.
+
+```yaml
+sidecar:
+  auto_update: true
+```
+
 The daily update notice asks whether to upgrade when stdin is a
 TTY and the binary is writable; otherwise it stays silent. Version lookup
 is skipped when `PRELOOP_DISABLE_TELEMETRY` is set.
+
+For a local build with bundled npm packages, run `make runtime-packages`
+before `make build` or `make install-local` in the CLI directory. Plain Go
+builds use the committed pins and fetch missing packages from npm on update.
 
 A dev build made with `make build` reports the `git describe` form
 (`v0.15.0-678-g5c9e8bc3`, N commits past the last tag). That counts as newer

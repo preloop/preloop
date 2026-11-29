@@ -490,6 +490,7 @@ __all__ = [
     "ExtensionDecisionEvent",
     "ExtensionContent",
     "ExtensionEnforcementPolicy",
+    "ExtensionPolicyDelivery",
 ]
 
 from .readiness import (
@@ -542,3 +543,4 @@ from .tool_registry_entry import ToolRegistryEntry
 from .flow_conversation import FlowConversation, FlowConversationMessage
 
 from .extension_enforcement_policy import ExtensionEnforcementPolicy
+from .extension_policy_delivery import ExtensionPolicyDelivery

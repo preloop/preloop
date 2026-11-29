@@ -349,6 +349,8 @@ See also [subscription recovery](subscription-recovery.md).
 
 When the hook cannot reach Preloop, or finds no credential, it **fails closed**: the tool call is denied with a reason that starts with `Preloop approval hook denied by default`. A call that your own Claude Code permissions already deny stays denied. The hook command has a `--fail-open` flag that allows calls on connection failures, timeouts and HTTP 5xx responses only (never on authentication errors or a returned deny), but onboarding does not set it.
 
+With native approvals set to Enforce, open **Console > Approvals** to decide a pending tool call before the hook times out. Mobile and chat notifications are optional. During onboarding, the approval hook review shows the notification destinations. For recorded auto-approval, select **Off: auto-approve (recorded)** in the enrolled agent's **Tools & governance** settings.
+
 If a container is stuck because every tool call is refused, run `preloop agents pause` inside it. See [If approvals cannot reach Preloop](../cli.md#if-approvals-cannot-reach-preloop).
 
 ## In the console

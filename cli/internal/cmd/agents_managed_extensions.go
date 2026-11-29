@@ -76,69 +76,9 @@ func renderExtensionBundle(response extensionOverlayResponse, delivery string) (
 	if hex.EncodeToString(digest[:]) != response.PolicyRevisionHash {
 		return nil, errors.New("renderer policy_revision_hash does not match exact settings bytes")
 	}
-	var settings map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(response.SettingsJSON), &settings); err != nil {
-		return nil, fmt.Errorf("invalid settings JSON: %w", err)
-	}
-	if len(settings) == 0 {
-		return nil, errors.New("nothing to enforce")
-	}
-	keys := make([]string, 0, len(settings))
-	for key, value := range settings {
-		keys = append(keys, key)
-		switch key {
-		case "enabledPlugins":
-			var plugins map[string]*bool
-			if err := json.Unmarshal(value, &plugins); err != nil || len(plugins) == 0 {
-				return nil, errors.New("enabledPlugins must contain plugin denials")
-			}
-			for id, enabled := range plugins {
-				if enabled == nil || *enabled || !regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$`).MatchString(id) {
-					return nil, errors.New("overlay may only disable marketplace plugin ids")
-				}
-			}
-		case "strictKnownMarketplaces", "blockedMarketplaces":
-			var sources []map[string]any
-			if err := json.Unmarshal(value, &sources); err != nil || sources == nil {
-				return nil, errors.New("marketplaces must be an array")
-			}
-			for _, source := range sources {
-				if err := validateOverlaySource(source, false); err != nil {
-					return nil, err
-				}
-			}
-			if key == "strictKnownMarketplaces" && len(sources) == 0 {
-				return nil, errors.New("empty allow-list locks out every marketplace including the official marketplace")
-			}
-		case "extraKnownMarketplaces":
-			var sources map[string]json.RawMessage
-			if err := json.Unmarshal(value, &sources); err != nil || len(sources) == 0 {
-				return nil, errors.New("extraKnownMarketplaces must name sources")
-			}
-			for name, raw := range sources {
-				if !regexp.MustCompile(`^[A-Za-z0-9._-]+$`).MatchString(name) {
-					return nil, errors.New("invalid marketplace name")
-				}
-				var entry map[string]map[string]any
-				if err := json.Unmarshal(raw, &entry); err != nil || len(entry) != 1 {
-					return nil, errors.New("registered marketplace must contain a source")
-				}
-				if err := validateOverlaySource(entry["source"], true); err != nil {
-					return nil, err
-				}
-			}
-		case "strictPluginOnlyCustomization":
-			var surfaces []string
-			if err := json.Unmarshal(value, &surfaces); err != nil || !slices.Equal(surfaces, []string{"skills"}) {
-				return nil, errors.New("overlay may only lock the skills customization surface")
-			}
-		case "allowManagedHooksOnly", "disableSkillShellExecution", "disableSideloadFlags":
-			if string(value) != "true" {
-				return nil, fmt.Errorf("%s must be true", key)
-			}
-		default:
-			return nil, fmt.Errorf("unsupported overlay key %s", key)
-		}
+	keys, err := validateExtensionSettings(response.SettingsJSON)
+	if err != nil {
+		return nil, err
 	}
 	slices.Sort(keys)
 	supplied := slices.Clone(response.Keys)
@@ -265,6 +205,86 @@ func runExtensionManagedConfig(cmd *cobra.Command, _ []string) error {
 }
 
 // validateOverlaySource checks saved response shapes without fetching any source.
+// validateExtensionSettings accepts only the overlay keys and shapes Preloop
+// renders, so neither export nor device delivery can write anything else.
+func validateExtensionSettings(settingsJSON string) ([]string, error) {
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(settingsJSON), &settings); err != nil {
+		return nil, fmt.Errorf("invalid settings JSON: %w", err)
+	}
+	if len(settings) == 0 {
+		return nil, errors.New("nothing to enforce")
+	}
+	keys := make([]string, 0, len(settings))
+	for key, value := range settings {
+		keys = append(keys, key)
+		switch key {
+		case "enabledPlugins":
+			var plugins map[string]*bool
+			if err := json.Unmarshal(value, &plugins); err != nil || len(plugins) == 0 {
+				return nil, errors.New("enabledPlugins must contain plugin denials")
+			}
+			for id, enabled := range plugins {
+				if enabled == nil || *enabled || !regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$`).MatchString(id) {
+					return nil, errors.New("overlay may only disable marketplace plugin ids")
+				}
+			}
+		case "strictKnownMarketplaces", "blockedMarketplaces":
+			var sources []map[string]any
+			if err := json.Unmarshal(value, &sources); err != nil || sources == nil {
+				return nil, errors.New("marketplaces must be an array")
+			}
+			for _, source := range sources {
+				if err := validateOverlaySource(source, false); err != nil {
+					return nil, err
+				}
+			}
+			if key == "strictKnownMarketplaces" && len(sources) == 0 {
+				return nil, errors.New("empty allow-list locks out every marketplace including the official marketplace")
+			}
+		case "extraKnownMarketplaces":
+			var sources map[string]json.RawMessage
+			if err := json.Unmarshal(value, &sources); err != nil || len(sources) == 0 {
+				return nil, errors.New("extraKnownMarketplaces must name sources")
+			}
+			for name, raw := range sources {
+				if !regexp.MustCompile(`^[A-Za-z0-9._-]+$`).MatchString(name) {
+					return nil, errors.New("invalid marketplace name")
+				}
+				var entry map[string]map[string]any
+				if err := json.Unmarshal(raw, &entry); err != nil || len(entry) != 1 {
+					return nil, errors.New("registered marketplace must contain a source")
+				}
+				if err := validateOverlaySource(entry["source"], true); err != nil {
+					return nil, err
+				}
+			}
+		case "strictPluginOnlyCustomization":
+			var surfaces []string
+			if err := json.Unmarshal(value, &surfaces); err != nil || !slices.Equal(surfaces, []string{"skills"}) {
+				return nil, errors.New("overlay may only lock the skills customization surface")
+			}
+		case "deniedMcpServers":
+			var servers []map[string]string
+			if err := json.Unmarshal(value, &servers); err != nil || len(servers) == 0 {
+				return nil, errors.New("deniedMcpServers must list servers")
+			}
+			for _, server := range servers {
+				if len(server) != 1 || !regexp.MustCompile(`^[A-Za-z0-9._-]+$`).MatchString(server["serverName"]) {
+					return nil, errors.New("deniedMcpServers may only name servers")
+				}
+			}
+		case "allowManagedHooksOnly", "disableSkillShellExecution", "disableSideloadFlags":
+			if string(value) != "true" {
+				return nil, fmt.Errorf("%s must be true", key)
+			}
+		default:
+			return nil, fmt.Errorf("unsupported overlay key %s", key)
+		}
+	}
+	return keys, nil
+}
+
 func validateOverlaySource(source map[string]any, concrete bool) error {
 	kind, ok := source["source"].(string)
 	if !ok {

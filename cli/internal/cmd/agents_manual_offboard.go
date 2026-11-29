@@ -308,6 +308,8 @@ func renderManualRemoval(displayName string, agent AgentConfig, plan localOffboa
 	writeFileAndReason(&out, agent.ConfigPath, plan.Probe.Reason, width)
 	if source := plan.Probe.HostSource(); source != "" {
 		fmt.Fprintf(&out, "  Host:  probably %s\n", source)
+	} else if hint := plan.Probe.composeMountHint(); hint != "" {
+		writeWrapped(&out, "  Host:  ", "         ", hint, width)
 	}
 	if !plan.Readable {
 		writeWrapped(&out, "  ", "  ", "The file cannot be checked: "+plan.ReadProblem, width)

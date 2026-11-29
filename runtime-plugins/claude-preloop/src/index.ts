@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { SidecarMaintenance, pluginVersion, pluginPath } from "./maintenance.generated.js";
 import { knownCheckouts } from "./checkouts.js";
 
 // Preloop Agent Control sidecar for Claude Code.
@@ -78,6 +79,7 @@ export type OperatorCommand = {
   type?: string;
   name?: string;
   payload?: {
+    required_plugin_version?: string;
     text?: string;
     message?: string;
     input_mode?: string;
@@ -121,6 +123,7 @@ export class PreloopClaudeSidecar {
   private controlConfig?: ControlConfig;
   private socket?: WebSocket;
   private sessions?: SessionManager;
+  private maintenance = new SidecarMaintenance();
   private readonly progress = new SessionProgressForwarder(
     (payload) =>
       this.sendEnvelope({
@@ -208,7 +211,11 @@ export class PreloopClaudeSidecar {
     this.launcher.onLauncherReleased(() => {
       void this.sessions?.release();
     });
-    await this.launcher.listen();
+    await this.maintenance.listen(this.launcher.socketPath, config,
+      () => this.sessions?.snapshot() ?? [],
+      saved => { this.sessions!.restored = new Map(saved); }, () => this.launcher.hasLauncher());
+    await this.launcher.listen(() => !this.maintenance.draining);
+
     this.log("launcher control socket listening");
     if (config.observer_enabled !== false) {
       this.observer = new TranscriptObserver(
@@ -233,6 +240,7 @@ export class PreloopClaudeSidecar {
     this.sessions?.stop();
     this.sessions = undefined;
     this.progress.stop();
+    this.maintenance.stop();
     this.launcher.stop();
     this.socket?.close();
     this.socket = undefined;
@@ -277,7 +285,8 @@ export class PreloopClaudeSidecar {
           status: "online",
           protocol: PROTOCOL,
           runtime: this.runtime,
-          version: "0.1.2",
+          version: pluginVersion,
+          plugin_path: pluginPath,
           default_directory: config.workspace_root,
           capabilities: {
             start_directory: true,
@@ -305,7 +314,7 @@ export class PreloopClaudeSidecar {
       this.startHeartbeat(config);
       void knownCheckouts(config, this.observer?.recentDirectories()).then(checkouts => {
         if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
-        this.sendEnvelope({ type: "presence", name: "checkout_inventory", payload: { checkouts } });
+        this.sendEnvelope({ type: "presence", name: "checkout_inventory", payload: { checkouts, version: pluginVersion, plugin_path: pluginPath } });
       });
       this.replayCommandOutcomes(socket);
     });
@@ -352,6 +361,12 @@ export class PreloopClaudeSidecar {
           error: `invalid_json: ${errorMessage(error)}`,
         },
       });
+      return;
+    }
+    if (command.type !== "command" && command.payload?.required_plugin_version &&
+        ["connected", "capabilities", "capabilities_ack"].includes(command.name ?? "")) {
+      this.maintenance.checkRequired("claude", command.payload.required_plugin_version,
+        () => this.sessions?.snapshot() ?? [], () => process.exit(75), message => this.log(message));
       return;
     }
     // Redelivered commands (reconnect replay) must not run twice. Dedupe
@@ -440,10 +455,15 @@ export class PreloopClaudeSidecar {
     // list right away instead of waiting for the next heartbeat, so the
     // server does not route a session this sidecar just opened as a
     // terminal it cannot type into.
+    if (this.maintenance.draining && command.type === "command" && !command.payload?.interrupt) {
+      throw new Error("Sidecar is draining for an update. Retry this turn shortly.");
+    }
+    this.maintenance.active++;
     const before = this.reachableSessionIds().join("\n");
     try {
       return await this.runCommand(command);
     } finally {
+      this.maintenance.active--;
       if (this.reachableSessionIds().join("\n") !== before) {
         this.publishPresence();
       }
@@ -635,6 +655,8 @@ export class PreloopClaudeSidecar {
       name: "session_mode",
       message_id: randomUUID(),
       payload: {
+        version: pluginVersion,
+        plugin_path: pluginPath,
         session_mode: this.currentMode(),
         session_id: this.launcher.lastSessionId,
         owned_session_ids: this.sessions?.ownedSessionIds() ?? [],
@@ -665,7 +687,7 @@ export class PreloopClaudeSidecar {
     if (activity.cwd && !this.observedDirectories.has(activity.cwd)) {
       this.observedDirectories.add(activity.cwd);
       void knownCheckouts(this.verify(), [...this.observedDirectories]).then(checkouts => {
-        this.sendEnvelope({ type: "presence", name: "checkout_inventory", payload: { checkouts } });
+        this.sendEnvelope({ type: "presence", name: "checkout_inventory", payload: { checkouts, version: pluginVersion, plugin_path: pluginPath } });
       });
     }
     this.sendEnvelope({
@@ -763,6 +785,8 @@ export class PreloopClaudeSidecar {
         name: "heartbeat",
         message_id: randomUUID(),
         payload: {
+          version: pluginVersion,
+          plugin_path: pluginPath,
           status: "online",
           runtime_principal_id: config.runtime_principal_id,
           session_mode: this.currentMode(),

@@ -136,3 +136,7 @@ help:
 	@echo "  VERSION=$(VERSION)"
 	@echo "  COMMIT=$(COMMIT)"
 	@echo "  BUILD_DATE=$(BUILD_DATE)"
+
+.PHONY: runtime-packages
+runtime-packages:
+	node scripts/runtime-packages.mjs --bundle --incremental

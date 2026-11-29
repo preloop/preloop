@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/preloop/preloop/cli/internal/config"
+	"github.com/preloop/preloop/cli/internal/telemetry"
 	"github.com/preloop/preloop/cli/internal/version"
 )
 
@@ -43,7 +44,7 @@ func init() {
 	updateCmd.Flags().Bool("pre", false, "include published alpha and beta releases")
 	updateCmd.Flags().String("version", "", "install this exact published release")
 	updateCmd.MarkFlagsMutuallyExclusive("pre", "version")
-	updateCmd.AddCommand(updateSetupCmd)
+	updateCmd.AddCommand(updateSetupCmd, updateRuntimePackageCmd)
 	updateSetupCmd.Flags().Bool("yes", false, "skip new setup")
 }
 
@@ -59,6 +60,10 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 
 	pre, _ := cmd.Flags().GetBool("pre")
 	pinned, _ := cmd.Flags().GetString("version")
+	if !checkOnly && !pre && pinned == "" && telemetry.Disabled() {
+		fmt.Fprintln(cmd.OutOrStdout(), "CLI version lookup disabled. Checking locally required runtime plugins.")
+		return reconcileRuntimePackages(cmd)
+	}
 	info, err := version.ForceCheck(pre, pinned)
 	if err != nil {
 		return err
@@ -87,6 +92,9 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		}
 		if !checkOnly && !autoYes && loginTerminal() {
 			return runUpdateSetup(cmd, nil)
+		}
+		if !checkOnly {
+			return reconcileRuntimePackages(cmd)
 		}
 		return nil
 	}
@@ -120,7 +128,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(os.Stdout, "Updated to %s.\n", info.LatestVersion)
 	if err := updateSetupLifecycle(cmd, dest, autoYes); err != nil {
-		return fmt.Errorf("CLI updated, but post-update setup failed: %w; retry with preloop runner setup or preloop agents onboard", err)
+		return fmt.Errorf("CLI updated, but post-update setup failed: %w; retry with preloop update", err)
 	}
 	return nil
 }
@@ -202,7 +210,8 @@ func runUpdateRunner(cmd *cobra.Command, args []string) error {
 // Attempt agent setup even if runner refresh fails.
 func runUpdateSetup(cmd *cobra.Command, args []string) error {
 	cmd.SetIn(bufio.NewReader(cmd.InOrStdin()))
-	runnerErr := runUpdateRunner(cmd, args)
+	runtimeErr := reconcileRuntimePackages(cmd)
+	runnerErr := errors.Join(runtimeErr, runUpdateRunner(cmd, args))
 	yes, _ := cmd.Flags().GetBool("yes")
 	if yes || !loginTerminal() || strings.TrimSpace(FlagToken) != "" ||
 		strings.TrimSpace(os.Getenv(config.EnvToken)) != "" {

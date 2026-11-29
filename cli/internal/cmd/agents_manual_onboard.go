@@ -400,6 +400,7 @@ func changeFromProbe(probe *configWriteProbe, label, role, format string) manual
 		change.Path = probe.Target.Path
 		change.Exists = probe.Exists
 		change.HostSource = probe.HostSource()
+		change.HostHint = probe.composeMountHint()
 		change.Reason = probe.Reason
 	}
 	return change
