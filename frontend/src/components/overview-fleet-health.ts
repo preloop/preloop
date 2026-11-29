@@ -226,6 +226,14 @@ export class OverviewFleetHealth extends LitElement {
       void this.load(this.hostFleet);
   }
 
+  /** Re-read the counts, through the host's fleet page when it has one. */
+  refresh(): Promise<void> {
+    if (this.preset) return Promise.resolve();
+    if (this.fleetFromHost)
+      return this.hostFleet ? this.load(this.hostFleet) : Promise.resolve();
+    return this.load();
+  }
+
   /** Same reads as Settings > Compliance, gated the same way. */
   async load(host?: {
     view: boolean;

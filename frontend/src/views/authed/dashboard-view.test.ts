@@ -2408,6 +2408,21 @@ describe('DashboardView', () => {
       ).to.not.exist;
     });
 
+    it('re-reads the bands with the background refresh', async () => {
+      const element = await mountLoaded();
+      const root = element.shadowRoot!;
+      const pulse = sinon.spy(root.querySelector('overview-pulse')!, 'load');
+      const work = sinon.spy(root.querySelector('overview-work')!, 'load');
+      const health = sinon.spy(
+        root.querySelector('overview-fleet-health')!,
+        'refresh'
+      );
+      await element['refreshBands']();
+      expect(pulse.calledOnce, 'pulse').to.be.true;
+      expect(work.calledOnce, 'work').to.be.true;
+      expect(health.calledOnce, 'fleet health').to.be.true;
+    });
+
     it('puts the Inventory under the Gateway card and Activity last', async () => {
       const element = await mountLoaded();
 

@@ -444,6 +444,9 @@ class WorkItem:
     session_id: Optional[str] = None
     session_title: Optional[str] = None
     actor: Optional[str] = None
+    #: ``owner/repo`` (lower case) when known, for matching a create call
+    #: that has no object number yet to the row its forge reports.
+    repo: Optional[str] = None
     sources: list[str] = field(default_factory=list)
 
 
@@ -465,16 +468,28 @@ def _url_key(url: Optional[str]) -> Optional[str]:
 
 
 def _work_ref_url(ref: dict[str, Any]) -> Optional[str]:
-    """Best-effort web URL of a classified reference."""
+    """Web URL of a classified reference, or None when it cannot be known.
+
+    GitLab (a ``!N`` reference, the GitLab MCP server or a GitLab host) needs
+    its host: without one the instance may be self-hosted, so no link is
+    guessed. GitHub defaults to ``github.com``.
+    """
     repo, number = ref.get("repo"), str(ref.get("ref") or "")
     if not repo or len(number) < 2 or not number[1:].isdigit():
         return None
-    if number.startswith("!"):
-        host = ref.get("host") or "gitlab.com"
-        return f"https://{host}/{repo}/-/merge_requests/{number[1:]}"
-    host = ref.get("host") or "github.com"
+    host = ref.get("host")
+    gitlab = (
+        number.startswith("!")
+        or ref.get("via") == "gitlab_mcp"
+        or "gitlab" in str(host or "")
+    )
+    if gitlab:
+        if not host:
+            return None
+        path = "merge_requests" if number.startswith("!") else "issues"
+        return f"https://{host}/{repo}/-/{path}/{number[1:]}"
     path = "pull" if ref.get("kind") == "pull_request" else "issues"
-    return f"https://{host}/{repo}/{path}/{number[1:]}"
+    return f"https://{host or 'github.com'}/{repo}/{path}/{number[1:]}"
 
 
 def _rule_items(
@@ -558,6 +573,7 @@ def _tool_call_items(
                 session_id=str(row.session_id),
                 session_title=row.session_title,
                 actor=row.actor,
+                repo=str(ref["repo"]).lower() if ref.get("repo") else None,
             )
         )
     return items
@@ -696,12 +712,26 @@ _READERS = {
 }
 
 
+#: How far apart a create call and the forge row it produced may be.
+CREATE_MATCH_WINDOW = timedelta(hours=1)
+
+
+def _ref_repo(ref: Optional[str]) -> Optional[str]:
+    """``owner/repo`` of an ``owner/repo#N`` key."""
+    if not ref:
+        return None
+    return re.split(r"[#!]", ref, maxsplit=1)[0] or None
+
+
 def merge_items(items: Iterable[WorkItem]) -> list[WorkItem]:
     """One item per (kind, forge object) across sources, newest first.
 
     A PR opened by an agent is seen both as a classified tool call and as a
     forge row. The merged item keeps the forge title and URL and the tool
-    call's session attribution. Items with no object reference stay as is.
+    call's session attribution. A create call usually has no object number
+    yet; it is matched to the closest unattributed forge or tracker row of
+    the same kind and repository within ``CREATE_MATCH_WINDOW``. Items with
+    no reference and no match stay as they are.
     """
     merged: dict[tuple[str, str], WorkItem] = {}
     rest: list[WorkItem] = []
@@ -716,19 +746,50 @@ def merge_items(items: Iterable[WorkItem]) -> list[WorkItem]:
             item.sources = [item.source]
             merged[key] = item
             continue
-        if item.source not in current.sources:
-            current.sources.append(item.source)
-        if item.source != "tool_call" and current.source == "tool_call":
-            current.title, current.url = item.title, item.url or current.url
-            current.source = item.source
-        if item.session_id and not current.session_id:
-            current.session_id = item.session_id
-            current.session_title = item.session_title
-        current.actor = current.actor or item.actor
-        current.at = min(_naive(current.at), _naive(item.at))
-    out = [*merged.values(), *rest]
+        _absorb(current, item)
+    unmatched: list[WorkItem] = []
+    for item in rest:
+        target = _create_match(item, merged.values())
+        if target is None:
+            unmatched.append(item)
+        else:
+            _absorb(target, item)
+    out = [*merged.values(), *unmatched]
     out.sort(key=lambda item: _naive(item.at), reverse=True)
     return out
+
+
+def _absorb(current: WorkItem, item: WorkItem) -> None:
+    """Fold ``item`` into ``current``: forge text, tool-call attribution."""
+    if item.source not in current.sources:
+        current.sources.append(item.source)
+    if item.source != "tool_call" and current.source == "tool_call":
+        current.title, current.url = item.title, item.url or current.url
+        current.source = item.source
+    if item.session_id and not current.session_id:
+        current.session_id = item.session_id
+        current.session_title = item.session_title
+    current.actor = current.actor or item.actor
+    current.at = min(_naive(current.at), _naive(item.at))
+
+
+def _create_match(item: WorkItem, candidates: Iterable[WorkItem]) -> Optional[WorkItem]:
+    """The forge or tracker row a ref-less create call most likely produced."""
+    if item.source != "tool_call" or not item.repo:
+        return None
+    best: Optional[WorkItem] = None
+    best_gap: Optional[timedelta] = None
+    for candidate in candidates:
+        if (
+            candidate.kind != item.kind
+            or "tool_call" in candidate.sources
+            or _ref_repo(candidate.ref) != item.repo
+        ):
+            continue
+        gap = abs(_naive(candidate.at) - _naive(item.at))
+        if gap <= CREATE_MATCH_WINDOW and (best_gap is None or gap < best_gap):
+            best, best_gap = candidate, gap
+    return best
 
 
 @dataclass

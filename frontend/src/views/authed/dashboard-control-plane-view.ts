@@ -2370,6 +2370,19 @@ export class DashboardView extends AuthedElement {
    * breakdown and the selected range's breakdown. Once a minute, and only
    * while somebody is looking.
    */
+  /**
+   * Re-read the Pulse, Work delivered and Fleet health bands with the rest
+   * of the background inputs. Each band owns one bounded read.
+   */
+  private async refreshBands(): Promise<void> {
+    const root = this.renderRoot;
+    await Promise.all([
+      root.querySelector('overview-pulse')?.load(),
+      root.querySelector('overview-work')?.load(),
+      root.querySelector('overview-fleet-health')?.refresh(),
+    ]);
+  }
+
   private async refreshBackgroundInputs(): Promise<void> {
     if (
       this.refreshInFlight ||
@@ -2383,6 +2396,7 @@ export class DashboardView extends AuthedElement {
       await this.refreshUsageBreakdown(startDateStr);
       await this.refreshAttentionInputs();
       await this.refreshAuditExceptions();
+      await this.refreshBands();
       this.lastUpdatedAt = new Date().toISOString();
       this.scheduleCacheWrite();
     } finally {
@@ -5087,9 +5101,7 @@ export class DashboardView extends AuthedElement {
           .waiting=${this.waitingInputs}
         ></overview-fleet-health>
         ${this.renderGatewayCard()} ${this.renderNextStepsCard()}
-        ${this.renderInventoryStack()}
-        ${this.renderActivityFeed()}
-        </div>
+        ${this.renderInventoryStack()} ${this.renderActivityFeed()}
         <mcp-setup-dialog
           ?open=${this.showSetupDialog}
           @close=${() => (this.showSetupDialog = false)}

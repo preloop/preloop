@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.heavy_routes import heavy_route
 from preloop.models import models
 from preloop.models.crud import overview_bands as bands
 from preloop.models.db.session import get_db_session
@@ -120,6 +121,7 @@ def _timed(response: Response, started: float, name: str) -> float:
 
 
 @router.get("/overview/pulse", response_model=PulseResponse, tags=["overview"])
+@heavy_route
 @require_permission("view_audit_logs")
 def read_overview_pulse(
     response: Response,
@@ -179,6 +181,7 @@ def read_overview_pulse(
     response_model=WorkDeliveredResponse,
     tags=["overview"],
 )
+@heavy_route
 @require_permission("view_runtime_sessions")
 def read_overview_work_delivered(
     response: Response,

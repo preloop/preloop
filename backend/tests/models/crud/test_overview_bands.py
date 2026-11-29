@@ -360,3 +360,75 @@ def test_tracker_issues_split_created_and_updated(
     assert sorted(
         i.title for i in read(db_session, account_id=account, window=window, rule=both)
     ) == ["new", "touched"]
+
+
+def test_a_create_call_without_a_number_merges_into_its_forge_row() -> None:
+    call = bands.WorkItem(
+        kind="pull_request_opened",
+        label="PRs opened",
+        at=_naive(NOW - timedelta(minutes=2)),
+        source="tool_call",
+        title="PRs opened in example/app",
+        session_id="s-1",
+        session_title="Fix login",
+        repo="example/app",
+    )
+    forge = bands.WorkItem(
+        kind="pull_request_opened",
+        label="PRs opened",
+        at=_naive(NOW),
+        source="forge",
+        title="Fix the login redirect",
+        url=PR_URL,
+        ref="example/app#7",
+    )
+    far = bands.WorkItem(
+        kind="pull_request_opened",
+        label="PRs opened",
+        at=_naive(NOW - timedelta(hours=5)),
+        source="tool_call",
+        title="PRs opened in example/app",
+        repo="example/app",
+    )
+    merged = bands.merge_items([call, forge, far])
+    assert len(merged) == 2
+    assert merged[0].title == "Fix the login redirect"
+    assert merged[0].session_id == "s-1"
+    assert sorted(merged[0].sources) == ["forge", "tool_call"]
+    assert merged[1].url is None
+
+
+@pytest.mark.parametrize(
+    ("ref", "url"),
+    [
+        (
+            {"kind": "pull_request", "ref": "#7", "repo": "o/r"},
+            "https://github.com/o/r/pull/7",
+        ),
+        (
+            {
+                "kind": "issue",
+                "ref": "#3",
+                "repo": "o/r",
+                "via": "gitlab_mcp",
+                "host": "git.example.com",
+            },
+            "https://git.example.com/o/r/-/issues/3",
+        ),
+        (
+            {
+                "kind": "pull_request",
+                "ref": "!4",
+                "repo": "g/p",
+                "host": "gitlab.example.com",
+            },
+            "https://gitlab.example.com/g/p/-/merge_requests/4",
+        ),
+        ({"kind": "pull_request", "ref": "!4", "repo": "g/p"}, None),
+        ({"kind": "issue", "ref": "#3", "repo": "o/r", "via": "gitlab_mcp"}, None),
+    ],
+)
+def test_work_ref_links_never_guess_a_gitlab_host(
+    ref: dict[str, Any], url: Any
+) -> None:
+    assert bands._work_ref_url(ref) == url
