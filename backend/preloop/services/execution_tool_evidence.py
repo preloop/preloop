@@ -17,7 +17,7 @@ import hashlib
 import json
 from typing import Any
 
-from preloop.utils.secret_scrubbing import scrub_structure
+from preloop.utils.secret_scrubbing import scrub_with_rule_counts
 from preloop.utils.jsonb_sanitize import remove_unencodable
 
 EVIDENCE_TYPE = "execution_tool_evidence"
@@ -149,10 +149,11 @@ def _redact_value(value: Any, depth: int = 0) -> tuple[Any, list[dict[str, Any]]
 
     Returns:
         The stored value, the rule counts that fired while producing it, and
-        whether the known-token credential scrubber also changed it beyond
-        the named rules (:data:`REASON_CREDENTIAL_SCRUB`). Pattern rules run
-        on the original string before the known-token scrubber, so a match is
-        counted even when both would mask it.
+        whether the known-token credential scrubber changed it without
+        naming a rule (:data:`REASON_CREDENTIAL_SCRUB`). Pattern rules run on
+        the original string first; the scrubber then names each further mask
+        it makes and leaves values those rules already masked alone, so one
+        secret is counted once.
 
     Raises:
         ValueTooDeepError: The value nests deeper than :data:`MAX_VALUE_DEPTH`.
@@ -202,10 +203,14 @@ def _redact_value(value: Any, depth: int = 0) -> tuple[Any, list[dict[str, Any]]
         return items, facts, unexplained
     if isinstance(value, str):
         redacted_text, facts = redact_sensitive_text(value)
-        scrubbed = scrub_structure(redacted_text)
-        text = scrubbed if isinstance(scrubbed, str) else redacted_text
-        # A scrub that is not one of the named rules is not masking.
-        unexplained = unexplained or text != redacted_text
+        text, scrub_counts = scrub_with_rule_counts(redacted_text)
+        # Every known-token mask is named by its rule. A change no rule
+        # accounts for stays unexplained and the record stays refused.
+        facts = merge_redactions(
+            facts,
+            [{"rule": rule, "count": n} for rule, n in scrub_counts.items()],
+        )
+        unexplained = unexplained or (text != redacted_text and not scrub_counts)
         try:
             parsed = json.loads(text, parse_constant=_reject_constant)
         except ValueError:

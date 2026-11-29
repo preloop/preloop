@@ -312,4 +312,4 @@ def test_redaction_rules(
 
 def test_ruleset_version_moves_with_the_prose_bearer_change() -> None:
     """Records written after the prose change carry a new ruleset version."""
-    assert REDACTION_RULESET == "2026-11-28"
+    assert REDACTION_RULESET == "2026-11-29"

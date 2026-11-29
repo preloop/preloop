@@ -101,6 +101,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Tool evidence no longer records `credential_scrub` for a value a named rule
+  already masked, or for URL userinfo and other known-token masks: the scrubber
+  now names each mask (`url_userinfo`, `authorization_header`, ...), so such a
+  record is `masking` and `platform_review.evidence: captured` accepts it, while
+  `complete` still refuses it. Nothing is unmasked. Redaction ruleset
+  `2026-11-29` (#2393).
+
 - Account-wide approval statistics no longer fail on PostgreSQL with
   `function jsonb_path_exists(jsonb, character varying) does not exist`; the
   response filter is passed as a `jsonpath`.
