@@ -2700,8 +2700,11 @@ export class DashboardView extends AuthedElement {
         const response = await fetchWithAuth(
           `${REST_API_PREFIX}/audit-logs/histogram?${params}`
         );
-        if (response.ok)
-          body = (await response.json()) as AuditHistogramResponse;
+        if (response.ok) {
+          const parsed = (await response.json()) as AuditHistogramResponse;
+          // Anything without a bucket list is no chart, not a crash.
+          if (parsed && Array.isArray(parsed.buckets)) body = parsed;
+        }
       } catch (error) {
         console.warn('Audit histogram unavailable', error);
       }

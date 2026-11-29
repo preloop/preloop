@@ -819,6 +819,15 @@ describe('DashboardView', () => {
     expect(element.shadowRoot!.querySelector('.overview-histogram')).to.equal(
       null
     );
+    // A body without a bucket list (another mock, a proxy page) is no chart.
+    histogramResponse = { detail: 'not a histogram' };
+    element['auditHistogramRange'] = null;
+    await element['loadAuditHistogram'](element['gatewayTimeRange']);
+    await element.updateComplete;
+    expect(element['auditHistogram']).to.equal(null);
+    expect(element.shadowRoot!.querySelector('.overview-histogram')).to.equal(
+      null
+    );
     histogramResponse = null;
     element['auditHistogramRange'] = null;
     await element['loadAuditHistogram'](element['gatewayTimeRange']);
