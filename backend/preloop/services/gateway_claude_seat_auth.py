@@ -130,7 +130,9 @@ def parse_connection_header(value: str) -> Optional[uuid.UUID]:
         connection_id = uuid.UUID(raw_id)
     except ValueError:
         return None
-    if not hmac.compare_digest(signature, _connection_signature(connection_id)):
+    expected = _connection_signature(connection_id)
+    # compare_digest raises on non-ASCII str; headers may carry latin-1 text.
+    if not signature.isascii() or not hmac.compare_digest(signature, expected):
         return None
     return connection_id
 

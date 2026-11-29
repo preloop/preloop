@@ -156,6 +156,7 @@ def test_connection_header_round_trip_and_tamper():
     assert seat.parse_connection_header(f"{other}.{value.split('.')[1]}") is None
     assert seat.parse_connection_header(value[:-1] + "0") in (None, connection_id)
     assert seat.parse_connection_header("garbage") is None
+    assert seat.parse_connection_header(f"{connection_id}.caf\u00e9") is None
 
 
 def test_hooks_block_matches_onboarding_commands():
