@@ -30,6 +30,8 @@ export class NextStepsCard extends LitElement {
   /** Steps already on screen this load; see `collapsedGuideSteps`. */
   @property({ attribute: false }) pinned: ReadonlySet<string> = new Set();
   @property({ type: Boolean, reflect: true }) expanded = false;
+  /** Skip needs the server to keep it; an older server has no Skip. */
+  @property({ type: Boolean }) skippable = false;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -140,7 +142,9 @@ export class NextStepsCard extends LitElement {
             ${label}
           </button>`;
     let control: unknown = nothing;
-    if (step.skipped) {
+    if (!this.skippable) {
+      control = nothing;
+    } else if (step.skipped) {
       control = html`<sl-button
         class="next-step-unskip"
         variant="text"

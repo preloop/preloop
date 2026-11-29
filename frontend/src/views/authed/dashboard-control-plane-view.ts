@@ -90,6 +90,7 @@ import {
 import {
   GUIDE_STEPS,
   collapsedGuideSteps,
+  retainPinnedSteps,
   guideInputsResolved,
   isOpenStep,
   resolveGuideSteps,
@@ -564,7 +565,10 @@ export class DashboardView extends AuthedElement {
    * Steps drawn in the collapsed card this load. They keep their row when a
    * later response ticks them done instead of being swapped for another.
    */
-  private pinnedSteps = new Set<string>();
+  private pinnedSteps = new Map<string, ResolvedStep>();
+  /** Guide writes, one after another; see {@link patchGuide}. */
+  private guideWrites: Promise<void> = Promise.resolve();
+  private guideWritesPending = 0;
   /** A frame is booked to record what Next steps painted. */
   private nextStepsPaintFrame: number | null = null;
   /** The `localStorage` keys are being moved to the server. */
@@ -2136,12 +2140,29 @@ export class DashboardView extends AuthedElement {
     if (this.guidePreference) {
       this.guidePreference = { ...this.guidePreference, ...patch };
     }
-    return updateGuidePreference(patch).then(
-      (saved) => {
-        if (saved && this.isConnected) this.guidePreference = saved;
-      },
-      (error) => console.error('Failed to save the guide state:', error)
-    );
+    // One write at a time. `skipped_steps` replaces the whole map, so two
+    // skips in flight could land in either order and lose one; each write
+    // therefore sends the map as it stands when it leaves, not when it was
+    // queued, and a response is kept only when no newer write is waiting.
+    this.guideWritesPending += 1;
+    const send = () => {
+      const body =
+        'skipped_steps' in patch && this.guidePreference
+          ? { ...patch, skipped_steps: this.guidePreference.skipped_steps }
+          : patch;
+      return updateGuidePreference(body).then(
+        (saved) => {
+          if (saved && this.isConnected && this.guideWritesPending === 1) {
+            this.guidePreference = saved;
+          }
+        },
+        (error) => console.error('Failed to save the guide state:', error)
+      );
+    };
+    this.guideWrites = this.guideWrites
+      .then(send)
+      .finally(() => (this.guideWritesPending -= 1));
+    return this.guideWrites;
   }
 
   /**
@@ -2262,7 +2283,7 @@ export class DashboardView extends AuthedElement {
       this.nextStepsPaintFrame = null;
       const view = this.nextStepsView;
       if (!view || !this.isConnected) return;
-      for (const step of view.collapsed) this.pinnedSteps.add(step.id);
+      for (const step of view.collapsed) this.pinnedSteps.set(step.id, step);
       // From now until the next full load the card stays (nextStepsView).
       this.nextStepsPainted = true;
     });
@@ -2958,7 +2979,7 @@ export class DashboardView extends AuthedElement {
         // and Next steps wait on it, and nothing waits on them.
         void this.loadGuidePreference();
         // A full load decides Next steps afresh.
-        this.pinnedSteps = new Set();
+        this.pinnedSteps = new Map();
         this.nextStepsPainted = false;
       }
       const featuresPromise = this.fetchFeatures();
@@ -4156,13 +4177,20 @@ export class DashboardView extends AuthedElement {
     );
   }
 
-  /** Some tool asks a person first: a workflow or an approval condition. */
+  /**
+   * Some tool asks a person first: an enabled require-approval rule or an
+   * approval workflow, the Tools page's own test. `has_approval_condition`
+   * is not it: it marks any conditional rule, allow and deny included.
+   */
   private get hasToolApproval(): boolean {
     return this.tools.some(
       (tool) =>
         !isSeededSendNote(tool) &&
         (Boolean(tool.approval_workflow_id) ||
-          tool.has_approval_condition === true)
+          (tool.access_rules ?? []).some(
+            (rule) =>
+              rule.action === 'require_approval' && rule.is_enabled !== false
+          ))
     );
   }
 
@@ -4191,9 +4219,12 @@ export class DashboardView extends AuthedElement {
 
   /** Every applicable step, ranked, with this user's skips applied. */
   private get guideSteps(): ResolvedStep[] {
-    return resolveGuideSteps(
-      this.guideInputs,
-      this.guidePreference?.skipped_steps ?? {}
+    return retainPinnedSteps(
+      resolveGuideSteps(
+        this.guideInputs,
+        this.guidePreference?.skipped_steps ?? {}
+      ),
+      this.pinnedSteps
     );
   }
 
@@ -4362,7 +4393,10 @@ export class DashboardView extends AuthedElement {
     if (!this.nextStepsInputsResolved || !this.guideResolved) return null;
     if (!guideInputsResolved(this.guideInputs)) return null;
     const steps = this.guideSteps;
-    const collapsed = collapsedGuideSteps(steps, this.pinnedSteps);
+    const collapsed = collapsedGuideSteps(
+      steps,
+      new Set(this.pinnedSteps.keys())
+    );
     if (!this.nextStepsPainted && !collapsed.some(isOpenStep)) return null;
     return { steps, collapsed };
   }
@@ -4373,7 +4407,8 @@ export class DashboardView extends AuthedElement {
     if (!view) return nothing;
     return html`<next-steps-card
       .steps=${view.steps}
-      .pinned=${this.pinnedSteps}
+      .pinned=${new Set(this.pinnedSteps.keys())}
+      ?skippable=${this.guideOnServer}
       @guide-step-open=${(event: CustomEvent<{ target: GuideTarget }>) =>
         this.openGuideTarget(event.detail.target)}
       @guide-step-skip=${(event: CustomEvent<{ id: string }>) =>

@@ -84,6 +84,19 @@ function readable(value: CheckValue | undefined): value is number {
   return typeof value === 'number';
 }
 
+/**
+ * A short, stable digest (FNV-1a, 32 bits, base 36). Fingerprints must fit
+ * the server's 128 characters; a list of flow ids does not.
+ */
+function shortHash(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let n = 0; n < text.length; n += 1) {
+    hash ^= text.charCodeAt(n);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(36);
+}
+
 function count(value: CheckValue | undefined): number {
   return readable(value) ? value : 0;
 }
@@ -141,7 +154,7 @@ export const GUIDE_STEPS: readonly GuideStepDef[] = [
     kind: 'fix',
     intents: ALL,
     permission: 'manage_agents',
-    precondition: (i) => readable(i.discoveredNotOnboarded),
+    precondition: (i) => count(i.discoveredNotOnboarded) > 0,
     done: (i) => count(i.discoveredNotOnboarded) === 0,
     label: (i) =>
       `Onboard ${plural(count(i.discoveredNotOnboarded), 'discovered agent', 'discovered agents')}`,
@@ -154,7 +167,7 @@ export const GUIDE_STEPS: readonly GuideStepDef[] = [
     kind: 'fix',
     intents: ALL,
     permission: null,
-    precondition: (i) => readable(i.outsideRequiredRunner),
+    precondition: (i) => count(i.outsideRequiredRunner) > 0,
     done: (i) => count(i.outsideRequiredRunner) === 0,
     label: (i) =>
       `Move ${plural(count(i.outsideRequiredRunner), 'agent', 'agents')} into a required runner`,
@@ -167,7 +180,7 @@ export const GUIDE_STEPS: readonly GuideStepDef[] = [
     kind: 'fix',
     intents: ALL,
     permission: null,
-    precondition: (i) => readable(i.unapprovedExtensions),
+    precondition: (i) => count(i.unapprovedExtensions) > 0,
     done: (i) => count(i.unapprovedExtensions) === 0,
     label: (i) =>
       `Review ${plural(count(i.unapprovedExtensions), 'unapproved extension', 'unapproved extensions')}`,
@@ -180,7 +193,7 @@ export const GUIDE_STEPS: readonly GuideStepDef[] = [
     kind: 'fix',
     intents: ALL,
     permission: 'manage_budgets',
-    precondition: (i) => i.budgetPolicies.length > 0,
+    precondition: (i) => overBudget(i) > 0,
     done: (i) => overBudget(i) === 0,
     label: (i) => `${plural(overBudget(i), 'agent', 'agents')} over budget`,
     reason: () => 'Hard limits block; soft limits only warn.',
@@ -205,14 +218,17 @@ export const GUIDE_STEPS: readonly GuideStepDef[] = [
     kind: 'fix',
     intents: ALL,
     permission: 'view_flows',
-    precondition: (i) => i.hasFlows,
+    precondition: (i) => i.hasFlows && failingFlowIds(i).length > 0,
     done: (i) => failingFlowIds(i).length === 0,
     label: (i) => {
       const n = failingFlowIds(i).length;
       return `${plural(n, 'flow', 'flows')} failed ${n === 1 ? 'its' : 'their'} last 3 runs`;
     },
     reason: () => 'Review it before the next run.',
-    fingerprint: (i) => failingFlowIds(i).join(','),
+    fingerprint: (i) => {
+      const ids = failingFlowIds(i);
+      return `${ids.length}:${shortHash(ids.join(','))}`;
+    },
     target: (i) => {
       const ids = failingFlowIds(i);
       return {
@@ -403,6 +419,33 @@ export function collapsedGuideSteps(
       (step) => !step.skipped && (isOpenStep(step) || pinned.has(step.id))
     )
     .slice(0, COLLAPSED_STEP_LIMIT);
+}
+
+/**
+ * Keep steps already on screen in the list when they stop applying.
+ *
+ * A fix step applies only while its count is above zero, so fixing it
+ * removes it from {@link resolveGuideSteps}. A row the reader has seen
+ * must tick instead of vanishing: a pinned fix step that dropped out comes
+ * back as done, in its old place. Other pinned steps that dropped out (a
+ * permission or a feature flag changed) keep their last state.
+ */
+export function retainPinnedSteps(
+  all: ResolvedStep[],
+  previous: ReadonlyMap<string, ResolvedStep>
+): ResolvedStep[] {
+  const present = new Set(all.map((step) => step.id));
+  const kept = [...all];
+  for (const [id, step] of previous) {
+    if (present.has(id)) continue;
+    kept.push(step.kind === 'fix' ? { ...step, done: true } : step);
+  }
+  const order = new Map<string, number>(
+    GUIDE_STEPS.map((def, index) => [def.id, index])
+  );
+  const rank = (step: ResolvedStep) =>
+    KIND_ORDER[step.kind] * 100 + (order.get(step.id) ?? 99);
+  return kept.sort((a, b) => rank(a) - rank(b));
 }
 
 /** False while any compliance count is still loading (`null`). */

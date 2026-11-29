@@ -28,12 +28,14 @@ const STEPS: ResolvedStep[] = [
 
 async function mount(
   steps: ResolvedStep[] = STEPS,
-  expanded = false
+  expanded = false,
+  skippable = true
 ): Promise<NextStepsCard> {
   return fixture(
     html`<next-steps-card
       .steps=${steps}
       ?expanded=${expanded}
+      ?skippable=${skippable}
     ></next-steps-card>`
   );
 }
@@ -99,6 +101,14 @@ describe('next-steps-card', () => {
     setTimeout(() => undo.click());
     const event = await oneEvent(el, 'guide-step-unskip');
     expect(event.detail).to.deep.equal({ id: 'grow-e' });
+  });
+
+  // An older server keeps no skips, so the card offers none. Rejects an x
+  // on every row that does nothing when clicked.
+  it('draws no Skip control when skipping is not available', async () => {
+    const el = await mount(STEPS, true, false);
+    expect(el.shadowRoot!.querySelector('.next-step-skip')).to.not.exist;
+    expect(el.shadowRoot!.querySelector('.next-step-unskip')).to.not.exist;
   });
 
   // Protects AC 19 at the component: the X only asks; the host confirms.

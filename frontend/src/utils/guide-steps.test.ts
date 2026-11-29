@@ -6,6 +6,7 @@ import {
   collapsedGuideSteps,
   guideInputsResolved,
   resolveGuideSteps,
+  retainPinnedSteps,
   type GuideInputs,
   type ResolvedStep,
 } from './guide-steps';
@@ -105,7 +106,8 @@ describe('guide steps catalogue', () => {
       expect(step?.target).to.deep.equal({
         href: '/console/agents#not-yet-governed',
       });
-      expect(find(resolve(), 'fix-discovered')?.done).to.be.true;
+      // A zero count is not a row: no ticked "Onboard 0 discovered agents".
+      expect(find(resolve(), 'fix-discovered')).to.be.undefined;
     });
 
     it('fix-runner applies only where the runner check exists', () => {
@@ -125,9 +127,8 @@ describe('guide steps catalogue', () => {
 
     it('fix-budget counts agents over a limit and opens the limits dialog', () => {
       expect(find(resolve(), 'fix-budget'), 'no policies').to.be.undefined;
-      expect(
-        find(resolve({ budgetPolicies: [withinLimit] }), 'fix-budget')?.done
-      ).to.be.true;
+      expect(find(resolve({ budgetPolicies: [withinLimit] }), 'fix-budget')).to
+        .be.undefined;
       const step = find(resolve({ budgetPolicies: [overHard] }), 'fix-budget');
       expect(step?.label).to.equal('1 agent over budget');
       expect(step?.target).to.deep.equal({ action: 'open-budget-limits' });
@@ -166,7 +167,7 @@ describe('guide steps catalogue', () => {
         }),
         'fix-flow-failing'
       );
-      expect(recovered?.done, 'two failures and a success').to.be.true;
+      expect(recovered, 'two failures and a success').to.be.undefined;
 
       const two = find(
         resolve({
@@ -179,7 +180,7 @@ describe('guide steps catalogue', () => {
         'fix-flow-failing'
       );
       expect(two?.target).to.deep.equal({ href: '/console/flows' });
-      expect(two?.fingerprint).to.equal('flow-a,flow-b');
+      expect(two?.fingerprint).to.match(/^2:/);
     });
 
     it('setup-agent ticks only once an agent is more than registered', () => {
@@ -307,6 +308,16 @@ describe('guide steps catalogue', () => {
       expect(find(steps, 'fix-flow-failing')?.done).to.be.false;
     });
 
+    // AC 25: with no failing flow the check draws no "0 flows" row.
+    it('draws no failing-flow row while every flow is healthy', () => {
+      expect(
+        find(
+          resolve({ hasFlows: true, flowExecutions: [] }),
+          'fix-flow-failing'
+        )
+      ).to.be.undefined;
+    });
+
     // Open point 2: explore gets every setup step.
     it('gives an explorer every setup step', () => {
       const steps = resolve({ intent: 'explore' });
@@ -391,6 +402,46 @@ describe('guide steps catalogue', () => {
       expect(guideInputsResolved(inputs({ outsideRequiredRunner: null }))).to.be
         .false;
     });
+  });
+
+  // The server caps a fingerprint at 128 characters. Rejects a fingerprint
+  // built from the raw ids, which four UUIDs already push past the cap and
+  // so made the skip a 422 that was silently lost.
+  it('keeps the failing-flow fingerprint short and set-sensitive', () => {
+    const uuid = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    const failing = (ids: string[]) =>
+      find(
+        resolve({
+          hasFlows: true,
+          flowExecutions: ids.flatMap((id) =>
+            runs(id, ['FAILED', 'FAILED', 'FAILED'])
+          ),
+        }),
+        'fix-flow-failing'
+      )!.fingerprint;
+    const six = failing([1, 2, 3, 4, 5, 6].map(uuid));
+    expect(six.length).to.be.at.most(128);
+    expect(failing([uuid(1), uuid(2)])).to.not.equal(
+      failing([uuid(1), uuid(3)])
+    );
+  });
+
+  // A row the reader saw ticks instead of vanishing. Rejects a pinned fix
+  // step that drops out of the list once its count reaches zero.
+  it('keeps a pinned fix step, done, after its count reaches zero', () => {
+    const before = resolve({
+      managedAgents: [registeredAgent],
+      totalAgentsCount: 1,
+    });
+    const pinned = new Map(
+      before.filter((s) => s.id === 'fix-not-connected').map((s) => [s.id, s])
+    );
+    const after = retainPinnedSteps(
+      resolve({ managedAgents: [connectedAgent], totalAgentsCount: 1 }),
+      pinned
+    );
+    expect(after[0].id).to.equal('fix-not-connected');
+    expect(after[0].done).to.be.true;
   });
 
   // Protects AC 18's second half: a skipped fix comes back when its count

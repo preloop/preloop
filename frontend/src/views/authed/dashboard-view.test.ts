@@ -1790,10 +1790,11 @@ describe('DashboardView', () => {
       const card = nextStepsOf(element);
       expect(card, 'the next steps card').to.exist;
       // Collapsed: open steps only, setup before grow. The fixture's tools
-      // still carry an access rule and an approval condition, so both tool
-      // steps are done.
+      // still carry an access rule, so "Restrict a tool" is done; their
+      // approval condition is not an approval, so that step stays open.
       expect(stepIdsOf(element)).to.deep.equal([
         'setup-budget',
+        'grow-tool-approval',
         'grow-second-agent',
       ]);
       const rows = card.shadowRoot.querySelectorAll('.next-step');
@@ -4078,6 +4079,78 @@ describe('DashboardView', () => {
       await element.updateComplete;
       await card.updateComplete;
       expect(stepIdsOf(element)).to.not.include('setup-budget');
+    });
+
+    // Two skips in quick succession must both survive. Each PATCH replaces
+    // the whole map, so a write built when it was queued could land last and
+    // drop the other skip. Rejects unserialised, stale-map writes.
+    it('keeps both of two quick skips', async () => {
+      budgetPoliciesResponse = [];
+      const element = await mountSettled();
+      const card = nextStepsOf(element);
+      const skip = (id: string) =>
+        card.shadowRoot
+          .querySelector(`[data-step="${id}"] .next-step-skip`)
+          .click();
+      skip('setup-budget');
+      await card.updateComplete;
+      skip('grow-second-agent');
+      await waitUntil(() => guidePatches.length === 2, 'two PATCHes');
+      await waitUntil(() => element['guideWritesPending'] === 0);
+      expect(guideResponse!.skipped_steps).to.deep.equal({
+        'setup-budget': '1',
+        'grow-second-agent': '1',
+      });
+      expect(element['guidePreference'].skipped_steps).to.deep.equal(
+        guideResponse!.skipped_steps
+      );
+    });
+
+    // An older server keeps no skips: no Skip control that does nothing.
+    it('offers no Skip when the server has no guide', async () => {
+      guideResponse = null;
+      budgetPoliciesResponse = [];
+      const element = await mountSettled();
+      expect(hasNextSteps(element)).to.be.true;
+      expect(
+        nextStepsOf(element).shadowRoot.querySelector('.next-step-skip')
+      ).to.equal(null);
+    });
+
+    // "Add an approval" means a person signs off: a require-approval rule
+    // or a workflow. Rejects a conditional allow rule ticking the step.
+    it('ticks the approval step only for a real approval', async () => {
+      const element = await mountSettled();
+      const done = () =>
+        element['guideSteps'].find(
+          (step: any) => step.id === 'grow-tool-approval'
+        )?.done;
+      const base = {
+        ...toolsResponse[0],
+        name: 'example_tool',
+        source: 'mcp',
+        is_enabled: true,
+        approval_workflow_id: null,
+        config_id: 'config-x',
+      };
+      element['tools'] = [
+        {
+          ...base,
+          has_approval_condition: true,
+          access_rules: [{ id: 'r1', action: 'allow', is_enabled: true }],
+        },
+      ];
+      expect(done(), 'conditional allow').to.be.false;
+      element['tools'] = [
+        {
+          ...base,
+          has_approval_condition: false,
+          access_rules: [
+            { id: 'r2', action: 'require_approval', is_enabled: true },
+          ],
+        },
+      ];
+      expect(done(), 'require approval').to.be.true;
     });
 
     // Protects AC 18's second half: a skipped fix comes back after the next
