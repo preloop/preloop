@@ -148,7 +148,7 @@ def executions(
     tracker_id: UUID,
 ) -> list[Any]:
     """Read selected runs without loading results, logs or webhook bodies."""
-    r = models.FlowExecution
+    r = models.FlowExecution.__table__.c
     b, d = r.ci_review_binding, r.trigger_event_details
     p = d["payload"]
     c = r.startup_receipt["_completion"]

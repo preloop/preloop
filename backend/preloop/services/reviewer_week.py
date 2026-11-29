@@ -5,7 +5,7 @@ import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from statistics import median
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -70,7 +70,7 @@ async def record_trigger_match(
         await run_db_off_loop(
             lambda: facts.record_match(
                 db,
-                account=flow.account_id,
+                account=cast(UUID, flow.account_id),
                 tracker_id=event.get("tracker_id"),
                 delivery_id=event.get("delivery_id"),
                 data={
@@ -97,6 +97,12 @@ def _utc(value: datetime | str | None) -> datetime | None:
     if not isinstance(value, datetime):
         return None
     return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _before(value: datetime | str | None, end: datetime) -> bool:
+    """Whether a retained timestamp establishes a fact before the cutoff."""
+    at = _utc(value)
+    return at is not None and at < end
 
 
 def _seconds(start: datetime | None, end: datetime | None) -> float | None:
@@ -140,7 +146,7 @@ def _delivery_evidence(
             )
         elif (
             platform
-            and _utc(row.updated_at) < end
+            and _before(row.updated_at, end)
             and (row.state == "publishing" or row.retryable)
         ):
             publishing.add(target)
@@ -193,14 +199,14 @@ def _assess_head(
             capture = "captured"
         elif (
             terminal
-            and _utc(r.updated_at) < end
+            and _before(r.updated_at, end)
             and captured is None
             and r.capture in ("absent", "captured")
         ):
             capture = r.capture
         status = "in_flight"
         if terminal:
-            status = r.status if _utc(r.updated_at) < end else "ended"
+            status = r.status if _before(r.updated_at, end) else "ended"
         delivery = min(proofs[r.id, key], default=None)
         run_details.append(
             {
@@ -213,7 +219,7 @@ def _assess_head(
                 "queue_seconds": _seconds(
                     _utc(r.created_at), _utc(r.launch_requested_at)
                 )
-                if r.launch_requested_at and _utc(r.launch_requested_at) < end
+                if _before(r.launch_requested_at, end)
                 else None,
             }
         )
@@ -247,13 +253,13 @@ def _assess_head(
 def _window(
     db: Session,
     project: models.Project,
+    repository: str,
     reviewer: UUID,
     account: UUID,
     end: datetime,
 ) -> dict[str, Any]:
     """Assess heads observed during one half-open week, as of its own close."""
     start = end - WEEK
-    repository = project.slug.lower()
     tracker = project.organization.tracker
     host = repository_web_host(tracker.url or "github.com")
     base = f"https://{host}/{repository}/pull/"
@@ -271,7 +277,7 @@ def _window(
     for pull in pulls:
         number = pull.pr_key.removeprefix(base)
         key = _head(number, pull.head_sha)
-        if key and _utc(pull.updated_at) < end:
+        if key and _before(pull.updated_at, end):
             ledger_heads.add(key)
         else:
             unknown_prs.append(number)
@@ -390,14 +396,17 @@ def assessment(
 ) -> dict[str, Any]:
     """Compare two consecutive seven-day windows at the same observation horizon."""
     end = as_of.astimezone(UTC)
-    current = _window(db, project, reviewer, account, end)
-    previous = _window(db, project, reviewer, account, end - WEEK)
-    rates = [
-        w["eligible_delivered_heads"] / w["eligible_heads"]
-        if w["eligible_heads"]
-        else None
-        for w in (current, previous)
-    ]
+    if not project.slug:
+        raise ValueError("Reviewer assessment requires a repository slug")
+    repository = project.slug.lower()
+    current = _window(db, project, repository, reviewer, account, end)
+    previous = _window(db, project, repository, reviewer, account, end - WEEK)
+    rate_change = None
+    if current["eligible_heads"] and previous["eligible_heads"]:
+        rate_change = (
+            current["eligible_delivered_heads"] / current["eligible_heads"]
+            - previous["eligible_delivered_heads"] / previous["eligible_heads"]
+        )
     missed = [h for h in current["heads"] if h["state"] == "missed"]
     recommendation = {"action": "no_change"}
     if missed:
@@ -411,13 +420,11 @@ def assessment(
     return {
         "project_id": project.id,
         "reviewer_flow_id": reviewer,
-        "repository": project.slug.lower(),
+        "repository": repository,
         "as_of": end,
         "current": current,
         "previous": previous,
-        "eligible_delivery_rate_change": (
-            rates[0] - rates[1] if None not in rates else None
-        ),
+        "eligible_delivery_rate_change": rate_change,
         "recommendation": recommendation,
     }
 
