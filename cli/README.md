@@ -569,12 +569,16 @@ until the secret changes. See [Webhook triggers](../docs/webhook-triggers.md).
 ```bash
 preloop version                        # Show version info
 preloop version --check                # Check for updates
-preloop update                         # Install the latest published stable CLI
-preloop update --pre                   # Include published prereleases
-preloop update --version 1.2.3-rc.1    # Select an exact published version
+preloop update                         # Install the latest eligible CLI, including RCs
+preloop update --pre                   # Also include published alpha and beta releases
+preloop update --version 1.2.3-beta.1  # Select an exact published version
 preloop update --check                 # Print current vs latest and exit
 preloop update --yes                   # Install without prompting or new setup
 ```
+
+The default update channel includes stable releases, release candidates, and other
+prereleases except alpha and beta. Each offer requires published CLI binaries
+for all supported platforms and the checksum manifest.
 
 `preloop update` downloads the GitHub release asset for this OS/architecture
 (the same URL as `scripts/install-cli.sh`) and replaces the current binary

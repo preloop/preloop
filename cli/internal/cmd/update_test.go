@@ -619,12 +619,15 @@ profiles:
 }
 
 func TestUpdateSelectsOnlyRequestedRelease(t *testing.T) {
+	oldVersion := version.Version
+	version.Version = "0.16.0"
+	t.Cleanup(func() { version.Version = oldVersion })
 	for _, tc := range []struct {
 		flag, value, reply string
 		found              bool
 	}{
-		{"pre", "true", "1.2.3-rc.5", true},
-		{"version", "v1.2.3-rc.5", "1.2.3-rc.5", true},
+		{"pre", "true", "1.2.3b2", true},
+		{"version", "v1.2.3-alpha.1", "1.2.3-alpha.1", true},
 		{"version", "1.2.3-rc.4", "1.2.3", false},
 	} {
 		t.Run(tc.flag+tc.value, func(t *testing.T) {
@@ -648,7 +651,10 @@ func TestUpdateSelectsOnlyRequestedRelease(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, err := captureUpdateStdout(t, func() error { return runUpdate(updateCmd, nil) })
+			out, err := captureUpdateStdout(t, func() error { return runUpdate(updateCmd, nil) })
+			if tc.found && !strings.Contains(out, "update available") {
+				t.Errorf("expected update to %s, got %q", tc.reply, out)
+			}
 			if (err == nil) != tc.found {
 				t.Fatalf("selection error = %v, want found %v", err, tc.found)
 			}

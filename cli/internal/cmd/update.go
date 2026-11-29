@@ -22,8 +22,9 @@ var updateCmd = &cobra.Command{
 	Long: `Download the matching GitHub release asset for this OS/architecture
 and replace the current binary in place.
 
-Updates select published stable releases by default. Use --pre to include prereleases
-or --version to select a specific published release.
+Updates include published release candidates and other downloadable releases by
+default. Use --pre to include alpha and beta releases, or --version to select
+an exact published release.
 Use --check to print the latest version and exit without installing.
 Use --yes to skip confirmation and new setup (required when stdin is not a TTY).
 Existing runner services are always refreshed and restarted after an update.
@@ -39,7 +40,7 @@ PRELOOP_DISABLE_TELEMETRY skips version lookup for all three modes.`,
 func init() {
 	updateCmd.Flags().BoolP("yes", "y", false, "update without prompting or installing new integrations")
 	updateCmd.Flags().Bool("check", false, "print the latest version and exit")
-	updateCmd.Flags().Bool("pre", false, "include published prereleases")
+	updateCmd.Flags().Bool("pre", false, "include published alpha and beta releases")
 	updateCmd.Flags().String("version", "", "install this exact published release")
 	updateCmd.MarkFlagsMutuallyExclusive("pre", "version")
 	updateCmd.AddCommand(updateSetupCmd)

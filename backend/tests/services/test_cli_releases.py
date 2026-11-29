@@ -44,7 +44,7 @@ def empty_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_select_from_published_assets(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Legacy clients get stable, explicit selections share one verified catalog."""
+    """All selection modes share the catalog of published, downloadable tags."""
     request = httpx.Request("GET", "https://api.github.com")
     page_one = [
         release("v9.0.0", draft=True),
@@ -53,7 +53,11 @@ async def test_select_from_published_assets(monkeypatch: pytest.MonkeyPatch) -> 
         release("v6.0.0", assets=ASSETS[:-1]),
         release("v5.0.0", assets=[*ASSETS[:-1], {**ASSETS[-1], "size": 0}]),
         release("v4.0.0", assets=[*ASSETS[:-1], {**ASSETS[-1], "state": "starter"}]),
-        release("v1.1.0-rc.5", prerelease=False),
+        release("v1.1.0-rc.5"),
+        release("v1.1.0-rc.2"),
+        release("v1.2.0b10", prerelease=False),
+        release("v1.2.0-beta.2"),
+        release("v1.2.0a12"),
         release("v1.0.4", prerelease=True),
         release("vwrong"),
         release("1.2.3"),
@@ -71,12 +75,42 @@ async def test_select_from_published_assets(monkeypatch: pytest.MonkeyPatch) -> 
         ]
     )
     monkeypatch.setattr(httpx.AsyncClient, "get", get)
-    assert await cli_releases.cli_release_version() == "1.0.2"
-    assert await cli_releases.cli_release_version(pre=True) == "1.1.0-rc.5"
+    assert await cli_releases.cli_release_version() == "1.1.0-rc.5"
+    assert await cli_releases.cli_release_version(pre=True) == "1.2.0b10"
     assert await cli_releases.cli_release_version(version="v1.1.0-rc.5") == "1.1.0-rc.5"
     assert await cli_releases.cli_release_version(version="1.0.4") == "1.0.4"
     assert await cli_releases.cli_release_version(version="1.1.0-rc.4") == ""
+    for unavailable in ("v9.0.0", "v8.0.0", "v7.0.0", "v6.0.0", "v5.0.0", "v4.0.0"):
+        assert await cli_releases.cli_release_version(version=unavailable) == ""
     assert get.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("tag", "default"),
+    [
+        ("v1.1.0", "1.1.0"),
+        ("v1.1.0-rc.10", "1.1.0-rc.10"),
+        ("v1.1.0-preview.3", "1.1.0-preview.3"),
+        ("v1.1.0+build-beta", "1.1.0+build-beta"),
+        ("v1.1.0-alpha.2", "1.0.0"),
+        ("v1.1.0-BETA.3", "1.0.0"),
+        ("v1.1.0a2", "1.0.0"),
+        ("v1.1.0b10", "1.0.0"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_channel_selection(
+    monkeypatch: pytest.MonkeyPatch, tag: str, default: str
+) -> None:
+    """Channel follows the tag even when GitHub's prerelease flag disagrees."""
+    page = [release("v1.0.0"), release(tag, prerelease=default != "1.0.0")]
+    response = httpx.Response(
+        200, json=page, request=httpx.Request("GET", "https://api.github.com")
+    )
+    monkeypatch.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=response))
+    assert await cli_releases.cli_release_version() == default
+    assert await cli_releases.cli_release_version(pre=True) == tag[1:]
+    assert await cli_releases.cli_release_version(version=tag) == tag[1:]
 
 
 @pytest.mark.asyncio
@@ -86,6 +120,7 @@ async def test_lookup_failure_offers_no_update(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(httpx.AsyncClient, "get", get)
     assert await cli_releases.cli_release_version() == ""
     assert await cli_releases.cli_release_version(pre=True) == ""
+    assert await cli_releases.cli_release_version(version="v1.0.2") == ""
     get.assert_awaited_once()
 
 

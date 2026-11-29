@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -317,16 +318,19 @@ func fetchVersionInfo(clientID string, firstRun bool) (*VersionInfo, error) {
 	return info, nil
 }
 
-// decodeReleaseInfo also protects clients talking to servers that predate
-// stable-only discovery. An unsolicited prerelease is never an update offer.
+var alphaBetaMarker = regexp.MustCompile(`(?i)(?:^|[.-])(?:alpha|beta)[0-9]*(?:$|[.-])`)
+
+// decodeReleaseInfo enforces the alpha/beta opt-in even on older servers.
 func decodeReleaseInfo(resp *http.Response, allowPre bool) (*VersionInfo, error) {
 	var info VersionInfo
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		return nil, fmt.Errorf("failed to parse version info: %w", err)
 	}
-	core, _, _ := strings.Cut(info.LatestVersion, "+")
-	if !allowPre && strings.Contains(core, "-") {
-		info.LatestVersion = ""
+	if !allowPre {
+		parsed, ok := parseSemver(info.LatestVersion)
+		if !ok || alphaBetaMarker.MatchString(parsed.pre) {
+			info.LatestVersion = ""
+		}
 	}
 	return &info, nil
 }

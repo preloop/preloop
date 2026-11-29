@@ -16,23 +16,40 @@ _REQUIRED_ASSETS = {"SHA256SUMS"} | {
     for platform in ("linux", "darwin", "windows")
     for arch in ("amd64", "arm64")
 }
-_RELEASE_TAG = re.compile(
-    r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+_RELEASE_VERSION = re.compile(
+    r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
     re.ASCII,
 )
+# A compact Python tag like v1.2.3b10 denotes the same stage as v1.2.3-beta.10.
+_COMPACT_PRE = re.compile(
+    r"^(\d+\.\d+\.\d+)[._-]?([ab])(?:[._-]?(\d+))?(?=\+|\Z)", re.I | re.ASCII
+)
+_ALPHA_BETA = re.compile(r"(?:^|[.-])(?:alpha|beta)\d*(?:$|[.-])", re.I | re.ASCII)
+
+
 # Cache the release catalog, never a per-request version or a deployment version.
 _refresh_lock = asyncio.Lock()
 _expires_at = 0.0
 _catalog: tuple[tuple[str, bool], ...] = ()
 
 
+def _semver_spelling(version: str) -> str:
+    """Expand compact alpha/beta tags for comparison, keeping download tags intact."""
+    match = _COMPACT_PRE.match(version)
+    if not match:
+        return version
+    core, stage, number = match.groups()
+    label = "alpha" if stage.lower() == "a" else "beta"
+    return f"{core}-{label}.{number or '0'}{version[match.end() :]}"
+
+
 def _version_order(
     version: str,
 ) -> tuple[tuple[int, ...], bool, tuple[tuple[bool, int | str], ...]]:
     """Order SemVer cores and prerelease identifiers, ignoring build metadata."""
-    core, _, pre = version.partition("+")[0].partition("-")
+    core, _, pre = _semver_spelling(version).partition("+")[0].partition("-")
     identifiers = tuple(
         (False, int(part)) if part.isdigit() else (True, part)
         for part in pre.split(".")
@@ -56,8 +73,8 @@ async def _published_releases() -> tuple[tuple[str, bool], ...]:
             for release in releases:
                 candidate = _eligible_release(release)
                 if candidate:
-                    version, stable = candidate
-                    eligible[version] = stable
+                    version, default_channel = candidate
+                    eligible[version] = default_channel
             if "next" not in response.links:
                 break
             page += 1
@@ -75,13 +92,12 @@ class _Asset(BaseModel):
 class _Release(BaseModel):
     tag_name: str
     draft: bool
-    prerelease: bool
     published_at: str | None
     assets: list[_Asset]
 
 
 def _eligible_release(record: object) -> tuple[str, bool] | None:
-    """Return the version and stability of a published, installable release."""
+    """Return the downloadable tag version and whether it can be offered by default."""
     try:
         release = _Release.model_validate(record, strict=True)
     except ValidationError:
@@ -89,8 +105,12 @@ def _eligible_release(record: object) -> tuple[str, bool] | None:
     if (
         release.draft
         or not release.published_at
-        or not _RELEASE_TAG.fullmatch(release.tag_name)
+        or not release.tag_name.startswith("v")
     ):
+        return None
+    version = release.tag_name.removeprefix("v")
+    semver = _semver_spelling(version)
+    if not _RELEASE_VERSION.fullmatch(semver):
         return None
     assets = {
         asset.name
@@ -99,16 +119,15 @@ def _eligible_release(record: object) -> tuple[str, bool] | None:
     }
     if not _REQUIRED_ASSETS.issubset(assets):
         return None
-    version = release.tag_name.removeprefix("v")
-    stable = not release.prerelease and "-" not in version.partition("+")[0]
-    return version, stable
+    pre = semver.partition("+")[0].partition("-")[2]
+    return version, _ALPHA_BETA.search(pre) is None
 
 
 async def cli_release_version(*, pre: bool = False, version: str = "") -> str:
-    """Select a stable update by default, or a verified opt-in release.
+    """Select the newest downloadable CLI, skipping alpha and beta by default.
 
     Args:
-        pre: Include prereleases when selecting the newest version.
+        pre: Include alpha and beta releases when selecting the newest version.
         version: Select this exact release, with or without its tag prefix.
 
     Returns:
@@ -125,10 +144,10 @@ async def cli_release_version(*, pre: bool = False, version: str = "") -> str:
                 logger.warning("CLI release lookup failed: %s", type(exc).__name__)
                 _catalog = ()
                 _expires_at = monotonic() + 60
-    for candidate, stable in _catalog:
+    for candidate, default_channel in _catalog:
         if version:
             if version.removeprefix("v") == candidate:
                 return candidate
-        elif pre or stable:
+        elif pre or default_channel:
             return candidate
     return ""

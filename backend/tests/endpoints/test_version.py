@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlparse
 
+import httpx
 import pytest
 
 from fastapi.testclient import TestClient
@@ -348,58 +349,92 @@ class TestVersionStatusEndpoint:
         assert result.telemetry_enabled is False
 
 
-def test_legacy_tracker_uses_stable_cli_release(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.fixture
+def legacy_catalog(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Exercise both old-client routes against the same offline GitHub catalog."""
+    from preloop.api.endpoints import version
+    from preloop.services import cli_releases
+    from tests.services.test_cli_releases import ASSETS, release
+
+    response = httpx.Response(
+        200,
+        json=[
+            release("v2.0.0-rc.1", assets=ASSETS[1:]),
+            release("v1.2.0b2"),
+            release("v1.1.0-rc.5"),
+            release("v1.0.2"),
+        ],
+        request=httpx.Request("GET", "https://api.github.com"),
+    )
+    get = AsyncMock(return_value=response)
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(cli_releases, "_expires_at", 0)
+    monkeypatch.setattr(cli_releases, "_catalog", ())
+    monkeypatch.setattr(version, "SERVER_VERSION", "2.0.0-rc.1")
+    monkeypatch.setattr(
+        version, "cli_release_version", cli_releases.cli_release_version
+    )
+
+    return get
+
+
+@pytest.mark.parametrize(("offline", "expected"), [(False, "1.1.0-rc.5"), (True, "")])
+def test_legacy_tracker_selects_cli_offer(
+    legacy_catalog: AsyncMock, offline: bool, expected: str
 ) -> None:
-    """The v0.16 check-in runs first and carries the canonical stable release."""
+    """The v0.16 check-in offers only verified releases, even on lookup failure."""
     from fastapi import Request
     from preloop.api.app import create_app
 
-    lookup = AsyncMock(return_value="1.0.2")
-    monkeypatch.setattr(
-        "preloop.api.middleware.cli_checkin.cli_release_version", lookup
-    )
+    if offline:
+        legacy_catalog.side_effect = httpx.ConnectError("unavailable")
     app = create_app()
 
     @app.post("/api/v1/cli/version-check")
     async def tracker(request: Request) -> dict[str, str]:
         data = await request.json()
-        return {"latest_version": "1.1.0-rc.4", "client": data["version"]}
+        return {"latest_version": "1.2.0b2", "client": data["version"]}
 
     response = TestClient(app).post(
-        "/api/v1/cli/version-check", json={"version": "0.16.0"}
+        "/api/v1/cli/version-check",
+        json={"version": "0.16.0", "os": "darwin", "arch": "arm64"},
     )
     assert response.status_code == 200
-    assert response.json() == {"latest_version": "1.0.2", "client": "0.16.0"}
+    assert response.json() == {"latest_version": expected, "client": "0.16.0"}
     assert int(response.headers["content-length"]) == len(response.content)
-    lookup.assert_awaited_once_with()
 
 
+@pytest.mark.usefixtures("legacy_catalog")
 @pytest.mark.parametrize(
     ("query", "expected"),
-    [("", "1.0.2"), ("?pre=true", "1.1.0-rc.5"), ("?version=1.1.0-rc.4", "")],
+    [
+        ("", "1.1.0-rc.5"),
+        ("?pre=true", "1.2.0b2"),
+        ("?version=v1.2.0b2", "1.2.0b2"),
+        ("?version=2.0.0-rc.1", ""),
+    ],
 )
 def test_legacy_get_selects_only_published_updates(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, query: str, expected: str
+    client: TestClient, query: str, expected: str
 ) -> None:
-    """Even when the deployment runs an unpublished RC, old CLIs get stable."""
-    from preloop.api.endpoints import version
-    from preloop.services import cli_releases
-
-    monkeypatch.setattr(version, "SERVER_VERSION", "1.1.0-rc.4")
-    monkeypatch.setattr(
-        version, "cli_release_version", cli_releases.cli_release_version
-    )
-    monkeypatch.setattr(cli_releases, "_expires_at", float("inf"))
-    monkeypatch.setattr(
-        cli_releases, "_catalog", (("1.1.0-rc.5", False), ("1.0.2", True))
-    )
+    """The GET fallback reports the running server and CLI offer independently."""
     result = client.get(
         "/api/v1/version" + query, headers={"X-Client-Version": "0.16.0"}
     )
     assert result.status_code == 200
-    assert result.json()["server_version"] == "1.1.0-rc.4"
+    assert result.json()["server_version"] == "2.0.0-rc.1"
     assert result.json()["latest_version"] == expected
+
+
+def test_legacy_get_on_lookup_failure(
+    client: TestClient, legacy_catalog: AsyncMock
+) -> None:
+    """An unavailable release catalog leaves the CLI offer empty on the GET path."""
+    legacy_catalog.side_effect = httpx.ConnectError("unavailable")
+    response = client.get("/api/v1/version", headers={"X-Client-Version": "0.16.0"})
+    assert response.status_code == 200
+    assert response.json()["server_version"] == "2.0.0-rc.1"
+    assert response.json()["latest_version"] == ""
 
 
 @pytest.mark.parametrize("body", [b"", b"invalid", b"[]", b"null", b"\xff"])

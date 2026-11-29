@@ -118,6 +118,9 @@ func TestReleaseCandidateUpdatePath(t *testing.T) {
 		{"1.1.0-rc.1", "1.1.0", true},
 		{"1.1.0-rc.1", "1.1.0-rc.1", false},
 		{"1.1.0-rc.2", "1.1.0-rc.10", true},
+		{"1.1.0a9", "1.1.0-beta.1", true},
+		{"1.1.0-beta.2", "1.1.0b10", true},
+		{"1.1.0b2", "1.1.0-beta.2", false},
 	} {
 		if got := UpdateAvailable(tc.current, tc.latest); got != tc.want {
 			t.Errorf("UpdateAvailable(%q, %q) = %v, want %v", tc.current, tc.latest, got, tc.want)

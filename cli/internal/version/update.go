@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -87,6 +88,26 @@ func parseGitDescribeDistance(pre string) (int, bool) {
 	return n, true
 }
 
+// Compact Python release tags must keep their original spelling for downloads.
+var compactPrerelease = regexp.MustCompile(`(?i)^([0-9]+\.[0-9]+\.[0-9]+)[._-]?([ab])(?:[._-]?([0-9]+))?$`)
+
+func splitReleaseVersion(version string) (core, pre string) {
+	public, _, _ := strings.Cut(version, "+")
+	if match := compactPrerelease.FindStringSubmatch(public); match != nil {
+		label := "alpha"
+		if strings.EqualFold(match[2], "b") {
+			label = "beta"
+		}
+		number := match[3]
+		if number == "" {
+			number = "0"
+		}
+		return match[1], label + "." + number
+	}
+	core, pre, _ = strings.Cut(public, "-")
+	return core, pre
+}
+
 func parseSemver(v string) (parsedVersion, bool) {
 	s := strings.TrimSpace(v)
 	s = strings.TrimPrefix(s, "v")
@@ -97,9 +118,7 @@ func parseSemver(v string) (parsedVersion, bool) {
 	// `git describe --dirty` appends "-dirty" to either form. Uncommitted
 	// changes do not move the build relative to the tag, so drop the marker.
 	s = strings.TrimSuffix(s, "-dirty")
-	core, pre, _ := strings.Cut(s, "-")
-	core, _, _ = strings.Cut(core, "+")
-	pre, _, _ = strings.Cut(pre, "+")
+	core, pre := splitReleaseVersion(s)
 	fields := strings.Split(core, ".")
 	if len(fields) == 0 || len(fields) > 4 {
 		return parsedVersion{}, false
