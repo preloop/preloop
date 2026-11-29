@@ -2370,7 +2370,9 @@ export class DashboardView extends AuthedElement {
    * of the background inputs. Each band owns one bounded read.
    */
   private async refreshBands(): Promise<void> {
-    const root = this.renderRoot;
+    // Unrendered (a refresh before first render, or a test double): no bands.
+    const root = this.renderRoot as ShadowRoot | undefined;
+    if (!root) return;
     await Promise.all([
       root.querySelector('overview-pulse')?.load(),
       root.querySelector('overview-work')?.load(),
