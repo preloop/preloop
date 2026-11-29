@@ -21,6 +21,7 @@ describe('DashboardView', () => {
   let agentsResponse: any;
   let gatewaySearchResponse: any;
   let auditResponse: any;
+  let histogramResponse: any;
   let trackersResponse: any;
   let apiKeysResponse: any;
   let issueCountResponse: any;
@@ -281,6 +282,15 @@ describe('DashboardView', () => {
       ],
     };
 
+    histogramResponse = {
+      granularity: 'day',
+      buckets: [
+        { start: '2026-11-27T00:00:00Z', events: 12, failures: 0 },
+        { start: '2026-11-28T00:00:00Z', events: 0, failures: 0 },
+        { start: '2026-11-29T00:00:00Z', events: 30, failures: 4 },
+      ],
+    };
+
     auditResponse = {
       groups: [
         {
@@ -522,6 +532,12 @@ describe('DashboardView', () => {
           return json(gatewaySearchResponse);
         }
 
+        if (url.startsWith('/api/v1/audit-logs/histogram')) {
+          return histogramResponse
+            ? json(histogramResponse)
+            : new Response('', { status: 403 });
+        }
+
         if (url.startsWith('/api/v1/audit-logs/overview')) {
           if (auditCountGate) {
             await auditCountGate;
@@ -754,6 +770,99 @@ describe('DashboardView', () => {
     expect(url.searchParams.getAll('outcome')).to.include('failed');
     expect(url.searchParams.get('outcome_match')).to.equal('any');
     expect(url.searchParams.get('start_date')).to.match(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it('draws the Activity and Failures histograms on the page window', async () => {
+    const element = await mountDashboard();
+    const root = element.shadowRoot!;
+    await waitUntil(
+      () =>
+        root.querySelector('[data-testid="events-histogram"]') != null &&
+        root.querySelector('[data-testid="failures-histogram"]') != null,
+      'histograms did not render'
+    );
+    const events = root.querySelector('[data-testid="events-histogram"]')!;
+    // Slotted into the Activity card, above its list.
+    expect(events.parentElement?.tagName).to.equal('ACTIVITY-FEED');
+    expect(events.getAttribute('slot')).to.equal('chart');
+    expect(events.querySelectorAll('rect.sparkline-bar')).to.have.length(2);
+    const failures = root.querySelector(
+      '.exceptions-card [data-testid="failures-histogram"]'
+    )!;
+    expect(failures.querySelectorAll('rect.sparkline-bar')).to.have.length(1);
+    // Styled as the Usage chart: the shared 100x40 sparkline, 40px tall.
+    const svgEl = failures.querySelector('svg.sparkline') as SVGElement;
+    expect(svgEl.getAttribute('viewBox')).to.equal('0 0 100 40');
+    expect(svgEl.getBoundingClientRect().height).to.equal(40);
+    const request = fetchStub
+      .getCalls()
+      .map((call) => String(call.args[0]))
+      .find((url) => url.startsWith('/api/v1/audit-logs/histogram'))!;
+    const params = new URL(request, 'http://x').searchParams;
+    expect(params.get('start_date')).to.equal(element['getGatewayStartDate']());
+    expect(params.get('granularity')).to.equal('day');
+  });
+
+  it('shows no histogram when the window is empty or unreadable', async () => {
+    histogramResponse = {
+      granularity: 'day',
+      buckets: [{ start: '2026-11-29T00:00:00Z', events: 0, failures: 0 }],
+    };
+    const element = await mountDashboard();
+    await waitUntil(
+      () => element['auditHistogramRange'] != null,
+      'histogram never loaded'
+    );
+    await element.updateComplete;
+    expect(element.shadowRoot!.querySelector('.overview-histogram')).to.equal(
+      null
+    );
+    histogramResponse = null;
+    element['auditHistogramRange'] = null;
+    await element['loadAuditHistogram'](element['gatewayTimeRange']);
+    await element.updateComplete;
+    expect(element.shadowRoot!.querySelector('.overview-histogram')).to.equal(
+      null
+    );
+  });
+
+  it('gives a lone exception card the full row', async () => {
+    const element = await mountDashboard();
+    await waitUntil(
+      () => element.shadowRoot?.querySelector('.exceptions-card') != null,
+      'failures card did not render'
+    );
+    // Both cards share the row; with no gateway failures, one is left.
+    expect(
+      element.shadowRoot!.querySelectorAll('.exception-cards > *')
+    ).to.have.length(2);
+    element['gatewayInteractions'] = [];
+    await element.updateComplete;
+    const row = element.shadowRoot!.querySelector(
+      '.exception-cards'
+    ) as HTMLElement;
+    expect(row.dataset.count).to.equal('1');
+    const card = row.querySelector('.exceptions-card') as HTMLElement;
+    expect(card.getBoundingClientRect().width).to.be.closeTo(
+      row.getBoundingClientRect().width,
+      1
+    );
+  });
+
+  it('puts Next steps at the top of the side column, above Usage', async () => {
+    agentsResponse = { ...agentsResponse, total: 0, items: [] };
+    const element = await mountDashboard();
+    await waitUntil(
+      () => element.shadowRoot?.querySelector('.next-steps-card') != null,
+      'Next steps did not render'
+    );
+    const side = element.shadowRoot!.querySelector('.side-column')!;
+    const first = side.firstElementChild as HTMLElement;
+    expect(first.classList.contains('next-steps-card')).to.equal(true);
+    expect(first.nextElementSibling?.tagName).to.equal('USAGE-CARD');
+    expect(
+      element.shadowRoot!.querySelector('.main-column .next-steps-card')
+    ).to.equal(null);
   });
 
   it('publishes the attention counts when the inputs land, not while rendering', async () => {

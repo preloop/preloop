@@ -13,7 +13,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.models.crud import crud_audit_log
+from preloop.models.crud import crud_audit_histogram, crud_audit_log
+from preloop.models.crud.audit_histogram import MAX_BUCKETS, bucket_starts
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models import models
 
@@ -841,6 +842,93 @@ def _build_audit_overview(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve the audit overview",
         )
+
+
+class AuditHistogramBucket(BaseModel):
+    """One bar of each Overview histogram."""
+
+    start: datetime = Field(description="Bucket start (UTC)")
+    events: int = Field(description="Audit events in the bucket")
+    failures: int = Field(description="Failed or denied events in the bucket")
+
+
+class AuditHistogramResponse(BaseModel):
+    """Events and failures per bucket on one time axis."""
+
+    granularity: Literal["hour", "day", "month"]
+    buckets: List[AuditHistogramBucket]
+
+
+def _naive_utc(moment: datetime) -> datetime:
+    if moment.tzinfo is None:
+        return moment
+    return moment.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+@router.get(
+    "/audit-logs/histogram",
+    response_model=AuditHistogramResponse,
+    tags=["Audit Logs"],
+    summary="Events and failures per time bucket for the Overview histograms",
+)
+@heavy_route
+@require_permission("view_audit_logs")
+def get_audit_histogram(
+    start_date: datetime = Query(..., description="Window start (ISO 8601)"),
+    end_date: Optional[datetime] = Query(
+        None, description="Window end, exclusive (ISO 8601); defaults to now"
+    ),
+    granularity: Literal["hour", "day", "month"] = Query(
+        "day", description="Bucket size: hour, day or month (UTC)"
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> AuditHistogramResponse:
+    """Audit events and failures per bucket for one window.
+
+    The Overview draws the Activity and the Failures and denials histograms
+    from this one read, on the Usage chart's buckets. Every bucket from the
+    one holding ``start_date`` to ``end_date`` is listed, empty ones as
+    zeros. Scoped to the caller's account; needs ``view_audit_logs``.
+    """
+    start = _naive_utc(start_date)
+    end = _naive_utc(end_date or datetime.now(timezone.utc))
+    if end <= start:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="end_date must be after start_date",
+        )
+    starts = bucket_starts(start, end, granularity)
+    if len(starts) > MAX_BUCKETS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"At most {MAX_BUCKETS} buckets per request",
+        )
+    try:
+        counts = crud_audit_histogram.bucket_counts(
+            db,
+            account_id=current_user.account_id,
+            start=start,
+            end=end,
+            granularity=granularity,
+        )
+    except Exception as e:
+        logger.error(f"Error building the audit histogram: {type(e).__name__}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve the audit histogram",
+        )
+    return AuditHistogramResponse(
+        granularity=granularity,
+        buckets=[
+            AuditHistogramBucket(
+                start=moment.replace(tzinfo=timezone.utc),
+                events=counts.get(moment, (0, 0))[0],
+                failures=counts.get(moment, (0, 0))[1],
+            )
+            for moment in starts
+        ],
+    )
 
 
 @router.get(

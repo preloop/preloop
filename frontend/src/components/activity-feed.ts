@@ -1339,6 +1339,8 @@ export class ActivityFeed extends LitElement {
   @state() private fetchedUsers: FeedContext['users'] = [];
   /** Rows currently below the fold of the scroller; 0 when nothing overflows. */
   @state() private belowFold = 0;
+  /** The host slotted a chart above the list (the Overview histogram). */
+  @state() private hasChart = false;
 
   private sizeObserver: ResizeObserver | null = null;
   private measureFrame: number | null = null;
@@ -1706,6 +1708,16 @@ export class ActivityFeed extends LitElement {
 
       /* One hairline row: what is still below the fold on the left, the way
          out on the right. */
+      /* A chart the host slots above the list, inset like the rows. */
+      .chart {
+        flex: 0 0 auto;
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium) 0;
+      }
+
+      .chart[hidden] {
+        display: none;
+      }
+
       .footer {
         align-items: baseline;
         border-top: 1px solid var(--console-hairline);
@@ -2333,6 +2345,11 @@ export class ActivityFeed extends LitElement {
     `;
   }
 
+  private onChartSlotChange(event: Event): void {
+    const slot = event.target as HTMLSlotElement;
+    this.hasChart = slot.assignedElements().length > 0;
+  }
+
   render() {
     return html`
       <sl-card class="content-card">
@@ -2345,6 +2362,9 @@ export class ActivityFeed extends LitElement {
                 >`
               : nothing
           }
+        </div>
+        <div class="chart" ?hidden=${!this.hasChart}>
+          <slot name="chart" @slotchange=${this.onChartSlotChange}></slot>
         </div>
         ${this.renderBody()}
         <div class="footer">

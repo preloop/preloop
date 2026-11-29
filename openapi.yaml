@@ -12564,6 +12564,78 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/audit-logs/histogram:
+    get:
+      tags:
+      - Audit Logs
+      summary: Events and failures per time bucket for the Overview histograms
+      description: 'Audit events and failures per bucket for one window.
+
+
+        The Overview draws the Activity and the Failures and denials histograms
+
+        from this one read, on the Usage chart''s buckets. Every bucket from the
+
+        one holding ``start_date`` to ``end_date`` is listed, empty ones as
+
+        zeros. Scoped to the caller''s account; needs ``view_audit_logs``.'
+      operationId: get_audit_histogram_api_v1_audit_logs_histogram_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: start_date
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date-time
+          description: Window start (ISO 8601)
+          title: Start Date
+        description: Window start (ISO 8601)
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Window end, exclusive (ISO 8601); defaults to now
+          title: End Date
+        description: Window end, exclusive (ISO 8601); defaults to now
+      - name: granularity
+        in: query
+        required: false
+        schema:
+          enum:
+          - hour
+          - day
+          - month
+          type: string
+          description: 'Bucket size: hour, day or month (UTC)'
+          default: day
+          title: Granularity
+        description: 'Bucket size: hour, day or month (UTC)'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditHistogramResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/audit-logs/stats:
     get:
       tags:
@@ -35746,6 +35818,48 @@ components:
       - limit
       title: AuditGroupedListResponse
       description: Response model for the grouped timeline.
+    AuditHistogramBucket:
+      properties:
+        start:
+          type: string
+          format: date-time
+          title: Start
+          description: Bucket start (UTC)
+        events:
+          type: integer
+          title: Events
+          description: Audit events in the bucket
+        failures:
+          type: integer
+          title: Failures
+          description: Failed or denied events in the bucket
+      type: object
+      required:
+      - start
+      - events
+      - failures
+      title: AuditHistogramBucket
+      description: One bar of each Overview histogram.
+    AuditHistogramResponse:
+      properties:
+        granularity:
+          type: string
+          enum:
+          - hour
+          - day
+          - month
+          title: Granularity
+        buckets:
+          items:
+            $ref: '#/components/schemas/AuditHistogramBucket'
+          type: array
+          title: Buckets
+      type: object
+      required:
+      - granularity
+      - buckets
+      title: AuditHistogramResponse
+      description: Events and failures per bucket on one time axis.
     AuditLogResponse:
       properties:
         id:
@@ -67642,7 +67756,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

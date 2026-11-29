@@ -130,6 +130,7 @@
   "GET /api/v1/audit-logs/denials": "deny",
   "GET /api/v1/audit-logs/grouped": "deny",
   "GET /api/v1/audit-logs/overview": "deny",
+  "GET /api/v1/audit-logs/histogram": "deny",
   "GET /api/v1/audit-logs/stats": "deny",
   "GET /api/v1/audit-logs/user/{user_id}": "deny",
   "GET /api/v1/audit-logs/{entry_id}": "deny",

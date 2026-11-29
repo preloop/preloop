@@ -721,4 +721,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert capabilities.down_revision == decisions.revision
     quota = script.get_revision("20270106_subscription_quota")
     assert quota.down_revision == capabilities.revision
-    assert script.get_heads() == [quota.revision]
+    account_time = script.get_revision("20270107_audit_account_time_idx")
+    assert account_time.down_revision == quota.revision
+    assert script.get_heads() == [account_time.revision]

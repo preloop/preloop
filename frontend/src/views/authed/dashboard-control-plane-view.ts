@@ -149,6 +149,15 @@ import {
   type UsageSeriesGranularity,
 } from '../../utils/usage-projection';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
+import {
+  renderSparklineBars,
+  sparklineIds,
+  sparklineStyles,
+} from '../../components/sparkline';
+import {
+  auditHistogramRequest,
+  type AuditHistogramResponse,
+} from '../../utils/audit-histogram';
 
 /**
  * A user as the admin list returns them: the shared `User` type predates
@@ -408,6 +417,15 @@ export class DashboardView extends AuthedElement {
   /** The range the headline summary on screen was fetched for. */
   private usageSummaryRange: TimeRangeKey | null = null;
   private usageSeriesInFlight: TimeRangeKey | null = null;
+  /**
+   * Events and failures per bucket for the Activity and the Failures and
+   * denials histograms, and the range they belong to.
+   */
+  @state() private auditHistogram: AuditHistogramResponse | null = null;
+  @state() private auditHistogramRange: TimeRangeKey | null = null;
+  private auditHistogramGeneration = 0;
+  private readonly activityChartIds = sparklineIds('activity');
+  private readonly failuresChartIds = sparklineIds('failures');
   @state() private fetchingRecentExecutions = true;
   @state() private fetchingApprovals = true;
   @state() private fetchingAudit = true;
@@ -642,6 +660,7 @@ export class DashboardView extends AuthedElement {
       }
     `,
     reducedMotionStyles,
+    sparklineStyles,
     css`
       /* One row per plane: name, endpoint, what it did. */
       .plane-row {
@@ -1258,6 +1277,42 @@ export class DashboardView extends AuthedElement {
         grid-column: 1;
         grid-row: 3;
       }
+      /* One column: Next steps keeps its place under the Gateway, above
+         the fold; it joins the side column only beside the main column. */
+      @media (max-width: 1199.98px) {
+        .column-layout.dashboard {
+          display: flex;
+          flex-direction: column;
+          align-items: stretch;
+          gap: var(--sl-spacing-medium);
+        }
+        /* The dialogs are children too; keep their gaps off the top. */
+        .dashboard > mcp-setup-dialog,
+        .dashboard > budget-limits-dialog,
+        .dashboard > preloop-invite-dialog {
+          order: 5;
+        }
+        .dashboard > .side-column {
+          display: contents;
+        }
+        .dashboard > *,
+        .dashboard > .side-column > * {
+          min-width: 0;
+          max-width: 100%;
+        }
+        .dashboard > .main-column {
+          order: 1;
+        }
+        .dashboard > .side-column > .next-steps-card {
+          order: 2;
+        }
+        .dashboard > .inventory-stack {
+          order: 3;
+        }
+        .dashboard > .side-column > :not(.next-steps-card) {
+          order: 4;
+        }
+      }
       @media (min-width: 1200px) {
         /* Inventory sits under the main column (Gateway, and Next steps
            when shown). Row 1 is sized by that
@@ -1467,6 +1522,18 @@ export class DashboardView extends AuthedElement {
         color: var(--sl-color-neutral-600);
         font-weight: 500;
         font-size: var(--sl-font-size-small);
+      }
+      .exception-cards {
+        display: grid;
+        gap: var(--sl-spacing-medium);
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .exception-cards[data-count='2'] {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      /* The Usage chart's spacing: the chart sits under the card header. */
+      .exceptions-card .overview-histogram {
+        margin-bottom: var(--sl-spacing-small);
       }
       .exceptions-subtitle {
         color: var(--sl-color-neutral-600);
@@ -2615,6 +2682,69 @@ export class DashboardView extends AuthedElement {
   }
 
   /**
+   * Both histograms for `range` in one bounded request, on the page window.
+   * A failure, a missing permission or `all` leaves the cards without a
+   * chart; nothing else on the page waits for it.
+   */
+  private async loadAuditHistogram(range: TimeRangeKey): Promise<void> {
+    const generation = ++this.auditHistogramGeneration;
+    const request = auditHistogramRequest(range);
+    let body: AuditHistogramResponse | null = null;
+    if (request) {
+      const params = new URLSearchParams({
+        start_date: request.startDate,
+        end_date: request.endDate,
+        granularity: request.granularity,
+      });
+      try {
+        const response = await fetchWithAuth(
+          `${REST_API_PREFIX}/audit-logs/histogram?${params}`
+        );
+        if (response.ok)
+          body = (await response.json()) as AuditHistogramResponse;
+      } catch (error) {
+        console.warn('Audit histogram unavailable', error);
+      }
+    }
+    if (!this.isConnected || generation !== this.auditHistogramGeneration) {
+      return;
+    }
+    this.auditHistogram = body;
+    this.auditHistogramRange = range;
+  }
+
+  /** The histogram counts for the range on screen, or null. */
+  private histogramValues(series: 'events' | 'failures'): number[] | null {
+    if (
+      !this.auditHistogram ||
+      this.auditHistogramRange !== this.gatewayTimeRange
+    ) {
+      return null;
+    }
+    return this.auditHistogram.buckets.map((bucket) => bucket[series] || 0);
+  }
+
+  /** A histogram styled as the Usage chart, or nothing when it is empty. */
+  private renderHistogram(series: 'events' | 'failures', slot?: string) {
+    const values = this.histogramValues(series);
+    if (!values) return nothing;
+    const bucket = this.auditHistogram?.granularity ?? 'day';
+    const chart = renderSparklineBars(
+      `${series === 'events' ? 'Events' : 'Failures and denials'} per ${bucket} ${this.gatewayRangePhrase}`,
+      values,
+      series === 'events' ? this.activityChartIds : this.failuresChartIds
+    );
+    if (!chart) return nothing;
+    return html`<div
+      class="overview-histogram"
+      slot=${slot ?? nothing}
+      data-testid=${`${series}-histogram`}
+    >
+      ${chart}
+    </div>`;
+  }
+
+  /**
    * The first wave: what the top of the page needs and nothing else.
    *
    * Eight small requests in parallel, then `loading` is off. Everything
@@ -2689,6 +2819,7 @@ export class DashboardView extends AuthedElement {
     // The chart's own small request, alongside the headline rather than
     // behind the breakdown wave (#1610). Not awaited: nothing else reads it.
     void this.loadUsageSeries(range);
+    void this.loadAuditHistogram(range);
 
     // Identity lists start with the fold, not after it. They do not block
     // `loading = false`, and each tab paints the moment its list lands.
@@ -4099,6 +4230,7 @@ export class DashboardView extends AuthedElement {
             <span class="exceptions-count">${this.formatNumber(total)}</span>
           </div>
         </div>
+        ${this.renderHistogram('failures')}
         <div class="exceptions-subtitle">
           Tool calls and model requests that failed or were blocked by a policy
           or budget. ${phrase}.
@@ -4959,7 +5091,8 @@ export class DashboardView extends AuthedElement {
           !this.profileResolved || !this.featuresResolved || this.fetchesUsers
         }
         @open-budget-limits=${() => (this.showBudgetDialog = true)}
-      ></activity-feed>
+        >${this.renderHistogram('events', 'chart')}</activity-feed
+      >
     `;
   }
 
@@ -5015,13 +5148,12 @@ export class DashboardView extends AuthedElement {
 
       <div class="column-layout dashboard extra-wide">
         <div class="main-column">
-          <div class="dashboard-stack">
-            ${this.renderGatewayCard()} ${this.renderNextStepsCard()}
-          </div>
+          <div class="dashboard-stack">${this.renderGatewayCard()}</div>
         </div>
 
         <div class="side-column">
-          ${this.renderUsageCard()} ${this.renderActivityFeed()}
+          ${this.renderNextStepsCard()} ${this.renderUsageCard()}
+          ${this.renderActivityFeed()}
         </div>
         <div class="dashboard-stack inventory-stack">
           ${this.renderInventoryStack()}
@@ -5048,16 +5180,23 @@ export class DashboardView extends AuthedElement {
 
   /**
    * The Inventory, the audit trail line and the two exception cards, under
-   * the main column and beside Usage and Activity.
+   * the main column and beside Usage and Activity. The exception cards share
+   * a row only when both render; one alone takes the full width.
    */
   private renderInventoryStack() {
+    const cards = [
+      this.renderGatewayFailuresCard(),
+      this.renderAuditExceptionsCard(),
+    ].filter((card) => card !== nothing);
     return html`
       ${this.renderInventoryCard()} ${this.renderAuditTrail()}
-      <div
-        style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--sl-spacing-medium);"
-      >
-        ${this.renderGatewayFailuresCard()} ${this.renderAuditExceptionsCard()}
-      </div>
+      ${
+        cards.length > 0
+          ? html`<div class="exception-cards" data-count=${cards.length}>
+              ${cards}
+            </div>`
+          : nothing
+      }
     `;
   }
 }
