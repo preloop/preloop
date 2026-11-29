@@ -327,6 +327,10 @@ func TestClaudeOAuthSyncNeverPullsWithoutLocalLogin(t *testing.T) {
 	if err != nil || !outcome.Unchanged {
 		t.Fatalf("outcome = %+v, %v", outcome, err)
 	}
+	if _, err := syncClaudeOAuthCredentials(f.agent, f.state(), true); err == nil ||
+		!strings.Contains(err.Error(), `preloop agents reconnect "Claude Code"`) {
+		t.Fatalf("manual sync did not explain recovery: %v", err)
+	}
 	if len(f.requestLog()) != 0 {
 		t.Fatalf("no local login must mean no API call: %v", f.requestLog())
 	}

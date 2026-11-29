@@ -2850,18 +2850,8 @@ func coerceEpochMillis(raw interface{}) int64 {
 }
 
 func readClaudeKeychainCredentialBlob() string {
-	cmd := exec.Command(
-		"security",
-		"find-generic-password",
-		"-s",
-		"Claude Code-credentials",
-		"-w",
-	)
-	output, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(output))
+	blob, _ := defaultReadClaudeOffboardKeychain()
+	return blob
 }
 
 func resolveClaudeOAuthEmail() string {
