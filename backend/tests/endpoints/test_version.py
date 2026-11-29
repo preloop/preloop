@@ -1,11 +1,19 @@
 """Tests for version API endpoint."""
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlparse
 
 import pytest
 
 from fastapi.testclient import TestClient
+
+
+@pytest.fixture(autouse=True)
+def mock_cli_release(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Keep version endpoint requests from looking up real GitHub releases."""
+    lookup = AsyncMock(return_value="")
+    monkeypatch.setattr("preloop.api.endpoints.version.get_latest_cli_version", lookup)
+    return lookup
 
 
 class TestVersionEndpoint:
@@ -88,22 +96,46 @@ class TestVersionEndpoint:
         )
         assert response.status_code == 200
 
-    def test_get_version_includes_cli_update_contract(
-        self, client: TestClient, monkeypatch
-    ):
-        """The response must carry the keys the CLI update check parses."""
+    @pytest.mark.parametrize(
+        ("latest", "instance_status"),
+        [
+            ("1.0.2", {}),
+            ("1.0.2", {"update_available": True, "latest_version": "1.1.0-rc.5"}),
+            ("", {"update_available": True, "latest_version": "1.1.0-rc.5"}),
+        ],
+    )
+    def test_legacy_cli_update_on_prerelease_server(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_cli_release: AsyncMock,
+        latest: str,
+        instance_status: dict[str, object],
+    ) -> None:
+        """A 0.16.0 fallback check can only offer the verified CLI target."""
         from preloop.api.endpoints import version as version_module
 
-        # Isolate from the instance's own recorded update check (local/dev
-        # databases carry real check rows that flip latest_version).
-        monkeypatch.setattr(version_module, "get_local_update_status", lambda: {})
+        mock_cli_release.return_value = latest
+        monkeypatch.setattr(version_module, "SERVER_VERSION", "1.1.0-rc.4")
+        monkeypatch.setattr(
+            version_module, "get_local_update_status", lambda: instance_status
+        )
 
-        response = client.get("/api/v1/version")
+        response = client.get(
+            "/api/v1/version",
+            headers={
+                "User-Agent": "preloop-cli/0.16.0 (darwin; arm64)",
+                "X-Client-Version": "0.16.0",
+            },
+        )
         assert response.status_code == 200
         data = response.json()
-        assert data["latest_version"] == data["server_version"]
+        assert data["server_version"] == "1.1.0-rc.4"
+        assert data["latest_version"] == latest
+        assert data["update_available"] is False  # This flag compares the server.
         assert data["min_version"] == data["min_client_version"]
         assert data["download_url"].startswith("https://")
+        assert data["release_notes"] == ""
 
     def test_cli_user_agent_logs_cli_activity(
         self, client: TestClient, test_user, monkeypatch
@@ -211,25 +243,26 @@ class TestVersionUpdateFields:
         assert ios_host == "apps.apple.com"
         assert android_host == "play.google.com"
 
-    def test_latest_version_reflects_persisted_check(
-        self, client: TestClient, monkeypatch
-    ):
+    def test_instance_update_flag_with_newer_stable_release(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_cli_release: AsyncMock,
+    ) -> None:
+        """An older server can still report its recorded instance update."""
         from preloop.api.endpoints import version as version_module
 
+        monkeypatch.setattr(version_module, "SERVER_VERSION", "1.0.0")
         monkeypatch.setattr(
             version_module,
             "get_local_update_status",
-            lambda: {
-                "update_available": True,
-                "latest_version": "9.9.9",
-                "update_url": "https://docs.preloop.ai/upgrade",
-                "changelog_url": None,
-                "checked_at": "2026-07-13T00:00:00+00:00",
-            },
+            lambda: {"update_available": True},
         )
+        mock_cli_release.return_value = "1.0.2"
+
         data = client.get("/api/v1/version").json()
         assert data["update_available"] is True
-        assert data["latest_version"] == "9.9.9"
+        assert data["latest_version"] == "1.0.2"
 
 
 class TestVersionStatusEndpoint:

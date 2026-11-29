@@ -34,7 +34,10 @@ class VersionInfo(BaseModel):
     # detect that a newer release exists.
     latest_version: str = Field(
         "",
-        description="Latest released version, used by the Preloop CLI update check.",
+        description=(
+            "Newest published stable release with CLI downloads. "
+            "Empty when a release cannot be verified."
+        ),
     )
     min_version: str = Field(
         "",

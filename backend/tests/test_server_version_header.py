@@ -1,7 +1,7 @@
 """The REST release header is diagnostic, including on failure responses."""
 
 from collections.abc import Iterator
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -84,7 +84,13 @@ def test_release_header_on_rest_responses(
         assert response.content == b"firstsecond"
 
 
-def test_version_endpoint_matches_header(client: TestClient) -> None:
+def test_version_endpoint_matches_header(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "preloop.api.endpoints.version.get_latest_cli_version",
+        AsyncMock(return_value=""),
+    )
     response = client.get("/api/v1/version")
     assert response.status_code == 200
     assert response.headers.get(HEADER) == response.json()["server_version"]
