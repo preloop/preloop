@@ -24,10 +24,17 @@ type claudeOrgPolicy struct {
 	Blocks           []string `json:"blocks"`
 	Incomplete       bool     `json:"incomplete,omitempty"`
 	remoteUnreadable bool
+	providerSelected bool
+	fileIncomplete   bool
+	observedPreloop  bool
+	preloopMCP       claudeMCPDecision
 	effective        claudePolicyRules
 }
 
 const (
+	orgDisableHooks = "disableAllHooks"
+	orgPluginHooks  = "strictPluginOnlyCustomization.hooks"
+	orgPluginMCP    = "strictPluginOnlyCustomization.mcp"
 	orgHooks        = "allowManagedHooksOnly"
 	orgMCP          = "allowManagedMcpServersOnly"
 	orgDeny         = "deniedMcpServers"
@@ -48,8 +55,64 @@ type skippedPolicyValue struct{}
 
 func (*skippedPolicyValue) UnmarshalJSON([]byte) error { return nil }
 
+// Selectors are evaluated locally; command arguments and URL patterns never
+// enter the report or remediation text.
 type claudeMCPSelector struct {
-	Name string `json:"serverName"`
+	Name    string   `json:"serverName"`
+	URL     string   `json:"serverUrl"`
+	Command []string `json:"serverCommand"`
+}
+
+type claudeMCPDecision struct{ denied, unlisted, unknown bool }
+
+func matchClaudeMCPSelectors(selectors []claudeMCPSelector, name string, server MCPDef, allowlist bool) (matched, unknown bool) {
+	named, typed := false, false
+	for _, sel := range selectors {
+		switch {
+		case sel.Name != "":
+			named = named || sel.Name == name
+		case sel.URL != "" && server.URL != "":
+			typed = true
+			if strings.Contains(server.URL, "${") {
+				unknown = true
+			} else if globMatch(sel.URL, server.URL) {
+				return true, false
+			}
+		case len(sel.Command) > 0 && server.Command != "":
+			typed = true
+			if sel.Command[0] == server.Command && slices.Equal(sel.Command[1:], server.Args) {
+				return true, false
+			}
+			if strings.Contains(server.Command, "${") || slices.ContainsFunc(server.Args, func(s string) bool { return strings.Contains(s, "${") }) {
+				unknown = true
+			}
+		case server.Command == "" && server.URL == "" || sel.URL == "" && len(sel.Command) == 0:
+			unknown = true
+		}
+	}
+	if named && (!allowlist || (!typed && !unknown)) {
+		return true, false
+	}
+	return false, unknown
+}
+
+type pluginOnlySurfaces []string
+
+func (s *pluginOnlySurfaces) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true":
+		*s = pluginOnlySurfaces{"skills", "agents", "hooks", "mcp"}
+		return nil
+	case "false", "null":
+		*s = pluginOnlySurfaces{}
+		return nil
+	}
+	var surfaces []string
+	if err := json.Unmarshal(data, &surfaces); err != nil {
+		return err
+	}
+	*s = surfaces
+	return nil
 }
 
 type claudeMarketplace struct {
@@ -75,11 +138,13 @@ func (m claudeMarketplace) admitsPreloop() bool {
 }
 
 type claudePolicyRules struct {
-	HooksOnly   *bool               `json:"allowManagedHooksOnly"`
-	MCPOnly     *bool               `json:"allowManagedMcpServersOnly"`
-	Allowed     []claudeMCPSelector `json:"allowedMcpServers"`
-	Denied      []claudeMCPSelector `json:"deniedMcpServers"`
-	Permissions struct {
+	DisableHooks *bool               `json:"disableAllHooks"`
+	PluginOnly   pluginOnlySurfaces  `json:"strictPluginOnlyCustomization"`
+	HooksOnly    *bool               `json:"allowManagedHooksOnly"`
+	MCPOnly      *bool               `json:"allowManagedMcpServersOnly"`
+	Allowed      []claudeMCPSelector `json:"allowedMcpServers"`
+	Denied       []claudeMCPSelector `json:"deniedMcpServers"`
+	Permissions  struct {
 		Deny []string `json:"deny"`
 	} `json:"permissions"`
 	Markets         []claudeMarketplace `json:"strictKnownMarketplaces"`
@@ -90,6 +155,12 @@ type claudePolicyRules struct {
 func (r *claudePolicyRules) merge(next claudePolicyRules) {
 	if next.SourcesBehavior != "" {
 		r.SourcesBehavior = next.SourcesBehavior
+	}
+	if next.DisableHooks != nil {
+		r.DisableHooks = next.DisableHooks
+	}
+	if next.PluginOnly != nil {
+		r.PluginOnly = next.PluginOnly
 	}
 	if next.HooksOnly != nil {
 		r.HooksOnly = next.HooksOnly
@@ -142,29 +213,57 @@ func readClaudePolicyFile(data []byte, goos string) ([]string, claudePolicyRules
 
 func truePolicyFlag(flag *bool) bool { return flag != nil && *flag }
 
-func (r claudePolicyRules) excludesMCP(name string) bool {
-	if slices.Contains(r.Denied, claudeMCPSelector{Name: name}) {
-		return true
+func (r *claudePolicyRules) mcpDecision(name string, server MCPDef) claudeMCPDecision {
+	denied, unknown := matchClaudeMCPSelectors(r.Denied, name, server, false)
+	result := claudeMCPDecision{denied: denied, unknown: unknown}
+	if truePolicyFlag(r.MCPOnly) && r.Allowed != nil {
+		allowed, unknown := matchClaudeMCPSelectors(r.Allowed, name, server, true)
+		result.unlisted = !allowed && !unknown
+		result.unknown = result.unknown || unknown
 	}
-	if !truePolicyFlag(r.MCPOnly) || r.Allowed == nil {
-		return false
+	return result
+}
+
+func (p *claudeOrgPolicy) excludesLocalMCP(name string, server MCPDef) bool {
+	d := p.effective.mcpDecision(name, server)
+	return d.denied || d.unlisted || slices.Contains(p.effective.PluginOnly, "mcp")
+}
+
+// Multiple projects can declare the same server name with different targets.
+func (p *claudeOrgPolicy) observeMCP(name string, server MCPDef) {
+	d := p.effective.mcpDecision(name, server)
+	p.fileIncomplete = p.fileIncomplete || d.unknown
+	if name == "preloop" || inventoryClassifyRoute(name, server, true).Managed > 0 {
+		p.observedPreloop = true
+		p.preloopMCP.denied = p.preloopMCP.denied || d.denied
+		p.preloopMCP.unlisted = p.preloopMCP.unlisted || d.unlisted
 	}
-	// A URL or command selector could admit this server. Do not infer a
-	// name-based exclusion from a selector we do not inspect.
-	return !slices.Contains(r.Allowed, claudeMCPSelector{Name: name}) && !slices.Contains(r.Allowed, claudeMCPSelector{})
 }
 
 func (p *claudeOrgPolicy) summarize() {
-	r := p.effective
+	p.Blocks = []string{}
+	r := &p.effective
+	result := p.preloopMCP
+	if !p.observedPreloop {
+		result = r.mcpDecision("preloop", MCPDef{})
+	}
+	p.Incomplete = p.fileIncomplete || result.unknown
 	if truePolicyFlag(r.HooksOnly) && !r.ManagedApproval {
 		p.Blocks = append(p.Blocks, orgHooks)
 	}
-	allowOnly := r
-	allowOnly.Denied = nil
-	if allowOnly.excludesMCP("preloop") {
+	if truePolicyFlag(r.DisableHooks) {
+		p.Blocks = append(p.Blocks, orgDisableHooks)
+	}
+	if slices.Contains(r.PluginOnly, "hooks") && !r.ManagedApproval {
+		p.Blocks = append(p.Blocks, orgPluginHooks)
+	}
+	if slices.Contains(r.PluginOnly, "mcp") {
+		p.Blocks = append(p.Blocks, orgPluginMCP)
+	}
+	if result.unlisted {
 		p.Blocks = append(p.Blocks, orgMCP)
 	}
-	if slices.Contains(r.Denied, claudeMCPSelector{Name: "preloop"}) {
+	if result.denied {
 		p.Blocks = append(p.Blocks, orgDeny)
 	}
 	if len(r.Permissions.Deny) > 0 {
@@ -188,12 +287,20 @@ func preloopToolDenials(rules []string) []string {
 	return matches
 }
 
-func currentClaudeOrgPolicy() *claudeOrgPolicy {
+func currentClaudeOrgPolicy(agent AgentConfig, routeBase string) *claudeOrgPolicy {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return &claudeOrgPolicy{CachedKeys: []string{}, Blocks: []string{}, Incomplete: true, remoteUnreadable: true}
 	}
-	return inspectClaudeOrgPolicy(home, inventoryProbes, claudeManagedSettingsPath())
+	p := inspectClaudeOrgPolicy(home, inventoryProbes, claudeManagedSettingsPath())
+	for name, server := range agent.MCPServers {
+		p.observeMCP(name, server)
+	}
+	if routeBase != "" {
+		p.observeMCP("preloop", MCPDef{URL: strings.TrimRight(routeBase, "/") + "/mcp/v1"})
+	}
+	p.summarize()
+	return p
 }
 
 // Use the profile collector's confined reader even in a single-user scan.
@@ -230,9 +337,9 @@ func inspectClaudeOrgPolicy(home string, deps inventoryProbeDependencies, manage
 			p.CachedKeys = []string{}
 		}
 	}
-	if len(p.CachedKeys) > 0 && !p.remoteUnreadable {
-		p.Fetched = claudeRemoteEligible(dir, read, !deps.ProfileOnly)
-	}
+	user := readClaudeUserPolicy(dir, read, !deps.ProfileOnly)
+	p.providerSelected = user.thirdParty()
+	p.Fetched = len(p.CachedKeys) > 0 && !p.remoteUnreadable && !p.providerSelected && (user.Env.BaseURL == "" || user.Env.BaseURL == "https://api.anthropic.com")
 	if managedPath != "" {
 		local = p.readDeviceRules(managedPath, deps.GOOS)
 	}
@@ -240,6 +347,12 @@ func inspectClaudeOrgPolicy(home string, deps inventoryProbeDependencies, manage
 	if p.Fetched {
 		p.effective = remote
 		if remote.SourcesBehavior == "merge" {
+			if remote.DisableHooks == nil {
+				p.effective.DisableHooks = local.DisableHooks
+			}
+			if remote.PluginOnly == nil {
+				p.effective.PluginOnly = local.PluginOnly
+			}
 			if remote.HooksOnly == nil {
 				p.effective.HooksOnly = local.HooksOnly
 			}
@@ -259,32 +372,58 @@ func inspectClaudeOrgPolicy(home string, deps inventoryProbeDependencies, manage
 		}
 		p.effective.Denied = append(remote.Denied, local.Denied...)
 	}
+	if user.DisableHooks {
+		p.effective.DisableHooks = &user.DisableHooks
+	}
+	p.fileIncomplete = p.Incomplete
 	p.summarize()
 	return p
 }
 
 // A custom route in the user's environment disables remote policy. The same
 // setting in a managed source does not participate in the eligibility check.
-func claudeRemoteEligible(dir string, read func(string) ([]byte, error), currentUser bool) bool {
-	var base string
+type claudeUserPolicy struct {
+	DisableHooks bool `json:"disableAllHooks"`
+	Env          struct {
+		BaseURL      string `json:"ANTHROPIC_BASE_URL"`
+		Bedrock      string `json:"CLAUDE_CODE_USE_BEDROCK"`
+		Mantle       string `json:"CLAUDE_CODE_USE_MANTLE"`
+		Vertex       string `json:"CLAUDE_CODE_USE_VERTEX"`
+		Foundry      string `json:"CLAUDE_CODE_USE_FOUNDRY"`
+		AnthropicAWS string `json:"CLAUDE_CODE_USE_ANTHROPIC_AWS"`
+	}
+}
+
+func readClaudeUserPolicy(dir string, read func(string) ([]byte, error), currentUser bool) claudeUserPolicy {
+	var user claudeUserPolicy
 	for _, file := range []string{"settings.json", "settings.local.json"} {
-		data, err := read(filepath.Join(dir, file))
-		if err != nil {
-			continue
+		if data, err := read(filepath.Join(dir, file)); err == nil {
+			_ = json.Unmarshal(data, &user)
 		}
-		var route struct {
-			Env struct {
-				BaseURL string `json:"ANTHROPIC_BASE_URL"`
+	}
+	if currentUser {
+		for key, dest := range map[string]*string{
+			"ANTHROPIC_BASE_URL":            &user.Env.BaseURL,
+			"CLAUDE_CODE_USE_BEDROCK":       &user.Env.Bedrock,
+			"CLAUDE_CODE_USE_MANTLE":        &user.Env.Mantle,
+			"CLAUDE_CODE_USE_VERTEX":        &user.Env.Vertex,
+			"CLAUDE_CODE_USE_FOUNDRY":       &user.Env.Foundry,
+			"CLAUDE_CODE_USE_ANTHROPIC_AWS": &user.Env.AnthropicAWS,
+		} {
+			if value, ok := os.LookupEnv(key); ok && value != "" {
+				*dest = value
 			}
 		}
-		if json.Unmarshal(data, &route) == nil && route.Env.BaseURL != "" {
-			base = route.Env.BaseURL
+	}
+	return user
+}
+func (p claudeUserPolicy) thirdParty() bool {
+	for _, v := range []string{p.Env.Bedrock, p.Env.Mantle, p.Env.Vertex, p.Env.Foundry, p.Env.AnthropicAWS} {
+		if v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes") {
+			return true
 		}
 	}
-	if currentUser && os.Getenv("ANTHROPIC_BASE_URL") != "" {
-		base = os.Getenv("ANTHROPIC_BASE_URL")
-	}
-	return base == "" || base == "https://api.anthropic.com"
+	return false
 }
 
 func (p *claudeOrgPolicy) readDeviceRules(managedPath, goos string) claudePolicyRules {
@@ -328,7 +467,7 @@ func (p *claudeOrgPolicy) readDeviceRules(managedPath, goos string) claudePolicy
 }
 
 func (p *claudeOrgPolicy) remotePolicyPossible() bool {
-	return p != nil && (len(p.CachedKeys) > 0 || p.remoteUnreadable)
+	return p != nil && !p.providerSelected && (len(p.CachedKeys) > 0 || p.remoteUnreadable)
 }
 
 func (s *enrollmentPlanState) writeOrgPolicyReview(w io.Writer) {
@@ -358,22 +497,41 @@ func (p *claudeOrgPolicy) writeReview(w io.Writer, routeURL string) {
 	}
 	if routeURL != "" && p.remotePolicyPossible() {
 		fmt.Fprintln(w, orgRouteWarning)
-		if instance := inventoryHTTPURL(routeURL); instance != nil {
-			fmt.Fprintf(w, "Ask your admin to connect your Claude organization at %s://%s/console/settings/claude-organization.\n", instance.Scheme, instance.Host)
-		}
-		fmt.Fprintln(w, "For servers without that page, review this JSON in Claude organization Managed settings. Preserve existing entries; introducing an MCP allowlist restricts other servers.")
+		fmt.Fprintln(w, "Ask your Claude admin to review this JSON in organization Managed settings. Preserve existing entries; introducing an MCP allowlist restricts other servers.")
 		fmt.Fprintln(w, orgRouteJSON)
 		fmt.Fprintln(w, orgRouteGuide, "·", "https://claude.ai/admin-settings/claude-code")
+		if instance := inventoryHTTPURL(routeURL); instance != nil {
+			fmt.Fprintf(w, "On Preloop instances with Settings > Claude organization, generate the managed settings at %s://%s/console/settings/claude-organization.\n", instance.Scheme, instance.Host)
+		}
 	}
 	for _, block := range p.Blocks {
 		switch block {
+		case orgDisableHooks:
+			fmt.Fprintln(w, `disableAllHooks: Preloop approvals cannot run. In the settings source disabling hooks, set {"disableAllHooks":false}.`)
+		case orgPluginHooks:
+			fmt.Fprintln(w, "strictPluginOnlyCustomization: local approval hooks cannot run. Add the hooks to managed settings:", orgHookFix())
+		case orgPluginMCP:
+			retained := []string{}
+			for _, surface := range []string{"skills", "agents", "hooks"} {
+				if slices.Contains(p.effective.PluginOnly, surface) {
+					retained = append(retained, surface)
+				}
+			}
+			fix, _ := json.Marshal(map[string][]string{"strictPluginOnlyCustomization": retained})
+			fmt.Fprintf(w, "strictPluginOnlyCustomization: local MCP servers cannot load. To allow local MCP while preserving the other locked surfaces, use %s\n", fix)
 		case orgHooks:
 			fmt.Fprintln(w, "allowManagedHooksOnly: user-installed Preloop approvals will not run. Merge these hooks into managed settings (use the installed CLI path on each device):")
 			fmt.Fprintln(w, orgHookFix())
 		case orgMCP:
-			fmt.Fprintln(w, "allowManagedMcpServersOnly: the Preloop MCP server is excluded. Add this entry to the managed allowlist:", orgAllowFix)
+			fmt.Fprintln(w, "allowManagedMcpServersOnly: the Preloop MCP server is excluded. Add this entry to a name-based managed allowlist:", orgAllowFix)
+			if slices.ContainsFunc(p.effective.Allowed, func(s claudeMCPSelector) bool { return s.URL != "" }) {
+				fmt.Fprintln(w, `For a URL-based allowlist, add {"serverUrl":"https://<preloop-host>/mcp/v1"} using your gateway host.`)
+			}
+			if slices.ContainsFunc(p.effective.Allowed, func(s claudeMCPSelector) bool { return len(s.Command) > 0 }) {
+				fmt.Fprintln(w, `For a command-based allowlist and a stdio server, add {"serverCommand":["<executable>","<argument>"]} using its exact command and arguments.`)
+			}
 		case orgDeny:
-			fmt.Fprintln(w, `deniedMcpServers: the Preloop MCP server is denied. Remove {"serverName":"preloop"} from deniedMcpServers and add the allowlist entry:`, orgAllowFix)
+			fmt.Fprintln(w, `deniedMcpServers: the Preloop MCP server is denied. Remove the matching serverUrl, serverCommand or {"serverName":"preloop"} entry from deniedMcpServers and add the allowlist entry:`, orgAllowFix)
 		case orgTools:
 			denials, _ := json.Marshal(p.effective.Permissions.Deny)
 			fmt.Fprintf(w, "permissions.deny: matching Preloop MCP tools are denied. Remove the matching entries from permissions.deny: %s\n", denials)

@@ -381,12 +381,18 @@ subject to the same account, device and per-extension opt-outs.
 Schema 6 adds `claude_org_policy` to the Claude Code profile. The collector
 inspects `remote-settings.json`, the platform's `managed-settings.json` and
 the visible JSON files in `managed-settings.d`. `fetched` indicates a
-non-empty remote cache eligible under the local routing settings. The scan
+non-empty remote cache eligible under the local routing and provider settings. The scan
 makes no network request. `cached_keys` and `managed_keys` contain recognized
 top-level names, with unknown names grouped as `other`. `blocks` identifies
 restrictions on local approvals, the named Preloop MCP server, its tools and
 the plugin marketplace. File inspection cannot establish a live session's
 fetch result or account for an MDM profile or registry policy.
+
+The CLI matches MCP selectors against the configured server name, URL or command
+and arguments locally. Unresolved selectors mark inspection incomplete. Selectors
+and configured targets are excluded from the report. Device and user
+`disableAllHooks` settings and managed `strictPluginOnlyCustomization` restrictions
+are included in the hook and MCP load assessment.
 
 A locally configured hook or MCP server excluded by those settings has
 `load_state: "installed_but_not_loaded"`. A tool-specific permission denial

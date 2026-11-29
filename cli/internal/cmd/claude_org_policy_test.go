@@ -213,3 +213,80 @@ func (c *rejectOrgPolicySchema) Post(_ string, body interface{}, _ interface{}) 
 	}
 	return nil
 }
+
+func TestClaudeProviderCacheEligibility(t *testing.T) {
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	home := t.TempDir()
+	deps := inventoryTestDependencies(t, home)
+	writeInventoryFixture(t, home, ".claude/remote-settings.json", `{"allowManagedHooksOnly":true}`)
+	bedrock, err := os.ReadFile(filepath.Join("testdata", "claude-org-policy", "provider-settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeInventoryFixture(t, home, ".claude/settings.json", string(bedrock))
+	p := inspectClaudeOrgPolicy(home, deps, "")
+	if p.Fetched || p.remotePolicyPossible() || len(p.Blocks) > 0 || len(p.CachedKeys) == 0 {
+		t.Fatal("Bedrock settings should retain cache evidence without applying remote policy or requiring consent")
+	}
+	writeInventoryFixture(t, home, ".claude/settings.json", `{"disableAllHooks":true}`)
+	for _, key := range []string{"CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "1")
+			p := inspectClaudeOrgPolicy(home, deps, "")
+			if p.Fetched || p.remotePolicyPossible() || !slices.Equal(p.Blocks, []string{orgDisableHooks}) {
+				t.Fatal("process provider should exclude remote restrictions and retain local hook restrictions")
+			}
+			root, err := os.OpenRoot(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			scoped := profileInventoryDependencies(deps, root, home)
+			if !inspectClaudeOrgPolicy(home, scoped, "").Fetched {
+				t.Fatal("another profile inherited the scanner's provider")
+			}
+		})
+	}
+}
+
+func TestClaudeMCPSelectorsAndPluginOnlySurfaces(t *testing.T) {
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+	for _, tc := range []struct {
+		name, policy string
+		server       MCPDef
+		want         []string
+		partial      bool
+	}{
+		{"url deny", `{"deniedMcpServers":[{"serverUrl":"https://example.com/*"}]}`, MCPDef{URL: "https://example.com/mcp/v1"}, []string{orgDeny}, false},
+		{"other URL", `{"deniedMcpServers":[{"serverUrl":"https://example.com/*"}]}`, MCPDef{URL: "https://different.example.com/mcp/v1"}, nil, false},
+		{"command deny", `{"deniedMcpServers":[{"serverCommand":["example","fixture-private-arg"]}]}`, MCPDef{Command: "example", Args: []string{"fixture-private-arg"}}, []string{orgDeny}, false},
+		{"other args", `{"deniedMcpServers":[{"serverCommand":["example","fixture-private-arg"]}]}`, MCPDef{Command: "example", Args: []string{"other"}}, nil, false},
+		{"typed allow wins over name", `{"allowManagedMcpServersOnly":true,"allowedMcpServers":[{"serverName":"preloop"},{"serverUrl":"https://example.com/*"}]}`, MCPDef{URL: "https://other.example.com/mcp/v1"}, []string{orgMCP}, false},
+		{"indeterminate", `{"deniedMcpServers":[{"serverUrl":"https://example.com/*"}]}`, MCPDef{}, nil, true},
+		{"all plugin surfaces", `{"strictPluginOnlyCustomization":true}`, MCPDef{}, []string{orgPluginHooks, orgPluginMCP}, false},
+		{"plugin hooks only", `{"strictPluginOnlyCustomization":["hooks"]}`, MCPDef{}, []string{orgPluginHooks}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, r, err := readClaudePolicyFile([]byte(tc.policy), "linux")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &claudeOrgPolicy{effective: r}
+			p.observeMCP("preloop", tc.server)
+			p.summarize()
+			if !slices.Equal(p.Blocks, tc.want) || p.Incomplete != tc.partial {
+				t.Fatalf("wrong blocks %v or incomplete %v", p.Blocks, p.Incomplete)
+			}
+			raw, _ := json.Marshal(p)
+			var w bytes.Buffer
+			p.writeReview(&w, "")
+			for _, secret := range []string{"fixture-private-arg", "https://example.com/*"} {
+				if bytes.Contains(raw, []byte(secret)) || strings.Contains(w.String(), secret) {
+					t.Fatal("MCP selector escaped")
+				}
+			}
+		})
+	}
+}

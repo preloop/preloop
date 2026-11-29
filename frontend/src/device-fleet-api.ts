@@ -43,6 +43,9 @@ export function claudePolicyStatus(source: Record<string, unknown>): string[] {
   if (!Array.isArray(evidence?.applications)) return [];
   const capabilities: Record<string, string> = {
     allowManagedHooksOnly: 'approval hooks',
+    disableAllHooks: 'all hooks',
+    'strictPluginOnlyCustomization.hooks': 'local approval hooks',
+    'strictPluginOnlyCustomization.mcp': 'local MCP servers',
     allowManagedMcpServersOnly: 'MCP server allowlist',
     deniedMcpServers: 'MCP server denylist',
     'permissions.deny': 'MCP tools',

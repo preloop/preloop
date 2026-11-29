@@ -1093,7 +1093,7 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 	annotateClaudeDesktopModelRoutes(discovered, discoveryPreloopURL())
 	for i := range discovered {
 		if isClaudeCodeAgent(discovered[i]) {
-			discovered[i].orgPolicy = currentClaudeOrgPolicy()
+			discovered[i].orgPolicy = currentClaudeOrgPolicy(discovered[i], "")
 		}
 	}
 
@@ -1168,7 +1168,7 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		if serverCount > 0 {
 			fmt.Printf("     MCP Servers (%d):\n", serverCount)
 			for name := range agent.MCPServers {
-				if agent.orgPolicy != nil && agent.orgPolicy.effective.excludesMCP(name) {
+				if agent.orgPolicy != nil && agent.orgPolicy.excludesLocalMCP(name, agent.MCPServers[name]) {
 					fmt.Printf("       - %s (%s)\n", name, excludedByOrg)
 				} else {
 					fmt.Printf("       - %s\n", name)

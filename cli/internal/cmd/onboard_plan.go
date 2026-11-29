@@ -525,7 +525,7 @@ func planManagedEnrollment(
 		writability: runWritabilityPreflight(onboardingWriteTargets(agent, opts)),
 	}
 	if isClaudeCodeAgent(agent) {
-		state.orgPolicy = currentClaudeOrgPolicy()
+		state.orgPolicy = currentClaudeOrgPolicy(agent, baseURL)
 	}
 	state.modelChoices = modelChoices
 	return state, nil

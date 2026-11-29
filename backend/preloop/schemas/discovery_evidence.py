@@ -86,13 +86,16 @@ class ClaudeOrgPolicy(SafeEvidenceModel):
     managed_keys: list[ClaudePolicyKey] = Field(default_factory=list, max_length=32)
     blocks: list[
         Literal[
+            "disableAllHooks",
+            "strictPluginOnlyCustomization.hooks",
+            "strictPluginOnlyCustomization.mcp",
             "allowManagedHooksOnly",
             "allowManagedMcpServersOnly",
             "deniedMcpServers",
             "permissions.deny",
             "strictKnownMarketplaces",
         ]
-    ] = Field(max_length=5)
+    ] = Field(max_length=8)
     incomplete: bool = False
 
 

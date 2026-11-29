@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -253,7 +254,7 @@ func (s *extensionScan) add(ext inventoryExtension) {
 	}
 	if s.orgPolicy != nil {
 		rules := &s.orgPolicy.effective
-		if ext.Kind == "hook" && truePolicyFlag(rules.HooksOnly) || ext.Kind == "mcp_server" && rules.excludesMCP(ext.ID) {
+		if ext.Kind == "hook" && (truePolicyFlag(rules.HooksOnly) || truePolicyFlag(rules.DisableHooks) || (ext.SourceKind == "local" && slices.Contains(rules.PluginOnly, "hooks"))) {
 			ext.LoadState = excludedByOrg
 		}
 	}

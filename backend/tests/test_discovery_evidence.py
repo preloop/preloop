@@ -693,14 +693,15 @@ def test_claude_policy_preserves_only_bounded_facts() -> None:
         ],
         "claude_org_policy": {
             "fetched": True,
-            "cached_keys": ["deniedMcpServers", "env"],
-            "blocks": ["deniedMcpServers"],
+            "cached_keys": ["deniedMcpServers", "env", "strictPluginOnlyCustomization"],
+            "blocks": ["deniedMcpServers", "strictPluginOnlyCustomization.mcp"],
         },
     }
     payload = envelope(schema_version=6, applications=[app])
     observed = DiscoveryEvidence.model_validate(payload).model_dump(mode="json")
     assert observed["applications"][0]["claude_org_policy"]["blocks"] == [
-        "deniedMcpServers"
+        "deniedMcpServers",
+        "strictPluginOnlyCustomization.mcp",
     ]
     assert observed["applications"][0]["extensions"][0]["load_state"] == (
         "installed_but_not_loaded"

@@ -45,9 +45,9 @@ and [connector authentication requirements](https://code.claude.com/docs/en/mcp#
 ## Organization-managed routing
 
 When onboarding finds a non-empty Claude remote policy cache, it shows the
-organization route before changing model routing. The review links to
-**Settings > Claude organization** on your Preloop instance. On servers that
-precede that page, use the JSON in the review. Ask your Claude administrator
+organization route before changing model routing. The review includes the JSON directly. Instances that
+support organization delivery also have **Settings > Claude organization**
+at the displayed Preloop console URL. Ask your Claude administrator
 to review the suggested JSON and merge it into the existing policy under
 [Organization settings > Claude Code > Managed settings](https://claude.ai/admin-settings/claude-code).
 Replace the host placeholder with your Preloop gateway. Confirm routing and

@@ -39382,13 +39382,16 @@ components:
           items:
             type: string
             enum:
+            - disableAllHooks
+            - strictPluginOnlyCustomization.hooks
+            - strictPluginOnlyCustomization.mcp
             - allowManagedHooksOnly
             - allowManagedMcpServersOnly
             - deniedMcpServers
             - permissions.deny
             - strictKnownMarketplaces
           type: array
-          maxItems: 5
+          maxItems: 8
           title: Blocks
         incomplete:
           type: boolean

@@ -43,7 +43,7 @@ func safeDiscoveryJSON(agents []AgentConfig) []discoveryJSON {
 		routes := inventoryDiscoveryRoutes(agent)
 		if agent.orgPolicy != nil {
 			for name := range agent.MCPServers {
-				if agent.orgPolicy.effective.excludesMCP(name) {
+				if agent.orgPolicy.excludesLocalMCP(name, agent.MCPServers[name]) {
 					routes.InstalledButNotLoaded++
 				}
 			}

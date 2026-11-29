@@ -255,6 +255,9 @@ func collectAgentInventory(deps inventoryProbeDependencies) inventoryEnvelope {
 		}
 		var extensionErrors []string
 		app.Extensions, extensionErrors = scan.collect(deps.ProfileOnly, deps.ExtensionProjects...)
+		if app.ClaudeOrgPolicy != nil {
+			app.ClaudeOrgPolicy.summarize()
+		}
 		if app.ClaudeOrgPolicy != nil && app.ClaudeOrgPolicy.Incomplete {
 			app.Completeness = "partial"
 			addProbe("managed_settings", "error", "policy_unreadable")
