@@ -9,7 +9,11 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_audit_log
-from preloop.models.crud.audit_histogram import bucket_floor, bucket_starts
+from preloop.models.crud.audit_histogram import (
+    MAX_BUCKETS,
+    bucket_floor,
+    bucket_starts,
+)
 
 
 def _row(
@@ -60,6 +64,18 @@ class TestBuckets:
             datetime(2027, 1, 1),
             datetime(2027, 2, 1),
         ]
+
+    def test_stops_one_past_the_cap(self) -> None:
+        """Centuries of hours build cap + 1 starts, not millions."""
+        starts = bucket_starts(datetime(1, 1, 1), datetime(9999, 12, 31), "hour")
+        assert len(starts) == MAX_BUCKETS + 1
+
+    def test_last_representable_month_does_not_overflow(self) -> None:
+        """December 9999 has no next month; the list just ends."""
+        starts = bucket_starts(
+            datetime(9999, 12, 5), datetime(9999, 12, 31, 23), "month"
+        )
+        assert starts == [datetime(9999, 12, 1)]
 
 
 class TestAuditHistogramEndpoint:
@@ -149,6 +165,51 @@ class TestAuditHistogramEndpoint:
             },
         )
         assert response.status_code == 422
+
+    def test_rejects_a_window_of_centuries(self, audit_client: TestClient) -> None:
+        """The widest possible hour window is a 422, not a 500 or an OOM."""
+        for granularity in ("hour", "day", "month"):
+            response = audit_client.get(
+                "/api/v1/audit-logs/histogram",
+                params={
+                    "start_date": "0001-01-01T00:00:00Z",
+                    "end_date": "9999-12-31T00:00:00Z",
+                    "granularity": granularity,
+                },
+            )
+            assert response.status_code == 422, granularity
+
+    def test_failures_use_the_exception_card_outcomes(
+        self, audit_client: TestClient, db_session: Session, test_user: models.User
+    ) -> None:
+        """Rows the Failures and denials card leaves out are not failures."""
+        when = datetime(2026, 11, 29, 9)
+        _row(db_session, test_user.account_id, status="deny", when=when)
+        _row(db_session, test_user.account_id, status="upstream_error", when=when)
+        # A refused permission check and a failed sign-in are other families.
+        _row(
+            db_session,
+            test_user.account_id,
+            action="permission_check",
+            status="denied",
+            when=when,
+        )
+        _row(
+            db_session,
+            test_user.account_id,
+            action="auth.login.failed",
+            status="failure",
+            when=when,
+        )
+        body = audit_client.get(
+            "/api/v1/audit-logs/histogram",
+            params={
+                "start_date": "2026-11-29T00:00:00Z",
+                "end_date": "2026-11-30T00:00:00Z",
+                "granularity": "day",
+            },
+        ).json()
+        assert body["buckets"][0]["failures"] == 2
 
     def test_rejects_an_inverted_window(self, audit_client: TestClient) -> None:
         """The end has to come after the start."""

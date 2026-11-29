@@ -19,17 +19,11 @@ from .audit_log import GROUP_CHILD_ACTIONS
 
 Granularity = Literal["hour", "day", "month"]
 
-# Row statuses that mean a call failed or was refused: the Overview exception
-# outcomes plus the spellings other writers use for the same fact.
-FAILURE_STATUSES = (
-    "failed",
-    "failure",
-    "error",
-    "upstream_error",
-    "deny",
-    "denied",
-    "budget_denied",
-)
+# The outcomes the Overview "Failures and denials" card counts, so the
+# histogram and the card's total agree. Other spellings ("denied" on a
+# permission check, "error" on an auth event) are not part of that card.
+EXCEPTION_OUTCOMES = ("failed", "upstream_error", "deny", "budget_denied")
+FAILURE_STATUSES = EXCEPTION_OUTCOMES
 # A standalone policy denial carries the decision in ``details``; its status
 # is not a failure word, so the action itself counts.
 FAILURE_ACTIONS = ("policy_deny",)
@@ -89,13 +83,20 @@ def bucket_starts(
         granularity: Bucket size.
 
     Returns:
-        Bucket starts, oldest first.
+        Bucket starts, oldest first; at most ``MAX_BUCKETS + 1`` of them, so
+        a longer list means the window is too wide.
     """
     out: List[datetime] = []
     cursor = bucket_floor(start, granularity)
-    while cursor < end:
+    # Stop one past the cap: the caller only needs to know it is exceeded,
+    # and a window of centuries in hours would otherwise build millions.
+    while cursor < end and len(out) <= MAX_BUCKETS:
         out.append(cursor)
-        cursor = next_bucket(cursor, granularity)
+        try:
+            cursor = next_bucket(cursor, granularity)
+        except (OverflowError, ValueError):
+            # The bucket after the last representable one (year 9999).
+            break
     return out
 
 

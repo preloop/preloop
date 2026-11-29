@@ -180,15 +180,22 @@ export type SparklineBucket = 'hour' | 'day' | 'month';
 
 /**
  * A bucket start as a tick label: "14:00" for hours, "Nov 22" for days,
- * "Nov" for months, in the viewer's time zone. Date-only keys
- * ("2026-11-22") are calendar days and are not shifted across zones.
+ * "Nov" for months. Hours are shown in the viewer's time zone; day and
+ * month buckets are UTC calendar dates and are not shifted across zones.
  */
 export function sparklineTickLabel(
   start: string,
   bucket: SparklineBucket
 ): string {
-  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(start);
-  const parsed = new Date(dateOnly ? `${start}T00:00:00` : start);
+  // Day and month buckets are UTC calendar dates; a full timestamp
+  // ("2026-11-29T00:00:00Z") is read as that date, not as an instant, so
+  // viewers west of UTC do not see the day or month before.
+  const day =
+    bucket !== 'hour' && /^\d{4}-\d{2}-\d{2}(T|$)/.test(start)
+      ? start.slice(0, 10)
+      : null;
+  const dateOnly = day !== null || /^\d{4}-\d{2}-\d{2}$/.test(start);
+  const parsed = new Date(dateOnly ? `${day ?? start}T00:00:00` : start);
   if (Number.isNaN(parsed.getTime())) return start;
   if (bucket === 'hour') {
     return parsed.toLocaleTimeString(undefined, {

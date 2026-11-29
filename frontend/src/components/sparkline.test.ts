@@ -83,5 +83,17 @@ describe('renderSparklineCounts', () => {
 
   it('labels calendar days without shifting them across zones', () => {
     expect(sparklineTickLabel('2026-11-22', 'day')).to.contain('22');
+    // The histogram sends UTC midnights; they stay on their own date and
+    // month whatever the viewer's offset.
+    const day = sparklineTickLabel('2026-11-29T00:00:00Z', 'day');
+    expect(day).to.equal(
+      new Date(2026, 10, 29).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+      })
+    );
+    expect(sparklineTickLabel('2026-11-01T00:00:00Z', 'month')).to.equal(
+      new Date(2026, 10, 1).toLocaleDateString(undefined, { month: 'short' })
+    );
   });
 });
