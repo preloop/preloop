@@ -13616,6 +13616,64 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/guide/me:
+    get:
+      tags:
+      - Guide
+      summary: Read your own Overview guide state
+      description: Return the caller's guide state; defaults when nothing is stored.
+      operationId: read_guide_preference_api_v1_guide_me_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuidePreferenceResponse'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    patch:
+      tags:
+      - Guide
+      summary: Update your own Overview guide state
+      description: Apply only the keys sent; ``skipped_steps`` replaces the whole
+        map.
+      operationId: update_guide_preference_api_v1_guide_me_patch
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuidePreferenceUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuidePreferenceResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/organizations:
     post:
       tags:
@@ -50328,6 +50386,86 @@ components:
       - active
       title: GrantSample
       description: Synthetic dry-run identity, never an upstream token or client credential.
+    GuidePreferenceResponse:
+      properties:
+        intent:
+          anyOf:
+          - type: string
+            enum:
+            - govern
+            - flows
+            - explore
+          - type: 'null'
+          title: Intent
+        welcome_dismissed:
+          type: boolean
+          title: Welcome Dismissed
+        next_steps_hidden:
+          type: boolean
+          title: Next Steps Hidden
+        skipped_steps:
+          additionalProperties:
+            type: string
+          type: object
+          title: Skipped Steps
+        legacy_migrated:
+          type: boolean
+          title: Legacy Migrated
+        delivery_report_enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Delivery Report Enabled
+      type: object
+      required:
+      - intent
+      - welcome_dismissed
+      - next_steps_hidden
+      - skipped_steps
+      - legacy_migrated
+      - delivery_report_enabled
+      title: GuidePreferenceResponse
+      description: The caller's guide state, with defaults when nothing is stored.
+    GuidePreferenceUpdate:
+      properties:
+        intent:
+          anyOf:
+          - type: string
+            enum:
+            - govern
+            - flows
+            - explore
+          - type: 'null'
+          title: Intent
+        welcome_dismissed:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Welcome Dismissed
+        next_steps_hidden:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Next Steps Hidden
+        skipped_steps:
+          anyOf:
+          - patternProperties:
+              ^[a-z0-9-]{1,64}$:
+                type: string
+                maxLength: 128
+            type: object
+            maxProperties: 32
+          - type: 'null'
+          title: Skipped Steps
+        legacy_migrated:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Legacy Migrated
+      additionalProperties: false
+      type: object
+      title: GuidePreferenceUpdate
+      description: A partial update. Only the keys sent are applied.
     HTTPValidationError:
       properties:
         detail:
