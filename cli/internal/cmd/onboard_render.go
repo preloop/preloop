@@ -343,7 +343,7 @@ func (r *plainRenderer) Plan(w io.Writer, plan onboardPlan, sel onboardSelection
 		hang := strings.Repeat(" ", utf8.RuneCountInString(lead))
 		writeWrapped(w, lead, hang, agentPlanSummary(agent), width)
 		if agent.state != nil && !sel.Explain {
-			agent.state.orgPolicy.writeReview(w, agent.ModelAlias != "")
+			agent.state.writeOrgPolicyReview(w)
 		}
 		for _, line := range agentPlanDetails(agent, width-utf8.RuneCountInString(hang)) {
 			indent := hang

@@ -1136,7 +1136,7 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		fmt.Printf("     Agent Name: %s\n", resolveAgentDisplayName(agent))
 		fmt.Printf("     Runtime principal: %s\n", runtimePrincipalIDForAgent(agent))
 		fmt.Printf("     Config: %s\n", agent.ConfigPath)
-		agent.orgPolicy.writeReview(os.Stdout, false)
+		agent.orgPolicy.writeReview(os.Stdout, "")
 		fmt.Printf("     Auth: %s\n", agentAuthListingLabel(agent))
 		if runtimeLabel := agentRuntimeListingLabel(agent); runtimeLabel != "" {
 			fmt.Printf("     Runtime: %s\n", runtimeLabel)
@@ -1253,7 +1253,7 @@ func printBriefDiscovery(w io.Writer, discovered []AgentConfig) {
 		if agent.IsOnboarded {
 			state = "onboarded"
 		}
-		agent.orgPolicy.writeReview(w, false)
+		agent.orgPolicy.writeReview(w, "")
 		fmt.Fprintf(w, "  %-*s  %s  (%s)\n", nameWidth, resolveAgentDisplayName(agent), agent.ConfigPath, state) //nolint:errcheck
 	}
 }

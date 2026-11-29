@@ -331,11 +331,19 @@ func (p *claudeOrgPolicy) remotePolicyPossible() bool {
 	return p != nil && (len(p.CachedKeys) > 0 || p.remoteUnreadable)
 }
 
-func (p *claudeOrgPolicy) writeReview(w io.Writer, routing bool) {
+func (s *enrollmentPlanState) writeOrgPolicyReview(w io.Writer) {
+	routeURL := ""
+	if s.mcp.ManagedModelAlias != "" {
+		routeURL = s.baseURL
+	}
+	s.orgPolicy.writeReview(w, routeURL)
+}
+
+func (p *claudeOrgPolicy) writeReview(w io.Writer, routeURL string) {
 	if p == nil {
 		return
 	}
-	if !routing {
+	if routeURL == "" {
 		switch {
 		case p.Fetched:
 			fmt.Fprintln(w, "Claude organization policy: remote managed settings cached.")
@@ -348,9 +356,12 @@ func (p *claudeOrgPolicy) writeReview(w io.Writer, routing bool) {
 	if p.Incomplete {
 		fmt.Fprintln(w, "Claude organization policy could not be fully inspected. Check Claude Code /status.")
 	}
-	if routing && p.remotePolicyPossible() {
+	if routeURL != "" && p.remotePolicyPossible() {
 		fmt.Fprintln(w, orgRouteWarning)
-		fmt.Fprintln(w, "Ask your Claude admin to deliver the route through Organization settings > Claude Code > Managed settings. Merge these entries into the existing policy:")
+		if instance := inventoryHTTPURL(routeURL); instance != nil {
+			fmt.Fprintf(w, "Ask your admin to connect your Claude organization at %s://%s/console/settings/claude-organization.\n", instance.Scheme, instance.Host)
+		}
+		fmt.Fprintln(w, "For servers without that page, review this JSON in Claude organization Managed settings. Preserve existing entries; introducing an MCP allowlist restricts other servers.")
 		fmt.Fprintln(w, orgRouteJSON)
 		fmt.Fprintln(w, orgRouteGuide, "·", "https://claude.ai/admin-settings/claude-code")
 	}

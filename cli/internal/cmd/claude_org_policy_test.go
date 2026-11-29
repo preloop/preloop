@@ -30,7 +30,10 @@ func TestClaudeOrgPolicyRemoteAndLocal(t *testing.T) {
 		t.Fatalf("unexpected policy summary: %+v", p)
 	}
 	var out bytes.Buffer
-	p.writeReview(&out, true)
+	p.writeReview(&out, "https://example.com")
+	if !strings.Contains(out.String(), "https://example.com/console/settings/claude-organization") || !strings.Contains(out.String(), orgRouteJSON) {
+		t.Fatal("the organization route needs the instance console link and the JSON fallback")
+	}
 	serialized, _ := json.Marshal(p)
 	for _, secret := range []string{"fixture-value-must-stay-local", "EXAMPLE_PRIVATE_VALUE"} {
 		if strings.Contains(out.String()+string(serialized), secret) {

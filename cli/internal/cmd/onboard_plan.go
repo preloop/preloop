@@ -535,7 +535,7 @@ func planManagedEnrollment(
 // agent: the wording onboarding printed before the compact review existed.
 // It is what --explain and --dry-run show.
 func writeEnrollmentExplanation(w io.Writer, state *enrollmentPlanState, dryRun bool) {
-	state.orgPolicy.writeReview(w, state.mcp.ManagedModelAlias != "")
+	state.writeOrgPolicyReview(w)
 	fmt.Fprint(w, state.notices) //nolint:errcheck
 	printCredentialCustody(w, state.custody)
 	if state.blocked != nil {

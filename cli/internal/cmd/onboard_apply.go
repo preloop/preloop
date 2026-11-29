@@ -366,7 +366,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			)
 			if isClaudeCodeAgent(agent) && !opts.AcceptClaudePolicyLoss {
 				if policy := currentClaudeOrgPolicy(); policy.remotePolicyPossible() {
-					policy.writeReview(output, true)
+					policy.writeReview(output, baseURL)
 					return fmt.Errorf("Claude organization settings require a new routing review; rerun onboarding")
 				}
 			}
