@@ -269,7 +269,7 @@ func TestForceCheckRefusesWhenTelemetryDisabled(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv(telemetry.DisableVersionCheckEnv, "yes")
 
-	_, err := ForceCheck()
+	_, err := ForceCheck(false, "")
 	if err == nil {
 		t.Fatal("ForceCheck must return an error when telemetry is disabled")
 	}
@@ -287,4 +287,25 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func TestDefaultCheckIgnoresUnsolicitedPrerelease(t *testing.T) {
+	for _, richStatus := range []int{http.StatusOK, http.StatusNotFound} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == CliVersionCheckPath && richStatus == http.StatusNotFound {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(VersionInfo{LatestVersion: "1.1.0-rc.4"})
+		}))
+		old := VersionCheckOrigin
+		VersionCheckOrigin = server.URL
+		testenv.SetHome(t, t.TempDir())
+		info, err := fetchVersionInfo("", false)
+		server.Close()
+		VersionCheckOrigin = old
+		if err != nil || info.LatestVersion != "" {
+			t.Fatalf("unexpected offer %v, error %v", info, err)
+		}
+	}
 }

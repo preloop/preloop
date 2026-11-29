@@ -22,6 +22,8 @@ var updateCmd = &cobra.Command{
 	Long: `Download the matching GitHub release asset for this OS/architecture
 and replace the current binary in place.
 
+Updates select published stable releases by default. Use --pre to include prereleases
+or --version to select a specific published release.
 Use --check to print the latest version and exit without installing.
 Use --yes to skip confirmation and new setup (required when stdin is not a TTY).
 Existing runner services are always refreshed and restarted after an update.
@@ -36,6 +38,9 @@ skipped when PRELOOP_DISABLE_TELEMETRY is set.`,
 func init() {
 	updateCmd.Flags().BoolP("yes", "y", false, "update without prompting or installing new integrations")
 	updateCmd.Flags().Bool("check", false, "print the latest version and exit")
+	updateCmd.Flags().Bool("pre", false, "include published prereleases")
+	updateCmd.Flags().String("version", "", "install this exact published release")
+	updateCmd.MarkFlagsMutuallyExclusive("pre", "version")
 	updateCmd.AddCommand(updateSetupCmd)
 	updateSetupCmd.Flags().Bool("yes", false, "skip new setup")
 }
@@ -50,7 +55,9 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	info, err := version.ForceCheck()
+	pre, _ := cmd.Flags().GetBool("pre")
+	pinned, _ := cmd.Flags().GetString("version")
+	info, err := version.ForceCheck(pre, pinned)
 	if err != nil {
 		return err
 	}
@@ -58,11 +65,19 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	latest := version.NormalizeVersion(info.LatestVersion)
 	fmt.Printf("preloop %s\n", version.Version)
 	if latest == "" {
-		return fmt.Errorf("version check returned no latest_version")
+		return fmt.Errorf("no published CLI release with verified assets is available")
 	}
-	fmt.Printf("latest %s\n", info.LatestVersion)
+	if pinned == "" {
+		fmt.Printf("latest %s\n", info.LatestVersion)
+	} else {
+		fmt.Printf("selected %s\n", info.LatestVersion)
+	}
 
-	if !version.UpdateAvailable(version.Version, info.LatestVersion) {
+	changeVersion := version.UpdateAvailable(version.Version, latest)
+	if pinned != "" {
+		changeVersion = version.NormalizeVersion(version.Version) != latest
+	}
+	if !changeVersion {
 		if cmp, ok := version.CompareVersions(version.Version, info.LatestVersion); ok && cmp > 0 {
 			fmt.Println("newer than latest release")
 		} else {

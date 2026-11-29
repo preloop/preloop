@@ -426,7 +426,7 @@ func downloadReleaseAsset(ctx context.Context, ver, goos, goarch string) ([]byte
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
+		return nil, releaseHTTPError(url, resp.StatusCode, goos, goarch)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -436,6 +436,13 @@ func downloadReleaseAsset(ctx context.Context, ver, goos, goarch string) ([]byte
 		return nil, fmt.Errorf("download %s: empty body", url)
 	}
 	return body, nil
+}
+
+func releaseHTTPError(url string, status int, goos, goarch string) error {
+	if status == http.StatusNotFound {
+		return fmt.Errorf("download %s: HTTP 404. Choose a published version with %s and SHA256SUMS at https://github.com/%s/releases, then replace <v> with that version and run:\n  curl -fsSL https://preloop.ai/install/cli | PRELOOP_VERSION=<v> sh", url, ReleaseAssetName(goos, goarch), DefaultReleaseRepo)
+	}
+	return fmt.Errorf("download %s: HTTP %d", url, status)
 }
 
 func verifyChecksum(ctx context.Context, ver, goos, goarch string, body []byte) error {
@@ -452,7 +459,7 @@ func verifyChecksum(ctx context.Context, ver, goos, goarch string, body []byte) 
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download SHA256SUMS: HTTP %d", resp.StatusCode)
+		return releaseHTTPError(url, resp.StatusCode, goos, goarch)
 	}
 	sums, err := io.ReadAll(resp.Body)
 	if err != nil {

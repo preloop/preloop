@@ -1,7 +1,7 @@
 """The REST release header is diagnostic, including on failure responses."""
 
 from collections.abc import Iterator
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -19,6 +19,9 @@ HEADER = "Preloop-Server-Version"
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """Use the real middleware/handlers without starting external services."""
+    monkeypatch.setattr(
+        "preloop.api.endpoints.version.cli_release_version", AsyncMock(return_value="")
+    )
     monkeypatch.setenv("PRELOOP_SERVICE_ROLE", "api")
     app = create_app()
     app.dependency_overrides[get_db_session] = lambda: MagicMock()

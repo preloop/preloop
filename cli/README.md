@@ -569,7 +569,9 @@ until the secret changes. See [Webhook triggers](../docs/webhook-triggers.md).
 ```bash
 preloop version                        # Show version info
 preloop version --check                # Check for updates
-preloop update                         # Install the latest CLI release
+preloop update                         # Install the latest published stable CLI
+preloop update --pre                   # Include published prereleases
+preloop update --version 1.2.3-rc.1    # Select an exact published version
 preloop update --check                 # Print current vs latest and exit
 preloop update --yes                   # Install without prompting or new setup
 ```

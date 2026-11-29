@@ -1,11 +1,21 @@
 """Tests for version API endpoint."""
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlparse
 
 import pytest
 
 from fastapi.testclient import TestClient
+
+
+@pytest.fixture(autouse=True)
+def published_cli(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Keep release discovery offline and independent of instance update state."""
+    from preloop.api.endpoints import version
+
+    lookup = AsyncMock(return_value="1.0.2")
+    monkeypatch.setattr(version, "cli_release_version", lookup)
+    return lookup
 
 
 class TestVersionEndpoint:
@@ -101,7 +111,7 @@ class TestVersionEndpoint:
         response = client.get("/api/v1/version")
         assert response.status_code == 200
         data = response.json()
-        assert data["latest_version"] == data["server_version"]
+        assert data["latest_version"] == "1.0.2"
         assert data["min_version"] == data["min_client_version"]
         assert data["download_url"].startswith("https://")
 
@@ -211,7 +221,7 @@ class TestVersionUpdateFields:
         assert ios_host == "apps.apple.com"
         assert android_host == "play.google.com"
 
-    def test_latest_version_reflects_persisted_check(
+    def test_cli_version_is_independent_of_instance_check(
         self, client: TestClient, monkeypatch
     ):
         from preloop.api.endpoints import version as version_module
@@ -229,7 +239,7 @@ class TestVersionUpdateFields:
         )
         data = client.get("/api/v1/version").json()
         assert data["update_available"] is True
-        assert data["latest_version"] == "9.9.9"
+        assert data["latest_version"] == "1.0.2"
 
 
 class TestVersionStatusEndpoint:
@@ -336,3 +346,57 @@ class TestVersionStatusEndpoint:
         result = asyncio.run(version_module.get_version_status(current_user=superuser))
         assert result.update_available is False
         assert result.telemetry_enabled is False
+
+
+def test_legacy_tracker_uses_stable_cli_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The v0.16 check-in runs first and carries the canonical stable release."""
+    from fastapi import Request
+    from preloop.api.app import create_app
+
+    lookup = AsyncMock(return_value="1.0.2")
+    monkeypatch.setattr(
+        "preloop.api.middleware.cli_checkin.cli_release_version", lookup
+    )
+    app = create_app()
+
+    @app.post("/api/v1/cli/version-check")
+    async def tracker(request: Request) -> dict[str, str]:
+        data = await request.json()
+        return {"latest_version": "1.1.0-rc.4", "client": data["version"]}
+
+    response = TestClient(app).post(
+        "/api/v1/cli/version-check", json={"version": "0.16.0"}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"latest_version": "1.0.2", "client": "0.16.0"}
+    assert int(response.headers["content-length"]) == len(response.content)
+    lookup.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [("", "1.0.2"), ("?pre=true", "1.1.0-rc.5"), ("?version=1.1.0-rc.4", "")],
+)
+def test_legacy_get_selects_only_published_updates(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, query: str, expected: str
+) -> None:
+    """Even when the deployment runs an unpublished RC, old CLIs get stable."""
+    from preloop.api.endpoints import version
+    from preloop.services import cli_releases
+
+    monkeypatch.setattr(version, "SERVER_VERSION", "1.1.0-rc.4")
+    monkeypatch.setattr(
+        version, "cli_release_version", cli_releases.cli_release_version
+    )
+    monkeypatch.setattr(cli_releases, "_expires_at", float("inf"))
+    monkeypatch.setattr(
+        cli_releases, "_catalog", (("1.1.0-rc.5", False), ("1.0.2", True))
+    )
+    result = client.get(
+        "/api/v1/version" + query, headers={"X-Client-Version": "0.16.0"}
+    )
+    assert result.status_code == 200
+    assert result.json()["server_version"] == "1.1.0-rc.4"
+    assert result.json()["latest_version"] == expected
