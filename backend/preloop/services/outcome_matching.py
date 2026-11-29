@@ -325,9 +325,11 @@ def refused_tool(server_name: Optional[str], tool_name: str) -> bool:
         ("gitlab", fleet_work_refs._GITLAB),
     ):
         if forge in server:
-            found = table.get(tool_name)
-            return found is not None and found[1] in OUTPUT_ACTIONS.get(
-                str(found[0]), ()
+            # The classifier's own lookup, so a prefixed name such as
+            # ``gh_create_issue`` resolves as it does on the activity row.
+            entry = fleet_work_refs._table_entry(table, tool_name)
+            return entry is not None and entry[1][1] in OUTPUT_ACTIONS.get(
+                str(entry[1][0]), ()
             )
     return False
 
@@ -345,17 +347,17 @@ def deposit_kind(arguments: Any) -> Optional[str]:
 
     The deposit's own rule (``artifact_shapes.block_kind``): the explicit
     ``kind``, then the block's ``_meta`` kind, then inference. A
-    ``resource_link`` without an explicit or ``_meta`` kind copies an
-    existing artifact whose kind is not in the arguments, so it is unknown.
+    ``resource_link`` stores the explicit ``kind`` or the source artifact's
+    kind, so without an explicit one it is unknown.
     """
     if not isinstance(arguments, dict):
         return None
     content = arguments.get("content")
     explicit = arguments.get("kind") if isinstance(arguments.get("kind"), str) else None
     if isinstance(content, dict) and content.get("type") == "resource_link":
-        from preloop.services.artifact_shapes import _preloop_meta
-
-        return explicit or _preloop_meta(content.get("_meta")).get("kind") or None
+        # The link deposit stores ``kind or source.kind`` and reads _meta only
+        # for labels, so only an explicit kind is known without a DB read.
+        return explicit or None
     from preloop.services.artifact_shapes import block_kind
 
     return block_kind(content, kind=explicit or None)

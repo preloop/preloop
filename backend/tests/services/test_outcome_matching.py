@@ -644,6 +644,17 @@ def test_the_cache_drops_expired_accounts(monkeypatch: pytest.MonkeyPatch) -> No
             {"kind": "screenshot", "content": {"type": "resource_link", "uri": "u"}},
             False,
         ),
+        # A link copy ignores _meta.kind, as the link deposit does.
+        (
+            {
+                "content": {
+                    "type": "resource_link",
+                    "uri": "u",
+                    "_meta": {"preloop.dev/artifact": {"kind": "trace"}},
+                }
+            },
+            True,
+        ),
     ],
 )
 def test_deposit_kind_follows_the_storage_rule(
@@ -668,3 +679,11 @@ def test_deposit_kind_follows_the_storage_rule(
             arguments["content"], kind=arguments.get("kind")
         ).kind
         assert (stored in ("document", "generated_file")) is published
+
+
+def test_a_prefixed_forge_tool_is_refused_like_the_classifier_reads_it() -> None:
+    """Protects the refusal against the classifier's prefix rule: a
+    prefixed ``gh_create_issue`` on a GitHub server is always a built-in
+    output (rejects accepting a definition that can never fire)."""
+    assert matching.refused_tool("github", "gh_create_issue") is True
+    assert matching.refused_tool("github", "gh_add_issue_comment") is False
