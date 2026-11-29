@@ -119,7 +119,9 @@ sidecar's control file, plus the Codex-specific keys below. A nested
 Optional keys shared with the Claude sidecar: `permission_mode` (accepted
 for schema compatibility; not applied to Codex), `transcript_dir` (default
 `~/.codex/sessions`), `observer_enabled`, `observer_poll_ms`,
-`turn_timeout_ms` (default 5 minutes),
+`turn_timeout_ms` (optional wall-clock deadline for Talk in milliseconds,
+for example `300000` for five minutes; omit it to allow long interactive
+turns. Flow and employee turns retain their execution limits),
 `workspace_repositories_max` (how many persistent checkouts to keep,
 default 20; only clean directories are evicted), and
 `workspace_fetch_timeout_ms` (git fetch and clone timeout, default

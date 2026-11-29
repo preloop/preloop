@@ -403,3 +403,23 @@ test("a timed out Talk prompt leaves the native session available", async () => 
     assert.equal(opens, 1);
   } finally { manager.stop(); }
 });
+
+test("Talk can finish after five minutes on the original Claude query", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const manager = new SessionManager(baseConfig, async ({ prompt }) => ({
+    async interrupt() { assert.fail("unexpected Talk interrupt"); },
+    async *[Symbol.asyncIterator]() {
+      yield { type: "system", subtype: "init", session_id: "long-chat" };
+      for await (const message of prompt) {
+        t.mock.timers.tick(300_001);
+        yield { type: "result", user_message_uuids: [message.uuid], result: "done" };
+      }
+    },
+  }));
+  try {
+    assert.equal(await manager.sendMessage({ text: "run" }), "done");
+    assert.deepEqual(manager.ownedSessionIds(), ["long-chat"]);
+  } finally {
+    manager.stop();
+  }
+});

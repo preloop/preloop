@@ -426,8 +426,8 @@ pytest runtime-plugins/nanobot-preloop/tests
 
 ## Native Talk capability release
 
-The Talk prompt and start-picker changes require Claude plugin **0.1.2** or
-Codex plugin **0.1.1**, prepared in this tree. Publish these npm versions manually
+The Talk turn and session fixes ship in Claude plugin **0.1.3** and Codex
+plugin **0.1.2**. Publish these npm versions manually
 after merge; a platform or CLI tag does not publish them. Claude is not included
 in `publish-runtime-plugins.yml`; use the npm build/test/publish fallback. Codex
 has the manual job described above. Do not reuse an already-published version.
@@ -441,9 +441,9 @@ sidecar. Install the corresponding version and restart the sidecar service.
 The new plugin releases also include #2509's runtime changes.
 
 ```sh
-npm install -g @preloop-ai/claude-plugin@0.1.2
+npm install -g @preloop-ai/claude-plugin@0.1.3
 # Or, for Codex:
-npm install -g @preloop-ai/codex-plugin@0.1.1
+npm install -g @preloop-ai/codex-plugin@0.1.2
 ```
 
 `preloop update` updates the CLI to the release advertised by the server. It

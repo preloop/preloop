@@ -27,6 +27,8 @@ test("announces capabilities before a blocked checkout scan", async (t) => {
     await connected;
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(frames[0]?.name, "capabilities");
+    const manifest = JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf8"));
+    assert.equal(frames[0].payload.version, manifest.version);
     assert.equal(frames[0].payload.capabilities.followup_prompts, true);
   } finally {
     sidecar.stop();

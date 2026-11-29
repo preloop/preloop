@@ -171,8 +171,7 @@ type TurnWaiter = {
   timer?: ReturnType<typeof setTimeout>;
 };
 
-/** Upper bound on a single remote turn; prevents one hung session from
- * blocking the sidecar forever. Overridable via `turn_timeout_ms`. */
+/** Default execution deadline for a flow without a supplied limit. */
 export const DEFAULT_TURN_TIMEOUT_MS = 5 * 60 * 1000;
 
 /** One SDK-owned Claude Code session (started or resumed by the sidecar). */
@@ -365,7 +364,7 @@ class OwnedSession {
   /** Queue an operator turn and resolve with the assistant reply. */
   send(
     text: string,
-    timeoutMs: number = DEFAULT_TURN_TIMEOUT_MS,
+    timeoutMs: number,
     onProgress?: (event: TurnProgress) => void,
     commandId?: string,
   ): Promise<TurnOutcome> {
@@ -383,22 +382,22 @@ class OwnedSession {
         progressCount: 0,
         commandId,
       };
-      waiter.timer = setTimeout(() => {
-        if (!waiter.settled) {
-          waiter.settled = true;
-          this.turnWaiters.splice(this.turnWaiters.indexOf(waiter), 1);
-          reject(new Error(`Claude Code turn timed out after ${timeoutMs}ms`));
-          if (this.stopOnTimeout || !this.sessionId) {
-            this.terminate();
-          } else if (!this.turnWaiters.length) {
-            this.endLiveTurn(true);
-            this.turnText = [];
-            void this.interrupt().catch(() => {});
+      if (timeoutMs > 0) {
+        waiter.timer = setTimeout(() => {
+          if (!waiter.settled) {
+            waiter.settled = true;
+            this.turnWaiters.splice(this.turnWaiters.indexOf(waiter), 1);
+            reject(new Error(`Claude Code turn timed out after ${timeoutMs}ms`));
+            if (this.stopOnTimeout) {
+              this.terminate();
+            } else if (!this.turnWaiters.length) {
+              this.endLiveTurn(true);
+              this.turnText = [];
+              void this.interrupt().catch(() => {});
+            }
           }
-        }
-      }, timeoutMs);
-      // Deliberately NOT unref'd: an in-flight turn is real pending work and
-      // the timeout must fire even if nothing else keeps the loop alive.
+        }, timeoutMs);
+      }
       this.turnWaiters.push(waiter);
     });
     this.input.push({
@@ -705,7 +704,7 @@ export class SessionManager {
     const timeoutMs = selectTurnTimeoutMs(
       this.config,
       params.metadata,
-      DEFAULT_TURN_TIMEOUT_MS,
+      params.metadata?.source === "flow_execution" ? DEFAULT_TURN_TIMEOUT_MS : 0,
     );
     const executable = await this.claudeExecutable();
     const binary = `${executable.path ?? "bundled"} version=${executable.version ?? "unknown"}`;

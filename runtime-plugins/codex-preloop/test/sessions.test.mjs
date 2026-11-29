@@ -473,3 +473,28 @@ test("a timed out Codex run cannot overlap its follow-up during cancellation", a
     assert.deepEqual(runs, ["first", "second"]);
   } finally { release(); manager.stop(); }
 });
+
+for (const [kind, metadata] of [
+  ["Talk", undefined],
+  ["a flow with a ten-minute budget", { source: "flow_execution", timeout_seconds: 600 }],
+  ["an employee turn with a ten-minute budget", { run_limits: { timeout_seconds: 600 } }],
+]) {
+  test(`${kind} can finish after five minutes on the original Codex thread`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const thread = {
+      id: "long-thread",
+      async run(input, { signal }) {
+        t.mock.timers.tick(300_001);
+        assert.equal(signal.aborted, false);
+        return { finalResponse: "done", usage: null };
+      },
+    };
+    const manager = new SessionManager(baseConfig, () => ({ startThread: () => thread }));
+    try {
+      assert.equal((await manager.sendMessage({ text: "run", metadata })).reply_text, "done");
+      assert.deepEqual(manager.ownedSessionIds(), ["long-thread"]);
+    } finally {
+      manager.stop();
+    }
+  });
+}

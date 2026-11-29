@@ -363,7 +363,7 @@ export class PreloopCodexSidecar {
           status: "online",
           protocol: PROTOCOL,
           runtime: this.runtime,
-          version: "0.1.1",
+          version: "0.1.2",
           default_directory: config.workspace_root,
           capabilities: {
             // Same names the Claude sidecar advertises, minus `worktree`

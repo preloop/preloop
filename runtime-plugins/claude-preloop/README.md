@@ -91,10 +91,10 @@ sidecar logs a loud warning instead of idling silently.
 ```
 
 Optional keys: `permission_mode`, `transcript_dir`, `observer_enabled`,
-`observer_poll_ms`, `turn_timeout_ms` (per-turn reply timeout, default 5
-minutes; a hung turn is rejected so the sidecar keeps serving commands; a
-flow's `run_limits.max_duration_seconds` or `timeout_seconds` replaces the
-default and this key, when set, is the upper bound), `runner_config_path`
+`observer_poll_ms`, `turn_timeout_ms` (optional wall-clock deadline for Talk in
+milliseconds, for example `300000` for five minutes; omit it to allow long
+interactive turns. Flows retain their five-minute default or requested
+execution limit, capped by a configured deadline), `runner_config_path`
 (authorized directories file, default `~/.preloop/runner.json`), `claude_executable` (Claude Code binary for owned
 sessions; default is the `claude` on PATH when it is newer than the Agent
 SDK's bundled Claude Code, else the bundled one),

@@ -277,7 +277,7 @@ export class PreloopClaudeSidecar {
           status: "online",
           protocol: PROTOCOL,
           runtime: this.runtime,
-          version: "0.1.2",
+          version: "0.1.3",
           default_directory: config.workspace_root,
           capabilities: {
             start_directory: true,

@@ -14,7 +14,7 @@ import { employeeClientOptionsFor } from "./employee.js";
 import type { ControlConfig } from "./config.js";
 import { resolveSandboxMode } from "./config.js";
 
-/** Upper bound on a single remote turn. Overridable via `turn_timeout_ms`. */
+/** Default execution deadline for a flow without a supplied limit. */
 export const DEFAULT_TURN_TIMEOUT_MS = 5 * 60 * 1000;
 
 export type CodexUsage = {
@@ -83,6 +83,21 @@ export type SendMessageParams = {
   commandId?: string;
   onSessionStarted?: (id: string, cwd?: string) => void;
 };
+
+/** Talk has no implicit deadline. Flows keep their budget and any host cap. */
+function turnTimeoutMs(config: ControlConfig, metadata?: Record<string, unknown>): number {
+  const limits = metadata?.run_limits as Record<string, unknown> | undefined;
+  const seconds = limits?.timeout_seconds ?? limits?.max_duration_seconds ?? metadata?.timeout_seconds;
+  const configured = config.turn_timeout_ms;
+  const hostLimit = typeof configured === "number" && Number.isFinite(configured) && configured > 0
+    ? configured : undefined;
+  if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(seconds * 1000, hostLimit ?? Infinity, 24 * 60 * 60 * 1000);
+  }
+  const isFlow = metadata?.source === "flow_execution" || limits || metadata?.gateway ||
+    config.codex_employee_scoped;
+  return hostLimit ?? (isFlow ? DEFAULT_TURN_TIMEOUT_MS : 0);
+}
 
 type OwnedThread = {
   key: string;
@@ -338,10 +353,7 @@ export class SessionManager {
     if (limits?.max_history_chars && params.text.length > limits.max_history_chars) {
       throw new Error("Employee prompt exceeds configured context limit");
     }
-    const configuredTimeout = this.config.turn_timeout_ms ?? DEFAULT_TURN_TIMEOUT_MS;
-    const timeoutMs = limits?.timeout_seconds
-      ? Math.min(configuredTimeout, limits.timeout_seconds * 1000)
-      : configuredTimeout;
+    const timeoutMs = turnTimeoutMs(this.config, params.metadata);
     // One run at a time per thread. A second send_message waits instead of
     // replacing session.controller (which would hide the first turn from
     // interrupt) or calling thread.run twice on a live SDK thread.
@@ -377,16 +389,18 @@ export class SessionManager {
     let timedOut = false;
     try {
       const turn = await new Promise<CodexTurn>((resolve, reject) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-          reject(
-            new Error(
-              `Codex turn timed out after ${timeoutMs}ms; ` +
-                "the thread may still be running",
-            ),
-          );
-        }, timeoutMs);
+        if (timeoutMs > 0) {
+          timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+            reject(
+              new Error(
+                `Codex turn timed out after ${timeoutMs}ms; ` +
+                  "the thread may still be running",
+              ),
+            );
+          }, timeoutMs);
+        }
         const running = session.thread.run(text, { signal: controller.signal, onSessionStarted: async id => {
           this.remember(session);
           onSessionStarted?.(id, session.cwd);
