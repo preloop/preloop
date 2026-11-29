@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from time import monotonic
+from weakref import WeakValueDictionary
 
 import httpx
 
@@ -27,7 +28,11 @@ _CLI_ASSETS = {
 }
 _cached_version = ""
 _expires_at = 0.0
-_refresh_lock = asyncio.Lock()
+# A contended asyncio.Lock belongs to its loop. Keep it only while in use so
+# closed event loops can be collected after their refresh completes.
+_refresh_locks: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    WeakValueDictionary()
+)
 
 
 def _stable_tag(release: object) -> str:
@@ -81,7 +86,10 @@ async def _fetch_latest_cli_version() -> str:
 async def get_latest_cli_version() -> str:
     """Return a cached installable CLI version, or an empty string on failure."""
     global _cached_version, _expires_at
-    async with _refresh_lock:
+    if monotonic() < _expires_at:
+        return _cached_version
+    lock = _refresh_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+    async with lock:
         if monotonic() >= _expires_at:
             try:
                 # Legacy CLI checks have a five-second deadline for the whole GET.

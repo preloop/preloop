@@ -113,3 +113,28 @@ async def test_unusable_feed_returns_no_update(github: AsyncMock, body: bytes) -
         200, content=body, request=httpx.Request("GET", "https://api.github.com/")
     )
     assert await cli_releases.get_latest_cli_version() == ""
+
+
+def test_refresh_coalesces_requests_in_successive_event_loops(
+    github: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each loop can refresh an expired cache while a second caller waits."""
+
+    async def get(*args: object, **kwargs: object) -> httpx.Response:
+        await asyncio.sleep(0)  # Let the second caller join the in-flight refresh.
+        return httpx.Response(
+            200,
+            json=[release("v1.0.2")],
+            request=httpx.Request("GET", "https://api.github.com/"),
+        )
+
+    async def check_twice() -> list[str]:
+        return await asyncio.gather(
+            cli_releases.get_latest_cli_version(), cli_releases.get_latest_cli_version()
+        )
+
+    github.side_effect = get
+    for _ in range(2):
+        monkeypatch.setattr(cli_releases, "_expires_at", 0.0)
+        assert asyncio.run(check_twice()) == ["1.0.2", "1.0.2"]
+    assert github.await_count == 2
