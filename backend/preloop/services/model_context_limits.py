@@ -215,6 +215,8 @@ def resolve_model_context_limits(
     provider_name: Optional[str] = None,
     model_alias: Optional[str] = None,
     model_parameters: Any = None,
+    upstream_identifier: Optional[str] = None,
+    upstream_provider: Optional[str] = None,
 ) -> ModelContextLimits:
     """Resolve the window and the output ceiling for one run.
 
@@ -229,6 +231,9 @@ def resolve_model_context_limits(
         provider_name: The provider the model row names.
         model_alias: The gateway alias, when the run goes through it.
         model_parameters: ``ai_model.model_parameters`` as stored.
+        upstream_identifier: The model row's own identifier, tried when the
+            names above match no catalog key (a gateway run passes its alias).
+        upstream_provider: The model row's own provider name.
 
     Returns:
         The resolved limits, with the source of each field. Everything None
@@ -247,6 +252,19 @@ def resolve_model_context_limits(
         catalog_context, catalog_output, catalog_key = catalog_limits(
             model_identifier, provider_name=provider_name, model_alias=model_alias
         )
+        if (
+            catalog_context is None
+            and catalog_output is None
+            and upstream_identifier
+            and (upstream_identifier, upstream_provider)
+            != (model_identifier, provider_name)
+        ):
+            # A gateway run names the model by its alias and the gateway
+            # adapter; a custom alias matches no catalog key, so look the
+            # model up by the identity its row stores as well.
+            catalog_context, catalog_output, catalog_key = catalog_limits(
+                upstream_identifier, provider_name=upstream_provider
+            )
 
     context_window = row_context if row_context is not None else catalog_context
     max_output = row_output if row_output is not None else catalog_output
@@ -283,6 +301,8 @@ def limits_for_execution(execution_context: Mapping[str, Any]) -> ModelContextLi
             provider_name=execution_context.get("model_provider"),
             model_alias=execution_context.get("model_gateway_model_alias"),
             model_parameters=execution_context.get("model_parameters"),
+            upstream_identifier=execution_context.get("model_upstream_identifier"),
+            upstream_provider=execution_context.get("model_upstream_provider"),
         )
     except Exception:  # noqa: BLE001 - never block a run on a lookup
         logger.error("Could not resolve model context limits")

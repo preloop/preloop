@@ -239,6 +239,48 @@ class TestExecutionContext:
         assert limits.context_window == 900000
         assert limits.max_output_tokens == 4096
 
+    def test_a_custom_gateway_alias_falls_back_to_the_row_identity(self):
+        """A gateway run names the model by alias and adapter (#851 follow-up).
+
+        Neither matches a catalog key when the alias is custom, so without
+        the row's own identity the harness kept its conservative default.
+        """
+        limits = limits_for_execution(
+            {
+                "model_identifier": "vendor/acme-large-hosted",
+                "model_provider": "preloop",
+                "model_gateway_model_alias": "vendor/acme-large-hosted",
+                "model_upstream_identifier": "acme-large",
+                "model_upstream_provider": "acme",
+            }
+        )
+        assert limits.context_window == 900000
+        assert limits.max_output_tokens == 64000
+        assert limits.context_window_source == "catalog"
+        assert limits.catalog_key == "acme-large"
+
+    def test_the_alias_still_wins_when_the_catalog_knows_it(self):
+        limits = limits_for_execution(
+            {
+                "model_identifier": "acme/acme-small",
+                "model_gateway_model_alias": "acme/acme-small",
+                "model_upstream_identifier": "acme-large",
+                "model_upstream_provider": "acme",
+            }
+        )
+        assert limits.context_window == 128000
+        assert limits.catalog_key == "acme/acme-small"
+
+    def test_an_unknown_row_identity_still_resolves_to_nothing(self):
+        limits = limits_for_execution(
+            {
+                "model_identifier": "vendor/unknown-hosted",
+                "model_upstream_identifier": "unknown",
+                "model_upstream_provider": "acme",
+            }
+        )
+        assert limits.known is False
+
     def test_an_empty_context_resolves_to_nothing(self):
         assert limits_for_execution({}).known is False
 
