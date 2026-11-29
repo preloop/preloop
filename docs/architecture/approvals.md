@@ -241,8 +241,10 @@ the read-only sandbox, whose shell is disabled, excepted).
 `--approvals`. With no matching rule, recognized native reads return allow before
 creating an approval; subject rules are evaluated even without a tool configuration.
 The auto-created native workflow is not a first-use policy or a starter rule.
-Email-only or absent interactive notification destinations produce immediate denial
-with console/pause guidance and a stored warning for the Approvals page. Explicit
+A pending native approval remains actionable in the console when email is the
+only notification channel or no channel is configured. The hook waits for a
+decision until its deadline. Decline and expiry deny the call. The request
+carries a delivery warning for the Approvals page. Explicit
 operator lifecycle changes stamp `native_hook_lifecycle` on the agent's bound API
 keys in the same transaction: suspend releases reversibly, decommission/remove
 release after revocation, and `suspend_block` keeps the gate blocking. Authentication

@@ -151,6 +151,13 @@ func TestRenderHookDecision(t *testing.T) {
 		t.Errorf("claude deny mapping wrong: %v", cs)
 	}
 
+	message, _ := claudeDeny["systemMessage"].(string)
+	for _, want := range []string{"Denied", "blocked", "tool did not run", "retry"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("Claude user message missing %q: %q", want, message)
+		}
+	}
+
 	codexAllow := renderHookDecision(permissionSourceCodexCLI, allow)
 	co := codexAllow["hookSpecificOutput"].(map[string]interface{})
 	dec := co["decision"].(map[string]interface{})

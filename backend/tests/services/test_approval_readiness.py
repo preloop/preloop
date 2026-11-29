@@ -81,6 +81,22 @@ def test_email_destination_and_quorum(
     )
 
 
+def test_first_request_previews_requester_notifications(
+    context: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An account without a workflow can already have a reachable recipient."""
+    db, account, user, _ = context
+    monkeypatch.setattr(
+        readiness.crud_readiness, "chat_destinations", lambda *a, **k: ["Slack"]
+    )
+    result = readiness.describe_readiness(
+        db, account=account, workflow=None, fallback_user_id=user.id
+    )
+    assert result.workflow_id is None
+    assert result.destinations == ["Slack"]
+    db.add.assert_not_called()
+
+
 def test_no_active_member_or_recipient(
     context: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -411,5 +427,4 @@ def test_native_delivery_warning_explains_unreachable_approval(
         warning = readiness.native_delivery_warning(str(UUID(int=1)), workflow.id, None)
     assert bool(warning) is expected
     if warning:
-        assert "preloop agents pause" in warning
         assert "Console > Approvals" in warning
