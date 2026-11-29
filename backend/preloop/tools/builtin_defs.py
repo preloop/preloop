@@ -935,6 +935,34 @@ DEPOSIT_ARTIFACT_KINDS = (
 DEPOSIT_ARTIFACT_BLOCK_TYPES = ("text", "image", "audio", "resource", "resource_link")
 
 
+REPORT_OUTCOME_TOOL: Dict[str, Any] = {
+    "name": "report_outcome",
+    "description": (
+        "Report one unit of delivered work (a resolved ticket, a sent "
+        "proposal) so it counts on the account's Delivery figures. type is "
+        "an outcome type the account defined; reference names what was "
+        "delivered. An unknown type returns an error starting "
+        "unknown_outcome_type: followed by the defined types."
+    ),
+    "source": "builtin",
+    # Default-off: the first reported outcome an account defines turns it on
+    # for that account, unless someone already set it on the Tools page.
+    "default_enabled": False,
+    "requires_tracker": False,
+    "required_tracker_types": [],
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "type": {"type": "string", "pattern": "^[a-z0-9_]{1,64}$"},
+            "reference": {"type": "string", "minLength": 1, "maxLength": 255},
+            "summary": {"type": "string", "maxLength": 500, "default": ""},
+        },
+        "required": ["type", "reference"],
+    },
+}
+
+
 DEPOSIT_ARTIFACT_TOOL: Dict[str, Any] = {
     "name": "deposit_artifact",
     "description": (
@@ -1245,6 +1273,8 @@ BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
         "Search artifacts", read_only=True, open_world=False
     ),
     "get_artifact": _annotations("Get artifact", read_only=True, open_world=False),
+    # Outcomes counted by Preloop.
+    "report_outcome": _annotations("Report outcome", read_only=False, open_world=False),
     # Reads CI from the code host and updates the flow's ledger (an
     # overwrite of a platform-owned flow state key).
     "ci_health_report": _annotations(

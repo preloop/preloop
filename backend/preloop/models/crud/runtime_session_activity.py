@@ -311,6 +311,41 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             db.flush()
         return db_obj
 
+    def find_by_correlation(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        correlation_id: str,
+    ) -> Optional[RuntimeSessionActivity]:
+        """The tool-call row of one call, found within its session.
+
+        Bounded by the ``runtime_session_id`` index: only that session's
+        rows are read.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            runtime_session_id: Session the call ran in.
+            correlation_id: The call's correlation id.
+
+        Returns:
+            The newest matching tool-call row, or None.
+        """
+        a = RuntimeSessionActivity
+        return (
+            db.query(a)
+            .filter(
+                a.account_id == account_id,
+                a.runtime_session_id == runtime_session_id,
+                a.activity_type == "tool_call",
+                a.metadata_["correlation_id"].astext == str(correlation_id),
+            )
+            .order_by(a.timestamp.desc())
+            .first()
+        )
+
     def set_browser_step_screenshot_availability(
         self,
         db: Session,

@@ -172,6 +172,7 @@ from .cli_client import CliClient
 from .github_app_installation import OAuthAppInstallation, GitHubAppInstallation
 from .github_oauth_token import OAuthToken, GitHubOAuthToken
 from .optimization_job import OptimizationJob
+from .outcome import OutcomeDefinition, OutcomeEvent
 from .repricing_job import RepricingJob
 from .policy_snapshot import PolicySnapshot
 from .runtime_session import RuntimeSession
@@ -309,6 +310,8 @@ __all__ = [
     "Tracker",
     "TrackerType",
     "Organization",
+    "OutcomeDefinition",
+    "OutcomeEvent",
     "Project",
     "Issue",
     "EmbeddingModel",

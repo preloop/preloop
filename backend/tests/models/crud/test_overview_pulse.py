@@ -335,3 +335,239 @@ def test_merge_keeps_one_row_per_key_newest_first() -> None:
     assert pr.url == "https://github.example.com/acme/api/pull/1"
     assert pr.sources == ["tool_call", "flow_run"]
     assert pr.action == "opened"
+
+
+# ---------------------------------------------------------------------------
+# Account-defined outcomes and cost per output
+
+
+def _definition(db: Session, account_id: Any, **values: Any) -> Any:
+    from tests import outcomes_support
+
+    return outcomes_support.definition(db, account_id, **values)
+
+
+def _event(db: Session, definition: Any, key: str, at: datetime, **values: Any) -> None:
+    crud.crud_outcome_event.record(
+        db,
+        definition=definition,
+        source_ref=values.pop("source_ref", f"activity:{uuid4()}"),
+        object_key=key,
+        occurred_at=at,
+        subject=key,
+        **values,
+    )
+
+
+def _spend(
+    db: Session, account_id: Any, cost: Optional[float], at: datetime, **keys: Any
+) -> None:
+    db.add(
+        models.ApiUsage(
+            account_id=account_id,
+            endpoint="/v1/messages",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            action_type="model_gateway",
+            estimated_cost=cost,
+            currency=keys.pop("currency", "USD"),
+            timestamp=at.replace(tzinfo=None),
+            **keys,
+        )
+    )
+    db.flush()
+
+
+def test_one_object_key_counts_once_per_window(db_session: Session) -> None:
+    """AC 14 and 15: two events of one definition with one object key in a
+    window count 1; in two disjoint windows they count once in each.
+    Rejects counting events instead of distinct objects."""
+    account = _account(db_session)
+    row = _definition(db_session, account.id)
+    early, late = NOW - timedelta(days=3), NOW - timedelta(hours=1)
+    _event(db_session, row, "TCK-1", early)
+    _event(db_session, row, "TCK-1", late)
+    _event(db_session, row, "TCK-2", late)
+    whole = pulse.delivery(
+        db_session,
+        account_id=account.id,
+        window=pulse.resolve_window(SINCE, UNTIL, "day"),
+    )
+    assert whole.outcome_counts[str(row.id)] == 2
+    for since, until in ((early, early + timedelta(days=1)), (late, NOW)):
+        part = pulse.delivery(
+            db_session,
+            account_id=account.id,
+            window=pulse.resolve_window(since, until, "hour"),
+        )
+        assert part.outcome_counts[str(row.id)] == (1 if since == early else 2)
+
+
+def test_disabled_definitions_add_nothing_and_total_sums_kinds(
+    db_session: Session,
+) -> None:
+    """AC 16: a disabled definition contributes no output, and the total is
+    built-in plus defined outputs (rejects counting switched-off outcomes)."""
+    account = _account(db_session)
+    on = _definition(db_session, account.id)
+    off = _definition(db_session, account.id, is_enabled=False)
+    session = _session(db_session, account.id, "Support agent")
+    _call(db_session, session, _pr("example-org/api", 1, "opened"), NOW)
+    db_session.flush()
+    _event(db_session, on, "A", NOW)
+    _event(db_session, off, "B", NOW)
+    found = pulse.delivery(
+        db_session,
+        account_id=account.id,
+        window=pulse.resolve_window(SINCE, UNTIL, "day"),
+    )
+    assert found.counts == {"pull_request": 1, "outcome": 1}
+    assert len(found.outputs) == 2
+    assert str(off.id) not in found.outcome_counts
+    assert [d.id for d in found.definitions] == [on.id]
+
+
+def test_call_buckets_hold_tool_call_and_reported_outcomes_only(
+    db_session: Session,
+) -> None:
+    """AC 17: tool-call and reported outcomes are audit tool calls, flow
+    outcomes are not (rejects a work series above the activity series)."""
+    from tests import outcomes_support
+
+    account = _account(db_session)
+    flow = outcomes_support.flow(db_session, account.id)
+    tool = _definition(db_session, account.id)
+    reported = _definition(
+        db_session,
+        account.id,
+        matcher_type="reported",
+        tool_name=None,
+        reported_type="ticket_resolved",
+        dedupe_key="reference",
+    )
+    flow_def = _definition(
+        db_session,
+        account.id,
+        matcher_type="flow_result",
+        tool_name=None,
+        flow_id=flow.id,
+        dedupe_key="execution",
+    )
+    for row in (tool, reported, flow_def):
+        _event(db_session, row, f"k-{row.id}", NOW)
+    found = pulse.delivery(
+        db_session,
+        account_id=account.id,
+        window=pulse.resolve_window(SINCE, UNTIL, "day"),
+    )
+    assert sum(found.buckets) == 3
+    assert sum(found.call_buckets) == 2
+
+
+def test_a_sessions_spend_splits_evenly_over_its_outputs(
+    db_session: Session,
+) -> None:
+    """AC 18: $1.00 of priced spend over 4 outputs is $0.25 each, and the
+    definition holding 2 reports 0.25 with 2 attributed. Rejects charging
+    the whole session to each output."""
+    account = _account(db_session)
+    row = _definition(db_session, account.id)
+    session = _session(db_session, account.id, "Support agent")
+    _call(db_session, session, _pr("example-org/api", 1, "opened"), NOW)
+    _call(db_session, session, _pr("example-org/api", 2, "opened"), NOW)
+    db_session.flush()
+    for key in ("A", "B"):
+        _event(db_session, row, key, NOW, runtime_session_id=session.id)
+    for cost in (0.4, 0.6):
+        _spend(db_session, account.id, cost, NOW, runtime_session_id=session.id)
+    window = pulse.resolve_window(SINCE, UNTIL, "day")
+    found = pulse.delivery(db_session, account_id=account.id, window=window)
+    spend = pulse.attributed_spend(
+        db_session, account_id=account.id, window=window, outputs=found.outputs
+    )
+    assert sorted(spend.shares.values()) == pytest.approx([0.25] * 4)
+    ours = [o for o in found.outputs if o.definition_id == str(row.id)]
+    assert spend.cost(ours) == pulse.Cost(per_outcome_usd=0.25, attributed=2, total=2)
+
+
+def test_unpriced_or_missing_spend_is_unknown(db_session: Session) -> None:
+    """AC 19: no gateway rows, or one unpriced row, leaves the output in the
+    total but not attributed; with none attributed the figure is null.
+    Rejects reading "no spend" as "$0 per output"."""
+    account = _account(db_session)
+    row = _definition(db_session, account.id)
+    silent = _session(db_session, account.id, "Silent agent")
+    partly = _session(db_session, account.id, "Partly priced agent")
+    _event(db_session, row, "A", NOW, runtime_session_id=silent.id)
+    _event(db_session, row, "B", NOW, runtime_session_id=partly.id)
+    _event(db_session, row, "C", NOW)
+    _spend(db_session, account.id, 1.0, NOW, runtime_session_id=partly.id)
+    _spend(db_session, account.id, None, NOW, runtime_session_id=partly.id)
+    window = pulse.resolve_window(SINCE, UNTIL, "day")
+    found = pulse.delivery(db_session, account_id=account.id, window=window)
+    spend = pulse.attributed_spend(
+        db_session, account_id=account.id, window=window, outputs=found.outputs
+    )
+    assert spend.cost(found.outputs) == pulse.Cost(
+        per_outcome_usd=None, attributed=0, total=3
+    )
+
+
+def test_spend_in_other_currencies_and_outside_the_window_stays_out(
+    db_session: Session,
+) -> None:
+    """Protects the USD-only, in-window figure (rejects adding EUR to USD or
+    last month's spend to this month's outputs)."""
+    account = _account(db_session)
+    row = _definition(db_session, account.id)
+    session = _session(db_session, account.id, "Support agent")
+    _event(db_session, row, "A", NOW, runtime_session_id=session.id)
+    _spend(db_session, account.id, 0.5, NOW, runtime_session_id=session.id)
+    _spend(
+        db_session,
+        account.id,
+        9.0,
+        NOW,
+        runtime_session_id=session.id,
+        currency="EUR",
+    )
+    _spend(
+        db_session,
+        account.id,
+        7.0,
+        SINCE - timedelta(days=1),
+        runtime_session_id=session.id,
+    )
+    window = pulse.resolve_window(SINCE, UNTIL, "day")
+    found = pulse.delivery(db_session, account_id=account.id, window=window)
+    spend = pulse.attributed_spend(
+        db_session, account_id=account.id, window=window, outputs=found.outputs
+    )
+    assert spend.cost(found.outputs).per_outcome_usd == 0.5
+
+
+def test_flow_outputs_carry_their_execution_and_use_its_spend(
+    db_session: Session,
+) -> None:
+    """Protects the execution spend key: a flow run's PR is charged the
+    run's spend, not a session's (rejects "cost unknown" for every flow PR)."""
+    from tests import outcomes_support
+
+    account = _account(db_session)
+    flow = outcomes_support.flow(db_session, account.id)
+    run = outcomes_support.execution(
+        db_session,
+        flow,
+        result={"pr_url": "https://github.com/example-org/api/pull/9"},
+        end_time=NOW,
+    )
+    _spend(db_session, account.id, 0.3, NOW, flow_execution_id=run.id)
+    window = pulse.resolve_window(SINCE, UNTIL, "day")
+    found = pulse.delivery(db_session, account_id=account.id, window=window)
+    [output] = found.outputs
+    assert output.execution_id == str(run.id)
+    spend = pulse.attributed_spend(
+        db_session, account_id=account.id, window=window, outputs=found.outputs
+    )
+    assert spend.cost(found.outputs).per_outcome_usd == 0.3

@@ -93,6 +93,7 @@ from .approval_bypass import (
 )
 from .approval_event import CRUDApprovalEvent, crud_approval_event
 from .approval_request import CRUDApprovalRequest, crud_approval_request
+from .outcome import crud_outcome_definition, crud_outcome_event
 from .approval_workflow import CRUDApprovalWorkflow
 from .attention_dismissal import (
     CRUDAttentionDismissal,
@@ -522,6 +523,8 @@ __all__ = [
     "crud_mcp_tool",
     "crud_approval_workflow",
     "crud_approval_request",
+    "crud_outcome_definition",
+    "crud_outcome_event",
     "CRUDApprovalEvent",
     "crud_approval_event",
     "CRUDApprovalBypass",

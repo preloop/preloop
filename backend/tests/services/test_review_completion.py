@@ -217,10 +217,8 @@ async def test_settle_commit_status_posts_success_for_completed_stopped_review(
         posted.update(state=state, description=description)
 
     orch._update_commit_status = fake_update
-    orch._describe_incomplete_review = (
-        lambda status, result: FlowExecutionOrchestrator._describe_incomplete_review(
-            orch, status, result
-        )
+    orch._describe_incomplete_review = lambda status, result: (
+        FlowExecutionOrchestrator._describe_incomplete_review(orch, status, result)
     )
     await FlowExecutionOrchestrator.settle_commit_status(
         orch, "STOPPED", result={"status": "success"}

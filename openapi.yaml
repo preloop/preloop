@@ -111,8 +111,10 @@ paths:
         \ and are\nnot counted. An action that failed or was refused counts as an\
         \ error and\nnot as activity. Outputs are pull and merge requests and issues\
         \ an agent\nopened, merged or updated, and documents or files it published\
-        \ to a\nsession, each object counted once in the window.\n\nRaises:\n    HTTPException:\
-        \ 422 for an empty window or one with too many buckets."
+        \ to a\nsession, each object counted once in the window, plus the account's\n\
+        own outcome definitions. Each output's cost is its even share of the\npriced\
+        \ gateway spend of the session or flow run that produced it.\n\nRaises:\n\
+        \    HTTPException: 422 for an empty window or one with too many buckets."
       operationId: read_overview_pulse_api_v1_overview_pulse_get
       security:
       - bearerAuth: []
@@ -155,6 +157,177 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OverviewPulseResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/outcomes/definitions:
+    get:
+      tags:
+      - outcomes
+      summary: List the built-in kinds and the account's outcome definitions
+      description: Return the four built-in kinds (read only) and every definition.
+      operationId: list_outcome_definitions_api_v1_outcomes_definitions_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutcomeDefinitionList'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    post:
+      tags:
+      - outcomes
+      summary: Define an outcome
+      description: "Store a definition and count the last 30 days in the background.\n\
+        \nRaises:\n    HTTPException: 422 with ``detail.code`` ``outcome_definition_limit``,\n\
+        \        ``already_builtin``, ``invalid_dedupe_key``, ``duplicate_name``,\n\
+        \        ``duplicate_reported_type``, ``invalid_flow`` or\n        ``invalid_project``."
+      operationId: create_outcome_definition_api_v1_outcomes_definitions_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutcomeDefinitionIn'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutcomeDefinitionOut'
+        '422':
+          description: Refused; ``detail.code`` names the rule.
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/outcomes/definitions/draft:
+    get:
+      tags:
+      - outcomes
+      summary: Prefill an outcome definition from one audited tool call
+      description: "Name the call's tool and server and list its scalar arguments.\n\
+        \nRaises:\n    HTTPException: 404 when the event is not a ``tool_call`` of\
+        \ this\n        account."
+      operationId: draft_outcome_definition_api_v1_outcomes_definitions_draft_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: audit_event_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+          description: A tool_call audit event.
+          title: Audit Event Id
+        description: A tool_call audit event.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutcomeDefinitionDraft'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/outcomes/definitions/{definition_id}:
+    patch:
+      tags:
+      - outcomes
+      summary: Change an outcome definition
+      description: "Apply the given fields. A changed matcher, dedupe key or project\n\
+        drops the definition's events and counts the last 30 days again.\n\nRaises:\n\
+        \    HTTPException: 404 for another account's definition; 422 as on create."
+      operationId: update_outcome_definition_api_v1_outcomes_definitions__definition_id__patch
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: definition_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Definition Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutcomeDefinitionPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutcomeDefinitionOut'
+        '422':
+          description: Refused; ``detail.code`` names the rule.
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    delete:
+      tags:
+      - outcomes
+      summary: Delete an outcome definition and its counted events
+      description: "Remove the definition; its events cascade.\n\nRaises:\n    HTTPException:\
+        \ 404 for another account's definition."
+      operationId: delete_outcome_definition_api_v1_outcomes_definitions__definition_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: definition_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Definition Id
+      responses:
+        '204':
+          description: Successful Response
         '422':
           description: Validation Error
           content:
@@ -37890,6 +38063,25 @@ components:
           title: Notification Emails
       type: object
       title: BudgetPolicyUpdate
+    BuiltinOutcome:
+      properties:
+        kind:
+          type: string
+          enum:
+          - pull_request
+          - merge_request
+          - issue
+          - artifact
+          title: Kind
+        label:
+          type: string
+          title: Label
+      type: object
+      required:
+      - kind
+      - label
+      title: BuiltinOutcome
+      description: A kind of delivered work Preloop counts without a definition.
     BulkDeleteUserResult:
       properties:
         user_id:
@@ -48060,6 +48252,43 @@ components:
       - webhook_secret_hint
       - effective_publication_policy
       title: FlowResponse
+    FlowResultMatcher:
+      properties:
+        type:
+          type: string
+          const: flow_result
+          title: Type
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        statuses:
+          items:
+            type: string
+            enum:
+            - SUCCEEDED
+            - FAILED
+            - STOPPED
+            - TIMEOUT
+            - CANCELLED
+          type: array
+          title: Statuses
+        result_filters:
+          additionalProperties:
+            anyOf:
+            - type: boolean
+            - type: integer
+            - type: string
+          type: object
+          title: Result Filters
+          description: Equality on top-level keys of the run's result.
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - flow_id
+      title: FlowResultMatcher
+      description: A finished run of one flow.
     FlowStateEntry:
       properties:
         key:
@@ -55997,6 +56226,296 @@ components:
       type: object
       title: OrganizationUpdate
       description: Model for updating an organization.
+    OutcomeBackfill:
+      properties:
+        status:
+          type: string
+          enum:
+          - pending
+          - complete
+          - truncated
+          - not_available
+          - failed
+          title: Status
+        count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Count
+        completed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Completed At
+        window_days:
+          type: integer
+          title: Window Days
+          default: 30
+      type: object
+      required:
+      - status
+      title: OutcomeBackfill
+      description: How much history a definition counted when it was created or changed.
+    OutcomeDefinitionDraft:
+      properties:
+        name:
+          type: string
+          title: Name
+        unit_label:
+          type: string
+          title: Unit Label
+        matcher:
+          $ref: '#/components/schemas/ToolCallMatcher'
+        dedupe_key:
+          type: string
+          const: call
+          title: Dedupe Key
+          default: call
+        candidate_arguments:
+          additionalProperties:
+            anyOf:
+            - type: boolean
+            - type: integer
+            - type: string
+          type: object
+          title: Candidate Arguments
+          description: Top-level scalar arguments of the call, blanked ones left out.
+      type: object
+      required:
+      - name
+      - unit_label
+      - matcher
+      title: OutcomeDefinitionDraft
+      description: A definition prefilled from one audited tool call.
+    OutcomeDefinitionIn:
+      properties:
+        name:
+          type: string
+          maxLength: 120
+          minLength: 1
+          title: Name
+        unit_label:
+          type: string
+          maxLength: 40
+          minLength: 1
+          title: Unit Label
+          description: Printed after the count, e.g. "tickets resolved".
+        project_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Project Id
+          description: Count only runs of this project; null = all.
+        matcher:
+          oneOf:
+          - $ref: '#/components/schemas/ToolCallMatcher'
+          - $ref: '#/components/schemas/FlowResultMatcher'
+          - $ref: '#/components/schemas/ReportedMatcher'
+          title: Matcher
+          discriminator:
+            propertyName: type
+            mapping:
+              flow_result: '#/components/schemas/FlowResultMatcher'
+              reported: '#/components/schemas/ReportedMatcher'
+              tool_call: '#/components/schemas/ToolCallMatcher'
+        dedupe_key:
+          type: string
+          maxLength: 80
+          minLength: 1
+          title: Dedupe Key
+          description: call or arg:<name> (tool_call), execution or result:<key> (flow_result),
+            reference (reported).
+        value:
+          anyOf:
+          - $ref: '#/components/schemas/OutcomeValue-Input'
+          - type: 'null'
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+          default: true
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - unit_label
+      - matcher
+      - dedupe_key
+      title: OutcomeDefinitionIn
+      description: A new outcome definition.
+    OutcomeDefinitionList:
+      properties:
+        builtin:
+          items:
+            $ref: '#/components/schemas/BuiltinOutcome'
+          type: array
+          title: Builtin
+        items:
+          items:
+            $ref: '#/components/schemas/OutcomeDefinitionOut'
+          type: array
+          title: Items
+      type: object
+      required:
+      - builtin
+      - items
+      title: OutcomeDefinitionList
+      description: Built-in kinds (read only) and the account's definitions.
+    OutcomeDefinitionOut:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        unit_label:
+          type: string
+          title: Unit Label
+        project_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Project Id
+        matcher:
+          oneOf:
+          - $ref: '#/components/schemas/ToolCallMatcher'
+          - $ref: '#/components/schemas/FlowResultMatcher'
+          - $ref: '#/components/schemas/ReportedMatcher'
+          title: Matcher
+          discriminator:
+            propertyName: type
+            mapping:
+              flow_result: '#/components/schemas/FlowResultMatcher'
+              reported: '#/components/schemas/ReportedMatcher'
+              tool_call: '#/components/schemas/ToolCallMatcher'
+        dedupe_key:
+          type: string
+          title: Dedupe Key
+        value:
+          anyOf:
+          - $ref: '#/components/schemas/OutcomeValue-Output'
+          - type: 'null'
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+        backfill:
+          $ref: '#/components/schemas/OutcomeBackfill'
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+      type: object
+      required:
+      - id
+      - name
+      - unit_label
+      - matcher
+      - dedupe_key
+      - is_enabled
+      - backfill
+      - created_at
+      - updated_at
+      title: OutcomeDefinitionOut
+      description: A stored outcome definition.
+    OutcomeDefinitionPatch:
+      properties:
+        name:
+          anyOf:
+          - type: string
+            maxLength: 120
+            minLength: 1
+          - type: 'null'
+          title: Name
+        unit_label:
+          anyOf:
+          - type: string
+            maxLength: 40
+            minLength: 1
+          - type: 'null'
+          title: Unit Label
+        project_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Project Id
+        matcher:
+          anyOf:
+          - oneOf:
+            - $ref: '#/components/schemas/ToolCallMatcher'
+            - $ref: '#/components/schemas/FlowResultMatcher'
+            - $ref: '#/components/schemas/ReportedMatcher'
+            discriminator:
+              propertyName: type
+              mapping:
+                flow_result: '#/components/schemas/FlowResultMatcher'
+                reported: '#/components/schemas/ReportedMatcher'
+                tool_call: '#/components/schemas/ToolCallMatcher'
+          - type: 'null'
+          title: Matcher
+        dedupe_key:
+          anyOf:
+          - type: string
+            maxLength: 80
+            minLength: 1
+          - type: 'null'
+          title: Dedupe Key
+        value:
+          anyOf:
+          - $ref: '#/components/schemas/OutcomeValue-Input'
+          - type: 'null'
+        is_enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Is Enabled
+      additionalProperties: false
+      type: object
+      title: OutcomeDefinitionPatch
+      description: A partial update; a given ``matcher`` replaces the stored one whole.
+    OutcomeValue-Input:
+      properties:
+        amount:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: string
+          title: Amount
+        currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+          title: Currency
+          description: ISO 4217.
+      type: object
+      required:
+      - amount
+      - currency
+      title: OutcomeValue
+      description: What one outcome is worth.
+    OutcomeValue-Output:
+      properties:
+        amount:
+          type: string
+          title: Amount
+        currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+          title: Currency
+          description: ISO 4217.
+      type: object
+      required:
+      - amount
+      - currency
+      title: OutcomeValue
+      description: What one outcome is worth.
     OverviewPulseResponse:
       properties:
         since:
@@ -57852,6 +58371,30 @@ components:
       - errors_total
       title: PulseActivity
       description: 'Agent actions per bucket: ordinary activity and errors or denials.'
+    PulseCost:
+      properties:
+        per_outcome_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Per Outcome Usd
+          description: Mean USD share of the outputs whose spend is known; null when
+            none is.
+        attributed:
+          type: integer
+          title: Attributed
+          description: Outputs with a known spend share.
+        total:
+          type: integer
+          title: Total
+          description: Outputs in the group.
+      type: object
+      required:
+      - per_outcome_usd
+      - attributed
+      - total
+      title: PulseCost
+      description: Estimated spend per output, from the sessions and runs behind them.
     PulseDelivery:
       properties:
         total:
@@ -57893,6 +58436,23 @@ components:
           title: Truncated
           description: A source read stopped at its row cap; totals are a floor.
           default: false
+        outcomes:
+          items:
+            $ref: '#/components/schemas/PulseOutcomeCount'
+          type: array
+          title: Outcomes
+          description: Account-defined outcomes with at least one output.
+        kind_costs:
+          additionalProperties:
+            $ref: '#/components/schemas/PulseCost'
+          type: object
+          title: Kind Costs
+          description: Cost per output of each built-in kind.
+        cost:
+          anyOf:
+          - $ref: '#/components/schemas/PulseCost'
+          - type: 'null'
+          description: Cost per output over every output.
       type: object
       required:
       - total
@@ -57917,6 +58477,49 @@ components:
       - redactions
       title: PulseGovernance
       description: Policy decisions in the window.
+    PulseOutcomeCount:
+      properties:
+        definition_id:
+          type: string
+          title: Definition Id
+        name:
+          type: string
+          title: Name
+        unit_label:
+          type: string
+          title: Unit Label
+        count:
+          type: integer
+          title: Count
+        value:
+          anyOf:
+          - $ref: '#/components/schemas/PulseOutcomeValue'
+          - type: 'null'
+        cost:
+          $ref: '#/components/schemas/PulseCost'
+      type: object
+      required:
+      - definition_id
+      - name
+      - unit_label
+      - count
+      - cost
+      title: PulseOutcomeCount
+      description: Distinct outputs of one account-defined outcome in the window.
+    PulseOutcomeValue:
+      properties:
+        amount:
+          type: string
+          title: Amount
+        currency:
+          type: string
+          title: Currency
+      type: object
+      required:
+      - amount
+      - currency
+      title: PulseOutcomeValue
+      description: What the counted outcomes are worth (count times the unit value).
     PulseOutput:
       properties:
         kind:
@@ -57926,6 +58529,7 @@ components:
           - merge_request
           - issue
           - artifact
+          - outcome
           title: Kind
         subject:
           type: string
@@ -57935,7 +58539,8 @@ components:
           type: string
           title: Action
           description: 'What was done in the window, oldest first, joined by ''+'':
-            opened, merged, pull_request_updated, issue_opened, issue_updated or published.'
+            opened, merged, pull_request_updated, issue_opened, issue_updated, published,
+            delivered or reported.'
         at:
           type: string
           format: date-time
@@ -57957,6 +58562,17 @@ components:
           - type: string
           - type: 'null'
           title: Session Id
+        definition_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Definition Id
+          description: The outcome definition met (outcome only).
+        self_reported:
+          type: boolean
+          title: Self Reported
+          description: Reported by the agent with no approval behind the report.
+          default: false
       type: object
       required:
       - kind
@@ -58734,6 +59350,23 @@ components:
         ``extra=''forbid''``: a misspelled key here is a document that silently
 
         lands somewhere else, or not at all.'
+    ReportedMatcher:
+      properties:
+        type:
+          type: string
+          const: reported
+          title: Type
+        reported_type:
+          type: string
+          pattern: ^[a-z0-9_]{1,64}$
+          title: Reported Type
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - reported_type
+      title: ReportedMatcher
+      description: An outcome an agent reports with the ``report_outcome`` tool.
     RepositoryBinding-Input:
       properties:
         tracker_id:
@@ -66936,6 +67569,40 @@ components:
       - updated_at
       title: ToolApprovalConditionResponse
       description: Schema for tool approval condition response.
+    ToolCallMatcher:
+      properties:
+        type:
+          type: string
+          const: tool_call
+          title: Type
+        server_name:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Server Name
+          description: MCP server name as recorded on the call; null = any.
+        tool_name:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Tool Name
+        argument_filters:
+          additionalProperties:
+            anyOf:
+            - type: boolean
+            - type: integer
+            - type: string
+          type: object
+          title: Argument Filters
+          description: Top-level argument equality, at most 5 entries.
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - tool_name
+      title: ToolCallMatcher
+      description: A successful governed MCP call of one tool.
     ToolCondition:
       properties:
         expression:
@@ -68363,7 +69030,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

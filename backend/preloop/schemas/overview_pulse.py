@@ -21,16 +21,46 @@ class PulseActivity(BaseModel):
     errors_total: int
 
 
+class PulseCost(BaseModel):
+    """Estimated spend per output, from the sessions and runs behind them."""
+
+    per_outcome_usd: float | None = Field(
+        description=(
+            "Mean USD share of the outputs whose spend is known; null when none is."
+        )
+    )
+    attributed: int = Field(description="Outputs with a known spend share.")
+    total: int = Field(description="Outputs in the group.")
+
+
+class PulseOutcomeValue(BaseModel):
+    """What the counted outcomes are worth (count times the unit value)."""
+
+    amount: str
+    currency: str
+
+
+class PulseOutcomeCount(BaseModel):
+    """Distinct outputs of one account-defined outcome in the window."""
+
+    definition_id: str
+    name: str
+    unit_label: str
+    count: int
+    value: PulseOutcomeValue | None = None
+    cost: PulseCost
+
+
 class PulseOutput(BaseModel):
     """One agent output, counted once in the window."""
 
-    kind: Literal["pull_request", "merge_request", "issue", "artifact"]
+    kind: Literal["pull_request", "merge_request", "issue", "artifact", "outcome"]
     subject: str = Field(max_length=300)
     action: str = Field(
         description=(
             "What was done in the window, oldest first, joined by '+': "
-            "opened, merged, pull_request_updated, issue_opened, issue_updated"
-            " or published."
+            "opened, merged, pull_request_updated, issue_opened, issue_updated,"
+            " published, delivered or reported."
         )
     )
     at: datetime = Field(description="First time the output was seen.")
@@ -39,6 +69,13 @@ class PulseOutput(BaseModel):
         default=None, description="Forge URL, or the console session it is in."
     )
     session_id: str | None = None
+    definition_id: str | None = Field(
+        default=None, description="The outcome definition met (outcome only)."
+    )
+    self_reported: bool = Field(
+        default=False,
+        description="Reported by the agent with no approval behind the report.",
+    )
 
 
 class PulseDelivery(BaseModel):
@@ -65,6 +102,16 @@ class PulseDelivery(BaseModel):
     truncated: bool = Field(
         default=False,
         description="A source read stopped at its row cap; totals are a floor.",
+    )
+    outcomes: list[PulseOutcomeCount] = Field(
+        default_factory=list,
+        description="Account-defined outcomes with at least one output.",
+    )
+    kind_costs: dict[str, PulseCost] = Field(
+        default_factory=dict, description="Cost per output of each built-in kind."
+    )
+    cost: PulseCost | None = Field(
+        default=None, description="Cost per output over every output."
     )
 
 

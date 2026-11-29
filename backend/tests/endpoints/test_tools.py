@@ -109,6 +109,8 @@ class TestListAllTools:
             "deposit_artifact",
             "search_artifacts",
             "get_artifact",
+            # Off until an account defines its first reported outcome.
+            "report_outcome",
             "get_flow_state",
             "put_flow_state",
             "ci_health_report",

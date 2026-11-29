@@ -1004,6 +1004,9 @@ def _register_control_plane_routes(
     from preloop.api.endpoints.overview_pulse import router as overview_pulse_router
 
     app.include_router(overview_pulse_router, prefix="/api/v1", tags=["overview"])
+    from preloop.api.endpoints.outcomes import router as outcomes_router
+
+    app.include_router(outcomes_router, prefix="/api/v1", tags=["outcomes"])
     from preloop.api.endpoints import (
         account,
         agent_control,
