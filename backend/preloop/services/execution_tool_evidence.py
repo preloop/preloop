@@ -17,7 +17,7 @@ import hashlib
 import json
 from typing import Any
 
-from preloop.utils.secret_scrubbing import scrub_secrets_with_rules
+from preloop.utils.secret_scrubbing import scrub_with_rule_counts
 from preloop.utils.jsonb_sanitize import remove_unencodable
 
 EVIDENCE_TYPE = "execution_tool_evidence"
@@ -203,7 +203,7 @@ def _redact_value(value: Any, depth: int = 0) -> tuple[Any, list[dict[str, Any]]
         return items, facts, unexplained
     if isinstance(value, str):
         redacted_text, facts = redact_sensitive_text(value)
-        text, scrub_counts = scrub_secrets_with_rules(redacted_text)
+        text, scrub_counts = scrub_with_rule_counts(redacted_text)
         # Every known-token mask is named by its rule. A change no rule
         # accounts for stays unexplained and the record stays refused.
         facts = merge_redactions(

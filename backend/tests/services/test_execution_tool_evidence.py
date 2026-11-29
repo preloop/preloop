@@ -631,7 +631,7 @@ def test_native_url_userinfo_is_named_masking() -> None:
 def test_unattributed_native_scrub_is_stored_incomplete() -> None:
     """A scrub no rule names is ``credential_scrub`` and both levels refuse it."""
     with patch(
-        "preloop.services.execution_tool_evidence.scrub_secrets_with_rules",
+        "preloop.services.execution_tool_evidence.scrub_with_rule_counts",
         side_effect=lambda text: (text + "[REDACTED]", {}),
     ):
         document = _persist_native_for_test("echo hello", email_rule=False)

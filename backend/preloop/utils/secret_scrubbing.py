@@ -212,10 +212,10 @@ def scrub_secrets(text: Optional[str]) -> Optional[str]:
     without branching.
     """
 
-    return scrub_secrets_with_rules(text)[0] if text else text
+    return scrub_with_rule_counts(text)[0] if text else text
 
 
-def scrub_secrets_with_rules(text: str) -> Tuple[str, Dict[str, int]]:
+def scrub_with_rule_counts(text: str) -> Tuple[str, Dict[str, int]]:
     """Scrub ``text`` like :func:`scrub_secrets` and name every masking.
 
     Every substitution is counted under the rule that made it
