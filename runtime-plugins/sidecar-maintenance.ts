@@ -55,16 +55,18 @@ export class SidecarMaintenance {
       const lines = createInterface({ input: socket });
       lines.on("line", (cmd: string) => {
         try {
+          const launcherAttached = this.launcherAttached();
           if (cmd === "drain") {
             if (this.owner && this.owner !== socket) throw new Error("Another update is draining");
-            if (this.launcherAttached()) throw new Error("Launcher attached. Retry preloop update after closing the local launcher.");
-            this.owner = socket;
-            if (this.active === 0) this.checkpoint(privateSessions());
+            if (!launcherAttached) {
+              this.owner = socket;
+              if (this.active === 0) this.checkpoint(privateSessions());
+            }
           } else if (cmd !== "status") {
             throw new Error("Unknown maintenance command");
           }
           socket.write(JSON.stringify({ version: pluginVersion, plugin_path: pluginPath, supervisor: process.ppid,
-            pid: process.pid, active: this.active }) + "\n");
+            pid: process.pid, active: this.active, launcher_attached: launcherAttached }) + "\n");
         } catch (err) {
           socket.end(JSON.stringify({ error: String(err) }) + "\n");
         }

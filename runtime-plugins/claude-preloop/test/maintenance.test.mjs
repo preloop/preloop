@@ -13,7 +13,8 @@ test("an abandoned drain releases admission and discards its checkpoint", async 
   const socket = path.join(dir, "c");
   const gate = new SidecarMaintenance();
   t.after(() => { gate.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
-  await gate.listen(socket, {}, () => [["native-id", "/workspace"]], () => {}, () => false);
+  let attached = true;
+  await gate.listen(socket, {}, () => [["native-id", "/workspace"]], () => {}, () => attached);
   const client = net.createConnection(socket + ".update");
   await once(client, "connect");
   const request = async op => {
@@ -21,6 +22,9 @@ test("an abandoned drain releases admission and discards its checkpoint", async 
     client.write(op + "\n");
     return JSON.parse((await data)[0]);
   };
+  assert.equal((await request("drain")).launcher_attached, true);
+  assert.equal(gate.draining, false);
+  attached = false;
   gate.active = 1;
   assert.equal((await request("drain")).active, 1);
   assert.equal(gate.draining, true);

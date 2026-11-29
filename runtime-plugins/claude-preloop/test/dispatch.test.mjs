@@ -430,6 +430,10 @@ test("a handed-over session is reachable and resumes in its previous directory",
   sidecar.configure(baseConfig);
   const { SessionManager } = await import("../dist/sessions.js");
   sidecar.sessions = new SessionManager(baseConfig, sidecar.queryFactory);
+  sidecar.sessions.restored.set("other-session", null);
+  assert.equal(await sidecar.sessions.release(), undefined);
+  assert.equal(sidecar.sessions.restored.has("other-session"), true);
+  assert.equal(await sidecar.sessions.release("other-session"), "other-session");
   sidecar.sessions.restored.set("session-1", "/previous-workspace");
   assert.deepEqual(sidecar.reachableSessionIds(), ["session-1"]);
   await sidecar.dispatch({type: "command", name: "send_message",

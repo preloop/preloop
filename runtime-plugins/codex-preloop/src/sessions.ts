@@ -454,8 +454,7 @@ export class SessionManager {
         this.sessions.delete(session.thread.id);
       }
     }
-    const idle = targetSessionId ?? this.restored.keys().next().value;
-    const released = sessionId ?? (idle && this.restored.has(idle) ? idle : undefined);
+    const released = sessionId ?? (targetSessionId && this.restored.has(targetSessionId) ? targetSessionId : undefined);
     if (released) this.restored.delete(released);
     return released;
   }

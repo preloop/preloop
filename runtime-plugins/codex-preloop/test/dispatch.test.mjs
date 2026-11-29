@@ -769,6 +769,10 @@ test("a handed-over thread resumes in its previous directory", async () => {
   const { sidecar, state } = makeSidecar();
   const { SessionManager } = await import("../dist/sessions.js");
   sidecar.sessions = new SessionManager(baseConfig, sidecar.clientFactory);
+  sidecar.sessions.restored.set("other-session", null);
+  assert.equal(await sidecar.sessions.release(), undefined);
+  assert.equal(sidecar.sessions.restored.has("other-session"), true);
+  assert.equal(await sidecar.sessions.release("other-session"), "other-session");
   sidecar.sessions.restored.set("thread-1", "/previous-workspace");
   assert.deepEqual(sidecar.reachableSessionIds(), ["thread-1"]);
   await sidecar.dispatch({type: "command", name: "send_message",

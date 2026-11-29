@@ -60,12 +60,13 @@ var updateRuntimePackageCmd = &cobra.Command{
 }
 
 type maintenanceStatus struct {
-	Path       string `json:"plugin_path"`
-	Version    string
-	PID        int
-	Supervisor int
-	Active     *int
-	Error      string
+	LauncherAttached bool   `json:"launcher_attached"`
+	Path             string `json:"plugin_path"`
+	Version          string
+	PID              int
+	Supervisor       int
+	Active           *int
+	Error            string
 }
 
 type maintenanceClient struct {
@@ -205,7 +206,7 @@ func refreshSidecar(cmd *cobra.Command, spec agentControlSidecarSpec) (string, e
 		// An old sidecar has no maintenance protocol. Silence on the socket
 		// cannot establish that its sessions are idle.
 		if !askSidecar(cmd, fmt.Sprintf("%s cannot report active turns or hand over sessions. Restart this legacy service now?", spec.DisplayName)) {
-			return joinAction(action, "restart deferred (active turns unknown)"), fmt.Errorf("retry preloop update interactively when the legacy sidecar is idle")
+			return joinAction(action, "restart deferred (active turns unknown); retry preloop update interactively when idle"), nil
 		}
 	} else {
 		defer c.Close()
@@ -226,12 +227,15 @@ func refreshSidecar(cmd *cobra.Command, spec agentControlSidecarSpec) (string, e
 			if err != nil {
 				return action, err
 			}
+			if s.LauncherAttached {
+				return joinAction(action, "restart deferred (launcher attached); retry preloop update after closing the local launcher"), nil
+			}
 			if *s.Active == 0 {
 				break
 			}
 			if !time.Now().Before(deadline) {
 				if !askSidecar(cmd, fmt.Sprintf("%s has %d active turns. Wait another 30 seconds?", spec.DisplayName, *s.Active)) {
-					return joinAction(action, fmt.Sprintf("restart deferred (%d active turns)", *s.Active)), fmt.Errorf("retry preloop update after the turns finish")
+					return joinAction(action, fmt.Sprintf("restart deferred (%d active turns); retry preloop update after the turns finish", *s.Active)), nil
 				}
 				deadline = time.Now().Add(sidecarDrainWindow)
 			}

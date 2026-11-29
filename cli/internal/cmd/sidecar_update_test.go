@@ -158,7 +158,7 @@ func TestSidecarUpdateDrainsRunningVersionOnRetry(t *testing.T) {
 	cmd.SetContext(t.Context())
 	cmd.Flags().Bool("yes", true, "")
 	action, err := refreshSidecar(cmd, spec)
-	if err == nil || !strings.Contains(action, "2 active turns") || restarts.Load() != 0 {
+	if err != nil || !strings.Contains(action, "2 active turns") || restarts.Load() != 0 {
 		t.Fatalf("defer = %q, %v", action, err)
 	}
 	active.Store(0)
@@ -170,7 +170,7 @@ func TestSidecarUpdateDrainsRunningVersionOnRetry(t *testing.T) {
 		t.Fatalf("no-op = %q, %v", action, err)
 	}
 	ln.Close()
-	if action, err = refreshSidecar(cmd, spec); err == nil || !strings.Contains(action, "unknown") || restarts.Load() != 1 {
+	if action, err = refreshSidecar(cmd, spec); err != nil || !strings.Contains(action, "unknown") || restarts.Load() != 1 {
 		t.Fatalf("legacy = %q, %v", action, err)
 	}
 }
@@ -380,5 +380,80 @@ func TestOpenCodeUpdateKeepsNewerNativeInstall(t *testing.T) {
 	writeRuntimeFixture(t, packageDir(prefix, openCodePluginPackageName), openCodePluginPackageName, "9.0.0", "dist/plugin.js")
 	if action, err := refreshOpenCode(t.Context()); action != "" || err != nil {
 		t.Fatalf("newer native installation changed: %q %v", action, err)
+	}
+}
+
+func TestSidecarManagerReportedState(t *testing.T) {
+	original := agentControlSidecarServiceManagerOutput
+	t.Cleanup(func() { agentControlSidecarServiceManagerOutput = original })
+	for _, tc := range []struct {
+		reported, state string
+		pid             int
+	}{
+		{`"PID" = 42;`, "running", 42},
+		{"MainPID=24\nActiveState=active", "running", 24},
+		{"MainPID=0\nActiveState=failed", "failed", 0},
+		{"", "stopped", 0},
+		{`"PID" = bogus;`, "stopped", 0},
+	} {
+		agentControlSidecarServiceManagerOutput = func(agentControlSidecarSpec) (string, error) { return tc.reported, nil }
+		state, pid := sidecarServiceState(claudeAgentControlSidecarSpec())
+		if state != tc.state || pid != tc.pid {
+			t.Errorf("%q produced %q %d", tc.reported, state, pid)
+		}
+	}
+}
+
+func TestPinExistingServicePreservesSettingsAndStatus(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("user service definitions")
+	}
+	home := testenv.SetTempHome(t)
+	spec := codexAgentControlSidecarSpec()
+	spec.ServiceSlug = "scratch-pin-test"
+	file := agentControlSidecarServiceFile(spec)
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	env := agentControlSidecarServiceEnv{Home: home, Path: "/custom/bin"}
+	body := renderAgentControlSidecarLaunchd(spec, "/bin/preloop", env)
+	if runtime.GOOS == "linux" {
+		body = renderAgentControlSidecarSystemd(spec, "/bin/preloop", env)
+	}
+	if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{true, false} {
+		changed, err := pinInstalledSidecarService(spec)
+		if err != nil || changed != want {
+			t.Fatalf("pin changed=%v error=%v", changed, err)
+		}
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(data), "/custom/bin") {
+		t.Fatal("lost original service setting")
+	}
+	if runtime.GOOS == "linux" {
+		data, err = os.ReadFile(filepath.Join(file+".d", "50-preloop-plugin.conf"))
+	}
+	if err != nil || !strings.Contains(string(data), sidecarEntryEnv) || !strings.Contains(string(data), servicePluginEntry(spec)) {
+		t.Fatal("missing absolute pin")
+	}
+	pkg := packageDir(filepath.Join(runtimePrefix("codex"), "1.0.0"), spec.PackageName)
+	writeRuntimeFixture(t, pkg, spec.PackageName, "1.0.0", "dist/index.js")
+	pinClaudeNpmGlobalRoots(t, []string{t.TempDir()})
+	old := agentControlSidecarServiceManagerOutput
+	t.Cleanup(func() { agentControlSidecarServiceManagerOutput = old })
+	agentControlSidecarServiceManagerOutput = func(agentControlSidecarSpec) (string, error) { return "MainPID=0\nActiveState=inactive", nil }
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := runAgentControlSidecarStatus(spec, cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"installed 1.0.0, required " + runtimePins[spec.PackageName], filepath.Join(pkg, "dist", "index.js"), "service state: inactive", "socket: down"} {
+		if !strings.Contains(out.String(), s) {
+			t.Fatalf("status missing %q", s)
+		}
 	}
 }

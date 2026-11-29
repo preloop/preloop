@@ -618,6 +618,10 @@ The daily update notice asks whether to upgrade when stdin is a
 TTY and the binary is writable; otherwise it stays silent. Version lookup
 is skipped when `PRELOOP_DISABLE_TELEMETRY` is set.
 
+For a local build with bundled npm packages, run `make runtime-packages`
+before `make build` or `make install-local` in the CLI directory. Plain Go
+builds use the committed pins and fetch missing packages from npm on update.
+
 A dev build made with `make build` reports the `git describe` form
 (`v0.15.0-678-g5c9e8bc3`, N commits past the last tag). That counts as newer
 than the `0.15.0` release: `preloop update --check` prints

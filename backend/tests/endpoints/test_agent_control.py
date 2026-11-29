@@ -21,6 +21,7 @@ from preloop.models.crud import (
 from preloop.api.endpoints.agent_control import agent_control_snapshot
 from preloop.schemas.agent_control import AgentControlSendMessageRequest
 from preloop.services.agent_control_presence import control_heartbeat_is_fresh
+from preloop.services.sidecar_versions import REQUIRED_SIDECAR_VERSIONS
 
 
 def _issue_runtime_token(client, *, session_source_id: str = "openclaw-live"):
@@ -561,6 +562,19 @@ def test_capabilities_envelope_creates_plugin_control_enrollment_without_cli(
         assert item["control_online"] is True
 
 
+def test_server_sidecar_floors_match_package_manifests() -> None:
+    """Keep both connection requirements in sync with the shipped plugins."""
+    root = Path(__file__).resolve().parents[3] / "runtime-plugins"
+    expected = {
+        runtime: json.loads((root / package / "package.json").read_text())["version"]
+        for runtime, package in (
+            ("claude_code", "claude-preloop"),
+            ("codex", "codex-preloop"),
+        )
+    }
+    assert REQUIRED_SIDECAR_VERSIONS == expected
+
+
 def test_capabilities_envelope_verifies_codex_agent(client, db_session, test_user):
     """A Codex sidecar announcing runtime codex marks control verified."""
     token_body = _issue_runtime_token_for(
@@ -585,13 +599,9 @@ def test_capabilities_envelope_verifies_codex_agent(client, db_session, test_use
     ) as websocket:
         connected = websocket.receive_json()
         assert connected["type"] == "presence"
-        manifest = (
-            Path(__file__).resolve().parents[3]
-            / "runtime-plugins/codex-preloop/package.json"
-        )
         assert (
             connected["payload"]["required_plugin_version"]
-            == json.loads(manifest.read_text())["version"]
+            == REQUIRED_SIDECAR_VERSIONS["codex"]
         )
         websocket.send_json(
             {
