@@ -113,7 +113,23 @@ def test_the_fifty_first_definition_is_refused(
             "already_builtin",
         ),
         (
-            _tool_call(matcher={"type": "tool_call", "tool_name": "issue_write"}),
+            _tool_call(
+                matcher={
+                    "type": "tool_call",
+                    "tool_name": "issue_write",
+                    "server_name": "github",
+                }
+            ),
+            "already_builtin",
+        ),
+        (
+            _tool_call(
+                matcher={
+                    "type": "tool_call",
+                    "tool_name": "update_pull_request",
+                    "server_name": "github",
+                }
+            ),
             "already_builtin",
         ),
         (_tool_call(dedupe_key="execution"), "invalid_dedupe_key"),

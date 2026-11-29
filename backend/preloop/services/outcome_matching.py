@@ -307,6 +307,31 @@ def _is_pending_report(activity: Any, metadata: dict[str, Any]) -> bool:
     )
 
 
+def refused_tool(server_name: Optional[str], tool_name: str) -> bool:
+    """Whether every call of this tool on this server is a built-in output.
+
+    Derived from the classifier: the built-in set for Preloop's own server
+    (or no server named), and the GitHub or GitLab tables for those servers,
+    keeping only the tools whose single action ``OUTPUT_ACTIONS`` counts.
+    A definition that could never fire is refused as ``already_builtin``.
+    """
+    from preloop.services import fleet_work_refs
+
+    server = (server_name or "").lower()
+    if server in {"", BUILTIN_SERVER_NAME, "preloop"}:
+        return tool_name in BUILTIN_WORK_TOOLS
+    for forge, table in (
+        ("github", fleet_work_refs._GITHUB),
+        ("gitlab", fleet_work_refs._GITLAB),
+    ):
+        if forge in server:
+            found = table.get(tool_name)
+            return found is not None and found[1] in OUTPUT_ACTIONS.get(
+                str(found[0]), ()
+            )
+    return False
+
+
 def classified_server(server_name: Optional[str]) -> bool:
     """Servers ``classify_tool_call`` reads: built-ins, GitHub and GitLab."""
     server = (server_name or "").lower()
@@ -318,30 +343,22 @@ def classified_server(server_name: Optional[str]) -> bool:
 def deposit_kind(arguments: Any) -> Optional[str]:
     """The artifact kind a ``deposit_artifact`` call stores, or None if unknown.
 
-    The explicit ``kind`` wins; otherwise the deposit service's own
-    ``infer_kind`` over the content block's type and media type. A
-    ``resource_link`` copies an existing artifact whose kind is not in the
-    arguments, so it is unknown.
+    The deposit's own rule (``artifact_shapes.block_kind``): the explicit
+    ``kind``, then the block's ``_meta`` kind, then inference. A
+    ``resource_link`` without an explicit or ``_meta`` kind copies an
+    existing artifact whose kind is not in the arguments, so it is unknown.
     """
     if not isinstance(arguments, dict):
         return None
-    if isinstance(arguments.get("kind"), str) and arguments["kind"]:
-        return str(arguments["kind"])
     content = arguments.get("content")
-    if not isinstance(content, dict):
-        return None
-    block = content.get("type")
-    if block == "resource_link":
-        return None
-    resource = (
-        content.get("resource") if isinstance(content.get("resource"), dict) else {}
-    )
-    mime = content.get("mimeType") or resource.get("mimeType")
-    if not mime:
-        mime = "text/plain" if block == "text" or "text" in resource else ""
-    from preloop.services.artifact_shapes import infer_kind
+    explicit = arguments.get("kind") if isinstance(arguments.get("kind"), str) else None
+    if isinstance(content, dict) and content.get("type") == "resource_link":
+        from preloop.services.artifact_shapes import _preloop_meta
 
-    return infer_kind(str(mime), str(block) if block else None)
+        return explicit or _preloop_meta(content.get("_meta")).get("kind") or None
+    from preloop.services.artifact_shapes import block_kind
+
+    return block_kind(content, kind=explicit or None)
 
 
 def counted_builtin(
@@ -882,6 +899,7 @@ __all__ = [
     "BACKFILL_ROW_LIMIT",
     "BUILTIN_WORK_TOOLS",
     "counted_builtin",
+    "refused_tool",
     "deposit_kind",
     "DefinitionSnapshot",
     "ReportResult",

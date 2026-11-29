@@ -211,7 +211,7 @@ matches one of three things:
   merged or updated pull/merge request or issue) or a `deposit_artifact`
   that stores a document or generated file. Comments, reviews and other
   deposits (screenshots, recordings, traces) can be outcomes. A definition
-  on a tool whose every call is a built-in output is refused
+  on a tool whose every call on that server is a built-in output is refused
   (`already_builtin`).
 - `flow_result`: a finished run of one flow with a listed status and
   matching top-level `result` keys, next to each

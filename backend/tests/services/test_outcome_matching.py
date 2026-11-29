@@ -541,9 +541,25 @@ def test_a_deposit_counts_unless_it_publishes_a_file(db_session: Session) -> Non
         return _match(db_session, call, arguments)
 
     assert deposit({"content": {"type": "image", "mimeType": "image/png"}}) == 1
-    assert deposit({"kind": "recording", "content": {"type": "resource"}}) == 1
+    assert (
+        deposit(
+            {
+                "kind": "recording",
+                "content": {"type": "resource", "resource": {"blob": "AA=="}},
+            }
+        )
+        == 1
+    )
     assert deposit({"content": {"type": "text", "text": "report"}}) == 0
-    assert deposit({"kind": "generated_file", "content": {"type": "resource"}}) == 0
+    assert (
+        deposit(
+            {
+                "kind": "generated_file",
+                "content": {"type": "resource", "resource": {"blob": "AA=="}},
+            }
+        )
+        == 0
+    )
     assert deposit({"content": {"type": "resource_link"}}) == 0
 
 
@@ -594,3 +610,61 @@ def test_the_cache_drops_expired_accounts(monkeypatch: pytest.MonkeyPatch) -> No
     clock[0] += matching.CACHE_TTL_SECONDS + 1
     matching.enabled_definitions(None, "busy")  # type: ignore[arg-type]
     assert set(matching._cache) == {"busy"}
+
+
+@pytest.mark.parametrize(
+    ("arguments", "published"),
+    [
+        # _meta kind wins over inference, in both directions.
+        (
+            {
+                "content": {
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": "AA==",
+                    "_meta": {"preloop.dev/artifact": {"kind": "generated_file"}},
+                }
+            },
+            True,
+        ),
+        (
+            {
+                "content": {
+                    "type": "resource",
+                    "resource": {"blob": "AA==", "mimeType": "application/zip"},
+                    "_meta": {"preloop.dev/artifact": {"kind": "trace"}},
+                }
+            },
+            False,
+        ),
+        # A text block's own mimeType is ignored, as the deposit ignores it.
+        ({"content": {"type": "text", "text": "x", "mimeType": "image/png"}}, True),
+        # A link copy with a declared kind is decided by that kind.
+        (
+            {"kind": "screenshot", "content": {"type": "resource_link", "uri": "u"}},
+            False,
+        ),
+    ],
+)
+def test_deposit_kind_follows_the_storage_rule(
+    arguments: dict[str, Any], published: bool
+) -> None:
+    """Protects agreement between matching and storage on a deposit's kind
+    (rejects a published file also counted as an outcome, and a trace
+    counted nowhere)."""
+    from preloop.services.artifact_shapes import from_mcp_content_block
+
+    assert (
+        matching.counted_builtin(
+            server_name="preloop-mcp",
+            tool_name="deposit_artifact",
+            metadata={},
+            arguments=arguments,
+        )
+        is published
+    )
+    if arguments["content"]["type"] != "resource_link":
+        stored = from_mcp_content_block(
+            arguments["content"], kind=arguments.get("kind")
+        ).kind
+        assert (stored in ("document", "generated_file")) is published
