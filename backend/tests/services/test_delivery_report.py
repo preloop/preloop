@@ -352,9 +352,21 @@ class TestSpendAndDelta:
         flow = SimpleNamespace(
             id="flow-1",
             account_id="acct-1",
-            agent_config={"report_kind": "delivery_report", "limits": {"max_usd": 5}},
+            agent_config={
+                "report_kind": "delivery_report",
+                "limits": {"max_usd": 5},
+                "reviewer_week": {
+                    "project_id": "00000000-0000-4000-8000-000000000001",
+                    "reviewer_flow_id": "00000000-0000-4000-8000-000000000002",
+                },
+            },
         )
-        execution = SimpleNamespace(id="exec-2")
+        execution = SimpleNamespace(
+            id="exec-2",
+            trigger_event_details={
+                "payload": {"window": {"to": "2025-02-10T00:00:00Z"}}
+            },
+        )
         with (
             patch(
                 "preloop.models.crud.crud_flow_execution.latest_with_result",
@@ -368,6 +380,10 @@ class TestSpendAndDelta:
             report = dr.finalize_for_execution(
                 object(), flow=flow, execution=execution, result={"status": "success"}
             )
+        assert report["reviewer_week"] == {
+            **flow.agent_config["reviewer_week"],
+            "as_of": "2025-02-10T00:00:00+00:00",
+        }
         assert latest.call_args.kwargs["exclude_execution_id"] == "exec-2"
         assert latest.call_args.kwargs["account_id"] == "acct-1"
         assert latest.call_args.kwargs["succeeded_only"] is True

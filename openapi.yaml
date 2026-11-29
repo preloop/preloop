@@ -13764,6 +13764,62 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/projects/{project_id}/reviewer-week:
+    get:
+      tags:
+      - Projects
+      summary: Get Reviewer Week
+      description: Compare two completed seven-day windows for one visible GitHub
+        project.
+      operationId: get_reviewer_week_api_v1_projects__project_id__reviewer_week_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Project Id
+      - name: reviewer_flow_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Reviewer Flow Id
+      - name: as_of
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive UTC cutoff.
+          title: As Of
+        description: Exclusive UTC cutoff.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewerWeek'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/projects/{project_id}:
     get:
       tags:
@@ -58765,6 +58821,333 @@ components:
       - effective_requests
       title: ReviewTimings
       description: Recorded durations in seconds; absent observations remain null.
+    ReviewerAttempt:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        status:
+          type: string
+          title: Status
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        first_confirmed_delivery_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Confirmed Delivery At
+        retry_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Retry Of
+        capture:
+          type: string
+          enum:
+          - captured
+          - absent
+          - unknown
+          title: Capture
+        queue_seconds:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Queue Seconds
+      type: object
+      required:
+      - id
+      - status
+      - created_at
+      - first_confirmed_delivery_at
+      - retry_of
+      - capture
+      - queue_seconds
+      title: ReviewerAttempt
+    ReviewerHead:
+      properties:
+        number:
+          type: integer
+          title: Number
+        head_sha:
+          type: string
+          title: Head Sha
+        eligibility:
+          type: string
+          enum:
+          - eligible
+          - unknown
+          title: Eligibility
+        trigger_matches:
+          type: integer
+          title: Trigger Matches
+        in_pr_ledger:
+          type: boolean
+          title: In Pr Ledger
+        trigger_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Trigger At
+        trigger_time_source:
+          anyOf:
+          - type: string
+            enum:
+            - webhook_received_at
+            - trigger_matched_at
+          - type: 'null'
+          title: Trigger Time Source
+        attempts:
+          items:
+            $ref: '#/components/schemas/ReviewerAttempt'
+          type: array
+          title: Attempts
+        state:
+          type: string
+          enum:
+          - delivered
+          - pending
+          - missed
+          - unknown
+          - unconfirmed
+          title: State
+        first_delivery_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Delivery At
+        delivery_time_source:
+          anyOf:
+          - type: string
+            enum:
+            - receipt_created_at
+            - platform_posted_at
+          - type: 'null'
+          title: Delivery Time Source
+        receipt_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Receipt Id
+        latency_seconds:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Latency Seconds
+      type: object
+      required:
+      - number
+      - head_sha
+      - eligibility
+      - trigger_matches
+      - in_pr_ledger
+      - trigger_at
+      - trigger_time_source
+      - attempts
+      - state
+      - first_delivery_at
+      - delivery_time_source
+      - receipt_id
+      - latency_seconds
+      title: ReviewerHead
+    ReviewerLatency:
+      properties:
+        median_seconds:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Median Seconds
+        measured_heads:
+          type: integer
+          title: Measured Heads
+      type: object
+      required:
+      - median_seconds
+      - measured_heads
+      title: ReviewerLatency
+    ReviewerRecommendation:
+      properties:
+        action:
+          type: string
+          enum:
+          - inspect_trigger_dispatch
+          - no_change
+          title: Action
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        number:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Number
+        head_sha:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Head Sha
+      type: object
+      required:
+      - action
+      title: ReviewerRecommendation
+    ReviewerSpend:
+      properties:
+        priced_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Priced Usd
+        provider_reported_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Provider Reported Usd
+        priced_requests:
+          type: integer
+          title: Priced Requests
+        requests:
+          type: integer
+          title: Requests
+        executions_with_prices:
+          type: integer
+          title: Executions With Prices
+        attributed_executions:
+          type: integer
+          title: Attributed Executions
+      type: object
+      required:
+      - priced_usd
+      - provider_reported_usd
+      - priced_requests
+      - requests
+      - executions_with_prices
+      - attributed_executions
+      title: ReviewerSpend
+    ReviewerWeek:
+      properties:
+        project_id:
+          type: string
+          format: uuid
+          title: Project Id
+        reviewer_flow_id:
+          type: string
+          format: uuid
+          title: Reviewer Flow Id
+        repository:
+          type: string
+          title: Repository
+        as_of:
+          type: string
+          format: date-time
+          title: As Of
+        current:
+          $ref: '#/components/schemas/ReviewerWindow'
+        previous:
+          $ref: '#/components/schemas/ReviewerWindow'
+        eligible_delivery_rate_change:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Eligible Delivery Rate Change
+          description: Current minus previous delivered fraction among observed eligible
+            heads. Null with an empty denominator.
+        recommendation:
+          $ref: '#/components/schemas/ReviewerRecommendation'
+      type: object
+      required:
+      - project_id
+      - reviewer_flow_id
+      - repository
+      - as_of
+      - current
+      - previous
+      - eligible_delivery_rate_change
+      - recommendation
+      title: ReviewerWeek
+    ReviewerWindow:
+      properties:
+        from:
+          type: string
+          format: date-time
+          title: From
+        to:
+          type: string
+          format: date-time
+          title: To
+        heads:
+          items:
+            $ref: '#/components/schemas/ReviewerHead'
+          type: array
+          title: Heads
+        eligibility_coverage:
+          type: string
+          enum:
+          - observed_only
+          - unknown
+          title: Eligibility Coverage
+        eligible_delivered_heads:
+          type: integer
+          title: Eligible Delivered Heads
+        eligible_heads:
+          type: integer
+          title: Eligible Heads
+        unknown_heads:
+          type: integer
+          title: Unknown Heads
+        missed_heads:
+          type: integer
+          title: Missed Heads
+        unconfirmed_heads:
+          type: integer
+          title: Unconfirmed Heads
+        pending_heads:
+          type: integer
+          title: Pending Heads
+        delivered_heads:
+          type: integer
+          title: Delivered Heads
+        unresolved_pr_numbers:
+          items:
+            type: string
+          type: array
+          title: Unresolved Pr Numbers
+        unattributed_executions:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Unattributed Executions
+        latency:
+          $ref: '#/components/schemas/ReviewerLatency'
+        cost:
+          $ref: '#/components/schemas/ReviewerSpend'
+      type: object
+      required:
+      - from
+      - to
+      - heads
+      - eligibility_coverage
+      - eligible_delivered_heads
+      - eligible_heads
+      - unknown_heads
+      - missed_heads
+      - unconfirmed_heads
+      - pending_heads
+      - delivered_heads
+      - unresolved_pr_numbers
+      - unattributed_executions
+      - latency
+      - cost
+      title: ReviewerWindow
     RollbackRequest:
       properties:
         preview_only:

@@ -518,3 +518,65 @@ runs the real deterministic orchestrator against PostgreSQL with fake forge,
 tracker and email transports. It exercises one-click reopening and labelled
 follow-up creation through the console API, and records the EE boundary for
 member relevance.
+
+## Weekly reviewer assessment
+
+Select a connected GitHub project and the flow that reviews its pull requests.
+Users with project, flow and cost read access can download two consecutive
+seven-day assessments. The endpoint reads local facts and makes zero model or
+forge calls. For example, with the instance URL, an API token and the two UUIDs
+in your environment, run:
+
+```sh
+curl --fail --get "$PRELOOP_URL/api/v1/projects/$PROJECT_ID/reviewer-week" \
+  -H "Authorization: Bearer $PRELOOP_TOKEN" \
+  --data-urlencode "reviewer_flow_id=$REVIEWER_FLOW_ID" \
+  --data-urlencode 'as_of=2025-02-10T00:00:00Z' > reviewer-week.json
+```
+
+Omit `as_of` to end at the current instant. Supply the same timezone-aware
+cutoff to revisit a window, or advance it by seven days for the follow-up.
+Both windows include their start and exclude their end. Each uses evidence up
+to its own close. Save the download to retain the exact result across data
+retention, ledger corrections or a repository rename.
+
+A flow editor can enable prospective evidence and a weekly download through
+the existing flow editor or `PUT /api/v1/flows/{flow_id}`. Merge these fields
+into the existing `agent_config`, preserving its other settings.
+
+- On the reviewer, set `weekly_assessment_project_id` to the confirmed project
+  UUID. Matching PR webhooks then record a compact trigger observation before
+  deduplication and dispatch. Platform-posted reviews record admission after
+  the additional provider binding checks. This captures eligible heads even
+  if dispatch never creates an execution.
+- On the Delivery Report flow, set `reviewer_week` to
+  `{"project_id":"<project UUID>","reviewer_flow_id":"<reviewer flow UUID>"}`.
+  Keep its weekly schedule. Each new report offers **Download weekly reviewer
+  assessment** in the console, pinned to the scheduler window end. The server
+  checks the reader's current permissions on download. The assessment also
+  works independently of the Delivery Report schedule.
+
+The JSON lists each observed PR number and full head SHA once per window.
+It preserves repeated trigger observations and separate execution attempts,
+including earlier attempts on the same head. A matched webhook, controller
+binding or recorded webhook execution establishes eligibility. An open or
+merge fact in the Delivery Report ledger alone leaves eligibility unknown.
+The ledger also supplies PRs refreshed during the week.
+A PR whose historical SHA cannot be recovered appears under
+`unresolved_pr_numbers`. Unseen webhook traffic has unknown coverage.
+
+| Report field | Interpretation |
+| --- | --- |
+| `eligible_delivered_heads / eligible_heads` | Confirmed coverage among observed eligible heads. An empty denominator has unknown coverage. |
+| `missed` | A matched head had no recorded execution at the cutoff. |
+| `pending` | An execution or platform publication was still open at the cutoff. |
+| `unconfirmed` | Execution ended without a matching destination receipt. A captured result alone leaves delivery unconfirmed. |
+| `latency_seconds` | Earliest retained webhook ingress (or observed trigger match) to first local receipt creation or platform confirmation. The report names both timestamp sources. A missing or reversed boundary yields null. |
+| `queue_seconds` | Execution creation to the controller's launch request, where both times are known. |
+| `cost` | USD prices on customer gateway requests for attributable attempts created in the window, including retries. Provider-reported charges are also broken out. Request and execution counts show price coverage. Missing prices remain null and recorded zero stays zero. |
+
+The service bounds each fact projection to 1,000 rows and the spend input to
+10,000 gateway requests per window. It refuses a comparison
+that would silently drop observed heads or attempts. Other forges, reconstruction
+of historical trigger decisions, non-gateway spend and automatic reviewer
+configuration changes are outside this first slice.

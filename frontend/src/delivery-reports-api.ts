@@ -152,7 +152,24 @@ export interface ReportSummary {
   assessments_skipped_for_budget?: boolean;
 }
 
+export interface ReviewerWeekReference {
+  project_id: string;
+  reviewer_flow_id: string;
+  as_of: string;
+}
+
+export function getReviewerWeek(ref: ReviewerWeekReference): Promise<unknown> {
+  const query = new URLSearchParams({
+    reviewer_flow_id: ref.reviewer_flow_id,
+    as_of: ref.as_of,
+  });
+  return getJson(
+    `${REST_API_PREFIX}/projects/${encodeURIComponent(ref.project_id)}/reviewer-week?${query}`
+  );
+}
+
 export interface DeliveryReportDocument {
+  reviewer_week?: ReviewerWeekReference;
   status?: string;
   reason?: string;
   window?: { from?: string | null; to?: string | null };

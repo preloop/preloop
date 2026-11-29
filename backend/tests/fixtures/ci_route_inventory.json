@@ -278,6 +278,7 @@
   "GET /api/v1/projects/{project_id}": "deny",
   "GET /api/v1/projects/{project_id}/pull-requests": "deny",
   "GET /api/v1/projects/{project_id}/readiness-policy": "deny",
+  "GET /api/v1/projects/{project_id}/reviewer-week": "deny",
   "GET /api/v1/retention/holds": "deny",
   "GET /api/v1/retention/purge-preview": "deny",
   "GET /api/v1/retention/settings": "deny",
