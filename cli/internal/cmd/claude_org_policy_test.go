@@ -261,6 +261,15 @@ func TestClaudeMCPSelectorsAndPluginOnlySurfaces(t *testing.T) {
 	}{
 		{"url deny", `{"deniedMcpServers":[{"serverUrl":"https://example.com/*"}]}`, MCPDef{URL: "https://example.com/mcp/v1"}, []string{orgDeny}, false},
 		{"other URL", `{"deniedMcpServers":[{"serverUrl":"https://example.com/*"}]}`, MCPDef{URL: "https://different.example.com/mcp/v1"}, nil, false},
+		{"host case and default port", `{"deniedMcpServers":[{"serverUrl":"HTTPS://EXAMPLE.COM.:443/*"}]}`, MCPDef{URL: "https://example.com/mcp"}, []string{orgDeny}, false},
+		{"case sensitive path", `{"deniedMcpServers":[{"serverUrl":"https://example.com/MCP/*"}]}`, MCPDef{URL: "https://example.com/mcp/v1"}, nil, false},
+		{"exact host default port only", `{"deniedMcpServers":[{"serverUrl":"*://example.com/*"}]}`, MCPDef{URL: "http://example.com:8080/mcp"}, nil, false},
+		{"exact host any port and path", `{"deniedMcpServers":[{"serverUrl":"*://example.com:*"}]}`, MCPDef{URL: "http://example.com:8080/mcp"}, []string{orgDeny}, false},
+		{"wildcard host any port", `{"deniedMcpServers":[{"serverUrl":"https://*.EXAMPLE.COM/*"}]}`, MCPDef{URL: "https://mcp.example.com.:8443/mcp"}, []string{orgDeny}, false},
+		{"variable URL deny", `{"deniedMcpServers":[{"serverUrl":"https://${HOST:-example.com}/*"}]}`, MCPDef{URL: "https://example.com/mcp"}, nil, true},
+		{"variable URL allow", `{"allowManagedMcpServersOnly":true,"allowedMcpServers":[{"serverUrl":"https://${HOST}/*"}]}`, MCPDef{URL: "https://example.com/mcp"}, nil, true},
+		{"variable command", `{"deniedMcpServers":[{"serverCommand":["${HOME}/bin/example"]}]}`, MCPDef{Command: "/home/example/bin/example"}, nil, true},
+		{"variable argument on both sides", `{"deniedMcpServers":[{"serverCommand":["example","${ARG}"]}]}`, MCPDef{Command: "example", Args: []string{"${ARG}"}}, nil, true},
 		{"command deny", `{"deniedMcpServers":[{"serverCommand":["example","fixture-private-arg"]}]}`, MCPDef{Command: "example", Args: []string{"fixture-private-arg"}}, []string{orgDeny}, false},
 		{"other args", `{"deniedMcpServers":[{"serverCommand":["example","fixture-private-arg"]}]}`, MCPDef{Command: "example", Args: []string{"other"}}, nil, false},
 		{"typed allow wins over name", `{"allowManagedMcpServersOnly":true,"allowedMcpServers":[{"serverName":"preloop"},{"serverUrl":"https://example.com/*"}]}`, MCPDef{URL: "https://other.example.com/mcp/v1"}, []string{orgMCP}, false},
@@ -286,6 +295,44 @@ func TestClaudeMCPSelectorsAndPluginOnlySurfaces(t *testing.T) {
 				if bytes.Contains(raw, []byte(secret)) || strings.Contains(w.String(), secret) {
 					t.Fatal("MCP selector escaped")
 				}
+			}
+		})
+	}
+}
+
+func TestClaudeOrgPolicyManagedHookPrecedence(t *testing.T) {
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	home := t.TempDir()
+	deps := inventoryTestDependencies(t, home)
+	managed, err := os.ReadFile(filepath.Join("testdata", "claude-org-policy", "managed-approvals.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeInventoryFixture(t, home, ".claude/settings.json", `{"disableAllHooks":true}`)
+	for _, tc := range []struct {
+		name, override         string
+		blocked, localExcluded bool
+	}{
+		{"user disables local hooks", `{}`, false, true},
+		{"managed false takes precedence", `{"disableAllHooks":false}`, false, false},
+		{"managed disables all hooks", `{"disableAllHooks":true}`, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := writeInventoryFixture(t, home, "managed-settings.json", string(managed))
+			file, err := filepath.EvalSymlinks(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeInventoryFixture(t, home, "managed-settings.d/10-lock.json", tc.override)
+			p := inspectClaudeOrgPolicy(home, deps, file)
+			if !p.effective.ManagedApproval || slices.Contains(p.Blocks, orgDisableHooks) != tc.blocked {
+				t.Fatalf("managed approval block mismatch: %v", p.Blocks)
+			}
+			scan := extensionScan{orgPolicy: p, home: home}
+			scan.add(inventoryExtension{Kind: "hook", ID: "PreToolUse", SourceKind: "local"})
+			if (scan.extensions[0].LoadState == excludedByOrg) != tc.localExcluded {
+				t.Fatal("incorrect load state for the user hook")
 			}
 		})
 	}

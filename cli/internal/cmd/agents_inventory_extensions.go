@@ -254,7 +254,7 @@ func (s *extensionScan) add(ext inventoryExtension) {
 	}
 	if s.orgPolicy != nil {
 		rules := &s.orgPolicy.effective
-		if ext.Kind == "hook" && (truePolicyFlag(rules.HooksOnly) || truePolicyFlag(rules.DisableHooks) || (ext.SourceKind == "local" && slices.Contains(rules.PluginOnly, "hooks"))) {
+		if ext.Kind == "hook" && (truePolicyFlag(rules.HooksOnly) || truePolicyFlag(rules.DisableHooks) || s.orgPolicy.userDisablesHooks || (ext.SourceKind == "local" && slices.Contains(rules.PluginOnly, "hooks"))) {
 			ext.LoadState = excludedByOrg
 		}
 	}

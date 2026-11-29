@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,17 +19,18 @@ import (
 // The report carries fixed vocabulary only. Fetched means a non-empty cache
 // was found and local routing does not disable it, never a live fetch probe.
 type claudeOrgPolicy struct {
-	Fetched          bool     `json:"fetched"`
-	CachedKeys       []string `json:"cached_keys"`
-	ManagedKeys      []string `json:"managed_keys,omitempty"`
-	Blocks           []string `json:"blocks"`
-	Incomplete       bool     `json:"incomplete,omitempty"`
-	remoteUnreadable bool
-	providerSelected bool
-	fileIncomplete   bool
-	observedPreloop  bool
-	preloopMCP       claudeMCPDecision
-	effective        claudePolicyRules
+	Fetched           bool     `json:"fetched"`
+	CachedKeys        []string `json:"cached_keys"`
+	ManagedKeys       []string `json:"managed_keys,omitempty"`
+	Blocks            []string `json:"blocks"`
+	Incomplete        bool     `json:"incomplete,omitempty"`
+	remoteUnreadable  bool
+	providerSelected  bool
+	userDisablesHooks bool
+	fileIncomplete    bool
+	observedPreloop   bool
+	preloopMCP        claudeMCPDecision
+	effective         claudePolicyRules
 }
 
 const (
@@ -65,6 +67,51 @@ type claudeMCPSelector struct {
 
 type claudeMCPDecision struct{ denied, unlisted, unknown bool }
 
+// Claude permits wildcards in the scheme, host, port and path of a selector.
+// A concrete hostname with an omitted port matches only the default port.
+var claudeURLSelector = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9+.-]*|\*)://(\[[^\]]+\]|[^:/?#@]+)(?::([0-9]+|\*))?([/?#].*)?$`)
+
+func matchClaudeServerURL(pattern, target string) (matched, unknown bool) {
+	if hasClaudeVariable(pattern) || hasClaudeVariable(target) {
+		return false, true
+	}
+	parts := claudeURLSelector.FindStringSubmatch(pattern)
+	u, err := url.Parse(target)
+	if len(parts) == 0 || err != nil || u.Hostname() == "" {
+		return false, true
+	}
+	if parts[1] != "*" && !strings.EqualFold(parts[1], u.Scheme) {
+		return false, false
+	}
+	hostname := strings.ToLower(strings.TrimSuffix(strings.Trim(parts[2], "[]"), "."))
+	if !globMatch(hostname, strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))) {
+		return false, false
+	}
+	defaultPort := ""
+	switch u.Scheme {
+	case "https":
+		defaultPort = "443"
+	case "http":
+		defaultPort = "80"
+	}
+	port := u.Port()
+	if port == "" {
+		port = defaultPort
+	}
+	wantPort := parts[3]
+	if wantPort == "" && !strings.Contains(hostname, "*") {
+		wantPort = defaultPort
+	}
+	if wantPort != "" && wantPort != "*" && port != wantPort {
+		return false, false
+	}
+	return parts[4] == "" || globMatch(parts[4], u.RequestURI()), false
+}
+
+// The scanner cannot reconstruct the pinned and live environments that Claude
+// uses for policy entries and configured servers respectively.
+func hasClaudeVariable(value string) bool { return strings.Contains(value, "${") }
+
 func matchClaudeMCPSelectors(selectors []claudeMCPSelector, name string, server MCPDef, allowlist bool) (matched, unknown bool) {
 	named, typed := false, false
 	for _, sel := range selectors {
@@ -73,18 +120,17 @@ func matchClaudeMCPSelectors(selectors []claudeMCPSelector, name string, server 
 			named = named || sel.Name == name
 		case sel.URL != "" && server.URL != "":
 			typed = true
-			if strings.Contains(server.URL, "${") {
-				unknown = true
-			} else if globMatch(sel.URL, server.URL) {
+			matched, partial := matchClaudeServerURL(sel.URL, server.URL)
+			if matched {
 				return true, false
 			}
+			unknown = unknown || partial
 		case len(sel.Command) > 0 && server.Command != "":
 			typed = true
-			if sel.Command[0] == server.Command && slices.Equal(sel.Command[1:], server.Args) {
-				return true, false
-			}
-			if strings.Contains(server.Command, "${") || slices.ContainsFunc(server.Args, func(s string) bool { return strings.Contains(s, "${") }) {
+			if slices.ContainsFunc(sel.Command, hasClaudeVariable) || hasClaudeVariable(server.Command) || slices.ContainsFunc(server.Args, hasClaudeVariable) {
 				unknown = true
+			} else if sel.Command[0] == server.Command && slices.Equal(sel.Command[1:], server.Args) {
+				return true, false
 			}
 		case server.Command == "" && server.URL == "" || sel.URL == "" && len(sel.Command) == 0:
 			unknown = true
@@ -251,7 +297,7 @@ func (p *claudeOrgPolicy) summarize() {
 	if truePolicyFlag(r.HooksOnly) && !r.ManagedApproval {
 		p.Blocks = append(p.Blocks, orgHooks)
 	}
-	if truePolicyFlag(r.DisableHooks) {
+	if truePolicyFlag(r.DisableHooks) || (p.userDisablesHooks && !r.ManagedApproval) {
 		p.Blocks = append(p.Blocks, orgDisableHooks)
 	}
 	if slices.Contains(r.PluginOnly, "hooks") && !r.ManagedApproval {
@@ -372,9 +418,7 @@ func inspectClaudeOrgPolicy(home string, deps inventoryProbeDependencies, manage
 		}
 		p.effective.Denied = append(remote.Denied, local.Denied...)
 	}
-	if user.DisableHooks {
-		p.effective.DisableHooks = &user.DisableHooks
-	}
+	p.userDisablesHooks = p.effective.DisableHooks == nil && user.DisableHooks
 	p.fileIncomplete = p.Incomplete
 	p.summarize()
 	return p
