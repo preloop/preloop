@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/spf13/cobra"
 	"github.com/zalando/go-keyring"
@@ -328,6 +329,9 @@ func TestMain(m *testing.M) {
 		return errAgentControlSidecarServiceUnsupported
 	}
 	runSidecarServiceManager = func(string, ...string) error { return nil }
+	// Update lifecycle tests supply their own installed package inventory.
+	reconcileRuntimePackages = func(*cobra.Command) error { return nil }
+	runtimeBundles = fstest.MapFS{}
 
 	// GitHub CLI CI sets this; GitLab OSS did not. Successful login posts
 	// /api/v1/events/batch unless telemetry is off, which fails hermetic

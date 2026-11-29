@@ -197,7 +197,7 @@ class OwnedSession {
   constructor(
     readonly key: string,
     private registrar: SessionRegistrar,
-    private cwd?: string,
+    readonly cwd?: string,
     private onLive?: LiveProgressListener,
     private onSessionStarted?: (id: string, cwd?: string) => void,
   ) {}
@@ -522,6 +522,9 @@ export function flowExecutionId(
  * Claude session id through the Agent SDK.
  */
 export class SessionManager {
+  // Idle native sessions handed over by the previous service process.
+  restored = new Map<string, string | null>();
+
   private sessions = new Map<string, OwnedSession>();
   private registrar: SessionRegistrar;
 
@@ -674,7 +677,7 @@ export class SessionManager {
       session = this.findBySessionId(resume);
     }
     if (!session) {
-      let cwd = params.cwd;
+      let cwd = (resume && this.restored.get(resume)) || params.cwd;
       if (params.spawnWorktree) {
         cwd = await createGitWorktree(
           cwd ?? this.config.workspace_root ?? process.cwd(),
@@ -690,6 +693,7 @@ export class SessionManager {
         params.onSessionStarted,
       );
     }
+    if (resume) this.restored.delete(resume);
     const timeoutMs = selectTurnTimeoutMs(
       this.config,
       params.metadata,
@@ -753,7 +757,10 @@ export class SessionManager {
       session.close();
       this.sessions.delete(session.key);
     }
-    return sessionId;
+    const idle = targetSessionId ?? this.restored.keys().next().value;
+    const released = sessionId ?? (idle && this.restored.has(idle) ? idle : undefined);
+    if (released) this.restored.delete(released);
+    return released;
   }
 
   /** Interrupt an owned session. Observed TUI sessions are not interruptible. */
@@ -782,9 +789,15 @@ export class SessionManager {
   }
 
   ownedSessionIds(): string[] {
-    return [...this.sessions.values()]
-      .filter((session) => session.isLive())
-      .flatMap((session) => session.sessionId ? [session.sessionId] : []);
+    return this.snapshot().map(([id]) => id);
+  }
+
+  snapshot(): [string, string | null][] {
+    const ids = new Map(this.restored);
+    for (const session of this.sessions.values()) {
+      if (session.isLive() && session.sessionId) ids.set(session.sessionId, session.cwd ?? null);
+    }
+    return [...ids];
   }
 
   stop(): void {

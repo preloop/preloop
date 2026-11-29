@@ -764,3 +764,17 @@ test("a new conversation does not take over an unrelated local terminal", async 
     assert.equal(takeovers, 0);
   } finally { sidecar.stop(); }
 });
+
+test("a handed-over thread resumes in its previous directory", async () => {
+  const { sidecar, state } = makeSidecar();
+  const { SessionManager } = await import("../dist/sessions.js");
+  sidecar.sessions = new SessionManager(baseConfig, sidecar.clientFactory);
+  sidecar.sessions.restored.set("thread-1", "/previous-workspace");
+  assert.deepEqual(sidecar.reachableSessionIds(), ["thread-1"]);
+  await sidecar.dispatch({type: "command", name: "send_message",
+    payload: {text: "follow up", session_source_id: "thread-1"}});
+  assert.equal(state.starts.length, 0);
+  assert.equal(state.resumes[0].id, "thread-1");
+  assert.equal(state.resumes[0].options.workingDirectory, "/previous-workspace");
+  sidecar.stop();
+});

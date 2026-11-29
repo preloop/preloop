@@ -38,14 +38,14 @@ PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 win
 all: build
 
 # Build for current platform
-build:
+build: runtime-packages
 	@echo "Building $(BINARY_NAME) $(VERSION)..."
 	@mkdir -p $(BUILD_DIR)
 	$(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_DIR)
 	@echo "Built: $(BUILD_DIR)/$(BINARY_NAME)"
 
 # Cross-compile for all platforms
-build-all:
+build-all: runtime-packages
 	@echo "Building $(BINARY_NAME) $(VERSION) for all platforms..."
 	@mkdir -p $(BUILD_DIR)
 	@for platform in $(PLATFORMS); do \
@@ -60,7 +60,7 @@ build-all:
 	@ls -la $(BUILD_DIR)/
 
 # Install to GOPATH/bin
-install:
+install: runtime-packages
 	@echo "Installing $(BINARY_NAME)..."
 	$(GOINSTALL) $(LDFLAGS) $(CMD_DIR)
 	@echo "Installed to $(shell go env GOPATH)/bin/$(BINARY_NAME)"
@@ -136,3 +136,7 @@ help:
 	@echo "  VERSION=$(VERSION)"
 	@echo "  COMMIT=$(COMMIT)"
 	@echo "  BUILD_DATE=$(BUILD_DATE)"
+
+.PHONY: runtime-packages
+runtime-packages:
+	node scripts/runtime-packages.mjs --bundle --incremental
