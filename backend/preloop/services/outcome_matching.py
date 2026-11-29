@@ -282,8 +282,10 @@ def match_tool_call(
             )
         db.commit()
         return written
-    except Exception:  # noqa: BLE001 - matching must never fail a call
-        logger.warning("Outcome matching failed for one tool call", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - matching must never fail a call
+        logger.warning(
+            "Outcome matching failed for one tool call: %s", type(exc).__name__
+        )
         try:
             db.rollback()
         except Exception:  # noqa: BLE001
@@ -440,8 +442,10 @@ def match_execution_finished_safely(db: Session, execution_id: Any) -> int:
         if written:
             db.commit()
         return written
-    except Exception:  # noqa: BLE001 - matching must never fail a run
-        logger.warning("Outcome matching failed for one flow run", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - matching must never fail a run
+        logger.warning(
+            "Outcome matching failed for one flow run: %s", type(exc).__name__
+        )
         try:
             db.rollback()
         except Exception:  # noqa: BLE001
@@ -567,8 +571,10 @@ def backfill_definition(
     try:
         with db.begin_nested():
             status, count = _backfill(db, snapshot, at)
-    except Exception:  # noqa: BLE001 - recorded as failed
-        logger.warning("Outcome backfill failed for one definition", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - recorded as failed
+        logger.warning(
+            "Outcome backfill failed for one definition: %s", type(exc).__name__
+        )
         status, count = "failed", None
     crud_outcome_definition.set_backfill(
         db, definition_id=snapshot.id, status=status, count=count, completed_at=at
@@ -584,8 +590,8 @@ def run_backfill(definition_id: Any) -> None:
     try:
         with get_session_factory()() as db:
             backfill_definition(db, definition_id)
-    except Exception:  # noqa: BLE001 - a background job must not raise
-        logger.warning("Outcome backfill job failed", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - a background job must not raise
+        logger.warning("Outcome backfill job failed: %s", type(exc).__name__)
 
 
 def _backfill(

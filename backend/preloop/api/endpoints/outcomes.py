@@ -62,7 +62,7 @@ _REFUSALS: dict[int | str, dict[str, Any]] = {
 
 def _refuse(code: str, message: str) -> HTTPException:
     return HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=422,
         detail={"code": code, "message": message},
     )
 
