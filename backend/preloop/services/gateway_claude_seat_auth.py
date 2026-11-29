@@ -27,7 +27,9 @@ This module turns such a bearer into a gateway identity:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
+import secrets
 import threading
 import time
 from collections import OrderedDict
@@ -93,8 +95,17 @@ def looks_like_seat_token(token: str) -> bool:
     return token.startswith(SEAT_TOKEN_PREFIX)
 
 
+#: Per-process key for :func:`token_digest`. The cache lives in one process,
+#: so a digest never needs to match across processes or restarts.
+_DIGEST_KEY = secrets.token_bytes(32)
+
+
 def token_digest(token: str) -> str:
-    """Return a SHA-256 digest used as cache key and log fingerprint.
+    """Return a keyed digest used as cache key and log fingerprint.
+
+    HMAC-SHA256 under a random per-process key: the cache and logs never hold
+    the token, and a digest cannot be checked against a guessed token
+    offline.
 
     Args:
         token: The seat token.
@@ -102,7 +113,7 @@ def token_digest(token: str) -> str:
     Returns:
         Hex digest of the token.
     """
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return hmac.new(_DIGEST_KEY, token.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def parse_profile(payload: Any) -> SeatProfile:

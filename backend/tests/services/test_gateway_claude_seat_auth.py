@@ -154,3 +154,11 @@ def test_hooks_block_matches_onboarding_commands():
         == '"/opt/preloop" agents permission-hook session --source claude-code'
     )
     assert hooks["UserPromptSubmit"] == hooks["SessionStart"]
+
+
+def test_token_digest_is_keyed():
+    import hashlib
+
+    digest = seat.token_digest("sk-ant-oat01-x")
+    assert digest == seat.token_digest("sk-ant-oat01-x")
+    assert digest != hashlib.sha256(b"sk-ant-oat01-x").hexdigest()
