@@ -1183,11 +1183,8 @@ jobs:
           chart="release-assets/preloop-${PACKAGE_VERSION}.tgz"
           test -f "$chart"
           printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GHCR_USER" --password-stdin
-          helm push "$chart" oci://ghcr.io/preloop/charts
           printf '%s' "$GHCR_TOKEN" | oras login ghcr.io -u "$GHCR_USER" --password-stdin
-          oras push ghcr.io/preloop/charts/preloop:artifacthub.io \
-            --config /dev/null:application/vnd.cncf.artifacthub.config.v1+yaml \
-            helm/artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml
+          bash scripts/publish-release-chart.sh "$PACKAGE_VERSION" "$chart"
 
       - name: Trigger charts index update
         if: success()
@@ -1196,10 +1193,11 @@ jobs:
         # template-injection).
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          CHARTS_TOKEN: ${{ secrets.CHARTS_REPO_TOKEN }}
         run: |
-          curl -sS -X POST \
+          curl --fail-with-body -sS -X POST \
             -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${{ secrets.CHARTS_REPO_TOKEN }}" \
+            -H "Authorization: Bearer ${CHARTS_TOKEN}" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             https://api.github.com/repos/preloop/helm-charts/dispatches \
             -d "{\"event_type\":\"preloop-release\",\"client_payload\":{\"tag\":\"${RELEASE_TAG}\"}}"
