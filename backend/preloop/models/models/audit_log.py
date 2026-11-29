@@ -53,7 +53,7 @@ class AuditLog(Base):
             "ix_audit_log_account_action_time",
             "account_id",
             "action",
-            text("timestamp DESC"),
+            "timestamp",
         ),
         # Chain status counts the unsealed tail on every Audit and Records
         # load (#1693). The tail is small; a partial index keeps that count

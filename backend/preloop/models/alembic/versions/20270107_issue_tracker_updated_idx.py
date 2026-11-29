@@ -12,8 +12,9 @@ tracker.
 The Pulse band counts an account's audit rows for a few actions in a time
 window. The only ``(account_id, action, ...)`` index puts ``status`` before
 ``timestamp``, so that read walked every row of the account and action.
-``ix_audit_log_account_action_time`` on ``(account_id, action, timestamp
-DESC)`` serves it as a range scan per action.
+``ix_audit_log_account_action_time`` on ``(account_id, action, timestamp)``
+serves it as a range scan per action. Ascending, so a read by account and
+action without an ORDER BY keeps returning rows in time order.
 
 Created CONCURRENTLY and IF NOT EXISTS, with an invalid leftover
 dropped first, as in ``20261031_code_tool_idx``.
@@ -38,7 +39,7 @@ INDEXES = (
     ),
     (
         "ix_audit_log_account_action_time",
-        'ON audit_log (account_id, action, "timestamp" DESC)',
+        'ON audit_log (account_id, action, "timestamp")',
     ),
 )
 
