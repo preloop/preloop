@@ -55,6 +55,8 @@ func writeManualFileHeader(out io.Writer, file manualFileChange, step *manualSte
 		// One line whatever its length: a path split by the CLI cannot be
 		// copied, and a line the terminal wraps takes no more rows.
 		fmt.Fprintf(out, "  Host:  probably %s\n", file.HostSource) //nolint:errcheck
+	} else if file.HostHint != "" {
+		writeWrapped(out, "  Host:  ", "         ", file.HostHint, width)
 	}
 	prepared := ""
 	if step.BundleSaved && file.Exists && file.full != nil {

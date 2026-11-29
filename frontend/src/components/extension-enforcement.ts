@@ -13,6 +13,8 @@ import {
   saveEnforcementPolicy,
   renderEnforcementPolicy,
   getOverlayRegistrations,
+  getDeliverySummary,
+  type DeliverySummary,
   type EnforcementPolicy,
   type EnforcementOptions,
   type Marketplace,
@@ -28,6 +30,11 @@ const options: Array<[keyof EnforcementOptions, string, string]> = [
     'Stops named marketplace plugins marked Unapproved; unknown plugins stay available.',
   ],
   [
+    'block_unapproved_mcp_servers',
+    'Block unapproved MCP servers',
+    'Claude Code does not start an MCP server marked Unapproved, matched by server name. A renamed server is not caught.',
+  ],
+  [
     'restrict_marketplaces',
     'Restrict marketplaces',
     'Only allowed sources remain available, including official sources you list explicitly.',
@@ -35,7 +42,7 @@ const options: Array<[keyof EnforcementOptions, string, string]> = [
   [
     'managed_hooks_only',
     'Managed hooks only',
-    'Blocks user and project hooks. Deploy and register the Preloop managed hook bundle first.',
+    'Blocks user and project hooks. Deploy the Preloop managed hook bundle first: a device without it is reported not delivered, because this would also switch off its Preloop approval hook.',
   ],
   [
     'block_user_project_skills',
@@ -51,6 +58,18 @@ const options: Array<[keyof EnforcementOptions, string, string]> = [
     'disable_sideload_flags',
     'Disable sideload flags',
     'Rejects --plugin-dir, --plugin-url, --agents and --mcp-config at startup.',
+  ],
+];
+const deliveryOptions: Array<[keyof EnforcementOptions, string, string]> = [
+  [
+    'deliver_to_devices',
+    'Deliver to devices',
+    'The Preloop runner and onboarding write the restrictions below into Claude Code managed settings on each device and report the result. Writing needs administrator rights on the device.',
+  ],
+  [
+    'deny_unapproved_at_runtime',
+    'Deny calls to unapproved extensions',
+    'The Preloop approval hook denies Skill calls to Unapproved skills and calls to Unapproved MCP servers, for every agent with the hook installed. When Preloop is unreachable the hook follows its existing fail-open or fail-closed setting.',
   ],
 ];
 const fields: Record<string, string[]> = {
@@ -73,6 +92,7 @@ export class ExtensionEnforcement extends LitElement {
   @property({ attribute: false }) registryLoader = getOverlayRegistrations;
   @property({ attribute: false }) saver = saveEnforcementPolicy;
   @property({ attribute: false }) renderer = renderEnforcementPolicy;
+  @property({ attribute: false }) deliveryLoader = getDeliverySummary;
   @property({ attribute: false }) downloader = downloadText;
   @property({ attribute: false }) copier = (text: string): Promise<void> =>
     navigator.clipboard.writeText(text);
@@ -85,11 +105,31 @@ export class ExtensionEnforcement extends LitElement {
   @state() private dirty = false;
   @state() private error = '';
   @state() private copied = false;
+  @state() private deliveries: DeliverySummary | null = null;
   static styles = css`
     :host {
       display: block;
       margin-top: 24px;
       font-size: var(--console-text-body);
+      scroll-margin-top: 16px;
+    }
+    h2 {
+      font-size: var(--console-text-section, 1.125rem);
+      margin: 0 0 4px;
+    }
+    .state {
+      margin: 0 0 12px;
+    }
+    .state strong {
+      font-weight: 600;
+    }
+    .delivery {
+      border-block: 1px solid var(--console-hairline);
+      padding: 8px 0;
+      margin-bottom: 8px;
+    }
+    .failed li {
+      font-size: var(--console-text-meta);
     }
     summary {
       cursor: pointer;
@@ -165,6 +205,90 @@ export class ExtensionEnforcement extends LitElement {
       this.copied = false;
     }
   }
+  protected updated(changed: PropertyValues): void {
+    if (changed.has('canManage') && this.canManage && !this.policy) {
+      void this.reload();
+    } else if (changed.has('approvalRevision') && this.policy) {
+      void this.loadDeliveries();
+    }
+  }
+  private async loadDeliveries(): Promise<void> {
+    try {
+      this.deliveries = await this.deliveryLoader();
+    } catch {
+      this.deliveries = null;
+    }
+  }
+  private async saveOnly(): Promise<void> {
+    if (!this.policy || this.busy || !this.canManage) return;
+    this.busy = true;
+    this.error = '';
+    try {
+      this.policy = await this.saver(this.policy);
+      this.dirty = false;
+    } catch (error) {
+      this.error =
+        error instanceof Error ? error.message : 'Unable to save policy';
+    } finally {
+      this.busy = false;
+    }
+    await this.loadDeliveries();
+    this.dispatchEvent(
+      new CustomEvent('enforcement-changed', { bubbles: true, composed: true })
+    );
+  }
+  /** Focus the delivery switch; used by the Enable link beside a row. */
+  focusEnable(): void {
+    this.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    (
+      this.renderRoot.querySelector(
+        '[data-delivery="deliver_to_devices"]'
+      ) as HTMLInputElement | null
+    )?.focus();
+  }
+  private stateLine(): TemplateResult {
+    const options = this.policy?.options;
+    const summary = this.deliveries;
+    if (!options) return html`<p class="state meta">Loading…</p>`;
+    const runtime = options.deny_unapproved_at_runtime
+      ? ' Calls to unapproved skills and MCP servers are denied by the Preloop hook.'
+      : '';
+    if (!options.deliver_to_devices) {
+      return html`<p class="state" data-state="off">
+        <strong>Off.</strong> Unapproved extensions are recorded but not blocked
+        on devices.${runtime}
+      </p>`;
+    }
+    if (!summary) {
+      return html`<p class="state" data-state="on">
+        <strong>On.</strong> Waiting for devices to report.${runtime}
+      </p>`;
+    }
+    return html`<p class="state" data-state="on">
+      <strong>On.</strong> Delivered to ${summary.delivered_current} of
+      ${summary.governed_devices}
+      devices${
+        summary.not_delivered
+          ? html`; <strong>not delivered on ${summary.not_delivered}</strong>`
+          : nothing
+      }${summary.stale ? html`; ${summary.stale} still hold an older revision` : nothing}.${runtime}
+    </p>`;
+  }
+  private failedDevices(): TemplateResult | typeof nothing {
+    const failed = (this.deliveries?.devices || []).filter(
+      (d) => d.state === 'not_delivered'
+    );
+    if (!failed.length) return nothing;
+    return html`<ul class="failed" aria-label="Devices without enforcement">
+      ${failed.map(
+        (d) =>
+          html`<li>
+            <code>${d.workstation_fingerprint.slice(0, 12)}</code>
+            (${d.platform}): ${d.reason}
+          </li>`
+      )}
+    </ul>`;
+  }
 
   private async load(event: Event): Promise<void> {
     if (
@@ -187,6 +311,7 @@ export class ExtensionEnforcement extends LitElement {
       ]);
       this.policy = policy;
       this.registrations = registrations;
+      void this.loadDeliveries();
       this.dirty = false;
       this.overlay = null;
       this.copied = false;
@@ -332,42 +457,19 @@ export class ExtensionEnforcement extends LitElement {
         r.manifest.app_id === 'claude-code-extensions' &&
         r.manifest.platform === this.platform
     );
-    return html`<details @toggle=${this.load}>
-      <summary>Enforcement</summary>
-      <p>
-        Review account restrictions before deploying them. Name denials do not
-        enforce content pins or version constraints. Export and registration do
-        not prove installation.
-      </p>
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
-      ${this.busy ? html`<p role="status">Loading…</p>` : nothing}
+    return html`<section aria-labelledby="enforcement-heading">
+      <h2 id="enforcement-heading">Enforcement</h2>
+      ${this.stateLine()}
       ${
         this.policy
-          ? html`<fieldset ?disabled=${this.busy}>
-              <label
-                >Platform
-                <select
-                  aria-label="Target platform"
-                  .value=${this.platform}
-                  @change=${(e: Event) => {
-                    this.platform = (e.target as HTMLSelectElement)
-                      .value as OverlayPlatform;
-                    this.overlay = null;
-                    this.copied = false;
-                  }}
-                >
-                  <option value="darwin">macOS</option>
-                  <option value="linux">Linux</option>
-                  <option value="windows">Windows</option>
-                </select></label
-              >
-              ${options.map(
+          ? html`<fieldset class="delivery" ?disabled=${this.busy}>
+              ${deliveryOptions.map(
                 ([key, name, consequence]) =>
                   html`<label
                       ><input
                         type="checkbox"
-                        data-option=${key}
-                        .checked=${this.policy!.options[key]}
+                        data-delivery=${key}
+                        .checked=${!!this.policy!.options[key]}
                         @change=${(e: Event) => {
                           this.policy = {
                             ...this.policy!,
@@ -382,122 +484,205 @@ export class ExtensionEnforcement extends LitElement {
                     >
                     <p class="consequence">${consequence}</p>`
               )}
-              <h3>Marketplaces</h3>
-              <p class="meta">
-                An empty allow-list would block every marketplace, including the
-                official one; the preview refuses it. Pattern sources cannot
-                register on devices.
-              </p>
-              ${this.policy.marketplaces.map((m, i) => this.marketplace(m, i))}
-              <div class="actions">
-                <button
-                  type="button"
-                  data-add
-                  ?disabled=${this.policy.marketplaces.length >= 50}
-                  @click=${() => {
-                    this.policy = {
-                      ...this.policy!,
-                      marketplaces: [
-                        ...this.policy!.marketplaces,
-                        {
-                          name: '',
-                          state: 'allowed',
-                          register: false,
-                          source: { source: 'github' },
-                        },
-                      ],
-                    };
-                    this.changed();
-                  }}
-                >
-                  Add marketplace
-                </button>
-                <button type="button" data-preview @click=${this.preview}>
-                  ${this.dirty ? 'Save and preview' : 'Preview'}
-                </button>
-                <button type="button" data-reload @click=${this.reload}>
-                  Reload saved policy (discard edits)
-                </button>
-              </div>
-              <p class="meta">
-                ${registered ? html`Last registered: <code>${registered.manifest.policy_revision_hash}</code> · ${registered.registered_at}` : 'No registered extension bundle for this platform.'}
-                ${this.overlay && registered && this.overlay.policy_revision_hash !== registered.manifest.policy_revision_hash ? html`<strong>Out of date</strong>` : nothing}
-              </p>
               ${
-                this.overlay
-                  ? html`<p>Target: <code>${this.overlay.target_path}</code></p>
-                      <p class="meta">
-                        Minimum supported Claude Code:
-                        ${this.overlay.minimum_claude_code_version}. Review
-                        existing managed sources before deployment.
-                      </p>
-                      <pre>${this.overlay.settings_json}</pre>
-                      ${
-                        this.overlay.omitted.length
-                          ? html`<p>Omitted restrictions</p>
-                              <ul>
-                                ${this.overlay.omitted.map((o) => html`<li>${o.key} ${o.subject || ''}: ${o.reason}</li>`)}
-                              </ul>`
-                          : nothing
-                      }
-                      <button
-                        type="button"
-                        data-download
-                        @click=${() => this.downloader('preloop-extension-overlay.json', `${JSON.stringify(this.overlay, null, 2)}\n`)}
-                      >
-                        Download renderer response
-                      </button>
-                      <label
-                        >Delivery recorded in manifest
-                        <select
-                          aria-label="Delivery channel"
-                          .value=${this.delivery}
-                          @change=${(e: Event) => {
-                            this.delivery = (
-                              e.target as HTMLSelectElement
-                            ).value;
-                          }}
-                        >
-                          <option value="endpoint_file">Endpoint file</option>
-                          <option value="vendor_console">
-                            Vendor console (unverified)
-                          </option>
-                        </select></label
-                      >
-                      <p>
-                        <code
-                          >preloop agents managed-config claude-code-extensions
-                          --from-file preloop-extension-overlay.json --output
-                          ./extension-bundle --platform ${this.platform}
-                          --delivery ${this.delivery} --dry-run</code
-                        >
-                      </p>
-                      <p class="meta">
-                        Remove --dry-run to export reviewed files. Registration
-                        requires a separate online export with --register.
-                      </p>
-                      <details>
-                        <summary>Vendor admin console (unverified)</summary>
-                        <p>
-                          Delivery is unverified for agents routed through
-                          Preloop with a non-default ANTHROPIC_BASE_URL. Prefer
-                          the endpoint file.
-                        </p>
-                        <p>
-                          Organization settings → Claude Code → Managed
-                          settings. This client-side control can be bypassed on
-                          an unmanaged device, caches for up to 24 hours, and is
-                          not delivered to cloud-provider sessions.
-                        </p>
-                        <button type="button" data-copy @click=${this.copy}>
-                          Copy for Claude admin console</button
-                        >${this.copied ? html`<span role="status"> Copied</span>` : nothing}
-                      </details> `
+                this.dirty
+                  ? html`<button
+                      type="button"
+                      data-save
+                      @click=${this.saveOnly}
+                    >
+                      Save enforcement
+                    </button>`
                   : nothing
               }
             </fieldset>`
           : nothing
       }
-    </details>`;
+      ${this.failedDevices()}
+      <details @toggle=${this.load}>
+        <summary>What is blocked, preview and manual export</summary>
+        <p>
+          Review account restrictions before deploying them. Name denials do not
+          enforce content pins or version constraints. Export and registration
+          do not prove installation.
+        </p>
+        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+        ${this.busy ? html`<p role="status">Loading…</p>` : nothing}
+        ${
+          this.policy
+            ? html`<fieldset ?disabled=${this.busy}>
+                <label
+                  >Platform
+                  <select
+                    aria-label="Target platform"
+                    .value=${this.platform}
+                    @change=${(e: Event) => {
+                      this.platform = (e.target as HTMLSelectElement)
+                        .value as OverlayPlatform;
+                      this.overlay = null;
+                      this.copied = false;
+                    }}
+                  >
+                    <option value="darwin">macOS</option>
+                    <option value="linux">Linux</option>
+                    <option value="windows">Windows</option>
+                  </select></label
+                >
+                ${options.map(
+                  ([key, name, consequence]) =>
+                    html`<label
+                        ><input
+                          type="checkbox"
+                          data-option=${key}
+                          .checked=${this.policy!.options[key]}
+                          @change=${(e: Event) => {
+                            this.policy = {
+                              ...this.policy!,
+                              options: {
+                                ...this.policy!.options,
+                                [key]: (e.target as HTMLInputElement).checked,
+                              },
+                            };
+                            this.changed();
+                          }}
+                        />${name}</label
+                      >
+                      <p class="consequence">${consequence}</p>`
+                )}
+                <h3>Marketplaces</h3>
+                <p class="meta">
+                  An empty allow-list would block every marketplace, including
+                  the official one; the preview refuses it. Pattern sources
+                  cannot register on devices.
+                </p>
+                ${this.policy.marketplaces.map((m, i) => this.marketplace(m, i))}
+                <div class="actions">
+                  <button
+                    type="button"
+                    data-add
+                    ?disabled=${this.policy.marketplaces.length >= 50}
+                    @click=${() => {
+                      this.policy = {
+                        ...this.policy!,
+                        marketplaces: [
+                          ...this.policy!.marketplaces,
+                          {
+                            name: '',
+                            state: 'allowed',
+                            register: false,
+                            source: { source: 'github' },
+                          },
+                        ],
+                      };
+                      this.changed();
+                    }}
+                  >
+                    Add marketplace
+                  </button>
+                  <button type="button" data-preview @click=${this.preview}>
+                    ${this.dirty ? 'Save and preview' : 'Preview'}
+                  </button>
+                  <button type="button" data-reload @click=${this.reload}>
+                    Reload saved policy (discard edits)
+                  </button>
+                </div>
+                <p class="meta">
+                  ${registered ? html`Last registered: <code>${registered.manifest.policy_revision_hash}</code> · ${registered.registered_at}` : 'No registered extension bundle for this platform.'}
+                  ${this.overlay && registered && this.overlay.policy_revision_hash !== registered.manifest.policy_revision_hash ? html`<strong>Out of date</strong>` : nothing}
+                </p>
+                ${
+                  this.overlay
+                    ? html`<p>
+                          Target: <code>${this.overlay.target_path}</code>
+                        </p>
+                        <p class="meta">
+                          Minimum supported Claude Code:
+                          ${this.overlay.minimum_claude_code_version}. Review
+                          existing managed sources before deployment.
+                        </p>
+                        <pre>${this.overlay.settings_json}</pre>
+                        ${
+                          this.overlay.omitted.length
+                            ? html`<p>Omitted restrictions</p>
+                                <ul>
+                                  ${this.overlay.omitted.map((o) => html`<li>${o.key} ${o.subject || ''}: ${o.reason}</li>`)}
+                                </ul>`
+                            : nothing
+                        }
+                        <button
+                          type="button"
+                          data-download
+                          @click=${() => this.downloader('preloop-extension-overlay.json', `${JSON.stringify(this.overlay, null, 2)}\n`)}
+                        >
+                          Download renderer response
+                        </button>
+                        <label
+                          >Delivery recorded in manifest
+                          <select
+                            aria-label="Delivery channel"
+                            .value=${this.delivery}
+                            @change=${(e: Event) => {
+                              this.delivery = (
+                                e.target as HTMLSelectElement
+                              ).value;
+                            }}
+                          >
+                            <option value="endpoint_file">Endpoint file</option>
+                            <option value="vendor_console">
+                              Vendor console (unverified)
+                            </option>
+                          </select></label
+                        >
+                        <p>
+                          <code
+                            >preloop agents managed-config
+                            claude-code-extensions --from-file
+                            preloop-extension-overlay.json --output
+                            ./extension-bundle --platform ${this.platform}
+                            --delivery ${this.delivery} --dry-run</code
+                          >
+                        </p>
+                        <p class="meta">
+                          Remove --dry-run to export reviewed files.
+                          Registration requires a separate online export with
+                          --register.
+                        </p>
+                        <h3>Claude Team or Enterprise organization</h3>
+                        <p class="meta">
+                          <strong>Unverified:</strong> not yet tested in a Team
+                          organization. Delivery is unverified for agents routed
+                          through Preloop with a non-default ANTHROPIC_BASE_URL.
+                          Prefer device delivery.
+                        </p>
+                        <ol>
+                          <li>
+                            Sign in to claude.ai as an organization owner.
+                          </li>
+                          <li>
+                            Open Admin settings → Claude Code → Managed
+                            settings.
+                          </li>
+                          <li>
+                            Paste the block below, merging it with any settings
+                            already there, and save.
+                          </li>
+                        </ol>
+                        <p class="meta">
+                          This client-side control can be bypassed on an
+                          unmanaged device, caches for up to 24 hours, and is
+                          not delivered to cloud-provider sessions.
+                        </p>
+                        <div>
+                          <button type="button" data-copy @click=${this.copy}>
+                            Copy for Claude admin console</button
+                          >${this.copied ? html`<span role="status"> Copied</span>` : nothing}
+                        </div> `
+                    : nothing
+                }
+              </fieldset>`
+            : nothing
+        }
+      </details>
+    </section>`;
   }
 }

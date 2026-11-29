@@ -43,6 +43,12 @@ VERIFIED_KEYS = {
         "boolean", REFERENCE + "#disableskillshellexecution"
     ),
     "disableSideloadFlags": VerifiedKey("boolean", REFERENCE + "#disablesideloadflags"),
+    # Proven 2026-11-29 in a container with Claude Code 2.1.332 from npm: a
+    # denied server never starts, is absent from `claude mcp list` and its
+    # tools answer "No such tool available"; other servers are unaffected.
+    "deniedMcpServers": VerifiedKey(
+        "array[{serverName}]", REFERENCE + "#deniedmcpservers", "2026-11-29"
+    ),
 }
 # File channel: https://code.claude.com/docs/en/managed-settings#split-a-file-based-policy-across-teams
 # Checked 2026-11-25: system managed-settings.d/*.json, alphabetical after main file.

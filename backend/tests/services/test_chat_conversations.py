@@ -853,6 +853,9 @@ async def test_conversation_read_failures_are_retried_or_explained(
     conversations.runtime_turn(
         f.db, row, turn=1, answer="Ready", finished=True, error=False
     )
+    # The turn observer becomes due five seconds after start. Park it so this
+    # case reads the follow-up, not an older watch that a slow start leaves due.
+    park(f)
     receipt = receive(f, text="Continue after the read")
     count = delivery.call_count
     error = (

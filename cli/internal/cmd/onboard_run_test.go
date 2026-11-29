@@ -6,6 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+
+	"github.com/preloop/preloop/cli/internal/api"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -93,6 +97,40 @@ func threeAgents() []AgentConfig {
 		{Name: "Claude Code", ConfigPath: "/tmp/synthetic/claude/settings.json", AuthState: string(agentAuthStateReady), RuntimeState: present},
 		{Name: "Codex CLI", ConfigPath: "/tmp/synthetic/codex/config.toml", AuthState: string(agentAuthStateReady), RuntimeState: present},
 		{Name: "Cursor", ConfigPath: "/tmp/synthetic/cursor/mcp.json", RuntimeState: present},
+	}
+}
+
+func TestReviewApprovalDestinationBeforeEnable(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"enforced":true,"destinations":[]}`, "No notification destination"},
+		{`{"enforced":true,"destinations":["Mobile push"]}`, "Mobile push"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != api.RESTPrefix+"/account/approval-readiness" {
+					http.NotFound(w, req)
+					return
+				}
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "c\n\n\ny\n\n\n\nn\n", false)
+			fake.run.client = api.NewClientWithToken(server.URL, "test-token")
+			if err := fake.run.execute(); err != nil {
+				t.Fatal(err)
+			}
+			before, after, ok := strings.Cut(fake.out.String(), "Approval hooks (tool calls")
+			if !ok || !strings.Contains(before, tc.want) || !strings.Contains(after, tc.want) {
+				t.Fatalf("missing destination at selection or review:\n%s", fake.out)
+			}
+			if strings.Contains(tc.body, "[]") {
+				for _, want := range []string{"Console", "Off: auto-approve (recorded)", "notification-preferences"} {
+					if !strings.Contains(strings.Join(strings.Fields(before), " "), want) {
+						t.Errorf("missing %q", want)
+					}
+				}
+			}
+		})
 	}
 }
 

@@ -15,7 +15,7 @@ cat > "$TEST_ROOT/bin/preloop" <<'CLI'
 printf '%s\n' "$*" >> "$PRELOOP_TEST_LOG"
 case "$*" in
   'agents discover --no-onboard-prompt') echo 'Found 1 AI agent(s):' ;;
-  'auth status') printf 'Authenticated\n  User: Jane Doe\n' ;;
+  'auth status') [ -z "${TEST_SIGNED_OUT:-}" ] || exit 1; printf 'Authenticated\n  User: Jane Doe\n' ;;
   *) echo changed > "$PRELOOP_TEST_HOME/unexpected-mutation" ;;
 esac
 CLI
@@ -55,6 +55,30 @@ for mode in closed pipe; do
   [ "$answer" = n ]
   echo "PASS default-yes prompt rejects $mode stdin"
 done
+# A build can inherit a terminal as stdin without owning a controlling tty.
+python3 - "$TEST_ROOT" <<'PYTEST'
+import os
+import pty
+import subprocess
+import sys
+
+root = sys.argv[1]
+master, slave = pty.openpty()
+try:
+    result = subprocess.run(
+        # A non-session-leader shell cannot acquire the inherited terminal
+        # on startup (some sh implementations reopen stdin).
+        [sys.executable, "-c", "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))",
+         "sh", root + "/run.sh", root], stdin=slave, capture_output=True,
+        start_new_session=True, timeout=10, check=True, text=True,
+        env={**os.environ, "TEST_SIGNED_OUT": "1"},
+    )
+finally:
+    os.close(slave)
+    os.close(master)
+assert "Onboarding skipped" in result.stdout, result.stdout
+assert not result.stderr, result.stderr
+PYTEST
 # An explicit opt-in still reaches the mutating command without /dev/tty.
 : > "$PRELOOP_TEST_LOG"
 PRELOOP_CONFIRM=1 sh "$TEST_ROOT/run.sh" "$TEST_ROOT" <&- > "$TEST_ROOT/output"

@@ -1124,6 +1124,7 @@ def _register_control_plane_routes(
 
     app.include_router(managed_bundle.router, prefix="/api/v1")
     app.include_router(extension_policy.router, prefix="/api/v1")
+    app.include_router(extension_policy.runner_router, prefix="/api/v1")
     from preloop.api.endpoints import account_health
 
     app.include_router(account_health.router, prefix="/api/v1")
@@ -1756,9 +1757,9 @@ def create_app() -> FastAPI:
         seen: set[int] = set()
         while cause is not None and id(cause) not in seen:
             if isinstance(cause, SQLAlchemyError):
-                if exc.status_code < 500 and isinstance(exc.detail, str):
-                    # Endpoints can translate a known constraint into a public conflict.
-                    # Detect driver/statement details even when prefixed with context.
+                if isinstance(exc.detail, str):
+                    # A fixed public message stays, including a 500. Redact when
+                    # the text still carries the driver, statement, or parameters.
                     private = (
                         getattr(cause, "statement", None),
                         str(getattr(cause, "orig", "") or ""),

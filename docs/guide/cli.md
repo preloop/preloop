@@ -274,13 +274,13 @@ are not classified as native reads by their names. Mutating and unknown
 native calls still escalate when the host has not allowed them. An outage
 still denies: reachable-service defaults do not change fail-closed availability.
 
-If a human approval has only email notifications, or no notification channel,
-the native hook returns immediately with a denial explaining how to find the
-request in **Console > Approvals** or pause the local gate. The tool has not
-run. The request remains available in the console until decided or expired;
-retrying the tool is a new permission check. The Approvals page shows a warning
-with the affected request, including after expiry. Configure mobile or chat
-notifications before depending on interactive approvals.
+When a native call needs human approval, the hook waits for a decision in
+**Console > Approvals**, including when email is the only notification channel
+or no channel is configured. Approve the pending request before the hook
+deadline to let that call proceed. A decline or timeout denies the call.
+A retry starts a new permission check. The Approvals page shows a delivery
+warning for these requests, including after expiry. To hear about future
+requests outside the console, configure a notification destination.
 
 ### Console lifecycle and local recovery
 

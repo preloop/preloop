@@ -2007,6 +2007,249 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/extension-policy/{agent_kind}/device-overlay:
+    get:
+      tags:
+      - Extension enforcement
+      summary: Device Overlay
+      description: 'Tell a governed device what to hold at the managed overlay path.
+
+
+        Any member''s device may ask: the bytes are what Claude Code on that device
+
+        will read anyway. ``remove`` only removes a file the device itself wrote;
+
+        ``keep`` leaves whatever is there, because today''s policy cannot be
+
+        delivered automatically (for example header-bearing marketplace sources,
+
+        which can carry secrets, or a policy the renderer refuses).'
+      operationId: device_overlay_api_v1_agents_extension_policy__agent_kind__device_overlay_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          const: claude_code
+          type: string
+          title: Agent Kind
+      - name: platform
+        in: query
+        required: true
+        schema:
+          enum:
+          - darwin
+          - linux
+          - windows
+          type: string
+          title: Platform
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceOverlay'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/extension-policy/{agent_kind}/deliveries:
+    post:
+      tags:
+      - Extension enforcement
+      summary: Report Delivery
+      description: 'Record an administrator''s manual sync on a device.
+
+
+        This report is self-asserted by an administrator. Resident runners report
+
+        through ``/runners/{runner_id}/extension-enforcement/deliveries``, which
+
+        binds the report to the runner''s own device.'
+      operationId: report_delivery_api_v1_agents_extension_policy__agent_kind__deliveries_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          const: claude_code
+          type: string
+          title: Agent Kind
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryReport'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceDelivery'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    get:
+      tags:
+      - Extension enforcement
+      summary: Delivery Summary
+      description: Count devices holding today's overlay, an older one, or none.
+      operationId: delivery_summary_api_v1_agents_extension_policy__agent_kind__deliveries_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          const: claude_code
+          type: string
+          title: Agent Kind
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliverySummary'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/extension-policy/status:
+    post:
+      tags:
+      - Extension enforcement
+      summary: Extension Statuses
+      description: 'Say, for each identity, whether it is blocked, will be, or why
+        not.
+
+
+        Overlay hashes are rendered once per request, and only when a Claude Code
+
+        identity needs them.'
+      operationId: extension_statuses_api_v1_agents_extension_policy_status_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              items:
+                $ref: '#/components/schemas/preloop__schemas__extension_policy__ExtensionIdentity'
+              type: array
+              maxItems: 200
+              title: Identities
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/ExtensionEnforcement'
+                type: array
+                title: Response Extension Statuses Api V1 Agents Extension Policy
+                  Status Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/runners/{runner_id}/extension-enforcement/deliveries:
+    post:
+      tags:
+      - Runner discovery
+      summary: Report Runner Delivery
+      description: Record a runner's result for its own device only.
+      operationId: report_runner_delivery_api_v1_runners__runner_id__extension_enforcement_deliveries_post
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runner Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryReport'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceDelivery'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/operator/accounts/{account_id}/health:
     get:
       tags:
@@ -13752,6 +13995,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProjectDiscovery'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/projects/{project_id}/reviewer-week:
+    get:
+      tags:
+      - Projects
+      summary: Get Reviewer Week
+      description: Compare two completed seven-day windows for one visible GitHub
+        project.
+      operationId: get_reviewer_week_api_v1_projects__project_id__reviewer_week_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Project Id
+      - name: reviewer_flow_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Reviewer Flow Id
+      - name: as_of
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive UTC cutoff.
+          title: As Of
+        description: Exclusive UTC cutoff.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewerWeek'
         '422':
           description: Validation Error
           content:
@@ -37583,7 +37882,7 @@ components:
       properties:
         extensions:
           items:
-            $ref: '#/components/schemas/ExtensionIdentity'
+            $ref: '#/components/schemas/preloop__schemas__discovered_extension__ExtensionIdentity'
           type: array
           maxItems: 500
           minItems: 1
@@ -39375,6 +39674,14 @@ components:
         pinned:
           type: boolean
           title: Pinned
+        scopes:
+          items:
+            type: string
+            enum:
+            - user
+            - project
+          type: array
+          title: Scopes
       type: object
       required:
       - content_hash
@@ -40914,6 +41221,53 @@ components:
       - description
       title: DeliveryPreview
       description: Describe how the next line will reach the selected session.
+    DeliveryReport:
+      properties:
+        workstation_fingerprint:
+          type: string
+          maxLength: 128
+          minLength: 8
+          title: Workstation Fingerprint
+        platform:
+          type: string
+          enum:
+          - darwin
+          - linux
+          - windows
+          title: Platform
+        state:
+          type: string
+          enum:
+          - delivered
+          - not_delivered
+          - removed
+          title: State
+        policy_revision_hash:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Policy Revision Hash
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Reason
+        target_path:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Target Path
+      additionalProperties: false
+      type: object
+      required:
+      - workstation_fingerprint
+      - platform
+      - state
+      title: DeliveryReport
+      description: A device's result after applying a ``DeviceOverlay``.
     DeliveryReportActionRequest:
       properties:
         kind:
@@ -41555,6 +41909,40 @@ components:
       type: object
       title: DeliveryReportWindow
       description: The period a run covered, as the run recorded it.
+    DeliverySummary:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+        devices:
+          items:
+            $ref: '#/components/schemas/DeviceDelivery'
+          type: array
+          title: Devices
+        delivered_current:
+          type: integer
+          title: Delivered Current
+        not_delivered:
+          type: integer
+          title: Not Delivered
+        stale:
+          type: integer
+          title: Stale
+        governed_devices:
+          type: integer
+          title: Governed Devices
+      additionalProperties: false
+      type: object
+      required:
+      - enabled
+      - devices
+      - delivered_current
+      - not_delivered
+      - stale
+      - governed_devices
+      title: DeliverySummary
+      description: Account-wide delivery counts for the Extensions and Compliance
+        views.
     DeploymentVerificationRequest:
       properties:
         merge_sha:
@@ -41704,6 +42092,116 @@ components:
         Default is ``deny`` (fail closed). Set ``allow`` to skip the timed-out
 
         rule and continue evaluation.'
+    DeviceDelivery:
+      properties:
+        workstation_fingerprint:
+          type: string
+          maxLength: 128
+          minLength: 8
+          title: Workstation Fingerprint
+        platform:
+          type: string
+          enum:
+          - darwin
+          - linux
+          - windows
+          title: Platform
+        state:
+          type: string
+          enum:
+          - delivered
+          - not_delivered
+          - removed
+          title: State
+        policy_revision_hash:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Policy Revision Hash
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Reason
+        target_path:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Target Path
+        reported_at:
+          type: string
+          format: date-time
+          title: Reported At
+        current:
+          type: boolean
+          title: Current
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - workstation_fingerprint
+      - platform
+      - state
+      - reported_at
+      title: DeviceDelivery
+      description: A stored report, marked current when it matches today's rendered
+        bytes.
+    DeviceOverlay:
+      properties:
+        action:
+          type: string
+          enum:
+          - write
+          - remove
+          - keep
+          title: Action
+        platform:
+          type: string
+          enum:
+          - darwin
+          - linux
+          - windows
+          title: Platform
+        target_path:
+          type: string
+          title: Target Path
+        settings_json:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Settings Json
+        policy_revision_hash:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Policy Revision Hash
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      - platform
+      - target_path
+      title: DeviceOverlay
+      description: 'What a governed device should hold at the overlay target.
+
+
+        ``action`` is ``write`` with exact bytes; ``remove`` when delivery is off
+
+        or nothing is left to enforce (a device removes only a file it wrote
+
+        itself); or ``keep`` when today''s
+
+        policy cannot be delivered automatically, leaving the file in place.
+
+        ``reason`` explains ``remove`` and ``keep``.'
     DiscoveredAgentCandidateList:
       properties:
         items:
@@ -42442,6 +42940,18 @@ components:
         disable_sideload_flags:
           type: boolean
           title: Disable Sideload Flags
+          default: false
+        block_unapproved_mcp_servers:
+          type: boolean
+          title: Block Unapproved Mcp Servers
+          default: false
+        deliver_to_devices:
+          type: boolean
+          title: Deliver To Devices
+          default: false
+        deny_unapproved_at_runtime:
+          type: boolean
+          title: Deny Unapproved At Runtime
           default: false
       additionalProperties: false
       type: object
@@ -44308,6 +44818,56 @@ components:
       type: object
       title: ExtensionDetails
       description: Bounded descriptive metadata; bodies and command strings are forbidden.
+    ExtensionEnforcement:
+      properties:
+        agent_kind:
+          type: string
+          title: Agent Kind
+        extension_kind:
+          type: string
+          title: Extension Kind
+        extension_id:
+          type: string
+          title: Extension Id
+        approval_state:
+          type: string
+          title: Approval State
+        status:
+          type: string
+          enum:
+          - blocked
+          - runtime_denied
+          - will_block
+          - cannot_block
+          - n_a
+          title: Status
+        mechanism:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Mechanism
+        blocked_devices:
+          type: integer
+          title: Blocked Devices
+          default: 0
+        total_devices:
+          type: integer
+          title: Total Devices
+          default: 0
+        reason:
+          type: string
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - agent_kind
+      - extension_kind
+      - extension_id
+      - approval_state
+      - status
+      - reason
+      title: ExtensionEnforcement
+      description: How one extension identity is, or would be, stopped.
     ExtensionHookCommand:
       properties:
         executable:
@@ -44361,33 +44921,6 @@ components:
       - commands
       title: ExtensionHookMatcher
       description: One matcher and the commands bound to it.
-    ExtensionIdentity:
-      properties:
-        agent_kind:
-          type: string
-          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
-          title: Agent Kind
-        extension_kind:
-          type: string
-          enum:
-          - plugin
-          - skill
-          - hook
-          - command
-          - mcp_server
-          title: Extension Kind
-        extension_id:
-          type: string
-          pattern: ^[^\x00-\x1f\x7f/\\]{1,128}$
-          title: Extension Id
-      additionalProperties: false
-      type: object
-      required:
-      - agent_kind
-      - extension_kind
-      - extension_id
-      title: ExtensionIdentity
-      description: Natural key for one account-wide extension decision.
     ExtensionMetadata:
       properties:
         kind:
@@ -58794,6 +59327,339 @@ components:
       - effective_requests
       title: ReviewTimings
       description: Recorded durations in seconds; absent observations remain null.
+    ReviewerAttempt:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        status:
+          type: string
+          title: Status
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        first_confirmed_delivery_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Confirmed Delivery At
+        retry_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Retry Of
+        capture:
+          type: string
+          enum:
+          - captured
+          - absent
+          - unknown
+          title: Capture
+        queue_seconds:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Queue Seconds
+      type: object
+      required:
+      - id
+      - status
+      - created_at
+      - first_confirmed_delivery_at
+      - retry_of
+      - capture
+      - queue_seconds
+      title: ReviewerAttempt
+    ReviewerHead:
+      properties:
+        number:
+          type: integer
+          title: Number
+        head_sha:
+          type: string
+          title: Head Sha
+        eligibility:
+          type: string
+          enum:
+          - eligible
+          - unknown
+          title: Eligibility
+        trigger_matches:
+          type: integer
+          title: Trigger Matches
+        in_pr_ledger:
+          type: boolean
+          title: In Pr Ledger
+        trigger_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Trigger At
+        trigger_time_source:
+          anyOf:
+          - type: string
+            enum:
+            - webhook_received_at
+            - trigger_matched_at
+          - type: 'null'
+          title: Trigger Time Source
+        attempts:
+          items:
+            $ref: '#/components/schemas/ReviewerAttempt'
+          type: array
+          title: Attempts
+        state:
+          type: string
+          enum:
+          - delivered
+          - pending
+          - missed
+          - unknown
+          - unconfirmed
+          title: State
+        first_delivery_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Delivery At
+        delivery_time_source:
+          anyOf:
+          - type: string
+            enum:
+            - receipt_created_at
+            - platform_posted_at
+          - type: 'null'
+          title: Delivery Time Source
+        receipt_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Receipt Id
+        latency_seconds:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Latency Seconds
+      type: object
+      required:
+      - number
+      - head_sha
+      - eligibility
+      - trigger_matches
+      - in_pr_ledger
+      - trigger_at
+      - trigger_time_source
+      - attempts
+      - state
+      - first_delivery_at
+      - delivery_time_source
+      - receipt_id
+      - latency_seconds
+      title: ReviewerHead
+    ReviewerLatency:
+      properties:
+        median_seconds:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Median Seconds
+        measured_heads:
+          type: integer
+          title: Measured Heads
+      type: object
+      required:
+      - median_seconds
+      - measured_heads
+      title: ReviewerLatency
+    ReviewerRecommendation:
+      properties:
+        action:
+          type: string
+          enum:
+          - inspect_trigger_dispatch
+          - no_change
+          title: Action
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        number:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Number
+        head_sha:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Head Sha
+      type: object
+      required:
+      - action
+      title: ReviewerRecommendation
+    ReviewerSpend:
+      properties:
+        priced_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Priced Usd
+        provider_reported_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Provider Reported Usd
+        priced_requests:
+          type: integer
+          title: Priced Requests
+        requests:
+          type: integer
+          title: Requests
+        executions_with_prices:
+          type: integer
+          title: Executions With Prices
+        attributed_executions:
+          type: integer
+          title: Attributed Executions
+      type: object
+      required:
+      - priced_usd
+      - provider_reported_usd
+      - priced_requests
+      - requests
+      - executions_with_prices
+      - attributed_executions
+      title: ReviewerSpend
+    ReviewerWeek:
+      properties:
+        project_id:
+          type: string
+          format: uuid
+          title: Project Id
+        reviewer_flow_id:
+          type: string
+          format: uuid
+          title: Reviewer Flow Id
+        repository:
+          type: string
+          title: Repository
+        as_of:
+          type: string
+          format: date-time
+          title: As Of
+        current:
+          $ref: '#/components/schemas/ReviewerWindow'
+        previous:
+          $ref: '#/components/schemas/ReviewerWindow'
+        eligible_delivery_rate_change:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Eligible Delivery Rate Change
+          description: Current minus previous delivered fraction among observed eligible
+            heads. Null with an empty denominator.
+        recommendation:
+          $ref: '#/components/schemas/ReviewerRecommendation'
+      type: object
+      required:
+      - project_id
+      - reviewer_flow_id
+      - repository
+      - as_of
+      - current
+      - previous
+      - eligible_delivery_rate_change
+      - recommendation
+      title: ReviewerWeek
+    ReviewerWindow:
+      properties:
+        from:
+          type: string
+          format: date-time
+          title: From
+        history_from:
+          type: string
+          format: date-time
+          title: History From
+          description: Earliest earlier attempt or trigger considered for these heads.
+        to:
+          type: string
+          format: date-time
+          title: To
+        heads:
+          items:
+            $ref: '#/components/schemas/ReviewerHead'
+          type: array
+          title: Heads
+        eligibility_coverage:
+          type: string
+          enum:
+          - observed_only
+          - unknown
+          title: Eligibility Coverage
+        eligible_delivered_heads:
+          type: integer
+          title: Eligible Delivered Heads
+        eligible_heads:
+          type: integer
+          title: Eligible Heads
+        unknown_heads:
+          type: integer
+          title: Unknown Heads
+        missed_heads:
+          type: integer
+          title: Missed Heads
+        unconfirmed_heads:
+          type: integer
+          title: Unconfirmed Heads
+        pending_heads:
+          type: integer
+          title: Pending Heads
+        delivered_heads:
+          type: integer
+          title: Delivered Heads
+        unresolved_pr_numbers:
+          items:
+            type: string
+          type: array
+          title: Unresolved Pr Numbers
+        unattributed_executions:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Unattributed Executions
+        latency:
+          $ref: '#/components/schemas/ReviewerLatency'
+        cost:
+          $ref: '#/components/schemas/ReviewerSpend'
+      type: object
+      required:
+      - from
+      - history_from
+      - to
+      - heads
+      - eligibility_coverage
+      - eligible_delivered_heads
+      - eligible_heads
+      - unknown_heads
+      - missed_heads
+      - unconfirmed_heads
+      - pending_heads
+      - delivered_heads
+      - unresolved_pr_numbers
+      - unattributed_executions
+      - latency
+      - cost
+      title: ReviewerWindow
     RollbackRequest:
       properties:
         preview_only:
@@ -68804,6 +69670,61 @@ components:
       - inspection
       title: ReviewIntegrity
       description: Result binding and evidence floor for a read-only review.
+    preloop__schemas__discovered_extension__ExtensionIdentity:
+      properties:
+        agent_kind:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          title: Agent Kind
+        extension_kind:
+          type: string
+          enum:
+          - plugin
+          - skill
+          - hook
+          - command
+          - mcp_server
+          title: Extension Kind
+        extension_id:
+          type: string
+          pattern: ^[^\x00-\x1f\x7f/\\]{1,128}$
+          title: Extension Id
+      additionalProperties: false
+      type: object
+      required:
+      - agent_kind
+      - extension_kind
+      - extension_id
+      title: ExtensionIdentity
+      description: Natural key for one account-wide extension decision.
+    preloop__schemas__extension_policy__ExtensionIdentity:
+      properties:
+        agent_kind:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          title: Agent Kind
+        extension_kind:
+          type: string
+          enum:
+          - plugin
+          - skill
+          - hook
+          - command
+          - mcp_server
+          title: Extension Kind
+        extension_id:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Extension Id
+      additionalProperties: false
+      type: object
+      required:
+      - agent_kind
+      - extension_kind
+      - extension_id
+      title: ExtensionIdentity
+      description: One decision key to explain.
   securitySchemes:
     bearerAuth:
       type: http

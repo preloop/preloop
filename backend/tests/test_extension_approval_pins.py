@@ -201,6 +201,38 @@ def test_status_requires_null_hash() -> None:
         )
 
 
+def test_content_hash_scopes_across_device_locations(client: TestClient) -> None:
+    """Identical hook names keep each content hash's distinct installation scopes."""
+    payload = report(
+        [
+            extension(
+                kind="hook",
+                id="SessionStart",
+                event="SessionStart",
+                count=1,
+                scope="user",
+                content_hash=H1,
+            ),
+            extension(
+                kind="hook",
+                id="SessionStart",
+                event="SessionStart",
+                count=1,
+                scope="project",
+                project_ref_hash=H3,
+                content_hash=H2,
+            ),
+        ]
+    )
+    response = client.post(REPORTS, json=payload)
+    assert response.status_code == 202, response.text
+    row = client.get(EXTENSIONS, params={"group": "extension"}).json()["items"][0]
+    assert {b["content_hash"]: b["scopes"] for b in row["content_hashes"]} == {
+        H1: ["user"],
+        H2: ["project"],
+    }
+
+
 def test_http_pinned_states_and_repin(client: TestClient) -> None:
     """protects=acceptance 6: pins {h1}, devices h1/h2/null read approved,
     content_changed, content_unverified, and pinning h2 approves it on the next
@@ -235,13 +267,26 @@ def test_http_pinned_states_and_repin(client: TestClient) -> None:
     grouped = client.get(EXTENSIONS, params={"group": "extension"}).json()["items"][0]
     assert grouped["pin_count"] == 1
     assert grouped["content_hashes"] == [
-        {"content_hash": H1, "status": "ok", "device_count": 1, "pinned": True},
-        {"content_hash": H2, "status": "ok", "device_count": 1, "pinned": False},
+        {
+            "content_hash": H1,
+            "status": "ok",
+            "device_count": 1,
+            "pinned": True,
+            "scopes": ["user"],
+        },
+        {
+            "content_hash": H2,
+            "status": "ok",
+            "device_count": 1,
+            "pinned": False,
+            "scopes": ["user"],
+        },
         {
             "content_hash": None,
             "status": "too_large",
             "device_count": 1,
             "pinned": False,
+            "scopes": ["user"],
         },
     ]
 

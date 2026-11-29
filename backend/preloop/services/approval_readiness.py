@@ -8,6 +8,7 @@ from preloop.models import models
 from preloop.models.crud import approval_readiness as crud_readiness
 from preloop.models.crud import crud_approval_workflow
 from preloop.schemas.approval_readiness import ApprovalReadiness
+from preloop.services.approval_workflow_service import new_native_approval_workflow
 from preloop.services.approval_window import resolve_approval_window
 from preloop.services.event_webhooks.approval_shim import resolve_webhook_target
 from preloop.services.external_approval import uses_external_link
@@ -73,6 +74,7 @@ def describe_readiness(
     agent_id: UUID | None = None,
     owner_id: UUID | None = None,
     pending: bool = False,
+    fallback_user_id: UUID | None = None,
 ) -> ApprovalReadiness:
     """Describe configured destinations, not a guarantee that delivery succeeds."""
     result = ApprovalReadiness()
@@ -82,9 +84,11 @@ def describe_readiness(
             if pending
             else "No approval workflow is configured. Choose a workflow and recipients before running. The first request otherwise creates a workflow for its requester."
         )
-        return result
+        if pending or fallback_user_id is None:
+            return result
+        workflow = new_native_approval_workflow(str(account.id), fallback_user_id)
     result.workflow_name = workflow.name
-    result.workflow_id = str(workflow.id)
+    result.workflow_id = str(workflow.id) if workflow.id else None
     # create_and_notify passes the workflow timeout as requested_seconds.
     result.timeout_seconds = resolve_approval_window(
         requested_seconds=workflow.timeout_seconds, account=account
@@ -192,7 +196,7 @@ def native_delivery_warning(
     """Describe a native approval with no mobile, chat or external destination.
 
     Email alone is not an interactive approver. Leave the request in the
-    console, but return guidance immediately instead of holding the editor.
+    console and record notification guidance alongside the pending request.
     """
     from preloop.models.crud import crud_account
     from preloop.models.db.session import get_session_factory
@@ -216,6 +220,5 @@ def native_delivery_warning(
                 if "Email" in readiness.destinations
                 else "No notification channel is available. "
             )
-            + "Review the request in Preloop Console > Approvals, or run "
-            "`preloop agents pause` to temporarily turn off the local gate."
+            + "Review the pending request in Preloop Console > Approvals."
         )

@@ -65,6 +65,7 @@ async function mount(
     loader?: (filters: ExtensionFilters) => Promise<ExtensionPage>;
     accessLoader?: ExtensionInventory['accessLoader'];
     updater?: ExtensionInventory['updater'];
+    statusLoader?: ExtensionInventory['statusLoader'];
   } = {}
 ): Promise<ExtensionInventory> {
   const element = await fixture<ExtensionInventory>(
@@ -73,6 +74,7 @@ async function mount(
       .loader=${options.loader ?? (async () => options.page ?? (options.device ? devicePage() : aggregatePage()))}
       .accessLoader=${options.accessLoader ?? (async () => ({ view: true, manage: options.manage ?? false }))}
       .updater=${options.updater ?? (async () => {})}
+      .statusLoader=${options.statusLoader ?? (async () => Promise.reject(new Error('no status')))}
     ></extension-inventory>`
   );
   await waitUntil(() => !!element.shadowRoot?.querySelector('.footer'));
@@ -229,7 +231,7 @@ describe('extension inventory', () => {
               .querySelector('th.approval-heading details.how')!
               .hasAttribute(name),
         };
-        expect(how.textContent).to.contain('does not disable or block');
+        expect(how.textContent).to.contain('cannot be blocked and why');
         expect(how.textContent).to.contain('does not check versions');
         expect(how.textContent).to.contain(
           'does not show what an agent loaded'
@@ -780,13 +782,27 @@ describe('extension inventory notices', () => {
     expect(copied).to.deep.equal(['preloop agents extensions --project .']);
   });
 
-  it('explains Unapproved where it is set, with a link to Enforcement', async () => {
+  it('replaces the record-only notice with the real enforcement state', async () => {
     const page = aggregatePage();
+    const asked: string[] = [];
     const element = await mount({
       manage: true,
       page,
       updater: async (_row, state) => {
         page.items[0].approval_state = state;
+      },
+      statusLoader: async (identities) => {
+        asked.push(...identities.map((i) => i.extension_id));
+        return identities.map((i) => ({
+          ...i,
+          approval_state: 'unapproved',
+          status: 'will_block' as const,
+          mechanism: 'Claude Code managed settings (enabledPlugins)',
+          blocked_devices: 0,
+          total_devices: 3,
+          reason:
+            'Will be blocked when enforcement is enabled: turn on Deliver to devices.',
+        }));
       },
     });
     const root = element.shadowRoot!;
@@ -796,13 +812,48 @@ describe('extension inventory notices', () => {
     };
     select.value = 'unapproved';
     select.dispatchEvent(new CustomEvent('sl-change'));
-    await waitUntil(() => root.querySelector('.unapproved-hint'));
-    const hint = root.querySelector('.unapproved-hint')!;
-    expect(hint.textContent).to.contain('does not disable or block');
-    expect(hint.querySelector('a')!.getAttribute('href')).to.equal(
-      '#extension-enforcement'
-    );
-    expect(root.querySelector('#extension-enforcement')).to.exist;
+    await waitUntil(() => root.querySelector('[data-enforcement]'));
+    const hint = root.querySelector('[data-enforcement]')!;
+    expect(hint.getAttribute('data-enforcement')).to.equal('will_block');
+    expect(hint.textContent).to.contain('Will be blocked when enforcement');
+    expect(hint.textContent).not.to.contain('record only');
+    expect(hint.textContent).not.to.contain('Agents page');
+    const link = hint.querySelector('a')!;
+    expect(link.textContent).to.equal('Enable');
+    expect(link.getAttribute('href')).to.equal('#extension-enforcement');
+    expect(asked.length).to.equal(1);
+    // The Enforcement section heads the view instead of trailing the list.
+    const enforcement = root.querySelector('#extension-enforcement')!;
+    expect(
+      enforcement.compareDocumentPosition(root.querySelector('table')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.greaterThan(0);
+  });
+
+  it('shows blocked device counts and points scoped views to the account view', async () => {
+    const page = devicePage();
+    page.items[0].approval_state = 'unapproved';
+    const element = await mount({
+      device: true,
+      manage: true,
+      page,
+      statusLoader: async (identities) =>
+        identities.map((i) => ({
+          ...i,
+          approval_state: 'unapproved',
+          status: 'will_block' as const,
+          mechanism: null,
+          blocked_devices: 0,
+          total_devices: 1,
+          reason: 'Will be blocked when enforcement is enabled.',
+        })),
+    });
+    const root = element.shadowRoot!;
+    await waitUntil(() => root.querySelector('[data-enforcement] a'));
+    expect(
+      root.querySelector('[data-enforcement] a')!.getAttribute('href')
+    ).to.equal('/console/agents?section=extensions');
+    expect(root.querySelector('#extension-enforcement')).to.equal(null);
   });
 
   it('shows a table skeleton while the first page loads', async () => {

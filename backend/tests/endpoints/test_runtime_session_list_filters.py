@@ -503,6 +503,11 @@ def test_list_query_bounds_opening_prompt_reads(
     [
         (500, "error", "Internal server error"),
         (
+            500,
+            "Could not verify the GitHub App installation. Please try again.",
+            "Could not verify the GitHub App installation. Please try again.",
+        ),
+        (
             409,
             "User is already a member of this team",
             "User is already a member of this team",
