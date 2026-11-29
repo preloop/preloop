@@ -226,7 +226,9 @@ func TestExtensionTreeHashEnvelopePrivacy(t *testing.T) {
 }
 
 // protects=hashing stays cheap at the bound; fails_when=500 files totalling
-// 16 MiB take 500 ms or more; no_claim=timing is from this runner only.
+// 16 MiB take 500 ms or more, or 2s on Windows; no_claim=timing is from this
+// runner only. Hosted Windows runners have passed 500 ms by a few tens of
+// milliseconds with no hashing change.
 func TestExtensionTreeHashBenchmark(t *testing.T) {
 	home := t.TempDir()
 	chunk := strings.Repeat("x", extensionHashByteLimit/extensionHashFileLimit)
@@ -240,7 +242,11 @@ func TestExtensionTreeHashBenchmark(t *testing.T) {
 	if status != contentHashOK {
 		t.Fatalf("status %s", status)
 	}
-	if elapsed >= 500*time.Millisecond {
-		t.Fatalf("hashing took %s, budget 500ms", elapsed)
+	budget := 500 * time.Millisecond
+	if runtime.GOOS == "windows" {
+		budget = 2 * time.Second
+	}
+	if elapsed >= budget {
+		t.Fatalf("hashing took %s, budget %s", elapsed, budget)
 	}
 }

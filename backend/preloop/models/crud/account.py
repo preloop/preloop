@@ -276,7 +276,7 @@ class CRUDAccount(CRUDBase[Account]):
             .join(memberships, memberships.c.person_id == Person.id)
             .where(
                 Account.created < created_before,
-                Account.parent_account_id.is_(None),
+                Account.hierarchy_depth == 0,
                 Account.stripe_customer_id.is_(None),
                 Account.is_superuser.is_(False),
                 members.c.n == 1,

@@ -78,6 +78,38 @@ def mock_openai_client():
         yield mock_client
 
 
+def restore_rbac_switch(snapshot: tuple[bool, str | None]) -> None:
+    """Put the RBAC switch back to a snapshot taken before a test.
+
+    Args:
+        snapshot: The ``settings.disable_rbac`` value and the
+            ``DISABLE_RBAC`` environment value (``None`` when unset).
+    """
+    from preloop.config import settings
+
+    flag, env = snapshot
+    settings.disable_rbac = flag
+    if env is None:
+        os.environ.pop("DISABLE_RBAC", None)
+    else:
+        os.environ["DISABLE_RBAC"] = env
+
+
+@pytest.fixture(autouse=True)
+def isolate_rbac_switch() -> Generator[None, None, None]:
+    """Stop one test's RBAC toggle from leaking into the next test.
+
+    ``settings`` is a process-wide singleton. A test that assigns
+    ``settings.disable_rbac`` directly (rather than through monkeypatch)
+    otherwise changes enforcement for every later test on the worker.
+    """
+    from preloop.config import settings
+
+    snapshot = (settings.disable_rbac, os.environ.get("DISABLE_RBAC"))
+    yield
+    restore_rbac_switch(snapshot)
+
+
 @pytest.fixture(autouse=True)
 def reset_ci_auth_pass_through_cache():
     """Isolate the process-wide credential pass-through cache across tests."""

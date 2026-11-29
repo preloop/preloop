@@ -19,6 +19,7 @@ from preloop.models.crud import crud_account, crud_api_key, crud_user
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.audit_log import AuditLog
+from preloop.models.models.hierarchy import place_under
 from preloop.models.models.user import User
 from preloop.services import rate_limit
 from preloop.services import unverified_signup_cleanup as cleanup
@@ -161,6 +162,21 @@ def test_young_signup_is_kept(
     db_session: Session, register: Any, operator_account: str
 ) -> None:
     user = register(age=timedelta(days=2))
+
+    _run(db_session)
+
+    assert _exists(db_session, user.account_id)
+
+
+def test_subaccount_is_kept(
+    db_session: Session, register: Any, operator_account: str
+) -> None:
+    """Only root accounts are sign-ups; a subaccount belongs to its tree."""
+    user = register()
+    account = crud_account.get(db_session, id=user.account_id)
+    parent = crud_account.get(db_session, id=uuid.UUID(operator_account))
+    place_under(account, parent)
+    db_session.flush()
 
     _run(db_session)
 
