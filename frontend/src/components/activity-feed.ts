@@ -1309,6 +1309,8 @@ export class ActivityFeed extends LitElement {
   @property({ type: Array }) budgetPolicies: FeedContext['budgetPolicies'] = [];
   /** Skips the audit fetch in tests and in previews. */
   @property({ type: Boolean }) autoload = true;
+  /** The card title; the Overview calls its bounded copy "Recent activity". */
+  @property() heading = 'Activity';
   /** Overview trades one bounded speculative slice for one fewer round trip. */
   @property({ type: Boolean }) parallelHistory = false;
   /**
@@ -2337,7 +2339,7 @@ export class ActivityFeed extends LitElement {
     return html`
       <sl-card class="content-card">
         <div slot="header" class="card-head">
-          <span class="title">Activity</span>
+          <span class="title">${this.heading}</span>
           ${
             this.connected
               ? html`<span class="live"

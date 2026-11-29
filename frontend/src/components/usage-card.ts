@@ -181,6 +181,14 @@ export class UsageCard extends LitElement {
         width: 100%;
       }
 
+      /* A parent that gives the host a height (the Overview pairs Usage
+         with Failures and denials in one row) gets a card that fills it,
+         so the two halves end on the same line. */
+      .content-card,
+      .content-card::part(base) {
+        height: 100%;
+      }
+
       .content-card::part(base) {
         border: 1px solid var(--sl-color-neutral-200);
         border-radius: var(--sl-border-radius-medium);

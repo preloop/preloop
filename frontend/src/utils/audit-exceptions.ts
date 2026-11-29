@@ -26,8 +26,8 @@ export interface ExceptionAuditGroup {
 }
 
 /**
- * The outcomes the card lists. A gateway `error` is not here: the Gateway
- * failures card next to this one already lists those requests.
+ * The outcomes the card lists. A gateway `error` is not here: the card
+ * counts those in its footer and links to the gateway activity page.
  */
 export const EXCEPTION_OUTCOMES = [
   'failed',

@@ -522,6 +522,19 @@ describe('DashboardView', () => {
           return json(gatewaySearchResponse);
         }
 
+        if (url.startsWith('/api/v1/audit-logs/pulse')) {
+          return json({
+            window: '1h',
+            bucket_seconds: 120,
+            start: '2026-01-01T00:00:00Z',
+            end: '2026-01-01T01:00:00Z',
+            buckets: [],
+            markers: [],
+            events_total: 0,
+            failures_total: 0,
+          });
+        }
+
         if (url.startsWith('/api/v1/audit-logs/overview')) {
           if (auditCountGate) {
             await auditCountGate;
@@ -732,7 +745,7 @@ describe('DashboardView', () => {
     };
     const element = await mountDashboard();
     await waitUntil(
-      () => element.shadowRoot?.querySelector('.exceptions-card') != null,
+      () => element.shadowRoot?.querySelector('.exception-row') != null,
       'failures card did not render'
     );
     const card = element.shadowRoot!.querySelector('.exceptions-card')!;
@@ -740,7 +753,11 @@ describe('DashboardView', () => {
     expect(text).to.contain('Failures and denials');
     expect(text).to.contain('reviewer-bot · update_pull_request');
     expect(text).to.contain('×2');
-    expect(text).to.contain('HTTP 422');
+    // The detail is one hover away, not a second line under every row.
+    const titles = [...card.querySelectorAll('.exception-subject')].map(
+      (link) => link.getAttribute('title') || ''
+    );
+    expect(titles.some((title) => title.includes('HTTP 422'))).to.be.true;
     expect(text).to.not.match(/\ballow\b/i);
     const badges = [...card.querySelectorAll('sl-badge')];
     expect(badges.map((b) => b.textContent!.trim())).to.deep.equal(['Failed']);
@@ -859,7 +876,7 @@ describe('DashboardView', () => {
     expect(updatedAt?.textContent || '').to.not.contain('Loading');
   });
 
-  it('hides exception cards when there is nothing actionable to show', async () => {
+  it('states a healthy line instead of an empty failures card', async () => {
     gatewaySearchResponse = {
       ...gatewaySearchResponse,
       items: [],
@@ -881,7 +898,11 @@ describe('DashboardView', () => {
 
     const content = element.shadowRoot?.textContent || '';
     expect(content).to.not.contain('Gateway failures needing attention');
-    expect(content).to.not.contain('Failures and denials');
+    const card = element.shadowRoot!.querySelector('.exceptions-card')!;
+    const text = card.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('No failures or denials');
+    expect(card.querySelector('.exception-row')).to.not.exist;
+    expect(text).to.not.contain('See all in Audit');
   });
 
   it('shows usage first with the global budgets under it', async () => {
@@ -2123,49 +2144,38 @@ describe('DashboardView', () => {
     });
 
     for (const width of [1280, 1440, 1920]) {
-      it(`keeps the Inventory under the Gateway at ${width}px`, async () => {
+      it(`lays the Overview out in aligned rows at ${width}px`, async () => {
         await setViewport({ width, height: 900 });
         try {
           meSuperuser = true;
           const element = await mountLoaded();
           const root = element.shadowRoot!;
-          const inventory = () =>
-            root.querySelector('inventory-card') as HTMLElement;
-          const original = inventory();
-          const side = root.querySelector('.side-column') as HTMLElement;
-          // Prod's Activity feed is far taller than the Gateway card. A
-          // spanning column that tall stretched row 1 and opened a gap
-          // above the Inventory, then pushed it below the column in Map.
-          side.style.minHeight = '2400px';
-          const gateway = root.querySelector('.main-column')!
-            .firstElementChild as HTMLElement;
-          // The card is the table, always: the map opens full screen.
-          expect(inventory().shadowRoot!.querySelector('[data-inventory-view]'))
-            .to.not.exist;
-          const check = async (view: 'table') => {
-            await (inventory() as any).updateComplete;
-            await element.updateComplete;
-            await new Promise((r) => requestAnimationFrame(r));
-            const g = gateway.getBoundingClientRect();
-            const inv = inventory().getBoundingClientRect();
-            const s = side.getBoundingClientRect();
-            const gap = inv.top - g.bottom;
-            expect(gap, `${view}: gap under Gateway`).to.be.within(0, 32);
-            expect(inv.right, `${view}: left of the side column`).to.be.at.most(
-              s.left
-            );
-            expect(inv.top, `${view}: beside the side column`).to.be.below(
-              s.bottom
-            );
-            expect(inventory(), 'the card was not recreated').to.equal(
-              original
-            );
-          };
-          await check('table');
+          await new Promise((r) => requestAnimationFrame(r));
+          const box = (selector: string) =>
+            (
+              root.querySelector(selector) as HTMLElement
+            ).getBoundingClientRect();
+          const pulse = box('pulse-band');
+          const gateway = box('.main-column');
+          const usage = box('usage-card');
+          const failures = box('.exceptions-card');
+          const inventory = box('inventory-card');
+          const feed = box('activity-feed');
+
+          // Pulse, Gateway and Inventory span the row; Usage and Failures
+          // split it in two equal halves that start and end together.
+          expect(pulse.width).to.be.closeTo(gateway.width, 1);
+          expect(inventory.width).to.be.closeTo(gateway.width, 1);
+          expect(usage.width).to.be.closeTo(failures.width, 1);
+          expect(usage.top).to.be.closeTo(failures.top, 1);
+          expect(usage.bottom).to.be.closeTo(failures.bottom, 1);
+          expect(pulse.bottom).to.be.at.most(gateway.top);
+          expect(gateway.bottom).to.be.at.most(usage.top);
+          expect(usage.bottom).to.be.at.most(inventory.top);
+          expect(inventory.bottom).to.be.at.most(feed.top);
+          // The feed is bounded: it does not grow with its rows.
+          expect(feed.height).to.be.below(520);
         } finally {
-          for (const key of Object.keys(localStorage))
-            if (key.startsWith('preloop:inventory:view:'))
-              localStorage.removeItem(key);
           await setViewport({ width: 800, height: 600 });
         }
       });
@@ -2384,7 +2394,11 @@ describe('DashboardView', () => {
       ) as HTMLElement;
 
       expect(inventory.closest('.inventory-stack'), 'Inventory area').to.exist;
-      expect(feed.closest('.side-column'), 'Activity column').to.exist;
+      expect(feed.closest('.side-column'), 'no Activity column').to.not.exist;
+      expect(feed.getAttribute('heading')).to.equal('Recent activity');
+      expect(feed.getBoundingClientRect().top).to.be.greaterThan(
+        inventory.getBoundingClientRect().top
+      );
       expect(gateway.getBoundingClientRect().top).to.be.lessThan(
         inventory.getBoundingClientRect().top
       );
@@ -3435,51 +3449,6 @@ describe('DashboardView', () => {
       expect(feed.executions[0].id).to.equal('execution-1');
       expect(feed.agents[0].display_name).to.equal('Ops Agent');
       expect(feed.budgetPolicies.length).to.equal(3);
-    });
-
-    it('scrolls the side column with the page on a wide viewport', async () => {
-      await setViewport({ width: 1440, height: 900 });
-      try {
-        const element = await mountLoaded();
-        const side = element.shadowRoot?.querySelector(
-          '.side-column'
-        ) as HTMLElement;
-        const feed = element.shadowRoot?.querySelector(
-          'activity-feed'
-        ) as HTMLElement & { updateComplete: Promise<unknown> };
-        await feed.updateComplete;
-        const column = getComputedStyle(side);
-        // A sticky, viewport-capped rail hid Activity under Usage and did
-        // not move with the page scroll.
-        expect(column.position).to.equal('static');
-        expect(column.maxHeight).to.equal('none');
-        expect(column.overflowY).to.equal('visible');
-        const list = feed.shadowRoot?.querySelector('.rows') as HTMLElement;
-        expect(getComputedStyle(list).maxHeight).to.equal('none');
-      } finally {
-        await setViewport({ width: 800, height: 600 });
-      }
-    });
-
-    it('keeps Activity in the page scroll on a short wide window', async () => {
-      // 1280x720 at 110% zoom, the window where a rail used to clip the feed.
-      await setViewport({ width: 1164, height: 655 });
-      try {
-        const element = await mountLoaded();
-        const side = element.shadowRoot?.querySelector(
-          '.side-column'
-        ) as HTMLElement;
-        const feed = element.shadowRoot?.querySelector(
-          'activity-feed'
-        ) as HTMLElement & { updateComplete: Promise<unknown> };
-        await feed.updateComplete;
-        expect(getComputedStyle(side).position).to.equal('static');
-        expect(getComputedStyle(side).maxHeight).to.equal('none');
-        const list = feed.shadowRoot?.querySelector('.rows') as HTMLElement;
-        expect(getComputedStyle(list).maxHeight).to.equal('none');
-      } finally {
-        await setViewport({ width: 800, height: 600 });
-      }
     });
 
     it('ages the Updated label instead of freezing it at "just now"', async () => {

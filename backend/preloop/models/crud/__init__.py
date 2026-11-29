@@ -101,6 +101,7 @@ from .attention_dismissal import (
 from . import audit_outbox as crud_audit_outbox
 from . import delivery_report_policy as crud_delivery_report_policy
 from .audit_log import CRUDAuditLog
+from .audit_pulse import crud_audit_pulse
 from .base import CRUDBase
 from .budget import (
     CRUDBudgetPolicy,
@@ -471,6 +472,7 @@ __all__ = [
     "crud_sso_replay_guard",
     "crud_api_usage",
     "crud_audit_log",
+    "crud_audit_pulse",
     "crud_audit_outbox",
     "crud_comment",
     "crud_ai_model",

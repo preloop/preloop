@@ -347,6 +347,53 @@ describe('AuditView', () => {
     localStorage.clear();
   });
 
+  it('narrows the timeline to a pulse slice and clears it as a chip', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '?since=2026-11-29T10:02:00.000Z&until=2026-11-29T10:04:00.000Z&outcome=failed'
+    );
+    const requested: string[] = [];
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('/api/v1/audit-logs/grouped?')) requested.push(url);
+      return new Response(
+        url.startsWith('/api/v1/audit-logs/grouped?')
+          ? JSON.stringify({ groups: [], total: 0 })
+          : '[]',
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    const element = document.createElement('audit-view') as AuditView;
+    document.body.appendChild(element);
+    await waitUntil(() => requested.length > 0, 'no timeline request');
+    const first = new URL(requested[0], window.location.origin).searchParams;
+    expect(first.get('start_date')).to.equal('2026-11-29T10:02:00.000Z');
+    expect(first.get('end_date')).to.equal('2026-11-29T10:04:00.000Z');
+    expect(first.getAll('outcome')).to.deep.equal(['failed']);
+    await element.updateComplete;
+    const chip = element.shadowRoot!.querySelector('.slice-chip');
+    expect(chip, 'slice chip').to.exist;
+    chip!.dispatchEvent(new CustomEvent('sl-remove'));
+    await waitUntil(() => requested.length > 1, 'no second request');
+    const second = new URL(requested[1], window.location.origin).searchParams;
+    expect(second.get('start_date')).to.equal(null);
+    expect(new URLSearchParams(window.location.search).get('since')).to.equal(
+      null
+    );
+    element.remove();
+    window.history.replaceState(null, '', window.location.pathname);
+  });
+
+  it('ignores a malformed or empty pulse slice', async () => {
+    const { validInstant } = await import('./audit-view');
+    expect(validInstant('not a time')).to.equal('');
+    expect(validInstant(null)).to.equal('');
+    expect(validInstant('2026-11-29T10:02:00Z')).to.equal(
+      '2026-11-29T10:02:00.000Z'
+    );
+  });
+
   it('opens a linked page at its size and keeps paging in the URL', async () => {
     window.history.replaceState(null, '', '?page=2&size=50');
     const requested: string[] = [];

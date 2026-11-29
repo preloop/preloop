@@ -12564,6 +12564,61 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/audit-logs/pulse:
+    get:
+      tags:
+      - Audit Logs
+      summary: Events and failures per time bucket for the Overview pulse band
+      description: 'Bucketed audit counts and first-seen sources for one window.
+
+
+        One request answers both histograms: every bucket carries the events
+
+        and the failed or denied events in it, on the same axis. ``markers``
+
+        name the agents, devices, flows and error types that first appear in
+
+        the window, with the bucket they appear in. Everything is scoped to the
+
+        caller''s account and needs ``view_audit_logs``, like the Audit page.'
+      operationId: get_audit_pulse_api_v1_audit_logs_pulse_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: window
+        in: query
+        required: false
+        schema:
+          enum:
+          - 10m
+          - 1h
+          - 1d
+          - 7d
+          type: string
+          description: 10m, 1h, 1d or 7d
+          default: 1h
+          title: Window
+        description: 10m, 1h, 1d or 7d
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPulseResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/audit-logs/stats:
     get:
       tags:
@@ -35816,6 +35871,113 @@ components:
       title: AuditOverviewResponse
       description: Everything the console Overview reads from the audit trail, in
         one call.
+    AuditPulseBucket:
+      properties:
+        start:
+          type: string
+          format: date-time
+          title: Start
+          description: Bucket start (UTC)
+        events:
+          type: integer
+          title: Events
+          description: Audit events in the bucket
+        failures:
+          type: integer
+          title: Failures
+          description: Failed or denied events in the bucket
+      type: object
+      required:
+      - start
+      - events
+      - failures
+      title: AuditPulseBucket
+      description: One bar pair of the pulse band.
+    AuditPulseMarker:
+      properties:
+        kind:
+          type: string
+          enum:
+          - agent
+          - device
+          - flow
+          - error_type
+          title: Kind
+        key:
+          type: string
+          title: Key
+          description: Agent or flow id, hostname, or error code
+        label:
+          type: string
+          title: Label
+        first_seen:
+          type: string
+          format: date-time
+          title: First Seen
+        bucket:
+          type: integer
+          title: Bucket
+          description: Index of the bucket it first appears in
+      type: object
+      required:
+      - kind
+      - key
+      - label
+      - first_seen
+      - bucket
+      title: AuditPulseMarker
+      description: A source seen for the first time in the window.
+    AuditPulseResponse:
+      properties:
+        window:
+          type: string
+          enum:
+          - 10m
+          - 1h
+          - 1d
+          - 7d
+          title: Window
+        bucket_seconds:
+          type: integer
+          title: Bucket Seconds
+        start:
+          type: string
+          format: date-time
+          title: Start
+          description: Window start, aligned to a bucket (UTC)
+        end:
+          type: string
+          format: date-time
+          title: End
+          description: Window end, exclusive (UTC)
+        buckets:
+          items:
+            $ref: '#/components/schemas/AuditPulseBucket'
+          type: array
+          title: Buckets
+        markers:
+          items:
+            $ref: '#/components/schemas/AuditPulseMarker'
+          type: array
+          title: Markers
+        events_total:
+          type: integer
+          title: Events Total
+        failures_total:
+          type: integer
+          title: Failures Total
+      type: object
+      required:
+      - window
+      - bucket_seconds
+      - start
+      - end
+      - buckets
+      - markers
+      - events_total
+      - failures_total
+      title: AuditPulseResponse
+      description: Counts per bucket on one shared time axis, plus new-source markers.
     AuditStatsResponse:
       properties:
         action_stats:
@@ -67245,7 +67407,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

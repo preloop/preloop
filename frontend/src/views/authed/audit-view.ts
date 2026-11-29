@@ -160,6 +160,25 @@ const LIVE_REFRESH_MAX_INTERVAL_MS = 30000;
 const AUDIT_COUNT_LIMIT = 10000;
 const DEEP_LINK_PAGES = 4;
 
+/** "02:58" today, "Nov 23, 04:00" on another day. */
+function sliceTime(iso: string): string {
+  const date = new Date(iso);
+  const time = date.toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return date.toDateString() === new Date().toDateString()
+    ? time
+    : `${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+/** An ISO instant from the address bar, normalised, or '' when invalid. */
+export function validInstant(value: string | null): string {
+  if (!value) return '';
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? '' : new Date(time).toISOString();
+}
+
 function shiftUtcDate(date: string, days: number): string {
   const shifted = new Date(date);
   shifted.setUTCDate(shifted.getUTCDate() + days);
@@ -483,10 +502,15 @@ export class AuditView extends AuthedElement {
       params.set('outcome_match', 'any');
     }
     if (this._toolNameFilter) params.set('tool_name', this._toolNameFilter);
-    if (this._startDate)
-      params.set('start_date', new Date(this._startDate).toISOString());
-    if (this._throughDate)
-      params.set('end_date', `${this._throughDate}T23:59:59.999999Z`);
+    if (this._sliceSince && this._sliceUntil) {
+      params.set('start_date', this._sliceSince);
+      params.set('end_date', this._sliceUntil);
+    } else {
+      if (this._startDate)
+        params.set('start_date', new Date(this._startDate).toISOString());
+      if (this._throughDate)
+        params.set('end_date', `${this._throughDate}T23:59:59.999999Z`);
+    }
     if (this._minCost) params.set('min_cost', this._minCost);
     if (this._maxCost) params.set('max_cost', this._maxCost);
     return params;
@@ -705,6 +729,14 @@ export class AuditView extends AuthedElement {
     showToast('Link copied', 'success');
   }
 
+  /**
+   * A precise time slice from an Overview pulse bar (`since`/`until`, ISO
+   * instants). It overrides the day filter while set, shows as a chip in
+   * the filter bar, and is cleared with the other filters.
+   */
+  @state() private _sliceSince = '';
+  @state() private _sliceUntil = '';
+
   private _readFilterLocation(): void {
     const params = new URLSearchParams(window.location.search);
     this._eventTypeFilters = params.getAll('event_type');
@@ -712,6 +744,10 @@ export class AuditView extends AuthedElement {
     this._outcomeMatchAny = params.get('outcome_match') === 'any';
     this._toolNameFilter = params.get('tool_name') ?? '';
     this._startDate = validFilterDate(params.get('start_date'));
+    const since = validInstant(params.get('since'));
+    const until = validInstant(params.get('until'));
+    [this._sliceSince, this._sliceUntil] =
+      since && until && since < until ? [since, until] : ['', ''];
     // URLs use the next midnight, except legacy same-day selections that
     // stored both dates as the selected day.
     const endBoundary = validFilterDate(params.get('end_date'));
@@ -776,6 +812,8 @@ export class AuditView extends AuthedElement {
       end_date: this._throughDate ? shiftUtcDate(this._throughDate, 1) : null,
       min_cost: this._minCost,
       max_cost: this._maxCost,
+      since: this._sliceSince,
+      until: this._sliceUntil,
     });
     // Every filter change starts again at page 1, so the page in the address
     // bar is written with the filters: a reload must not restore page 3 of a
@@ -814,6 +852,7 @@ export class AuditView extends AuthedElement {
       this._toolNameFilter ||
       this._startDate ||
       this._throughDate ||
+      this._sliceSince ||
       this._minCost ||
       this._maxCost
     );
@@ -827,6 +866,8 @@ export class AuditView extends AuthedElement {
     this._toolNameFilter = '';
     this._startDate = '';
     this._throughDate = '';
+    this._sliceSince = '';
+    this._sliceUntil = '';
     this._minCost = '';
     this._maxCost = '';
     this._page = 0;
@@ -1774,6 +1815,27 @@ export class AuditView extends AuthedElement {
   private _renderFilterBar() {
     return html`
       <div class="filter-bar">
+        ${
+          this._sliceSince
+            ? html`<sl-tag
+                class="slice-chip"
+                size="small"
+                removable
+                title=${`From the Overview pulse: ${new Date(
+                  this._sliceSince
+                ).toLocaleString()} to ${new Date(
+                  this._sliceUntil
+                ).toLocaleString()}`}
+                @sl-remove=${() => {
+                  this._sliceSince = '';
+                  this._sliceUntil = '';
+                  this._applyFilters();
+                }}
+                >Slice ${sliceTime(this._sliceSince)} to
+                ${sliceTime(this._sliceUntil)}</sl-tag
+              >`
+            : nothing
+        }
         <sl-input
           label="Tool"
           placeholder="Search tool name…"
@@ -1855,6 +1917,8 @@ export class AuditView extends AuthedElement {
           .value=${this._startDate}
           @sl-change=${(e: Event) => {
             this._startDate = (e.target as HTMLInputElement).value;
+            this._sliceSince = '';
+            this._sliceUntil = '';
             this._applyFilters();
           }}
         ></sl-input>
@@ -1866,6 +1930,8 @@ export class AuditView extends AuthedElement {
           .value=${this._throughDate}
           @sl-change=${(e: Event) => {
             this._throughDate = (e.target as HTMLInputElement).value;
+            this._sliceSince = '';
+            this._sliceUntil = '';
             this._applyFilters();
           }}
         ></sl-input>
@@ -2387,6 +2453,12 @@ export class AuditView extends AuthedElement {
       /* ── Filter bar ────────────────────────── */
       /* Seven controls on one line at 1440: a proportional grid keeps
          "Max $" out of a second row, and the fields keep their order. */
+      /* A pulse slice is a line of its own above the controls, so it does
+         not take a control's cell. */
+      .slice-chip {
+        grid-column: 1 / -1;
+        justify-self: start;
+      }
       .filter-bar {
         display: grid;
         grid-template-columns:

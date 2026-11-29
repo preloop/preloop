@@ -22,6 +22,7 @@ import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import '../../components/mcp-setup-dialog.ts';
 import '../../components/budget-limits-dialog.ts';
 import '../../components/activity-feed.ts';
+import '../../components/pulse-band.ts';
 import '../../components/fleet-map-launcher';
 import '../../components/inventory-card.ts';
 import '../../components/usage-card.ts';
@@ -1236,53 +1237,37 @@ export class DashboardView extends AuthedElement {
         gap: var(--sl-spacing-medium);
       }
 
-      .main-column,
-      .side-column {
+      /* Overview rows, top to bottom: Pulse, Gateway (and Next steps),
+         Usage beside Failures and denials, Inventory, Recent activity.
+         Every row is full width or an equal pair, so nothing beside a card
+         decides how tall it is, and no row has an empty half. */
+      .overview-rows {
+        display: flex;
+        flex-direction: column;
         gap: var(--sl-spacing-medium);
-      }
-      /* Keep Inventory mounted while its view changes. Reparenting it
-         dropped its map, requests, selection and fullscreen host. */
-      .column-layout.dashboard {
-        grid-template-columns: minmax(0, 1fr);
-      }
-      .dashboard > .main-column {
-        grid-column: 1;
-        grid-row: 1;
-      }
-      .dashboard > .inventory-stack {
-        grid-column: 1;
-        grid-row: 2;
         min-width: 0;
       }
-      .dashboard > .side-column {
-        grid-column: 1;
-        grid-row: 3;
+      .overview-rows > * {
+        min-width: 0;
       }
-      @media (min-width: 1200px) {
-        /* Inventory sits under the main column (Gateway, and Next steps
-           when shown). Row 1 is sized by that
-           column alone and row 2 takes what the spanning
-           side column needs beyond it. With two auto rows the long Activity
-           feed stretched row 1 (a gap above Inventory), and a full-width
-           Map row pushed Inventory below the whole side column. */
-        .column-layout.dashboard {
-          grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-          grid-template-rows: auto 1fr;
-          align-items: start;
-        }
-        .dashboard > .side-column {
-          grid-column: 2;
-          grid-row: 1 / span 2;
+      .overview-pair {
+        display: grid;
+        gap: var(--sl-spacing-medium);
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .overview-pair > * {
+        min-width: 0;
+      }
+      @media (min-width: 1024px) {
+        .overview-pair {
+          align-items: stretch;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
         }
       }
-
-      /* Usage and Activity sit beside the main column and scroll with it.
-         The shell's .main-content is the only page scroller. A sticky
-         viewport rail hid Activity under Usage and swallowed the wheel
-         that should move the page. The feed grows with its rows (thirty
-         in memory) so a wheel over the column reaches that same scroller. */
-      .column-layout.dashboard > .side-column > activity-feed {
-        --activity-feed-list-max-height: none;
+      /* Fixed height: the list scrolls inside its card and the footer links
+         to the whole record on the Audit page. */
+      .overview-rows > activity-feed {
+        --activity-feed-list-max-height: 320px;
       }
 
       .summary-grid,
@@ -1458,20 +1443,50 @@ export class DashboardView extends AuthedElement {
         overflow-wrap: anywhere;
       }
 
+      /* Failures and denials shares a row with Usage, so it is compact:
+         one line per row (subject, chip, time), the detail in the title,
+         and a one-line healthy state rather than an empty half-row. */
+      .exceptions-card {
+        height: 100%;
+      }
+      .exceptions-card::part(body) {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+      .exceptions-card .card-header {
+        align-items: baseline;
+        margin-bottom: var(--sl-spacing-small);
+      }
       .exceptions-card .card-title {
         display: inline-flex;
         align-items: baseline;
         gap: var(--sl-spacing-x-small);
       }
       .exceptions-count {
-        color: var(--sl-color-neutral-600);
+        color: var(--console-meta-color);
         font-weight: 500;
-        font-size: var(--sl-font-size-small);
+        font-size: var(--console-text-meta);
       }
-      .exceptions-subtitle {
-        color: var(--sl-color-neutral-600);
-        font-size: var(--sl-font-size-small);
-        margin: var(--sl-spacing-2x-small) 0 var(--sl-spacing-medium);
+      .exceptions-range {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .exceptions-card .list {
+        flex: 1 1 auto;
+      }
+      .exception-row {
+        align-items: center;
+        display: grid;
+        gap: var(--sl-spacing-small);
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        padding: var(--sl-spacing-x-small) 0;
+      }
+      .exception-subject {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .exception-badges {
         display: inline-flex;
@@ -1480,24 +1495,43 @@ export class DashboardView extends AuthedElement {
         flex-shrink: 0;
       }
       .exception-repeat {
-        color: var(--sl-color-neutral-600);
-        font-size: var(--sl-font-size-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
         font-weight: 600;
       }
-      .exception-detail {
-        min-width: 0;
-        overflow-wrap: anywhere;
-      }
-      details.exception-detail > summary {
-        cursor: pointer;
-      }
       .exception-time {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
         flex-shrink: 0;
         white-space: nowrap;
       }
+      .exceptions-healthy {
+        align-items: center;
+        color: var(--console-meta-color);
+        display: flex;
+        flex: 1 1 auto;
+        font-size: var(--console-text-body);
+        gap: var(--sl-spacing-x-small);
+      }
+      .exceptions-healthy-dot {
+        background: var(--sl-color-success-600);
+        border-radius: 50%;
+        flex: none;
+        height: 8px;
+        width: 8px;
+      }
       .exceptions-footer {
+        border-top: 1px solid var(--console-hairline);
+        display: flex;
+        flex-wrap: wrap;
+        font-size: var(--console-text-meta);
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+        justify-content: space-between;
         margin-top: var(--sl-spacing-small);
-        font-size: var(--sl-font-size-small);
+        padding-top: var(--sl-spacing-small);
+      }
+      .exceptions-gateway {
+        color: var(--console-meta-color);
       }
 
       .summary-item strong {
@@ -3598,17 +3632,6 @@ export class DashboardView extends AuthedElement {
     return parseUTCDate(value).toLocaleString();
   }
 
-  private getSessionDisplayTitle(
-    session:
-      | GatewayUsageBySession
-      | RuntimeSessionSummary
-      | GatewayUsageSearchResultItem
-  ): string {
-    return normalizeObservedSession(
-      session as unknown as Record<string, unknown>
-    ).title;
-  }
-
   private getSessionDetailHref(
     session: GatewayUsageBySession | RuntimeSessionSummary
   ): string {
@@ -4022,143 +4045,129 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
-  private renderGatewayFailuresCard() {
-    if (this.gatewayFailures.length === 0) {
-      return nothing;
-    }
-
-    return html`
-      <sl-card class="content-card">
-        <div class="card-header">
-          <div class="card-title">Gateway failures needing attention</div>
-          <a class="row-link" href="/console/cost/gateway"
-            >Open gateway activity</a
-          >
-        </div>
-        <div class="list">
-          ${repeat(
-            this.gatewayFailures.slice(0, 6),
-            (item) => item.api_usage_id,
-            (item) => html`
-              <div class="row">
-                <div class="row-main">
-                  <a
-                    class="row-link row-primary"
-                    href=${
-                      item.runtime_session_id
-                        ? `/console/runtime-sessions?sessionId=${item.runtime_session_id}`
-                        : '/console/cost/gateway'
-                    }
-                  >
-                    ${item.model_alias || item.provider_name || item.endpoint}
-                  </a>
-                  <sl-badge class="chip" pill variant="danger"
-                    >${item.status_code}</sl-badge
-                  >
-                </div>
-                <div class="row-meta">
-                  <span>
-                    ${
-                      item.runtime_principal_name ||
-                      this.getSessionDisplayTitle(item) ||
-                      item.endpoint
-                    }
-                  </span>
-                  <span>${this.formatRelativeTime(item.timestamp)}</span>
-                </div>
-              </div>
-            `
-          )}
-        </div>
-      </sl-card>
-    `;
-  }
-
   /**
-   * Tool calls and model requests that failed or were blocked in the range.
-   * Each row names the agent, the tool or model, the reason and the error or
-   * rule, folds identical repeats into one row, and opens that event on the
-   * Audit page. The footer opens the Audit page on the same filters.
+   * Tool calls and model requests that failed or were blocked in the range,
+   * as a compact card beside Usage. Each row names the agent and the tool or
+   * model, carries the reason chip and the time, folds identical repeats,
+   * and opens that event on the Audit page; the detail is in its title.
+   *
+   * The card never leaves an empty half-row: before the audit overview has
+   * answered it shows skeleton lines, and with nothing to list it states the
+   * healthy fact in one line. Gateway errors (a gateway `error`, which is
+   * not an audit exception) are counted in the footer with a link to the
+   * gateway activity page, where the separate card that listed them went.
    */
   private renderAuditExceptionsCard() {
     const rows = exceptionRows(this.auditGroups);
-    if (rows.length === 0) {
-      return nothing;
-    }
     const startDate = this.getGatewayStartDate();
     // The server count, unless it says less than the rows already show.
     const listed = rows.reduce((sum, row) => sum + row.count, 0);
     const total = Math.max(this.auditExceptionsTotal, listed);
-    const phrase = this.gatewayRangePhrase;
+    const gatewayErrors = this.gatewayFailures.length;
+    const loading = this.fetchingAudit && rows.length === 0;
+
+    let body;
+    if (loading) {
+      body = html`<div class="list">
+        ${[0, 1, 2].map(
+          () =>
+            html`<div class="row exception-skeleton">
+              <sl-skeleton effect="sheen" style="width: 70%"></sl-skeleton>
+            </div>`
+        )}
+      </div>`;
+    } else if (rows.length === 0) {
+      body = html`<div class="exceptions-healthy" role="status">
+        <span class="exceptions-healthy-dot"></span>
+        No failures or denials ${this.gatewayRangePhrase.toLowerCase()}.
+      </div>`;
+    } else {
+      body = html`<div class="list">
+        ${repeat(
+          rows.slice(0, 5),
+          (row) => row.group.primary_event.id,
+          (row) => html`
+            <div class="row exception-row">
+              <a
+                class="row-link row-primary exception-subject"
+                href=${exceptionEventHref(row.group, startDate)}
+                title=${
+                  row.detail
+                    ? `${row.agent} · ${row.subject}\n${row.detail}`
+                    : `${row.agent} · ${row.subject}`
+                }
+                >${row.agent} · ${row.subject}</a
+              >
+              <span class="exception-badges">
+                ${
+                  row.count > 1
+                    ? html`<span
+                        class="exception-repeat"
+                        title="${row.count} identical"
+                        >×${row.count}</span
+                      >`
+                    : nothing
+                }
+                <sl-badge
+                  class="chip"
+                  pill
+                  variant=${exceptionReasonVariant(row.reason)}
+                  >${exceptionReasonLabel(row.reason)}</sl-badge
+                >
+              </span>
+              <span class="exception-time">
+                ${this.formatRelativeTime(row.group.primary_event.timestamp)}
+              </span>
+            </div>
+          `
+        )}
+      </div>`;
+    }
 
     return html`
       <sl-card class="content-card exceptions-card">
         <div class="card-header">
           <div class="card-title">
             Failures and denials
-            <span class="exceptions-count">${this.formatNumber(total)}</span>
+            ${
+              rows.length > 0
+                ? html`<span class="exceptions-count"
+                    >${this.formatNumber(total)}</span
+                  >`
+                : nothing
+            }
           </div>
-        </div>
-        <div class="exceptions-subtitle">
-          Tool calls and model requests that failed or were blocked by a policy
-          or budget. ${phrase}.
-        </div>
-        <div class="list">
-          ${repeat(
-            rows.slice(0, 6),
-            (row) => row.group.primary_event.id,
-            (row) => html`
-              <div class="row exception-row">
-                <div class="row-main">
-                  <a
-                    class="row-link row-primary"
-                    href=${exceptionEventHref(row.group, startDate)}
-                    >${row.agent} · ${row.subject}</a
-                  >
-                  <span class="exception-badges">
-                    ${
-                      row.count > 1
-                        ? html`<span
-                            class="exception-repeat"
-                            title="${row.count} identical"
-                            >×${row.count}</span
-                          >`
-                        : nothing
-                    }
-                    <sl-badge
-                      class="chip"
-                      pill
-                      variant=${exceptionReasonVariant(row.reason)}
-                      >${exceptionReasonLabel(row.reason)}</sl-badge
-                    >
-                  </span>
-                </div>
-                <div class="row-meta">
-                  ${
-                    row.detail
-                      ? row.detail.length > 70
-                        ? html`<details class="exception-detail">
-                            <summary>${row.detail.slice(0, 68)}…</summary>
-                            <span>${row.detail}</span>
-                          </details>`
-                        : html`<span class="exception-detail"
-                            >${row.detail}</span
-                          >`
-                      : html`<span></span>`
-                  }
-                  <span class="exception-time">
-                    ${this.formatRelativeTime(row.group.primary_event.timestamp)}
-                  </span>
-                </div>
-              </div>
-            `
-          )}
-        </div>
-        <div class="exceptions-footer">
-          <a class="row-link" href=${exceptionsAuditHref(startDate)}
-            >See all in Audit</a
+          <span class="exceptions-range" title="Range set on the Usage card"
+            >${this.gatewayRangeLabel}</span
           >
         </div>
+        ${body}
+        ${
+          rows.length > 0 || gatewayErrors > 0
+            ? html`<div class="exceptions-footer">
+                ${
+                  rows.length > 0
+                    ? html`<a
+                        class="row-link"
+                        href=${exceptionsAuditHref(startDate)}
+                        >See all in Audit</a
+                      >`
+                    : html`<span></span>`
+                }
+                ${
+                  gatewayErrors > 0
+                    ? html`<span class="exceptions-gateway"
+                        >${this.formatNumber(gatewayErrors)} gateway
+                        error${gatewayErrors === 1 ? '' : 's'} ·
+                        <a class="row-link" href="/console/cost/gateway"
+                          >Open gateway activity</a
+                        ></span
+                      >`
+                    : nothing
+                }
+              </div>`
+            : nothing
+        }
       </sl-card>
     `;
   }
@@ -4945,10 +4954,17 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
-  /** What just happened, live, with the audit page one click away. */
+  /**
+   * What just happened, live, in a card of fixed height with the audit page
+   * (the full feed) one click away. It no longer sits in a column of its
+   * own: a feed that grows with its rows stretched that column past
+   * everything beside it.
+   */
   private renderActivityFeed() {
     return html`
       <activity-feed
+        class="recent-activity"
+        heading="Recent activity"
         .parallelHistory=${true}
         .flows=${this.flows}
         .agents=${this.managedAgents}
@@ -5013,19 +5029,18 @@ export class DashboardView extends AuthedElement {
         ${this.renderAttentionStrip()} ${this.renderWelcomeCard()}
       </div>
 
-      <div class="column-layout dashboard extra-wide">
-        <div class="main-column">
-          <div class="dashboard-stack">
-            ${this.renderGatewayCard()} ${this.renderNextStepsCard()}
-          </div>
+      <div class="overview-rows extra-wide">
+        <pulse-band class="overview-pulse"></pulse-band>
+        <div class="dashboard-stack main-column">
+          ${this.renderGatewayCard()} ${this.renderNextStepsCard()}
         </div>
-
-        <div class="side-column">
-          ${this.renderUsageCard()} ${this.renderActivityFeed()}
+        <div class="overview-pair">
+          ${this.renderUsageCard()} ${this.renderAuditExceptionsCard()}
         </div>
         <div class="dashboard-stack inventory-stack">
           ${this.renderInventoryStack()}
         </div>
+        ${this.renderActivityFeed()}
         <mcp-setup-dialog
           ?open=${this.showSetupDialog}
           @close=${() => (this.showSetupDialog = false)}
@@ -5046,18 +5061,8 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
-  /**
-   * The Inventory, the audit trail line and the two exception cards, under
-   * the main column and beside Usage and Activity.
-   */
+  /** The Inventory and the audit trail line under it. */
   private renderInventoryStack() {
-    return html`
-      ${this.renderInventoryCard()} ${this.renderAuditTrail()}
-      <div
-        style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--sl-spacing-medium);"
-      >
-        ${this.renderGatewayFailuresCard()} ${this.renderAuditExceptionsCard()}
-      </div>
-    `;
+    return html`${this.renderInventoryCard()} ${this.renderAuditTrail()}`;
   }
 }

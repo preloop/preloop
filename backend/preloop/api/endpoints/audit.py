@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.models.crud import crud_audit_log
+from preloop.models.crud import crud_audit_log, crud_audit_pulse
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models import models
 
@@ -841,6 +841,145 @@ def _build_audit_overview(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve the audit overview",
         )
+
+
+# ── Pulse band ──────────────────────────────────────────────────────────
+
+PulseWindow = Literal["10m", "1h", "1d", "7d"]
+# Window length and bucket width in seconds. Each window draws 20 to 48 bars,
+# enough to see a burst and few enough to read on a phone.
+PULSE_WINDOWS: dict[str, tuple[int, int]] = {
+    "10m": (10 * 60, 30),
+    "1h": (60 * 60, 2 * 60),
+    "1d": (24 * 60 * 60, 30 * 60),
+    "7d": (7 * 24 * 60 * 60, 4 * 60 * 60),
+}
+
+
+class AuditPulseBucket(BaseModel):
+    """One bar pair of the pulse band."""
+
+    start: datetime = Field(description="Bucket start (UTC)")
+    events: int = Field(description="Audit events in the bucket")
+    failures: int = Field(description="Failed or denied events in the bucket")
+
+
+class AuditPulseMarker(BaseModel):
+    """A source seen for the first time in the window."""
+
+    kind: Literal["agent", "device", "flow", "error_type"]
+    key: str = Field(description="Agent or flow id, hostname, or error code")
+    label: str
+    first_seen: datetime
+    bucket: int = Field(description="Index of the bucket it first appears in")
+
+
+class AuditPulseResponse(BaseModel):
+    """Counts per bucket on one shared time axis, plus new-source markers."""
+
+    window: PulseWindow
+    bucket_seconds: int
+    start: datetime = Field(description="Window start, aligned to a bucket (UTC)")
+    end: datetime = Field(description="Window end, exclusive (UTC)")
+    buckets: List[AuditPulseBucket]
+    markers: List[AuditPulseMarker]
+    events_total: int
+    failures_total: int
+
+
+def pulse_window_bounds(
+    window: str, now: Optional[datetime] = None
+) -> tuple[datetime, int, int]:
+    """Align a pulse window so its last bucket holds ``now``.
+
+    Args:
+        window: One of :data:`PULSE_WINDOWS`.
+        now: Reference time (naive UTC); defaults to the current time.
+
+    Returns:
+        The window start (naive UTC), bucket width and bucket count.
+    """
+    span, width = PULSE_WINDOWS[window]
+    current = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    epoch = int(current.replace(tzinfo=timezone.utc).timestamp())
+    end_epoch = (epoch // width + 1) * width
+    count = span // width
+    start = datetime.fromtimestamp(end_epoch - span, tz=timezone.utc)
+    return start.replace(tzinfo=None), width, count
+
+
+@router.get(
+    "/audit-logs/pulse",
+    response_model=AuditPulseResponse,
+    tags=["Audit Logs"],
+    summary="Events and failures per time bucket for the Overview pulse band",
+)
+@heavy_route
+@require_permission("view_audit_logs")
+def get_audit_pulse(
+    window: PulseWindow = Query("1h", description="10m, 1h, 1d or 7d"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> AuditPulseResponse:
+    """Bucketed audit counts and first-seen sources for one window.
+
+    One request answers both histograms: every bucket carries the events
+    and the failed or denied events in it, on the same axis. ``markers``
+    name the agents, devices, flows and error types that first appear in
+    the window, with the bucket they appear in. Everything is scoped to the
+    caller's account and needs ``view_audit_logs``, like the Audit page.
+    """
+    start, width, count = pulse_window_bounds(window)
+    end = start + timedelta(seconds=width * count)
+    try:
+        counts = crud_audit_pulse.bucket_counts(
+            db,
+            account_id=current_user.account_id,
+            start=start,
+            bucket_seconds=width,
+            bucket_count=count,
+        )
+        found = crud_audit_pulse.markers(
+            db, account_id=current_user.account_id, start=start, end=end
+        )
+    except Exception as e:
+        logger.error(f"Error building the audit pulse: {type(e).__name__}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve the audit pulse",
+        )
+    utc_start = start.replace(tzinfo=timezone.utc)
+    buckets = [
+        AuditPulseBucket(
+            start=utc_start + timedelta(seconds=width * i),
+            events=events,
+            failures=failures,
+        )
+        for i, (events, failures) in enumerate(counts)
+    ]
+    markers = [
+        AuditPulseMarker(
+            kind=marker.kind,  # type: ignore[arg-type]
+            key=marker.key,
+            label=marker.label,
+            first_seen=marker.first_seen.replace(tzinfo=timezone.utc),
+            bucket=min(
+                count - 1,
+                max(0, int((marker.first_seen - start).total_seconds() // width)),
+            ),
+        )
+        for marker in found
+    ]
+    return AuditPulseResponse(
+        window=window,
+        bucket_seconds=width,
+        start=utc_start,
+        end=end.replace(tzinfo=timezone.utc),
+        buckets=buckets,
+        markers=markers,
+        events_total=sum(b.events for b in buckets),
+        failures_total=sum(b.failures for b in buckets),
+    )
 
 
 @router.get(

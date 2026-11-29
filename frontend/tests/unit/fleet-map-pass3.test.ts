@@ -84,7 +84,9 @@ describe('Fleet Map pass 3', () => {
     await page.viewport(390, 900);
     const el = await mount();
     await page.getByTestId('fleet-map-filters').click();
-    expect(root(el).querySelector('[data-testid="fleet-map-fullscreen-menu"]')).toBeNull();
+    expect(
+      root(el).querySelector('[data-testid="fleet-map-fullscreen-menu"]')
+    ).toBeNull();
     await page.getByTestId('fleet-map-fullscreen').click();
     expect(el.fullscreen).toBe(true);
   });
@@ -731,15 +733,16 @@ describe('pass 3 usage and hosts', () => {
     const gateway = root(dashboard)
       .querySelector('.main-column')!
       .getBoundingClientRect();
-    const side = root(dashboard)
-      .querySelector('.side-column')!
+    const usage = root(dashboard)
+      .querySelector('usage-card')!
       .getBoundingClientRect();
     const bounds = inventory.getBoundingClientRect();
-    // Under the Gateway, beside Usage and Activity: not a full-width row
-    // after the side column (founder, pass 4 item 1).
-    expect(bounds.top - gateway.bottom).toBeLessThanOrEqual(32);
-    expect(bounds.right).toBeLessThanOrEqual(side.left);
-    expect(bounds.top).toBeLessThan(side.bottom);
+    // Full width under Gateway and the Usage row; no side column beside it
+    // to decide its height (Overview rows, pulse layout).
+    expect(root(dashboard).querySelector('.side-column')).toBeNull();
+    expect(Math.abs(bounds.width - gateway.width)).toBeLessThanOrEqual(1);
+    expect(bounds.top).toBeGreaterThanOrEqual(usage.bottom);
+    expect(usage.top).toBeGreaterThanOrEqual(gateway.bottom);
     // The map is a full screen surface opened from the header, right side.
     const launcher: any = root(dashboard).querySelector('fleet-map-launcher');
     const updated = root(dashboard)
