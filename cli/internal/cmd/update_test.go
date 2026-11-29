@@ -617,3 +617,65 @@ profiles:
 		t.Fatal("runner refresh was not called")
 	}
 }
+
+func TestExplicitUpdateReportsDisabledLookup(t *testing.T) {
+	for flag, value := range map[string]string{"pre": "true", "version": "1.2.0b2"} {
+		t.Run(flag, func(t *testing.T) {
+			resetUpdateFlags(t)
+			t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+			f := updateCmd.Flags().Lookup(flag)
+			t.Cleanup(func() { _ = f.Value.Set(f.DefValue); f.Changed = false })
+			if err := updateCmd.Flags().Set(flag, value); err != nil {
+				t.Fatal(err)
+			}
+			err := runUpdate(updateCmd, nil)
+			if err == nil || !strings.Contains(err.Error(), "PRELOOP_DISABLE_TELEMETRY") {
+				t.Fatalf("expected disabled release lookup, got %v", err)
+			}
+		})
+	}
+}
+
+func TestUpdateSelectsOnlyRequestedRelease(t *testing.T) {
+	oldVersion := version.Version
+	version.Version = "0.16.0"
+	t.Cleanup(func() { version.Version = oldVersion })
+	for _, tc := range []struct {
+		flag, value, reply string
+		found              bool
+	}{
+		{"pre", "true", "1.2.3b2", true},
+		{"version", "v1.2.3-alpha.1", "1.2.3-alpha.1", true},
+		{"version", "1.2.3-rc.4", "1.2.3", false},
+	} {
+		t.Run(tc.flag+tc.value, func(t *testing.T) {
+			resetUpdateFlags(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != version.LegacyVersionPath || r.URL.Query().Get(tc.flag) != tc.value {
+					t.Errorf("unexpected release lookup %s %s", r.Method, r.URL)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"latest_version": tc.reply})
+			}))
+			t.Cleanup(server.Close)
+			oldOrigin := version.VersionCheckOrigin
+			version.VersionCheckOrigin = server.URL
+			t.Cleanup(func() { version.VersionCheckOrigin = oldOrigin })
+			t.Setenv("PRELOOP_DISABLE_TELEMETRY", "")
+			t.Setenv("DISABLE_VERSION_CHECK", "")
+			for name, value := range map[string]string{"check": "true", tc.flag: tc.value} {
+				flag := updateCmd.Flags().Lookup(name)
+				t.Cleanup(func() { _ = flag.Value.Set(flag.DefValue); flag.Changed = false })
+				if err := updateCmd.Flags().Set(name, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := captureUpdateStdout(t, func() error { return runUpdate(updateCmd, nil) })
+			if tc.found && !strings.Contains(out, "update available") {
+				t.Errorf("expected update to %s, got %q", tc.reply, out)
+			}
+			if (err == nil) != tc.found {
+				t.Fatalf("selection error = %v, want found %v", err, tc.found)
+			}
+		})
+	}
+}

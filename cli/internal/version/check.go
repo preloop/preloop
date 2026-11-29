@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -302,27 +303,45 @@ func fetchVersionInfo(clientID string, firstRun bool) (*VersionInfo, error) {
 
 	// Older servers don't know the rich endpoint yet.
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-		return fetchLegacyVersionInfo(client)
+		return fetchReleaseInfo(client, nil)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("version check returned status %d", resp.StatusCode)
 	}
 
+	info, err := decodeReleaseInfo(resp, false)
+	if err != nil {
+		return nil, err
+	}
+	// Counters were delivered with this check-in; start a fresh window.
+	telemetry.Reset()
+	return info, nil
+}
+
+var alphaBetaMarker = regexp.MustCompile(`(?i)(?:^|[.-])(?:alpha|beta)[0-9]*(?:$|[.-])`)
+
+// decodeReleaseInfo enforces the alpha/beta opt-in even on older servers.
+func decodeReleaseInfo(resp *http.Response, allowPre bool) (*VersionInfo, error) {
 	var info VersionInfo
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		return nil, fmt.Errorf("failed to parse version info: %w", err)
 	}
-	// Counters were delivered with this check-in; start a fresh window.
-	telemetry.Reset()
+	if !allowPre {
+		parsed, ok := parseSemver(info.LatestVersion)
+		if !ok || alphaBetaMarker.MatchString(parsed.pre) {
+			info.LatestVersion = ""
+		}
+	}
 	return &info, nil
 }
 
-// fetchLegacyVersionInfo hits the pre-0.10 GET endpoint.
-func fetchLegacyVersionInfo(client *http.Client) (*VersionInfo, error) {
+// fetchReleaseInfo reads the CLI release contract from the public GET endpoint.
+func fetchReleaseInfo(client *http.Client, selection url.Values) (*VersionInfo, error) {
 	req, err := http.NewRequest(http.MethodGet, VersionCheckOrigin+LegacyVersionPath, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build version check request: %w", err)
 	}
+	req.URL.RawQuery = selection.Encode()
 	SetClientIdentityHeaders(req.Header)
 
 	resp, err := client.Do(req)
@@ -335,23 +354,34 @@ func fetchLegacyVersionInfo(client *http.Client) (*VersionInfo, error) {
 		return nil, fmt.Errorf("version check returned status %d", resp.StatusCode)
 	}
 
-	var info VersionInfo
-	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
-		return nil, fmt.Errorf("failed to parse version info: %w", err)
-	}
-
-	return &info, nil
+	return decodeReleaseInfo(resp, selection.Get("pre") == "true" || selection.Get("version") != "")
 }
 
 // ForceCheck forces a version check regardless of the last check time.
 // Even a forced check respects the telemetry opt-out: the check-in POST is
 // the telemetry, so there is no way to check without emitting it.
-func ForceCheck() (*VersionInfo, error) {
+func ForceCheck(pre bool, pinned string) (*VersionInfo, error) {
 	if telemetry.Disabled() {
 		return nil, fmt.Errorf(
 			"update check skipped: telemetry disabled via %s",
 			telemetry.DisableTelemetryEnv,
 		)
+	}
+	// The optional tracker handles ordinary check-ins. Explicit release selection
+	// belongs to the public release endpoint, including on plugin-enabled servers.
+	if pre || pinned != "" {
+		query := url.Values{}
+		if pre {
+			query.Set("pre", "true")
+		}
+		if pinned != "" {
+			query.Set("version", pinned)
+		}
+		info, err := fetchReleaseInfo(&http.Client{Timeout: 5 * time.Second}, query)
+		if err == nil && pinned != "" && NormalizeVersion(info.LatestVersion) != NormalizeVersion(pinned) {
+			return nil, fmt.Errorf("no published CLI release with assets for %q", pinned)
+		}
+		return info, err
 	}
 	// A forced check on a fresh install IS the first run: the id gets
 	// created right here, so the first_run signal is threaded the same way

@@ -118,6 +118,9 @@ func TestReleaseCandidateUpdatePath(t *testing.T) {
 		{"1.1.0-rc.1", "1.1.0", true},
 		{"1.1.0-rc.1", "1.1.0-rc.1", false},
 		{"1.1.0-rc.2", "1.1.0-rc.10", true},
+		{"1.1.0a9", "1.1.0-beta.1", true},
+		{"1.1.0-beta.2", "1.1.0b10", true},
+		{"1.1.0b2", "1.1.0-beta.2", false},
 	} {
 		if got := UpdateAvailable(tc.current, tc.latest); got != tc.want {
 			t.Errorf("UpdateAvailable(%q, %q) = %v, want %v", tc.current, tc.latest, got, tc.want)
@@ -484,7 +487,7 @@ func TestForceCheckStillUsedByUpdateLookup(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "")
 	t.Setenv("DISABLE_VERSION_CHECK", "")
-	info, err := ForceCheck()
+	info, err := ForceCheck(false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,5 +551,19 @@ func TestUpdateAvailableGitDescribeBuilds(t *testing.T) {
 	}
 	if got := cmp("0.15.0-678-g5c9e8bc3-dirty", "0.15.0-678-g5c9e8bc3"); got != 0 {
 		t.Errorf("dirty marker must not change ordering = %d", got)
+	}
+}
+
+func TestMissingReleaseAssetGivesInstallerRecovery(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	oldBase := ReleaseDownloadBase
+	ReleaseDownloadBase = server.URL
+	t.Cleanup(func() { ReleaseDownloadBase = oldBase })
+	_, err := downloadReleaseAsset(context.Background(), "1.2.3-rc.4", "darwin", "arm64")
+	for _, text := range []string{"HTTP 404", "preloop-darwin-arm64", "SHA256SUMS", "curl -fsSL https://preloop.ai/install/cli | PRELOOP_VERSION=<v> sh"} {
+		if err == nil || !strings.Contains(err.Error(), text) {
+			t.Fatalf("missing %q in error: %v", text, err)
+		}
 	}
 }
