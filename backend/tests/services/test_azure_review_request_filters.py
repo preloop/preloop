@@ -83,7 +83,9 @@ async def test_request_runs_configured_preset(
     )
     service = FlowTriggerService(db_session)
     remove = AsyncMock()
+    now = datetime(2025, 1, 1, tzinfo=timezone.utc)
     with (
+        patch("preloop.models.crud.azure_review_request.datetime") as request_clock,
         patch.object(db_session, "close"),
         patch(
             "preloop.sync.trackers.azure_devops.AzureDevOpsTracker.get_pull_request",
@@ -103,7 +105,7 @@ async def test_request_runs_configured_preset(
         ),
         stubbed_runtime(),
     ):
-        now = datetime.now(timezone.utc)
+        request_clock.now.return_value = now
         if kind == "label":
             await poll_labels(db_session, service, now)
         else:
@@ -156,6 +158,9 @@ async def test_request_runs_configured_preset(
                 patch.object(db_session, "close"),
             ):
                 await process_webhook_event(**tasks[0].kwargs)
+        assert (
+            await flush_requests(db_session, service, now + timedelta(seconds=14)) == 0
+        )
         count = await flush_requests(db_session, service, now + timedelta(seconds=16))
     rows = db_session.query(models.FlowExecution).filter_by(flow_id=reviewer.id).all()
     assert count == len(rows) == int(state == "active")
