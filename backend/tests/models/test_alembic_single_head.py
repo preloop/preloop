@@ -723,4 +723,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert quota.down_revision == capabilities.revision
     delivery = script.get_revision("20270107_ext_policy_delivery")
     assert delivery.down_revision == quota.revision
-    assert script.get_heads() == [delivery.revision]
+    claude_org = script.get_revision("20270108_claude_org_connection")
+    assert claude_org.down_revision == delivery.revision
+    assert script.get_heads() == [claude_org.revision]
