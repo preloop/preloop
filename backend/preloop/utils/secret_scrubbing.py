@@ -13,31 +13,40 @@ Applied to every agent log line, so patterns must be anchored and cheap.
 from __future__ import annotations
 
 import re
-from typing import Any, List, Match, Optional, Pattern, Tuple
+from typing import Any, Dict, List, Match, Optional, Pattern, Tuple
 
 REDACTED = "[REDACTED]"
 
 # Known token formats, most specific first. Each pattern keeps its
 # human-recognizable prefix so a redacted log still says which kind of
 # credential leaked, which is what an operator needs in order to rotate it.
-_TOKEN_PATTERNS: List[Tuple[Pattern[str], str]] = [
+_TOKEN_PATTERNS: List[Tuple[str, Pattern[str], str]] = [
     # GitHub fine-grained PAT, and the classic ghp_/gho_/ghu_/ghs_/ghr_ family.
-    (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), f"github_pat_{REDACTED}"),
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), f"ghp_{REDACTED}"),
-    # GitLab personal/project/deploy tokens and CI job tokens.
-    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{16,}"), f"glpat-{REDACTED}"),
     (
+        "github_fine_grained_pat",
+        re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+        f"github_pat_{REDACTED}",
+    ),
+    ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), f"ghp_{REDACTED}"),
+    # GitLab personal/project/deploy tokens and CI job tokens.
+    ("gitlab_pat", re.compile(r"\bglpat-[A-Za-z0-9_\-]{16,}"), f"glpat-{REDACTED}"),
+    (
+        "gitlab_token",
         re.compile(r"\bgl(?:ptt|rt|soat|ft|imt|agent)-[A-Za-z0-9_\-]{16,}"),
         f"gl-token-{REDACTED}",
     ),
     # Google API keys ("AIza" + 35 chars), used by Gemini/GCP and frequently
     # echoed inside error text and URLs (issue #184).
-    (re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"), f"AIza{REDACTED}"),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"), f"AIza{REDACTED}"),
     # OpenAI and Anthropic keys, which flow through the same containers.
-    (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{16,}"), f"sk-ant-{REDACTED}"),
-    (re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"), f"sk-{REDACTED}"),
+    ("sk_key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{16,}"), f"sk-ant-{REDACTED}"),
+    ("sk_key", re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"), f"sk-{REDACTED}"),
     # Preloop's own API tokens.
-    (re.compile(r"\bpreloop_[A-Za-z0-9_\-]{16,}"), f"preloop_{REDACTED}"),
+    (
+        "preloop_key",
+        re.compile(r"\bpreloop_[A-Za-z0-9_\-]{16,}"),
+        f"preloop_{REDACTED}",
+    ),
 ]
 
 # Credentials embedded in a URL's userinfo section:
@@ -75,14 +84,26 @@ _QUERY_PARAM_SECRET = re.compile(
 )
 
 # Bearer/PRIVATE-TOKEN style headers, as produced by the PR/MR creation curls.
-_AUTH_HEADER_PATTERNS: List[Pattern[str]] = [
-    re.compile(
-        r"(?P<prefix>[Aa]uthorization:\s*(?:[Bb]earer|[Tt]oken|[Bb]asic)\s+)"
-        r"(?P<secret>[^\s\"']+)"
+_AUTH_HEADER_PATTERNS: List[Tuple[str, Pattern[str]]] = [
+    (
+        "authorization_header",
+        re.compile(
+            r"(?P<prefix>[Aa]uthorization:\s*(?:[Bb]earer|[Tt]oken|[Bb]asic)\s+)"
+            r"(?P<secret>[^\s\"']+)"
+        ),
     ),
-    re.compile(r"(?P<prefix>PRIVATE-TOKEN:\s*)(?P<secret>[^\s\"']+)"),
-    re.compile(r"(?P<prefix>[Xx]-[Gg]itlab-[Tt]oken:\s*)(?P<secret>[^\s\"']+)"),
+    (
+        "private_token_header",
+        re.compile(r"(?P<prefix>PRIVATE-TOKEN:\s*)(?P<secret>[^\s\"']+)"),
+    ),
+    (
+        "private_token_header",
+        re.compile(r"(?P<prefix>[Xx]-[Gg]itlab-[Tt]oken:\s*)(?P<secret>[^\s\"']+)"),
+    ),
 ]
+# Text an earlier masking pass already wrote. Masking it again is not a new
+# secret, so the header rules leave it alone and count nothing.
+_EXISTING_MARKERS = frozenset({REDACTED, "***REDACTED***"})
 
 # Usernames that carry no secret on their own; when the userinfo is only one of
 # these there is nothing to redact and blanking it would make the log
@@ -110,17 +131,31 @@ _PLACEHOLDER_REFERENCE = re.compile(
 )
 
 
+def _count(counts: Dict[str, int], rule: str) -> None:
+    """Add one match to ``counts[rule]``."""
+    counts[rule] = counts.get(rule, 0) + 1
+
+
 def _is_placeholder_reference(value: str) -> bool:
     """True when the whole value is a format or environment reference."""
     return _PLACEHOLDER_REFERENCE.match(value) is not None
 
 
-def _redact_url_credentials(text: str) -> str:
-    """Blank the userinfo portion of any URL that carries a credential."""
+def _redact_url_credentials(text: str, counts: Dict[str, int]) -> str:
+    """Blank the userinfo portion of any URL that carries a credential.
+
+    Args:
+        text: Text to scrub.
+        counts: Rule counts, updated in place under ``url_userinfo``.
+
+    Returns:
+        The scrubbed text.
+    """
 
     def _password_sub(match: Match[str]) -> str:
         if _is_placeholder_reference(match.group("password")):
             return match.group(0)
+        _count(counts, "url_userinfo")
         return f"{match.group('scheme')}{match.group('user')}:{REDACTED}"
 
     text = _URL_USERINFO_WITH_PASSWORD.sub(_password_sub, text)
@@ -134,17 +169,28 @@ def _redact_url_credentials(text: str) -> str:
             or _is_placeholder_reference(user)
         ):
             return match.group(0)
+        _count(counts, "url_userinfo")
         return f"{match.group('scheme')}{REDACTED}"
 
     return _URL_USERINFO_TOKEN_ONLY.sub(_token_only_sub, text)
 
 
-def _redact_query_param_secrets(text: str) -> str:
-    """Blank the value of credential-bearing URL query parameters."""
+def _redact_query_param_secrets(text: str, counts: Dict[str, int]) -> str:
+    """Blank the value of credential-bearing URL query parameters.
+
+    Args:
+        text: Text to scrub.
+        counts: Rule counts, updated in place under ``url_query_secret``.
+
+    Returns:
+        The scrubbed text.
+    """
 
     def _sub(match: Match[str]) -> str:
-        if _is_placeholder_reference(match.group("value")):
+        value = match.group("value")
+        if _is_placeholder_reference(value) or value in _EXISTING_MARKERS:
             return match.group(0)
+        _count(counts, "url_query_secret")
         return (
             f"{match.group('prefix')}{match.group('param')}"
             f"{match.group('eq')}{REDACTED}"
@@ -166,21 +212,47 @@ def scrub_secrets(text: Optional[str]) -> Optional[str]:
     without branching.
     """
 
+    return scrub_secrets_with_rules(text)[0] if text else text
+
+
+def scrub_secrets_with_rules(text: str) -> Tuple[str, Dict[str, int]]:
+    """Scrub ``text`` like :func:`scrub_secrets` and name every masking.
+
+    Every substitution is counted under the rule that made it
+    (``url_userinfo``, ``url_query_secret``, ``authorization_header``,
+    ``private_token_header``, ``github_token``, ``sk_key``, ...). A header
+    whose value is already a redaction marker is left as it is and not
+    counted, so a value another masking pass already hid is not counted twice.
+
+    Args:
+        text: Text to scrub.
+
+    Returns:
+        The scrubbed text and the per-rule match counts. A rule that matched
+        but changed nothing (a placeholder, an existing marker) is not counted.
+    """
+    counts: Dict[str, int] = {}
     if not text:
-        return text
+        return text, counts
+    scrubbed = _redact_url_credentials(text, counts)
+    scrubbed = _redact_query_param_secrets(scrubbed, counts)
 
-    scrubbed = _redact_url_credentials(text)
-    scrubbed = _redact_query_param_secrets(scrubbed)
+    for rule, header_pattern in _AUTH_HEADER_PATTERNS:
 
-    for header_pattern in _AUTH_HEADER_PATTERNS:
-        scrubbed = header_pattern.sub(
-            lambda m: f"{m.group('prefix')}{REDACTED}", scrubbed
-        )
+        def _header_sub(match: Match[str], rule: str = rule) -> str:
+            if match.group("secret") in _EXISTING_MARKERS:
+                return match.group(0)
+            _count(counts, rule)
+            return f"{match.group('prefix')}{REDACTED}"
 
-    for pattern, replacement in _TOKEN_PATTERNS:
-        scrubbed = pattern.sub(replacement, scrubbed)
+        scrubbed = header_pattern.sub(_header_sub, scrubbed)
 
-    return scrubbed
+    for rule, pattern, replacement in _TOKEN_PATTERNS:
+        scrubbed, hits = pattern.subn(replacement, scrubbed)
+        if hits:
+            counts[rule] = counts.get(rule, 0) + hits
+
+    return scrubbed, counts
 
 
 def scrub_secret_lines(lines: List[str]) -> List[str]:

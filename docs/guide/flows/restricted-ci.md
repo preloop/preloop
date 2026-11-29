@@ -1138,7 +1138,7 @@ kept as is.
 | --- | --- |
 | `masking` | A named masking rule fired (`redactions` lists the rules). |
 | `lone_surrogates` | Lone surrogates were removed (`removed` counts them). |
-| `credential_scrub` | The known-token credential scrubber masked text no named rule matched. |
+| `credential_scrub` | The known-token credential scrubber changed text without naming a rule. Since ruleset `2026-11-29` every scrubber mask names its rule, so no known path sets it; it is kept so that an unattributed change is still refused. |
 | `storage_rule` | An account sensitive-data storage rule changed the record. |
 | `truncated` | An observation did not fit the 2 MiB record and was left out. |
 | `capped` | More than 512 observations; the rest were left out. |
@@ -1151,8 +1151,14 @@ kept as is.
 Records stored before these reasons existed are not rewritten. One that says
 `unsafe_text` from that time usually lost control characters.
 
-Text redaction uses ruleset `2026-11-28`. Every new document stores that
-version in `redaction_ruleset`. An observation that matched a rule also stores
+Text redaction uses ruleset `2026-11-29`. Every new document stores that
+version in `redaction_ruleset`. From `2026-11-29` the known-token scrubber names
+each mask it makes (`url_userinfo`, `url_query_secret`, `authorization_header`,
+`private_token_header`, `github_token`, `github_fine_grained_pat`, `gitlab_pat`,
+`gitlab_token`, `google_api_key`, `sk_key`, `preloop_key`) and leaves a value an
+earlier rule already masked alone, so one `Authorization: Bearer` header counts
+once under `authorization_bearer`. Records written under `2026-11-28` that say
+`credential_scrub` keep it. An observation that matched a rule also stores
 `redactions`, a list of `{"rule": "<category>", "count": <n>}`. The category is
 a fixed name. It is not the matched text and not a hash of it. Documents
 already stored do not gain these fields; nothing rewrites them.
@@ -1842,8 +1848,8 @@ surrogates (`lone_surrogates`) or by an unexplained change (`unsafe_text`);
 control characters alone do not make a record incomplete; a record masked only by named rules is still
 accepted by `captured` and refused by `complete`, and level `any` or a flow
 without the setting is unchanged. A native command the credential scrubber
-changed is stored with `capture_complete: false` and reason
-`credential_scrub`, the same as a gateway record. Saving `captured` or `complete`
+changed without naming a rule is stored with `capture_complete: false` and
+reason `credential_scrub`, the same as a gateway record. Saving `captured` or `complete`
 requires model-gateway content capture to be on for the instance
 (`MODEL_GATEWAY_CAPTURE_CONTENT`). Without it the setting is rejected,
 because the gate could never pass. That check is only at save. Turning

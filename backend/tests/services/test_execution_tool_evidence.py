@@ -194,7 +194,7 @@ def test_ordinary_source_is_stored_complete_and_byte_identical() -> None:
     document = capture_tools({}, _tool_result(_ORDINARY_SOURCE), capture_content=True)
     assert document["capture_complete"] is True
     assert document["storage_redacted"] is False
-    assert document["redaction_ruleset"] == "2026-11-28"
+    assert document["redaction_ruleset"] == "2026-11-29"
     assert document["observations"][0]["value"] == _ORDINARY_SOURCE
     assert document["observations"][0]["redacted"] is False
     assert "redactions" not in document["observations"][0]
@@ -202,7 +202,7 @@ def test_ordinary_source_is_stored_complete_and_byte_identical() -> None:
     assert stored["observations"][0]["value"] == _ORDINARY_SOURCE
     assert stored["capture_complete"] is True
     assert stored["storage_redacted"] is False
-    assert stored["redaction_ruleset"] == "2026-11-28"
+    assert stored["redaction_ruleset"] == "2026-11-29"
 
 
 def test_placeholder_url_is_stored_complete() -> None:
@@ -365,7 +365,7 @@ def test_real_looking_key_is_masked_and_records_the_rule() -> None:
     assert record["redactions"] == [{"rule": "keyword_assignment", "count": 1}]
     assert document["capture_complete"] is False
     assert document["storage_redacted"] is True
-    assert document["redaction_ruleset"] == "2026-11-28"
+    assert document["redaction_ruleset"] == "2026-11-29"
     stored = _stored_document(document)
     assert secret not in stored["observations"][0]["value"]
     assert stored["observations"][0]["redactions"] == [
@@ -373,7 +373,7 @@ def test_real_looking_key_is_masked_and_records_the_rule() -> None:
     ]
     assert stored["capture_complete"] is False
     assert stored["storage_redacted"] is True
-    assert stored["redaction_ruleset"] == "2026-11-28"
+    assert stored["redaction_ruleset"] == "2026-11-29"
 
 
 def test_latest_results_are_retained_before_trailing_prose() -> None:
@@ -610,23 +610,118 @@ def _persist_native_for_test(command: str, *, email_rule: bool) -> dict[str, Any
     return _inserted_document(db)
 
 
-def test_unexplained_native_scrub_is_stored_incomplete() -> None:
-    """A native command scrubbed with no named rule is incomplete.
+def test_native_url_userinfo_is_named_masking() -> None:
+    """A native command with URL userinfo is masked by ``url_userinfo``.
 
-    ``captured`` and ``complete`` both refuse it. The stored record matches
-    a gateway record: ``capture_complete`` false and reason
-    ``credential_scrub``.
+    The record is masking-only: ``captured`` accepts it, ``complete`` does
+    not, and the password is never stored.
     """
     command = "curl https://user:pass@example.com/x"
     document = _persist_native_for_test(command, email_rule=False)
+    observation = document["observations"][0]
+    assert "pass@" not in observation["value"]
+    assert observation["redactions"] == [{"rule": "url_userinfo", "count": 1}]
+    assert "credential_scrub" not in document.get("incomplete_reasons", [])
+    assert _record_class(document, valid=True) == "masking_only"
+    summary = _gate_summary(document)
+    assert evidence_satisfied(summary, "captured") is True
+    assert evidence_satisfied(summary, "complete") is False
+
+
+def test_unattributed_native_scrub_is_stored_incomplete() -> None:
+    """A scrub no rule names is ``credential_scrub`` and both levels refuse it."""
+    with patch(
+        "preloop.services.execution_tool_evidence.scrub_secrets_with_rules",
+        side_effect=lambda text: (text + "[REDACTED]", {}),
+    ):
+        document = _persist_native_for_test("echo hello", email_rule=False)
     assert document["capture_complete"] is False
     assert document["incomplete_reasons"] == ["credential_scrub"]
-    assert "pass@" not in document["observations"][0]["value"]
     assert _record_class(document, valid=True) == "incomplete"
     summary = _gate_summary(document)
     assert evidence_satisfied(summary, "captured") is False
     assert evidence_satisfied(summary, "complete") is False
-    assert evidence_satisfied(summary, "any") is True
+
+
+_DELETED_BEARER_DIFF = """diff --git a/client.py b/client.py
+--- a/client.py
++++ b/client.py
+@@ -1,3 +1,2 @@
+ import requests
+-HEADERS = {"X": "Authorization: Bearer abc123SyntheticFixtureValue"}
++HEADERS = {}
+"""
+_URL_USERINFO_DIFF = """diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -1 +1 @@
+-Clone with https://jane:s3cretFixture@git.example.com/repo.git
++Clone with https://git.example.com/repo.git
+"""
+
+
+@pytest.mark.parametrize(
+    ("diff", "secret", "rules"),
+    [
+        (
+            _DELETED_BEARER_DIFF,
+            "abc123SyntheticFixtureValue",
+            [{"rule": "authorization_bearer", "count": 1}],
+        ),
+        (
+            _URL_USERINFO_DIFF,
+            "s3cretFixture",
+            [{"rule": "url_userinfo", "count": 1}],
+        ),
+    ],
+)
+def test_review_diff_fixtures_publish_under_captured_only(
+    diff: str, secret: str, rules: list[dict[str, Any]]
+) -> None:
+    """A diff holding a fixture credential is named masking, never unmasked.
+
+    ``captured`` accepts the record and ``complete`` still refuses it.
+    """
+    document = capture_tools({}, _tool_result(diff), capture_content=True)
+    assert document["incomplete_reasons"] == ["masking"]
+    observation = document["observations"][0]
+    assert secret not in json.dumps(document)
+    assert observation["redactions"] == rules
+    stored = _stored_document(document)
+    assert secret not in json.dumps(stored)
+    assert _record_class(stored, valid=True) == "masking_only"
+    summary = _gate_summary(stored)
+    assert evidence_satisfied(summary, "captured") is True
+    assert evidence_satisfied(summary, "complete") is False
+
+
+@pytest.mark.parametrize(
+    ("text", "secret", "rule"),
+    [
+        (
+            "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+            "dXNlcjpwYXNzd29yZA==",
+            "authorization_header",
+        ),
+        ("PRIVATE-TOKEN: abcdef0123456789", "abcdef0123456789", None),
+        (
+            "GET https://api.example.com/v1?key=AIzaSyFixtureFixtureFixtureFixture12345",
+            "AIzaSyFixture",
+            "url_query_secret",
+        ),
+        ("https://ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r", "ghp_abc", None),
+    ],
+)
+def test_known_token_scrubber_masks_are_named(
+    text: str, secret: str, rule: str | None
+) -> None:
+    """Real token shapes stay masked, and every mask names a rule."""
+    value, facts, unexplained = _redact_value(text)
+    assert secret not in value
+    assert unexplained is False
+    assert facts
+    if rule is not None:
+        assert rule in {item["rule"] for item in facts}
 
 
 def test_storage_redaction_makes_native_and_gateway_records_incomplete() -> None:

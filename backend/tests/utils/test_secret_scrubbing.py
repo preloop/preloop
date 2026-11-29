@@ -318,3 +318,18 @@ class TestReDoSResistance:
         assert scrub_secrets(line) == (
             f"https://user:{REDACTED}@github.com/acme/repo.git"
         )
+
+
+def test_scrub_secrets_with_rules_names_each_mask() -> None:
+    """Each substitution is counted under its rule; existing markers are not."""
+    from preloop.utils.secret_scrubbing import scrub_secrets_with_rules
+
+    text, counts = scrub_secrets_with_rules(
+        "git clone https://jane:hunter2x@git.example.com/r.git\n"
+        "Authorization: Bearer ***REDACTED***\n"
+        "Authorization: Bearer [REDACTED]"
+    )
+    assert "hunter2x" not in text
+    assert counts == {"url_userinfo": 1}
+    assert "Authorization: Bearer ***REDACTED***" in text
+    assert scrub_secrets_with_rules("plain text") == ("plain text", {})
