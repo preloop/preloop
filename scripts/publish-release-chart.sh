@@ -13,17 +13,22 @@ trap 'rm -f "$err"' EXIT
 ensure_layer() {
   local tag=$1 file=$2 media_type=$3
   shift 3
-  local hash manifest delay
-  hash=$(sha256sum "$file" | cut -d' ' -f1)
+  local manifest delay
+  test -f "$file"
   # Helm uploads by digest, then reads that digest to apply the version tag.
   # GHCR can briefly return 404 between those calls. Reuse the exact archive
   # (including its mtime) so Helm retries the same manifest.
   for delay in 0 2 4 8 16; do
     sleep "$delay"
     if manifest=$(oras manifest fetch "$repo:$tag" 2>"$err"); then
-      if jq -e --arg digest "sha256:$hash" --arg media "$media_type" \
-          'any(.layers[]; .mediaType == $media and .digest == $digest)' \
-          <<<"$manifest" >/dev/null; then
+      if python3 -c '
+import hashlib, json, sys
+with open(sys.argv[1], "rb") as f:
+    digest = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+layers = json.load(sys.stdin)["layers"]
+sys.exit(not any(layer["digest"] == digest and layer["mediaType"] == sys.argv[2]
+                 for layer in layers))
+' "$file" "$media_type" <<<"$manifest"; then
         echo "$repo:$tag already contains $file"
         return 0
       fi

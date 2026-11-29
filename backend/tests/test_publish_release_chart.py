@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 VERSION = "1.2.3-rc.4"
 
 
@@ -66,7 +66,7 @@ cp "$REGISTRY/chart.json" "$REGISTRY/1.2.3-rc.4"
 def publish(chart: Path) -> subprocess.CompletedProcess[str]:
     """Run the same script as the release workflow with the fixture clients."""
     return subprocess.run(
-        ["bash", "scripts/publish-release-chart.sh", VERSION, str(chart)],
+        ["scripts/publish-release-chart.sh", VERSION, str(chart)],
         cwd=ROOT,
         text=True,
         capture_output=True,
