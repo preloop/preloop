@@ -15,6 +15,10 @@ import { agentKindLabel } from '../utils/agent-kinds';
 import { fleetHref, type FleetFinding } from '../device-fleet-api';
 import { downloadText } from '../utils/records-format';
 import {
+  getExtensionEnforcementStatuses,
+  type ExtensionEnforcementStatus,
+} from '../extension-enforcement-api';
+import {
   addExtensionPin,
   deleteExtensionPin,
   extensionAccess,
@@ -229,6 +233,12 @@ export class ExtensionInventory extends LitElement {
   @property({ attribute: false }) contentAccessLoader =
     canManageExtensionContent;
   @property({ attribute: false }) contentLoader = getExtensionContent;
+  @property({ attribute: false }) statusLoader =
+    getExtensionEnforcementStatuses;
+  @state() private enforcementStatus = new Map<
+    string,
+    ExtensionEnforcementStatus
+  >();
   @state() private expanded = '';
   /** The content hash being read in the expanded row. Set by a click. */
   @state() private reading = '';
@@ -672,6 +682,7 @@ export class ExtensionInventory extends LitElement {
           .querySelector(match ? '.review-row' : '.finding-context')
           ?.scrollIntoView({ block: 'start' });
       }
+      void this.refreshEnforcementStatus();
       this.dispatchEvent(
         new CustomEvent('extensions-loaded', {
           detail: {
@@ -751,6 +762,8 @@ export class ExtensionInventory extends LitElement {
       await this.updater(row, next);
       this.unapprovedHint = next === 'unapproved' ? keyOf(row) : '';
       this.approvalRevision += 1;
+      // Any decision can change the rendered settings and so every status.
+      this.enforcementStatus = new Map();
       // Decisions are account-wide; refresh every visible occurrence and filter.
       await this.refresh();
     } catch (error) {
@@ -1025,11 +1038,8 @@ export class ExtensionInventory extends LitElement {
           : nothing
     }
     ${
-      this.unapprovedHint === keyOf(row) && row.approval_state === 'unapproved'
-        ? html`<span class="meta unapproved-hint" role="status"
-            >Unapproved is a record only. It does not disable or block the
-            extension. ${this.enforcementLink()}</span
-          >`
+      row.approval_state === 'unapproved'
+        ? this.enforcementNotice(row)
         : nothing
     }`;
   }
@@ -1039,6 +1049,29 @@ export class ExtensionInventory extends LitElement {
     return !this.fingerprint && !this.agentKind && this.canManage;
   }
 
+  /** The real enforcement state for an Unapproved row, replacing a guess. */
+  private enforcementNotice(
+    row: ExtensionKey
+  ): TemplateResult | typeof nothing {
+    const status = this.enforcementStatus.get(keyOf(row));
+    const live = this.unapprovedHint === keyOf(row);
+    if (!status) {
+      return live
+        ? html`<span class="meta unapproved-hint" role="status"
+            >Checking enforcement…</span
+          >`
+        : nothing;
+    }
+    if (status.status === 'n_a') return nothing;
+    return html`<span
+      class="meta unapproved-hint enforcement-${status.status}"
+      data-enforcement=${status.status}
+      role=${live ? 'status' : nothing}
+      >${status.reason}
+      ${status.status === 'will_block' ? this.enforcementLink() : nothing}</span
+    >`;
+  }
+
   private enforcementLink(): TemplateResult {
     return this.hasEnforcement()
       ? html`<a
@@ -1046,13 +1079,60 @@ export class ExtensionInventory extends LitElement {
           class="enforcement-link"
           @click=${(event: Event) => {
             event.preventDefault();
-            this.renderRoot
-              .querySelector('#extension-enforcement')
-              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            (
+              this.renderRoot.querySelector('#extension-enforcement') as
+                (HTMLElement & { focusEnable?: () => void }) | null
+            )?.focusEnable?.();
           }}
-          >Set up blocking in Enforcement</a
+          >Enable</a
         >`
-      : html`<span>To block, use Enforcement on the Agents page.</span>`;
+      : html`<a
+          class="enforcement-link"
+          href="/console/agents?section=extensions"
+          >Enable in Agents → Extensions → Enforcement</a
+        >`;
+  }
+
+  /** Fetch status for Unapproved rows on this page, once per decision. */
+  private async refreshEnforcementStatus(force = false): Promise<void> {
+    if (!this.canView || !this.page) return;
+    if (force) this.enforcementStatus = new Map();
+    const rows = this.page.items.filter(
+      (row) =>
+        row.approval_state === 'unapproved' &&
+        !this.enforcementStatus.has(keyOf(row))
+    );
+    const seen = new Set<string>();
+    const unique = rows.filter((row) => {
+      const key = keyOf(row);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (!unique.length) return;
+    let statuses: ExtensionEnforcementStatus[];
+    try {
+      statuses = await this.statusLoader(
+        unique.slice(0, 200).map((row) => ({
+          agent_kind: row.agent_kind,
+          extension_kind: row.extension_kind,
+          extension_id: row.extension_id,
+        }))
+      );
+    } catch {
+      return;
+    }
+    const next = new Map(this.enforcementStatus);
+    for (const status of statuses)
+      next.set(
+        JSON.stringify([
+          status.agent_kind,
+          status.extension_kind,
+          status.extension_id,
+        ]),
+        status
+      );
+    this.enforcementStatus = next;
   }
 
   private async copy(text: string): Promise<void> {
@@ -1089,8 +1169,9 @@ export class ExtensionInventory extends LitElement {
         </li>
         <li>An approval applies to the whole account, on every device.</li>
         <li>
-          Unapproved is a record only. It does not disable or block an
-          extension. Use Enforcement to block.
+          Unapproved blocks an extension only where Enforcement can stop it.
+          Each Unapproved row says whether it is blocked, will be blocked once
+          Enforcement is on, or cannot be blocked and why.
         </li>
         <li>
           Approving a name does not check versions. Stored version constraints
@@ -1812,6 +1893,7 @@ export class ExtensionInventory extends LitElement {
     if (!this.loading && !this.canView && !this.error) return nothing;
     return html`
       ${this.contentBanner()} ${this.summary()}
+      ${this.hasEnforcement() ? html`<extension-enforcement id="extension-enforcement" .canManage=${this.canManage} .approvalRevision=${this.approvalRevision} @enforcement-changed=${() => this.refreshEnforcementStatus(true)}></extension-enforcement>` : nothing}
       ${
         this.finding && !this.showFullInventory
           ? html`<div class="bulk finding-context">
@@ -1939,7 +2021,6 @@ export class ExtensionInventory extends LitElement {
             : nothing
       }
       ${this.page ? html`<div class="footer"><span class="meta">${this.page.items.length} extensions shown</span>${this.page.next_cursor ? html`<sl-button size="small" ?loading=${this.loading} @click=${() => this.refresh(true)}>Load more</sl-button>` : nothing}</div>` : nothing}
-      ${this.hasEnforcement() ? html`<extension-enforcement id="extension-enforcement" .canManage=${this.canManage} .approvalRevision=${this.approvalRevision}></extension-enforcement>` : nothing}
     `;
   }
 }

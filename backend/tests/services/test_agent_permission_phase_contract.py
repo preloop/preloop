@@ -36,7 +36,7 @@ async def test_endpoint_forwards_pre_tool_phase(
     )
     # identity, the agent's open session (none), the note claim (none).
     monkeypatch.setattr(
-        endpoint, "run_db_off_loop", AsyncMock(side_effect=[identity, None, None])
+        endpoint, "run_db_off_loop", AsyncMock(side_effect=[identity, None, None, None])
     )
     monkeypatch.setattr(
         endpoint, "_permission_check_base_url", lambda: "https://example.com"

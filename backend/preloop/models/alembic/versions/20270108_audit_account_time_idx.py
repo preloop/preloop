@@ -1,7 +1,7 @@
 """Index audit rows by account and time for the Overview histograms.
 
-Revision ID: 20270107_audit_account_time_idx
-Revises: 20270106_subscription_quota
+Revision ID: 20270108_audit_account_time_idx
+Revises: 20270107_ext_policy_delivery
 
 The Overview histograms count an account's audit rows per time bucket. Without a
 composite index the planner picks either the account index (every row the
@@ -15,8 +15,8 @@ from alembic import op
 
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
-revision = "20270107_audit_account_time_idx"
-down_revision = "20270106_subscription_quota"
+revision = "20270108_audit_account_time_idx"
+down_revision = "20270107_ext_policy_delivery"
 branch_labels = None
 depends_on = None
 

@@ -136,8 +136,9 @@ keeps the last successful timestamp. An older server without runner reporting
 support fails closed and is retried; it never falls back to a user's login token.
 
 The runner uses its own credential. Its inventory capability grants only
-`report_discovery` on its policy, inventory and content upload routes, scoped to
-its account and workstation. Content negotiation is limited to hashes this device
+`report_discovery` on its policy, inventory and content upload routes, and on
+`POST /api/v1/runners/{id}/extension-enforcement/deliveries` for its own
+extension enforcement result, all scoped to its account and workstation. Content negotiation is limited to hashes this device
 has already reported. It has no content read permission. It cannot list candidates or read another device's reports. Token
 rotation and removal revoke this reporting access too.
 

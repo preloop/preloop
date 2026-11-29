@@ -522,6 +522,12 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 				// Non-fatal: hook-based approvals above already applied.
 				fmt.Fprintf(detail, "  Warning: %v\n", err) //nolint:errcheck
 			}
+			// Deliver the account's extension enforcement now rather than at
+			// the runner's next refresh. Best effort: an unwritable managed
+			// directory is reported to Preloop with its reason.
+			if result, err := syncExtensionEnforcement(client, runnerWorkstationFingerprint(client)); err == nil && result.State == "not_delivered" {
+				fmt.Fprintf(detail, "  Extension enforcement not delivered: %s\n", *result.Reason) //nolint:errcheck
+			}
 		case permissionSourceOpenCode, "pi", "deepseek":
 			// Same agent-scoped builtin so the backend treats this agent as
 			// approvals-governed; the claude -p hint does not apply, so the

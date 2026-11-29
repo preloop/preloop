@@ -1,26 +1,44 @@
 """Account policy editing and preview; exporting does not install policy."""
 
+from collections.abc import Sequence
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from uuid import UUID
+
+from fastapi import APIRouter, Body, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_for_user
+from preloop.api.endpoints.agent_discovery import _runner_report_context
 from preloop.models import models
 from preloop.models.crud import crud_bundle_revision, crud_extension_approval
 from preloop.models.crud import extension_enforcement_policy as policies
+from preloop.models.crud import extension_policy_delivery as deliveries
 from preloop.models.db.session import get_db_session
 from preloop.schemas.extension_policy import (
+    DeliveryReport,
+    DeliverySummary,
+    DeviceDelivery,
+    DeviceOverlay,
     EnforcementPolicy,
+    ExtensionEnforcement,
+    ExtensionIdentity,
     Platform,
     PolicyUpdate,
     RenderedOverlay,
 )
-from preloop.services.extension_policy_render import RenderRefusalError, render_overlay
+from preloop.services.extension_enforcement_status import explain
+from preloop.services.extension_policy_render import (
+    NOTHING_TO_ENFORCE,
+    TARGETS,
+    RenderRefusalError,
+    render_overlay,
+)
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 router = APIRouter(prefix="/agents/extension-policy", tags=["Extension enforcement"])
+runner_router = APIRouter(tags=["Runner discovery"])
 
 
 @router.get("/{agent_kind}", response_model=EnforcementPolicy)
@@ -91,13 +109,258 @@ def preview_policy(
     row = policies.get(db, account_id=account.id, agent_kind=agent_kind)
     policy = EnforcementPolicy.model_validate(row) if row else EnforcementPolicy()
     approvals = crud_extension_approval.list_all(db, account_id=account.id)
+    try:
+        return _render(db, account, policy, approvals, platform)
+    except RenderRefusalError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+def _policy(db: Session, account: models.Account) -> EnforcementPolicy:
+    """Return the saved Claude Code policy or the all-off defaults."""
+    row = policies.get(db, account_id=account.id, agent_kind="claude_code")
+    return EnforcementPolicy.model_validate(row) if row else EnforcementPolicy()
+
+
+def _render(
+    db: Session,
+    account: models.Account,
+    policy: EnforcementPolicy,
+    approvals: Sequence[models.ExtensionApproval],
+    platform: Platform,
+) -> RenderedOverlay:
+    """Render the overlay exactly as preview and device delivery see it.
+
+    Raises:
+        RenderRefusalError: Nothing to enforce or an unsafe policy.
+    """
     hook_registered = any(
         b.app_id == "claude-code" and b.platform == platform
         for b in crud_bundle_revision.list_active(db, account_id=account.id)
     )
-    try:
-        return render_overlay(
-            policy, approvals, platform=platform, hook_registered=hook_registered
+    return render_overlay(
+        policy, approvals, platform=platform, hook_registered=hook_registered
+    )
+
+
+def _current_hashes(
+    db: Session, account: models.Account, policy: EnforcementPolicy
+) -> dict[str, str]:
+    """Return today's overlay hash per platform, skipping refused renders."""
+    approvals = list(crud_extension_approval.list_all(db, account_id=account.id))
+    hashes: dict[str, str] = {}
+    for platform in TARGETS:
+        try:
+            rendered = _render(db, account, policy, approvals, platform)  # type: ignore[arg-type]
+        except RenderRefusalError:
+            continue
+        hashes[platform] = rendered.policy_revision_hash
+    return hashes
+
+
+@router.get("/{agent_kind}/device-overlay", response_model=DeviceOverlay)
+def device_overlay(
+    agent_kind: Literal["claude_code"],
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    platform: Platform,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> DeviceOverlay:
+    """Tell a governed device what to hold at the managed overlay path.
+
+    Any member's device may ask: the bytes are what Claude Code on that device
+    will read anyway. ``remove`` only removes a file the device itself wrote;
+    ``keep`` leaves whatever is there, because today's policy cannot be
+    delivered automatically (for example header-bearing marketplace sources,
+    which can carry secrets, or a policy the renderer refuses).
+    """
+    policy = _policy(db, account)
+    target = TARGETS[platform]
+    if not policy.options.deliver_to_devices:
+        return DeviceOverlay(
+            action="remove",
+            platform=platform,
+            target_path=target,
+            reason="Enforcement delivery is off for this account",
         )
+    if policy.options.restrict_marketplaces and any(
+        getattr(m.source, "headers", None) for m in policy.marketplaces
+    ):
+        return DeviceOverlay(
+            action="keep",
+            platform=platform,
+            target_path=target,
+            reason=(
+                "A marketplace source carries request headers; export and "
+                "install this policy by hand"
+            ),
+        )
+    approvals = list(crud_extension_approval.list_all(db, account_id=account.id))
+    try:
+        rendered = _render(db, account, policy, approvals, platform)
     except RenderRefusalError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from exc
+        if str(exc) == NOTHING_TO_ENFORCE:
+            # An empty policy is not unsafe: devices clear the file they wrote,
+            # or Claude Code would keep denying what was since approved.
+            return DeviceOverlay(
+                action="remove",
+                platform=platform,
+                target_path=target,
+                reason="No extension restrictions are in effect",
+            )
+        return DeviceOverlay(
+            action="keep", platform=platform, target_path=target, reason=str(exc)
+        )
+    return DeviceOverlay(
+        action="write",
+        platform=platform,
+        target_path=rendered.target_path,
+        settings_json=rendered.settings_json,
+        policy_revision_hash=rendered.policy_revision_hash,
+    )
+
+
+def _record(
+    db: Session, account_id: UUID, agent_kind: str, payload: DeliveryReport
+) -> DeviceDelivery:
+    """Store one device report and return it."""
+    row = deliveries.record(
+        db,
+        account_id=account_id,
+        agent_kind=agent_kind,
+        workstation_fingerprint=payload.workstation_fingerprint,
+        platform=payload.platform,
+        state=payload.state,
+        policy_revision_hash=payload.policy_revision_hash,
+        reason=payload.reason,
+        target_path=payload.target_path,
+    )
+    result = DeviceDelivery.model_validate(row)
+    db.commit()
+    return result
+
+
+@router.post("/{agent_kind}/deliveries", response_model=DeviceDelivery)
+@require_permission("manage_agents")
+def report_delivery(
+    agent_kind: Literal["claude_code"],
+    payload: DeliveryReport,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> DeviceDelivery:
+    """Record an administrator's manual sync on a device.
+
+    This report is self-asserted by an administrator. Resident runners report
+    through ``/runners/{runner_id}/extension-enforcement/deliveries``, which
+    binds the report to the runner's own device.
+    """
+    ensure_permission_in_oss(db, current_user, "manage_agents")
+    return _record(db, account.id, agent_kind, payload)
+
+
+@runner_router.post(
+    "/runners/{runner_id}/extension-enforcement/deliveries",
+    response_model=DeviceDelivery,
+)
+def report_runner_delivery(
+    payload: DeliveryReport,
+    context: Annotated[
+        tuple[models.FlowRunner, models.Account, models.User],
+        Depends(_runner_report_context),
+    ],
+    db: Session = Depends(get_db_session),
+) -> DeviceDelivery:
+    """Record a runner's result for its own device only."""
+    runner, account, _ = context
+    if payload.workstation_fingerprint != runner.workstation_fingerprint:
+        raise HTTPException(
+            status_code=403, detail="A runner may only report its own device"
+        )
+    return _record(db, account.id, "claude_code", payload)
+
+
+def _delivered_current(
+    db: Session, account: models.Account, policy: EnforcementPolicy
+) -> tuple[list[DeviceDelivery], set[str]]:
+    """Return every device report and the fingerprints holding today's bytes."""
+    hashes = _current_hashes(db, account, policy)
+    devices = []
+    for row in deliveries.list_for_account(
+        db, account_id=account.id, agent_kind="claude_code"
+    ):
+        item = DeviceDelivery.model_validate(row)
+        item.current = (
+            row.state == "delivered"
+            and row.policy_revision_hash == hashes.get(row.platform)
+        )
+        devices.append(item)
+    return devices, {d.workstation_fingerprint for d in devices if d.current}
+
+
+@router.get("/{agent_kind}/deliveries", response_model=DeliverySummary)
+@require_permission("view_agents")
+def delivery_summary(
+    agent_kind: Literal["claude_code"],
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> DeliverySummary:
+    """Count devices holding today's overlay, an older one, or none."""
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    policy = _policy(db, account)
+    devices, _ = _delivered_current(db, account, policy)
+    governed = deliveries.devices_with_agent(
+        db, account_id=account.id, agent_kind=agent_kind
+    ) | {d.workstation_fingerprint for d in devices}
+    return DeliverySummary(
+        enabled=policy.options.deliver_to_devices,
+        devices=devices,
+        delivered_current=sum(d.current for d in devices),
+        not_delivered=sum(d.state == "not_delivered" for d in devices),
+        stale=sum(d.state == "delivered" and not d.current for d in devices),
+        governed_devices=len(governed),
+    )
+
+
+@router.post("/status", response_model=list[ExtensionEnforcement])
+@require_permission("view_agents")
+def extension_statuses(
+    identities: Annotated[list[ExtensionIdentity], Body(max_length=200)],
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> list[ExtensionEnforcement]:
+    """Say, for each identity, whether it is blocked, will be, or why not.
+
+    Overlay hashes are rendered once per request, and only when a Claude Code
+    identity needs them.
+    """
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    policy = _policy(db, account)
+    current: set[str] = set()
+    if any(i.agent_kind == "claude_code" for i in identities):
+        _, current = _delivered_current(db, account, policy)
+    states = {
+        (a.agent_kind, a.extension_kind, a.extension_id): a.approval_state
+        for a in crud_extension_approval.list_all(db, account_id=account.id)
+    }
+    return [
+        explain(
+            agent_kind=i.agent_kind,
+            extension_kind=i.extension_kind,
+            extension_id=i.extension_id,
+            approval_state=states.get(
+                (i.agent_kind, i.extension_kind, i.extension_id), "unknown"
+            ),
+            options=policy.options,
+            installed_on=deliveries.devices_with_extension(
+                db,
+                account_id=account.id,
+                agent_kind=i.agent_kind,
+                extension_kind=i.extension_kind,
+                extension_id=i.extension_id,
+            ),
+            delivered_current=current if i.agent_kind == "claude_code" else (),
+        )
+        for i in identities
+    ]
