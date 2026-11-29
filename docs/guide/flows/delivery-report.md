@@ -546,8 +546,9 @@ into the existing `agent_config`, preserving its other settings.
 
 - On the reviewer, set `weekly_assessment_project_id` to the confirmed project
   UUID. Matching PR webhooks then record a compact trigger observation before
-  deduplication and dispatch. Platform-posted reviews record admission after
-  the additional provider binding checks. This captures eligible heads even
+  deduplication and dispatch. Platform-posted reviews also record admission after
+  the provider binding checks. A matched head coalesced before admission
+  remains visible with unknown eligibility. This captures eligible heads even
   if dispatch never creates an execution.
 - On the Delivery Report flow, set `reviewer_week` to
   `{"project_id":"<project UUID>","reviewer_flow_id":"<reviewer flow UUID>"}`.
@@ -558,8 +559,10 @@ into the existing `agent_config`, preserving its other settings.
 
 The JSON lists each observed PR number and full head SHA once per window.
 It preserves repeated trigger observations and separate execution attempts,
-including earlier attempts on the same head. A matched webhook, controller
-binding or recorded webhook execution establishes eligibility. An open or
+including earlier attempts on the same head within a 28-day lookback before
+each week (`history_from`). The first confirmed delivery is the earliest one
+observed for these attempts. Test-mode executions are excluded. A matched webhook on an ordinary reviewer, an admitted provider binding or a
+recorded webhook execution establishes eligibility. An open or
 merge fact in the Delivery Report ledger alone leaves eligibility unknown.
 The ledger also supplies PRs refreshed during the week.
 A PR whose historical SHA cannot be recovered appears under

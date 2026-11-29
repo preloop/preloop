@@ -18,6 +18,7 @@ from preloop.services.project_discovery import repository_web_host
 
 logger = logging.getLogger(__name__)
 WEEK = timedelta(days=7)
+HISTORY = timedelta(days=28)
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 Head = tuple[str, str]
 
@@ -47,7 +48,6 @@ async def record_trigger_match(
         or not project_id
         or not isinstance(config, dict)
         or config.get("weekly_assessment_project_id") != project_id
-        or (not admitted and event_review_posting_configured(flow))
     ):
         return
     payload = event.get("payload")
@@ -66,6 +66,11 @@ async def record_trigger_match(
     head = _head(pull.get("number"), head_data.get("sha"))
     if not head:
         return
+    stage = "matched"
+    if admitted:
+        stage = "admitted"
+    elif event_review_posting_configured(flow):
+        stage = "awaiting_admission"
     try:
         await run_db_off_loop(
             lambda: facts.record_match(
@@ -75,6 +80,7 @@ async def record_trigger_match(
                 delivery_id=event.get("delivery_id"),
                 data={
                     "flow_id": str(flow.id),
+                    "stage": stage,
                     "project_id": project_id,
                     "number": head[0],
                     "head": head[1],
@@ -166,7 +172,7 @@ def _assess_head(
     """Assess one exact head, counting every attempt and only its first delivery."""
     executions = sorted(executions, key=lambda r: (r.created_at, r.id))
     # An admitted webhook or CI binding also proves eligibility for older runs.
-    eligible = bool(events) or any(
+    eligible = any(e.stage in (None, "matched", "admitted") for e in events) or any(
         r.webhook_delivery_key or r.binding_version in ("1", "2") for r in executions
     )
     start_times = [
@@ -237,7 +243,9 @@ def _assess_head(
         "number": int(key[0]),
         "head_sha": key[1],
         "eligibility": "eligible" if eligible else "unknown",
-        "trigger_matches": sum(e.timestamp >= end - WEEK for e in events),
+        "trigger_matches": sum(
+            e.timestamp >= end - WEEK and e.stage != "admitted" for e in events
+        ),
         "in_pr_ledger": in_ledger,
         "trigger_at": observed,
         "trigger_time_source": source,
@@ -310,9 +318,9 @@ def _window(
             account,
             project.id,
             reviewer,
+            start - HISTORY,
             start,
-            end,
-            earlier_heads=set(heads),
+            target_heads=set(heads),
             repository=repository,
         ):
             triggers[match.number, match.head].append(match)
@@ -321,9 +329,9 @@ def _window(
             account,
             project.id,
             reviewer,
+            start - HISTORY,
             start,
-            end,
-            earlier_heads=set(heads),
+            target_heads=set(heads),
             repository=repository,
             tracker_id=tracker.id,
         ):
@@ -350,6 +358,7 @@ def _window(
     ]
     return {
         "from": start,
+        "history_from": start - HISTORY,
         "to": end,
         "heads": details,
         "eligibility_coverage": "observed_only" if eligible else "unknown",

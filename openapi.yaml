@@ -59079,6 +59079,11 @@ components:
           type: string
           format: date-time
           title: From
+        history_from:
+          type: string
+          format: date-time
+          title: History From
+          description: Earliest earlier attempt or trigger considered for these heads.
         to:
           type: string
           format: date-time
@@ -59133,6 +59138,7 @@ components:
       type: object
       required:
       - from
+      - history_from
       - to
       - heads
       - eligibility_coverage

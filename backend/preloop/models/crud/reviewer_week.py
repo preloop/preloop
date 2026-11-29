@@ -36,19 +36,12 @@ def trigger_matches(
     end: datetime,
     *,
     repository: str,
-    earlier_heads: set[tuple[str, str]] | None = None,
+    target_heads: set[tuple[str, str]] | None = None,
 ) -> list[Any]:
     """Read the independent trigger decisions recorded in this interval."""
     e = models.Event
     data = e.event_data
-    period = (
-        e.timestamp >= start
-        if earlier_heads is None
-        else and_(
-            e.timestamp < start,
-            tuple_(data["number"].astext, data["head"].astext).in_(earlier_heads),
-        )
-    )
+    target = tuple_(data["number"].astext, data["head"].astext)
     return _rows(
         db,
         select(
@@ -57,6 +50,7 @@ def trigger_matches(
             data["number"].astext.label("number"),
             data["head"].astext.label("head"),
             data["received_at"].astext.label("received_at"),
+            data["stage"].astext.label("stage"),
         )
         .where(
             e.account_id == account,
@@ -66,8 +60,9 @@ def trigger_matches(
             data["project_id"].astext == str(project),
             data["flow_id"].astext == str(reviewer),
             data["repository"].astext == repository,
-            period,
+            e.timestamp >= start,
             e.timestamp < end,
+            *([target.in_(target_heads)] if target_heads is not None else []),
         )
         .order_by(e.timestamp, e.id),
         "trigger matches",
@@ -118,10 +113,10 @@ def pull_requests(
     p = models.IssueCostPullRequest
     return _rows(
         db,
-        select(p.pr_key, p.head_sha, p.updated_at)
+        select(func.lower(p.pr_key).label("pr_key"), p.head_sha, p.updated_at)
         .where(
             p.account_id == account,
-            p.pr_key.startswith(base, autoescape=True),
+            func.lower(p.pr_key).startswith(base, autoescape=True),
             p.created_at < end.replace(tzinfo=None),
             or_(
                 and_(p.opened_at >= start, p.opened_at < end),
@@ -143,7 +138,7 @@ def executions(
     start: datetime,
     end: datetime,
     *,
-    earlier_heads: set[tuple[str, str]] | None = None,
+    target_heads: set[tuple[str, str]] | None = None,
     repository: str,
     tracker_id: UUID,
 ) -> list[Any]:
@@ -163,15 +158,6 @@ def executions(
     )
     arrival = models.ForgeWebhookDelivery
     lower = start.replace(tzinfo=None)
-    period = (
-        r.created_at >= lower
-        if earlier_heads is None
-        else and_(
-            r.created_at < lower,
-            repo == repository,
-            tuple_(number, head).in_(earlier_heads),
-        )
-    )
     return _rows(
         db,
         select(
@@ -208,7 +194,13 @@ def executions(
             func.coalesce(b["project_id"].astext, d["project_id"].astext)
             == str(project),
             or_(repo == repository, repo.is_(None)),
-            period,
+            d["test_mode"].astext.is_distinct_from("true"),
+            r.created_at >= lower,
+            *(
+                [tuple_(number, head).in_(target_heads)]
+                if target_heads is not None
+                else []
+            ),
             r.created_at < end.replace(tzinfo=None),
         )
         .order_by(r.created_at, r.id),

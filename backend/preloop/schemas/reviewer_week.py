@@ -49,6 +49,9 @@ class ReviewerSpend(BaseModel):
 
 class ReviewerWindow(BaseModel):
     start: datetime = Field(alias="from")
+    history_from: datetime = Field(
+        description="Earliest earlier attempt or trigger considered for these heads."
+    )
     to: datetime
     heads: list[ReviewerHead]
     eligibility_coverage: Literal["observed_only", "unknown"]

@@ -8,6 +8,8 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import delete, insert, select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -76,7 +78,7 @@ def test_weekly_evidence(
 ) -> None:
     """Match exact heads, including misses, duplicate arrivals and multiple attempts."""
     db = db_session
-    p, flow = project(db, test_tracker, REPO), reviewer(db, test_user)
+    p, flow = project(db, test_tracker, "Example/App"), reviewer(db, test_user)
     flow.agent_config = {"weekly_assessment_project_id": str(p.id)}
     account = test_user.account_id
     receipt_time = AT + timedelta(minutes=11)
@@ -141,7 +143,10 @@ def test_weekly_evidence(
         webhook_delivery_key="delivery:prior",
         end_time=AT,
     )
+    test_run = attempt(db, flow, p, 2, AT, webhook_delivery_key="delivery:test")
+    test_run.trigger_event_details = {**event(p, 2), "test_mode": True}
     for run, repo, number, sha, at in [
+        (test_run, REPO, "2", HEAD, AT),
         (second, REPO, "1", HEAD, receipt_time),
         (second, REPO, "1", HEAD, receipt_time + timedelta(seconds=3)),
         (first, REPO, "9", HEAD, AT),
@@ -164,6 +169,7 @@ def test_weekly_evidence(
             )
         )
     for run, usd, ts in [
+        (test_run, 100, AT),
         (first, 0.0, AT),
         (second, 0.25, AT),
         (second, None, AT),
@@ -186,11 +192,11 @@ def test_weekly_evidence(
                 cost_source="provider" if usd is not None else None,
             )
         )
-    for path, n in [(REPO, 5), ("example/app-extra", 8)]:
+    for path, n in [("Example/App", 5), ("Example/App", 7), ("example/app-extra", 8)]:
         db.add(
             models.IssueCostPullRequest(
                 account_id=account,
-                head_sha=HEAD,
+                head_sha=None if n == 7 else HEAD,
                 opened_at=AT,
                 created_at=AT,
                 updated_at=AT,
@@ -207,6 +213,7 @@ def test_weekly_evidence(
     week = report["current"]
     heads = {h["number"]: h for h in week["heads"]}
     assert set(heads) == {1, 2, 3, 5}
+    assert week["unresolved_pr_numbers"] == ["7"]
     assert (week["eligible_heads"], week["unknown_heads"]) == (3, 1)
     assert (week["missed_heads"], week["pending_heads"], week["delivered_heads"]) == (
         1,
@@ -277,6 +284,27 @@ def test_receipts_at_window_boundaries_and_read_limits(
     p = project(db_session, test_tracker, REPO)
     flow = reviewer(db_session, test_user)
     old = AT - timedelta(days=8)
+    beyond_history = END - timedelta(days=50)
+    # More matching events than the input limit, all outside both lookbacks.
+    db_session.execute(
+        insert(models.Event),
+        [
+            {
+                "account_id": test_user.account_id,
+                "event_type": facts.MATCH_EVENT,
+                "timestamp": beyond_history,
+                "event_data": {
+                    "flow_id": str(flow.id),
+                    "project_id": str(p.id),
+                    "repository": REPO,
+                    "number": "1",
+                    "head": HEAD,
+                },
+            }
+            for _ in range(facts.FACT_LIMIT + 1)
+        ],
+    )
+    attempt(db_session, flow, p, 1, beyond_history, end_time=beyond_history)
     for number, state in [(1, "posted"), (2, "status_only"), (3, "publishing")]:
         run = attempt(
             db_session,
@@ -372,3 +400,76 @@ async def test_matched_but_coalesced_webhook(
     )
     assert row.event_data["head"] == HEAD
     assert row.event_data["number"] == "6"
+
+    # A posting flow's new head can match, then coalesce before provider admission.
+    flow.git_clone_config = {
+        "publication_mode": "read_only",
+        "platform_review": {"enabled": True},
+    }
+    db_session.flush()
+    active = attempt(db_session, flow, p, 6, AT, status="RUNNING")
+    monkeypatch.setattr(
+        service, "_find_running_execution_for_commit", Mock(return_value=None)
+    )
+    monkeypatch.setattr(
+        service, "_find_active_execution_for_tracker_object", Mock(return_value=active)
+    )
+    await service.process_event(
+        {**event(p, 6, "b" * 40), "account_id": str(test_user.account_id)}
+    )
+    dispatch.assert_not_awaited()
+    from preloop.services.reviewer_week import assessment
+
+    result = assessment(
+        db_session,
+        project=p,
+        account=test_user.account_id,
+        reviewer=flow.id,
+        as_of=datetime.now(UTC),
+    )
+    gated = next(h for h in result["current"]["heads"] if h["head_sha"] == "b" * 40)
+    assert (gated["trigger_matches"], gated["eligibility"], gated["state"]) == (
+        1,
+        "unknown",
+        "unknown",
+    )
+
+
+def test_evidence_survives_dispatch_rollback(db_engine: Engine) -> None:
+    """An independent reader sees the match, while the dispatch probe rolls back."""
+    from preloop.models.crud import crud_account
+
+    with Session(db_engine) as setup:
+        account_id = crud_account.create(
+            setup, obj_in={"organization_name": "Example"}
+        ).id
+    try:
+        with Session(db_engine) as dispatch:
+            dispatch.add(
+                models.Event(account_id=account_id, event_type="dispatch_probe")
+            )
+            dispatch.flush()
+            facts.record_match(
+                dispatch,
+                account=account_id,
+                tracker_id=None,
+                delivery_id=None,
+                data={"flow_id": str(uuid4()), "number": "1", "head": HEAD},
+            )
+            dispatch.rollback()
+        with Session(db_engine) as reader:
+            names = reader.scalars(
+                select(models.Event.event_type).where(
+                    models.Event.account_id == account_id
+                )
+            ).all()
+            assert names == [facts.MATCH_EVENT]
+    finally:
+        with Session(db_engine) as cleanup:
+            cleanup.execute(
+                delete(models.Event).where(models.Event.account_id == account_id)
+            )
+            cleanup.execute(
+                delete(models.Account).where(models.Account.id == account_id)
+            )
+            cleanup.commit()
