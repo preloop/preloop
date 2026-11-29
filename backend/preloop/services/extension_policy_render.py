@@ -20,6 +20,8 @@ from preloop.services.extension_policy_keys import (
 )
 
 PLUGIN_ID = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$")
+# The device-side validator accepts exactly this grammar for serverName.
+MCP_SERVER_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 TARGETS = {
     "darwin": "/Library/Application Support/ClaudeCode/managed-settings.d/50-preloop-extensions.json",
     "linux": "/etc/claude-code/managed-settings.d/50-preloop-extensions.json",
@@ -89,11 +91,21 @@ def render_overlay(
         if denied:
             candidates["enabledPlugins"] = denied
     if options.block_unapproved_mcp_servers:
-        servers = sorted(
-            row.extension_id
-            for row in rows
-            if row.extension_kind == "mcp_server" and row.approval_state == "unapproved"
-        )
+        servers = []
+        for row in rows:
+            if row.extension_kind != "mcp_server" or row.approval_state != "unapproved":
+                continue
+            if MCP_SERVER_NAME.fullmatch(row.extension_id):
+                servers.append(row.extension_id)
+            else:
+                omitted.append(
+                    OmittedKey(
+                        key="deniedMcpServers",
+                        subject=row.extension_id,
+                        reason="server name has characters a device cannot match",
+                    )
+                )
+        servers.sort()
         if servers:
             candidates["deniedMcpServers"] = [{"serverName": s} for s in servers]
     if options.restrict_marketplaces:

@@ -216,11 +216,13 @@ DeliveryState = Literal["delivered", "not_delivered", "removed"]
 class DeviceOverlay(StrictModel):
     """What a governed device should hold at the overlay target.
 
-    ``action`` is ``write`` with exact bytes, or ``remove`` when enforcement is
-    off or there is nothing to enforce; ``reason`` explains a ``remove``.
+    ``action`` is ``write`` with exact bytes; ``remove`` when delivery is off
+    (a device removes only a file it wrote itself); or ``keep`` when today's
+    policy cannot be delivered automatically, leaving the file in place.
+    ``reason`` explains ``remove`` and ``keep``.
     """
 
-    action: Literal["write", "remove"]
+    action: Literal["write", "remove", "keep"]
     platform: Platform
     target_path: str
     settings_json: str | None = None
@@ -270,3 +272,11 @@ class ExtensionEnforcement(StrictModel):
     blocked_devices: int = 0
     total_devices: int = 0
     reason: str
+
+
+class ExtensionIdentity(StrictModel):
+    """One decision key to explain."""
+
+    agent_kind: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_\-]{0,63}$")]
+    extension_kind: Literal["plugin", "skill", "hook", "command", "mcp_server"]
+    extension_id: Annotated[str, Field(min_length=1, max_length=128)]

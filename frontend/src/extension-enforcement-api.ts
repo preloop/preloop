@@ -119,11 +119,17 @@ export interface ExtensionEnforcementStatus {
 }
 export const getDeliverySummary = (): Promise<DeliverySummary> =>
   request(`${base}/deliveries`);
-export const getExtensionEnforcementStatus = (
-  agentKind: string,
-  extensionKind: string,
-  extensionId: string
-): Promise<ExtensionEnforcementStatus> =>
-  request(
-    `${REST_API_PREFIX}/agents/extension-policy/status/${encodeURIComponent(agentKind)}/${encodeURIComponent(extensionKind)}/${encodeURIComponent(extensionId)}`
-  );
+export interface ExtensionIdentity {
+  agent_kind: string;
+  extension_kind: string;
+  extension_id: string;
+}
+/** One request for a whole page of identities. */
+export const getExtensionEnforcementStatuses = (
+  identities: ExtensionIdentity[]
+): Promise<ExtensionEnforcementStatus[]> =>
+  request(`${REST_API_PREFIX}/agents/extension-policy/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(identities),
+  });

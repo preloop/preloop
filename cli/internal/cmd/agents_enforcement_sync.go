@@ -22,6 +22,8 @@ import (
 
 const enforcementOverlayPath = "/agents/extension-policy/claude_code"
 
+var enforcementDeliveryPath = api.RESTPrefix + enforcementOverlayPath + "/deliveries"
+
 // deviceOverlay mirrors the server's DeviceOverlay response.
 type deviceOverlay struct {
 	Action             string  `json:"action"`
@@ -69,10 +71,34 @@ func applyDeviceOverlay(overlay deviceOverlay) enforcementDelivery {
 	if info, err := os.Lstat(target); err == nil && !info.Mode().IsRegular() {
 		return fail(target + " exists and is not a regular file; refusing to replace it")
 	}
+	if overlay.Action == "keep" {
+		// Today's policy cannot be delivered automatically; leave whatever
+		// is installed and say why.
+		reason := "left the existing file in place"
+		if overlay.Reason != nil {
+			reason = *overlay.Reason + "; " + reason
+		}
+		return fail(reason)
+	}
 	if overlay.Action == "remove" {
+		current, err := os.ReadFile(target)
+		if errors.Is(err, fs.ErrNotExist) {
+			_ = os.Remove(ownerPath(target))
+			result.State = "removed"
+			result.Reason = overlay.Reason
+			return result
+		}
+		if err != nil {
+			return fail(privilegeReason("read", target, err))
+		}
+		if !writtenByPreloop(target, current) {
+			// A hand-installed file at the same path stays.
+			return fail("delivery is off; left a managed overlay Preloop did not write in place")
+		}
 		if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fail(privilegeReason("remove", target, err))
 		}
+		_ = os.Remove(ownerPath(target))
 		result.State = "removed"
 		result.Reason = overlay.Reason
 		return result
@@ -97,14 +123,33 @@ func applyDeviceOverlay(overlay deviceOverlay) enforcementDelivery {
 	}
 	result.PolicyRevisionHash = overlay.PolicyRevisionHash
 	if current, err := os.ReadFile(target); err == nil && string(current) == body {
+		// Identical to today's rendered bytes, so Preloop owns this content.
+		_ = os.WriteFile(ownerPath(target), []byte(*overlay.PolicyRevisionHash+"\n"), 0o644)
 		result.State = "delivered"
 		return result
 	}
 	if err := writeOverlayAtomically(target, []byte(body)); err != nil {
 		return fail(privilegeReason("write", target, err))
 	}
+	// Claude Code reads only *.json here, so the owner record is ignored by it.
+	_ = os.WriteFile(ownerPath(target), []byte(*overlay.PolicyRevisionHash+"\n"), 0o644)
 	result.State = "delivered"
 	return result
+}
+
+// ownerPath records the hash of the bytes Preloop last wrote, so delivery
+// never removes a file an administrator installed by hand.
+func ownerPath(target string) string {
+	return filepath.Join(filepath.Dir(target), ".preloop-extensions.owner")
+}
+
+func writtenByPreloop(target string, current []byte) bool {
+	owner, err := os.ReadFile(ownerPath(target))
+	if err != nil {
+		return false
+	}
+	digest := sha256.Sum256(current)
+	return strings.TrimSpace(string(owner)) == hex.EncodeToString(digest[:])
 }
 
 // managedPreloopHookPresent reports whether a managed settings source other
@@ -216,7 +261,13 @@ var runnerEnforcementState runnerEnforcement
 
 // maybeSync runs a sync in the background at most every ten minutes and
 // reports only when the outcome changes, so a steady state costs one GET.
-func (r *runnerEnforcement) maybeSync(client *api.Client, fingerprint string, now time.Time) {
+// enforcementReporter posts a delivery report; runners use their own
+// credential and route so a report is bound to their device.
+type enforcementReporter interface {
+	Post(path string, body interface{}, result interface{}) error
+}
+
+func (r *runnerEnforcement) maybeSync(client *api.Client, reporter enforcementReporter, fingerprint string, now time.Time) {
 	r.mu.Lock()
 	if r.running || (!r.last.IsZero() && now.Sub(r.last) < runnerEnforcementEvery) || client == nil || fingerprint == "" {
 		r.mu.Unlock()
@@ -243,7 +294,7 @@ func (r *runnerEnforcement) maybeSync(client *api.Client, fingerprint string, no
 		if same {
 			return
 		}
-		if err := client.Post(api.RESTPrefix+enforcementOverlayPath+"/deliveries", result, nil); err == nil {
+		if err := reporter.Post(enforcementDeliveryPath, result, nil); err == nil {
 			r.mu.Lock()
 			r.reported = string(key)
 			r.mu.Unlock()
@@ -253,17 +304,22 @@ func (r *runnerEnforcement) maybeSync(client *api.Client, fingerprint string, no
 
 // startRunnerEnforcement keeps the overlay current while a resident runner
 // runs. Ephemeral runners are flow workers, not governed devices.
-func startRunnerEnforcement(client *api.Client) func() {
-	if runnerOnce.registersEphemeral() {
+func startRunnerEnforcement(client *api.Client, state *runnerState) func() {
+	if runnerOnce.registersEphemeral() || state == nil {
 		return func() {}
 	}
+	server, err := runnerControlPlaneURL()
+	if err != nil {
+		return func() {}
+	}
+	reporter := runnerDiscoveryClient{api.NewClientWithToken(server, state.Token), state.ID}
 	stop := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
 			fingerprint, _ := runnerFingerprint.Load().(string)
-			runnerEnforcementState.maybeSync(client, fingerprint, time.Now())
+			runnerEnforcementState.maybeSync(client, reporter, fingerprint, time.Now())
 			select {
 			case <-stop:
 				return

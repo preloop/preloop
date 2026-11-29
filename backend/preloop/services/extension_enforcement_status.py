@@ -10,6 +10,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TypedDict
 
+from preloop.services.extension_policy_render import MCP_SERVER_NAME, PLUGIN_ID
 from preloop.schemas.extension_policy import (
     EnforcementOptions,
     ExtensionEnforcement,
@@ -112,6 +113,10 @@ def explain(
         )
     runtime = extension_kind in RUNTIME_KINDS
     overlay = CLAUDE_OVERLAY.get(extension_kind) if agent_kind == CLAUDE else None
+    if overlay and overlay.per_name:
+        pattern = PLUGIN_ID if extension_kind == "plugin" else MCP_SERVER_NAME
+        if not pattern.fullmatch(extension_id):
+            overlay = None
     if overlay and overlay.per_name:
         delivered = len(set(installed_on) & set(delivered_current))
         if options.deliver_to_devices and getattr(options, overlay.option):

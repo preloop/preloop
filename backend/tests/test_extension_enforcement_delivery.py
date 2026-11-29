@@ -199,9 +199,23 @@ def test_device_overlay_delivery_round_trip(client: TestClient) -> None:
     assert summary["enabled"] is True
     assert (summary["delivered_current"], summary["not_delivered"]) == (1, 1)
 
-    status = client.get(URL.rsplit("/", 1)[0] + "/status/claude_code/plugin/bad@market")
-    assert status.status_code == 200, status.text
-    assert status.json()["status"] == "blocked"
+    statuses = client.post(
+        URL.rsplit("/", 1)[0] + "/status",
+        json=[
+            {
+                "agent_kind": "claude_code",
+                "extension_kind": "plugin",
+                "extension_id": "bad@market",
+            },
+            {
+                "agent_kind": "codex",
+                "extension_kind": "skill",
+                "extension_id": "other",
+            },
+        ],
+    )
+    assert statuses.status_code == 200, statuses.text
+    assert [s["status"] for s in statuses.json()] == ["blocked", "n_a"]
 
     # A new decision changes the bytes, so the earlier delivery goes stale.
     _unapprove(client, "plugin", "worse@market")
@@ -217,3 +231,47 @@ def test_delivery_report_rejects_bad_shape(client: TestClient) -> None:
         "state": "installed",
     }
     assert client.post(URL + "/deliveries", json=bad).status_code == 422
+
+
+def test_refused_policy_keeps_the_existing_file(client: TestClient) -> None:
+    """A policy that cannot render tells devices to keep, never to delete."""
+    saved = client.put(
+        URL,
+        json={"options": {"deliver_to_devices": True}},
+        headers={"If-Match": "0"},
+    )
+    assert saved.status_code == 200, saved.text
+    overlay = client.get(URL + "/device-overlay?platform=linux").json()
+    assert overlay["action"] == "keep"
+    assert "nothing to enforce" in overlay["reason"]
+
+
+def test_unrepresentable_mcp_name_is_omitted_not_fatal(client: TestClient) -> None:
+    """One odd server name cannot stop the rest of the overlay being delivered."""
+    _unapprove(client, "mcp_server", "My Server")
+    _unapprove(client, "mcp_server", "evil")
+    client.put(
+        URL,
+        json={
+            "options": {
+                "deliver_to_devices": True,
+                "block_unapproved_mcp_servers": True,
+            }
+        },
+        headers={"If-Match": "0"},
+    )
+    overlay = client.get(URL + "/device-overlay?platform=linux").json()
+    assert overlay["action"] == "write"
+    assert '"evil"' in overlay["settings_json"]
+    assert "My Server" not in overlay["settings_json"]
+    status = client.post(
+        URL.rsplit("/", 1)[0] + "/status",
+        json=[
+            {
+                "agent_kind": "claude_code",
+                "extension_kind": "mcp_server",
+                "extension_id": "My Server",
+            }
+        ],
+    ).json()[0]
+    assert status["status"] != "blocked"

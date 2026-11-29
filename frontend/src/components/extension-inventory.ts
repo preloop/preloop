@@ -15,7 +15,7 @@ import { agentKindLabel } from '../utils/agent-kinds';
 import { fleetHref, type FleetFinding } from '../device-fleet-api';
 import { downloadText } from '../utils/records-format';
 import {
-  getExtensionEnforcementStatus,
+  getExtensionEnforcementStatuses,
   type ExtensionEnforcementStatus,
 } from '../extension-enforcement-api';
 import {
@@ -233,7 +233,8 @@ export class ExtensionInventory extends LitElement {
   @property({ attribute: false }) contentAccessLoader =
     canManageExtensionContent;
   @property({ attribute: false }) contentLoader = getExtensionContent;
-  @property({ attribute: false }) statusLoader = getExtensionEnforcementStatus;
+  @property({ attribute: false }) statusLoader =
+    getExtensionEnforcementStatuses;
   @state() private enforcementStatus = new Map<
     string,
     ExtensionEnforcementStatus
@@ -1109,15 +1110,28 @@ export class ExtensionInventory extends LitElement {
       return true;
     });
     if (!unique.length) return;
-    const results = await Promise.all(
-      unique.map((row) =>
-        this.statusLoader(row.agent_kind, row.extension_kind, row.extension_id)
-          .then((status) => [keyOf(row), status] as const)
-          .catch(() => null)
-      )
-    );
+    let statuses: ExtensionEnforcementStatus[];
+    try {
+      statuses = await this.statusLoader(
+        unique.slice(0, 200).map((row) => ({
+          agent_kind: row.agent_kind,
+          extension_kind: row.extension_kind,
+          extension_id: row.extension_id,
+        }))
+      );
+    } catch {
+      return;
+    }
     const next = new Map(this.enforcementStatus);
-    for (const result of results) if (result) next.set(result[0], result[1]);
+    for (const status of statuses)
+      next.set(
+        JSON.stringify([
+          status.agent_kind,
+          status.extension_kind,
+          status.extension_id,
+        ]),
+        status
+      );
     this.enforcementStatus = next;
   }
 

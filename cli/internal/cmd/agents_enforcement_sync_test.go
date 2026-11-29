@@ -2,7 +2,11 @@ package cmd
 
 import (
 	"crypto/sha256"
+	"net/http"
+	"net/http/httptest"
+
 	"encoding/hex"
+	"github.com/preloop/preloop/cli/internal/api"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -134,5 +138,55 @@ func TestApplyDeviceOverlayKeepsPreloopHookAlive(t *testing.T) {
 	}
 	if result := applyDeviceOverlay(overlayFor(t, body)); result.State != "delivered" {
 		t.Fatalf("managed hook present but not delivered: %+v", result)
+	}
+}
+
+func TestApplyDeviceOverlayLeavesHandInstalledFiles(t *testing.T) {
+	target := scratchTarget(t)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manual := "{\n  \"enabledPlugins\": {\n    \"hand@installed\": false\n  }\n}\n"
+	if err := os.WriteFile(target, []byte(manual), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reason := "Enforcement delivery is off for this account"
+	off := deviceOverlay{Action: "remove", Platform: runtime.GOOS, TargetPath: extensionOverlayTarget(runtime.GOOS), Reason: &reason}
+	if result := applyDeviceOverlay(off); result.State != "not_delivered" || !strings.Contains(*result.Reason, "did not write") {
+		t.Fatalf("hand-installed file: %+v", result)
+	}
+	if got, _ := os.ReadFile(target); string(got) != manual {
+		t.Fatalf("hand-installed file changed: %q", got)
+	}
+	refused := "nothing to enforce"
+	keep := deviceOverlay{Action: "keep", Platform: runtime.GOOS, TargetPath: extensionOverlayTarget(runtime.GOOS), Reason: &refused}
+	if result := applyDeviceOverlay(keep); result.State != "not_delivered" || !strings.Contains(*result.Reason, "nothing to enforce") {
+		t.Fatalf("keep: %+v", result)
+	}
+	if got, _ := os.ReadFile(target); string(got) != manual {
+		t.Fatalf("keep changed the file: %q", got)
+	}
+	// Once Preloop writes the file it owns it, and turning delivery off removes it.
+	if result := applyDeviceOverlay(overlayFor(t, manual)); result.State != "delivered" {
+		t.Fatalf("adopt identical bytes: %+v", result)
+	}
+	if result := applyDeviceOverlay(off); result.State != "removed" {
+		t.Fatalf("owned file not removed: %+v", result)
+	}
+}
+
+func TestRunnerReportsThroughItsOwnRoute(t *testing.T) {
+	var path, auth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, auth = r.URL.Path, r.Header.Get("Authorization")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer server.Close()
+	client := runnerDiscoveryClient{api.NewClientWithToken(server.URL, "runner-only"), "device-1"}
+	if err := client.Post(enforcementDeliveryPath, enforcementDelivery{State: "delivered"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if path != api.RESTPrefix+"/runners/device-1/extension-enforcement/deliveries" || auth != "Bearer runner-only" {
+		t.Fatalf("report went to %s with %q", path, auth)
 	}
 }

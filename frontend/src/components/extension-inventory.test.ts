@@ -791,20 +791,18 @@ describe('extension inventory notices', () => {
       updater: async (_row, state) => {
         page.items[0].approval_state = state;
       },
-      statusLoader: async (agent, kind, id) => {
-        asked.push(`${agent}/${kind}/${id}`);
-        return {
-          agent_kind: agent,
-          extension_kind: kind,
-          extension_id: id,
+      statusLoader: async (identities) => {
+        asked.push(...identities.map((i) => i.extension_id));
+        return identities.map((i) => ({
+          ...i,
           approval_state: 'unapproved',
-          status: 'will_block',
+          status: 'will_block' as const,
           mechanism: 'Claude Code managed settings (enabledPlugins)',
           blocked_devices: 0,
           total_devices: 3,
           reason:
             'Will be blocked when enforcement is enabled: turn on Deliver to devices.',
-        };
+        }));
       },
     });
     const root = element.shadowRoot!;
@@ -839,17 +837,16 @@ describe('extension inventory notices', () => {
       device: true,
       manage: true,
       page,
-      statusLoader: async (agent, kind, id) => ({
-        agent_kind: agent,
-        extension_kind: kind,
-        extension_id: id,
-        approval_state: 'unapproved',
-        status: 'will_block',
-        mechanism: null,
-        blocked_devices: 0,
-        total_devices: 1,
-        reason: 'Will be blocked when enforcement is enabled.',
-      }),
+      statusLoader: async (identities) =>
+        identities.map((i) => ({
+          ...i,
+          approval_state: 'unapproved',
+          status: 'will_block' as const,
+          mechanism: null,
+          blocked_devices: 0,
+          total_devices: 1,
+          reason: 'Will be blocked when enforcement is enabled.',
+        })),
     });
     const root = element.shadowRoot!;
     await waitUntil(() => root.querySelector('[data-enforcement] a'));

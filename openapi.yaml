@@ -2017,9 +2017,13 @@ paths:
 
         Any member''s device may ask: the bytes are what Claude Code on that device
 
-        will read anyway. Policies with header-bearing marketplace sources are
+        will read anyway. ``remove`` only removes a file the device itself wrote;
 
-        never delivered automatically, because those headers can carry secrets.'
+        ``keep`` leaves whatever is there, because today''s policy cannot be
+
+        delivered automatically (for example header-bearing marketplace sources,
+
+        which can carry secrets, or a policy the renderer refuses).'
       operationId: device_overlay_api_v1_agents_extension_policy__agent_kind__device_overlay_get
       security:
       - bearerAuth: []
@@ -2066,7 +2070,14 @@ paths:
       tags:
       - Extension enforcement
       summary: Report Delivery
-      description: Record what a device wrote, removed or could not write.
+      description: 'Record an administrator''s manual sync on a device.
+
+
+        This report is self-asserted by an administrator. Resident runners report
+
+        through ``/runners/{runner_id}/extension-enforcement/deliveries``, which
+
+        binds the report to the runner''s own device.'
       operationId: report_delivery_api_v1_agents_extension_policy__agent_kind__deliveries_post
       security:
       - bearerAuth: []
@@ -2140,50 +2151,40 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
-  /api/v1/agents/extension-policy/status/{agent_kind}/{extension_kind}/{extension_id}:
-    get:
+  /api/v1/agents/extension-policy/status:
+    post:
       tags:
       - Extension enforcement
-      summary: Extension Status
-      description: Say whether this identity is blocked, will be, or why it cannot
-        be.
-      operationId: extension_status_api_v1_agents_extension_policy_status__agent_kind___extension_kind___extension_id__get
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: agent_kind
-        in: path
+      summary: Extension Statuses
+      description: 'Say, for each identity, whether it is blocked, will be, or why
+        not.
+
+
+        Overlay hashes are rendered once per request, and only when a Claude Code
+
+        identity needs them.'
+      operationId: extension_statuses_api_v1_agents_extension_policy_status_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              items:
+                $ref: '#/components/schemas/preloop__schemas__extension_policy__ExtensionIdentity'
+              type: array
+              maxItems: 200
+              title: Identities
         required: true
-        schema:
-          type: string
-          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
-          title: Agent Kind
-      - name: extension_kind
-        in: path
-        required: true
-        schema:
-          enum:
-          - plugin
-          - skill
-          - hook
-          - command
-          - mcp_server
-          type: string
-          title: Extension Kind
-      - name: extension_id
-        in: path
-        required: true
-        schema:
-          type: string
-          maxLength: 128
-          title: Extension Id
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ExtensionEnforcement'
+                items:
+                  $ref: '#/components/schemas/ExtensionEnforcement'
+                type: array
+                title: Response Extension Statuses Api V1 Agents Extension Policy
+                  Status Post
         '422':
           description: Validation Error
           content:
@@ -2196,6 +2197,58 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/runners/{runner_id}/extension-enforcement/deliveries:
+    post:
+      tags:
+      - Runner discovery
+      summary: Report Runner Delivery
+      description: Record a runner's result for its own device only.
+      operationId: report_runner_delivery_api_v1_runners__runner_id__extension_enforcement_deliveries_post
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runner Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryReport'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceDelivery'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/operator/accounts/{account_id}/health:
     get:
@@ -37821,7 +37874,7 @@ components:
       properties:
         extensions:
           items:
-            $ref: '#/components/schemas/ExtensionIdentity'
+            $ref: '#/components/schemas/preloop__schemas__discovered_extension__ExtensionIdentity'
           type: array
           maxItems: 500
           minItems: 1
@@ -42068,6 +42121,7 @@ components:
           enum:
           - write
           - remove
+          - keep
           title: Action
         platform:
           type: string
@@ -42104,9 +42158,13 @@ components:
       description: 'What a governed device should hold at the overlay target.
 
 
-        ``action`` is ``write`` with exact bytes, or ``remove`` when enforcement is
+        ``action`` is ``write`` with exact bytes; ``remove`` when delivery is off
 
-        off or there is nothing to enforce; ``reason`` explains a ``remove``.'
+        (a device removes only a file it wrote itself); or ``keep`` when today''s
+
+        policy cannot be delivered automatically, leaving the file in place.
+
+        ``reason`` explains ``remove`` and ``keep``.'
     DiscoveredAgentCandidateList:
       properties:
         items:
@@ -44826,33 +44884,6 @@ components:
       - commands
       title: ExtensionHookMatcher
       description: One matcher and the commands bound to it.
-    ExtensionIdentity:
-      properties:
-        agent_kind:
-          type: string
-          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
-          title: Agent Kind
-        extension_kind:
-          type: string
-          enum:
-          - plugin
-          - skill
-          - hook
-          - command
-          - mcp_server
-          title: Extension Kind
-        extension_id:
-          type: string
-          pattern: ^[^\x00-\x1f\x7f/\\]{1,128}$
-          title: Extension Id
-      additionalProperties: false
-      type: object
-      required:
-      - agent_kind
-      - extension_kind
-      - extension_id
-      title: ExtensionIdentity
-      description: Natural key for one account-wide extension decision.
     ExtensionMetadata:
       properties:
         kind:
@@ -69597,6 +69628,61 @@ components:
       - inspection
       title: ReviewIntegrity
       description: Result binding and evidence floor for a read-only review.
+    preloop__schemas__discovered_extension__ExtensionIdentity:
+      properties:
+        agent_kind:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          title: Agent Kind
+        extension_kind:
+          type: string
+          enum:
+          - plugin
+          - skill
+          - hook
+          - command
+          - mcp_server
+          title: Extension Kind
+        extension_id:
+          type: string
+          pattern: ^[^\x00-\x1f\x7f/\\]{1,128}$
+          title: Extension Id
+      additionalProperties: false
+      type: object
+      required:
+      - agent_kind
+      - extension_kind
+      - extension_id
+      title: ExtensionIdentity
+      description: Natural key for one account-wide extension decision.
+    preloop__schemas__extension_policy__ExtensionIdentity:
+      properties:
+        agent_kind:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          title: Agent Kind
+        extension_kind:
+          type: string
+          enum:
+          - plugin
+          - skill
+          - hook
+          - command
+          - mcp_server
+          title: Extension Kind
+        extension_id:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Extension Id
+      additionalProperties: false
+      type: object
+      required:
+      - agent_kind
+      - extension_kind
+      - extension_id
+      title: ExtensionIdentity
+      description: One decision key to explain.
   securitySchemes:
     bearerAuth:
       type: http
