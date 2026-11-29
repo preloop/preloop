@@ -30,7 +30,11 @@ from preloop.models.crud import (
     crud_outcome_event,
 )
 from preloop.models.crud import outcome as outcome_crud
-from preloop.models.crud.overview_pulse import OUTPUT_ACTIONS, _url_key
+from preloop.models.crud.overview_pulse import (
+    OUTPUT_ACTIONS,
+    PUBLISHED_ARTIFACT_KINDS,
+    _url_key,
+)
 from preloop.utils.secret_scrubbing import scrub_secrets
 
 logger = logging.getLogger(__name__)
@@ -46,24 +50,25 @@ DUPLICATE_WINDOW_DAYS = 30
 REPORT_OUTCOME_TOOL_NAME = "report_outcome"
 #: Server name of Preloop's own MCP tools on activity rows.
 BUILTIN_SERVER_NAME = "preloop-mcp"
-#: Tools whose every succeeded call the built-in kinds already count (an
-#: opened, merged or updated pull/merge request or issue, or a published
-#: file); a definition may not name them. Comment and review tools are not
-#: here: their calls are not built-in outputs, so they can be outcomes.
+#: Tools whose every succeeded call on a server the classifier knows is a
+#: built-in output (opened, merged or updated pull/merge request or issue).
+#: A definition naming one there could never fire, so it is refused.
+#: ``update_pull_request`` is not here: a review through it is not a
+#: built-in output and may be an outcome. The per-call rule is
+#: ``counted_builtin``; this set only keeps dead definitions out.
 BUILTIN_WORK_TOOLS = frozenset(
     {
         "create_issue",
         "create_merge_request",
         "create_pull_request",
+        "issue_write",
         "merge_merge_request",
         "merge_pull_request",
         "update_issue",
         "update_merge_request",
-        "update_pull_request",
-        # Publishes a session file, which the built-in artifact kind counts.
-        "deposit_artifact",
     }
 )
+DEPOSIT_TOOL_NAME = "deposit_artifact"
 #: Longest ``subject`` and ``summary`` stored on an event.
 SUBJECT_LIMIT = 300
 SUMMARY_LIMIT = 500
@@ -302,15 +307,61 @@ def _is_pending_report(activity: Any, metadata: dict[str, Any]) -> bool:
     )
 
 
-def _counted_builtin(activity: Any, metadata: dict[str, Any]) -> bool:
+def classified_server(server_name: Optional[str]) -> bool:
+    """Servers ``classify_tool_call`` reads: built-ins, GitHub and GitLab."""
+    server = (server_name or "").lower()
+    return server in {"", BUILTIN_SERVER_NAME, "preloop"} or any(
+        forge in server for forge in ("github", "gitlab")
+    )
+
+
+def deposit_kind(arguments: Any) -> Optional[str]:
+    """The artifact kind a ``deposit_artifact`` call stores, or None if unknown.
+
+    The explicit ``kind`` wins; otherwise the deposit service's own
+    ``infer_kind`` over the content block's type and media type. A
+    ``resource_link`` copies an existing artifact whose kind is not in the
+    arguments, so it is unknown.
+    """
+    if not isinstance(arguments, dict):
+        return None
+    if isinstance(arguments.get("kind"), str) and arguments["kind"]:
+        return str(arguments["kind"])
+    content = arguments.get("content")
+    if not isinstance(content, dict):
+        return None
+    block = content.get("type")
+    if block == "resource_link":
+        return None
+    resource = (
+        content.get("resource") if isinstance(content.get("resource"), dict) else {}
+    )
+    mime = content.get("mimeType") or resource.get("mimeType")
+    if not mime:
+        mime = "text/plain" if block == "text" or "text" in resource else ""
+    from preloop.services.artifact_shapes import infer_kind
+
+    return infer_kind(str(mime), str(block) if block else None)
+
+
+def counted_builtin(
+    *,
+    server_name: Optional[str],
+    tool_name: Optional[str],
+    metadata: Any,
+    arguments: Any,
+) -> bool:
     """Whether a built-in kind already counts this call as an output.
 
-    Only the work actions the built-in reader counts (``OUTPUT_ACTIONS``)
-    are skipped: a classified comment or review is not a built-in output.
+    One rule for every call: a classified work action the built-in reader
+    counts (``OUTPUT_ACTIONS``), or a deposit of a published file kind
+    (``PUBLISHED_ARTIFACT_KINDS``; an unknown kind is treated as published).
+    Comments, reviews, screenshots and recordings are not built-in outputs.
     """
-    if activity.tool_name in BUILTIN_WORK_TOOLS:
-        return True
-    ref = metadata.get("work_ref")
+    if tool_name == DEPOSIT_TOOL_NAME and server_name == BUILTIN_SERVER_NAME:
+        kind = deposit_kind(arguments)
+        return kind is None or kind in PUBLISHED_ARTIFACT_KINDS
+    ref = metadata.get("work_ref") if isinstance(metadata, dict) else None
     if not isinstance(ref, dict):
         return False
     return ref.get("action") in OUTPUT_ACTIONS.get(str(ref.get("kind")), ())
@@ -325,7 +376,12 @@ def _tool_call_candidates(
     """
     metadata = activity.metadata_ if isinstance(activity.metadata_, dict) else {}
     pending = _is_pending_report(activity, metadata)
-    if _counted_builtin(activity, metadata):
+    if counted_builtin(
+        server_name=activity.server_name,
+        tool_name=activity.tool_name,
+        metadata=metadata,
+        arguments=arguments,
+    ):
         # The built-in kinds count this call; once per object.
         return [] if pending else None
     candidates = [
@@ -552,16 +608,25 @@ def _as_uuid(value: Any) -> Any:
 
 
 def backfill_available(
-    matcher_type: str, argument_filters: Optional[dict[str, Any]], dedupe_key: str
+    matcher_type: str,
+    argument_filters: Optional[dict[str, Any]],
+    dedupe_key: str,
+    tool_name: Optional[str] = None,
 ) -> bool:
     """Whether stored history can say which past calls met a matcher.
 
-    Argument values are not stored, so neither argument filters nor an
-    argument dedupe key can be applied to past calls.
+    Argument values are not stored, so neither argument filters, an
+    argument dedupe key, nor a deposit's artifact kind (which decides
+    whether the built-in kind already counts it) can be applied to past
+    calls.
     """
     if matcher_type != "tool_call":
         return True
-    return not argument_filters and not dedupe_key.startswith("arg:")
+    return (
+        not argument_filters
+        and not dedupe_key.startswith("arg:")
+        and tool_name != DEPOSIT_TOOL_NAME
+    )
 
 
 def backfill_definition(
@@ -614,7 +679,10 @@ def _backfill(
     if definition.matcher_type == "reported":
         return "complete", 0
     if not backfill_available(
-        definition.matcher_type, definition.argument_filters, definition.dedupe_key
+        definition.matcher_type,
+        definition.argument_filters,
+        definition.dedupe_key,
+        definition.tool_name,
     ):
         return "not_available", None
     since = now - timedelta(days=BACKFILL_DAYS)
@@ -813,6 +881,8 @@ __all__ = [
     "BACKFILL_DAYS",
     "BACKFILL_ROW_LIMIT",
     "BUILTIN_WORK_TOOLS",
+    "counted_builtin",
+    "deposit_kind",
     "DefinitionSnapshot",
     "ReportResult",
     "backfill_available",

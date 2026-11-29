@@ -172,7 +172,10 @@ def _validate(
 ) -> None:
     """Every 422 rule of a create or an update."""
     if isinstance(matcher, ToolCallMatcher):
-        if matcher.tool_name in outcome_matching.BUILTIN_WORK_TOOLS:
+        if matcher.tool_name in outcome_matching.BUILTIN_WORK_TOOLS and (
+            matcher.server_name is None
+            or outcome_matching.classified_server(matcher.server_name)
+        ):
             raise _refuse(
                 "already_builtin",
                 f"{matcher.tool_name} is already counted as a built-in kind",

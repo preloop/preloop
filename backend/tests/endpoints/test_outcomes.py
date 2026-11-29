@@ -113,7 +113,7 @@ def test_the_fifty_first_definition_is_refused(
             "already_builtin",
         ),
         (
-            _tool_call(matcher={"type": "tool_call", "tool_name": "deposit_artifact"}),
+            _tool_call(matcher={"type": "tool_call", "tool_name": "issue_write"}),
             "already_builtin",
         ),
         (_tool_call(dedupe_key="execution"), "invalid_dedupe_key"),
@@ -371,3 +371,21 @@ def test_the_draft_is_404_for_other_actions_and_accounts(
     for row in (sign_in, foreign):
         response = client.get(f"{BASE}/draft", params={"audit_event_id": str(row.id)})
         assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "matcher",
+    [
+        {"type": "tool_call", "tool_name": "update_pull_request"},
+        {"type": "tool_call", "tool_name": "create_issue", "server_name": "helpdesk"},
+        {"type": "tool_call", "tool_name": "deposit_artifact"},
+    ],
+)
+def test_tools_whose_calls_can_be_outcomes_are_accepted(
+    client: TestClient, backfills: Any, matcher: dict[str, Any]
+) -> None:
+    """Protects the refusal scope: a review through update_pull_request, a
+    third-party server's create_issue and non-published deposits are not
+    built-in outputs (rejects a false already_builtin)."""
+    response = client.post(BASE, json=_tool_call(matcher=matcher))
+    assert response.status_code == 201, response.text

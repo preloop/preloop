@@ -524,23 +524,62 @@ def test_a_comment_with_a_work_ref_can_be_an_outcome(db_session: Session) -> Non
     assert _match(db_session, call, {}) == 1
 
 
-def test_deposit_artifact_is_left_to_the_built_in_artifact_kind(
-    db_session: Session,
-) -> None:
-    """Protects the once-per-deposit rule: a published file is counted by
-    the artifact kind, so a deposit never also writes an outcome (rejects
-    one deposit adding two to the Delivery total)."""
+def test_a_deposit_counts_unless_it_publishes_a_file(db_session: Session) -> None:
+    """Protects the kind-aware deposit rule: a screenshot deposit can be an
+    outcome, a document deposit is left to the built-in artifact kind
+    (rejects both a double count and an uncountable screenshot)."""
     acct = support.account(db_session)
     rt = support.session(db_session, acct.id)
-    row = matching.DefinitionSnapshot.of(
-        support.definition(db_session, acct.id, tool_name="other")
+    support.definition(
+        db_session, acct.id, tool_name="deposit_artifact", tool_server_name=None
     )
-    scoped = matching.DefinitionSnapshot(
-        **{**row.__dict__, "tool_name": "deposit_artifact", "tool_server_name": None}
+
+    def deposit(arguments: dict[str, Any]) -> int:
+        call = support.activity(
+            db_session, rt, tool_name="deposit_artifact", server_name="preloop-mcp"
+        )
+        return _match(db_session, call, arguments)
+
+    assert deposit({"content": {"type": "image", "mimeType": "image/png"}}) == 1
+    assert deposit({"kind": "recording", "content": {"type": "resource"}}) == 1
+    assert deposit({"content": {"type": "text", "text": "report"}}) == 0
+    assert deposit({"kind": "generated_file", "content": {"type": "resource"}}) == 0
+    assert deposit({"content": {"type": "resource_link"}}) == 0
+
+
+def test_a_review_through_update_pull_request_can_be_an_outcome(
+    db_session: Session,
+) -> None:
+    """Protects the action rule for a mixed tool: a reviewed call matches,
+    an updated one is left to the built-in kinds (rejects refusing review
+    work by tool name)."""
+    acct = support.account(db_session)
+    rt = support.session(db_session, acct.id)
+    support.definition(db_session, acct.id, tool_name="update_pull_request")
+
+    def call(action: str) -> int:
+        row = support.activity(
+            db_session,
+            rt,
+            tool_name="update_pull_request",
+            server_name="preloop-mcp",
+            metadata={"work_ref": {"kind": "pull_request", "action": action}},
+        )
+        return _match(db_session, row, {})
+
+    assert call("reviewed") == 1
+    assert call("pull_request_updated") == 0
+
+
+def test_a_deposit_definition_has_no_history(db_session: Session) -> None:
+    """Protects backfill honesty: past deposits have no stored kind, so the
+    backfill is not_available rather than guessing (rejects counting
+    published documents twice)."""
+    acct = support.account(db_session)
+    row = support.definition(db_session, acct.id, tool_name="deposit_artifact")
+    assert matching.backfill_definition(db_session, row.id, now=support.NOW) == (
+        "not_available"
     )
-    with patch.object(matching, "enabled_definitions", return_value=(scoped,)):
-        call = support.activity(db_session, rt, tool_name="deposit_artifact")
-        assert _match(db_session, call, {}) == 0
 
 
 def test_the_cache_drops_expired_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
