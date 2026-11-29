@@ -1049,7 +1049,9 @@ export class ExtensionInventory extends LitElement {
   }
 
   /** The real enforcement state for an Unapproved row, replacing a guess. */
-  private enforcementNotice(row: ExtensionKey): TemplateResult | typeof nothing {
+  private enforcementNotice(
+    row: ExtensionKey
+  ): TemplateResult | typeof nothing {
     const status = this.enforcementStatus.get(keyOf(row));
     const live = this.unapprovedHint === keyOf(row);
     if (!status) {
@@ -1078,8 +1080,7 @@ export class ExtensionInventory extends LitElement {
             event.preventDefault();
             (
               this.renderRoot.querySelector('#extension-enforcement') as
-                | (HTMLElement & { focusEnable?: () => void })
-                | null
+                (HTMLElement & { focusEnable?: () => void }) | null
             )?.focusEnable?.();
           }}
           >Enable</a

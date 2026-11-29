@@ -255,8 +255,8 @@ export class ExtensionEnforcement extends LitElement {
       : '';
     if (!options.deliver_to_devices) {
       return html`<p class="state" data-state="off">
-        <strong>Off.</strong> Unapproved extensions are recorded but not
-        blocked on devices.${runtime}
+        <strong>Off.</strong> Unapproved extensions are recorded but not blocked
+        on devices.${runtime}
       </p>`;
     }
     if (!summary) {
@@ -266,7 +266,8 @@ export class ExtensionEnforcement extends LitElement {
     }
     return html`<p class="state" data-state="on">
       <strong>On.</strong> Delivered to ${summary.delivered_current} of
-      ${summary.governed_devices} devices${
+      ${summary.governed_devices}
+      devices${
         summary.not_delivered
           ? html`; <strong>not delivered on ${summary.not_delivered}</strong>`
           : nothing
@@ -485,7 +486,11 @@ export class ExtensionEnforcement extends LitElement {
               )}
               ${
                 this.dirty
-                  ? html`<button type="button" data-save @click=${this.saveOnly}>
+                  ? html`<button
+                      type="button"
+                      data-save
+                      @click=${this.saveOnly}
+                    >
                       Save enforcement
                     </button>`
                   : nothing
@@ -495,182 +500,189 @@ export class ExtensionEnforcement extends LitElement {
       }
       ${this.failedDevices()}
       <details @toggle=${this.load}>
-      <summary>What is blocked, preview and manual export</summary>
-      <p>
-        Review account restrictions before deploying them. Name denials do not
-        enforce content pins or version constraints. Export and registration do
-        not prove installation.
-      </p>
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
-      ${this.busy ? html`<p role="status">Loading…</p>` : nothing}
-      ${
-        this.policy
-          ? html`<fieldset ?disabled=${this.busy}>
-              <label
-                >Platform
-                <select
-                  aria-label="Target platform"
-                  .value=${this.platform}
-                  @change=${(e: Event) => {
-                    this.platform = (e.target as HTMLSelectElement)
-                      .value as OverlayPlatform;
-                    this.overlay = null;
-                    this.copied = false;
-                  }}
+        <summary>What is blocked, preview and manual export</summary>
+        <p>
+          Review account restrictions before deploying them. Name denials do not
+          enforce content pins or version constraints. Export and registration
+          do not prove installation.
+        </p>
+        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+        ${this.busy ? html`<p role="status">Loading…</p>` : nothing}
+        ${
+          this.policy
+            ? html`<fieldset ?disabled=${this.busy}>
+                <label
+                  >Platform
+                  <select
+                    aria-label="Target platform"
+                    .value=${this.platform}
+                    @change=${(e: Event) => {
+                      this.platform = (e.target as HTMLSelectElement)
+                        .value as OverlayPlatform;
+                      this.overlay = null;
+                      this.copied = false;
+                    }}
+                  >
+                    <option value="darwin">macOS</option>
+                    <option value="linux">Linux</option>
+                    <option value="windows">Windows</option>
+                  </select></label
                 >
-                  <option value="darwin">macOS</option>
-                  <option value="linux">Linux</option>
-                  <option value="windows">Windows</option>
-                </select></label
-              >
-              ${options.map(
-                ([key, name, consequence]) =>
-                  html`<label
-                      ><input
-                        type="checkbox"
-                        data-option=${key}
-                        .checked=${this.policy!.options[key]}
-                        @change=${(e: Event) => {
-                          this.policy = {
-                            ...this.policy!,
-                            options: {
-                              ...this.policy!.options,
-                              [key]: (e.target as HTMLInputElement).checked,
-                            },
-                          };
-                          this.changed();
-                        }}
-                      />${name}</label
-                    >
-                    <p class="consequence">${consequence}</p>`
-              )}
-              <h3>Marketplaces</h3>
-              <p class="meta">
-                An empty allow-list would block every marketplace, including the
-                official one; the preview refuses it. Pattern sources cannot
-                register on devices.
-              </p>
-              ${this.policy.marketplaces.map((m, i) => this.marketplace(m, i))}
-              <div class="actions">
-                <button
-                  type="button"
-                  data-add
-                  ?disabled=${this.policy.marketplaces.length >= 50}
-                  @click=${() => {
-                    this.policy = {
-                      ...this.policy!,
-                      marketplaces: [
-                        ...this.policy!.marketplaces,
-                        {
-                          name: '',
-                          state: 'allowed',
-                          register: false,
-                          source: { source: 'github' },
-                        },
-                      ],
-                    };
-                    this.changed();
-                  }}
-                >
-                  Add marketplace
-                </button>
-                <button type="button" data-preview @click=${this.preview}>
-                  ${this.dirty ? 'Save and preview' : 'Preview'}
-                </button>
-                <button type="button" data-reload @click=${this.reload}>
-                  Reload saved policy (discard edits)
-                </button>
-              </div>
-              <p class="meta">
-                ${registered ? html`Last registered: <code>${registered.manifest.policy_revision_hash}</code> · ${registered.registered_at}` : 'No registered extension bundle for this platform.'}
-                ${this.overlay && registered && this.overlay.policy_revision_hash !== registered.manifest.policy_revision_hash ? html`<strong>Out of date</strong>` : nothing}
-              </p>
-              ${
-                this.overlay
-                  ? html`<p>Target: <code>${this.overlay.target_path}</code></p>
-                      <p class="meta">
-                        Minimum supported Claude Code:
-                        ${this.overlay.minimum_claude_code_version}. Review
-                        existing managed sources before deployment.
-                      </p>
-                      <pre>${this.overlay.settings_json}</pre>
-                      ${
-                        this.overlay.omitted.length
-                          ? html`<p>Omitted restrictions</p>
-                              <ul>
-                                ${this.overlay.omitted.map((o) => html`<li>${o.key} ${o.subject || ''}: ${o.reason}</li>`)}
-                              </ul>`
-                          : nothing
-                      }
-                      <button
-                        type="button"
-                        data-download
-                        @click=${() => this.downloader('preloop-extension-overlay.json', `${JSON.stringify(this.overlay, null, 2)}\n`)}
-                      >
-                        Download renderer response
-                      </button>
-                      <label
-                        >Delivery recorded in manifest
-                        <select
-                          aria-label="Delivery channel"
-                          .value=${this.delivery}
+                ${options.map(
+                  ([key, name, consequence]) =>
+                    html`<label
+                        ><input
+                          type="checkbox"
+                          data-option=${key}
+                          .checked=${this.policy!.options[key]}
                           @change=${(e: Event) => {
-                            this.delivery = (
-                              e.target as HTMLSelectElement
-                            ).value;
+                            this.policy = {
+                              ...this.policy!,
+                              options: {
+                                ...this.policy!.options,
+                                [key]: (e.target as HTMLInputElement).checked,
+                              },
+                            };
+                            this.changed();
                           }}
-                        >
-                          <option value="endpoint_file">Endpoint file</option>
-                          <option value="vendor_console">
-                            Vendor console (unverified)
-                          </option>
-                        </select></label
+                        />${name}</label
                       >
-                      <p>
-                        <code
-                          >preloop agents managed-config claude-code-extensions
-                          --from-file preloop-extension-overlay.json --output
-                          ./extension-bundle --platform ${this.platform}
-                          --delivery ${this.delivery} --dry-run</code
+                      <p class="consequence">${consequence}</p>`
+                )}
+                <h3>Marketplaces</h3>
+                <p class="meta">
+                  An empty allow-list would block every marketplace, including
+                  the official one; the preview refuses it. Pattern sources
+                  cannot register on devices.
+                </p>
+                ${this.policy.marketplaces.map((m, i) => this.marketplace(m, i))}
+                <div class="actions">
+                  <button
+                    type="button"
+                    data-add
+                    ?disabled=${this.policy.marketplaces.length >= 50}
+                    @click=${() => {
+                      this.policy = {
+                        ...this.policy!,
+                        marketplaces: [
+                          ...this.policy!.marketplaces,
+                          {
+                            name: '',
+                            state: 'allowed',
+                            register: false,
+                            source: { source: 'github' },
+                          },
+                        ],
+                      };
+                      this.changed();
+                    }}
+                  >
+                    Add marketplace
+                  </button>
+                  <button type="button" data-preview @click=${this.preview}>
+                    ${this.dirty ? 'Save and preview' : 'Preview'}
+                  </button>
+                  <button type="button" data-reload @click=${this.reload}>
+                    Reload saved policy (discard edits)
+                  </button>
+                </div>
+                <p class="meta">
+                  ${registered ? html`Last registered: <code>${registered.manifest.policy_revision_hash}</code> · ${registered.registered_at}` : 'No registered extension bundle for this platform.'}
+                  ${this.overlay && registered && this.overlay.policy_revision_hash !== registered.manifest.policy_revision_hash ? html`<strong>Out of date</strong>` : nothing}
+                </p>
+                ${
+                  this.overlay
+                    ? html`<p>
+                          Target: <code>${this.overlay.target_path}</code>
+                        </p>
+                        <p class="meta">
+                          Minimum supported Claude Code:
+                          ${this.overlay.minimum_claude_code_version}. Review
+                          existing managed sources before deployment.
+                        </p>
+                        <pre>${this.overlay.settings_json}</pre>
+                        ${
+                          this.overlay.omitted.length
+                            ? html`<p>Omitted restrictions</p>
+                                <ul>
+                                  ${this.overlay.omitted.map((o) => html`<li>${o.key} ${o.subject || ''}: ${o.reason}</li>`)}
+                                </ul>`
+                            : nothing
+                        }
+                        <button
+                          type="button"
+                          data-download
+                          @click=${() => this.downloader('preloop-extension-overlay.json', `${JSON.stringify(this.overlay, null, 2)}\n`)}
                         >
-                      </p>
-                      <p class="meta">
-                        Remove --dry-run to export reviewed files. Registration
-                        requires a separate online export with --register.
-                      </p>
-                      <h3>Claude Team or Enterprise organization</h3>
-                      <p class="meta">
-                        <strong>Unverified:</strong> not yet tested in a Team
-                        organization. Delivery is unverified for agents routed
-                        through Preloop with a non-default ANTHROPIC_BASE_URL.
-                        Prefer device delivery.
-                      </p>
-                      <ol>
-                        <li>Sign in to claude.ai as an organization owner.</li>
-                        <li>
-                          Open Admin settings → Claude Code → Managed settings.
-                        </li>
-                        <li>
-                          Paste the block below, merging it with any settings
-                          already there, and save.
-                        </li>
-                      </ol>
-                      <p class="meta">
-                        This client-side control can be bypassed on an
-                        unmanaged device, caches for up to 24 hours, and is not
-                        delivered to cloud-provider sessions.
-                      </p>
-                      <div>
-                        <button type="button" data-copy @click=${this.copy}>
-                          Copy for Claude admin console</button
-                        >${this.copied ? html`<span role="status"> Copied</span>` : nothing}
-                      </div> `
-                  : nothing
-              }
-            </fieldset>`
-          : nothing
-      }
-    </details>
+                          Download renderer response
+                        </button>
+                        <label
+                          >Delivery recorded in manifest
+                          <select
+                            aria-label="Delivery channel"
+                            .value=${this.delivery}
+                            @change=${(e: Event) => {
+                              this.delivery = (
+                                e.target as HTMLSelectElement
+                              ).value;
+                            }}
+                          >
+                            <option value="endpoint_file">Endpoint file</option>
+                            <option value="vendor_console">
+                              Vendor console (unverified)
+                            </option>
+                          </select></label
+                        >
+                        <p>
+                          <code
+                            >preloop agents managed-config
+                            claude-code-extensions --from-file
+                            preloop-extension-overlay.json --output
+                            ./extension-bundle --platform ${this.platform}
+                            --delivery ${this.delivery} --dry-run</code
+                          >
+                        </p>
+                        <p class="meta">
+                          Remove --dry-run to export reviewed files.
+                          Registration requires a separate online export with
+                          --register.
+                        </p>
+                        <h3>Claude Team or Enterprise organization</h3>
+                        <p class="meta">
+                          <strong>Unverified:</strong> not yet tested in a Team
+                          organization. Delivery is unverified for agents routed
+                          through Preloop with a non-default ANTHROPIC_BASE_URL.
+                          Prefer device delivery.
+                        </p>
+                        <ol>
+                          <li>
+                            Sign in to claude.ai as an organization owner.
+                          </li>
+                          <li>
+                            Open Admin settings → Claude Code → Managed
+                            settings.
+                          </li>
+                          <li>
+                            Paste the block below, merging it with any settings
+                            already there, and save.
+                          </li>
+                        </ol>
+                        <p class="meta">
+                          This client-side control can be bypassed on an
+                          unmanaged device, caches for up to 24 hours, and is
+                          not delivered to cloud-provider sessions.
+                        </p>
+                        <div>
+                          <button type="button" data-copy @click=${this.copy}>
+                            Copy for Claude admin console</button
+                          >${this.copied ? html`<span role="status"> Copied</span>` : nothing}
+                        </div> `
+                    : nothing
+                }
+              </fieldset>`
+            : nothing
+        }
+      </details>
     </section>`;
   }
 }

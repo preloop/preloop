@@ -283,8 +283,11 @@ describe('extension enforcement', () => {
     expect(state).to.contain('not delivered on 1');
     expect(root.textContent).to.contain('needs administrator');
     expect(
-      (root.querySelector('[data-delivery="deliver_to_devices"]') as HTMLInputElement)
-        .checked
+      (
+        root.querySelector(
+          '[data-delivery="deliver_to_devices"]'
+        ) as HTMLInputElement
+      ).checked
     ).to.equal(true);
   });
 
