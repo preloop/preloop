@@ -194,3 +194,31 @@ def test_delivery_report_enabled_matches_the_policy(
     )
     db_session.flush()
     assert not crud_guide.delivery_report_enabled(db_session, account_id=account_id)
+
+
+def test_upsert_survives_a_concurrent_first_write(
+    db_session: Session, test_user: Any, monkeypatch: Any
+) -> None:
+    """Two first writes for one user must both succeed.
+
+    Simulates the race: this request saw no row, then another request
+    inserted one before this one wrote. A read-then-insert upsert hits the
+    unique index here and the user's change is lost to a 500; the upsert must
+    instead update the row the other request created.
+    """
+    crud_guide.upsert(db_session, user_id=test_user.id, changes={"intent": "govern"})
+    monkeypatch.setattr(crud_guide, "get", lambda db, *, user_id: None)
+    row = crud_guide.upsert(
+        db_session, user_id=test_user.id, changes={"next_steps_hidden": True}
+    )
+    assert row.intent == "govern"
+    assert row.next_steps_hidden is True
+    assert _rows_for(db_session, test_user.id) == 1
+
+
+def _rows_for(db: Session, user_id: uuid.UUID) -> int:
+    return db.execute(
+        select(func.count())
+        .select_from(models.UserGuidePreference)
+        .where(models.UserGuidePreference.user_id == user_id)
+    ).scalar_one()

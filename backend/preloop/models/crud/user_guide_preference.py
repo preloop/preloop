@@ -4,6 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Mapping, Optional
 
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from ..models.user_guide_preference import UserGuidePreference
@@ -42,6 +43,11 @@ def upsert(
 ) -> UserGuidePreference:
     """Create the row on first write and apply only the keys present.
 
+    One ``INSERT ... ON CONFLICT (user_id) DO UPDATE``: a read-then-insert
+    let two first writes for the same user (two tabs, or two changes sent
+    together) both miss the row and race into the unique index, and one of
+    them failed with a 500.
+
     Args:
         db: Database session.
         user_id: The user whose row is written.
@@ -56,14 +62,22 @@ def upsert(
     unknown = set(changes) - _WRITABLE
     if unknown:
         raise ValueError(f"Not writable: {sorted(unknown)}")
-    row = get(db, user_id=user_id)
-    if row is None:
-        row = UserGuidePreference(user_id=user_id, skipped_steps={})
-        db.add(row)
-    for key, value in changes.items():
-        setattr(row, key, value)
-    row.updated_at = datetime.now(UTC)
+    now = datetime.now(UTC)
+    # Neither the server default nor ``onupdate`` fires on the conflict
+    # branch of a Core insert, so ``updated_at`` is set explicitly.
+    values: dict[str, Any] = {"skipped_steps": {}, **changes}
+    statement = (
+        pg_insert(UserGuidePreference)
+        .values(id=uuid.uuid4(), user_id=user_id, updated_at=now, **values)
+        .on_conflict_do_update(
+            index_elements=[UserGuidePreference.user_id],
+            set_={**changes, "updated_at": now},
+        )
+    )
+    row_id = db.execute(statement.returning(UserGuidePreference.id)).scalar_one()
     db.commit()
+    row = db.get(UserGuidePreference, row_id)
+    assert row is not None  # written above, in this session
     db.refresh(row)
     return row
 

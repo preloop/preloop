@@ -11,9 +11,6 @@ from sqlalchemy.types import Boolean, DateTime
 
 from .base import Base
 
-#: The onboarding intents the get-started wizard records.
-GUIDE_INTENTS = ("govern", "flows", "explore")
-
 
 class UserGuidePreference(Base):
     """What one user chose in the get-started wizard and what they dismissed.
