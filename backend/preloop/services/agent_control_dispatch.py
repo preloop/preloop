@@ -901,6 +901,16 @@ def resolve_session_control_mode(
         control_heartbeat_is_fresh,
     )
 
+    if (
+        session.ended_at is not None
+        and session.session_source_type in {"claude_code", "codex"}
+        and getattr(session, "parent_session_id", None)
+    ):
+        return SessionControlMode(
+            "note",
+            "session_ended",
+            "This subagent has ended. Open its parent session to continue.",
+        )
     if session.ended_at is not None and session.session_source_type not in {
         "claude_code",
         "codex",

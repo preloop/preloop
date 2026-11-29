@@ -88,6 +88,8 @@ type OwnedThread = {
   key: string;
   thread: CodexThread;
   controller?: AbortController;
+  /** The SDK can still be cancelling after the operator's deadline expires. */
+  activeRun?: Promise<void>;
   lastActivity: number;
   cwd?: string;
   registrar: SessionRegistrar;
@@ -244,6 +246,7 @@ export async function ensureSdkClient(
 
 export class SessionManager {
   private sessions = new Map<string, OwnedThread>();
+  private opening = new Map<string, Promise<OwnedThread>>();
   private registrar: SessionRegistrar;
   private commandSessions = new Map<string, OwnedThread>();
   private client?: CodexClient;
@@ -285,47 +288,50 @@ export class SessionManager {
     this.sessions.set(session.key, session);
   }
 
+  private async openThread(params: SendMessageParams, resumeId?: string): Promise<OwnedThread> {
+    const gateway = params.metadata?.["gateway"] as Record<string, string> | undefined;
+    const taskConfig = gateway ? {
+      ...this.config, codex_employee_scoped: true,
+      codex_employee_mcp_enabled: params.metadata?.["mcp_enabled"] === true,
+      codex_employee_api_url: gateway.api_url,
+      codex_gateway_api_key: gateway.api_key,
+      codex_gateway_base_url: gateway.base_url, codex_model: gateway.model,
+    } : this.config;
+    const client = gateway ? await ensureSdkClient(this.clientFactory, taskConfig) : await this.clientOrLoad();
+    const options = threadOptionsFor(taskConfig, params.cwd);
+    const thread = resumeId
+      ? client.resumeThread(resumeId, options)
+      : client.startThread(options);
+    const session: OwnedThread = {
+      key: thread.id ?? resumeId ?? `pending-${randomUUID()}`,
+      thread,
+      lastActivity: Date.now(),
+      cwd: options.workingDirectory,
+      registrar: taskConfig.codex_employee_scoped
+        ? new SessionRegistrar({control_ws_url: taskConfig.control_ws_url, bearer_token: taskConfig.codex_gateway_api_key}, "codex")
+        : this.registrar,
+    };
+    this.remember(session);
+    await session.registrar.register(thread.id ?? undefined, options.workingDirectory);
+    return session;
+  }
+
   /** Deliver an operator message. Returns reply text plus optional usage. */
   async sendMessage(params: SendMessageParams): Promise<TurnOutcome> {
-    const target = params.targetSessionId;
-    const resume = params.resumeSessionId ?? target;
-    const cwd = params.cwd;
-    let session: OwnedThread | undefined;
-    if (!params.startNewSession && target) {
-      session = this.find(target);
-    }
-    if (!session && !params.startNewSession && resume && resume !== target) {
-      session = this.find(resume);
-    }
+    const target = params.startNewSession ? undefined : params.targetSessionId;
+    const resume = params.startNewSession ? undefined : params.resumeSessionId ?? target;
+    const pending = resume && this.opening.get(resume);
+    let session = target ? this.find(target) : undefined;
+    if (pending) session = await pending;
+    else if (!session && resume) session = this.find(resume);
     if (!session) {
-      const gateway = params.metadata?.["gateway"] as Record<string, string> | undefined;
-      const taskConfig = gateway ? {
-        ...this.config, codex_employee_scoped: true,
-        codex_employee_mcp_enabled: params.metadata?.["mcp_enabled"] === true,
-        codex_employee_api_url: gateway.api_url,
-        codex_gateway_api_key: gateway.api_key,
-        codex_gateway_base_url: gateway.base_url, codex_model: gateway.model,
-      } : this.config;
-      const client = gateway ? await ensureSdkClient(this.clientFactory, taskConfig) : await this.clientOrLoad();
-      const options = threadOptionsFor(taskConfig, cwd);
-      const resumeId =
-        !params.startNewSession && resume && !this.find(resume)
-          ? resume
-          : undefined;
-      const thread = resumeId
-        ? client.resumeThread(resumeId, options)
-        : client.startThread(options);
-      session = {
-        key: thread.id ?? resumeId ?? `pending-${randomUUID()}`,
-        thread,
-        lastActivity: Date.now(),
-        cwd: options.workingDirectory,
-        registrar: taskConfig.codex_employee_scoped
-          ? new SessionRegistrar({control_ws_url: taskConfig.control_ws_url, bearer_token: taskConfig.codex_gateway_api_key}, "codex")
-          : this.registrar,
-      };
-      this.remember(session);
-      await session.registrar.register(thread.id ?? undefined, options.workingDirectory);
+      const opening = this.openThread(params, resume);
+      if (resume) this.opening.set(resume, opening);
+      try {
+        session = await opening;
+      } finally {
+        if (resume) this.opening.delete(resume);
+      }
     }
     if (params.commandId) this.commandSessions.set(params.commandId, session);
     const limits = params.metadata?.["run_limits"] as Record<string, number> | undefined;
@@ -341,7 +347,8 @@ export class SessionManager {
     // interrupt) or calling thread.run twice on a live SDK thread.
     params.onDelivery?.("queued");
     const previous = session.tail ?? Promise.resolve();
-    const run = () => {
+    const run = async () => {
+      await session.activeRun;
       params.onDelivery?.("sent");
       return this.runTurn(session, params.text, timeoutMs, params.onSessionStarted);
     };
@@ -380,14 +387,12 @@ export class SessionManager {
             ),
           );
         }, timeoutMs);
-        session.thread.run(text, { signal: controller.signal, onSessionStarted: async id => {
+        const running = session.thread.run(text, { signal: controller.signal, onSessionStarted: async id => {
           this.remember(session);
           onSessionStarted?.(id, session.cwd);
           await session.registrar.register(id, session.cwd);
-        } }).then(
-          (value) => resolve(value),
-          (error: unknown) => reject(error),
-        );
+        } });
+        session.activeRun = running.then(resolve, reject);
       });
       this.remember(session);
       await session.registrar.register(session.thread.id ?? undefined, session.cwd);

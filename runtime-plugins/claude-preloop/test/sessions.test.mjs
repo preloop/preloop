@@ -136,7 +136,7 @@ test("a hung turn rejects after turn_timeout_ms instead of blocking forever", as
     hangingFactory,
   );
   await assert.rejects(
-    () => manager.sendMessage({ text: "never answered" }),
+    () => manager.sendMessage({ text: "never answered", metadata: { source: "flow_execution", flow_execution_id: "11111111-2222-4333-8444-555555555555" } }),
     /timed out after 50ms/,
   );
   // The timed-out session is stopped (its Claude Code child is aborted), so
@@ -147,7 +147,7 @@ test("a hung turn rejects after turn_timeout_ms instead of blocking forever", as
   manager.stop();
 });
 
-test("a timeout stops the session, so a turn queued behind it fails too", async () => {
+test("a flow timeout stops its session, including queued turns", async () => {
   // Behaviour change (#1679): a timed-out turn aborts the session, which
   // kills the Claude Code child. A second turn already queued on that
   // session cannot be answered and is rejected instead of waiting.
@@ -172,7 +172,7 @@ test("a timeout stops the session, so a turn queued behind it fails too", async 
     { ...baseConfig, turn_timeout_ms: 80 },
     factory,
   );
-  const first = manager.sendMessage({ text: "A" });
+  const first = manager.sendMessage({ text: "A", metadata: { source: "flow_execution", flow_execution_id: "11111111-2222-4333-8444-555555555555" } });
   await new Promise((resolve) => setTimeout(resolve, 20));
   const second = manager.sendMessage({ text: "B", targetSessionId: "align-1" });
   await assert.rejects(() => first, /timed out after 80ms/);
@@ -368,4 +368,38 @@ test("correlates background and combined results without consuming another promp
   } finally {
     manager.stop();
   }
+});
+
+test("simultaneous resumes share a single native query", async () => {
+  const { manager, state } = makeManager();
+  try {
+    const turns = ["first", "second"].map(text => manager.sendMessage({
+      text, targetSessionId: "runtime-row", resumeSessionId: "native-chat",
+    }));
+    assert.deepEqual(await Promise.all(turns), ["echo: first", "echo: second"]);
+    assert.equal(state.opened.length, 1);
+  } finally { manager.stop(); }
+});
+
+test("a timed out Talk prompt leaves the native session available", async () => {
+  let opens = 0;
+  const manager = new SessionManager({ ...baseConfig, turn_timeout_ms: 40 }, async ({prompt}) => {
+    opens++;
+    return {
+      async interrupt() {},
+      async *[Symbol.asyncIterator]() {
+        yield { type: "system", subtype: "init", session_id: "continued-chat" };
+        for await (const user of prompt) {
+          if (user.message.content === "first") continue;
+          yield { type: "result", user_message_uuids: [user.uuid], result: "continued" };
+        }
+      },
+    };
+  });
+  try {
+    await assert.rejects(manager.sendMessage({text: "first"}), /timed out/);
+    assert.deepEqual(manager.ownedSessionIds(), ["continued-chat"]);
+    assert.equal(await manager.sendMessage({text: "next", targetSessionId: "continued-chat"}), "continued");
+    assert.equal(opens, 1);
+  } finally { manager.stop(); }
 });

@@ -200,6 +200,7 @@ class OwnedSession {
     private cwd?: string,
     private onLive?: LiveProgressListener,
     private onSessionStarted?: (id: string, cwd?: string) => void,
+    private stopOnTimeout = false,
   ) {}
 
   private emitLive(event: LiveProgress): void {
@@ -353,6 +354,10 @@ class OwnedSession {
     this.abort.abort();
   }
 
+  hasPendingTurn(): boolean {
+    return this.turnWaiters.length > 0;
+  }
+
   isLive(): boolean {
     return !this.ended;
   }
@@ -381,14 +386,15 @@ class OwnedSession {
       waiter.timer = setTimeout(() => {
         if (!waiter.settled) {
           waiter.settled = true;
-          reject(
-            new Error(
-              `Claude Code turn timed out after ${timeoutMs}ms; ` +
-                "the session was stopped",
-            ),
-          );
-          // A hung turn would otherwise keep the Claude Code child alive.
-          this.terminate();
+          this.turnWaiters.splice(this.turnWaiters.indexOf(waiter), 1);
+          reject(new Error(`Claude Code turn timed out after ${timeoutMs}ms`));
+          if (this.stopOnTimeout || !this.sessionId) {
+            this.terminate();
+          } else if (!this.turnWaiters.length) {
+            this.endLiveTurn(true);
+            this.turnText = [];
+            void this.interrupt().catch(() => {});
+          }
         }
       }, timeoutMs);
       // Deliberately NOT unref'd: an in-flight turn is real pending work and
@@ -523,6 +529,7 @@ export function flowExecutionId(
  */
 export class SessionManager {
   private sessions = new Map<string, OwnedSession>();
+  private opening = new Map<string, Promise<OwnedSession>>();
   private registrar: SessionRegistrar;
 
   private readonly log: (line: string) => void;
@@ -640,6 +647,7 @@ export class SessionManager {
       cwd ?? this.config.workspace_root ?? os.homedir(),
       this.onLiveProgress,
       onSessionStarted,
+      Boolean(executionId),
     );
     const executable = await this.claudeExecutable();
     const handle = await this.queryFactory({
@@ -654,10 +662,17 @@ export class SessionManager {
       ),
     });
     void session.run(handle).finally(() => {
-      this.sessions.delete(session.key);
+      if (this.sessions.get(session.key) === session) this.sessions.delete(session.key);
     });
     this.sessions.set(session.key, session);
     return session;
+  }
+
+  private async openForPrompt(params: SendMessageParams, resume?: string): Promise<OwnedSession> {
+    const cwd = params.spawnWorktree
+      ? await createGitWorktree(params.cwd ?? this.config.workspace_root ?? process.cwd())
+      : params.cwd;
+    return this.open(resume, cwd, params.model, flowExecutionId(params.metadata), params.onSessionStarted);
   }
 
   /** Deliver an operator message; returns the assistant reply text. */
@@ -674,21 +689,18 @@ export class SessionManager {
       session = this.findBySessionId(resume);
     }
     if (!session) {
-      let cwd = params.cwd;
-      if (params.spawnWorktree) {
-        cwd = await createGitWorktree(
-          cwd ?? this.config.workspace_root ?? process.cwd(),
-        );
+      const pending = resume && this.opening.get(resume);
+      if (pending) {
+        session = await pending;
+      } else {
+        const opening = this.openForPrompt(params, resume);
+        if (resume) this.opening.set(resume, opening);
+        try {
+          session = await opening;
+        } finally {
+          if (resume) this.opening.delete(resume);
+        }
       }
-      // Prefer the native Claude session id for SDK resume when present
-      // (G2 envelope field). Fall back to the Preloop UUID.
-      session = await this.open(
-        resume,
-        cwd,
-        params.model,
-        flowExecutionId(params.metadata),
-        params.onSessionStarted,
-      );
     }
     const timeoutMs = selectTurnTimeoutMs(
       this.config,
@@ -702,8 +714,9 @@ export class SessionManager {
     const label = () => owned.sessionId ?? "starting";
     const modelLabel = params.model ?? "default";
     const executionLabel = flowExecutionId(params.metadata) ?? "-";
+    const action = session.hasPendingTurn() ? "follow-up prompt" : "turn start";
     this.log(
-      `turn start session=${label()} model=${modelLabel} execution_id=${executionLabel} binary=${binary} timeout_ms=${timeoutMs}`,
+      `${action} session=${label()} model=${modelLabel} execution_id=${executionLabel} binary=${binary} timeout_ms=${timeoutMs}`,
     );
     try {
       const reply = await session.send(
@@ -730,7 +743,7 @@ export class SessionManager {
       this.log(
         `turn error session=${label()} outcome=${outcome} duration_ms=${Date.now() - started} model=${modelLabel} execution_id=${executionLabel} binary=${binary} error=${JSON.stringify(message.slice(0, 500))}`,
       );
-      if (!owned.isLive()) {
+      if (!owned.isLive() && this.sessions.get(owned.key) === owned) {
         this.sessions.delete(owned.key);
       }
       throw error;
@@ -789,7 +802,7 @@ export class SessionManager {
 
   stop(): void {
     for (const session of this.sessions.values()) {
-      session.close();
+      session.terminate();
     }
     this.sessions.clear();
   }

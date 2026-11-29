@@ -485,6 +485,12 @@ export class PreloopCodexSidecar {
         error: "Worker restarted during task; effects may have occurred. Review before retry.",
       }}, ledgerFile);
     }
+    if (command.type === "command" && command.message_id) {
+      this.sendOn(socket, {
+        type: "status", name: "command_ack",
+        payload: { command_id: command.message_id },
+      });
+    }
     try {
       const result = await this.dispatch(command);
       const workspacePath = command.message_id
@@ -621,8 +627,10 @@ export class PreloopCodexSidecar {
       } satisfies TurnOutcome;
     }
 
-    if (this.launcher.mode === "local" && payload.start_new_session !== true) {
-      await this.takeOver(targetSessionId ?? resumeSessionId);
+    const nativeTarget = resumeSessionId ?? targetSessionId;
+    if (this.launcher.mode === "local" && payload.start_new_session !== true &&
+        !(nativeTarget && this.sessions.ownedSessionIds().includes(nativeTarget))) {
+      await this.takeOver(nativeTarget);
     }
 
     if (!text.trim()) {

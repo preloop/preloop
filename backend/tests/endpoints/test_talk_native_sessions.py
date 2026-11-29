@@ -806,3 +806,33 @@ def test_live_legacy_owner_receives_a_prompt(
         send.call_args.kwargs["envelope"].payload["session_source_id"]
         == "example-native"
     )
+
+
+def test_ended_subagent_cannot_receive_a_prompt(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A completed worker does not become a new command target."""
+    agent, parent = native_session(client, db_session, test_user)
+    child = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type="claude_code",
+        session_source_id=agent.session_source_id + ":example-worker",
+        runtime_principal_type="claude_code",
+        runtime_principal_id=agent.session_source_id,
+        parent_session_id=parent.id,
+        started_at=datetime.now(UTC),
+        ended_at=datetime.now(UTC),
+    )
+    crud_runtime_session.record_start_directory(
+        db_session, session=child, cwd="/work/example", control_owned=True
+    )
+    db_session.commit()
+    control = client.get(f"/api/v1/runtime-sessions/{child.id}/control").json()
+    assert control["delivery_preview"]["state"] == "unavailable"
+    response = client.post(
+        f"/api/v1/agents/{agent.id}/control/prompts",
+        json={"message": "Continue", "target_session_id": str(child.id)},
+    )
+    assert response.status_code == 409
+    assert "parent session" in response.text

@@ -80,12 +80,12 @@ test("send_message with start_new_session returns reply_text as command_result",
       payload: { text: "deploy the fix", start_new_session: true },
     }),
   );
-  assert.equal(socket.sent.length, 1);
-  assert.equal(socket.sent[0].name, "command_result");
-  assert.equal(socket.sent[0].payload.reply_text, "ok: deploy the fix");
-  assert.equal(socket.sent[0].payload.status, "completed");
-  assert.equal(socket.sent[0].payload.session_id, "thread-1");
-  assert.deepEqual(socket.sent[0].payload.metadata.usage, {
+  assert.equal(socket.responses.length, 1);
+  assert.equal(socket.responses[0].name, "command_result");
+  assert.equal(socket.responses[0].payload.reply_text, "ok: deploy the fix");
+  assert.equal(socket.responses[0].payload.status, "completed");
+  assert.equal(socket.responses[0].payload.session_id, "thread-1");
+  assert.deepEqual(socket.responses[0].payload.metadata.usage, {
     input_tokens: 2,
     output_tokens: 4,
   });
@@ -106,10 +106,10 @@ test("a redelivered command id replays the outcome and does not call the SDK", a
   });
   await sidecar.handleFrame(socket, frame);
   await sidecar.handleFrame(socket, frame);
-  assert.equal(socket.sent.length, 2);
-  assert.equal(socket.sent[0].name, "command_result");
-  assert.equal(socket.sent[1].name, "command_result");
-  assert.equal(socket.sent[1].payload.reply_text, "ok: once");
+  assert.equal(socket.responses.length, 2);
+  assert.equal(socket.responses[0].name, "command_result");
+  assert.equal(socket.responses[1].name, "command_result");
+  assert.equal(socket.responses[1].payload.reply_text, "ok: once");
   assert.equal(state.runs, 1);
   assert.equal(state.starts.length, 1);
   sidecar.stop();
@@ -231,9 +231,9 @@ test("replay of a failed command resends the error and does not call the SDK", a
   });
   await sidecar.handleFrame(socket, failed);
   await sidecar.handleFrame(socket, failed);
-  assert.equal(socket.sent.length, 2);
-  assert.equal(socket.sent[1].name, "command_error");
-  assert.match(socket.sent[1].payload.error, /non-empty text/);
+  assert.equal(socket.responses.length, 2);
+  assert.equal(socket.responses[1].name, "command_error");
+  assert.match(socket.responses[1].payload.error, /non-empty text/);
   assert.equal(state.runs, 0);
   sidecar.stop();
 });
@@ -305,18 +305,18 @@ test("persistent_checkout runs in the prepared checkout and reports workspace_pa
   );
   assert.equal(state.starts.length, 1);
   assert.equal(state.starts[0].options.workingDirectory, checkout);
-  assert.equal(socket.sent.length, 2);
-  assert.equal(socket.sent[0].name, "command_result");
-  assert.equal(socket.sent[0].payload.metadata.workspace_path, checkout);
-  assert.deepEqual(socket.sent[0].payload.metadata.usage, {
+  assert.equal(socket.responses.length, 2);
+  assert.equal(socket.responses[0].name, "command_result");
+  assert.equal(socket.responses[0].payload.metadata.workspace_path, checkout);
+  assert.deepEqual(socket.responses[0].payload.metadata.usage, {
     input_tokens: 2,
     output_tokens: 4,
   });
-  assert.equal(socket.sent[1].type, "event");
-  assert.equal(socket.sent[1].name, "session_activity");
-  assert.equal(socket.sent[1].payload.workspace_path, checkout);
-  assert.equal(socket.sent[1].payload.cwd, checkout);
-  assert.equal(socket.sent[1].payload.runtime, "codex");
+  assert.equal(socket.responses[1].type, "event");
+  assert.equal(socket.responses[1].name, "session_activity");
+  assert.equal(socket.responses[1].payload.workspace_path, checkout);
+  assert.equal(socket.responses[1].payload.cwd, checkout);
+  assert.equal(socket.responses[1].payload.runtime, "codex");
   sidecar.stop();
 });
 
@@ -338,9 +338,9 @@ test("clone_less keeps workingDirectory on workspace_root", async () => {
   );
   assert.equal(state.starts.length, 1);
   assert.equal(state.starts[0].options.workingDirectory, "/tmp/workspace");
-  assert.equal(socket.sent.length, 1);
-  assert.equal(socket.sent[0].name, "command_result");
-  assert.equal(socket.sent[0].payload.metadata.workspace_path, undefined);
+  assert.equal(socket.responses.length, 1);
+  assert.equal(socket.responses[0].name, "command_result");
+  assert.equal(socket.responses[0].payload.metadata.workspace_path, undefined);
   sidecar.stop();
 });
 
@@ -385,9 +385,9 @@ test("spawn_worktree on a persistent checkout is command_error and does not run 
       },
     }),
   );
-  assert.equal(socket.sent.length, 1);
-  assert.equal(socket.sent[0].name, "command_error");
-  assert.match(socket.sent[0].payload.error, /does not create git worktrees/);
+  assert.equal(socket.responses.length, 1);
+  assert.equal(socket.responses[0].name, "command_error");
+  assert.match(socket.responses[0].payload.error, /does not create git worktrees/);
   assert.equal(state.starts.length, 0);
   assert.equal(gitState.calls, 0);
   sidecar.stop();
@@ -412,9 +412,9 @@ test("spawn_worktree without a persistent checkout is command_error", async () =
       },
     }),
   );
-  assert.equal(socket.sent.length, 1);
-  assert.equal(socket.sent[0].name, "command_error");
-  assert.match(socket.sent[0].payload.error, /does not create git worktrees/);
+  assert.equal(socket.responses.length, 1);
+  assert.equal(socket.responses[0].name, "command_error");
+  assert.match(socket.responses[0].payload.error, /does not create git worktrees/);
   assert.equal(state.starts.length, 0);
   sidecar.stop();
 });
@@ -457,9 +457,9 @@ test("a dirty persistent checkout fails as command_error and does not start a th
       },
     }),
   );
-  assert.equal(socket.sent.length, 1);
-  assert.equal(socket.sent[0].name, "command_error");
-  assert.match(socket.sent[0].payload.error, /uncommitted changes/);
+  assert.equal(socket.responses.length, 1);
+  assert.equal(socket.responses[0].name, "command_error");
+  assert.match(socket.responses[0].payload.error, /uncommitted changes/);
   assert.equal(state.starts.length, 0);
   sidecar.stop();
 });
@@ -505,6 +505,7 @@ function fakeSocket({ open = true } = {}) {
   const sent = [];
   return {
     sent,
+    get responses() { return sent.filter(frame => frame.name !== "command_ack"); },
     OPEN: 1,
     readyState: open ? 1 : 3,
     send(data) {
@@ -529,7 +530,9 @@ test("durable employee receipt replays after sidecar restart without effects", a
     restarted.configure(config);
     await restarted.handleFrame(socket, JSON.stringify(command));
     assert.equal(state.runs, 1);
-    assert.equal(replies[0].payload.native_session_id, replies[1].payload.native_session_id);
+    const results = replies.filter(frame => frame.name === "command_result");
+    assert.equal(results.length, 2);
+    assert.equal(results[0].payload.native_session_id, results[1].payload.native_session_id);
     const stored = await fs.readFile(config.employee_state_path, "utf8");
     assert.equal(stored.includes(config.bearer_token), false);
   } finally { await fs.rm(directory, {recursive: true, force: true}); }
@@ -614,8 +617,8 @@ test("full durable receipt ledger rejects new work and preserves replay after re
       const socket = fakeSocket();
       await sidecar.handleFrame(socket, JSON.stringify({type: "command", name: "send_message",
         message_id: "new-command", payload: {text: "must not execute", start_new_session: true}}));
-      assert.equal(socket.sent[0].name, "command_error");
-      assert.match(socket.sent[0].payload.error, /ledger is full/);
+      assert.equal(socket.responses[0].name, "command_error");
+      assert.match(socket.responses[0].payload.error, /ledger is full/);
       for (const id of ["receipt-0", `receipt-${MAX_COMMAND_RECEIPTS - 1}`]) {
         await sidecar.handleFrame(socket, JSON.stringify({type: "command", name: "send_message", message_id: id}));
         assert.equal(socket.sent.at(-1).name, "command_result");
@@ -762,5 +765,41 @@ test("a new conversation does not take over an unrelated local terminal", async 
   try {
     await sidecar.dispatch({ type: "command", name: "send_message", message_id: "new-example", payload: { text: "Example", start_new_session: true } });
     assert.equal(takeovers, 0);
+  } finally { sidecar.stop(); }
+});
+
+
+test("acknowledges a received command before its turn completes", async () => {
+  const { sidecar } = makeSidecar();
+  const socket = fakeSocket();
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  sidecar.dispatch = () => gate;
+  const running = sidecar.handleFrame(socket, JSON.stringify({
+    type: "command", name: "send_message", message_id: "pending-turn", payload: {text: "Continue"},
+  }));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(socket.sent.map(frame => frame.name), ["command_ack"]);
+    assert.equal(socket.sent[0].payload.command_id, "pending-turn");
+  } finally {
+    finish("done");
+    await running;
+    sidecar.stop();
+  }
+});
+
+
+test("an owned follow-up leaves an unrelated local launcher alone", async () => {
+  const { sidecar } = makeSidecar();
+  try {
+    await sidecar.dispatch({type: "command", name: "send_message",
+      payload: {text: "begin", start_new_session: true}});
+    sidecar.launcher.mode = "local";
+    sidecar.launcher.lastSessionId = "other-conversation";
+    await sidecar.dispatch({type: "command", name: "send_message",
+      payload: {text: "continue", target_session_id: "runtime-row", session_source_id: "thread-1"}});
+    assert.equal(sidecar.launcher.mode, "local");
+    assert.equal(sidecar.launcher.lastSessionId, "other-conversation");
   } finally { sidecar.stop(); }
 });

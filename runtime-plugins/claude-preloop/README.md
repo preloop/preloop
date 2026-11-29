@@ -121,8 +121,9 @@ A raw `cwd` in the message is ignored. `metadata.model`, when present, sets
 the session model.
 
 A turn that ends on an error result (for example an API error) fails the
-command with that error text instead of waiting for the flow timeout. A turn
-that hits its timeout stops the session, which kills the Claude Code child.
+command with that error text instead of waiting for the flow timeout. A Talk
+prompt that reaches its deadline fails while the conversation stays open for a
+follow-up. A bounded flow timeout stops its Claude Code child.
 Each turn logs a start line and an end or error line with the session id,
 duration, outcome, and the Claude Code binary and version it ran.
 
