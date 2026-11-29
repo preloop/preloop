@@ -217,7 +217,8 @@ class DeviceOverlay(StrictModel):
     """What a governed device should hold at the overlay target.
 
     ``action`` is ``write`` with exact bytes; ``remove`` when delivery is off
-    (a device removes only a file it wrote itself); or ``keep`` when today's
+    or nothing is left to enforce (a device removes only a file it wrote
+    itself); or ``keep`` when today's
     policy cannot be delivered automatically, leaving the file in place.
     ``reason`` explains ``remove`` and ``keep``.
     """

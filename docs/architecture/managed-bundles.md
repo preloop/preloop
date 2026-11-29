@@ -151,7 +151,7 @@ Enforcement stays off until an administrator turns on **Deliver to devices**
 (`options.deliver_to_devices`). Then any member's device can read
 `GET /api/v1/agents/extension-policy/claude_code/device-overlay?platform=…`,
 which answers `write` with the exact renderer bytes, `remove` when delivery is
-off, or `keep` with a reason when today's policy cannot be delivered
+off or nothing is left to enforce, or `keep` with a reason when today's policy cannot be delivered
 automatically (header-bearing marketplace sources, or a policy the renderer
 refuses). `preloop agents enforcement sync`, onboarding of Claude Code with
 approvals, and the resident runner every ten minutes apply that answer to the
