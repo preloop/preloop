@@ -229,6 +229,78 @@ export const AUDIT_NEWS_ACTIONS = [
 /** How long the feed waits for a host that says it is fetching the users. */
 const HOST_USERS_WAIT_MS = 1500;
 
+/** What a feed row is, for the Overview's Fleet activity filters. */
+export type FeedCategory = 'signin' | 'error' | 'work' | 'activity';
+/** The Fleet activity filter: everything, errors and denials, or work. */
+export type FeedFilter = 'all' | 'errors' | 'work';
+
+/**
+ * Tools whose successful call produces or changes a delivered object (a
+ * pull or merge request, an issue). The same list the server's work
+ * classifier counts as output, so a "Work" row is something Delivery counts.
+ */
+export const WORK_TOOLS = new Set([
+  'create_pull_request',
+  'create_merge_request',
+  'merge_pull_request',
+  'merge_merge_request',
+  'update_pull_request',
+  'update_merge_request',
+  'create_issue',
+  'update_issue',
+  'deposit_artifact',
+]);
+
+/**
+ * Sort one row into the Fleet activity filters.
+ *
+ * A console sign-in is a person using the console, not the fleet working,
+ * so it gets its own category and the Overview leaves it out. Anything that
+ * failed or was refused is an error, whatever its kind; a successful call of
+ * a work tool is work. A flow run is activity: the feed does not know whether
+ * it delivered an object, and Delivery counts the ones that did.
+ */
+export function feedCategory(event: FeedEvent): FeedCategory {
+  const type = (event.eventType || '').toLowerCase();
+  if (
+    type === 'authentication' ||
+    type === 'user.login' ||
+    type === 'user.logout' ||
+    /^auth[._]/.test(type)
+  ) {
+    return 'signin';
+  }
+  if (
+    event.tone === 'danger' ||
+    event.foldKey?.startsWith('tool:deny:') ||
+    type === 'policy_deny' ||
+    type === 'budget_limit_reached' ||
+    type === 'approval_denied'
+  ) {
+    return 'error';
+  }
+  if (
+    event.kind === 'tool' &&
+    event.foldKey?.startsWith('tool:ran:') &&
+    WORK_TOOLS.has(event.entity || '')
+  ) {
+    return 'work';
+  }
+  return 'activity';
+}
+
+/** True when a row belongs in the list under `filter` (sign-ins never do). */
+export function matchesFeedFilter(
+  event: FeedEvent,
+  filter: FeedFilter
+): boolean {
+  const category = feedCategory(event);
+  if (category === 'signin') return false;
+  if (filter === 'errors') return category === 'error';
+  if (filter === 'work') return category === 'work';
+  return true;
+}
+
 /**
  * Consecutive identical lines become one row with a count.
  *
@@ -1329,8 +1401,21 @@ export class ActivityFeed extends LitElement {
    * standalone behaviour is never lost.
    */
   @property({ type: Boolean }) usersFromHost = false;
+  /**
+   * Preview mode, for a host card that owns the frame (the Overview's Fleet
+   * activity): when above zero, the feed draws no card of its own, shows at
+   * most this many rows of `filter` with sign-ins left out, never scrolls
+   * inside itself, and holds rows that arrive while someone is reading
+   * behind an "N new" button instead of moving the list under them.
+   */
+  @property({ type: Number }) preview = 0;
+  @property({ type: String }) filter: FeedFilter = 'all';
 
   @state() private events: FeedEvent[] = [];
+  /** Live rows held while the reader is in the preview, newest first. */
+  @state() private held: FeedEvent[] = [];
+  /** Pointer or focus is in the preview list. */
+  private reading = false;
   /** The one open row, by row id. One at a time: this is a rail, not a page. */
   @state() private openId: string | null = null;
   @state() private loading = true;
@@ -1437,6 +1522,34 @@ export class ActivityFeed extends LitElement {
         overflow-y: auto;
         scrollbar-width: thin;
         overscroll-behavior: contain;
+      }
+
+      /* A preview is bounded by its row count, not by a height: it never
+         scrolls inside itself, so the shell stays the only scroller. */
+      .rows.preview {
+        max-height: none;
+        overflow: visible;
+      }
+
+      .held {
+        align-self: center;
+        background: color-mix(
+          in srgb,
+          var(--sl-color-primary-500) 16%,
+          transparent
+        );
+        border: none;
+        border-radius: var(--sl-border-radius-pill);
+        color: var(--sl-color-primary-800);
+        cursor: pointer;
+        font: inherit;
+        font-size: var(--console-text-meta);
+        margin: var(--sl-spacing-2x-small) auto;
+        padding: 2px var(--sl-spacing-small);
+      }
+
+      .preview-empty {
+        padding: var(--sl-spacing-medium) 0;
       }
 
       .rows::-webkit-scrollbar {
@@ -2064,7 +2177,22 @@ export class ActivityFeed extends LitElement {
     const event = feedEventFromRealtime(topic, message, this.context);
     if (!event || this.seen.has(event.id)) return;
     this.seen.add(event.id);
+    if (this.preview > 0 && (this.reading || this.openId !== null)) {
+      this.held = [event, ...this.held].slice(0, FEED_CAP);
+      return;
+    }
     this.events = this.sortAndCap([event, ...this.events]);
+  }
+
+  /** Put the held rows on the list: the reader asked for them. */
+  showHeld(): void {
+    if (this.held.length === 0) return;
+    this.events = this.sortAndCap([...this.held, ...this.events]);
+    this.held = [];
+  }
+
+  private setReading(reading: boolean): void {
+    this.reading = reading;
   }
 
   /**
@@ -2333,7 +2461,73 @@ export class ActivityFeed extends LitElement {
     `;
   }
 
+  /** The rows a preview shows: filtered, folded, bounded. */
+  get previewRows(): FeedRow[] {
+    const events = this.events.filter((event) =>
+      matchesFeedFilter(event, this.filter)
+    );
+    return foldRows(events).slice(0, this.preview);
+  }
+
+  /** Held rows that the current filter would show. */
+  get heldCount(): number {
+    return this.held.filter((event) => matchesFeedFilter(event, this.filter))
+      .length;
+  }
+
+  private renderPreview() {
+    const held = this.heldCount;
+    const newButton =
+      held > 0
+        ? html`<button
+            type="button"
+            class="held"
+            data-testid="feed-held"
+            @click=${() => this.showHeld()}
+          >
+            ${held} new
+          </button>`
+        : nothing;
+    if (this.loading && this.events.length === 0) {
+      return html`<div class="rows preview">
+        ${Array.from(
+          { length: Math.min(this.preview, 3) },
+          () =>
+            html`<div class="skeleton-row">
+              <sl-skeleton effect="none"></sl-skeleton>
+            </div>`
+        )}
+      </div>`;
+    }
+    const rows = this.previewRows;
+    if (rows.length === 0) {
+      const empty =
+        this.filter === 'errors'
+          ? 'No errors or denials in the recent feed.'
+          : this.filter === 'work'
+            ? 'No delivered work in the recent feed.'
+            : 'Nothing yet. Events appear here as agents work.';
+      return html`${newButton}
+        <div class="empty preview-empty">${empty}</div>`;
+    }
+    return html`${newButton}
+      <div
+        class="rows preview"
+        @pointerenter=${() => this.setReading(true)}
+        @pointerleave=${() => this.setReading(false)}
+        @focusin=${() => this.setReading(true)}
+        @focusout=${() => this.setReading(false)}
+      >
+        ${repeat(
+          rows,
+          (row) => row.event.id,
+          (row) => this.renderRow(row)
+        )}
+      </div>`;
+  }
+
   render() {
+    if (this.preview > 0) return this.renderPreview();
     return html`
       <sl-card class="content-card">
         <div slot="header" class="card-head">

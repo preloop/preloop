@@ -2,6 +2,7 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import './activity-feed.ts';
 import {
+  feedCategory,
   AUDIT_PAGE_SIZE,
   FEED_CAP,
   FEED_INITIAL_ROWS,
@@ -1575,5 +1576,36 @@ describe('activity-feed', () => {
       expect(outcomeLabel(null)).to.equal('');
       expect(outcomeLabel(undefined)).to.equal('');
     });
+  });
+});
+
+describe('feedCategory', () => {
+  const base = {
+    id: 'e1',
+    at: '2026-11-01T00:00:00Z',
+    text: '',
+  } as const;
+
+  it('keeps a successful flow run out of Work: it may have delivered nothing', () => {
+    expect(
+      feedCategory({
+        ...base,
+        kind: 'execution',
+        tone: 'success',
+        subject: { id: 'run-1' } as any,
+      } as any)
+    ).to.equal('activity');
+  });
+
+  it('counts a pull request update as work', () => {
+    expect(
+      feedCategory({
+        ...base,
+        kind: 'tool',
+        tone: 'success',
+        foldKey: 'tool:ran:update_pull_request',
+        entity: 'update_pull_request',
+      } as any)
+    ).to.equal('work');
   });
 });
