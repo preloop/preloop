@@ -30,6 +30,7 @@ from preloop.schemas.extension_policy import (
 )
 from preloop.services.extension_enforcement_status import explain
 from preloop.services.extension_policy_render import (
+    NOTHING_TO_ENFORCE,
     TARGETS,
     RenderRefusalError,
     render_overlay,
@@ -197,6 +198,15 @@ def device_overlay(
     try:
         rendered = _render(db, account, policy, approvals, platform)
     except RenderRefusalError as exc:
+        if str(exc) == NOTHING_TO_ENFORCE:
+            # An empty policy is not unsafe: devices clear the file they wrote,
+            # or Claude Code would keep denying what was since approved.
+            return DeviceOverlay(
+                action="remove",
+                platform=platform,
+                target_path=target,
+                reason="No extension restrictions are in effect",
+            )
         return DeviceOverlay(
             action="keep", platform=platform, target_path=target, reason=str(exc)
         )

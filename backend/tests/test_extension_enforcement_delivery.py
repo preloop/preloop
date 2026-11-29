@@ -233,17 +233,38 @@ def test_delivery_report_rejects_bad_shape(client: TestClient) -> None:
     assert client.post(URL + "/deliveries", json=bad).status_code == 422
 
 
-def test_refused_policy_keeps_the_existing_file(client: TestClient) -> None:
-    """A policy that cannot render tells devices to keep, never to delete."""
+def test_refused_policy_keeps_and_empty_policy_removes(client: TestClient) -> None:
+    """An unsafe refusal keeps the device file; an emptied policy removes it."""
+    _unapprove(client, "plugin", "bad@market")
     saved = client.put(
         URL,
-        json={"options": {"deliver_to_devices": True}},
+        json={
+            "options": {"deliver_to_devices": True, "block_unapproved_plugins": True}
+        },
         headers={"If-Match": "0"},
     )
     assert saved.status_code == 200, saved.text
-    overlay = client.get(URL + "/device-overlay?platform=linux").json()
-    assert overlay["action"] == "keep"
-    assert "nothing to enforce" in overlay["reason"]
+    assert client.get(URL + "/device-overlay?platform=linux").json()["action"] == (
+        "write"
+    )
+    # Approving the last Unapproved identity leaves nothing to enforce.
+    approved = client.put(
+        f"{APPROVALS}/claude_code/plugin/bad@market",
+        json={"approval_state": "approved"},
+    )
+    assert approved.status_code == 200, approved.text
+    assert client.get(URL + "/device-overlay?platform=linux").json()["action"] == (
+        "remove"
+    )
+    # An empty marketplace allow-list is refused as unsafe: keep the file.
+    client.put(
+        URL,
+        json={"options": {"deliver_to_devices": True, "restrict_marketplaces": True}},
+        headers={"If-Match": "1"},
+    )
+    unsafe = client.get(URL + "/device-overlay?platform=linux").json()
+    assert unsafe["action"] == "keep"
+    assert "marketplace" in unsafe["reason"]
 
 
 def test_unrepresentable_mcp_name_is_omitted_not_fatal(client: TestClient) -> None:

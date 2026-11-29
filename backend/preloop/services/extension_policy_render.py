@@ -39,6 +39,9 @@ class Approval(Protocol):
     updated_at: datetime
 
 
+NOTHING_TO_ENFORCE = "nothing to enforce"
+
+
 class RenderRefusalError(ValueError):
     """A policy cannot safely produce a deployable overlay."""
 
@@ -151,7 +154,7 @@ def render_overlay(
         else:
             omitted.append(OmittedKey(key=key, reason="shape unverified"))
     if not settings:
-        raise RenderRefusalError(409, "nothing to enforce")
+        raise RenderRefusalError(409, NOTHING_TO_ENFORCE)
     encoded = json.dumps(settings, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
     minimum = max(
         [DROP_IN_MINIMUM_VERSION]
