@@ -68,6 +68,11 @@ describe('pulse-band', () => {
     // Only buckets with a count are links.
     expect(events.querySelectorAll('a').length).to.equal(2);
     const failureLink = failures.querySelector('a')!;
+    // The list item wraps the link; the link keeps its own role.
+    expect(failureLink.hasAttribute('role')).to.be.false;
+    expect(failureLink.parentElement!.getAttribute('role')).to.equal(
+      'listitem'
+    );
     expect(failureLink.getAttribute('aria-label')).to.contain(
       '3 failed or denied'
     );

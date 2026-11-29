@@ -116,6 +116,51 @@ class TestAuditPulseEndpoint:
         assert body["events_total"] == 1
         assert body["failures_total"] == 1
 
+    def test_a_counted_failure_is_on_the_page_its_bar_opens(
+        self, audit_client: TestClient, db_session: Session, test_user: models.User
+    ) -> None:
+        """The failures bar link returns every row the bar counted.
+
+        The outcomes are the console's ``PULSE_FAILURE_OUTCOMES``, which
+        spell the server's failure statuses, and the end is one microsecond
+        short of the next bucket, as the Audit page sends it.
+        """
+        now = _now()
+        _row(
+            db_session,
+            test_user.account_id,
+            action="permission_check",
+            status="denied",
+            when=now,
+        )
+        _row(db_session, test_user.account_id, status="failure", when=now)
+        body = audit_client.get("/api/v1/audit-logs/pulse?window=10m").json()
+        index = _bucket_of(body, now)
+        bucket = body["buckets"][index]
+        since = datetime.fromisoformat(bucket["start"])
+        until = since + timedelta(seconds=body["bucket_seconds"])
+        outcomes = [
+            "failed",
+            "failure",
+            "error",
+            "upstream_error",
+            "deny",
+            "denied",
+            "budget_denied",
+        ]
+        params: list[tuple[str, str]] = [("outcome", o) for o in outcomes]
+        params += [
+            ("outcome_match", "any"),
+            ("start_date", since.isoformat()),
+            ("end_date", (until - timedelta(microseconds=1)).isoformat()),
+            ("limit", "50"),
+        ]
+
+        page = audit_client.get("/api/v1/audit-logs/grouped", params=params).json()
+
+        assert bucket["failures"] == 2
+        assert page["total"] == bucket["failures"]
+
     def test_rejects_an_unknown_window(self, audit_client: TestClient) -> None:
         """Only the four windows the band offers are accepted."""
         assert audit_client.get("/api/v1/audit-logs/pulse?window=5y").status_code == 422

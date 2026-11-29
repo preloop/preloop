@@ -369,7 +369,8 @@ describe('AuditView', () => {
     await waitUntil(() => requested.length > 0, 'no timeline request');
     const first = new URL(requested[0], window.location.origin).searchParams;
     expect(first.get('start_date')).to.equal('2026-11-29T10:02:00.000Z');
-    expect(first.get('end_date')).to.equal('2026-11-29T10:04:00.000Z');
+    // A bucket is [since, until): the inclusive end stops just short.
+    expect(first.get('end_date')).to.equal('2026-11-29T10:03:59.999999Z');
     expect(first.getAll('outcome')).to.deep.equal(['failed']);
     await element.updateComplete;
     const chip = element.shadowRoot!.querySelector('.slice-chip');

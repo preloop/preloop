@@ -194,7 +194,15 @@ interface AuditOverviewResponse {
   tool_calls_total: number;
   tool_calls_failed: number;
   exceptions: GroupedAuditResponse;
+  /**
+   * Set by the client, not the server: whether the exceptions are a real
+   * answer. An empty list from a refused or failed read is not "no
+   * failures", and the card must not say it is.
+   */
+  exceptions_state?: AuditExceptionsState;
 }
+
+type AuditExceptionsState = 'ok' | 'forbidden' | 'failed';
 
 interface Tracker {
   id: string;
@@ -524,6 +532,8 @@ export class DashboardView extends AuthedElement {
   private usersPromise: Promise<void> | null = null;
   /** The audit overview started with the fold, for the deferred pass. */
   private auditOverviewPromise: Promise<AuditOverviewResponse> | null = null;
+  /** Whether the Failures and denials card holds a real answer. */
+  @state() private auditExceptionsState: AuditExceptionsState = 'ok';
   /** Rate-limited requests for the gateway row; null when the call failed. */
   @state() private rateLimitReport: AccountRateLimitReportResponse | null =
     null;
@@ -1263,6 +1273,9 @@ export class DashboardView extends AuthedElement {
           align-items: stretch;
           grid-template-columns: repeat(2, minmax(0, 1fr));
         }
+        .overview-pair.single {
+          grid-template-columns: minmax(0, 1fr);
+        }
       }
       /* Fixed height: the list scrolls inside its card and the footer links
          to the whole record on the Audit page. */
@@ -1512,6 +1525,11 @@ export class DashboardView extends AuthedElement {
         flex: 1 1 auto;
         font-size: var(--console-text-body);
         gap: var(--sl-spacing-x-small);
+      }
+      .exceptions-unavailable {
+        color: var(--console-meta-color);
+        flex: 1 1 auto;
+        font-size: var(--console-text-body);
       }
       .exceptions-healthy-dot {
         background: var(--sl-color-success-600);
@@ -3292,6 +3310,7 @@ export class DashboardView extends AuthedElement {
           started ?? this.fetchAuditOverview(startDateStr)
         )
           .then((overview) => {
+            this.auditExceptionsState = overview.exceptions_state ?? 'ok';
             this.auditGroups = overview.exceptions.groups || [];
             this.auditExceptionsTotal = overview.exceptions.total || 0;
             this.auditEventCount = overview.events_total;
@@ -3300,6 +3319,7 @@ export class DashboardView extends AuthedElement {
             this.failedToolCallsCount = overview.tool_calls_failed || 0;
           })
           .catch((error) => {
+            this.auditExceptionsState = 'failed';
             console.error('Failed to load the audit overview', error);
           })
           .finally(() => {
@@ -3448,12 +3468,13 @@ export class DashboardView extends AuthedElement {
     if (response.ok) return response.json();
     if (response.status !== 404) {
       // No permission or a failing server: the figures stay empty, as the
-      // separate reads did.
+      // separate reads did, and the card is told which it was.
       return {
         events_total: null,
         tool_calls_total: 0,
         tool_calls_failed: 0,
         exceptions: { groups: [], total: 0 },
+        exceptions_state: response.status === 403 ? 'forbidden' : 'failed',
       };
     }
     const total = (url: string) =>
@@ -3778,6 +3799,7 @@ export class DashboardView extends AuthedElement {
       null
     );
     if (!overview) return;
+    this.auditExceptionsState = overview.exceptions_state ?? 'ok';
     this.auditGroups = overview.exceptions.groups || [];
     this.auditExceptionsTotal = overview.exceptions.total || 0;
     this.auditEventCount = overview.events_total;
@@ -4058,6 +4080,11 @@ export class DashboardView extends AuthedElement {
    * gateway activity page, where the separate card that listed them went.
    */
   private renderAuditExceptionsCard() {
+    // A viewer who cannot read the audit trail has no failures to see; the
+    // card is absent and Usage takes the whole row.
+    if (this.auditExceptionsState === 'forbidden') {
+      return nothing;
+    }
     const rows = exceptionRows(this.auditGroups);
     const startDate = this.getGatewayStartDate();
     // The server count, unless it says less than the rows already show.
@@ -4075,6 +4102,10 @@ export class DashboardView extends AuthedElement {
               <sl-skeleton effect="sheen" style="width: 70%"></sl-skeleton>
             </div>`
         )}
+      </div>`;
+    } else if (rows.length === 0 && this.auditExceptionsState === 'failed') {
+      body = html`<div class="exceptions-unavailable" role="status">
+        Failures could not be loaded. They will be read again shortly.
       </div>`;
     } else if (rows.length === 0) {
       body = html`<div class="exceptions-healthy" role="status">
@@ -5034,9 +5065,7 @@ export class DashboardView extends AuthedElement {
         <div class="dashboard-stack main-column">
           ${this.renderGatewayCard()} ${this.renderNextStepsCard()}
         </div>
-        <div class="overview-pair">
-          ${this.renderUsageCard()} ${this.renderAuditExceptionsCard()}
-        </div>
+        ${this.renderUsageRow()}
         <div class="dashboard-stack inventory-stack">
           ${this.renderInventoryStack()}
         </div>
@@ -5059,6 +5088,16 @@ export class DashboardView extends AuthedElement {
         ></preloop-invite-dialog>
       </div>
     `;
+  }
+
+  /** Usage beside Failures and denials, or Usage alone when it is absent. */
+  private renderUsageRow() {
+    const failures = this.renderAuditExceptionsCard();
+    return html`<div
+      class="overview-pair ${failures === nothing ? 'single' : ''}"
+    >
+      ${this.renderUsageCard()} ${failures}
+    </div>`;
   }
 
   /** The Inventory and the audit trail line under it. */

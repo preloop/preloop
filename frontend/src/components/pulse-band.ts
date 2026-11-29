@@ -300,17 +300,21 @@ export class PulseBand extends LitElement {
         min-width: 0;
       }
 
-      a.slot {
+      .bar-link {
+        align-items: end;
         border-radius: 2px 2px 0 0;
+        display: flex;
+        height: 100%;
+        width: 100%;
       }
 
-      a.slot:hover,
-      a.slot:focus-visible {
+      .bar-link:hover,
+      .bar-link:focus-visible {
         background: var(--console-hover-tint);
         outline: none;
       }
 
-      a.slot:focus-visible {
+      .bar-link:focus-visible {
         box-shadow: 0 0 0 2px var(--sl-color-primary-600);
       }
 
@@ -329,8 +333,8 @@ export class PulseBand extends LitElement {
         );
       }
 
-      a.slot:hover .fill,
-      a.slot:focus-visible .fill {
+      .bar-link:hover .fill,
+      .bar-link:focus-visible .fill {
         background: var(--sl-color-primary-600);
       }
 
@@ -338,8 +342,8 @@ export class PulseBand extends LitElement {
         background: var(--sl-color-danger-600);
       }
 
-      .failures a.slot:hover .fill,
-      .failures a.slot:focus-visible .fill {
+      .failures .bar-link:hover .fill,
+      .failures .bar-link:focus-visible .fill {
         background: var(--sl-color-danger-700);
       }
 
@@ -425,17 +429,18 @@ export class PulseBand extends LitElement {
             return html`<span class="slot" role="listitem"></span>`;
           }
           const label = `${bucketLabel(bucket, data.bucket_seconds)}: ${count} ${noun}`;
-          return html`<a
-            class="slot"
-            role="listitem"
-            href=${pulseSliceHref(bucket, data.bucket_seconds, series)}
-            title=${label}
-            aria-label=${label}
-            ><span
-              class="fill"
-              style="--h: ${Math.max(4, Math.round((count / max) * 100))}%"
-            ></span
-          ></a>`;
+          // The list item wraps the link, so the bar keeps its link role.
+          return html`<span class="slot" role="listitem"
+            ><a
+              class="bar-link"
+              href=${pulseSliceHref(bucket, data.bucket_seconds, series)}
+              title=${label}
+              aria-label=${label}
+              ><span
+                class="fill"
+                style="--h: ${Math.max(4, Math.round((count / max) * 100))}%"
+              ></span></a
+          ></span>`;
         })}
       </div>
     `;

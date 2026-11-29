@@ -172,6 +172,12 @@ function sliceTime(iso: string): string {
     : `${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${time}`;
 }
 
+/** The last microsecond before `iso`, for an inclusive end filter. */
+export function exclusiveEnd(iso: string): string {
+  const before = new Date(Date.parse(iso) - 1).toISOString();
+  return `${before.slice(0, -1)}999Z`;
+}
+
 /** An ISO instant from the address bar, normalised, or '' when invalid. */
 export function validInstant(value: string | null): string {
   if (!value) return '';
@@ -504,7 +510,9 @@ export class AuditView extends AuthedElement {
     if (this._toolNameFilter) params.set('tool_name', this._toolNameFilter);
     if (this._sliceSince && this._sliceUntil) {
       params.set('start_date', this._sliceSince);
-      params.set('end_date', this._sliceUntil);
+      // The grouped read's end is inclusive and a bucket is [since, until),
+      // so stop one microsecond short of the next bucket.
+      params.set('end_date', exclusiveEnd(this._sliceUntil));
     } else {
       if (this._startDate)
         params.set('start_date', new Date(this._startDate).toISOString());

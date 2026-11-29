@@ -5,7 +5,21 @@
  * Kept free of Lit so each rule is a plain function a test can call.
  */
 
-import { EXCEPTION_OUTCOMES } from './audit-exceptions';
+/**
+ * The outcomes a failures bar counts, spelled the way the grouped audit
+ * filter matches them. This is `PULSE_FAILURE_STATUSES` in
+ * `preloop/models/crud/audit_pulse.py` (a standalone policy denial is
+ * grouped as `deny`), so every row a bar counts is on the page it opens.
+ */
+export const PULSE_FAILURE_OUTCOMES = [
+  'failed',
+  'failure',
+  'error',
+  'upstream_error',
+  'deny',
+  'denied',
+  'budget_denied',
+] as const;
 
 export const PULSE_WINDOWS = ['10m', '1h', '1d', '7d'] as const;
 export type PulseWindow = (typeof PULSE_WINDOWS)[number];
@@ -69,9 +83,8 @@ export function bucketRange(
 }
 
 /**
- * The Audit page narrowed to one bucket. A failures bar also carries the
- * outcomes the Failures and denials card lists, so the page opens on the
- * same rows the bar counted.
+ * The Audit page narrowed to one bucket. A failures bar also carries every
+ * failure outcome the bar counted, so the page opens on the same rows.
  */
 export function pulseSliceHref(
   bucket: PulseBucket,
@@ -83,7 +96,9 @@ export function pulseSliceHref(
   params.set('since', since.toISOString());
   params.set('until', until.toISOString());
   if (series === 'failures') {
-    for (const outcome of EXCEPTION_OUTCOMES) params.append('outcome', outcome);
+    for (const outcome of PULSE_FAILURE_OUTCOMES) {
+      params.append('outcome', outcome);
+    }
     params.set('outcome_match', 'any');
   }
   return `/console/audit?${params}`;

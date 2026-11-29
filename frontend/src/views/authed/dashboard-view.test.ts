@@ -21,6 +21,7 @@ describe('DashboardView', () => {
   let agentsResponse: any;
   let gatewaySearchResponse: any;
   let auditResponse: any;
+  let auditOverviewStatus = 200;
   let trackersResponse: any;
   let apiKeysResponse: any;
   let issueCountResponse: any;
@@ -281,6 +282,7 @@ describe('DashboardView', () => {
       ],
     };
 
+    auditOverviewStatus = 200;
     auditResponse = {
       groups: [
         {
@@ -538,6 +540,12 @@ describe('DashboardView', () => {
         if (url.startsWith('/api/v1/audit-logs/overview')) {
           if (auditCountGate) {
             await auditCountGate;
+          }
+          if (auditOverviewStatus !== 200) {
+            return new Response('{}', {
+              status: auditOverviewStatus,
+              headers: { 'Content-Type': 'application/json' },
+            });
           }
           return json({
             events_total: auditResponse.total,
@@ -904,6 +912,31 @@ describe('DashboardView', () => {
     expect(card.querySelector('.exception-row')).to.not.exist;
     expect(text).to.not.contain('See all in Audit');
   });
+
+  for (const [status, expected] of [
+    [403, 'hidden'],
+    [500, 'unavailable'],
+  ] as const) {
+    it(`never calls an unread audit trail healthy (${status})`, async () => {
+      auditOverviewStatus = status;
+      const element = await mountDashboard();
+      await waitUntil(
+        () => !element['loading'] && !element['fetchingAudit'],
+        'dashboard did not finish loading'
+      );
+      await element.updateComplete;
+      const root = element.shadowRoot!;
+      const card = root.querySelector('.exceptions-card');
+      expect(root.textContent).to.not.contain('No failures or denials');
+      if (expected === 'hidden') {
+        // No empty half either: Usage takes the whole row.
+        expect(card).to.not.exist;
+        expect(root.querySelector('.overview-pair.single')).to.exist;
+      } else {
+        expect(card!.textContent).to.contain('could not be loaded');
+      }
+    });
+  }
 
   it('shows usage first with the global budgets under it', async () => {
     const element = await mountDashboard();

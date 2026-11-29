@@ -43,7 +43,16 @@ describe('audit-pulse', () => {
     const params = new URL(href, 'http://x').searchParams;
     // A value without an offset is UTC, as the server sends it.
     expect(params.get('since')).to.equal('2026-11-29T10:02:00.000Z');
-    expect(params.getAll('outcome')).to.include.members(['failed', 'deny']);
+    // Every status the server counts as a failure, not only the card's four.
+    expect(params.getAll('outcome')).to.include.members([
+      'failed',
+      'failure',
+      'error',
+      'upstream_error',
+      'deny',
+      'denied',
+      'budget_denied',
+    ]);
     expect(params.get('outcome_match')).to.equal('any');
   });
 
