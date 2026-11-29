@@ -1,4 +1,4 @@
-import { css, html, svg } from 'lit';
+import { css, html, nothing, svg } from 'lit';
 
 /**
  * The console's one trend chart, shared by the Overview Usage card and the
@@ -49,6 +49,26 @@ export const sparklineStyles = css`
     gap: var(--sl-spacing-x-small);
     margin-top: var(--sl-spacing-2x-small);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Ticks: the first bucket, the y scale and the last bucket. */
+  .sparkline-axis {
+    color: var(--console-meta-color);
+    display: flex;
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    gap: var(--sl-spacing-x-small);
+    justify-content: space-between;
+    margin-top: var(--sl-spacing-2x-small);
+  }
+
+  .sparkline-tick {
+    white-space: nowrap;
+  }
+
+  .sparkline-tick.peak {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .legend-item {
@@ -156,49 +176,144 @@ export function renderSparklineSvg(
   `;
 }
 
+export type SparklineBucket = 'hour' | 'day' | 'month';
+
 /**
- * Counts per bucket as bars, on the same 100x40 stretched viewBox, colour,
- * reveal and label as the trend line, so a histogram beside the Usage chart
- * reads as the same chart. Bars rise from the line the trend draws at zero,
- * so quiet buckets read as zero rather than as missing. Returns null when
- * every bucket is empty: the caller shows no chart rather than a flat one.
+ * A bucket start as a tick label: "14:00" for hours, "Nov 22" for days,
+ * "Nov" for months, in the viewer's time zone. Date-only keys
+ * ("2026-11-22") are calendar days and are not shifted across zones.
  */
-export function renderSparklineBars(
-  label: string,
-  values: number[],
-  ids: { clip: string; hatch: string },
-  className = 'sparkline'
-) {
+export function sparklineTickLabel(
+  start: string,
+  bucket: SparklineBucket
+): string {
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(start);
+  const parsed = new Date(dateOnly ? `${start}T00:00:00` : start);
+  if (Number.isNaN(parsed.getTime())) return start;
+  if (bucket === 'hour') {
+    return parsed.toLocaleTimeString(undefined, {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  if (bucket === 'month') {
+    return parsed.toLocaleDateString(undefined, { month: 'short' });
+  }
+  return parsed.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+/**
+ * One transparent column per bucket carrying a native tooltip, so hovering
+ * any of the three Overview charts names the bucket and its value.
+ */
+export function sparklineHitAreas(titles: string[]) {
+  if (titles.length === 0) return nothing;
+  const slot = SPARKLINE_WIDTH / titles.length;
+  return titles.map(
+    (title, index) => svg`<rect
+      class="sparkline-hit"
+      x=${(index * slot).toFixed(2)}
+      y="0"
+      width=${slot.toFixed(2)}
+      height=${SPARKLINE_HEIGHT}
+      fill="transparent"
+      pointer-events="all"
+    ><title>${title}</title></rect>`
+  );
+}
+
+/**
+ * The tick row under a chart: the first bucket on the left, the y scale
+ * (the peak and when it happened) in the middle, the last bucket on the
+ * right. Shared by Usage, Activity and Failures and denials.
+ */
+export function renderSparklineAxis(ticks: {
+  start: string;
+  end: string;
+  peak: string;
+}) {
+  return html`<div class="sparkline-axis" data-testid="sparkline-axis">
+    <span class="sparkline-tick start">${ticks.start}</span>
+    <span class="sparkline-tick peak">${ticks.peak}</span>
+    <span class="sparkline-tick end">${ticks.end}</span>
+  </div>`;
+}
+
+/**
+ * Counts per bucket drawn exactly as the Usage trend: a primary line over a
+ * 12% area on the 100x40 stretched viewBox, from zero so a quiet bucket
+ * reads as zero, with the shared tick row and per-bucket tooltips. Returns
+ * null when every bucket is empty: the caller shows no chart rather than a
+ * flat one.
+ */
+export function renderSparklineCounts(options: {
+  label: string;
+  values: number[];
+  starts: string[];
+  bucket: SparklineBucket;
+  noun: string;
+  ids: { clip: string; hatch: string };
+  formatValue?: (value: number) => string;
+  /** The last bucket holds now: label it "now" and say "in the last hour". */
+  endIsNow?: boolean;
+}) {
+  const { values, starts, bucket, noun } = options;
+  const format = options.formatValue ?? ((value: number) => String(value));
   const max = Math.max(0, ...values);
   if (values.length === 0 || max <= 0) return null;
-  const base = sparklineY(0, max);
-  const slot = SPARKLINE_WIDTH / values.length;
-  const gap = Math.min(slot * 0.25, 1);
-  const bars = values.map((value, index) => {
-    if (value <= 0) return null;
-    const y = sparklineY(value, max);
-    return svg`<rect
-      class="sparkline-bar"
-      x=${(index * slot + gap / 2).toFixed(2)}
-      y=${y}
-      width=${Math.max(slot - gap, 0.2).toFixed(2)}
-      height=${(base - y).toFixed(2)}
-      fill="var(--sl-color-primary-500)"
-    ></rect>`;
-  });
-  return renderSparklineSvg(
-    label,
-    svg`${bars}<line
-        class="sparkline-baseline"
-        x1="0"
-        x2=${SPARKLINE_WIDTH}
-        y1=${base}
-        y2=${base}
+  const width = SPARKLINE_WIDTH;
+  const height = SPARKLINE_HEIGHT;
+  // One bucket still draws a line: it spans the chart at its value.
+  const series = values.length === 1 ? [values[0], values[0]] : values;
+  const step = width / (series.length - 1);
+  const points = series.map(
+    (value, index) => `${(index * step).toFixed(2)},${sparklineY(value, max)}`
+  );
+  const titles = values.map(
+    (value, index) =>
+      `${format(value)} ${noun}, ${sparklineTickLabel(starts[index] ?? '', bucket)}`
+  );
+  const peakIndex = values.indexOf(max);
+  const chart = renderSparklineSvg(
+    options.label,
+    svg`<polygon
+        class="sparkline-area"
+        points=${`0,${height} ${points.join(' ')} ${width},${height}`}
+        fill="var(--sl-color-primary-500)"
+        opacity="0.12"
+      ></polygon>
+      <polyline
+        class="sparkline-line"
+        points=${points.join(' ')}
+        fill="none"
         stroke="var(--sl-color-primary-500)"
         stroke-width="1.5"
         vector-effect="non-scaling-stroke"
-      ></line>`,
-    ids,
-    className
+      ></polyline>
+      ${sparklineHitAreas(titles)}`,
+    options.ids
   );
+  const lastIndex = values.length - 1;
+  const first = starts[0] ?? '';
+  const axis = renderSparklineAxis({
+    // Hours span midnight: the first tick names its day too.
+    start:
+      bucket === 'hour'
+        ? `${sparklineTickLabel(first, 'day')} ${sparklineTickLabel(first, 'hour')}`
+        : sparklineTickLabel(first, bucket),
+    end: options.endIsNow
+      ? 'now'
+      : sparklineTickLabel(starts[lastIndex] ?? '', bucket),
+    peak:
+      options.endIsNow && peakIndex === lastIndex
+        ? `${format(max)} in the last ${bucket}`
+        : `Peak ${format(max)} per ${bucket}, ${sparklineTickLabel(
+            starts[peakIndex] ?? '',
+            bucket
+          )}`,
+  });
+  return html`${chart}${axis}`;
 }

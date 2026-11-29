@@ -150,7 +150,7 @@ import {
 } from '../../utils/usage-projection';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import {
-  renderSparklineBars,
+  renderSparklineCounts,
   sparklineIds,
   sparklineStyles,
 } from '../../components/sparkline';
@@ -2729,11 +2729,18 @@ export class DashboardView extends AuthedElement {
     const values = this.histogramValues(series);
     if (!values) return nothing;
     const bucket = this.auditHistogram?.granularity ?? 'day';
-    const chart = renderSparklineBars(
-      `${series === 'events' ? 'Events' : 'Failures and denials'} per ${bucket} ${this.gatewayRangePhrase}`,
+    const events = series === 'events';
+    const chart = renderSparklineCounts({
+      label: `${events ? 'Events' : 'Failures and denials'} per ${bucket} ${this.gatewayRangePhrase}`,
       values,
-      series === 'events' ? this.activityChartIds : this.failuresChartIds
-    );
+      starts: (this.auditHistogram?.buckets ?? []).map((b) => b.start),
+      bucket,
+      noun: events ? 'events' : 'failures and denials',
+      ids: events ? this.activityChartIds : this.failuresChartIds,
+      formatValue: (value) => this.formatNumber(value),
+      // The window always ends at the request time.
+      endIsNow: true,
+    });
     if (!chart) return nothing;
     return html`<div
       class="overview-histogram"

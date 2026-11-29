@@ -785,11 +785,13 @@ describe('DashboardView', () => {
     // Slotted into the Activity card, above its list.
     expect(events.parentElement?.tagName).to.equal('ACTIVITY-FEED');
     expect(events.getAttribute('slot')).to.equal('chart');
-    expect(events.querySelectorAll('rect.sparkline-bar')).to.have.length(2);
+    expect(events.querySelector('polyline.sparkline-line')).to.exist;
+    expect(events.querySelector('.sparkline-axis')).to.exist;
     const failures = root.querySelector(
       '.exceptions-card [data-testid="failures-histogram"]'
     )!;
-    expect(failures.querySelectorAll('rect.sparkline-bar')).to.have.length(1);
+    expect(failures.querySelector('polyline.sparkline-line')).to.exist;
+    expect(failures.querySelector('.sparkline-tick.peak')).to.exist;
     // Styled as the Usage chart: the shared 100x40 sparkline, 40px tall.
     const svgEl = failures.querySelector('svg.sparkline') as SVGElement;
     expect(svgEl.getAttribute('viewBox')).to.equal('0 0 100 40');

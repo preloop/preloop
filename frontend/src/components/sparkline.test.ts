@@ -1,45 +1,87 @@
 import { expect } from '@open-wc/testing';
 import { render } from 'lit';
-import { renderSparklineBars, sparklineIds } from './sparkline';
+import {
+  renderSparklineCounts,
+  sparklineIds,
+  sparklineTickLabel,
+} from './sparkline';
 
-function draw(values: number[]): HTMLElement {
+const STARTS = [
+  '2026-11-29T10:00:00Z',
+  '2026-11-29T11:00:00Z',
+  '2026-11-29T12:00:00Z',
+];
+
+function draw(values: number[], endIsNow = false): HTMLElement {
   const host = document.createElement('div');
-  const chart = renderSparklineBars(
-    'Events per day',
+  const chart = renderSparklineCounts({
+    endIsNow,
+    label: 'Failures per hour',
     values,
-    sparklineIds('t')
-  );
+    starts: STARTS,
+    bucket: 'hour',
+    noun: 'failures',
+    ids: sparklineIds('t'),
+  });
   if (chart) render(chart, host);
   return host;
 }
 
-describe('renderSparklineBars', () => {
-  it('draws one bar per non-empty bucket on the Usage chart viewBox', () => {
-    const host = draw([2, 0, 4]);
-    const svgEl = host.querySelector('svg.sparkline');
-    expect(svgEl?.getAttribute('viewBox')).to.equal('0 0 100 40');
-    expect(svgEl?.getAttribute('aria-label')).to.equal('Events per day');
-    const bars = host.querySelectorAll('rect.sparkline-bar');
-    expect(bars.length).to.equal(2);
-    // The tallest bucket reaches the top headroom; half of it is half as tall.
-    const [half, full] = Array.from(bars).map((bar) =>
-      Number(bar.getAttribute('height'))
+describe('renderSparklineCounts', () => {
+  it('draws the Usage line and area on the same viewBox', () => {
+    const host = draw([0, 0, 12]);
+    const svgEl = host.querySelector('svg.sparkline')!;
+    expect(svgEl.getAttribute('viewBox')).to.equal('0 0 100 40');
+    expect(svgEl.getAttribute('aria-label')).to.equal('Failures per hour');
+    expect(host.querySelector('rect.sparkline-bar')).to.equal(null);
+    const line = svgEl.querySelector('polyline.sparkline-line')!;
+    expect(line.getAttribute('stroke')).to.equal('var(--sl-color-primary-500)');
+    // Zero sits on the baseline, the peak reaches the headroom.
+    expect(line.getAttribute('points')).to.equal('0.00,38 50.00,38 100.00,2');
+    expect(
+      svgEl.querySelector('polygon.sparkline-area')!.getAttribute('opacity')
+    ).to.equal('0.12');
+  });
+
+  it('gives the spike a y scale, time ticks and per-bucket tooltips', () => {
+    const host = draw([0, 0, 12]);
+    const ticks = Array.from(host.querySelectorAll('.sparkline-tick')).map(
+      (tick) => tick.textContent!.trim()
     );
-    expect(full).to.be.closeTo(36, 0.01);
-    expect(half).to.be.closeTo(18, 0.01);
-    expect(bars[0].getAttribute('fill')).to.equal(
-      'var(--sl-color-primary-500)'
+    const last = sparklineTickLabel(STARTS[2], 'hour');
+    const first = `${sparklineTickLabel(STARTS[0], 'day')} ${sparklineTickLabel(STARTS[0], 'hour')}`;
+    expect(ticks).to.deep.equal([first, `Peak 12 per hour, ${last}`, last]);
+    const titles = Array.from(host.querySelectorAll('rect.sparkline-hit')).map(
+      (rect) => rect.querySelector('title')!.textContent
     );
-    // Zero is the line the Usage trend draws at zero, across the chart.
-    const base = host.querySelector('line.sparkline-baseline')!;
-    expect(base.getAttribute('y1')).to.equal('38');
-    expect(base.getAttribute('stroke')).to.equal('var(--sl-color-primary-500)');
+    expect(titles).to.have.length(3);
+    expect(titles[2]).to.equal(`12 failures, ${last}`);
+  });
+
+  it('reads a spike in the current bucket as "N in the last hour"', () => {
+    const ticks = Array.from(
+      draw([0, 0, 12], true).querySelectorAll('.sparkline-tick')
+    ).map((tick) => tick.textContent!.trim());
+    expect(ticks.slice(1)).to.deep.equal(['12 in the last hour', 'now']);
+    const older = Array.from(
+      draw([12, 0, 1], true).querySelectorAll('.sparkline-tick')
+    ).map((tick) => tick.textContent!.trim());
+    expect(older[1]).to.match(/^Peak 12 per hour, /);
   });
 
   it('draws nothing when every bucket is empty', () => {
-    expect(
-      renderSparklineBars('Events', [0, 0, 0], sparklineIds('t'))
-    ).to.equal(null);
-    expect(renderSparklineBars('Events', [], sparklineIds('t'))).to.equal(null);
+    const empty = {
+      label: 'Events',
+      starts: [],
+      bucket: 'day' as const,
+      noun: 'events',
+      ids: sparklineIds('t'),
+    };
+    expect(renderSparklineCounts({ ...empty, values: [0, 0] })).to.equal(null);
+    expect(renderSparklineCounts({ ...empty, values: [] })).to.equal(null);
+  });
+
+  it('labels calendar days without shifting them across zones', () => {
+    expect(sparklineTickLabel('2026-11-22', 'day')).to.contain('22');
   });
 });

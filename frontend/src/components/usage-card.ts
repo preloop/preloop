@@ -21,7 +21,14 @@ import type {
   GatewayUsageByDay,
 } from '../types';
 import { budgetTrackStyles, renderBudgetTrack } from '../styles/budget-track';
-import { renderSparklineSvg, sparklineIds, sparklineStyles } from './sparkline';
+import {
+  renderSparklineAxis,
+  renderSparklineSvg,
+  sparklineHitAreas,
+  sparklineIds,
+  sparklineStyles,
+  sparklineTickLabel,
+} from './sparkline';
 import {
   isCalendarTimeRange,
   normalizeTimeRangeKey,
@@ -782,8 +789,11 @@ export class UsageCard extends LitElement {
       return `${x.toFixed(2)},${y.toFixed(2)}`;
     });
     const areaPoints = `0,${height} ${points.join(' ')} ${width},${height}`;
+    const bucket = source.granularity === 'hour' ? 'hour' : 'day';
+    const starts = source.rows.map((row) => row.date);
+    const axis = this.renderChartAxis(values, starts, bucket);
 
-    return this.renderSparklineSvg(
+    const chart = this.renderSparklineSvg(
       this.unit === 'dollars'
         ? `Estimated spend per day ${this.rangeSpan}`
         : `Tokens per day ${this.rangeSpan}`,
@@ -800,8 +810,46 @@ export class UsageCard extends LitElement {
           stroke="var(--sl-color-primary-500)"
           stroke-width="1.5"
           vector-effect="non-scaling-stroke"
-        ></polyline>`
+        ></polyline>
+        ${sparklineHitAreas(this.chartTitles(values, starts, bucket))}`
     );
+    return html`${chart}${axis}`;
+  }
+
+  /** A chart value as the card shows it: dollars or compact tokens. */
+  private formatChartValue(value: number): string {
+    return this.unit === 'dollars'
+      ? formatUsd(value)
+      : `${this.formatCompactNumber(value / (this.tokenSeriesScale || 1))} tokens`;
+  }
+
+  /** Per-bucket tooltips, shared in shape with the Overview histograms. */
+  private chartTitles(
+    values: (number | null)[],
+    starts: string[],
+    bucket: 'hour' | 'day' | 'month'
+  ): string[] {
+    return starts.map((start, index) =>
+      values[index] == null
+        ? `${sparklineTickLabel(start, bucket)} (ahead)`
+        : `${this.formatChartValue(values[index] as number)}, ${sparklineTickLabel(start, bucket)}`
+    );
+  }
+
+  /** The shared tick row: first bucket, peak and when, last bucket. */
+  private renderChartAxis(
+    values: number[],
+    starts: string[],
+    bucket: 'hour' | 'day' | 'month'
+  ) {
+    if (values.length === 0 || starts.length === 0) return nothing;
+    const max = Math.max(...values);
+    const peakAt = starts[values.indexOf(max)] ?? '';
+    return renderSparklineAxis({
+      start: sparklineTickLabel(starts[0], bucket),
+      end: sparklineTickLabel(starts[starts.length - 1], bucket),
+      peak: `Peak ${this.formatChartValue(max)} per ${bucket}, ${sparklineTickLabel(peakAt, bucket)}`,
+    });
   }
 
   /** One svg, one clip: the reveal uncovers data and projection together. */
@@ -906,9 +954,21 @@ export class UsageCard extends LitElement {
           stroke="var(--sl-color-neutral-500)"
           stroke-width="1"
           vector-effect="non-scaling-stroke"
-        ></line>`
+        ></line>
+        ${sparklineHitAreas(
+          this.chartTitles(
+            slots.map((slot) => slot.actual),
+            slots.map((slot) => slot.key),
+            bucket
+          )
+        )}`
     );
-    return html`${chart}${this.renderProjectionLegend(projection)}`;
+    const axis = this.renderChartAxis(
+      actual,
+      slots.map((slot) => slot.key),
+      bucket
+    );
+    return html`${chart}${axis}${this.renderProjectionLegend(projection)}`;
   }
 
   private renderProjectionLegend(
