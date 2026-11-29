@@ -88,6 +88,14 @@ def render_overlay(
                 denied[row.extension_id] = False
         if denied:
             candidates["enabledPlugins"] = denied
+    if options.block_unapproved_mcp_servers:
+        servers = sorted(
+            row.extension_id
+            for row in rows
+            if row.extension_kind == "mcp_server" and row.approval_state == "unapproved"
+        )
+        if servers:
+            candidates["deniedMcpServers"] = [{"serverName": s} for s in servers]
     if options.restrict_marketplaces:
         entries = sorted(policy.marketplaces, key=lambda m: m.name)
         allowed = [m for m in entries if m.state == "allowed"]

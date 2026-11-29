@@ -935,6 +935,7 @@ func init() {
 	agentsCmd.AddCommand(agentsMergeCmd)
 	agentsCmd.AddCommand(agentsStarterPolicyCmd)
 	agentsCmd.AddCommand(agentsExtensionsCmd)
+	agentsCmd.AddCommand(newAgentsEnforcementCmd())
 
 	agentsDiscoverCmd.Flags().Bool("add", false, "deprecated: use 'preloop agents onboard <agent>' instead")
 	agentsDiscoverCmd.Flags().Bool("json", false, "output safe discovery summaries as JSON (read-only, no prompts)")

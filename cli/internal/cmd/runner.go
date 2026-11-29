@@ -311,6 +311,8 @@ func runRunnerFg(cmd *cobra.Command, args []string) error {
 	defer stopDiscovery()
 	stopFingerprintRefresh := startRunnerFingerprintRefresh(client, state.DeviceRef)
 	defer stopFingerprintRefresh()
+	stopEnforcement := startRunnerEnforcement(client)
+	defer stopEnforcement()
 	// Checkouts of sessions that did not survive the restart are garbage;
 	// a session restored from disk keeps its clone.
 	_ = cleanupSessionWorkspaces(liveSessionCheckouts())

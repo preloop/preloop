@@ -144,3 +144,36 @@ See [extension restrictions](../operations/mdm-recipes.md#extension-restrictions
 for paths, precedence, minimum version, rollback and the unverified vendor-console
 channel for Preloop-routed agents. Extension bundles do not create native-hook
 control expectations; that axis belongs only to the original hook bundle.
+
+### Device delivery and runtime denial
+
+Enforcement stays off until an administrator turns on **Deliver to devices**
+(`options.deliver_to_devices`). Then any member's device can read
+`GET /api/v1/agents/extension-policy/claude_code/device-overlay?platform=…`,
+which answers `write` with the exact renderer bytes or `remove` with a reason.
+Policies with header-bearing marketplace sources are never delivered
+automatically. `preloop agents enforcement sync`, onboarding of Claude Code with
+approvals, and the resident runner every ten minutes apply that answer to the
+managed-settings drop-in. They write atomically, refuse symlinks and foreign
+keys, and verify the hash. They also refuse an `allowManagedHooksOnly` overlay
+unless a managed settings source already registers the Preloop permission hook.
+Each device reports `delivered`, `not_delivered` (with the reason, for example
+"needs administrator") or `removed` to `POST …/deliveries`, stored per
+workstation fingerprint in `extension_policy_delivery`. `GET …/deliveries`
+counts devices holding today's bytes, an older revision, or none.
+`GET /api/v1/agents/extension-policy/status/{agent}/{kind}/{id}` explains, per
+Unapproved identity, whether it is blocked on N of M devices, will be blocked
+once a switch is on, or cannot be blocked and why.
+
+Unapproved MCP servers render as `deniedMcpServers` (by `serverName`) behind
+`block_unapproved_mcp_servers`. On Claude Code 2.1.332 a denied server never
+starts and its tools are unavailable.
+
+**Deny calls to unapproved extensions** (`deny_unapproved_at_runtime`) makes
+`POST /api/v1/agents/permission-check` deny a `Skill` call naming an Unapproved
+skill or command (or a skill of an Unapproved plugin), and an `mcp__<server>__…`
+call to an Unapproved MCP server. This covers every agent whose Preloop hook
+reaches permission-check. When Preloop is unreachable the hook keeps its
+installed failure mode (closed unless `--fail-open`). Hooks themselves are not
+tool calls, so this layer cannot stop them.
+

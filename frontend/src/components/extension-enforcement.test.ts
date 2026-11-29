@@ -58,6 +58,25 @@ async function mount(
         },
       ],
       renderer: async () => overlay,
+      deliveryLoader: async () => ({
+        enabled: true,
+        devices: [
+          {
+            workstation_fingerprint: 'e'.repeat(64),
+            platform: 'darwin',
+            state: 'not_delivered',
+            policy_revision_hash: null,
+            reason: 'cannot write the managed file (needs administrator)',
+            target_path: overlay.target_path,
+            reported_at: '2026-11-29T12:00:00Z',
+            current: false,
+          },
+        ],
+        delivered_current: 2,
+        not_delivered: 1,
+        stale: 0,
+        governed_devices: 3,
+      }),
       saver: async (p: EnforcementPolicy) => ({
         ...p,
         revision: p.revision + 1,
@@ -83,9 +102,9 @@ describe('extension enforcement', () => {
   });
   // protects=AC10 options/editor, preview/omissions and stale registration;
   // fails_when=controls or out-of-date state disappear; no_claim=fixture APIs.
-  it('renders six options, marketplace editor, preview and registration status', async () => {
+  it('renders seven options, marketplace editor, preview and registration status', async () => {
     const el = await mount();
-    expect(el.shadowRoot!.querySelectorAll('[data-option]').length).to.equal(6);
+    expect(el.shadowRoot!.querySelectorAll('[data-option]').length).to.equal(7);
     (
       el.shadowRoot!.querySelector('[data-preview]') as HTMLButtonElement
     ).click();
@@ -242,5 +261,50 @@ describe('extension enforcement', () => {
     preview();
     await waitUntil(() => !!el.shadowRoot!.querySelector('[data-download]'));
     expect(saved).to.deep.equal([3, 4]);
+  });
+  // Enforcement is a visible section with its real state, not a collapsed
+  // disclosure that only exports a file.
+  it('heads with Enforcement, its delivery state and the reasons it failed', async () => {
+    const el = await mount({
+      policyLoader: async () => ({
+        ...policy(),
+        options: { ...policy().options, deliver_to_devices: true },
+      }),
+    });
+    const root = el.shadowRoot!;
+    expect(root.querySelector('h2')!.textContent).to.equal('Enforcement');
+    await waitUntil(() =>
+      root.querySelector('[data-state="on"]')?.textContent?.includes('2 of')
+    );
+    const state = root
+      .querySelector('[data-state]')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(state).to.contain('Delivered to 2 of 3 devices');
+    expect(state).to.contain('not delivered on 1');
+    expect(root.textContent).to.contain('needs administrator');
+    expect(
+      (root.querySelector('[data-delivery="deliver_to_devices"]') as HTMLInputElement)
+        .checked
+    ).to.equal(true);
+  });
+
+  it('saves the delivery switches without previewing', async () => {
+    const saved: EnforcementPolicy[] = [];
+    const el = await mount({
+      saver: async (p: EnforcementPolicy) => {
+        saved.push(p);
+        return { ...p, revision: p.revision + 1 };
+      },
+    });
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-state="off"]')).to.exist;
+    const runtime = root.querySelector(
+      '[data-delivery="deny_unapproved_at_runtime"]'
+    ) as HTMLInputElement;
+    runtime.click();
+    await el.updateComplete;
+    (root.querySelector('[data-save]') as HTMLButtonElement).click();
+    await waitUntil(() => saved.length === 1);
+    expect(saved[0].options.deny_unapproved_at_runtime).to.equal(true);
   });
 });

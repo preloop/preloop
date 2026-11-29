@@ -140,6 +140,9 @@ class EnforcementOptions(StrictModel):
     block_user_project_skills: StrictBool = False
     disable_skill_shell: StrictBool = False
     disable_sideload_flags: StrictBool = False
+    block_unapproved_mcp_servers: StrictBool = False
+    deliver_to_devices: StrictBool = False
+    deny_unapproved_at_runtime: StrictBool = False
 
 
 class PolicyUpdate(StrictModel):
@@ -205,3 +208,67 @@ class RenderedOverlay(StrictModel):
     vendor_console_status: Literal["unverified_for_preloop_routed_agents"] = (
         "unverified_for_preloop_routed_agents"
     )
+
+
+DeliveryState = Literal["delivered", "not_delivered", "removed"]
+
+
+class DeviceOverlay(StrictModel):
+    """What a governed device should hold at the overlay target.
+
+    ``action`` is ``write`` with exact bytes, or ``remove`` when enforcement is
+    off or there is nothing to enforce; ``reason`` explains a ``remove``.
+    """
+
+    action: Literal["write", "remove"]
+    platform: Platform
+    target_path: str
+    settings_json: str | None = None
+    policy_revision_hash: str | None = None
+    reason: str | None = None
+
+
+class DeliveryReport(StrictModel):
+    """A device's result after applying a ``DeviceOverlay``."""
+
+    workstation_fingerprint: Annotated[str, Field(min_length=8, max_length=128)]
+    platform: Platform
+    state: DeliveryState
+    policy_revision_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = (
+        None
+    )
+    reason: Annotated[str, Field(max_length=500)] | None = None
+    target_path: Annotated[str, Field(max_length=500)] | None = None
+
+
+class DeviceDelivery(DeliveryReport):
+    """A stored report, marked current when it matches today's rendered bytes."""
+
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+    reported_at: datetime
+    current: bool = False
+
+
+class DeliverySummary(StrictModel):
+    """Account-wide delivery counts for the Extensions and Compliance views."""
+
+    enabled: bool
+    devices: list[DeviceDelivery]
+    delivered_current: int
+    not_delivered: int
+    stale: int
+    governed_devices: int
+
+
+class ExtensionEnforcement(StrictModel):
+    """How one extension identity is, or would be, stopped."""
+
+    agent_kind: str
+    extension_kind: str
+    extension_id: str
+    approval_state: str
+    status: Literal["blocked", "runtime_denied", "will_block", "cannot_block", "n_a"]
+    mechanism: str | None = None
+    blocked_devices: int = 0
+    total_devices: int = 0
+    reason: str

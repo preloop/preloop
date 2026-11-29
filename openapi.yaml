@@ -2007,6 +2007,196 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/extension-policy/{agent_kind}/device-overlay:
+    get:
+      tags:
+      - Extension enforcement
+      summary: Device Overlay
+      description: 'Tell a governed device what to hold at the managed overlay path.
+
+
+        Any member''s device may ask: the bytes are what Claude Code on that device
+
+        will read anyway. Policies with header-bearing marketplace sources are
+
+        never delivered automatically, because those headers can carry secrets.'
+      operationId: device_overlay_api_v1_agents_extension_policy__agent_kind__device_overlay_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          const: claude_code
+          type: string
+          title: Agent Kind
+      - name: platform
+        in: query
+        required: true
+        schema:
+          enum:
+          - darwin
+          - linux
+          - windows
+          type: string
+          title: Platform
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceOverlay'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/extension-policy/{agent_kind}/deliveries:
+    post:
+      tags:
+      - Extension enforcement
+      summary: Report Delivery
+      description: Record what a device wrote, removed or could not write.
+      operationId: report_delivery_api_v1_agents_extension_policy__agent_kind__deliveries_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          const: claude_code
+          type: string
+          title: Agent Kind
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryReport'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceDelivery'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    get:
+      tags:
+      - Extension enforcement
+      summary: Delivery Summary
+      description: Count devices holding today's overlay, an older one, or none.
+      operationId: delivery_summary_api_v1_agents_extension_policy__agent_kind__deliveries_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          const: claude_code
+          type: string
+          title: Agent Kind
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliverySummary'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/extension-policy/status/{agent_kind}/{extension_kind}/{extension_id}:
+    get:
+      tags:
+      - Extension enforcement
+      summary: Extension Status
+      description: Say whether this identity is blocked, will be, or why it cannot
+        be.
+      operationId: extension_status_api_v1_agents_extension_policy_status__agent_kind___extension_kind___extension_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          title: Agent Kind
+      - name: extension_kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - plugin
+          - skill
+          - hook
+          - command
+          - mcp_server
+          type: string
+          title: Extension Kind
+      - name: extension_id
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+          title: Extension Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExtensionEnforcement'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/operator/accounts/{account_id}/health:
     get:
       tags:
@@ -40887,6 +41077,53 @@ components:
       - type
       title: DefaultBranchCiCheck
       description: The combined check state of a branch head.
+    DeliveryReport:
+      properties:
+        workstation_fingerprint:
+          type: string
+          maxLength: 128
+          minLength: 8
+          title: Workstation Fingerprint
+        platform:
+          type: string
+          enum:
+          - darwin
+          - linux
+          - windows
+          title: Platform
+        state:
+          type: string
+          enum:
+          - delivered
+          - not_delivered
+          - removed
+          title: State
+        policy_revision_hash:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Policy Revision Hash
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Reason
+        target_path:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Target Path
+      additionalProperties: false
+      type: object
+      required:
+      - workstation_fingerprint
+      - platform
+      - state
+      title: DeliveryReport
+      description: A device's result after applying a ``DeviceOverlay``.
     DeliveryReportActionRequest:
       properties:
         kind:
@@ -41528,6 +41765,40 @@ components:
       type: object
       title: DeliveryReportWindow
       description: The period a run covered, as the run recorded it.
+    DeliverySummary:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+        devices:
+          items:
+            $ref: '#/components/schemas/DeviceDelivery'
+          type: array
+          title: Devices
+        delivered_current:
+          type: integer
+          title: Delivered Current
+        not_delivered:
+          type: integer
+          title: Not Delivered
+        stale:
+          type: integer
+          title: Stale
+        governed_devices:
+          type: integer
+          title: Governed Devices
+      additionalProperties: false
+      type: object
+      required:
+      - enabled
+      - devices
+      - delivered_current
+      - not_delivered
+      - stale
+      - governed_devices
+      title: DeliverySummary
+      description: Account-wide delivery counts for the Extensions and Compliance
+        views.
     DeploymentVerificationRequest:
       properties:
         merge_sha:
@@ -41677,6 +41948,109 @@ components:
         Default is ``deny`` (fail closed). Set ``allow`` to skip the timed-out
 
         rule and continue evaluation.'
+    DeviceDelivery:
+      properties:
+        workstation_fingerprint:
+          type: string
+          maxLength: 128
+          minLength: 8
+          title: Workstation Fingerprint
+        platform:
+          type: string
+          enum:
+          - darwin
+          - linux
+          - windows
+          title: Platform
+        state:
+          type: string
+          enum:
+          - delivered
+          - not_delivered
+          - removed
+          title: State
+        policy_revision_hash:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Policy Revision Hash
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Reason
+        target_path:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Target Path
+        reported_at:
+          type: string
+          format: date-time
+          title: Reported At
+        current:
+          type: boolean
+          title: Current
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - workstation_fingerprint
+      - platform
+      - state
+      - reported_at
+      title: DeviceDelivery
+      description: A stored report, marked current when it matches today's rendered
+        bytes.
+    DeviceOverlay:
+      properties:
+        action:
+          type: string
+          enum:
+          - write
+          - remove
+          title: Action
+        platform:
+          type: string
+          enum:
+          - darwin
+          - linux
+          - windows
+          title: Platform
+        target_path:
+          type: string
+          title: Target Path
+        settings_json:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Settings Json
+        policy_revision_hash:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Policy Revision Hash
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      - platform
+      - target_path
+      title: DeviceOverlay
+      description: 'What a governed device should hold at the overlay target.
+
+
+        ``action`` is ``write`` with exact bytes, or ``remove`` when enforcement is
+
+        off or there is nothing to enforce; ``reason`` explains a ``remove``.'
     DiscoveredAgentCandidateList:
       properties:
         items:
@@ -42415,6 +42789,18 @@ components:
         disable_sideload_flags:
           type: boolean
           title: Disable Sideload Flags
+          default: false
+        block_unapproved_mcp_servers:
+          type: boolean
+          title: Block Unapproved Mcp Servers
+          default: false
+        deliver_to_devices:
+          type: boolean
+          title: Deliver To Devices
+          default: false
+        deny_unapproved_at_runtime:
+          type: boolean
+          title: Deny Unapproved At Runtime
           default: false
       additionalProperties: false
       type: object
@@ -44281,6 +44667,56 @@ components:
       type: object
       title: ExtensionDetails
       description: Bounded descriptive metadata; bodies and command strings are forbidden.
+    ExtensionEnforcement:
+      properties:
+        agent_kind:
+          type: string
+          title: Agent Kind
+        extension_kind:
+          type: string
+          title: Extension Kind
+        extension_id:
+          type: string
+          title: Extension Id
+        approval_state:
+          type: string
+          title: Approval State
+        status:
+          type: string
+          enum:
+          - blocked
+          - runtime_denied
+          - will_block
+          - cannot_block
+          - n_a
+          title: Status
+        mechanism:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Mechanism
+        blocked_devices:
+          type: integer
+          title: Blocked Devices
+          default: 0
+        total_devices:
+          type: integer
+          title: Total Devices
+          default: 0
+        reason:
+          type: string
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - agent_kind
+      - extension_kind
+      - extension_id
+      - approval_state
+      - status
+      - reason
+      title: ExtensionEnforcement
+      description: How one extension identity is, or would be, stopped.
     ExtensionHookCommand:
       properties:
         executable:
@@ -67245,7 +67681,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

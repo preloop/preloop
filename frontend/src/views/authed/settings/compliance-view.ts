@@ -18,6 +18,10 @@ import {
   getFleetFindings,
 } from '../../../device-fleet-api';
 import {
+  getDeliverySummary,
+  type DeliverySummary,
+} from '../../../extension-enforcement-api';
+import {
   NO_DEVICE,
   UNASSIGNED,
   agentLabel,
@@ -58,6 +62,7 @@ export class ComplianceView extends LitElement {
   @state() private counts: ExtensionStateCounts | null = null;
   @state() private decisions: ExtensionDecisionEvent[] = [];
   @state() private register: ComplianceRegister | null = null;
+  @state() private enforcement: DeliverySummary | null = null;
   @state() private filters: ComplianceFilters = {};
   @state() private asOf: Date = new Date();
 
@@ -147,6 +152,9 @@ export class ComplianceView extends LitElement {
       ]);
       this.counts = counts;
       this.decisions = decisions;
+      // Enforcement is optional context: a viewer without access still sees
+      // the rest of the page.
+      this.enforcement = await getDeliverySummary().catch(() => null);
       this.register =
         fleet && findings ? buildRegister(fleet, findings.items) : null;
       this.asOf = new Date();
@@ -183,7 +191,7 @@ export class ComplianceView extends LitElement {
 
   private renderTile(
     title: string,
-    value: number,
+    value: number | string,
     detail: unknown,
     testId: string
   ) {
@@ -226,6 +234,20 @@ export class ComplianceView extends LitElement {
               counts.approved,
               `${counts.unapproved} unapproved · ${counts.unknown} not decided`,
               'tile-extensions'
+            )
+          : nothing
+      }
+      ${
+        this.enforcement
+          ? this.renderTile(
+              'Enforcement delivered',
+              this.enforcement.enabled
+                ? `${this.enforcement.delivered_current} of ${this.enforcement.governed_devices}`
+                : 'Off',
+              this.enforcement.enabled
+                ? `${this.enforcement.not_delivered} not delivered · ${this.enforcement.stale} on an older revision`
+                : 'Unapproved extensions are recorded, not blocked',
+              'tile-enforcement'
             )
           : nothing
       }

@@ -1041,3 +1041,50 @@ def test_host_profile_hook_ignores_unverified_execution(client):
         )
     assert response.status_code == 200, response.text
     assert decide.await_args.kwargs["flow_execution_id"] is None
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_permission_check_denies_unapproved_skill_and_mcp(client, enabled: bool):
+    """With runtime denial on, Unapproved Skill and MCP calls never reach policy.
+
+    With it off (the default), the same calls go through normal policy.
+    """
+    for kind, ident in (("skill", "evil-skill"), ("mcp_server", "evil")):
+        saved = client.put(
+            f"/api/v1/agents/extension-approvals/claude_code/{kind}/{ident}",
+            json={"approval_state": "unapproved"},
+        )
+        assert saved.status_code == 200, saved.text
+    if enabled:
+        policy = client.put(
+            "/api/v1/agents/extension-policy/claude_code",
+            json={"options": {"deny_unapproved_at_runtime": True}},
+            headers={"If-Match": "0"},
+        )
+        assert policy.status_code == 200, policy.text
+    token = _issue_opencode_runtime_token(client)
+    decide = AsyncMock(return_value=("allow", "Approved via Preloop.", None, False))
+    with patch(
+        "preloop.api.endpoints.agent_permission.request_agent_permission", decide
+    ):
+        calls = [
+            ("Skill", {"skill": "evil-skill"}),
+            ("mcp__evil__ping", {}),
+            ("mcp__good__ping", {}),
+        ]
+        decisions = [
+            _post_permission_check(
+                client,
+                token,
+                {"source": "claude_code", "tool_name": name, "tool_input": args},
+            ).json()
+            for name, args in calls
+        ]
+    if enabled:
+        assert [d["decision"] for d in decisions] == ["deny", "deny", "allow"]
+        assert "evil-skill" in decisions[0]["reason"]
+        assert "Unapproved" in decisions[1]["reason"]
+        assert decide.await_count == 1
+    else:
+        assert [d["decision"] for d in decisions] == ["allow"] * 3
+        assert decide.await_count == 3
