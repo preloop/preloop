@@ -5,6 +5,7 @@ import "github.com/spf13/cobra"
 // discoveryJSON is deliberately separate from AgentConfig, which retains raw
 // configuration for onboarding. Never add free-form fields to this DTO.
 type discoveryJSON struct {
+	ClaudeOrgPolicy      *claudeOrgPolicy   `json:"claude_org_policy,omitempty"`
 	Name                 string             `json:"name"`
 	AppID                string             `json:"app_id"`
 	MCPServerCount       int                `json:"mcp_server_count"`
@@ -39,8 +40,16 @@ func safeDiscoveryJSON(agents []AgentConfig) []discoveryJSON {
 		if !known {
 			continue
 		}
+		routes := inventoryDiscoveryRoutes(agent)
+		if agent.orgPolicy != nil {
+			for name := range agent.MCPServers {
+				if agent.orgPolicy.effective.excludesMCP(name) {
+					routes.InstalledButNotLoaded++
+				}
+			}
+		}
 		result = append(result, discoveryJSON{
-			Name: agent.Name, AppID: id, MCPServerCount: len(agent.MCPServers), MCPRoutes: inventoryDiscoveryRoutes(agent),
+			ClaudeOrgPolicy: agent.orgPolicy, Name: agent.Name, AppID: id, MCPServerCount: len(agent.MCPServers), MCPRoutes: routes,
 			IsOnboarded:     agent.IsOnboarded,
 			OnboardingState: allowDiscoveryEnum(agent.OnboardingState, "fully_onboarded", "mcp_proxy_only", "gateway_only", "incomplete"),
 			AuthState:       allowDiscoveryEnum(agent.AuthState, "ready", "not_logged_in", "unknown"),

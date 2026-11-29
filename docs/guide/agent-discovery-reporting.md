@@ -378,7 +378,21 @@ inspect higher managed sources or establish the effective policy in the app.
 The inventory envelope contains no file bodies or command strings. All-user
 reports can upload redacted extension content in the separate content pass,
 subject to the same account, device and per-extension opt-outs.
-Offline profile inventory remains limited to profile configuration.
+Schema 6 adds `claude_org_policy` to the Claude Code profile. The collector
+inspects `remote-settings.json`, the platform's `managed-settings.json` and
+the visible JSON files in `managed-settings.d`. `fetched` indicates a
+non-empty remote cache eligible under the local routing settings. The scan
+makes no network request. `cached_keys` and `managed_keys` contain recognized
+top-level names, with unknown names grouped as `other`. `blocks` identifies
+restrictions on local approvals, the named Preloop MCP server, its tools and
+the plugin marketplace. File inspection cannot establish a live session's
+fetch result or account for an MDM profile or registry policy.
+
+A locally configured hook or MCP server excluded by those settings has
+`load_state: "installed_but_not_loaded"`. A tool-specific permission denial
+blocks calls independently of whether its server loads. The device evidence
+view displays the reported policy status. Older servers receive the previous
+schema with the policy fields omitted.
 
 Offline v2 output also associates probe results with `profile_ref`. Its fresh
 per-run random salt makes profile references unrelated across offline runs.

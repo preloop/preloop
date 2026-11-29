@@ -1,0 +1,212 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/preloop/preloop/cli/internal/api"
+)
+
+func TestClaudeOrgPolicyRemoteAndLocal(t *testing.T) {
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := filepath.Join("testdata", "claude-org-policy")
+	home := t.TempDir()
+	deps := inventoryTestDependencies(t, home)
+	data, err := os.ReadFile(filepath.Join(dir, "remote-settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeInventoryFixture(t, home, ".claude/remote-settings.json", string(data))
+	p := inspectClaudeOrgPolicy(home, deps, filepath.Join(dir, "managed-settings.json"))
+	want := []string{"allowManagedHooksOnly", "allowManagedMcpServersOnly", "deniedMcpServers", "permissions.deny", "strictKnownMarketplaces"}
+	if !p.Fetched || !slices.Equal(p.Blocks, want) {
+		t.Fatalf("unexpected policy summary: %+v", p)
+	}
+	var out bytes.Buffer
+	p.writeReview(&out, true)
+	serialized, _ := json.Marshal(p)
+	for _, secret := range []string{"fixture-value-must-stay-local", "EXAMPLE_PRIVATE_VALUE"} {
+		if strings.Contains(out.String()+string(serialized), secret) {
+			t.Fatal("private setting escaped policy parser")
+		}
+	}
+	writeInventoryFixture(t, home, ".claude/settings.json", `{"env":{"ANTHROPIC_BASE_URL":"https://example.com/anthropic"}}`)
+	p = inspectClaudeOrgPolicy(home, deps, filepath.Join(dir, "managed-settings.json"))
+	if p.Fetched || len(p.CachedKeys) == 0 || !slices.Equal(p.Blocks, want[:2]) {
+		t.Fatalf("expected only local file restrictions: %+v", p)
+	}
+}
+
+func TestClaudeOrgPolicyRequiresIndependentRoutingChoice(t *testing.T) {
+	for _, tc := range []struct {
+		name, input                      string
+		auto, accept, mcpOnly, wantRoute bool
+	}{
+		{name: "default declines", input: "\n\n"},
+		{name: "general yes declines", input: "yes\nno\n"},
+		{name: "explicit yes", input: "\nyes\n", wantRoute: true},
+		{name: "unattended refuses", auto: true},
+		{name: "unattended explicit flag", auto: true, accept: true, wantRoute: true},
+		{name: "MCP only preserves remote delivery", auto: true, mcpOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+			t.Setenv("ANTHROPIC_BASE_URL", "")
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			f := newClaudeSubscriptionFixture(t)
+			// Use a synthetic API key so subscription custody is independent
+			// of the routing consent exercised here.
+			t.Setenv("ANTHROPIC_API_KEY", "synthetic-api-key")
+			if err := os.Remove(filepath.Join(f.home.home, ".claude", ".credentials.json")); err != nil {
+				t.Fatal(err)
+			}
+			writeInventoryFixture(t, f.home.home, ".claude/remote-settings.json", `{"env":{"EXAMPLE_PRIVATE_VALUE":"fixture-value-must-stay-local"}}`)
+			f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
+			sel := defaultOnboardSelection()
+			sel.ModelRouting = !tc.mcpOnly
+			sel.ReportExtensions = false
+			r := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, tc.input, tc.auto)
+			r.run.single = true
+			r.run.base.AcceptClaudePolicyLoss = tc.accept
+			initial, err := os.ReadFile(f.home.settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = r.run.execute()
+			after, readErr := os.ReadFile(f.home.settings)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if got := bytes.Contains(after, []byte("ANTHROPIC_BASE_URL")); got != tc.wantRoute {
+				t.Fatalf("route written=%v; expected %v; run error=%v", got, tc.wantRoute, err)
+			}
+			if tc.mcpOnly || tc.wantRoute {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || len(f.rig.mutations()) != 0 || !bytes.Equal(after, initial) {
+				t.Fatal("declining routing must stop before local or account changes")
+			}
+			if !tc.mcpOnly && (!strings.Contains(r.out.String(), orgRouteWarning) || !strings.Contains(r.out.String(), orgRouteJSON)) {
+				t.Fatal("missing remote policy warning or managed route JSON")
+			}
+		})
+	}
+}
+
+func TestClaudeOrgPolicyInventoryAndReport(t *testing.T) {
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	home := t.TempDir()
+	deps := inventoryTestDependencies(t, home)
+	for _, file := range []string{"managed-settings.json", "managed-settings.d/20-hooks.json"} {
+		data, err := os.ReadFile(filepath.Join("testdata", "claude-org-policy", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeInventoryFixture(t, home, file, string(data))
+	}
+	managed, err := filepath.EvalSymlinks(filepath.Join(home, "managed-settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := claudeManagedSettingsPath
+	claudeManagedSettingsPath = func() string { return managed }
+	t.Cleanup(func() { claudeManagedSettingsPath = previous })
+	writeInventoryFixture(t, home, ".claude/settings.json", `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"preloop agents permission-hook --source claude_code"}]}]}}`)
+	writeInventoryFixture(t, home, ".claude.json", `{"mcpServers":{"preloop":{"type":"http","url":"https://example.com/mcp/v1"},"example":{"command":"example"}}}`)
+	scan := collectAgentInventory(deps)
+	report := buildAllUsersReport("fixture-salt", "fixture-device", "fixture-id", scan, deps.Now())
+	count := 0
+	for _, app := range report.Evidence.Applications {
+		if app.AgentKind != "claude_code" {
+			continue
+		}
+		if report.Evidence.SchemaVersion != 6 || app.ClaudeOrgPolicy == nil || app.ClaudeOrgPolicy.Fetched {
+			t.Fatal("device-only evidence missing or misclassified")
+		}
+		for _, ext := range *app.Extensions {
+			switch {
+			case ext.Kind == "hook" || ext.ID == "preloop":
+				if ext.LoadState != excludedByOrg {
+					t.Fatal("missing policy exclusion")
+				}
+				count++
+			case ext.ID == "example":
+				if ext.LoadState != "" {
+					t.Fatal("allowlisted server marked excluded")
+				}
+			}
+		}
+	}
+	if count != 2 {
+		t.Fatalf("expected one hook and one excluded server; found %d", count)
+	}
+}
+
+func TestClaudeOrgPolicyScopedReadsAndRepairs(t *testing.T) {
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	home := t.TempDir()
+	deps := inventoryTestDependencies(t, home)
+	for _, tc := range []struct {
+		doc                      string
+		blocked, remote, partial bool
+	}{
+		{`{}`, false, false, false},
+		{`{"newPolicy":true}`, false, true, false},
+		{`{"allowManagedHooksOnly":false,"allowManagedMcpServersOnly":true,"allowedMcpServers":[{"serverName":"preloop"}],"deniedMcpServers":[{"serverName":"example"}],"strictKnownMarketplaces":[{"source":"github","repo":"preloop/preloop"}],"permissions":{"deny":["mcp__example__*"]}}`, false, true, false},
+		{`{"permissions":{"deny":["mcp__preloop__write*"]}}`, true, true, false},
+		{`{"strictKnownMarketplaces":[{"source":"github","repo":"preloop/*"}]}`, false, true, false},
+		{`{"strictKnownMarketplaces":[{"source":"hostPattern","hostPattern":"^github[.]com$"}]}`, false, true, false},
+		{`{"strictKnownMarketplaces":[{"source":"github","repo":"preloop/preloop","ref":"other"}]}`, true, true, false},
+		{`{"allowManagedHooksOnly":true,`, false, true, true},
+	} {
+		writeInventoryFixture(t, home, ".claude/remote-settings.json", tc.doc)
+		p := inspectClaudeOrgPolicy(home, deps, "")
+		if (len(p.Blocks) > 0) != tc.blocked || p.remotePolicyPossible() != tc.remote || p.Incomplete != tc.partial {
+			t.Fatalf("unexpected facts: keys=%v blocks=%v partial=%v", p.CachedKeys, p.Blocks, p.Incomplete)
+		}
+	}
+}
+
+func TestClaudeOrgPolicySchemaFallbackKeepsOriginal(t *testing.T) {
+	exts := []inventoryExtension{{Kind: "hook", ID: "PreToolUse", LoadState: excludedByOrg}}
+	apps := []inventoryReportApplication{{AgentKind: "claude_code", ClaudeOrgPolicy: &claudeOrgPolicy{Fetched: true}, Extensions: &exts}}
+	report := discoveryReportRequest{Evidence: &inventoryReportEvidence{SchemaVersion: 6, Applications: apps}, Candidates: []discoveryReportCandidate{{Extensions: &exts}}}
+	var response discoveryReportResponse
+	client := &rejectOrgPolicySchema{}
+	if err := postInventoryReport(client, report, &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.OrgPolicyOmitted || len(client.requests) != 2 {
+		t.Fatal("server compatibility retry missing")
+	}
+	legacy, _ := json.Marshal(client.requests[1])
+	if bytes.Contains(legacy, []byte("claude_org_policy")) || bytes.Contains(legacy, []byte("load_state")) || client.requests[1].Evidence.SchemaVersion != 5 {
+		t.Fatal("older server received unsupported fields")
+	}
+	if exts[0].LoadState == "" || apps[0].ClaudeOrgPolicy == nil || report.Evidence.SchemaVersion != 6 {
+		t.Fatal("compatibility retry mutated original observations")
+	}
+}
+
+type rejectOrgPolicySchema struct{ requests []discoveryReportRequest }
+
+func (c *rejectOrgPolicySchema) Post(_ string, body interface{}, _ interface{}) error {
+	report := body.(discoveryReportRequest)
+	c.requests = append(c.requests, report)
+	if report.Evidence.SchemaVersion == 6 {
+		return &api.APIError{StatusCode: 422, Body: `{"detail":[{"loc":["body","evidence","schema_version"],"type":"literal_error","input":6}]}`}
+	}
+	return nil
+}

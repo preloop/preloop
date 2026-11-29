@@ -25,6 +25,48 @@ export interface FleetAgent {
   first_seen_at: string | null;
   last_seen_at: string | null;
 }
+interface ClaudePolicyObservation {
+  agent_kind?: string;
+  claude_org_policy?: {
+    fetched: boolean;
+    cached_keys: string[];
+    managed_keys?: string[];
+    blocks: string[];
+    incomplete?: boolean;
+  };
+}
+
+/** Summarize each Claude profile in this observer's device report. */
+export function claudePolicyStatus(source: Record<string, unknown>): string[] {
+  const evidence = source.evidence as
+    { applications?: ClaudePolicyObservation[] } | undefined;
+  if (!Array.isArray(evidence?.applications)) return [];
+  const capabilities: Record<string, string> = {
+    allowManagedHooksOnly: 'approval hooks',
+    allowManagedMcpServersOnly: 'MCP server allowlist',
+    deniedMcpServers: 'MCP server denylist',
+    'permissions.deny': 'MCP tools',
+    strictKnownMarketplaces: 'plugin marketplace',
+  };
+  return evidence.applications.flatMap(
+    ({ agent_kind, claude_org_policy: policy }) => {
+      if (agent_kind !== 'claude_code' || !policy) return [];
+      const status = [];
+      if (policy.fetched) status.push('remote settings cached');
+      else if (policy.cached_keys.length) status.push('remote cache inactive');
+      if (policy.managed_keys?.length)
+        status.push('device-managed settings present');
+      if (policy.incomplete) status.push('inspection incomplete');
+      if (policy.blocks.length)
+        status.push(
+          'blocked: ' + policy.blocks.map((key) => capabilities[key]).join(', ')
+        );
+      if (!status.length) status.push('no managed settings found');
+      return ['Claude organization policy · ' + status.join(' · ')];
+    }
+  );
+}
+
 export interface DeviceFleetDevice {
   device_key: string;
   hostname: string | null;

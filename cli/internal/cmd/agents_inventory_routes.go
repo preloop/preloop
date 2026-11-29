@@ -18,11 +18,12 @@ import (
 // Configured declarations, not observed calls. Managed means a recognizable
 // Preloop entry, not a trusted account binding or proof that it can execute.
 type inventoryMCPRoutes struct {
-	Managed      int    `json:"managed"`
-	DirectRemote int    `json:"direct_remote"`
-	DirectStdio  int    `json:"direct_stdio"`
-	Unknown      int    `json:"unknown"`
-	Completeness string `json:"completeness"`
+	InstalledButNotLoaded int    `json:"installed_but_not_loaded,omitempty"`
+	Managed               int    `json:"managed"`
+	DirectRemote          int    `json:"direct_remote"`
+	DirectStdio           int    `json:"direct_stdio"`
+	Unknown               int    `json:"unknown"`
+	Completeness          string `json:"completeness"`
 }
 
 func (r *inventoryMCPRoutes) add(other inventoryMCPRoutes) {

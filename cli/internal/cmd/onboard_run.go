@@ -356,6 +356,7 @@ func extensionReportFullText() string {
 		"  Sent once per run, after the agents are set up, to your Preloop account:",
 		"  - a fingerprint of this machine and a hash of each agent's configuration path, both keyed with a salt only your account has;",
 		"  - per agent: its kind, the number of MCP servers it has, and whether it is onboarded;",
+		"  - for Claude Code: recognized organization settings keys, blocked capabilities and policy-excluded hooks and MCP servers;",
 		"  - per installed plugin, skill, hook and command: its name, version, scope, whether it is enabled, a content hash, and its description, author, and for hooks the matcher and the name of the program each one runs;",
 		"  - the CLI version and the operating system family.",
 		"  Not sent: user names, host names, paths in clear, MCP server names, URLs or arguments, hook arguments, environment values, credential files.",
@@ -639,6 +640,13 @@ func (r *onboardRun) execute() error {
 		return errors.New(agent.Blocked)
 	}
 
+	for _, agent := range plan.Agents {
+		if agent.Blocked == "" && agent.state != nil {
+			if err := agent.state.confirmOrgRoute(r.input, r.output, r.interactive()); err != nil {
+				return err
+			}
+		}
+	}
 	outcomes, receipts, firstErr := r.apply(plan)
 	r.finish(plan, outcomes, receipts)
 

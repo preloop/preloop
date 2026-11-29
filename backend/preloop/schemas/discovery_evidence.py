@@ -56,11 +56,52 @@ class ObservedControl(SafeEvidenceModel):
     ] = "unknown"
 
 
+ClaudePolicyKey = Literal[
+    "allowManagedHooksOnly",
+    "allowManagedMcpServersOnly",
+    "deniedMcpServers",
+    "strictKnownMarketplaces",
+    "allowedMcpServers",
+    "permissions",
+    "env",
+    "hooks",
+    "availableModels",
+    "model",
+    "blockedMarketplaces",
+    "enabledPlugins",
+    "managedSourcesBehavior",
+    "disableAllHooks",
+    "allowManagedPermissionRulesOnly",
+    "strictPluginOnlyCustomization",
+    "managedMcpServers",
+    "other",
+]
+
+
+class ClaudeOrgPolicy(SafeEvidenceModel):
+    """Local file evidence. Only known key names and restriction IDs cross devices."""
+
+    fetched: bool
+    cached_keys: list[ClaudePolicyKey] = Field(max_length=32)
+    managed_keys: list[ClaudePolicyKey] = Field(default_factory=list, max_length=32)
+    blocks: list[
+        Literal[
+            "allowManagedHooksOnly",
+            "allowManagedMcpServersOnly",
+            "deniedMcpServers",
+            "permissions.deny",
+            "strictKnownMarketplaces",
+        ]
+    ] = Field(max_length=5)
+    incomplete: bool = False
+
+
 class ObservedApplication(SafeEvidenceModel):
     """Safe application facts bound to a candidate's hashed context."""
 
     agent_kind: str = Field(pattern=AGENT_KIND_PATTERN)
     config_path_hash: str = Field(pattern=HEX_SHA256_PATTERN)
+    claude_org_policy: ClaudeOrgPolicy | None = None
     config_scope: Literal["user_config", "managed_config"] = "user_config"
     profile_ref: str | None = Field(default=None, pattern=HEX_SHA256_PATTERN)
     completeness: Literal["complete", "partial", "failed"] | None = None
@@ -107,7 +148,7 @@ class ObservedProfile(SafeEvidenceModel):
 class DiscoveryEvidence(SafeEvidenceModel):
     """Versioned bounded observation, including empty and failed scans."""
 
-    schema_version: Literal[1, 2, 3, 4, 5] = 1
+    schema_version: Literal[1, 2, 3, 4, 5, 6] = 1
     extension_completeness: Literal["complete", "partial", "failed"] | None = None
     extension_errors: list[
         Literal[
@@ -166,6 +207,8 @@ class DiscoveryEvidence(SafeEvidenceModel):
                 application.pop("profile_ref", None)
         # Additive facts must not alter immutable replay hashes for old reports.
         for application in data.get("applications", []):
+            if application.get("claude_org_policy") is None:
+                application.pop("claude_org_policy", None)
             if application.get("config_scope") == "user_config":
                 application.pop("config_scope", None)
             for control in application.get("controls", []):
@@ -235,6 +278,18 @@ class DiscoveryEvidence(SafeEvidenceModel):
                 "Complete extensions cannot include failed or partial extension scope"
             )
         for app in self.applications:
+            if app.claude_org_policy is not None or any(
+                ext.load_state is not None for ext in (app.extensions or [])
+            ):
+                if (
+                    self.schema_version < 6
+                    or app.agent_kind != "claude_code"
+                    or app.config_scope != "user_config"
+                    or app.claude_org_policy is None
+                ):
+                    raise ValueError(
+                        "Claude policy requires a schema 6 Claude Code profile"
+                    )
             if self.schema_version < 4 and any(
                 ext.details is not None for ext in (app.extensions or [])
             ):
