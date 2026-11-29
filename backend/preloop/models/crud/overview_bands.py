@@ -3,7 +3,7 @@
 Every read is scoped to one account and one window, capped by a row limit
 and served by an existing index:
 
-* Pulse buckets: ``ix_audit_log_account_action_ts`` (account, action,
+* Pulse buckets: ``ix_audit_log_account_action_time`` (account, action,
   timestamp) over the grouped timeline's anchor actions.
 * New error types: ``ix_audit_log_account_error_code`` and
   ``ix_audit_log_account_reason_code`` for the "seen before?" probe.

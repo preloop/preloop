@@ -47,6 +47,14 @@ class AuditLog(Base):
         # account". One composite index serves both; NULLs sort last in
         # Postgres, so the unsealed tail sits at the end of it.
         Index("ix_audit_log_account_chain_seq", "account_id", "chain_seq"),
+        # Overview Pulse: an account's rows for a few actions in a window.
+        # Created by migration 20270107_issue_upd_idx.
+        Index(
+            "ix_audit_log_account_action_time",
+            "account_id",
+            "action",
+            text("timestamp DESC"),
+        ),
         # Chain status counts the unsealed tail on every Audit and Records
         # load (#1693). The tail is small; a partial index keeps that count
         # off the account's whole history.
