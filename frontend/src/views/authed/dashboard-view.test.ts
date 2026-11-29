@@ -9,6 +9,7 @@ import {
   readAttentionSummary,
 } from '../../utils/attention-summary';
 import { invalidateApiCaches } from '../../api';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './dashboard-control-plane-view';
 import { fleetHistoryHref } from '../../components/fleet-activity-card';
 
@@ -79,6 +80,14 @@ describe('DashboardView', () => {
   let deliveryReportsResponse: any[];
   /** `is_superuser` on the profile: instance admins get the Map toggle. */
   let meSuperuser: boolean;
+  /** `GET /guide/me`; null makes the endpoint answer 404 (older server). */
+  let guideResponse: Record<string, any> | null;
+  /** Bodies of every `PATCH /guide/me`, in order. */
+  let guidePatches: Record<string, any>[];
+  /** Holds `GET /guide/me`, for tests about Next steps waiting on it. */
+  let guideGate: Promise<void> | null;
+  /** `total` of the discovered-agents read the Compliance card makes. */
+  let discoveredTotal: number;
 
   beforeEach(() => {
     aiModelsGate = null;
@@ -98,6 +107,17 @@ describe('DashboardView', () => {
     fleetResponse = null;
     deliveryReportsResponse = [];
     meSuperuser = false;
+    guideResponse = {
+      intent: null,
+      welcome_dismissed: false,
+      next_steps_hidden: false,
+      skipped_steps: {},
+      legacy_migrated: false,
+      delivery_report_enabled: null,
+    };
+    guidePatches = [];
+    guideGate = null;
+    discoveredTotal = 0;
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
 
@@ -470,7 +490,7 @@ describe('DashboardView', () => {
 
     fetchStub = sinon
       .stub(window, 'fetch')
-      .callsFake(async (input: RequestInfo | URL) => {
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         const json = (data: unknown) =>
           new Response(JSON.stringify(data), {
@@ -523,6 +543,10 @@ describe('DashboardView', () => {
 
         if (url.startsWith('/api/v1/runtime-sessions')) {
           return json(runtimeSessionsResponse);
+        }
+
+        if (url.startsWith('/api/v1/agents/discovery-candidates')) {
+          return json({ items: [], total: discoveredTotal, truncated: false });
         }
 
         if (url.startsWith('/api/v1/agents')) {
@@ -645,6 +669,26 @@ describe('DashboardView', () => {
           return json(budgetPoliciesResponse);
         }
 
+        if (url === '/api/v1/guide/me') {
+          if (guideResponse === null) {
+            return new Response('{"detail":"Not Found"}', { status: 404 });
+          }
+          if (init?.method !== 'PATCH' && guideGate) await guideGate;
+          if (init?.method === 'PATCH') {
+            const body = JSON.parse(String(init.body));
+            guidePatches.push(body);
+            const { welcome_dismissed, legacy_migrated, ...rest } = body;
+            guideResponse = { ...guideResponse, ...rest };
+            if (welcome_dismissed !== undefined) {
+              guideResponse.welcome_dismissed = welcome_dismissed;
+            }
+            if (legacy_migrated !== undefined) {
+              guideResponse.legacy_migrated = legacy_migrated;
+            }
+          }
+          return json(guideResponse);
+        }
+
         if (url === '/api/v1/features') {
           return json({ features: { billing: true, ...extraFeatures } });
         }
@@ -668,10 +712,70 @@ describe('DashboardView', () => {
     subscribeStub.restore();
     localStorage.clear();
     sessionStorage.clear();
+    resetConfirmDialogForTests();
   });
 
   async function mountDashboard(): Promise<DashboardView> {
     return fixture(html`<dashboard-view></dashboard-view>`);
+  }
+
+  /** The `<next-steps-card>`, or null when the card is not in the DOM. */
+  function nextStepsOf(element: DashboardView): any {
+    return element.shadowRoot?.querySelector('next-steps-card') ?? null;
+  }
+
+  /**
+   * Whether the card is in the DOM. Assert on this, not on the element: a
+   * failing `expect(element).to.not.exist` makes the runner serialise the
+   * whole component into the report and the run never finishes.
+   */
+  function hasNextSteps(element: DashboardView): boolean {
+    return nextStepsOf(element) !== null;
+  }
+
+  /** The step ids the card shows, top to bottom. */
+  function stepIdsOf(element: DashboardView): string[] {
+    const card = nextStepsOf(element);
+    return card
+      ? [...card.shadowRoot.querySelectorAll('.next-step')].map(
+          (row: HTMLElement) => row.dataset.step!
+        )
+      : [];
+  }
+
+  /** Wait until every input Next steps is decided on has answered. */
+  async function settleNextSteps(element: DashboardView): Promise<void> {
+    await waitUntil(() => {
+      const inputs = element['guideInputs'];
+      return (
+        element['nextStepsInputsResolved'] &&
+        element['guideResolved'] &&
+        inputs.discoveredNotOnboarded !== null &&
+        inputs.unapprovedExtensions !== null &&
+        inputs.outsideRequiredRunner !== null
+      );
+    }, 'Next steps inputs never resolved');
+    await element.updateComplete;
+    await nextStepsOf(element)?.updateComplete;
+  }
+
+  /** Answer the open confirm dialog: true confirms, false cancels. */
+  async function answerConfirm(confirm: boolean): Promise<string> {
+    await waitUntil(
+      () => document.querySelector('confirm-dialog')?.shadowRoot?.textContent,
+      'no confirm dialog'
+    );
+    const dialog = document.querySelector('confirm-dialog') as any;
+    await dialog.updateComplete;
+    const text = dialog.shadowRoot.textContent.replace(/\s+/g, ' ');
+    dialog.shadowRoot
+      .querySelector(
+        confirm
+          ? '[data-testid="confirm-dialog-confirm"]'
+          : 'sl-button[slot="footer"]:not([data-testid])'
+      )
+      .click();
+    return text;
   }
 
   it('renders the merged overview dashboard with legacy and control-plane cards', async () => {
@@ -1349,8 +1453,13 @@ describe('DashboardView', () => {
       await element.updateComplete;
       expect(element.shadowRoot?.querySelector('.welcome-container')).to.not
         .exist;
+      // Remembered on the server, as a choice to look around first: the X
+      // is as much an answer to "how do you want to start" as a card is.
+      expect(guidePatches).to.deep.equal([
+        { welcome_dismissed: true, intent: 'explore' },
+      ]);
       expect(localStorage.getItem('dashboard_welcome_dismissed')).to.equal(
-        'true'
+        null
       );
 
       element.remove();
@@ -1464,7 +1573,8 @@ describe('DashboardView', () => {
       );
       expect(line.querySelector('a[href="/console/agents"]')).to.exist;
       // The Next steps card is still there to carry the rest of the setup.
-      expect(element.shadowRoot?.querySelector('.next-steps-card')).to.exist;
+      await settleNextSteps(element);
+      expect(hasNextSteps(element)).to.be.true;
     });
 
     it('wraps a plane row onto two lines on a phone', async () => {
@@ -1604,27 +1714,32 @@ describe('DashboardView', () => {
       expect((inventory as any).showUsers).to.be.true;
     });
 
-    it('hides next steps when every step is already done', async () => {
+    // Protects AC 15: nothing left to do or everything left skipped means
+    // no card. Rejects a card kept alive by a step the user skipped.
+    it('hides next steps when every step is done or skipped', async () => {
+      // The fixture has a connected agent, budget policies and a tool under
+      // approval; the one open step, a second agent, is skipped.
+      guideResponse!.skipped_steps = { 'grow-second-agent': '1' };
       const element = await mountLoaded();
+      await settleNextSteps(element);
 
-      // The fixture has an agent, budget policies and a tool under approval.
-      expect(element['nextSteps'].every((step: any) => step.done)).to.be.true;
-      expect(element.shadowRoot?.querySelector('.next-steps-card')).to.not
-        .exist;
+      const steps = element['guideSteps'];
+      expect(steps.map((step: any) => step.id)).to.include('grow-second-agent');
+      expect(steps.every((step: any) => step.done || step.skipped)).to.be.true;
+      expect(hasNextSteps(element)).to.be.false;
     });
 
     // Wave 8: the checklist reads four separate fetches. Before they land
     // every step looks undone, so a finished account used to watch the card
     // appear and vanish on every refresh.
     it('does not flash next steps while the page is still loading', async () => {
+      // A finished account: its one open step, a second agent, is skipped.
+      guideResponse!.skipped_steps = { 'grow-second-agent': '1' };
       const element = await mountDashboard();
 
       // Mid-load: agents, policies and tools have not answered yet.
       expect(element['loading'] || element['fetchingTools']).to.be.true;
-      expect(
-        element.shadowRoot?.querySelector('.next-steps-card'),
-        'no card during loading'
-      ).to.not.exist;
+      expect(hasNextSteps(element), 'no card during loading').to.be.false;
 
       await waitUntil(
         () =>
@@ -1634,12 +1749,12 @@ describe('DashboardView', () => {
           !element['fetchingTools'],
         'dashboard did not finish loading'
       );
-      await element.updateComplete;
-      expect(element.shadowRoot?.querySelector('.next-steps-card')).to.not
-        .exist;
+      await settleNextSteps(element);
+      expect(hasNextSteps(element)).to.be.false;
     });
 
     it('hides next steps while inventory lists are in flight, even for an unfinished account', async () => {
+      guideResponse!.skipped_steps = { 'grow-second-agent': '1' };
       let releaseTools = () => {};
       toolsGate = new Promise<void>((resolve) => {
         releaseTools = resolve;
@@ -1651,19 +1766,14 @@ describe('DashboardView', () => {
 
       expect(element['fetchingTools'], 'tools list still in flight').to.be.true;
       expect(
-        element.shadowRoot?.querySelector('.next-steps-card'),
+        hasNextSteps(element),
         'no checklist while the tools list is unanswered'
-      ).to.not.exist;
+      ).to.be.false;
 
       releaseTools();
-      await waitUntil(
-        () => element['nextStepsInputsResolved'],
-        'list phase never resolved'
-      );
-      await element.updateComplete;
+      await settleNextSteps(element);
       // Fixture has an agent, budget policies and a gated tool: done.
-      expect(element.shadowRoot?.querySelector('.next-steps-card')).to.not
-        .exist;
+      expect(hasNextSteps(element)).to.be.false;
     });
 
     it('lists the open steps for a new account, with the done ones ticked', async () => {
@@ -1675,36 +1785,48 @@ describe('DashboardView', () => {
       }));
 
       const element = await mountLoaded();
+      await settleNextSteps(element);
 
-      const card = element.shadowRoot?.querySelector('.next-steps-card');
+      const card = nextStepsOf(element);
       expect(card, 'the next steps card').to.exist;
-      const steps = card?.querySelectorAll('.next-step') || [];
-      expect(steps.length).to.equal(3);
-      expect(card?.textContent).to.contain('Onboard an agent');
-      expect(card?.textContent).to.contain('Set a spending limit');
-      expect(card?.textContent).to.contain('Restrict a tool');
-      // The agent exists, so that step is ticked and the other two are not.
-      expect(steps[0].classList.contains('done'), 'agent step done').to.be.true;
-      expect(steps[1].classList.contains('done'), 'budget step done').to.be
-        .false;
+      // Collapsed: open steps only, setup before grow. The fixture's tools
+      // still carry an access rule and an approval condition, so both tool
+      // steps are done.
+      expect(stepIdsOf(element)).to.deep.equal([
+        'setup-budget',
+        'grow-second-agent',
+      ]);
+      const rows = card.shadowRoot.querySelectorAll('.next-step');
+      expect(rows[0].textContent).to.contain('Set a spending limit');
+      expect(rows[0].querySelector('.next-step-link').tagName).to.equal(
+        'BUTTON'
+      );
+      // The agent exists, so "Onboard an agent" is ticked under Show all.
+      card.shadowRoot.querySelector('.next-steps-toggle').click();
+      await card.updateComplete;
+      const row = (id: string) =>
+        card.shadowRoot.querySelector(`[data-step="${id}"]`);
+      expect(row('setup-agent').classList.contains('done'), 'agent step done')
+        .to.be.true;
       expect(
-        (steps[1].querySelector('.next-step-link') as HTMLElement).tagName
-      ).to.equal('BUTTON');
-      expect(
-        steps[2].querySelector('a.next-step-link')?.getAttribute('href')
+        row('setup-tool-policy')
+          .querySelector('a.next-step-link')
+          ?.getAttribute('href')
       ).to.equal('/console/policies');
     });
 
     it('does not tick "Onboard an agent" for an agent that never connected', async () => {
       const element = await mountLoaded();
+      const agentStep = () =>
+        element['guideSteps'].find((step: any) => step.id === 'setup-agent');
       element['managedAgents'] = [
         { ...element['managedAgents'][0], onboarding_state: 'incomplete' },
       ];
-      expect(element['nextSteps'][0].done).to.be.false;
+      expect(agentStep().done).to.be.false;
       element['managedAgents'] = [
         { ...element['managedAgents'][0], onboarding_state: 'fully_onboarded' },
       ];
-      expect(element['nextSteps'][0].done).to.be.true;
+      expect(agentStep().done).to.be.true;
     });
 
     it('does not tick "Restrict a tool" for a builtin that ships disabled', async () => {
@@ -1723,14 +1845,11 @@ describe('DashboardView', () => {
       ];
 
       const element = await mountLoaded();
+      await settleNextSteps(element);
 
-      const steps =
-        element.shadowRoot?.querySelectorAll('.next-steps-card .next-step') ||
-        [];
-      expect(steps.length, 'the checklist is open').to.equal(3);
-      expect(steps[2].textContent).to.contain('Restrict a tool');
-      expect(steps[2].classList.contains('done'), 'restrict step open').to.be
-        .false;
+      expect(stepIdsOf(element), 'restrict step open').to.include(
+        'setup-tool-policy'
+      );
     });
 
     it('does not tick "Restrict a tool" for the seeded send_note policy', async () => {
@@ -1780,11 +1899,11 @@ describe('DashboardView', () => {
       ];
 
       const element = await mountLoaded();
+      await settleNextSteps(element);
 
-      // Agent, budget and the restriction are all in: nothing left to do.
+      // Agent, budget and the restriction are all in.
       expect(element['hasToolPolicy']).to.be.true;
-      expect(element.shadowRoot?.querySelector('.next-steps-card')).to.not
-        .exist;
+      expect(stepIdsOf(element)).to.not.include('setup-tool-policy');
     });
 
     for (const failing of [
@@ -1797,6 +1916,7 @@ describe('DashboardView', () => {
     ]) {
       it(`does not prompt onboarding when ${failing} fails on a set-up account`, async () => {
         failNext.set(failing, 1);
+        guideResponse!.skipped_steps = { 'grow-second-agent': '1' };
 
         const element = await mountDashboard();
         await waitUntil(
@@ -1818,10 +1938,8 @@ describe('DashboardView', () => {
           element.shadowRoot?.querySelector('.connect-first'),
           'no "Connect your first agent" on an unknown fleet'
         ).to.not.exist;
-        expect(
-          element.shadowRoot?.querySelector('.next-steps-card'),
-          'no checklist on unknown inputs'
-        ).to.not.exist;
+        expect(hasNextSteps(element), 'no checklist on unknown inputs').to.be
+          .false;
         expect(element.shadowRoot?.querySelector('.welcome-container')).to.not
           .exist;
 
@@ -1835,8 +1953,8 @@ describe('DashboardView', () => {
         expect(element['managedAgents'].length).to.be.greaterThan(0);
         expect(element.shadowRoot?.querySelector('.connect-first')).to.not
           .exist;
-        expect(element.shadowRoot?.querySelector('.next-steps-card')).to.not
-          .exist;
+        await settleNextSteps(element);
+        expect(hasNextSteps(element), stepIdsOf(element).join(',')).to.be.false;
       });
     }
 
@@ -1899,13 +2017,12 @@ describe('DashboardView', () => {
       await element['fetchUsersList']();
       await element.updateComplete;
       expect(element['nextStepsInputsResolved']).to.be.false;
-      expect(element.shadowRoot?.querySelector('.next-steps-card')).to.not
-        .exist;
+      expect(hasNextSteps(element)).to.be.false;
 
       await element['fetchUsersList']();
-      await element.updateComplete;
+      await settleNextSteps(element);
       expect(element['nextStepsInputsResolved']).to.be.true;
-      expect(element.shadowRoot?.querySelector('.next-steps-card')).to.exist;
+      expect(hasNextSteps(element)).to.be.true;
     });
 
     it('keeps the agents on screen when a refresh of them fails', async () => {
@@ -2007,33 +2124,48 @@ describe('DashboardView', () => {
     it('adds the invite step only when user management is on', async () => {
       budgetPoliciesResponse = [];
       const element = await mountLoaded();
-      expect(element['nextSteps'].map((step: any) => step.id)).to.not.include(
-        'invite'
+      expect(element['guideSteps'].map((step: any) => step.id)).to.not.include(
+        'grow-invite'
       );
 
       element['userManagementEnabled'] = true;
       await element.updateComplete;
-      const invite = element['nextSteps'].find(
-        (step: any) => step.id === 'invite'
+      const invite = element['guideSteps'].find(
+        (step: any) => step.id === 'grow-invite'
       );
-      expect(invite?.href).to.equal('/console/settings/invitations');
+      // The step opens the page's own invite dialog.
+      expect(invite?.target).to.deep.equal({ action: 'open-invite' });
     });
 
-    it('dismisses next steps and remembers it', async () => {
+    // Protects AC 19: hiding the card asks first and names the switch that
+    // undoes it. Rejects a cancel that still writes, and a confirm that only
+    // hides the card in this browser.
+    it('hides next steps after a confirmation that names the way back', async () => {
       budgetPoliciesResponse = [];
       const element = await mountLoaded();
+      await settleNextSteps(element);
+      const hide = () =>
+        nextStepsOf(element)
+          .shadowRoot.querySelector('sl-icon-button[label="Hide Next steps"]')
+          .click();
 
-      const dismiss = element.shadowRoot?.querySelector(
-        '.next-steps-card sl-icon-button[label="Dismiss next steps"]'
-      ) as HTMLElement;
-      expect(dismiss, 'the dismiss control').to.exist;
-      dismiss.click();
+      hide();
+      const text = await answerConfirm(false);
+      expect(text).to.contain(
+        'Settings > Appearance > Show Next steps on the Overview'
+      );
       await element.updateComplete;
+      expect(guidePatches, 'cancel sends nothing').to.have.length(0);
+      expect(hasNextSteps(element)).to.be.true;
 
-      expect(element.shadowRoot?.querySelector('.next-steps-card')).to.not
-        .exist;
+      hide();
+      await answerConfirm(true);
+      await waitUntil(() => guidePatches.length === 1, 'no PATCH');
+      expect(guidePatches).to.deep.equal([{ next_steps_hidden: true }]);
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
       expect(localStorage.getItem('dashboard_next_steps_dismissed')).to.equal(
-        'true'
+        null
       );
     });
 
@@ -3018,20 +3150,14 @@ describe('DashboardView', () => {
       const element = await mountDashboard();
       await waitUntil(() => !element['loading'], 'fold never finished');
       await element.updateComplete;
-      expect(
-        element.shadowRoot?.querySelector('.next-steps-card'),
-        'hidden while the tools list is unanswered'
-      ).to.not.exist;
+      expect(hasNextSteps(element), 'hidden while the tools list is unanswered')
+        .to.be.false;
 
       releaseTools();
-      await waitUntil(
-        () => element['nextStepsInputsResolved'],
-        'list phase never resolved'
-      );
-      await element.updateComplete;
-      const card = element.shadowRoot?.querySelector('.next-steps-card');
+      await settleNextSteps(element);
+      const card = nextStepsOf(element);
       expect(card, 'checklist after a resolved empty inventory').to.exist;
-      expect(card?.textContent).to.contain('Onboard an agent');
+      expect(card.shadowRoot.textContent).to.contain('Onboard an agent');
     });
 
     it('keeps the first-paint budget with one shared extension read', async () => {
@@ -3078,7 +3204,8 @@ describe('DashboardView', () => {
       // Pending delivery reports ride in that same response.
       // Fleet activity and Delivery share one /overview/pulse read, and
       // Compliance reuses the extension state counts and discovered
-      // agents routes of Settings > Compliance and Agents: 34.
+      // agents routes of Settings > Compliance and Agents: 34. Next steps
+      // reads the user's guide state once (GET /guide/me): 35.
       const pageUrls = fetchStub
         .getCalls()
         .map((call) => String(call.args[0]))
@@ -3089,7 +3216,18 @@ describe('DashboardView', () => {
             !url.startsWith('/api/v1/roles') &&
             !url.startsWith('/api/v1/users')
         );
-      expect(pageUrls.length, pageUrls.join('\n')).to.equal(34);
+      expect(pageUrls.length, pageUrls.join('\n')).to.equal(35);
+      // AC 17: one guide read, and a cold load with an empty browser writes
+      // nothing.
+      expect(
+        pageUrls.filter((url) => url === '/api/v1/guide/me').length
+      ).to.equal(1);
+      expect(
+        fetchStub
+          .getCalls()
+          .filter((call) => (call.args[1] as RequestInit)?.method === 'PATCH')
+          .length
+      ).to.equal(0);
       expect(
         pageUrls.filter((url) =>
           url.startsWith('/api/v1/attention/extension-items')
@@ -3837,6 +3975,311 @@ describe('DashboardView', () => {
       );
       await element.updateComplete;
       expect(element['showBudgetDialog']).to.be.true;
+    });
+  });
+
+  describe('guide', () => {
+    async function mountSettled(): Promise<DashboardView> {
+      const element = await mountDashboard();
+      await waitUntil(
+        () => !element['loading'] && element['onboardingResolved'],
+        'dashboard did not finish loading'
+      );
+      await settleNextSteps(element);
+      return element;
+    }
+
+    /** An account with nothing yet, so the get-started takeover shows. */
+    function emptyAccount(): void {
+      agentsResponse = { ...agentsResponse, total: 0, items: [] };
+      flowsResponse = [];
+      flowExecutionsResponse = [];
+      runtimeSessionsResponse = { items: [], total: 0 };
+    }
+
+    async function mountTakeover(): Promise<{
+      element: DashboardView;
+      wizard: any;
+    }> {
+      emptyAccount();
+      const element = await mountDashboard();
+      await waitUntil(
+        () => element.shadowRoot?.querySelector('preloop-deploy-wizard'),
+        'get-started wizard never rendered'
+      );
+      const wizard = element.shadowRoot!.querySelector(
+        'preloop-deploy-wizard'
+      ) as any;
+      await wizard.updateComplete;
+      return { element, wizard };
+    }
+
+    function wizardOption(wizard: any, text: string): HTMLElement {
+      return [
+        ...wizard.shadowRoot.querySelectorAll('.wizard-option-button'),
+      ].find((b: HTMLElement) => b.textContent?.includes(text)) as HTMLElement;
+    }
+
+    // Protects AC 16: the card waits for its own read. Rejects a card drawn
+    // from defaults while the server may still say it is hidden.
+    it('draws no card while the guide read is in flight', async () => {
+      budgetPoliciesResponse = [];
+      let release = () => {};
+      guideGate = new Promise<void>((resolve) => (release = resolve));
+      const element = await mountDashboard();
+      await waitUntil(
+        () => element['nextStepsInputsResolved'],
+        'lists never resolved'
+      );
+      await element.updateComplete;
+      expect(element['guideResolved']).to.be.false;
+      expect(hasNextSteps(element), 'held for the guide read').to.be.false;
+
+      release();
+      await settleNextSteps(element);
+      expect(hasNextSteps(element)).to.be.true;
+    });
+
+    // Protects AC 16: a compliance count still loading holds the card, so
+    // a fix step never pops in above rows the reader is already reading.
+    it('draws no card while a compliance count is loading', async () => {
+      budgetPoliciesResponse = [];
+      const element = await mountSettled();
+      expect(hasNextSteps(element)).to.be.true;
+      element.remove();
+
+      const again = await mountDashboard();
+      again['loadCompliance'] = async () => undefined;
+      await waitUntil(
+        () => again['nextStepsInputsResolved'] && again['guideResolved']
+      );
+      again['discoveredNotOnboarded'] = null;
+      await again.updateComplete;
+      expect(hasNextSteps(again)).to.be.false;
+    });
+
+    // Protects AC 18: Skip writes one PATCH carrying the step and its
+    // fingerprint, and the row leaves at once. Rejects a skip that waits for
+    // the server, or one that loses the skips already stored.
+    it('skips a step with one PATCH and drops it from the list', async () => {
+      budgetPoliciesResponse = [];
+      guideResponse!.skipped_steps = { 'grow-second-agent': '1' };
+      const element = await mountSettled();
+      expect(stepIdsOf(element)).to.deep.equal(['setup-budget']);
+      discoveredTotal = 0;
+      const card = nextStepsOf(element);
+      card.shadowRoot
+        .querySelector('[data-step="setup-budget"] .next-step-skip')
+        .click();
+      await waitUntil(() => guidePatches.length === 1, 'no PATCH');
+      expect(guidePatches[0]).to.deep.equal({
+        skipped_steps: { 'grow-second-agent': '1', 'setup-budget': '1' },
+      });
+      await element.updateComplete;
+      await card.updateComplete;
+      expect(stepIdsOf(element)).to.not.include('setup-budget');
+    });
+
+    // Protects AC 18's second half: a skipped fix comes back after the next
+    // load once its count moves. Rejects a skip keyed by id alone.
+    it('brings a skipped fix back when its count changes', async () => {
+      discoveredTotal = 2;
+      guideResponse!.skipped_steps = {
+        'fix-discovered': '2',
+        'grow-second-agent': '1',
+      };
+      const first = await mountSettled();
+      expect(stepIdsOf(first)).to.not.include('fix-discovered');
+      first.remove();
+
+      discoveredTotal = 3;
+      const second = await mountSettled();
+      expect(stepIdsOf(second)[0]).to.equal('fix-discovered');
+      expect(
+        nextStepsOf(second).shadowRoot.querySelector('.next-step-label')
+          .textContent
+      ).to.equal('Onboard 3 discovered agents');
+    });
+
+    // Protects AC 21: the old browser-only flag moves to the server once,
+    // in one PATCH, and is gone from the browser after. Rejects a migration
+    // that repeats on every load or loses the user's dismissal.
+    it('moves a dismissal stored in the browser to the server once', async () => {
+      budgetPoliciesResponse = [];
+      localStorage.setItem('dashboard_next_steps_dismissed', 'true');
+      const first = await mountSettled();
+      expect(hasNextSteps(first), 'still hidden').to.be.false;
+      await waitUntil(() => guidePatches.length === 1, 'no migration PATCH');
+      expect(guidePatches[0]).to.deep.equal({
+        legacy_migrated: true,
+        next_steps_hidden: true,
+      });
+      await waitUntil(
+        () => localStorage.getItem('dashboard_next_steps_dismissed') === null,
+        'key not removed'
+      );
+      first.remove();
+
+      const second = await mountSettled();
+      expect(hasNextSteps(second)).to.be.false;
+      expect(guidePatches, 'no second migration').to.have.length(1);
+    });
+
+    // Protects AC 24: against a server without the endpoint the page keeps
+    // today's behaviour: the browser keys count, the X hides without a
+    // dialog (there is no switch to name), and nothing is written.
+    it('falls back to the browser when the server has no guide', async () => {
+      guideResponse = null;
+      budgetPoliciesResponse = [];
+      const element = await mountSettled();
+      expect(hasNextSteps(element)).to.be.true;
+      nextStepsOf(element)
+        .shadowRoot.querySelector('sl-icon-button[label="Hide Next steps"]')
+        .click();
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
+      expect(document.querySelector('confirm-dialog')).to.not.exist;
+      expect(localStorage.getItem('dashboard_next_steps_dismissed')).to.equal(
+        'true'
+      );
+      element.remove();
+
+      const again = await mountSettled();
+      expect(hasNextSteps(again)).to.be.false;
+      expect(
+        fetchStub
+          .getCalls()
+          .filter((call) => (call.args[1] as RequestInit)?.method === 'PATCH')
+      ).to.have.length(0);
+    });
+
+    it('honours a stored get-started dismissal when the server has no guide', async () => {
+      guideResponse = null;
+      emptyAccount();
+      localStorage.setItem('dashboard_welcome_dismissed', 'true');
+      const element = await mountSettled();
+      expect(element.shadowRoot?.querySelector('.welcome-container')).to.not
+        .exist;
+    });
+
+    // Protects AC 22: each first choice in the Overview's wizard is
+    // recorded. Rejects a takeover that forgets what the reader came for.
+    for (const [path, intent] of [
+      [['Govern Existing Agents'], 'govern'],
+      [['Deploy New Agents', 'Deploy Persistent Agent'], 'govern'],
+      [['Deploy New Agents', 'Configure Event-Driven Flow'], 'flows'],
+    ] as const) {
+      it(`records ${intent} for ${path[path.length - 1]}`, async () => {
+        const { wizard } = await mountTakeover();
+        for (const label of path) {
+          wizardOption(wizard, label).click();
+          await wizard.updateComplete;
+        }
+        await waitUntil(() => guidePatches.length === 1, 'no PATCH');
+        expect(guidePatches).to.deep.equal([{ intent }]);
+      });
+    }
+
+    // Protects AC 22 and AC 28: "Look around first" records explore,
+    // closes the takeover, and says nothing (no deploy happened).
+    it('records explore and closes the takeover for "Look around first"', async () => {
+      const { element, wizard } = await mountTakeover();
+      const toasts: string[] = [];
+      element.addEventListener('show-toast', (e) =>
+        toasts.push((e as CustomEvent).detail.message)
+      );
+      wizard.shadowRoot.querySelector('.wizard-explore').click();
+      await waitUntil(() => guidePatches.length === 2, 'two PATCHes');
+      expect(guidePatches).to.deep.equal([
+        { intent: 'explore' },
+        { welcome_dismissed: true },
+      ]);
+      await element.updateComplete;
+      expect(element.shadowRoot?.querySelector('.welcome-container')).to.not
+        .exist;
+      expect(toasts).to.deep.equal([]);
+    });
+
+    // Protects AC 28: after a deploy from the takeover, one toast names the
+    // next step. Rejects a hand-over that says nothing, or names a step the
+    // deploy just finished.
+    it('names the next step in one toast after a deploy', async () => {
+      budgetPoliciesResponse = [];
+      const { element, wizard } = await mountTakeover();
+      const toasts: string[] = [];
+      element.addEventListener('show-toast', (e) =>
+        toasts.push((e as CustomEvent).detail.message)
+      );
+      wizard.dispatchEvent(
+        new CustomEvent('deploy-agent-success', {
+          bubbles: true,
+          composed: true,
+          detail: {
+            agent: { id: 'agent-new', onboarding_state: 'fully_onboarded' },
+          },
+        })
+      );
+      wizard.dispatchEvent(
+        new CustomEvent('deploy-wizard-done', { bubbles: true, composed: true })
+      );
+      expect(toasts).to.deep.equal(['Connected. Next: Set a spending limit.']);
+    });
+
+    it('says nothing when the takeover is dismissed with its X', async () => {
+      const { element } = await mountTakeover();
+      const toasts: string[] = [];
+      element.addEventListener('show-toast', (e) =>
+        toasts.push((e as CustomEvent).detail.message)
+      );
+      element
+        .shadowRoot!.querySelector<HTMLElement>(
+          '.welcome-container sl-button[aria-label="Dismiss get started"]'
+        )!
+        .click();
+      expect(toasts).to.deep.equal([]);
+    });
+
+    // Protects AC 23 (addendum D): on a phone Next steps stays last unless
+    // it holds something to fix, and then it leads. Rejects a phone order
+    // that moves the DOM or puts setup chores above the summaries.
+    it('keeps Next steps last on a phone without a fix step', async () => {
+      await setViewport({ width: 390, height: 844 });
+      try {
+        budgetPoliciesResponse = [];
+        const element = await mountSettled();
+        expect(hasNextSteps(element)).to.be.true;
+        const root = element.shadowRoot!;
+        const order = [
+          '.slot-fleet',
+          '.slot-delivery',
+          '.slot-usage',
+          '.slot-compliance',
+          '.slot-inventory',
+          '.slot-gateway',
+          '.slot-next',
+        ].map(
+          (sel) =>
+            (root.querySelector(sel) as HTMLElement).getBoundingClientRect().top
+        );
+        expect([...order].sort((a, b) => a - b)).to.deep.equal(order);
+      } finally {
+        await setViewport({ width: 800, height: 600 });
+      }
+    });
+
+    it('puts Next steps first on a phone when it holds a fix step', async () => {
+      await setViewport({ width: 390, height: 844 });
+      try {
+        discoveredTotal = 2;
+        const element = await mountSettled();
+        expect(stepIdsOf(element)[0]).to.equal('fix-discovered');
+        const root = element.shadowRoot!;
+        const top = (sel: string) =>
+          (root.querySelector(sel) as HTMLElement).getBoundingClientRect().top;
+        expect(top('.slot-next')).to.be.below(top('.slot-fleet'));
+      } finally {
+        await setViewport({ width: 800, height: 600 });
+      }
     });
   });
 });

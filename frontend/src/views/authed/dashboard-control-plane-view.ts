@@ -79,6 +79,25 @@ import '../../components/preloop-invite-dialog';
 import '../../components/preloop-flow-form';
 import '../../components/add-ai-model-modal';
 import '../../components/preloop-deploy-wizard';
+import '../../components/next-steps-card';
+import { confirmDialog } from '../../components/confirm-dialog';
+import {
+  getGuidePreference,
+  updateGuidePreference,
+  type GuidePreference,
+  type GuidePreferenceUpdate,
+} from '../../guide-api';
+import {
+  GUIDE_STEPS,
+  collapsedGuideSteps,
+  guideInputsResolved,
+  isOpenStep,
+  resolveGuideSteps,
+  type GuideInputs,
+  type GuideIntent,
+  type GuideTarget,
+  type ResolvedStep,
+} from '../../utils/guide-steps';
 import { isSaaS } from '../../brand-config';
 import { normalizeObservedSession } from '../../utils/session-observer';
 import { getAgentStatusChip } from '../../utils/agent-display';
@@ -337,6 +356,30 @@ interface TopModelSubjectGroup {
 }
 
 export const NEXT_STEPS_DISMISSED_KEY = 'dashboard_next_steps_dismissed';
+export const WELCOME_DISMISSED_KEY = 'dashboard_welcome_dismissed';
+
+/** What the hide confirmation says; it names the switch that undoes it. */
+export const HIDE_NEXT_STEPS_DIALOG = {
+  title: 'Hide Next steps?',
+  message:
+    'You can turn them back on in Settings > Appearance > Show Next steps on the Overview.',
+  confirmLabel: 'Hide Next steps',
+  variant: 'primary',
+} as const;
+
+/**
+ * The account's seeded operator-note lineage policy: a disabled,
+ * rule-carrying builtin `send_note`. Preloop's default, not something
+ * anybody configured, so it ticks neither tool step.
+ */
+function isSeededSendNote(tool: ToolSummary): boolean {
+  return (
+    tool.name === 'send_note' &&
+    tool.source === 'builtin' &&
+    !tool.is_enabled &&
+    !tool.approval_workflow_id
+  );
+}
 
 /**
  * The wire formats the model gateway speaks, as URL prefixes.
@@ -367,16 +410,6 @@ const TRACKED_READ_PERMISSION: Record<TrackedRead, string> = {
   models: 'view_ai_models',
   users: 'view_users',
 };
-
-interface NextStep {
-  /** Nice to have: never keeps the card alive on its own. */
-  optional?: boolean;
-  id: string;
-  label: string;
-  done: boolean;
-  href?: string;
-  onClick?: () => void;
-}
 
 interface DashboardMetric {
   label: string;
@@ -507,8 +540,39 @@ export class DashboardView extends AuthedElement {
   @state() private fetchingAgents = true;
   @state() private showSetupDialog = false;
   @state() private showBudgetDialog = false;
+  /**
+   * Dismissed on this visit, or remembered in `localStorage` (the store
+   * before the guide endpoint; see {@link guidePreference}).
+   */
   @state() private welcomeCardDismissed = false;
   @state() private nextStepsDismissed = false;
+  /**
+   * The user's guide state from `GET /guide/me`. `null` when this server
+   * has no guide endpoint (404) or the read failed; the page then behaves
+   * as before the endpoint existed, from `localStorage`, and writes nothing
+   * to the server.
+   */
+  @state() private guidePreference: GuidePreference | null = null;
+  /** True once the guide read has answered, either way. */
+  @state() private guideResolved = false;
+  /** Next steps is on screen this load; it stays until the next full load. */
+  @state() private nextStepsPainted = false;
+  /** Hidden or dismissed on this visit, whatever was stored. */
+  @state() private nextStepsHiddenNow = false;
+  @state() private welcomeDismissedNow = false;
+  /**
+   * Steps drawn in the collapsed card this load. They keep their row when a
+   * later response ticks them done instead of being swapped for another.
+   */
+  private pinnedSteps = new Set<string>();
+  /** A frame is booked to record what Next steps painted. */
+  private nextStepsPaintFrame: number | null = null;
+  /** The `localStorage` keys are being moved to the server. */
+  private legacyMigrationStarted = false;
+  /** The automatic close happened before the guide read answered. */
+  private legacyWelcomeWritePending = false;
+  /** What the get-started wizard deployed, for the hand-over toast. */
+  private wizardDeployed: 'agent' | 'flow' | null = null;
   @state() private userManagementEnabled = false;
   /** True once the feature flags have answered, either way. */
   @state() private featuresResolved = false;
@@ -937,41 +1001,6 @@ export class DashboardView extends AuthedElement {
       .attention-strip.low-only .attention-strip-count {
         color: var(--sl-color-neutral-700);
       }
-      /* Next steps: a checklist, not a wizard. */
-      .next-steps-list {
-        display: flex;
-        flex-direction: column;
-        gap: var(--sl-spacing-2x-small);
-      }
-      .next-step-link {
-        align-items: center;
-        background: none;
-        border: none;
-        color: var(--sl-color-neutral-900);
-        cursor: pointer;
-        display: flex;
-        font: inherit;
-        gap: var(--sl-spacing-x-small);
-        padding: var(--sl-spacing-2x-small) 0;
-        text-align: left;
-        text-decoration: none;
-        width: 100%;
-      }
-      .next-step-link:hover .next-step-label {
-        text-decoration: underline;
-      }
-      .next-step-mark {
-        color: var(--console-meta-color);
-        flex-shrink: 0;
-        font-size: 16px;
-      }
-      .next-step-mark.done {
-        color: var(--sl-color-success-600);
-      }
-      .next-step.done .next-step-label {
-        color: var(--console-meta-color);
-        text-decoration: line-through;
-      }
       .header-meta {
         display: inline-flex;
         align-items: center;
@@ -1333,6 +1362,10 @@ export class DashboardView extends AuthedElement {
         .slot-next {
           order: 7;
         }
+        /* Something to fix outranks the summaries. */
+        .slot-next.has-fix {
+          order: 0;
+        }
         /* The dialogs draw nothing in the flow; keep them out of the gaps. */
         .overview-grid > :not(.main-stack):not(.side-stack) {
           order: 8;
@@ -1677,14 +1710,6 @@ export class DashboardView extends AuthedElement {
           grid-column: 1 / -1;
           grid-row: 2;
         }
-
-        /* A title and a dismiss button are a row at any width; stacking them
-           put the x on a line of its own. */
-        .next-steps-card .card-header-with-action {
-          align-items: center;
-          flex-direction: row;
-          justify-content: space-between;
-        }
       }
     `,
   ];
@@ -1984,7 +2009,7 @@ export class DashboardView extends AuthedElement {
   private loadDismissedState(): void {
     try {
       this.welcomeCardDismissed =
-        localStorage.getItem('dashboard_welcome_dismissed') === 'true';
+        localStorage.getItem(WELCOME_DISMISSED_KEY) === 'true';
       this.nextStepsDismissed =
         localStorage.getItem(NEXT_STEPS_DISMISSED_KEY) === 'true';
     } catch {
@@ -2002,7 +2027,34 @@ export class DashboardView extends AuthedElement {
    */
   private get showWelcomeCard(): boolean {
     return (
-      !this.welcomeCardDismissed && this.onboardingResolved && !this.isOnboarded
+      this.guideResolved &&
+      !this.welcomeDismissed &&
+      this.onboardingResolved &&
+      !this.isOnboarded
+    );
+  }
+
+  /**
+   * The server's guide state is authoritative once its `localStorage` keys
+   * have been moved there; until then a key still set counts as well.
+   */
+  private get legacyKeysCount(): boolean {
+    return !this.guidePreference || !this.guidePreference.legacy_migrated;
+  }
+
+  private get welcomeDismissed(): boolean {
+    return (
+      this.welcomeDismissedNow ||
+      Boolean(this.guidePreference?.welcome_dismissed) ||
+      (this.legacyKeysCount && this.welcomeCardDismissed)
+    );
+  }
+
+  private get nextStepsHidden(): boolean {
+    return (
+      this.nextStepsHiddenNow ||
+      Boolean(this.guidePreference?.next_steps_hidden) ||
+      (this.legacyKeysCount && this.nextStepsDismissed)
     );
   }
 
@@ -2055,26 +2107,173 @@ export class DashboardView extends AuthedElement {
     );
   }
 
-  private dismissNextSteps(): void {
-    this.nextStepsDismissed = true;
+  /** The server stores the guide; false on a 404 and after a failed read. */
+  private get guideOnServer(): boolean {
+    return this.guidePreference !== null;
+  }
+
+  private async loadGuidePreference(): Promise<void> {
     try {
-      localStorage.setItem(NEXT_STEPS_DISMISSED_KEY, 'true');
-    } catch {
-      // Private mode: the card stays hidden for this session only.
+      this.guidePreference = await getGuidePreference();
+    } catch (error) {
+      console.error('Failed to load the guide state:', error);
+      this.guidePreference = null;
+    } finally {
+      this.guideResolved = true;
+      if (this.legacyWelcomeWritePending) {
+        this.legacyWelcomeWritePending = false;
+        if (!this.guideOnServer) this.dismissWelcomeCard();
+      }
     }
   }
 
-  private dismissWelcomeCard(): void {
+  /**
+   * Send one change and keep the answer. The change is applied locally
+   * first, so the page does not wait on the write; a failed write is logged
+   * and the next load reads the server's state again.
+   */
+  private patchGuide(patch: Partial<GuidePreferenceUpdate>): Promise<void> {
+    if (this.guidePreference) {
+      this.guidePreference = { ...this.guidePreference, ...patch };
+    }
+    return updateGuidePreference(patch).then(
+      (saved) => {
+        if (saved && this.isConnected) this.guidePreference = saved;
+      },
+      (error) => console.error('Failed to save the guide state:', error)
+    );
+  }
+
+  /**
+   * The X on the card. With the guide on the server it asks first and names
+   * the switch that brings the card back; without it (an older server) the
+   * card is hidden in this browser as before, because there is no switch to
+   * name.
+   */
+  private async hideNextSteps(): Promise<void> {
+    if (!this.guideOnServer) {
+      this.nextStepsDismissed = true;
+      try {
+        localStorage.setItem(NEXT_STEPS_DISMISSED_KEY, 'true');
+      } catch {
+        // Private mode: the card stays hidden for this session only.
+      }
+      return;
+    }
+    if (!(await confirmDialog({ ...HIDE_NEXT_STEPS_DIALOG }))) return;
+    this.nextStepsHiddenNow = true;
+    await this.patchGuide({ next_steps_hidden: true });
+  }
+
+  /**
+   * Close the get-started takeover. `remember` is false for the automatic
+   * close once agents exist: the takeover would not show for them anyway,
+   * so writing it down cost a request on every load.
+   */
+  private dismissWelcomeCard(
+    options: { remember?: boolean; intent?: GuideIntent } = {}
+  ): void {
+    const remember = options.remember ?? true;
+    this.welcomeDismissedNow = true;
+    if (!remember && !this.guideResolved) {
+      // Not known yet whether this server keeps the guide; the key is
+      // written once the read says it does not.
+      this.legacyWelcomeWritePending = true;
+      return;
+    }
+    if (this.guideOnServer) {
+      if (!remember) return;
+      const patch: Partial<GuidePreferenceUpdate> = { welcome_dismissed: true };
+      if (options.intent && !this.guidePreference?.intent) {
+        patch.intent = options.intent;
+      }
+      void this.patchGuide(patch);
+      return;
+    }
     this.welcomeCardDismissed = true;
     // Always remembered. The takeover replaces the whole Overview, so a
     // dismissal that only lasted the visit brought it back full-screen on
     // every return for an admin who starts with policies, models or teams
     // and onboards agents later. The Next steps card still tracks progress.
     try {
-      localStorage.setItem('dashboard_welcome_dismissed', 'true');
+      localStorage.setItem(WELCOME_DISMISSED_KEY, 'true');
     } catch {
       // Private mode: dismissed for this visit only.
     }
+  }
+
+  /**
+   * Move the two browser-only dismissals to the server, once.
+   *
+   * Only when a key is set: an empty browser has nothing to move, and a
+   * cold load must not write. It waits for the card's inputs, because a
+   * write closes the Overview's bootstrap stream and this one would cancel
+   * reads still in flight. The keys already count locally in the meantime.
+   */
+  private maybeMigrateLegacyDismissals(): void {
+    const pref = this.guidePreference;
+    if (!pref || pref.legacy_migrated || this.legacyMigrationStarted) return;
+    if (!this.nextStepsInputsResolved || !guideInputsResolved(this.guideInputs))
+      return;
+    const stored = (key: string) => {
+      try {
+        return localStorage.getItem(key) === 'true';
+      } catch {
+        return false;
+      }
+    };
+    const nextSteps = stored(NEXT_STEPS_DISMISSED_KEY);
+    const welcome = stored(WELCOME_DISMISSED_KEY);
+    if (!nextSteps && !welcome) return;
+    this.legacyMigrationStarted = true;
+    const patch: Partial<GuidePreferenceUpdate> = { legacy_migrated: true };
+    if (nextSteps) patch.next_steps_hidden = true;
+    if (welcome) patch.welcome_dismissed = true;
+    void updateGuidePreference(patch).then(
+      (saved) => {
+        if (!saved) return;
+        try {
+          localStorage.removeItem(NEXT_STEPS_DISMISSED_KEY);
+          localStorage.removeItem(WELCOME_DISMISSED_KEY);
+        } catch {
+          // Blocked storage: the server copy wins from now on anyway.
+        }
+        if (this.isConnected) this.guidePreference = saved;
+      },
+      (error) => {
+        this.legacyMigrationStarted = false;
+        console.error('Failed to move the Next steps dismissals:', error);
+      }
+    );
+  }
+
+  /**
+   * Record the rows Next steps put on screen, on the next frame.
+   *
+   * Not during render: an answered flag and the list it answers land a few
+   * microtasks apart, so a render in between can see an empty agents list.
+   * That render never reaches the screen, but pinning from it would keep
+   * "Onboard an agent" on an account that has agents. By the frame, the
+   * state is what the reader actually sees.
+   */
+  private scheduleNextStepsPaint(): void {
+    if (this.nextStepsPaintFrame !== null) return;
+    this.nextStepsPaintFrame = requestAnimationFrame(() => {
+      this.nextStepsPaintFrame = null;
+      const view = this.nextStepsView;
+      if (!view || !this.isConnected) return;
+      for (const step of view.collapsed) this.pinnedSteps.add(step.id);
+      // From now until the next full load the card stays (nextStepsView).
+      this.nextStepsPainted = true;
+    });
+  }
+
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    super.updated?.(changed);
+    if (this.shadowRoot?.querySelector('next-steps-card')) {
+      this.scheduleNextStepsPaint();
+    }
+    this.maybeMigrateLegacyDismissals();
   }
 
   /**
@@ -2437,8 +2636,8 @@ export class DashboardView extends AuthedElement {
     this.managedAgents = managedAgents.items || [];
     this.budgetAgents = this.managedAgents;
     this.totalAgentsCount = managedAgents.total ?? this.managedAgents.length;
-    if (this.managedAgents.length > 0 && !this.welcomeCardDismissed) {
-      this.dismissWelcomeCard();
+    if (this.managedAgents.length > 0 && !this.welcomeDismissed) {
+      this.dismissWelcomeCard({ remember: false });
     }
   }
 
@@ -2754,6 +2953,14 @@ export class DashboardView extends AuthedElement {
     try {
       const adminPromise = this.fetchAdminStatus();
       this.profileReady = adminPromise;
+      if (!options.preserveLoadingState) {
+        // One small read for the guide, beside the profile: the takeover
+        // and Next steps wait on it, and nothing waits on them.
+        void this.loadGuidePreference();
+        // A full load decides Next steps afresh.
+        this.pinnedSteps = new Set();
+        this.nextStepsPainted = false;
+      }
       const featuresPromise = this.fetchFeatures();
       this.featuresReady = featuresPromise;
       if (!options.preserveLoadingState) {
@@ -3941,15 +4148,7 @@ export class DashboardView extends AuthedElement {
     return this.tools.some(
       (tool) =>
         Boolean(tool.config_id) &&
-        // Every account is seeded with a disabled, rule-carrying send_note
-        // (the operator-note lineage policy). That is Preloop's default,
-        // not a restriction anybody added, so it does not tick the step.
-        !(
-          tool.name === 'send_note' &&
-          tool.source === 'builtin' &&
-          !tool.is_enabled &&
-          !tool.approval_workflow_id
-        ) &&
+        !isSeededSendNote(tool) &&
         (!tool.is_enabled ||
           Boolean(tool.approval_workflow_id) ||
           tool.has_approval_condition === true ||
@@ -3957,43 +4156,82 @@ export class DashboardView extends AuthedElement {
     );
   }
 
-  private get nextSteps(): NextStep[] {
-    const steps: NextStep[] = [
-      {
-        id: 'agent',
-        label: 'Onboard an agent',
-        // Registered is not onboarded: an agent that never connected reads
-        // "Not connected" right under this list (onboarding-6).
-        done: this.managedAgents.length
-          ? this.managedAgents.some(
-              (agent) => agent.onboarding_state !== 'incomplete'
-            )
-          : this.totalAgentsCount > 0,
-        href: '/console/agents',
-      },
-      {
-        id: 'budget',
-        label: 'Set a spending limit',
-        done: this.budgetPolicies.length > 0,
-        onClick: () => (this.showBudgetDialog = true),
-      },
-      {
-        id: 'policy',
-        label: 'Restrict a tool',
-        done: this.hasToolPolicy,
-        href: '/console/policies',
-      },
-    ];
-    if (this.userManagementEnabled) {
-      steps.push({
-        id: 'invite',
-        optional: true,
-        label: 'Invite a teammate',
-        done: this.enabledUsersCount > 1,
-        href: '/console/settings/invitations',
-      });
-    }
-    return steps;
+  /** Some tool asks a person first: a workflow or an approval condition. */
+  private get hasToolApproval(): boolean {
+    return this.tools.some(
+      (tool) =>
+        !isSeededSendNote(tool) &&
+        (Boolean(tool.approval_workflow_id) ||
+          tool.has_approval_condition === true)
+    );
+  }
+
+  /** What Next steps is decided on, from reads the page already makes. */
+  private get guideInputs(): GuideInputs {
+    return {
+      intent: this.guidePreference?.intent ?? 'govern',
+      permissions: this.permissions,
+      managedAgents: this.managedAgents,
+      totalAgentsCount: this.totalAgentsCount,
+      hasFlows: this.hasFlows,
+      budgetPolicies: this.budgetPolicies,
+      hasToolPolicy: this.hasToolPolicy,
+      hasToolApproval: this.hasToolApproval,
+      userManagementEnabled: this.userManagementEnabled,
+      enabledUsersCount: this.enabledUsersCount,
+      discoveredNotOnboarded: this.discoveredNotOnboarded,
+      unapprovedExtensions: this.unapprovedExtensions,
+      outsideRequiredRunner: this.outsideRequiredRunner,
+      flowExecutions: this.flowExecutions,
+      deliveryReportEnabled:
+        this.guidePreference?.delivery_report_enabled ?? null,
+      recommendation: null,
+    };
+  }
+
+  /** Every applicable step, ranked, with this user's skips applied. */
+  private get guideSteps(): ResolvedStep[] {
+    return resolveGuideSteps(
+      this.guideInputs,
+      this.guidePreference?.skipped_steps ?? {}
+    );
+  }
+
+  /**
+   * Skip one step, keyed by its fingerprint so a fix step comes back when
+   * its count changes. Entries for steps that no longer exist are dropped,
+   * which keeps the map inside the server's limit.
+   */
+  private skipGuideStep(id: string): void {
+    const step = this.guideSteps.find((candidate) => candidate.id === id);
+    if (!step || !this.guidePreference) return;
+    const known = new Set(GUIDE_STEPS.map((def) => def.id));
+    const skipped = Object.fromEntries(
+      Object.entries(this.guidePreference.skipped_steps).filter(([key]) =>
+        known.has(key)
+      )
+    );
+    skipped[id] = step.fingerprint;
+    this.pinnedSteps.delete(id);
+    void this.patchGuide({ skipped_steps: skipped });
+  }
+
+  private unskipGuideStep(id: string): void {
+    if (!this.guidePreference) return;
+    const skipped = { ...this.guidePreference.skipped_steps };
+    delete skipped[id];
+    void this.patchGuide({ skipped_steps: skipped });
+  }
+
+  private openGuideTarget(target: GuideTarget): void {
+    if (!('action' in target)) return;
+    if (target.action === 'open-budget-limits') this.showBudgetDialog = true;
+    if (target.action === 'open-invite') this.isInviteDialogOpen = true;
+  }
+
+  private handleGuideIntent(event: CustomEvent<{ intent: GuideIntent }>) {
+    if (!this.guideOnServer) return;
+    void this.patchGuide({ intent: event.detail.intent });
   }
 
   private get enabledToolsCount(): number {
@@ -4001,6 +4239,7 @@ export class DashboardView extends AuthedElement {
   }
 
   private handleDeployAgentSuccess(event: CustomEvent): void {
+    this.wizardDeployed = 'agent';
     const mockAgent = event.detail.agent;
     this.managedAgents = [mockAgent, ...(this.managedAgents || [])];
     this.totalAgentsCount = (this.totalAgentsCount || 0) + 1;
@@ -4010,12 +4249,43 @@ export class DashboardView extends AuthedElement {
   private handleDeployFlowSuccess(event: CustomEvent): void {
     this.flowExecutionsCount = (this.flowExecutionsCount || 0) + 1;
     this.hasFlows = true;
+    // The new flow onboards the account, which closes the takeover without
+    // a deploy-wizard-done; this is the hand-over for that close.
+    this.wizardDeployed = 'flow';
+    this.handOverFromWizard();
     void this.fetchDashboardData();
     this.requestUpdate();
   }
 
   private handleDeployWizardDone(): void {
     this.dismissWelcomeCard();
+    this.handOverFromWizard();
+  }
+
+  /**
+   * After a deploy from the takeover, say what is next in one toast, so the
+   * reader is not left on a page that changed under them. Nothing after
+   * "Look around first" or the dismiss X (no deploy happened), and nothing
+   * when no step remains.
+   */
+  private handOverFromWizard(): void {
+    const deployed = this.wizardDeployed;
+    this.wizardDeployed = null;
+    if (!deployed) return;
+    const next = collapsedGuideSteps(this.guideSteps)[0];
+    if (!next) return;
+    const lead = deployed === 'flow' ? 'Flow created.' : 'Connected.';
+    this.announce(`${lead} Next: ${next.label}.`);
+  }
+
+  private announce(message: string): void {
+    this.dispatchEvent(
+      new CustomEvent('show-toast', {
+        bubbles: true,
+        composed: true,
+        detail: { message },
+      })
+    );
   }
 
   private renderWelcomeCard() {
@@ -4033,7 +4303,7 @@ export class DashboardView extends AuthedElement {
           variant="text"
           style="position: absolute; right: 0; top: 0;"
           aria-label="Dismiss get started"
-          @click=${this.dismissWelcomeCard}
+          @click=${() => this.dismissWelcomeCard({ intent: 'explore' })}
         >
           <sl-icon name="x-lg" label="Dismiss get started"></sl-icon>
         </sl-button>
@@ -4059,6 +4329,10 @@ export class DashboardView extends AuthedElement {
                   .edition=${this.edition}
                   .isAdmin=${this.isAdmin}
                   hide-cancel
+                  show-explore
+                  @guide-intent=${this.handleGuideIntent}
+                  @deploy-custom-agent-success=${() =>
+                    (this.wizardDeployed = 'agent')}
                   @deploy-agent-success=${this.handleDeployAgentSuccess}
                   @deploy-flow-success=${this.handleDeployFlowSuccess}
                   @deploy-wizard-done=${this.handleDeployWizardDone}
@@ -4071,69 +4345,45 @@ export class DashboardView extends AuthedElement {
   }
 
   /**
-   * The four things a new account has to do, with their real state read from
-   * the same data the rest of the page uses. It disappears on its own when
-   * they are done, so nobody has to dismiss it to be rid of it.
+   * Whether Next steps is drawn, and the rows of its collapsed list.
+   *
+   * Nothing is drawn until every input has resolved: the lists, the flags,
+   * the guide read and the three compliance counts (empty arrays and null
+   * counts before they land are not "the account has nothing"). Once drawn
+   * for a load the card stays, and its rows keep their place while later
+   * responses tick them done, until the next full load (DESIGN.md, Next
+   * steps and the flash it used to cause).
    */
-  private renderNextStepsCard() {
-    if (this.nextStepsDismissed) {
-      return nothing;
-    }
-    // Empty arrays before the lists answer are not "the account has
-    // nothing". Hide until agents, tools, budget and the flags resolve, then
-    // decide. A finished account stays finished because allDone hides the
-    // card after that resolve, without a localStorage flash guard (D31).
-    if (!this.nextStepsInputsResolved) {
-      return nothing;
-    }
-    const steps = this.nextSteps;
-    const allDone = steps.every((step) => step.done || step.optional);
-    if (allDone) {
-      return nothing;
-    }
-
-    return html`
-      <sl-card class="content-card next-steps-card">
-        <div slot="header" class="card-header-with-action">
-          <div class="card-title">Next steps</div>
-          <sl-icon-button
-            name="x-lg"
-            label="Dismiss next steps"
-            @click=${this.dismissNextSteps}
-          ></sl-icon-button>
-        </div>
-        <div class="next-steps-list">
-          ${steps.map((step) => {
-            const label = html`
-              <sl-icon
-                class="next-step-mark ${step.done ? 'done' : ''}"
-                name=${step.done ? 'check-circle-fill' : 'circle'}
-                aria-hidden="true"
-              ></sl-icon>
-              <span class="next-step-label">${step.label}</span>
-            `;
-            return html`
-              <div class="next-step ${step.done ? 'done' : ''}">
-                ${
-                  step.href
-                    ? html`<a class="next-step-link" href=${step.href}
-                        >${label}</a
-                      >`
-                    : html`<button
-                        class="next-step-link"
-                        type="button"
-                        @click=${step.onClick}
-                      >
-                        ${label}
-                      </button>`
-                }
-              </div>
-            `;
-          })}
-        </div>
-      </sl-card>
-    `;
+  private get nextStepsView(): {
+    steps: ResolvedStep[];
+    collapsed: ResolvedStep[];
+  } | null {
+    if (this.nextStepsHidden) return null;
+    if (!this.nextStepsInputsResolved || !this.guideResolved) return null;
+    if (!guideInputsResolved(this.guideInputs)) return null;
+    const steps = this.guideSteps;
+    const collapsed = collapsedGuideSteps(steps, this.pinnedSteps);
+    if (!this.nextStepsPainted && !collapsed.some(isOpenStep)) return null;
+    return { steps, collapsed };
   }
+
+  private renderNextStepsCard(
+    view: { steps: ResolvedStep[]; collapsed: ResolvedStep[] } | null
+  ) {
+    if (!view) return nothing;
+    return html`<next-steps-card
+      .steps=${view.steps}
+      .pinned=${this.pinnedSteps}
+      @guide-step-open=${(event: CustomEvent<{ target: GuideTarget }>) =>
+        this.openGuideTarget(event.detail.target)}
+      @guide-step-skip=${(event: CustomEvent<{ id: string }>) =>
+        this.skipGuideStep(event.detail.id)}
+      @guide-step-unskip=${(event: CustomEvent<{ id: string }>) =>
+        this.unskipGuideStep(event.detail.id)}
+      @next-steps-hide=${() => void this.hideNextSteps()}
+    ></next-steps-card>`;
+  }
+
   /** The page range, from the Usage card or the Inventory: one range. */
   private onRangeChange = (event: CustomEvent<{ value: string }>) => {
     event.stopPropagation();
@@ -5079,6 +5329,7 @@ export class DashboardView extends AuthedElement {
       `;
     }
 
+    const nextSteps = this.nextStepsView;
     return html`
       <view-header headerText="Overview" width="extra-wide">
         <span slot="meta" class="header-meta">
@@ -5120,7 +5371,17 @@ export class DashboardView extends AuthedElement {
           </div>
         </div>
         <div class="side-stack">
-          <div class="slot slot-next">${this.renderNextStepsCard()}</div>
+          <div
+            class="slot slot-next ${
+              nextSteps?.collapsed.some(
+                (step) => step.kind === 'fix' && isOpenStep(step)
+              )
+                ? 'has-fix'
+                : ''
+            }"
+          >
+            ${this.renderNextStepsCard(nextSteps)}
+          </div>
           <div class="slot slot-usage">${this.renderUsageCard()}</div>
           <div class="slot slot-delivery">${this.renderDelivery()}</div>
           <div class="slot slot-compliance">${this.renderCompliance()}</div>
