@@ -639,9 +639,9 @@ async def request_agent_permission(
     2026-09-05). A matching rule wins over ``client_decision`` ``allow``.
     A blocked (``is_enabled=false``) configuration denies the call. When
     no rule matches, ``client_decision`` ``allow`` and recognized native reads
-    proceed. Other calls create an approval. With an interactive notification
-    destination this function polls until decided or timed out; otherwise it
-    returns a denial explaining console approval and local recovery.
+    proceed. Other calls create an approval. For an interactive agent the
+    hook waits for a decision in the console even without a notification
+    channel. A decline or timeout denies the call.
 
     Escalation can be disabled per agent: when the managed agent's
     subject-governance config sets ``native_tool_approvals`` to ``"off"``,
