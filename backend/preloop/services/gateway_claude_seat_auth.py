@@ -32,6 +32,7 @@ import logging
 import secrets
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
@@ -81,6 +82,57 @@ class SeatTokenRejectedError(Exception):
 
 
 ProfileFetcher = Callable[[str], SeatProfile]
+
+#: Header the managed settings make every seat send (via
+#: ``ANTHROPIC_CUSTOM_HEADERS``); its value names and signs one connection.
+CONNECTION_HEADER = "x-preloop-claude-org"
+
+#: Upper bound on Anthropic profile lookups running at once in a process.
+MAX_CONCURRENT_LOOKUPS = 8
+_lookup_slots = threading.BoundedSemaphore(MAX_CONCURRENT_LOOKUPS)
+
+
+def _connection_signature(connection_id: uuid.UUID) -> str:
+    from preloop.config import settings
+
+    message = f"claude-org-connection:{connection_id}".encode("utf-8")
+    return hmac.new(
+        settings.security.secret_key.encode("utf-8"), message, hashlib.sha256
+    ).hexdigest()
+
+
+def connection_header_value(connection_id: uuid.UUID) -> str:
+    """Return the header value that names and signs one connection.
+
+    Derived from the server secret, so it is not stored and can be shown to
+    the account admin again; deleting the connection retires it.
+
+    Args:
+        connection_id: The connection id.
+
+    Returns:
+        ``<connection id>.<signature>``.
+    """
+    return f"{connection_id}.{_connection_signature(connection_id)}"
+
+
+def parse_connection_header(value: str) -> Optional[uuid.UUID]:
+    """Return the connection id a header value signs, or ``None``.
+
+    Args:
+        value: The header value from the request.
+
+    Returns:
+        The connection id when the signature matches.
+    """
+    raw_id, _, signature = value.strip().partition(".")
+    try:
+        connection_id = uuid.UUID(raw_id)
+    except ValueError:
+        return None
+    if not hmac.compare_digest(signature, _connection_signature(connection_id)):
+        return None
+    return connection_id
 
 
 def looks_like_seat_token(token: str) -> bool:
@@ -240,11 +292,23 @@ class SeatProfileCache:
                 if isinstance(value, str):
                     raise SeatTokenRejectedError(value)
                 return value
+        if not _lookup_slots.acquire(blocking=False):
+            raise ModelGatewayAPIError(
+                provider="anthropic",
+                status_code=503,
+                message="Too many Claude seat checks in flight; retry shortly",
+                origin="gateway",
+            )
         try:
             profile = self._fetcher(token)
         except SeatTokenRejectedError as exc:
+            _lookup_slots.release()
             self._store(key, now + NEGATIVE_TTL_SECONDS, str(exc))
             raise
+        except BaseException:
+            _lookup_slots.release()
+            raise
+        _lookup_slots.release()
         self._store(key, now + POSITIVE_TTL_SECONDS, profile)
         return profile
 
@@ -283,6 +347,10 @@ def seat_auth_error(reason: str) -> ModelGatewayAPIError:
             "Claude organization connection"
         ),
         "member_inactive": "This Preloop member is deactivated",
+        "org_mismatch": (
+            "This Claude account belongs to a different Claude organization "
+            "than the one these managed settings connect"
+        ),
     }
     return ModelGatewayAPIError(
         provider="anthropic",
@@ -295,37 +363,47 @@ def seat_auth_error(reason: str) -> ModelGatewayAPIError:
 async def authenticate_seat_bearer(
     token: str,
     db: Any,
+    connection_header: Optional[str],
     *,
     cache: Optional[SeatProfileCache] = None,
 ) -> Optional[Any]:
     """Authenticate a Claude seat token, or return ``None`` when not one.
 
-    ``None`` means "not a seat token, or no Claude organization is connected
-    anywhere"; the caller keeps its existing checks. Once the token is looked
-    up, every failure raises.
+    A seat is only considered when the request also carries
+    :data:`CONNECTION_HEADER` with a valid value for an existing connection.
+    The value is pushed to seats through the organization's managed settings,
+    which only that organization's Claude admins can edit. So the header both
+    proves who connected the organization and keeps unauthenticated callers
+    from triggering any lookup at Anthropic.
 
     Args:
         token: The bearer from the request.
         db: Request database session.
+        connection_header: Value of :data:`CONNECTION_HEADER`, if sent.
         cache: Profile cache; the process default when omitted.
 
     Returns:
         A ``ModelGatewayAuthContext`` for the binding key with the gateway
-        subject and the seat token attached, or ``None``.
+        subject and the seat token attached, or ``None`` when the request is
+        not a seat request (no header or not a seat token).
 
     Raises:
         ModelGatewayAPIError: 401 for a rejected seat, 503 when Anthropic
-            could not be asked.
+            could not be asked or too many lookups are in flight.
     """
-    if not looks_like_seat_token(token):
+    if not connection_header or not looks_like_seat_token(token):
         return None
     if len(token) > MAX_SEAT_TOKEN_BYTES:
-        return None
+        raise seat_auth_error("token_too_large")
+    connection_id = parse_connection_header(connection_header)
+    if connection_id is None:
+        raise seat_auth_error("connection_header_invalid")
 
     from preloop.api.loop_safety import run_db_off_loop
 
-    if not await run_db_off_loop(lambda: _any_enabled(db)):
-        return None
+    connection = await run_db_off_loop(lambda: _load_connection(db, connection_id))
+    if connection is None or not connection["enabled"]:
+        raise seat_auth_error("org_not_connected")
 
     cache = cache or default_profile_cache
     fingerprint = token_digest(token)[:12]
@@ -335,12 +413,9 @@ async def authenticate_seat_bearer(
         _log_rejection(fingerprint, str(exc))
         raise seat_auth_error(str(exc)) from None
 
-    connection = await run_db_off_loop(
-        lambda: _load_connection(db, profile.organization_uuid)
-    )
-    if connection is None or not connection["enabled"]:
-        _log_rejection(fingerprint, "org_not_connected")
-        raise seat_auth_error("org_not_connected")
+    if profile.organization_uuid != connection["claude_organization_uuid"]:
+        _log_rejection(fingerprint, "org_mismatch")
+        raise seat_auth_error("org_mismatch")
     domains = connection["allowed_email_domains"]
     if domains and profile.email.rpartition("@")[2] not in domains:
         _log_rejection(fingerprint, "email_domain_not_allowed")
@@ -352,28 +427,14 @@ def _log_rejection(fingerprint: str, reason: str) -> None:
     logger.info("Rejected Claude seat token (fp=%s reason=%s)", fingerprint, reason)
 
 
-def _any_enabled(db: Any) -> bool:
+def _load_connection(db: Any, connection_id: uuid.UUID) -> Optional[dict[str, Any]]:
     from sqlalchemy.orm import Session
 
     from preloop.models.crud import crud_claude_org_connection
     from preloop.models.db.gateway_session import release_gateway_session
 
     with Session(bind=db.get_bind(), expire_on_commit=False) as session:
-        found = crud_claude_org_connection.any_enabled(session)
-        release_gateway_session(session)
-        return found
-
-
-def _load_connection(db: Any, org_uuid: str) -> Optional[dict[str, Any]]:
-    from sqlalchemy.orm import Session
-
-    from preloop.models.crud import crud_claude_org_connection
-    from preloop.models.db.gateway_session import release_gateway_session
-
-    with Session(bind=db.get_bind(), expire_on_commit=False) as session:
-        row = crud_claude_org_connection.get_by_org_uuid(
-            session, claude_organization_uuid=org_uuid
-        )
+        row = crud_claude_org_connection.get(session, id=connection_id)
         result = (
             None
             if row is None
@@ -381,6 +442,7 @@ def _load_connection(db: Any, org_uuid: str) -> Optional[dict[str, Any]]:
                 "id": row.id,
                 "account_id": row.account_id,
                 "api_key_id": row.api_key_id,
+                "claude_organization_uuid": row.claude_organization_uuid.lower(),
                 "enabled": bool(row.enabled),
                 "allowed_email_domains": [
                     str(d).lower() for d in (row.allowed_email_domains or [])

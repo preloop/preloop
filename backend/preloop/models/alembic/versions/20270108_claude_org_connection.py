@@ -47,7 +47,9 @@ def upgrade() -> None:
         ),
         sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.UniqueConstraint(
-            "claude_organization_uuid", name="uq_claude_org_connection_org_uuid"
+            "account_id",
+            "claude_organization_uuid",
+            name="uq_claude_org_connection_account_org",
         ),
         sa.UniqueConstraint("api_key_id", name="uq_claude_org_connection_api_key"),
     )

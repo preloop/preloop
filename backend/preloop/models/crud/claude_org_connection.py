@@ -59,13 +59,14 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
             )
         ).scalar_one_or_none()
 
-    def get_by_org_uuid(
-        self, db: Session, *, claude_organization_uuid: str
+    def get_for_account_org(
+        self, db: Session, *, account_id: Any, claude_organization_uuid: str
     ) -> Optional[ClaudeOrgConnection]:
-        """The connection for a Claude organization, in any account.
+        """The account's connection for a Claude organization, if any.
 
         Args:
             db: Database session.
+            account_id: Owning account.
             claude_organization_uuid: Claude organization UUID (lowercase).
 
         Returns:
@@ -73,30 +74,11 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
         """
         return db.execute(
             select(ClaudeOrgConnection).where(
-                ClaudeOrgConnection.claude_organization_uuid == claude_organization_uuid
+                ClaudeOrgConnection.account_id == account_id,
+                ClaudeOrgConnection.claude_organization_uuid
+                == claude_organization_uuid,
             )
         ).scalar_one_or_none()
-
-    def any_enabled(self, db: Session) -> bool:
-        """Whether any account has an enabled connection.
-
-        The gateway asks Anthropic about a seat token only when this is true,
-        so instances that never connect a Claude organization make no call.
-
-        Args:
-            db: Database session.
-
-        Returns:
-            ``True`` when at least one enabled connection exists.
-        """
-        return (
-            db.execute(
-                select(ClaudeOrgConnection.id)
-                .where(ClaudeOrgConnection.enabled.is_(True))
-                .limit(1)
-            ).first()
-            is not None
-        )
 
     def create_for_account(
         self,

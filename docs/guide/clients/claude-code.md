@@ -355,7 +355,12 @@ and the Claude admin pastes one JSON block into claude.ai.
 2. Copy the JSON the page shows. It looks like this:
 
    ```json
-   {"env": {"ANTHROPIC_BASE_URL": "https://preloop.example.com/anthropic"}}
+   {
+     "env": {
+       "ANTHROPIC_BASE_URL": "https://preloop.example.com/anthropic",
+       "ANTHROPIC_CUSTOM_HEADERS": "X-Preloop-Claude-Org: <connection id>.<signature>"
+     }
+   }
    ```
 
 3. In claude.ai, open **Organization settings > Claude Code > Managed
@@ -363,6 +368,12 @@ and the Claude admin pastes one JSON block into claude.ai.
 
 How it works:
 
+- Every seat sends the `X-Preloop-Claude-Org` header from the pasted block.
+  Its value is signed by the Preloop server and names one connection. Only
+  admins of that Claude organization can put it in the org's managed
+  settings, so it is what ties seats to your Preloop account. Requests
+  without a valid header never trigger a lookup. Treat the value like a
+  routing credential; disconnecting and reconnecting retires it.
 - Claude Code sends each seat's own subscription OAuth token to the gateway.
   The gateway asks Anthropic which account and organization the token
   belongs to (cached for five minutes, keyed by a digest of the token). It
@@ -373,7 +384,8 @@ How it works:
   fetching the organization's managed settings, so the organization's policy
   keeps applying. A base URL set in user settings does stop the fetch. Do
   not also onboard these devices with `preloop agents onboard`.
-- Seats of an organization that is not connected get a 401 saying so. A seat
+- A seat whose Claude organization differs from the connected one gets a
+  401 saying so. A seat
   token is only ever sent to `api.anthropic.com`, and only Anthropic models
   are served on this route.
 - Claude Code applies the org settings fully in interactive sessions after

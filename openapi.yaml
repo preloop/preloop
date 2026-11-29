@@ -3918,7 +3918,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ClaudeOrgConnectionRead'
         '409':
-          description: Organization already connected
+          description: Organization already connected to this account
         '422':
           description: Validation Error
           content:

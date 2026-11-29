@@ -22,9 +22,11 @@ from preloop.api.endpoints.gateway_identity_providers import require_account_adm
 from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import (
+    crud_account,
     crud_api_key,
     crud_audit_log,
     crud_claude_org_connection,
+    crud_user,
 )
 from preloop.models.db.session import get_db_session
 from preloop.schemas.claude_org_connection import (
@@ -59,6 +61,21 @@ def _get_owned(
     if connection is None:
         raise HTTPException(status_code=404, detail="Claude organization not found")
     return connection
+
+
+def _binding_key_owner(db: Session, current_user: models.User) -> Any:
+    """The account's primary user when active, otherwise the caller.
+
+    The binding key must outlive the admin who happened to connect the
+    organization, so it belongs to the account owner when there is one.
+    """
+    account = crud_account.get(db, id=current_user.account_id)
+    owner_id = getattr(account, "primary_user_id", None)
+    if owner_id is not None:
+        owner = crud_user.get(db, id=owner_id)
+        if owner is not None and owner.is_active:
+            return owner.id
+    return current_user.id
 
 
 def _audit(
@@ -104,7 +121,7 @@ def list_claude_org_connections(
     "",
     response_model=ClaudeOrgConnectionRead,
     status_code=status.HTTP_201_CREATED,
-    responses={409: {"description": "Organization already connected"}},
+    responses={409: {"description": "Organization already connected to this account"}},
 )
 def create_claude_org_connection(
     payload: ClaudeOrgConnectionCreate,
@@ -112,10 +129,11 @@ def create_claude_org_connection(
     db: Session = Depends(get_db_session),
 ) -> ClaudeOrgConnectionRead:
     """Connect a Claude organization; one organization maps to one account."""
-    if crud_claude_org_connection.get_by_org_uuid(
-        db, claude_organization_uuid=payload.claude_organization_uuid
+    if crud_claude_org_connection.get_for_account_org(
+        db,
+        account_id=current_user.account_id,
+        claude_organization_uuid=payload.claude_organization_uuid,
     ):
-        # Deliberately does not say which account holds it.
         raise HTTPException(
             status_code=409, detail="This Claude organization is already connected"
         )
@@ -123,7 +141,7 @@ def create_claude_org_connection(
         db,
         name=f"Claude organization: {payload.name}",
         account_id=current_user.account_id,
-        user_id=current_user.id,
+        user_id=_binding_key_owner(db, current_user),
         scopes=[],
         context_data={"claude_organization_uuid": payload.claude_organization_uuid},
         commit=False,
@@ -203,12 +221,15 @@ def get_claude_org_managed_settings(
     db: Session = Depends(get_db_session),
 ) -> ClaudeOrgManagedSettings:
     """The JSON for claude.ai > Claude Code > Managed settings."""
-    _get_owned(db, current_user.account_id, connection_id)
+    connection = _get_owned(db, current_user.account_id, connection_id)
     base_url = (settings.preloop_url or "").strip().rstrip("/") or str(
         request.base_url
     ).rstrip("/")
     return ClaudeOrgManagedSettings(
-        managed_settings=build_org_managed_settings(base_url),
+        managed_settings=build_org_managed_settings(
+            base_url,
+            gateway_claude_seat_auth.connection_header_value(connection.id),
+        ),
         hooks_block=build_org_hooks_block(),
         notes=list(NOTES),
     )

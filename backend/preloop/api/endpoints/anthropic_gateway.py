@@ -34,7 +34,13 @@ from preloop.services.gateway_upstream_identity import (
     fallback_session_id,
     to_trusted_upstream_error,
 )
-from preloop.services.gateway_claude_seat_auth import authenticate_seat_bearer
+from preloop.services.gateway_claude_seat_auth import (
+    AUTH_METHOD_CLAUDE_SEAT,
+    authenticate_seat_bearer,
+)
+from preloop.services.gateway_claude_seat_auth import (
+    CONNECTION_HEADER as SEAT_CONNECTION_HEADER,
+)
 from preloop.services.gateway_idp_auth import authenticate_idp_bearer
 from preloop.services.model_gateway_auth import (
     ModelGatewayAuthContext,
@@ -93,7 +99,9 @@ async def get_anthropic_gateway_auth_context(
             return idp_context
         # A Claude seat's own subscription token, sent because the Claude
         # organization pushed this gateway as ANTHROPIC_BASE_URL.
-        seat_context = await authenticate_seat_bearer(token, db)
+        seat_context = await authenticate_seat_bearer(
+            token, db, request.headers.get(SEAT_CONNECTION_HEADER)
+        )
         if seat_context is not None:
             return seat_context
 
@@ -205,7 +213,12 @@ def _run(
         return call()
     except ModelGatewayAPIError as exc:
         error = exc
-        if auth_context.gateway_subject is not None:
+        # A Claude seat is a direct client (Claude Code), not an apps gateway
+        # that understands the trusted upstream 429 contract.
+        if (
+            auth_context.gateway_subject is not None
+            and auth_context.auth_method != AUTH_METHOD_CLAUDE_SEAT
+        ):
             error = to_trusted_upstream_error(exc, auth_context.gateway_subject)
         error = _client_facing_allowlist_error(error)
         if service.upstream_response_headers:

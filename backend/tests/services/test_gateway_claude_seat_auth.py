@@ -137,9 +137,25 @@ def test_cache_is_bounded():
 
 
 def test_managed_settings_block_is_routing_only():
-    assert build_org_managed_settings("https://preloop.example.com/") == {
-        "env": {"ANTHROPIC_BASE_URL": "https://preloop.example.com/anthropic"}
+    assert build_org_managed_settings("https://preloop.example.com/", "c.sig") == {
+        "env": {
+            "ANTHROPIC_BASE_URL": "https://preloop.example.com/anthropic",
+            "ANTHROPIC_CUSTOM_HEADERS": "X-Preloop-Claude-Org: c.sig",
+        }
     }
+
+
+def test_connection_header_round_trip_and_tamper():
+    import uuid
+
+    connection_id = uuid.uuid4()
+    value = seat.connection_header_value(connection_id)
+    assert seat.parse_connection_header(value) == connection_id
+    assert seat.parse_connection_header(f"  {value}  ") == connection_id
+    other = uuid.uuid4()
+    assert seat.parse_connection_header(f"{other}.{value.split('.')[1]}") is None
+    assert seat.parse_connection_header(value[:-1] + "0") in (None, connection_id)
+    assert seat.parse_connection_header("garbage") is None
 
 
 def test_hooks_block_matches_onboarding_commands():

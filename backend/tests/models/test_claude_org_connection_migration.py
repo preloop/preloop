@@ -39,6 +39,6 @@ def test_downgrade_then_upgrade_restores_the_model_shape(db_session):
         u["name"] for u in inspector.get_unique_constraints("claude_org_connection")
     }
     assert {
-        "uq_claude_org_connection_org_uuid",
+        "uq_claude_org_connection_account_org",
         "uq_claude_org_connection_api_key",
     } <= unique

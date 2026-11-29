@@ -15,11 +15,17 @@ DEFAULT_HOOK_EXECUTABLE = '"$HOME/.local/bin/preloop"'
 APPROVAL_HOOK_TIMEOUT_SECONDS = 300
 SESSION_HOOK_TIMEOUT_SECONDS = 10
 APPROVAL_STATUS_MESSAGE = "Waiting for Preloop approval"
+#: Must match ``gateway_claude_seat_auth.CONNECTION_HEADER`` (case-insensitive).
+CONNECTION_HEADER_NAME = "X-Preloop-Claude-Org"
 
 NOTES = [
     "Paste managed_settings into claude.ai > Organization settings > Claude Code "
-    "> Managed settings. If settings are already there, merge the env key into "
+    "> Managed settings. If settings are already there, merge the env keys into "
     "them.",
+    "The X-Preloop-Claude-Org header value identifies this connection. Treat it "
+    "like a credential for routing: anyone who can put it in their Claude "
+    "settings and who has a seat in this organization is attributed to it. "
+    "Disconnecting and reconnecting retires the old value.",
     "Seats keep their own Claude subscription: Preloop forwards each seat's "
     "token to Anthropic and attributes the request to the seat's email.",
     "Claude Code applies org settings fully in interactive sessions after the "
@@ -36,16 +42,25 @@ NOTES = [
 ]
 
 
-def build_org_managed_settings(base_url: str) -> dict[str, Any]:
+def build_org_managed_settings(base_url: str, connection_header: str) -> dict[str, Any]:
     """Return the routing block for Claude org managed settings.
 
     Args:
         base_url: The Preloop server's public base URL.
+        connection_header: Signed value naming this connection; every seat
+            sends it so the gateway knows which connection the seat uses.
 
     Returns:
         The settings object to paste.
     """
-    return {"env": {"ANTHROPIC_BASE_URL": f"{base_url.rstrip('/')}/anthropic"}}
+    return {
+        "env": {
+            "ANTHROPIC_BASE_URL": f"{base_url.rstrip('/')}/anthropic",
+            "ANTHROPIC_CUSTOM_HEADERS": (
+                f"{CONNECTION_HEADER_NAME}: {connection_header}"
+            ),
+        }
+    }
 
 
 def build_org_hooks_block(executable: str = DEFAULT_HOOK_EXECUTABLE) -> dict[str, Any]:

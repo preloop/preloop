@@ -11,8 +11,10 @@ requests.
 
 Two invariants are enforced by the database:
 
-* ``claude_organization_uuid`` is unique across all accounts, so a seat can
-  never resolve to two accounts.
+* ``(account_id, claude_organization_uuid)`` is unique. The org UUID alone
+  is not: a seat is routed by the signed connection header its org's managed
+  settings carry, never by the UUID, so claiming another tenant's UUID gains
+  nothing and cannot block the real owner.
 * ``api_key_id`` is unique, so a binding key serves one connection and the
   ``gateway_subject`` rows it owns are keyed on one Claude organization.
 """
@@ -43,7 +45,9 @@ class ClaudeOrgConnection(Base):
     __tablename__ = "claude_org_connection"
     __table_args__ = (
         UniqueConstraint(
-            "claude_organization_uuid", name="uq_claude_org_connection_org_uuid"
+            "account_id",
+            "claude_organization_uuid",
+            name="uq_claude_org_connection_account_org",
         ),
         UniqueConstraint("api_key_id", name="uq_claude_org_connection_api_key"),
     )
