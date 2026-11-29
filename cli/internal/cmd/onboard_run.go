@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -59,6 +60,7 @@ type onboardRun struct {
 	managed         []managedAgentSummary
 	runnerPolicy    *runnerPolicy
 	runnerInstalled bool
+	approvalRoutes  map[string]string
 
 	// Seams for tests.
 	planAgent   func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error)
@@ -143,6 +145,56 @@ func newOnboardRun(
 		return runDeferredLiveValidationsParallel(client, agents, w)
 	}
 	return run
+}
+
+// approvalRoute describes the effective workflow for this agent. New agents
+// inherit the account route until they have an enrollment of their own.
+func (r *onboardRun) approvalRoute(agent AgentConfig) string {
+	id := ""
+	if item := findManagedAgentForDiscovered(r.managed, agent); item != nil {
+		id = item.ID
+	}
+	if line, ok := r.approvalRoutes[id]; ok {
+		return line
+	}
+	path := api.RESTPrefix + "/account/approval-readiness"
+	base := strings.TrimRight(r.baseURL, "/")
+	settings := base + "/console/agents"
+	if id != "" {
+		path += "?agent_id=" + url.QueryEscape(id)
+		settings += "/" + url.PathEscape(id) + "?tab=tools"
+	}
+	var route struct {
+		Enforced     *bool    `json:"enforced"`
+		Destinations []string `json:"destinations"`
+		External     bool     `json:"external"`
+		AIFallback   string   `json:"ai_fallback"`
+	}
+	line := "Approval readiness could not be checked. Review Tools & governance in " + settings + "."
+	if r.client != nil && r.client.IsAuthenticated() && r.client.Get(path, &route) == nil && route.Enforced != nil {
+		switch {
+		case !*route.Enforced:
+			line = "Native approvals are set to Off: auto-approve (recorded). Explicit approval rules still apply."
+		case route.External:
+			line = "The external approval service decides requests. "
+			if len(route.Destinations) == 0 {
+				line += "No external destination is configured. Configure the workflow before enabling hooks."
+			} else {
+				line += "Destination: " + strings.Join(route.Destinations, ", ") + "."
+			}
+		case route.AIFallback != "" && route.AIFallback != "escalate":
+			line = "The AI workflow decides requests. Its fallback is " + route.AIFallback + "."
+		case len(route.Destinations) > 0:
+			line = "Notification destinations: " + strings.Join(route.Destinations, ", ") + ". Review pending requests in Console > Approvals."
+		default:
+			line = "No notification destination is configured. Review pending requests in Console > Approvals. Set up notifications at " + base + "/console/settings/notification-preferences or select Off: auto-approve (recorded) under the agent's Tools & governance at " + settings + " after enrollment."
+		}
+	}
+	if r.approvalRoutes == nil {
+		r.approvalRoutes = make(map[string]string)
+	}
+	r.approvalRoutes[id] = line
+	return line
 }
 
 func (r *onboardRun) interactive() bool {
@@ -371,6 +423,10 @@ func (r *onboardRun) plan() onboardPlan {
 	for _, agent := range plan.Agents {
 		if agent.capabilityState(capabilityApprovals) == capabilityStateOn {
 			approvalsOn = true
+			route := agent.DisplayName + ": " + r.approvalRoute(agent.Agent)
+			plan.Disclosures = append(plan.Disclosures, disclosure{
+				ID: "approval_route:" + route, Short: route,
+			})
 		}
 	}
 	options := []string{}
@@ -1132,6 +1188,12 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 	for _, agent := range plan.Agents {
 		if agent.capabilityState(capabilityApprovals) == capabilityStateOn {
 			approvals = true
+		}
+	}
+	for _, agent := range plan.Agents {
+		state := agent.capabilityState(capabilityApprovals)
+		if (state == capabilityStateOn || state == capabilityStateOff) && !r.sel.excluded[onboardAgentID(agent.Agent)] {
+			writeWrapped(r.output, "  ", "    ", agent.DisplayName+": "+r.approvalRoute(agent.Agent), r.caps.Width)
 		}
 	}
 	if approvals, err = p.askYesNo("Approval hooks (tool calls can wait for a person)?", approvals); err != nil {

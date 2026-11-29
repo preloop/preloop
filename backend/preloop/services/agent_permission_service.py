@@ -34,7 +34,10 @@ from preloop.services.approval_readiness import (
     NATIVE_DELIVERY_WARNING,
     native_delivery_warning,
 )
-from preloop.services.approval_workflow_service import DEFAULT_APPROVAL_TYPE
+from preloop.services.approval_workflow_service import (
+    AGENT_TOOL_APPROVALS_WORKFLOW_NAME,
+    new_native_approval_workflow,
+)
 from preloop.services.external_approval import agent_visible_comment
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_FLOWS,
@@ -47,7 +50,6 @@ logger = logging.getLogger(__name__)
 # Tool source recorded for native agent tools, distinct from "mcp"/"builtin"
 # so central-policy rules and analytics can target them later.
 AGENT_TOOL_SOURCE = "agent"
-AGENT_TOOL_APPROVALS_WORKFLOW_NAME = "Agent Tool Approvals"
 
 # Founder decision 2026-09-05: evaluate native access rules before honouring
 # the agent's client_decision allow. A matching rule wins over allow. A
@@ -356,18 +358,8 @@ async def resolve_workflow(
     if workflow is not None:
         return workflow
 
-    workflow = models.ApprovalWorkflow(
-        id=uuid.uuid4(),
-        account_id=account_id,
-        name=AGENT_TOOL_APPROVALS_WORKFLOW_NAME,
-        description="Auto-created for onboarded-agent native tool approvals",
-        approval_type=DEFAULT_APPROVAL_TYPE,
-        timeout_seconds=300,
-        require_reason=False,
-        async_approval_enabled=False,
-        is_default=False,
-        approver_user_ids=[str(approver_user_id)] if approver_user_id else [],
-    )
+    workflow = new_native_approval_workflow(account_id, approver_user_id)
+    workflow.id = uuid.uuid4()
     db.add(workflow)
     try:
         await db.commit()
@@ -1011,16 +1003,6 @@ async def request_agent_permission(
             comment or f"Approval {status}",
             request_id,
             status == "expired",
-        )
-
-    if delivery_warning:
-        return (
-            "deny",
-            f"Approval required. {delivery_warning} "
-            f"Open {base_url.rstrip('/')}/console/approval/{request_id}. "
-            "The tool has not run.",
-            request_id,
-            False,
         )
 
     if flow_execution_id is not None:

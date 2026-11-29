@@ -25,6 +25,26 @@ logger = logging.getLogger(__name__)
 DEFAULT_APPROVAL_TYPE = "standard"
 
 
+AGENT_TOOL_APPROVALS_WORKFLOW_NAME = "Agent Tool Approvals"
+
+
+def new_native_approval_workflow(
+    account_id: str, approver_user_id: UUID | None
+) -> models.ApprovalWorkflow:
+    """Build the unsaved requester workflow used on first native approval."""
+    return models.ApprovalWorkflow(
+        account_id=account_id,
+        name=AGENT_TOOL_APPROVALS_WORKFLOW_NAME,
+        description="Auto-created for onboarded-agent native tool approvals",
+        approval_type=DEFAULT_APPROVAL_TYPE,
+        timeout_seconds=300,
+        require_reason=False,
+        async_approval_enabled=False,
+        is_default=False,
+        approver_user_ids=[str(approver_user_id)] if approver_user_id else [],
+    )
+
+
 def _resolve_account_owner_user_id(db: Session, account_id: UUID) -> Optional[UUID]:
     """Best-effort lookup of an account's owner / first user.
 
