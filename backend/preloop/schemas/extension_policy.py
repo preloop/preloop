@@ -234,9 +234,7 @@ class DeliveryReport(StrictModel):
     workstation_fingerprint: Annotated[str, Field(min_length=8, max_length=128)]
     platform: Platform
     state: DeliveryState
-    policy_revision_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = (
-        None
-    )
+    policy_revision_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     reason: Annotated[str, Field(max_length=500)] | None = None
     target_path: Annotated[str, Field(max_length=500)] | None = None
 

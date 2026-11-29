@@ -40,7 +40,9 @@ class Mechanism:
 
 CLAUDE_OVERLAY = {
     "plugin": Mechanism(
-        "block_unapproved_plugins", "Claude Code managed settings (enabledPlugins)", True
+        "block_unapproved_plugins",
+        "Claude Code managed settings (enabledPlugins)",
+        True,
     ),
     "mcp_server": Mechanism(
         "block_unapproved_mcp_servers",
@@ -123,9 +125,9 @@ def explain(
                     "A device counts once it reports today's settings file."
                 ),
             )
-        missing = [] if getattr(options, overlay.option) else [
-            OPTION_LABELS[overlay.option]
-        ]
+        missing = (
+            [] if getattr(options, overlay.option) else [OPTION_LABELS[overlay.option]]
+        )
         if not options.deliver_to_devices:
             missing.append("Deliver to devices")
         return ExtensionEnforcement(

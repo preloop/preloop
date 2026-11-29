@@ -176,4 +176,3 @@ call to an Unapproved MCP server. This covers every agent whose Preloop hook
 reaches permission-check. When Preloop is unreachable the hook keeps its
 installed failure mode (closed unless `--fail-open`). Hooks themselves are not
 tool calls, so this layer cannot stop them.
-
