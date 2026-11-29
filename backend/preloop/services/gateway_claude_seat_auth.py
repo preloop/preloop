@@ -113,6 +113,7 @@ def token_digest(token: str) -> str:
     Returns:
         Hex digest of the token.
     """
+    # codeql[py/weak-sensitive-data-hashing] Ephemeral keyed cache id, not password storage
     return hmac.new(_DIGEST_KEY, token.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
