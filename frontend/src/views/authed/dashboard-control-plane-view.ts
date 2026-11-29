@@ -4961,6 +4961,16 @@ export class DashboardView extends AuthedElement {
     return `${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}`;
   }
 
+  /**
+   * The window the pulse covers, in words. "All time" has no period, so the
+   * pulse reads the last twelve months and says so.
+   */
+  private get pulseRangePhrase(): string {
+    return normalizeTimeRangeKey(this.gatewayTimeRange) === 'all'
+      ? 'in the last 12 months'
+      : this.gatewayRangePhrase.toLowerCase();
+  }
+
   /** The pulse on screen, only when it belongs to the range on screen. */
   private get currentPulse(): OverviewPulse | null {
     return this.pulseRange === this.gatewayTimeRange ? this.pulse : null;
@@ -4976,7 +4986,7 @@ export class DashboardView extends AuthedElement {
         .pulse=${this.currentPulse}
         ?loading=${this.fetchingPulse}
         ?failed=${this.pulseFailed && this.pulseRange === this.gatewayTimeRange}
-        .rangePhrase=${this.gatewayRangePhrase.toLowerCase()}
+        .rangePhrase=${this.pulseRangePhrase}
         .startDate=${this.getGatewayStartDate()}
         .feedContext=${{
           flows: this.flows,
@@ -5000,7 +5010,7 @@ export class DashboardView extends AuthedElement {
         .pulse=${this.currentPulse}
         ?loading=${this.fetchingPulse}
         ?failed=${this.pulseFailed && this.pulseRange === this.gatewayTimeRange}
-        .rangePhrase=${this.gatewayRangePhrase.toLowerCase()}
+        .rangePhrase=${this.pulseRangePhrase}
         ?hasSource=${
           this.trackers.length > 0 ||
           this.totalAgentsCount > 0 ||
@@ -5022,6 +5032,8 @@ export class DashboardView extends AuthedElement {
       unapprovedExtensions: this.unapprovedExtensions ?? null,
       outsideRequiredRunner: this.outsideRequiredRunner,
       budgetPolicies: this.fetchingBudget ? null : this.budgetPolicies,
+      // A failed read is not a clean result.
+      budgetFailed: this.unansweredInputs.has('budget'),
       redactions: period(pulse?.governance?.redactions),
       policyBlocks: period(pulse?.governance?.policy_blocks),
       startDay: this.auditStartDay,
@@ -5037,9 +5049,13 @@ export class DashboardView extends AuthedElement {
     return html`
       <compliance-card
         .checks=${checks}
-        .policiesConfigured=${this.fetchingTools ? null : this.hasToolPolicy}
+        .policiesConfigured=${
+          this.fetchingTools || this.unansweredInputs.has('tools')
+            ? null
+            : this.hasToolPolicy
+        }
         ?oss=${this.edition === 'oss'}
-        .rangePhrase=${this.gatewayRangePhrase.toLowerCase()}
+        .rangePhrase=${this.pulseRangePhrase}
         @open-budget-limits=${() => (this.showBudgetDialog = true)}
       ></compliance-card>
     `;

@@ -92,6 +92,7 @@ def read_overview_pulse(
             issues=delivered.counts.get("issue", 0),
             artifacts=delivered.counts.get("artifact", 0),
             buckets=delivered.buckets,
+            call_buckets=delivered.call_buckets,
             items=[
                 PulseOutput(
                     kind=output.kind,

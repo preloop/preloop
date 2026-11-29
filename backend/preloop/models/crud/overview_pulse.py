@@ -3,11 +3,14 @@
 Every read is scoped to one account and one half-open UTC window
 ``[since, until)`` and is served by an existing index:
 
-* Activity and errors per bucket: ``ix_audit_log_account_action_timestamp``
-  (account, action, timestamp) over the agent actions below. Console
-  sign-ins and configuration changes are not agent activity and are not read.
+* Activity and errors per bucket: ``ix_audit_log_account_action_status_ts_ip``
+  (account, action, status, timestamp) over the agent actions below. The
+  query has no status predicate, so the planner uses the index's leading
+  (account, action) columns and filters the timestamp. Console sign-ins and
+  configuration changes are not agent activity and are not read.
 * Policy blocks and redactions: the same index, actions ``policy_deny`` and
-  ``policy_redact``.
+  ``redaction_applied`` (one row per stored-row redaction batch; its
+  ``details.changed`` is the number of records the batch rewrote).
 * Agent outputs from classified tool calls: the partial
   ``ix_runtime_session_activity_work_ref`` (account, timestamp) index.
 * Pull requests published by flow runs: ``ix_flow_execution_start_time_id``
@@ -33,6 +36,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.fleet_map import WORK_REF_STATUSES
+from preloop.services.audit_chain import ACTION_REDACTION_APPLIED
 from preloop.services.fleet_work_refs import work_key, work_url
 
 Granularity = Literal["hour", "day", "month"]
@@ -64,7 +68,7 @@ ERROR_STATUSES = (
     "denied",
 )
 POLICY_BLOCK_ACTION = "policy_deny"
-REDACTION_ACTION = "policy_redact"
+REDACTION_ACTION = ACTION_REDACTION_APPLIED
 #: Session artifact kinds that are a deliverable rather than an observation
 #: record (screenshots, recordings and traces are evidence, not output).
 PUBLISHED_ARTIFACT_KINDS = ("document", "generated_file")
@@ -75,7 +79,7 @@ _PR_PATH = re.compile(
 )
 #: Work actions that produce or change an object.
 OUTPUT_ACTIONS = {
-    "pull_request": ("opened", "merged"),
+    "pull_request": ("opened", "merged", "pull_request_updated"),
     "issue": ("issue_opened", "issue_updated"),
 }
 
@@ -243,13 +247,20 @@ def governance_counts(
         window: Resolved window.
 
     Returns:
-        The two counts.
+        Policy blocks (one per ``policy_deny`` row) and redactions (records
+        rewritten: the sum of ``details.changed`` over ``redaction_applied``
+        batches).
     """
     a = models.AuditLog
     row = db.execute(
         select(
             func.count().filter(a.action == POLICY_BLOCK_ACTION).label("blocks"),
-            func.count().filter(a.action == REDACTION_ACTION).label("redactions"),
+            func.coalesce(
+                func.sum(func.coalesce(a.details["changed"].as_integer(), 0)).filter(
+                    a.action == REDACTION_ACTION
+                ),
+                0,
+            ).label("redactions"),
         ).where(
             a.account_id == account_id,
             a.action.in_((POLICY_BLOCK_ACTION, REDACTION_ACTION)),
@@ -319,9 +330,12 @@ def _tool_call_outputs(
             a.timestamp >= window.since_utc,
             a.timestamp < window.until_utc,
         )
-        .order_by(a.timestamp.asc(), a.id)
+        .order_by(a.timestamp.desc(), a.id.desc())
         .limit(SOURCE_ROW_LIMIT)
     ).all()
+    # The cap keeps the newest rows; the create-call fold reads them oldest
+    # first.
+    rows = list(reversed(rows))
     outputs: list[Output] = []
     pending: dict[tuple[str, str, str], Output] = {}
     for row in rows:
@@ -397,7 +411,7 @@ def _flow_outputs(
             e.start_time >= window.since,
             e.start_time < window.until,
         )
-        .order_by(e.start_time.asc(), e.id)
+        .order_by(e.start_time.desc(), e.id.desc())
         .limit(SOURCE_ROW_LIMIT)
     ).all()
     outputs = []
@@ -455,7 +469,7 @@ def _artifact_outputs(
             x.created_at >= window.since_utc,
             x.created_at < window.until_utc,
         )
-        .order_by(x.created_at.asc(), x.id)
+        .order_by(x.created_at.desc(), x.id.desc())
         .limit(SOURCE_ROW_LIMIT)
     ).all()
     return [
@@ -511,6 +525,9 @@ class Delivery:
 
     outputs: list[Output]
     buckets: list[int]
+    #: Per bucket, outputs a classified tool call produced. Those calls are
+    #: also audit ``tool_call`` actions; flow-run PRs and session files are not.
+    call_buckets: list[int]
     counts: Counter[str]
     truncated: bool
 
@@ -535,13 +552,17 @@ def delivery(db: Session, *, account_id: uuid.UUID, window: Window) -> Delivery:
         truncated = truncated or capped
     outputs = merge_outputs(collected)
     buckets = [0] * len(window.starts)
+    call_buckets = [0] * len(window.starts)
     for output in outputs:
         index = window.index(output.at)
         if index is not None:
             buckets[index] += 1
+            if "tool_call" in output.sources:
+                call_buckets[index] += 1
     return Delivery(
         outputs=outputs,
         buckets=buckets,
+        call_buckets=call_buckets,
         counts=Counter(output.kind for output in outputs),
         truncated=truncated,
     )

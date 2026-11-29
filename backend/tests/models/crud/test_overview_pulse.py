@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Optional
 from uuid import uuid4
 
 import pytest
@@ -60,7 +60,12 @@ def _call(
 
 
 def _audit(
-    db: Session, account_id: Any, action: str, status: str, at: datetime
+    db: Session,
+    account_id: Any,
+    action: str,
+    status: str,
+    at: datetime,
+    details: Optional[dict[str, Any]] = None,
 ) -> None:
     db.add(
         models.AuditLog(
@@ -68,7 +73,7 @@ def _audit(
             action=action,
             resource_type="tool",
             status=status,
-            details={},
+            details=details or {},
             timestamp=at.replace(tzinfo=None),
         )
     )
@@ -139,14 +144,23 @@ def test_policy_blocks_and_redactions_are_counted_in_the_window(
     account = _account(db_session)
     _audit(db_session, account.id, "policy_deny", "deny", NOW)
     _audit(db_session, account.id, "policy_deny", "deny", NOW)
-    _audit(db_session, account.id, "policy_redact", "redact", NOW)
-    _audit(db_session, account.id, "policy_redact", "redact", SINCE - timedelta(1))
+    # The action stored-row redaction really writes, one row per batch.
+    _audit(db_session, account.id, "redaction_applied", "success", NOW, {"changed": 3})
+    _audit(db_session, account.id, "redaction_applied", "success", NOW, {})
+    _audit(
+        db_session,
+        account.id,
+        "redaction_applied",
+        "success",
+        SINCE - timedelta(1),
+        {"changed": 9},
+    )
     db_session.flush()
 
     window = pulse.resolve_window(SINCE, UNTIL, "day")
     counts = pulse.governance_counts(db_session, account_id=account.id, window=window)
 
-    assert (counts.policy_blocks, counts.redactions) == (2, 1)
+    assert (counts.policy_blocks, counts.redactions) == (2, 3)
 
 
 def test_each_object_counts_once_across_actions_and_sources(
@@ -224,12 +238,46 @@ def test_each_object_counts_once_across_actions_and_sources(
         "artifact": 1,
     }
     assert sum(result.buckets) == 4
+    # The artifact is not a tool call, so it is not in the call series.
+    assert sum(result.call_buckets) == 3
     pr = next(o for o in result.outputs if o.kind == "pull_request")
     assert pr.subject == "acme/api#7"
     assert pr.action == "opened+merged"
     assert pr.agent == "Code reviewer"
     assert pr.url == "https://github.example.com/acme/api/pull/7"
     assert not result.truncated
+
+
+def test_an_updated_pull_request_is_an_output(db_session: Session) -> None:
+    account = _account(db_session)
+    agent = _session(db_session, account.id, "Code reviewer")
+    t = NOW - timedelta(hours=3)
+    _call(db_session, agent, _pr("acme/api", 21, "pull_request_updated"), t)
+    db_session.flush()
+
+    window = pulse.resolve_window(SINCE, UNTIL, "day")
+    result = pulse.delivery(db_session, account_id=account.id, window=window)
+
+    assert dict(result.counts) == {"pull_request": 1}
+    assert result.outputs[0].subject == "acme/api#21"
+
+
+def test_a_capped_source_keeps_the_newest_rows(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pulse, "SOURCE_ROW_LIMIT", 2)
+    account = _account(db_session)
+    agent = _session(db_session, account.id, "Release bot")
+    t = NOW - timedelta(hours=6)
+    for n in range(1, 4):
+        _call(db_session, agent, _pr("acme/api", n, "opened"), t + timedelta(hours=n))
+    db_session.flush()
+
+    window = pulse.resolve_window(SINCE, UNTIL, "day")
+    result = pulse.delivery(db_session, account_id=account.id, window=window)
+
+    assert result.truncated
+    assert sorted(o.subject for o in result.outputs) == ["acme/api#2", "acme/api#3"]
 
 
 def test_a_create_call_without_a_number_joins_its_follow_up(

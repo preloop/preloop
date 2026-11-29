@@ -29,7 +29,8 @@ class PulseOutput(BaseModel):
     action: str = Field(
         description=(
             "What was done in the window, oldest first, joined by '+': "
-            "opened, merged, issue_opened, issue_updated or published."
+            "opened, merged, pull_request_updated, issue_opened, issue_updated"
+            " or published."
         )
     )
     at: datetime = Field(description="First time the output was seen.")
@@ -50,6 +51,13 @@ class PulseDelivery(BaseModel):
     artifacts: int
     buckets: list[int] = Field(
         description="Outputs per bucket, by the first time each was seen."
+    )
+    call_buckets: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Per bucket, the outputs a classified tool call produced; those "
+            "calls are also counted in the activity series."
+        ),
     )
     items: list[PulseOutput] = Field(
         default_factory=list, description="Newest outputs, at most 30."

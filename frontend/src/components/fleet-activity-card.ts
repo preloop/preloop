@@ -112,10 +112,15 @@ export class FleetActivityCard extends LitElement {
     if (!pulse) return [];
     const work = pulse.delivery.buckets;
     const errors = pulse.activity.errors;
-    // An output is also an agent action, so it comes out of the activity
-    // bar rather than being counted twice.
-    const activity = pulse.activity.activity.map((value, i) =>
-      Math.max(0, value - (work[i] || 0))
+    // In All the stack adds up to the "N agent actions" figure: errors plus
+    // successful actions, with the actions that delivered an output drawn
+    // as work. Only outputs a tool call produced are actions; flow-run PRs
+    // and session files are not, so they appear under Work alone.
+    const callWork = pulse.activity.activity.map((value, i) =>
+      Math.min(value, pulse.delivery.call_buckets?.[i] ?? 0)
+    );
+    const activity = pulse.activity.activity.map(
+      (value, i) => value - callWork[i]
     );
     const all: Record<FeedFilter, HistogramSeries[]> = {
       all: [
@@ -126,7 +131,7 @@ export class FleetActivityCard extends LitElement {
         },
         {
           name: 'Work delivered',
-          values: work,
+          values: callWork,
           color: '--sl-color-success-500',
         },
         {

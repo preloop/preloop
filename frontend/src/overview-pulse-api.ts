@@ -38,6 +38,8 @@ export interface OverviewPulse {
     issues: number;
     artifacts: number;
     buckets: number[];
+    /** Outputs a tool call produced; those calls are in `activity` too. */
+    call_buckets?: number[];
     items: PulseOutput[];
     truncated: boolean;
   };

@@ -44,6 +44,7 @@ describe('DashboardView', () => {
   let aiModelsOverviewResponse: any;
   let usersResponse: any;
   let budgetPoliciesResponse: any[];
+  let budgetPoliciesFail = false;
   /** Set by a test that wants to hold the secondary pass open. */
   let aiModelsGate: Promise<void> | null;
   /** Holds `GET /api/v1/tools` so Next steps and the Tools tab can wait. */
@@ -638,6 +639,9 @@ describe('DashboardView', () => {
         }
 
         if (url.startsWith('/api/v1/budget/policies')) {
+          if (budgetPoliciesFail) {
+            return new Response('{}', { status: 500 });
+          }
           return json(budgetPoliciesResponse);
         }
 
@@ -2384,6 +2388,34 @@ describe('DashboardView', () => {
       } finally {
         await setViewport({ width: 800, height: 600 });
       }
+    });
+
+    it('reports budget checks as unavailable when the budget read fails', async () => {
+      budgetPoliciesFail = true;
+      try {
+        const element = await mountLoaded();
+        await waitUntil(
+          () => element['unansweredInputs'].has('budget'),
+          'budget read never failed'
+        );
+        await element.updateComplete;
+        const card = element.shadowRoot!.querySelector(
+          'compliance-card'
+        ) as any;
+        const budget = card.checks.filter((c: any) => c.id.startsWith('over-'));
+        expect(budget.map((c: any) => c.value)).to.deep.equal([
+          'unavailable',
+          'unavailable',
+        ]);
+      } finally {
+        budgetPoliciesFail = false;
+      }
+    });
+
+    it('labels the all-time pulse with the twelve months it reads', async () => {
+      const element = await mountLoaded();
+      element['gatewayTimeRange'] = 'all';
+      expect(element['pulseRangePhrase']).to.equal('in the last 12 months');
     });
 
     it('reads the summaries first on a phone', async () => {

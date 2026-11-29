@@ -729,13 +729,13 @@ describe('pass 3 usage and hosts', () => {
     await inventory.updateComplete;
     expect(root(inventory).querySelector('[data-inventory-view]')).toBeNull();
     const gateway = root(dashboard)
-      .querySelector('.main-column')!
+      .querySelector('.slot-gateway')!
       .getBoundingClientRect();
     const side = root(dashboard)
-      .querySelector('.side-column')!
+      .querySelector('.side-stack')!
       .getBoundingClientRect();
     const bounds = inventory.getBoundingClientRect();
-    // Under the Gateway, beside Usage and Activity: not a full-width row
+    // Under the Gateway, beside the side stack: not a full-width row
     // after the side column (founder, pass 4 item 1).
     expect(bounds.top - gateway.bottom).toBeLessThanOrEqual(32);
     expect(bounds.right).toBeLessThanOrEqual(side.left);

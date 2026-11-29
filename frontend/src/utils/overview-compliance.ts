@@ -134,10 +134,11 @@ export function buildComplianceChecks(
     {
       id: 'redactions',
       scope: 'period',
-      label: 'redactions',
-      one: 'redaction',
+      // Records rewritten by stored-row redaction batches.
+      label: 'records redacted',
+      one: 'record redacted',
       value: inputs.redactions,
-      href: `/console/audit?event_type=policy_redact${day}`,
+      href: `/console/audit?event_type=redaction_applied${day}`,
     },
     {
       id: 'policy-blocks',

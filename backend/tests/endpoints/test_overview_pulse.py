@@ -66,6 +66,7 @@ def test_returns_buckets_totals_and_capped_items() -> None:
     delivered = pulse.Delivery(
         outputs=outputs,
         buckets=[0, 40],
+        call_buckets=[0, 40],
         counts=Counter({"pull_request": 40}),
         truncated=False,
     )
@@ -91,6 +92,7 @@ def test_returns_buckets_totals_and_capped_items() -> None:
     assert activity.call_args.kwargs["account_id"] == user.account_id
     assert body["granularity"] == "day"
     assert len(body["buckets"]) == 2
+    assert body["delivery"]["call_buckets"] == [0, 40]
     assert body["activity"]["activity_total"] == 7
     assert body["activity"]["errors_total"] == 2
     assert body["delivery"]["total"] == 40

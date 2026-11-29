@@ -244,6 +244,8 @@ export const WORK_TOOLS = new Set([
   'create_merge_request',
   'merge_pull_request',
   'merge_merge_request',
+  'update_pull_request',
+  'update_merge_request',
   'create_issue',
   'update_issue',
   'deposit_artifact',
@@ -255,7 +257,8 @@ export const WORK_TOOLS = new Set([
  * A console sign-in is a person using the console, not the fleet working,
  * so it gets its own category and the Overview leaves it out. Anything that
  * failed or was refused is an error, whatever its kind; a successful call of
- * a work tool, or a run that published a pull request, is work.
+ * a work tool is work. A flow run is activity: the feed does not know whether
+ * it delivered an object, and Delivery counts the ones that did.
  */
 export function feedCategory(event: FeedEvent): FeedCategory {
   const type = (event.eventType || '').toLowerCase();
@@ -277,12 +280,9 @@ export function feedCategory(event: FeedEvent): FeedCategory {
     return 'error';
   }
   if (
-    (event.kind === 'tool' &&
-      event.foldKey?.startsWith('tool:ran:') &&
-      WORK_TOOLS.has(event.entity || '')) ||
-    (event.kind === 'execution' &&
-      event.tone === 'success' &&
-      Boolean(event.subject))
+    event.kind === 'tool' &&
+    event.foldKey?.startsWith('tool:ran:') &&
+    WORK_TOOLS.has(event.entity || '')
   ) {
     return 'work';
   }

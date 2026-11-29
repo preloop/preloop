@@ -57405,6 +57405,13 @@ components:
           type: array
           title: Buckets
           description: Outputs per bucket, by the first time each was seen.
+        call_buckets:
+          items:
+            type: integer
+          type: array
+          title: Call Buckets
+          description: Per bucket, the outputs a classified tool call produced; those
+            calls are also counted in the activity series.
         items:
           items:
             $ref: '#/components/schemas/PulseOutput'
@@ -57458,7 +57465,7 @@ components:
           type: string
           title: Action
           description: 'What was done in the window, oldest first, joined by ''+'':
-            opened, merged, issue_opened, issue_updated or published.'
+            opened, merged, pull_request_updated, issue_opened, issue_updated or published.'
         at:
           type: string
           format: date-time
