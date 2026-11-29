@@ -396,3 +396,38 @@ def test_discovery_failure_heartbeat_preserves_clears_and_rejects_private_text()
         assert capabilities["discovery_failure"] == failure
     assert _merge_discovery_failure(capabilities, {"discovery_failure": None})
     assert capabilities == {"docker_available": True}
+
+
+def test_runner_delivery_report_is_bound_to_its_device(
+    runner_api: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runner reports enforcement only for its own workstation fingerprint."""
+    from preloop.api.endpoints import extension_policy
+
+    client, runner = runner_api[0], runner_api[1]
+    client.app.include_router(extension_policy.runner_router, prefix="/api/v1")
+    recorded: list[str] = []
+
+    def record(db: object, **kwargs: object) -> SimpleNamespace:
+        recorded.append(str(kwargs["workstation_fingerprint"]))
+        return SimpleNamespace(**kwargs, reported_at="2026-11-29T00:00:00Z")
+
+    monkeypatch.setattr(extension_policy.deliveries, "record", record)
+    url = f"/api/v1/runners/{runner.id}/extension-enforcement/deliveries"
+    headers = {"Authorization": "Bearer synthetic-runner-token"}
+    report = {"platform": "linux", "state": "not_delivered", "reason": "x"}
+    other = client.post(
+        url, json={**report, "workstation_fingerprint": "b" * 64}, headers=headers
+    )
+    assert other.status_code == 403
+    own = client.post(
+        url,
+        json={**report, "workstation_fingerprint": runner.workstation_fingerprint},
+        headers=headers,
+    )
+    assert own.status_code == 200, own.text
+    assert recorded == [runner.workstation_fingerprint]
+    anonymous = client.post(
+        url, json={**report, "workstation_fingerprint": runner.workstation_fingerprint}
+    )
+    assert anonymous.status_code == 401

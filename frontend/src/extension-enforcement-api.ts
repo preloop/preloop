@@ -9,6 +9,9 @@ export interface EnforcementOptions {
   block_user_project_skills: boolean;
   disable_skill_shell: boolean;
   disable_sideload_flags: boolean;
+  block_unapproved_mcp_servers?: boolean;
+  deliver_to_devices?: boolean;
+  deny_unapproved_at_runtime?: boolean;
 }
 export interface Marketplace {
   name: string;
@@ -85,3 +88,48 @@ export async function getOverlayRegistrations(): Promise<
     )
   ).bundles;
 }
+export interface DeviceDelivery {
+  workstation_fingerprint: string;
+  platform: OverlayPlatform;
+  state: 'delivered' | 'not_delivered' | 'removed';
+  policy_revision_hash: string | null;
+  reason: string | null;
+  target_path: string | null;
+  reported_at: string;
+  current: boolean;
+}
+export interface DeliverySummary {
+  enabled: boolean;
+  devices: DeviceDelivery[];
+  delivered_current: number;
+  not_delivered: number;
+  stale: number;
+  governed_devices: number;
+}
+export interface ExtensionEnforcementStatus {
+  agent_kind: string;
+  extension_kind: string;
+  extension_id: string;
+  approval_state: string;
+  status: 'blocked' | 'runtime_denied' | 'will_block' | 'cannot_block' | 'n_a';
+  mechanism: string | null;
+  blocked_devices: number;
+  total_devices: number;
+  reason: string;
+}
+export const getDeliverySummary = (): Promise<DeliverySummary> =>
+  request(`${base}/deliveries`);
+export interface ExtensionIdentity {
+  agent_kind: string;
+  extension_kind: string;
+  extension_id: string;
+}
+/** One request for a whole page of identities. */
+export const getExtensionEnforcementStatuses = (
+  identities: ExtensionIdentity[]
+): Promise<ExtensionEnforcementStatus[]> =>
+  request(`${REST_API_PREFIX}/agents/extension-policy/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(identities),
+  });

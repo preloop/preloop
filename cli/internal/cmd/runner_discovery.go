@@ -189,6 +189,8 @@ func (c runnerDiscoveryClient) Post(path string, body interface{}, result interf
 		suffix = "extension-content/missing"
 	case contentUploadPath:
 		suffix = "extension-content"
+	case enforcementDeliveryPath:
+		suffix = "extension-enforcement/deliveries"
 	default:
 		return fmt.Errorf("unsupported runner discovery route")
 	}

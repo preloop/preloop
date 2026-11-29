@@ -34,6 +34,7 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import (
     crud_api_key,
+    crud_extension_approval,
     crud_runtime_session,
 )
 from preloop.models.db.session import get_session_factory
@@ -924,6 +925,42 @@ def _native_hook_lifecycle(token: str) -> str | None:
         )
 
 
+def _unapproved_extension_reason(
+    account_id: UUID,
+    source: Optional[str],
+    tool_name: str,
+    tool_input: Dict[str, Any],
+) -> Optional[str]:
+    """Deny a Skill or MCP call to an Unapproved extension when the account asks.
+
+    Args:
+        account_id: Caller's account.
+        source: Hook adapter, e.g. ``claude_code`` or ``codex_cli``.
+        tool_name: Native tool name.
+        tool_input: Native tool arguments.
+
+    Returns:
+        The denial reason, or None to continue with normal policy.
+    """
+    from preloop.models.crud import extension_enforcement_policy as policies
+    from preloop.schemas.extension_policy import EnforcementOptions
+    from preloop.services.agent_device_resolution import agent_kind_for_harness
+    from preloop.services.extension_runtime_deny import call_target, denial_reason
+
+    target = call_target(tool_name, tool_input)
+    if target is None:
+        return None
+    with get_session_factory()() as db:
+        row = policies.get(db, account_id=account_id, agent_kind="claude_code")
+        options = EnforcementOptions.model_validate(row.options if row else {})
+        if not options.deny_unapproved_at_runtime:
+            return None
+        harness = (source or "claude_code").strip() or "claude_code"
+        kinds = {harness, agent_kind_for_harness(harness)}
+        decisions = crud_extension_approval.list_all(db, account_id=account_id)
+        return denial_reason(target, kinds, decisions)
+
+
 async def _agent_permission_check(
     payload: AgentPermissionCheckRequest, authorization: Optional[str]
 ) -> AgentPermissionCheckResponse:
@@ -1076,6 +1113,14 @@ async def _agent_permission_check(
                     payload.tool_name,
                     grant.execution_id,
                 )
+
+    unapproved = await run_db_off_loop(
+        lambda: _unapproved_extension_reason(
+            identity.account_id, payload.source, payload.tool_name, tool_input
+        )
+    )
+    if unapproved is not None:
+        return AgentPermissionCheckResponse(decision="deny", reason=unapproved)
 
     decision, reason, request_id, timed_out = await request_agent_permission(
         base_url=_permission_check_base_url(),
