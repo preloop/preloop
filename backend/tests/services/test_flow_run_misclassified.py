@@ -329,8 +329,14 @@ def test_preflight_prompt_names_restricted_repositories() -> None:
     config = {
         "enabled": True,
         "repositories": [
-            {"url": "https://github.com/example/app", "tracker_id": str(restricted.id)},
-            {"url": "https://github.com/example/lib", "tracker_id": str(allowed.id)},
+            {
+                "repository_url": "https://github.com/example/app",
+                "tracker_id": str(restricted.id),
+            },
+            {
+                "repository_url": "https://github.com/example/lib",
+                "tracker_id": str(allowed.id),
+            },
         ],
     }
     with patch(

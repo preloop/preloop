@@ -61,7 +61,8 @@ class AgentExecutionResult:
     # attribution still wins when the execution has its own usage rows.
     usage: Optional[Dict[str, Any]] = None
     # The runtime succeeded, but a log-text heuristic changed its status.
-    # A validated native result can supersede this heuristic only.
+    # An explicit result.json success (native or not) supersedes this
+    # heuristic; nothing else does.
     log_failure_override: bool = False
 
 

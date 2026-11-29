@@ -9962,8 +9962,11 @@ class FlowExecutionOrchestrator:
                         final_status = "SUCCEEDED"
                         error_message = None
                         self.execution_logger.log_milestone(
-                            "native_result_superseded_log_heuristic",
-                            {"exit_code": result.exit_code},
+                            "result_superseded_log_heuristic",
+                            {
+                                "exit_code": result.exit_code,
+                                "native": native_valid,
+                            },
                         )
 
                     if (

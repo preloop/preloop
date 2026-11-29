@@ -109,7 +109,11 @@ def workflow_restriction_prompt(
         for repo in repositories:
             tracker_id = repo.get("tracker_id") or trigger_tracker_id
             if tracker_id:
-                name = str(repo.get("url") or repo.get("path") or "the repository")
+                name = str(
+                    repo.get("repository_url")
+                    or repo.get("clone_path")
+                    or "the repository"
+                )
                 by_tracker.setdefault(str(tracker_id), []).append(name)
         for tracker in workflow_restricted_trackers(db, by_tracker):
             restricted_names.extend(by_tracker.get(str(tracker.id), []))
