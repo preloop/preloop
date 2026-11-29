@@ -555,7 +555,9 @@ def test_old_sidecar_start_directory_is_refused(
     assert response.status_code == 409
     assert "working directories" in response.text
     assert "Restarting will stop 2 owned sessions" in response.text
-    assert "npm ci" in response.text
+    assert response.json()["detail"].endswith("Run preloop update.")
+    assert "npm " not in response.text
+    assert "git clone" not in response.text
     send.assert_not_called()
 
 

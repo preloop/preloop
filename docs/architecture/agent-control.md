@@ -577,7 +577,7 @@ connection generation. An older replacement cannot inherit them. The picker
 offers directories from the connected process. A plain start also works with
 older sidecars. If that sidecar completes the command without reporting its
 session ID, select the session with `/resume` to continue. A feature-specific
-refusal includes the install command and the reported restart impact.
+refusal reports the restart impact and directs the operator to `preloop update`.
 
 The Claude implementation uses Agent SDK 0.3.296 streaming input and result UUIDs;
 see [streaming input](https://platform.claude.com/docs/en/agent-sdk/streaming-vs-single-mode)

@@ -68,15 +68,6 @@ def require_features(features: dict[str, Any], required: list[str]) -> None:
         labels.get(name, name) for name in required if not capabilities.get(name)
     ]
     if missing:
-        kind = "codex" if features.get("runtime") == "codex" else "claude"
-        # The packages at this public revision implement the advertised features.
-        revision = "e63aba13552e0792d898df1464b3a4b4c6c01b51"
-        install = (
-            "git clone https://github.com/preloop/preloop.git preloop-sidecar && "
-            f"cd preloop-sidecar && git checkout {revision} && "
-            f"cd runtime-plugins/{kind}-preloop && npm ci && npm pack && "
-            f"npm install -g ./preloop-ai-{kind}-plugin-{'0.1.1' if kind == 'codex' else '0.1.2'}.tgz"
-        )
         count = features.get("owned_count")
         impact = (
             f"Restarting will stop {count} owned session{'s' if count != 1 else ''}."
@@ -85,7 +76,7 @@ def require_features(features: dict[str, Any], required: list[str]) -> None:
         )
         raise TalkCapabilityError(
             f"The connected sidecar needs an update for {', '.join(missing)}. "
-            f"{impact} Restart after installing the compatible sidecar with this command:\n{install}"
+            f"{impact} Run preloop update."
         )
 
 
