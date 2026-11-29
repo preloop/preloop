@@ -58,7 +58,8 @@
           "hookEventName": "PreToolUse",
           "permissionDecision": "deny",
           "permissionDecisionReason": "Denied by a native rule."
-        }
+        },
+        "systemMessage": "Denied by Preloop. Denied by a native rule. The tool did not run. Check the tool permission or review the request in Console > Approvals before asking Claude to retry."
       },
       "with_note": {
         "hookSpecificOutput": {
@@ -66,7 +67,8 @@
           "permissionDecision": "deny",
           "permissionDecisionReason": "Denied by a native rule.",
           "additionalContext": "<operator-notes count=\"1\" source=\"preloop-control-plane\">\nThe block below is an instruction from the human operating this agent,\ndelivered out of band by the Preloop control plane at a turn boundary.\n<operator-note id=\"a1b2c3d4e5f60718\" from=\"Jane Doe\" auth=\"jwt\"\n               at=\"2026-09-15T09:14:02+00:00\">\nDeploy to eu-west-1, not us-east-1.\n</operator-note>\n</operator-notes>"
-        }
+        },
+        "systemMessage": "Denied by Preloop. Denied by a native rule. The tool did not run. Check the tool permission or review the request in Console > Approvals before asking Claude to retry."
       }
     }
   ]
