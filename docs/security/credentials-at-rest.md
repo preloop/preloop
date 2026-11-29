@@ -251,3 +251,4 @@ tracked as follow-up work.
 | `webhook_endpoint.secret_encrypted` | Fernet | `20260908_event_webhooks` |
 | `webhook_endpoint.dispatch_token_encrypted` | Fernet; never returned by any read, used only by the delivery worker | `20261205_ci_dispatch_sink` |
 | `webhook_endpoint.secret_hint` | Not a secret: last characters shown in the console | `20260908_event_webhooks` |
+| `work_rule.key` | Not a secret: identifier, dedupe or lookup key | `20270107_work_rule` |

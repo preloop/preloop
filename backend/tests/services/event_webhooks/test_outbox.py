@@ -600,8 +600,9 @@ def test_fleet_finding_filter_receives_every_transition(
 
     rows = _deliveries(db_session, account.id)
     assert {row.endpoint_id for row in rows} == {wanted.id}
-    assert [row.payload["data"]["state"] for row in rows] == [
+    # _deliveries has no ORDER BY, so compare the transitions as a multiset.
+    assert sorted(row.payload["data"]["state"] for row in rows) == [
+        "open",
         "open",
         "resolved",
-        "open",
     ]
