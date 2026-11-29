@@ -476,6 +476,7 @@ test("a timed out Codex run cannot overlap its follow-up during cancellation", a
 
 for (const [kind, metadata] of [
   ["Talk", undefined],
+  ["Talk on a shared agent", { gateway: { base_url: "https://gateway.example.com" } }],
   ["a flow with a ten-minute budget", { source: "flow_execution", timeout_seconds: 600 }],
   ["an employee turn with a ten-minute budget", { run_limits: { timeout_seconds: 600 } }],
 ]) {

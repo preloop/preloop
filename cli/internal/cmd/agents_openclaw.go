@@ -2850,18 +2850,8 @@ func coerceEpochMillis(raw interface{}) int64 {
 }
 
 func readClaudeKeychainCredentialBlob() string {
-	cmd := exec.Command(
-		"security",
-		"find-generic-password",
-		"-s",
-		"Claude Code-credentials",
-		"-w",
-	)
-	output, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(output))
+	blob, _ := defaultReadClaudeOffboardKeychain()
+	return blob
 }
 
 func resolveClaudeOAuthEmail() string {
@@ -4216,6 +4206,21 @@ func installAgentControlRuntimePlugin(agent AgentConfig, writer io.Writer) map[s
 	if isExtensionHarness(agent) {
 		return installHarnessPlugin(agent, writer)
 	}
+	if spec, ok := packagedSidecar(agent); ok {
+		_, _, err := prepareSidecar(context.Background(), spec, runtimePins[spec.PackageName], true)
+		if err != nil {
+			if writer != nil {
+				fmt.Fprintln(writer, err)
+			}
+			return map[string]interface{}{"control_plugin_installed": false, "control_plugin_install_status": "install_failed", "control_plugin_install_error": err.Error()}
+		}
+		result := verifyAgentControlRuntimePlugin(agent)
+		result["control_plugin_install_status"] = "installed_not_verified"
+		if result["control_plugin_verified"] == true {
+			result["control_plugin_install_status"] = "installed_and_verified"
+		}
+		return result
+	}
 	result := map[string]interface{}{}
 	installer := agentControlPluginInstallerCommand(agent)
 	installTarget := agentControlPluginInstallTarget(agent)
@@ -4606,6 +4611,12 @@ func verifyAgentControlRuntimePlugin(agent AgentConfig) map[string]interface{} {
 		return result
 	}
 	path, err := resolveRuntimeExecutable(command)
+	var prefix []string
+	if spec, ok := packagedSidecar(agent); ok {
+		invocation, resolveErr := resolveAgentControlSidecarInvocation(spec)
+		path, prefix, err = invocation.bin, invocation.args, resolveErr
+	}
+
 	if err != nil && runtimeSessionSourceTypeForAgent(agent.Name) == hermesSourceType {
 		// pip installs into Hermes' virtualenv put the plugin's console script
 		// in <install-dir>/venv/bin, which is usually not on PATH. Check the
@@ -4648,7 +4659,7 @@ func verifyAgentControlRuntimePlugin(agent AgentConfig) map[string]interface{} {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, path, "verify", "--config", configPath).CombinedOutput()
+	output, err := exec.CommandContext(ctx, path, append(prefix, "verify", "--config", configPath)...).CombinedOutput()
 	if err != nil {
 		message := strings.TrimSpace(string(output))
 		if message == "" {

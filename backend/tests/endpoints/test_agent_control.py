@@ -3,6 +3,7 @@
 import json
 import logging
 import threading
+from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -20,6 +21,7 @@ from preloop.models.crud import (
 from preloop.api.endpoints.agent_control import agent_control_snapshot
 from preloop.schemas.agent_control import AgentControlSendMessageRequest
 from preloop.services.agent_control_presence import control_heartbeat_is_fresh
+from preloop.services.sidecar_versions import REQUIRED_SIDECAR_VERSIONS
 
 
 def _issue_runtime_token(client, *, session_source_id: str = "openclaw-live"):
@@ -426,7 +428,9 @@ def test_capabilities_envelope_verifies_pending_cli_control_config(
     with client.websocket_connect(
         f"/api/v1/agents/control/ws?token={token_body['token']}"
     ) as websocket:
-        assert websocket.receive_json()["type"] == "presence"
+        connected = websocket.receive_json()
+        assert connected["type"] == "presence"
+        assert "required_plugin_version" not in connected["payload"]
         websocket.send_json(
             {
                 "type": "presence",
@@ -558,6 +562,19 @@ def test_capabilities_envelope_creates_plugin_control_enrollment_without_cli(
         assert item["control_online"] is True
 
 
+def test_server_sidecar_floors_match_package_manifests() -> None:
+    """Keep both connection requirements in sync with the shipped plugins."""
+    root = Path(__file__).resolve().parents[3] / "runtime-plugins"
+    expected = {
+        runtime: json.loads((root / package / "package.json").read_text())["version"]
+        for runtime, package in (
+            ("claude_code", "claude-preloop"),
+            ("codex", "codex-preloop"),
+        )
+    }
+    assert REQUIRED_SIDECAR_VERSIONS == expected
+
+
 def test_capabilities_envelope_verifies_codex_agent(client, db_session, test_user):
     """A Codex sidecar announcing runtime codex marks control verified."""
     token_body = _issue_runtime_token_for(
@@ -580,7 +597,12 @@ def test_capabilities_envelope_verifies_codex_agent(client, db_session, test_use
     with client.websocket_connect(
         f"/api/v1/agents/control/ws?token={token_body['token']}"
     ) as websocket:
-        assert websocket.receive_json()["type"] == "presence"
+        connected = websocket.receive_json()
+        assert connected["type"] == "presence"
+        assert (
+            connected["payload"]["required_plugin_version"]
+            == REQUIRED_SIDECAR_VERSIONS["codex"]
+        )
         websocket.send_json(
             {
                 "type": "presence",

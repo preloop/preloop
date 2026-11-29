@@ -471,6 +471,9 @@ func TestStartClaudeSidecarProcessLogsLaunch(t *testing.T) {
 	testenv.SetTempHome(t)
 	pinClaudeNpmGlobalRoots(t, []string{t.TempDir()})
 
+	previousCLI := sidecarCLIExecutable
+	sidecarCLIExecutable = func() (string, error) { return resolveRuntimeExecutable("preloop-claude-plugin") }
+	t.Cleanup(func() { sidecarCLIExecutable = previousCLI })
 	if err := startClaudeSidecarProcess(); err != nil {
 		t.Fatal(err)
 	}

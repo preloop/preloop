@@ -44,6 +44,11 @@ class ResolvedModelRuntime:
     model_gateway_provider: Optional[str]
 
     model_api_protocol: str = "chat_completions"
+    #: The model row's own identifier and provider. A gateway run names the
+    #: model by its alias and the gateway adapter; these keep the row's
+    #: identity for lookups keyed by it, such as the context-window catalog.
+    model_upstream_identifier: Optional[str] = None
+    model_upstream_provider: Optional[str] = None
 
     def to_execution_context(
         self, gateway_token: Optional[str] = None
@@ -65,6 +70,8 @@ class ResolvedModelRuntime:
             "model_gateway_token": gateway_token,
             "model_gateway_model_alias": self.model_gateway_model_alias,
             "model_gateway_provider": self.model_gateway_provider,
+            "model_upstream_identifier": self.model_upstream_identifier,
+            "model_upstream_provider": self.model_upstream_provider,
         }
 
 
@@ -229,6 +236,8 @@ def _resolve_direct_ai_model_runtime(ai_model: AIModel) -> ResolvedModelRuntime:
         model_gateway_url=None,
         model_gateway_model_alias=None,
         model_gateway_provider=None,
+        model_upstream_identifier=ai_model.model_identifier,
+        model_upstream_provider=ai_model.provider_name,
     )
 
 
@@ -315,6 +324,8 @@ def resolve_ai_model_runtime(
             model_gateway_url=gateway_url,
             model_gateway_model_alias=gateway_model_alias,
             model_gateway_provider=gateway_provider,
+            model_upstream_identifier=ai_model.model_identifier,
+            model_upstream_provider=ai_model.provider_name,
         )
 
     return _resolve_direct_ai_model_runtime(ai_model)

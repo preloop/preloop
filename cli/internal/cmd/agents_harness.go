@@ -16,7 +16,9 @@ import (
 )
 
 const harnessPluginPackage = "@preloop-ai/harness-plugin"
-const harnessPluginSpec = harnessPluginPackage + "@0.1.0"
+
+var harnessPluginSpec = harnessPluginPackage + "@" + runtimePins[harnessPluginPackage]
+
 const harnessPatchMarker = "Managed by Preloop: Pi / DeepSeek Harness"
 
 func isExtensionHarness(agent AgentConfig) bool {

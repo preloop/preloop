@@ -586,3 +586,20 @@ and [message priority](https://platform.claude.com/docs/en/agent-sdk/typescript#
 Codex SDK 0.156.1 exposes repeated `Thread.run` calls rather than steering input.
 The separate [app-server API](https://developers.openai.com/codex/app-server/)
 exposes `turn/steer`; that does not change ownership of interactive terminals.
+
+## Sidecar updates
+
+The server advertises its release minimum for Claude and Codex in the initial
+WebSocket presence frame. Claude and Codex announce their loaded package
+path and the version from their installed npm manifest.
+The CLI stages a complete package before changing which version the next
+sidecar starts. A separate user-only maintenance socket allows one updater
+to hold admission closed while turns finish. Closing the connection cancels
+the drain. At zero active turns the sidecar checkpoints its owned SDK session
+IDs and working directories. The replacement process checks the control
+identity and restores those IDs before announcing capabilities. It resumes
+each SDK session on its next prompt.
+
+The service manager owns restarts on macOS and Linux. A service with an
+attached local launcher defers its update until the launcher closes.
+OpenCode and extension hosts load their updated packages at their next start.

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import fs from "node:fs/promises";
 import { WebSocketServer } from "ws";
@@ -27,8 +28,9 @@ test("announces capabilities before a blocked checkout scan", async (t) => {
     await connected;
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(frames[0]?.name, "capabilities");
-    const manifest = JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf8"));
+    const manifest = JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url)));
     assert.equal(frames[0].payload.version, manifest.version);
+    assert.equal(frames[0].payload.plugin_path, fileURLToPath(new URL("../dist/index.js", import.meta.url)));
     assert.equal(frames[0].payload.capabilities.followup_prompts, true);
   } finally {
     sidecar.stop();

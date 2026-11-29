@@ -85,13 +85,23 @@ func writeOpenCodeUserConfig(doc map[string]interface{}) error {
 	return writeJSONDocument(openCodeUserConfigPath(), doc)
 }
 
-func openCodePluginRegistered(doc map[string]interface{}) bool {
+func isOpenCodeRegistration(name string) bool {
+	name = strings.TrimSpace(name)
+	version, pinned := strings.CutPrefix(name, openCodePluginPackageName+"@")
+	return name == openCodePluginPackageName || (pinned && (validPluginVersion(version) || version == "latest")) || openCodeManagedVersion(name) != ""
+}
+
+func openCodeRegisteredSpec(doc map[string]interface{}) string {
 	for _, item := range asArrayValue(doc["plugin"]) {
-		if name, ok := item.(string); ok && strings.TrimSpace(name) == openCodePluginPackageName {
-			return true
+		if name, ok := item.(string); ok && isOpenCodeRegistration(name) {
+			return strings.TrimSpace(name)
 		}
 	}
-	return false
+	return ""
+}
+
+func openCodePluginRegistered(doc map[string]interface{}) bool {
+	return openCodeRegisteredSpec(doc) != ""
 }
 
 // ensureOpenCodePluginRegistered appends the plugin package to `plugin`,
@@ -115,7 +125,7 @@ func removeOpenCodePluginRegistration(doc map[string]interface{}) bool {
 	kept := make([]interface{}, 0, len(list))
 	changed := false
 	for _, item := range list {
-		if name, ok := item.(string); ok && strings.TrimSpace(name) == openCodePluginPackageName {
+		if name, ok := item.(string); ok && isOpenCodeRegistration(name) {
 			changed = true
 			continue
 		}

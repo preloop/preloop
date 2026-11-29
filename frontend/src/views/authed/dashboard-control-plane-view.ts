@@ -31,14 +31,20 @@ import {
   readStoredUsageRange,
 } from '../../components/usage-card';
 import '../../components/view-header.ts';
+import { EXCEPTION_OUTCOMES } from '../../utils/audit-exceptions';
+import '../../components/fleet-activity-card.ts';
+import '../../components/delivery-card.ts';
+import '../../components/compliance-card.ts';
+import { getOverviewPulse, type OverviewPulse } from '../../overview-pulse-api';
 import {
-  EXCEPTION_OUTCOMES,
-  exceptionEventHref,
-  exceptionReasonLabel,
-  exceptionReasonVariant,
-  exceptionRows,
-  exceptionsAuditHref,
-} from '../../utils/audit-exceptions';
+  buildComplianceChecks,
+  type CheckValue,
+} from '../../utils/overview-compliance';
+import { getExtensionStateCounts } from '../../compliance-api';
+import {
+  runnerPolicyRequest,
+  type RunnerCompliance,
+} from '../../api/runner-policy';
 import '../../components/relative-time-label.ts';
 import {
   AuthedElement,
@@ -62,6 +68,7 @@ import {
   type ToolSummary,
   getTrackers,
   getUsers,
+  getDiscoveryCandidates,
   getFeatures,
   getUserProfile,
   hasPermission,
@@ -145,6 +152,8 @@ import {
   type TimeRangeKey,
 } from '../../utils/time-range';
 import {
+  usagePeriodBounds,
+  usageSeriesGranularity,
   usageSeriesRequest,
   type UsageSeriesGranularity,
 } from '../../utils/usage-projection';
@@ -547,6 +556,20 @@ export class DashboardView extends AuthedElement {
   @state() private profileUserId = '';
 
   @state() private budgetPolicies: BudgetPolicy[] = [];
+  /**
+   * Fleet activity, Delivery and the period half of Compliance, for
+   * `pulseRange`. Null while the range on screen has not answered.
+   */
+  @state() private pulse: OverviewPulse | null = null;
+  @state() private pulseRange: TimeRangeKey | null = null;
+  @state() private pulseFailed = false;
+  @state() private fetchingPulse = false;
+  /** Compliance "now" counts; see `buildComplianceChecks`. */
+  @state() private unapprovedExtensions: CheckValue | undefined = null;
+  @state() private discoveredNotOnboarded: CheckValue | undefined = null;
+  @state() private outsideRequiredRunner: CheckValue | undefined = undefined;
+  @state() private runnerPolicyEnabled = false;
+  private featuresReady: Promise<unknown> = Promise.resolve();
   /**
    * Inputs for the hero "need attention" count and the side card, fetched
    * through the shared loader rather than reusing the cards' own data: the
@@ -1236,53 +1259,84 @@ export class DashboardView extends AuthedElement {
         gap: var(--sl-spacing-medium);
       }
 
-      .main-column,
-      .side-column {
+      /* Two stacks that top-align and never share a row: main (Gateway,
+         Inventory, Fleet activity) at 2fr and side (Next steps, Usage,
+         Delivery, Compliance) at 1fr, so a tall card on one side never
+         opens a gap on the other. The shell's .main-content is the only
+         scroller; nothing here scrolls inside itself. */
+      .overview-grid {
+        align-items: start;
+        display: grid;
         gap: var(--sl-spacing-medium);
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
       }
-      /* Keep Inventory mounted while its view changes. Reparenting it
-         dropped its map, requests, selection and fullscreen host. */
-      .column-layout.dashboard {
-        grid-template-columns: minmax(0, 1fr);
-      }
-      .dashboard > .main-column {
-        grid-column: 1;
-        grid-row: 1;
-      }
-      .dashboard > .inventory-stack {
-        grid-column: 1;
-        grid-row: 2;
+      .main-stack,
+      .side-stack {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-medium);
         min-width: 0;
       }
-      .dashboard > .side-column {
-        grid-column: 1;
-        grid-row: 3;
+      .slot {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-small);
+        min-width: 0;
       }
-      @media (min-width: 1200px) {
-        /* Inventory sits under the main column (Gateway, and Next steps
-           when shown). Row 1 is sized by that
-           column alone and row 2 takes what the spanning
-           side column needs beyond it. With two auto rows the long Activity
-           feed stretched row 1 (a gap above Inventory), and a full-width
-           Map row pushed Inventory below the whole side column. */
-        .column-layout.dashboard {
-          grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-          grid-template-rows: auto 1fr;
-          align-items: start;
-        }
-        .dashboard > .side-column {
-          grid-column: 2;
-          grid-row: 1 / span 2;
+      .slot:empty {
+        display: none;
+      }
+      .overview-grid > mcp-setup-dialog,
+      .overview-grid > budget-limits-dialog,
+      .overview-grid > preloop-invite-dialog {
+        position: absolute;
+      }
+      @media (max-width: 1199px) {
+        .overview-grid {
+          grid-template-columns: minmax(0, 1fr);
         }
       }
-
-      /* Usage and Activity sit beside the main column and scroll with it.
-         The shell's .main-content is the only page scroller. A sticky
-         viewport rail hid Activity under Usage and swallowed the wheel
-         that should move the page. The feed grows with its rows (thirty
-         in memory) so a wheel over the column reaches that same scroller. */
-      .column-layout.dashboard > .side-column > activity-feed {
-        --activity-feed-list-max-height: none;
+      /* A phone reads the summaries first (Fleet activity, Delivery, Usage,
+         Compliance, each opening in place), then Inventory, Gateway and
+         Next steps. The stacks dissolve so every card is one flex item; the
+         DOM does not move, so Inventory keeps its state across widths, and
+         reading-flow makes the keyboard follow the order on screen. */
+      @media (max-width: 768px) {
+        .overview-grid {
+          align-items: stretch;
+          display: flex;
+          flex-direction: column;
+          reading-flow: flex-visual;
+        }
+        .main-stack,
+        .side-stack {
+          display: contents;
+        }
+        .slot-fleet {
+          order: 1;
+        }
+        .slot-delivery {
+          order: 2;
+        }
+        .slot-usage {
+          order: 3;
+        }
+        .slot-compliance {
+          order: 4;
+        }
+        .slot-inventory {
+          order: 5;
+        }
+        .slot-gateway {
+          order: 6;
+        }
+        .slot-next {
+          order: 7;
+        }
+        /* The dialogs draw nothing in the flow; keep them out of the gaps. */
+        .overview-grid > :not(.main-stack):not(.side-stack) {
+          order: 8;
+        }
       }
 
       .summary-grid,
@@ -1693,6 +1747,7 @@ export class DashboardView extends AuthedElement {
       const res = await getFeatures();
       this.computeFeatureEnabled = !!res.features?.['compute'];
       this.userManagementEnabled = !!res.features?.['user_management'];
+      this.runnerPolicyEnabled = !!res.features?.['runner_requirement_policy'];
       this.edition = editionOf(res);
       return res;
     } catch {
@@ -2700,6 +2755,7 @@ export class DashboardView extends AuthedElement {
       const adminPromise = this.fetchAdminStatus();
       this.profileReady = adminPromise;
       const featuresPromise = this.fetchFeatures();
+      this.featuresReady = featuresPromise;
       if (!options.preserveLoadingState) {
         // The activity feed waits for this list instead of asking for its
         // own, so it starts as soon as the permission and the licence flag
@@ -2932,6 +2988,7 @@ export class DashboardView extends AuthedElement {
   ): Promise<void> {
     if (options.rangeChangeOnly) {
       await Promise.all([
+        this.loadPulse(),
         this.refreshGatewayInteractions(startDateStr),
         this.refreshUsageBreakdown(startDateStr, options.range),
         // The Audit trail line is per range, and the approvals it counts are
@@ -2948,6 +3005,8 @@ export class DashboardView extends AuthedElement {
       options.range
     );
     const secondaryPromise = this.fetchSecondaryDashboardData(startDateStr);
+    const pulsePromise = this.loadPulse();
+    const compliancePromise = this.loadCompliance();
 
     await Promise.all([inventoryPromise, breakdownPromise]);
     markOverviewTiming('overview-inventory-ready');
@@ -2958,9 +3017,99 @@ export class DashboardView extends AuthedElement {
     // Attention always uses its own rolling 30-day window. The Overview
     // "month" range is a calendar month, which is not the same 30 days.
     await this.refreshAttentionInputs();
-    await secondaryPromise;
+    await Promise.all([secondaryPromise, pulsePromise, compliancePromise]);
     this.scheduleCacheWrite();
     markOverviewTiming('overview-deferred-ready');
+  }
+
+  /**
+   * Fleet activity, Delivery and the period checks of Compliance for the
+   * page range, bucketed like the Usage chart: the same period bounds (a
+   * calendar range runs to the end of its period) and the same granularity.
+   * A range change clears the figures first, so a number from the last
+   * window never sits under the new label.
+   */
+  private async loadPulse(
+    range: TimeRangeKey = this.gatewayTimeRange
+  ): Promise<void> {
+    if (this.pulseRange !== range) this.pulse = null;
+    const now = new Date();
+    const bounds = usagePeriodBounds(range, now) ?? {
+      // "All time" has no period: the last year, by month.
+      start: new Date(now.getTime() - 365 * 24 * 3_600_000),
+      end: now,
+    };
+    const granularity =
+      normalizeTimeRangeKey(range) === 'all'
+        ? 'month'
+        : usageSeriesGranularity(range);
+    this.fetchingPulse = true;
+    try {
+      const pulse = await getOverviewPulse({
+        startDate: bounds.start.toISOString(),
+        endDate: bounds.end.toISOString(),
+        granularity,
+      });
+      if (!this.isConnected || range !== this.gatewayTimeRange) return;
+      this.pulse = pulse;
+      this.pulseRange = range;
+      this.pulseFailed = false;
+      markOverviewTiming('overview-pulse-ready');
+    } catch (error) {
+      if (range !== this.gatewayTimeRange) return;
+      console.warn('Overview pulse unavailable', error);
+      this.pulse = null;
+      this.pulseRange = range;
+      this.pulseFailed = true;
+    } finally {
+      if (range === this.gatewayTimeRange) this.fetchingPulse = false;
+    }
+  }
+
+  /**
+   * The Compliance card's "now" counts, from the routes Settings >
+   * Compliance and the Agents page already read. A read the viewer is not
+   * allowed to make leaves its check out (undefined); any other failure
+   * reports the check as unavailable rather than as a zero.
+   */
+  private async loadCompliance(): Promise<void> {
+    await Promise.all([
+      this.featuresReady.catch(() => undefined),
+      this.profileReady.catch(() => undefined),
+    ]);
+    const denied = (error: unknown) =>
+      error instanceof Error && /permission|403/i.test(error.message);
+    const [extensions, discovered, runner] = await Promise.allSettled([
+      getExtensionStateCounts(),
+      getDiscoveryCandidates(['new']),
+      this.runnerPolicyEnabled && this.canViewUsers
+        ? runnerPolicyRequest<RunnerCompliance>(
+            'runner-compliance?skip=0&limit=100'
+          )
+        : Promise.resolve(null),
+    ]);
+    if (!this.isConnected) return;
+    this.unapprovedExtensions =
+      extensions.status === 'fulfilled'
+        ? extensions.value.unapproved
+        : denied(extensions.reason)
+          ? undefined
+          : 'unavailable';
+    this.discoveredNotOnboarded =
+      discovered.status === 'fulfilled'
+        ? discovered.value.total
+        : denied(discovered.reason)
+          ? undefined
+          : 'unavailable';
+    this.outsideRequiredRunner =
+      runner.status === 'fulfilled'
+        ? runner.value
+          ? runner.value.members.reduce(
+              (sum, member) => sum + member.ungoverned_harnesses.length,
+              0
+            )
+          : undefined
+        : 'unavailable';
   }
 
   /**
@@ -4022,147 +4171,6 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
-  private renderGatewayFailuresCard() {
-    if (this.gatewayFailures.length === 0) {
-      return nothing;
-    }
-
-    return html`
-      <sl-card class="content-card">
-        <div class="card-header">
-          <div class="card-title">Gateway failures needing attention</div>
-          <a class="row-link" href="/console/cost/gateway"
-            >Open gateway activity</a
-          >
-        </div>
-        <div class="list">
-          ${repeat(
-            this.gatewayFailures.slice(0, 6),
-            (item) => item.api_usage_id,
-            (item) => html`
-              <div class="row">
-                <div class="row-main">
-                  <a
-                    class="row-link row-primary"
-                    href=${
-                      item.runtime_session_id
-                        ? `/console/runtime-sessions?sessionId=${item.runtime_session_id}`
-                        : '/console/cost/gateway'
-                    }
-                  >
-                    ${item.model_alias || item.provider_name || item.endpoint}
-                  </a>
-                  <sl-badge class="chip" pill variant="danger"
-                    >${item.status_code}</sl-badge
-                  >
-                </div>
-                <div class="row-meta">
-                  <span>
-                    ${
-                      item.runtime_principal_name ||
-                      this.getSessionDisplayTitle(item) ||
-                      item.endpoint
-                    }
-                  </span>
-                  <span>${this.formatRelativeTime(item.timestamp)}</span>
-                </div>
-              </div>
-            `
-          )}
-        </div>
-      </sl-card>
-    `;
-  }
-
-  /**
-   * Tool calls and model requests that failed or were blocked in the range.
-   * Each row names the agent, the tool or model, the reason and the error or
-   * rule, folds identical repeats into one row, and opens that event on the
-   * Audit page. The footer opens the Audit page on the same filters.
-   */
-  private renderAuditExceptionsCard() {
-    const rows = exceptionRows(this.auditGroups);
-    if (rows.length === 0) {
-      return nothing;
-    }
-    const startDate = this.getGatewayStartDate();
-    // The server count, unless it says less than the rows already show.
-    const listed = rows.reduce((sum, row) => sum + row.count, 0);
-    const total = Math.max(this.auditExceptionsTotal, listed);
-    const phrase = this.gatewayRangePhrase;
-
-    return html`
-      <sl-card class="content-card exceptions-card">
-        <div class="card-header">
-          <div class="card-title">
-            Failures and denials
-            <span class="exceptions-count">${this.formatNumber(total)}</span>
-          </div>
-        </div>
-        <div class="exceptions-subtitle">
-          Tool calls and model requests that failed or were blocked by a policy
-          or budget. ${phrase}.
-        </div>
-        <div class="list">
-          ${repeat(
-            rows.slice(0, 6),
-            (row) => row.group.primary_event.id,
-            (row) => html`
-              <div class="row exception-row">
-                <div class="row-main">
-                  <a
-                    class="row-link row-primary"
-                    href=${exceptionEventHref(row.group, startDate)}
-                    >${row.agent} · ${row.subject}</a
-                  >
-                  <span class="exception-badges">
-                    ${
-                      row.count > 1
-                        ? html`<span
-                            class="exception-repeat"
-                            title="${row.count} identical"
-                            >×${row.count}</span
-                          >`
-                        : nothing
-                    }
-                    <sl-badge
-                      class="chip"
-                      pill
-                      variant=${exceptionReasonVariant(row.reason)}
-                      >${exceptionReasonLabel(row.reason)}</sl-badge
-                    >
-                  </span>
-                </div>
-                <div class="row-meta">
-                  ${
-                    row.detail
-                      ? row.detail.length > 70
-                        ? html`<details class="exception-detail">
-                            <summary>${row.detail.slice(0, 68)}…</summary>
-                            <span>${row.detail}</span>
-                          </details>`
-                        : html`<span class="exception-detail"
-                            >${row.detail}</span
-                          >`
-                      : html`<span></span>`
-                  }
-                  <span class="exception-time">
-                    ${this.formatRelativeTime(row.group.primary_event.timestamp)}
-                  </span>
-                </div>
-              </div>
-            `
-          )}
-        </div>
-        <div class="exceptions-footer">
-          <a class="row-link" href=${exceptionsAuditHref(startDate)}
-            >See all in Audit</a
-          >
-        </div>
-      </sl-card>
-    `;
-  }
-
   /**
    * One amber line across the top of the page, above everything else, or
    * nothing at all. The side card it replaces competed with Usage for the
@@ -4945,21 +4953,111 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
-  /** What just happened, live, with the audit page one click away. */
-  private renderActivityFeed() {
+  /** "Nov 1": the Audit page's day filter for the page range. */
+  private get auditStartDay(): string | null {
+    const start = new Date(this.getGatewayStartDate());
+    if (Number.isNaN(start.getTime())) return null;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}`;
+  }
+
+  /**
+   * The window the pulse covers, in words. "All time" has no period, so the
+   * pulse reads the last twelve months and says so.
+   */
+  private get pulseRangePhrase(): string {
+    return normalizeTimeRangeKey(this.gatewayTimeRange) === 'all'
+      ? 'in the last 12 months'
+      : this.gatewayRangePhrase.toLowerCase();
+  }
+
+  /** The pulse on screen, only when it belongs to the range on screen. */
+  private get currentPulse(): OverviewPulse | null {
+    return this.pulseRange === this.gatewayTimeRange ? this.pulse : null;
+  }
+
+  /**
+   * How active the fleet is and how much of it fails: the histogram over
+   * the page range, then the live feed as a bounded preview.
+   */
+  private renderFleetActivity() {
     return html`
-      <activity-feed
-        .parallelHistory=${true}
-        .flows=${this.flows}
-        .agents=${this.managedAgents}
-        .executions=${this.flowExecutions}
-        .budgetPolicies=${this.budgetPolicies}
-        .users=${this.accountUsers}
+      <fleet-activity-card
+        .pulse=${this.currentPulse}
+        ?loading=${this.fetchingPulse}
+        ?failed=${this.pulseFailed && this.pulseRange === this.gatewayTimeRange}
+        .rangePhrase=${this.pulseRangePhrase}
+        .startDate=${this.getGatewayStartDate()}
+        .feedContext=${{
+          flows: this.flows,
+          agents: this.managedAgents,
+          executions: this.flowExecutions,
+          budgetPolicies: this.budgetPolicies,
+          users: this.accountUsers,
+        }}
         ?usersFromHost=${
           !this.profileResolved || !this.featuresResolved || this.fetchesUsers
         }
         @open-budget-limits=${() => (this.showBudgetDialog = true)}
-      ></activity-feed>
+      ></fleet-activity-card>
+    `;
+  }
+
+  /** How much work the fleet delivered in the page range. */
+  private renderDelivery() {
+    return html`
+      <delivery-card
+        .pulse=${this.currentPulse}
+        ?loading=${this.fetchingPulse}
+        ?failed=${this.pulseFailed && this.pulseRange === this.gatewayTimeRange}
+        .rangePhrase=${this.pulseRangePhrase}
+        ?hasSource=${
+          this.trackers.length > 0 ||
+          this.totalAgentsCount > 0 ||
+          this.totalFlowsCount > 0
+        }
+      ></delivery-card>
+    `;
+  }
+
+  /** Whether the fleet keeps to the account's standards, now and in range. */
+  private renderCompliance() {
+    const pulse = this.currentPulse;
+    const failed =
+      this.pulseFailed && this.pulseRange === this.gatewayTimeRange;
+    const period = (value: number | undefined): CheckValue =>
+      failed ? 'unavailable' : pulse ? (value ?? 0) : null;
+    const checks = buildComplianceChecks({
+      discoveredNotOnboarded: this.discoveredNotOnboarded ?? null,
+      unapprovedExtensions: this.unapprovedExtensions ?? null,
+      outsideRequiredRunner: this.outsideRequiredRunner,
+      budgetPolicies: this.fetchingBudget ? null : this.budgetPolicies,
+      // A failed read is not a clean result.
+      budgetFailed: this.unansweredInputs.has('budget'),
+      redactions: period(pulse?.governance?.redactions),
+      policyBlocks: period(pulse?.governance?.policy_blocks),
+      startDay: this.auditStartDay,
+    }).filter(
+      (check) =>
+        !(
+          (check.id === 'not-onboarded' &&
+            this.discoveredNotOnboarded === undefined) ||
+          (check.id === 'unapproved-extensions' &&
+            this.unapprovedExtensions === undefined)
+        )
+    );
+    return html`
+      <compliance-card
+        .checks=${checks}
+        .policiesConfigured=${
+          this.fetchingTools || this.unansweredInputs.has('tools')
+            ? null
+            : this.hasToolPolicy
+        }
+        ?oss=${this.edition === 'oss'}
+        .rangePhrase=${this.pulseRangePhrase}
+        @open-budget-limits=${() => (this.showBudgetDialog = true)}
+      ></compliance-card>
     `;
   }
 
@@ -5013,18 +5111,19 @@ export class DashboardView extends AuthedElement {
         ${this.renderAttentionStrip()} ${this.renderWelcomeCard()}
       </div>
 
-      <div class="column-layout dashboard extra-wide">
-        <div class="main-column">
-          <div class="dashboard-stack">
-            ${this.renderGatewayCard()} ${this.renderNextStepsCard()}
+      <div class="overview-grid extra-wide">
+        <div class="main-stack">
+          <div class="slot slot-gateway">${this.renderGatewayCard()}</div>
+          <div class="slot slot-inventory">${this.renderInventoryCard()}</div>
+          <div class="slot slot-fleet">
+            ${this.renderFleetActivity()}${this.renderAuditTrail()}
           </div>
         </div>
-
-        <div class="side-column">
-          ${this.renderUsageCard()} ${this.renderActivityFeed()}
-        </div>
-        <div class="dashboard-stack inventory-stack">
-          ${this.renderInventoryStack()}
+        <div class="side-stack">
+          <div class="slot slot-next">${this.renderNextStepsCard()}</div>
+          <div class="slot slot-usage">${this.renderUsageCard()}</div>
+          <div class="slot slot-delivery">${this.renderDelivery()}</div>
+          <div class="slot slot-compliance">${this.renderCompliance()}</div>
         </div>
         <mcp-setup-dialog
           ?open=${this.showSetupDialog}
@@ -5042,21 +5141,6 @@ export class DashboardView extends AuthedElement {
             this.isInviteDialogOpen = false;
           }}
         ></preloop-invite-dialog>
-      </div>
-    `;
-  }
-
-  /**
-   * The Inventory, the audit trail line and the two exception cards, under
-   * the main column and beside Usage and Activity.
-   */
-  private renderInventoryStack() {
-    return html`
-      ${this.renderInventoryCard()} ${this.renderAuditTrail()}
-      <div
-        style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--sl-spacing-medium);"
-      >
-        ${this.renderGatewayFailuresCard()} ${this.renderAuditExceptionsCard()}
       </div>
     `;
   }

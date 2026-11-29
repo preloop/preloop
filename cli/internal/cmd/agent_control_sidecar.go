@@ -96,6 +96,7 @@ func (spec agentControlSidecarSpec) systemdUnit() string {
 // minimal PATH that usually lacks node, and they discard output unless a log
 // file is named.
 type agentControlSidecarServiceEnv struct {
+	PluginEntry string
 	// Path is the PATH the service runs with. Empty leaves it unset.
 	Path string
 	// LogPath receives stdout and stderr. Empty leaves output unredirected.
@@ -246,22 +247,26 @@ func agentControlSidecarServicePath(spec agentControlSidecarSpec, shellPath stri
 func agentControlSidecarServiceEnvFor(spec agentControlSidecarSpec) agentControlSidecarServiceEnv {
 	home, _ := os.UserHomeDir()
 	return agentControlSidecarServiceEnv{
-		Path:    agentControlSidecarServicePath(spec, os.Getenv("PATH")),
-		LogPath: spec.logPath(),
-		Home:    home,
+		PluginEntry: servicePluginEntry(spec),
+		Path:        agentControlSidecarServicePath(spec, os.Getenv("PATH")),
+		LogPath:     spec.logPath(),
+		Home:        home,
 	}
 }
 
 func renderAgentControlSidecarLaunchd(spec agentControlSidecarSpec, bin string, env agentControlSidecarServiceEnv) string {
 	escaped := xmlEscapeAttr(bin)
 	var extra strings.Builder
-	if env.Path != "" || env.Home != "" {
+	if env.Path != "" || env.Home != "" || env.PluginEntry != "" {
 		extra.WriteString("  <key>EnvironmentVariables</key>\n  <dict>")
 		if env.Home != "" {
 			fmt.Fprintf(&extra, "<key>HOME</key><string>%s</string>", xmlEscapeAttr(env.Home))
 		}
 		if env.Path != "" {
 			fmt.Fprintf(&extra, "<key>PATH</key><string>%s</string>", xmlEscapeAttr(env.Path))
+		}
+		if env.PluginEntry != "" {
+			fmt.Fprintf(&extra, "<key>%s</key><string>%s</string>", sidecarEntryEnv, xmlEscapeAttr(env.PluginEntry))
 		}
 		extra.WriteString("</dict>\n")
 	}
@@ -293,6 +298,9 @@ func systemdQuote(value string) string {
 func renderAgentControlSidecarSystemd(spec agentControlSidecarSpec, bin string, env agentControlSidecarServiceEnv) string {
 	quoted, _ := json.Marshal(bin)
 	var extra strings.Builder
+	if env.PluginEntry != "" {
+		fmt.Fprintf(&extra, "Environment=%s\n", systemdQuote(sidecarEntryEnv+"="+env.PluginEntry))
+	}
 	if env.Home != "" {
 		fmt.Fprintf(&extra, "Environment=%s\n", systemdQuote("HOME="+env.Home))
 	}
@@ -332,13 +340,18 @@ func ensureAgentControlSidecarRunning(spec agentControlSidecarSpec, out io.Write
 	return startAgentControlSidecarProcess(spec)
 }
 
+var sidecarCLIExecutable = os.Executable
+
 func startAgentControlSidecarProcess(spec agentControlSidecarSpec) error {
 	invocation, err := resolveAgentControlSidecarInvocation(spec)
 	if err != nil {
 		return err
 	}
-	configPath := spec.ConfigPath()
-	cmd := exec.Command(invocation.bin, append(invocation.args, "run", "--config", configPath)...)
+	cli, err := sidecarCLIExecutable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(cli, spec.Command, "sidecar", "run")
 	cmd.SysProcAttr = claudeSidecarSysProcAttr()
 	logDir := filepath.Dir(spec.logPath())
 	_ = os.MkdirAll(logDir, 0o700)
@@ -352,7 +365,7 @@ func startAgentControlSidecarProcess(spec agentControlSidecarSpec) error {
 		time.Now().Format(time.RFC3339),
 		spec.LaunchPhrase,
 		invocation.bin,
-		strings.Join(append(invocation.args, "run", "--config", configPath), " "),
+		strings.Join(append(invocation.args, "run", "--config", spec.ConfigPath()), " "),
 	)
 	cmd.Stdout = stdout
 	cmd.Stderr = stdout
@@ -368,6 +381,27 @@ func startAgentControlSidecarProcess(spec agentControlSidecarSpec) error {
 }
 
 func resolveAgentControlSidecarInvocation(spec agentControlSidecarSpec) (claudeSidecarInvocation, error) {
+	pkg, err := managedRuntimePackage(spec.Command, spec.PackageName)
+	if err != nil {
+		return claudeSidecarInvocation{}, err
+	}
+	if pinned := os.Getenv(sidecarEntryEnv); pinned != "" {
+		if pinned != servicePluginEntry(spec) {
+			return claudeSidecarInvocation{}, fmt.Errorf("unexpected service plugin entry; run preloop update")
+		}
+		if _, err := os.Stat(pinned); err != nil {
+			return claudeSidecarInvocation{}, fmt.Errorf("service plugin entry missing: run preloop update")
+		}
+		node, err := resolveRuntimeExecutable("node")
+		return claudeSidecarInvocation{bin: node, args: []string{pinned}}, err
+	}
+	if pkg.version != "" {
+		node, err := resolveRuntimeExecutable("node")
+		if err != nil {
+			return claudeSidecarInvocation{}, err
+		}
+		return claudeSidecarInvocation{bin: node, args: []string{filepath.Join(pkg.dir, "dist", "index.js")}}, nil
+	}
 	if bin, err := resolveRuntimeExecutable(spec.BinName); err == nil {
 		return claudeSidecarInvocation{bin: bin}, nil
 	}
@@ -474,6 +508,11 @@ func installAgentControlSidecarService(spec agentControlSidecarSpec, out io.Writ
 	self, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		if _, _, err := prepareSidecar(context.Background(), spec, runtimePins[spec.PackageName], true); err != nil {
+			return err
+		}
 	}
 	switch runtime.GOOS {
 	case "darwin":
@@ -588,6 +627,32 @@ func removeAgentControlSidecarService(spec agentControlSidecarSpec) error {
 }
 
 func runAgentControlSidecarStatus(spec agentControlSidecarSpec, cmd *cobra.Command, _ []string) error {
+	pkg, err := managedRuntimePackage(spec.Command, spec.PackageName)
+	if err != nil {
+		return err
+	}
+	globals, err := globalSidecarPackages(spec)
+	if err != nil {
+		return err
+	}
+	if pkg.version == "" && len(globals) > 0 {
+		pkg = globals[0]
+	}
+	for _, other := range globals {
+		if other.dir != pkg.dir {
+			fmt.Fprintf(cmd.OutOrStdout(), "alternate npm install: %s at %s\n", other.version, other.dir)
+		}
+	}
+	entry := "missing"
+	if pkg.dir != "" {
+		entry = filepath.Join(pkg.dir, "dist", "index.js")
+	}
+	installed := pkg.version
+	if installed == "" {
+		installed = "missing"
+	}
+	state, _ := sidecarServiceState(spec)
+	fmt.Fprintf(cmd.OutOrStdout(), "plugin: installed %s, required %s\nplugin path: %s\nservice state: %s\n", installed, runtimePins[spec.PackageName], entry, state)
 	path := spec.launchdPath()
 	if runtime.GOOS == "linux" {
 		path = spec.systemdPath()
@@ -597,9 +662,16 @@ func runAgentControlSidecarStatus(spec agentControlSidecarSpec, cmd *cobra.Comma
 	} else {
 		fmt.Fprintln(cmd.OutOrStdout(), "install: missing")
 	}
-	if conn, err := net.DialTimeout("unix", spec.socketPath(), 200*time.Millisecond); err == nil {
-		_ = conn.Close()
-		fmt.Fprintln(cmd.OutOrStdout(), "socket: listening")
+	// Connecting to the legacy socket would evict the current launcher.
+	if c, err := dialMaintenance(spec); err == nil {
+		defer c.Close()
+		s, e := c.request("status")
+		if e != nil {
+			return e
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "running plugin: %s (%d active turns)\nrunning path: %s\nsocket: listening\n", s.Version, *s.Active, s.Path)
+	} else if info, err := os.Stat(spec.socketPath()); err == nil && info.Mode()&os.ModeSocket != 0 {
+		fmt.Fprintln(cmd.OutOrStdout(), "socket: present (legacy or inactive)")
 	} else {
 		fmt.Fprintln(cmd.OutOrStdout(), "socket: down")
 		if line := agentControlSidecarServiceExitStatus(spec); line != "" {
@@ -620,7 +692,7 @@ var agentControlSidecarServiceManagerOutput = func(spec agentControlSidecarSpec)
 	case "linux":
 		out, err := exec.Command(
 			"systemctl", "--user", "show", spec.systemdUnit(),
-			"--property=ExecMainStatus,ActiveState",
+			"--property=ExecMainStatus,ActiveState,MainPID",
 		).Output()
 		return string(out), err
 	default:
@@ -672,14 +744,29 @@ func launchdExitStatusText(raw string) string {
 }
 
 func runAgentControlSidecarForeground(spec agentControlSidecarSpec, cmd *cobra.Command, _ []string) error {
-	invocation, err := resolveAgentControlSidecarInvocation(spec)
-	if err != nil {
-		return err
+	autoPrepareSidecar(cmd.Context(), spec, cmd.ErrOrStderr())
+	for {
+		invocation, err := resolveAgentControlSidecarInvocation(spec)
+		if err != nil {
+			return err
+		}
+		child := exec.Command(invocation.bin, append(invocation.args, "run", "--config", spec.ConfigPath())...)
+		if cli, err := os.Executable(); err == nil {
+			child.Env = append(os.Environ(), "PRELOOP_SIDECAR_CLI="+cli)
+		}
+		child.Stdout = cmd.OutOrStdout()
+		child.Stderr = cmd.ErrOrStderr()
+		err = child.Run()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 75 {
+			return err
+		}
+		if _, pid := sidecarServiceState(spec); pid == os.Getpid() {
+			// KeepAlive and Restart=always relaunch the service after a handoff.
+			return nil
+		}
 	}
-	child := exec.Command(invocation.bin, append(invocation.args, "run", "--config", spec.ConfigPath())...)
-	child.Stdout = cmd.OutOrStdout()
-	child.Stderr = cmd.ErrOrStderr()
-	return child.Run()
+
 }
 
 func writeAgentControlSidecarLaunchd(spec agentControlSidecarSpec, bin string, out io.Writer) error {

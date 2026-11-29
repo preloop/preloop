@@ -427,6 +427,48 @@ func TestOffboardCredentialAtomicRenameFailurePreservesDestination(t *testing.T)
 	}
 }
 
+func TestNormalizeClaudeKeychainOutput(t *testing.T) {
+	const document = `{"label":"café"}`
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"plain JSON", document, document},
+		{"hex JSON object", fmt.Sprintf("%x", document), document},
+		{"plain text", "example", "example"},
+		{"hex non-object JSON", "5b5d", "5b5d"},
+		{"hex incomplete object", "7b", "7b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if normalizeClaudeKeychainOutput(tc.input) != tc.want {
+				t.Fatal("unexpected Keychain output normalization")
+			}
+		})
+	}
+}
+
+func TestClaudeKeychainReadersHandleSecurityOutput(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS Keychain reader")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "security"), []byte("#!/bin/sh\nprintf '%s\\n' \"$TEST_KEYCHAIN_OUTPUT\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const login = `{"claudeAiOauth":{"accessToken":"sk-ant-oat-example","refreshToken":"test","expiresAt":12345},"label":"café"}`
+	for _, output := range []string{login, fmt.Sprintf("%x", login)} {
+		t.Setenv("TEST_KEYCHAIN_OUTPUT", output)
+		credential, _ := resolveClaudeKeychainOAuthCredential()
+		if credential == nil || credential.RefreshToken != "test" {
+			t.Fatal("reconnect did not recognize the Keychain login")
+		}
+		blob, err := readClaudeKeychainBlobForSync()
+		if err != nil || blob != login {
+			t.Fatal("sync did not receive the original login JSON")
+		}
+	}
+}
+
 func TestClaudeOffboardKeychainUpdatesExistingAccount(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("synthetic security shell fixture")

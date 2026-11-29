@@ -710,7 +710,10 @@ describe('console route transitions', () => {
 
     const view = deepest() as HTMLElement;
     const feed = () =>
-      view.shadowRoot?.querySelector('activity-feed') as HTMLElement | null;
+      (view.shadowRoot
+        ?.querySelector('fleet-activity-card')
+        ?.shadowRoot?.querySelector('activity-feed') ??
+        null) as HTMLElement | null;
     await waitUntil(() => Boolean(feed()), 'the Overview renders a feed', {
       timeout: 10000,
     });

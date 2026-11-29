@@ -803,3 +803,21 @@ test("an owned follow-up leaves an unrelated local launcher alone", async () => 
     assert.equal(sidecar.launcher.lastSessionId, "other-conversation");
   } finally { sidecar.stop(); }
 });
+
+test("a handed-over thread resumes in its previous directory", async () => {
+  const { sidecar, state } = makeSidecar();
+  const { SessionManager } = await import("../dist/sessions.js");
+  sidecar.sessions = new SessionManager(baseConfig, sidecar.clientFactory);
+  sidecar.sessions.restored.set("other-session", null);
+  assert.equal(await sidecar.sessions.release(), undefined);
+  assert.equal(sidecar.sessions.restored.has("other-session"), true);
+  assert.equal(await sidecar.sessions.release("other-session"), "other-session");
+  sidecar.sessions.restored.set("thread-1", "/previous-workspace");
+  assert.deepEqual(sidecar.reachableSessionIds(), ["thread-1"]);
+  await sidecar.dispatch({type: "command", name: "send_message",
+    payload: {text: "follow up", session_source_id: "thread-1"}});
+  assert.equal(state.starts.length, 0);
+  assert.equal(state.resumes[0].id, "thread-1");
+  assert.equal(state.resumes[0].options.workingDirectory, "/previous-workspace");
+  sidecar.stop();
+});

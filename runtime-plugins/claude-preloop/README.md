@@ -130,11 +130,14 @@ duration, outcome, and the Claude Code binary and version it ran.
 ## Usage
 
 ```bash
-npm install -g @preloop-ai/claude-plugin
-preloop-claude-plugin verify            # check the config
-preloop-claude-plugin run               # start the sidecar
-preloop-claude-plugin run --config /path/to/preloop-control.json
+preloop agents onboard "Claude Code"
+preloop claude sidecar enable
+preloop update
+preloop claude sidecar status
 ```
+
+The service uses an absolute plugin entry under `~/.preloop/runtime-plugins/`.
+The status command reports the loaded plugin version and path.
 
 ## Development
 

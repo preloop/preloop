@@ -660,6 +660,17 @@ def _is_command_history_session(agent: Any, session: Any) -> bool:
     )
 
 
+ENDED_SUBAGENT_REASON = "This subagent has ended. Open its parent session to continue."
+
+
+def is_ended_subagent(session: models.RuntimeSession) -> bool:
+    """Identify completed children even if their parent row has been deleted."""
+    return getattr(session, "ended_at", None) is not None and bool(
+        getattr(session, "parent_session_id", None)
+        or getattr(session, "subagent_role", None)
+    )
+
+
 def resume_command(session: Any) -> Optional[str]:
     """Exact shell command when the launch directory and harness id are known."""
     directory = getattr(session, "start_directory", None)
@@ -901,16 +912,8 @@ def resolve_session_control_mode(
         control_heartbeat_is_fresh,
     )
 
-    if (
-        session.ended_at is not None
-        and session.session_source_type in {"claude_code", "codex"}
-        and getattr(session, "parent_session_id", None)
-    ):
-        return SessionControlMode(
-            "note",
-            "session_ended",
-            "This subagent has ended. Open its parent session to continue.",
-        )
+    if is_ended_subagent(session):
+        return SessionControlMode("note", "session_ended", ENDED_SUBAGENT_REASON)
     if session.ended_at is not None and session.session_source_type not in {
         "claude_code",
         "codex",

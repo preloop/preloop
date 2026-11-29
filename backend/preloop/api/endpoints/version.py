@@ -19,6 +19,7 @@ from preloop.api.auth import get_current_active_user, get_current_user
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models.models import User
 from preloop.schemas.version import ClientVersionInfo, VersionInfo, VersionStatus
+from preloop.services.cli_releases import cli_release_version
 from preloop.services.instance_service import (
     get_local_update_status,
     is_telemetry_disabled,
@@ -96,6 +97,8 @@ def _log_cli_activity(
 @router.get("/version", response_model=VersionInfo)
 async def get_version_info(
     request: Request,
+    pre: bool = False,
+    version: str = "",
     x_client_version: Annotated[Optional[str], Header(alias="X-Client-Version")] = None,
     x_client_organization: Annotated[
         Optional[str], Header(alias="X-Client-Organization")
@@ -106,7 +109,7 @@ async def get_version_info(
     ] = None,
     db: Session = Depends(get_db_session),  # Use synchronous Session type hint
     # Removed token dependency: token: Optional[str] = Depends(oauth2_scheme),
-):
+) -> VersionInfo:
     """
     Returns the server version information and logs the client version.
 
@@ -176,7 +179,7 @@ async def get_version_info(
         server_version=SERVER_VERSION,
         min_client_version=MIN_CLIENT_VERSION,
         max_client_version=MAX_CLIENT_VERSION,
-        latest_version=update_status.get("latest_version") or SERVER_VERSION,
+        latest_version=await cli_release_version(pre=pre, version=version),
         min_version=MIN_CLIENT_VERSION,
         download_url="https://preloop.ai/install/cli",
         update_available=bool(update_status.get("update_available")),

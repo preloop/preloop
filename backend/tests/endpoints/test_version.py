@@ -1,11 +1,22 @@
 """Tests for version API endpoint."""
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlparse
 
+import httpx
 import pytest
 
 from fastapi.testclient import TestClient
+
+
+@pytest.fixture(autouse=True)
+def published_cli(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Keep release discovery offline and independent of instance update state."""
+    from preloop.api.endpoints import version
+
+    lookup = AsyncMock(return_value="1.0.2")
+    monkeypatch.setattr(version, "cli_release_version", lookup)
+    return lookup
 
 
 class TestVersionEndpoint:
@@ -101,7 +112,7 @@ class TestVersionEndpoint:
         response = client.get("/api/v1/version")
         assert response.status_code == 200
         data = response.json()
-        assert data["latest_version"] == data["server_version"]
+        assert data["latest_version"] == "1.0.2"
         assert data["min_version"] == data["min_client_version"]
         assert data["download_url"].startswith("https://")
 
@@ -211,7 +222,7 @@ class TestVersionUpdateFields:
         assert ios_host == "apps.apple.com"
         assert android_host == "play.google.com"
 
-    def test_latest_version_reflects_persisted_check(
+    def test_cli_version_is_independent_of_instance_check(
         self, client: TestClient, monkeypatch
     ):
         from preloop.api.endpoints import version as version_module
@@ -229,7 +240,7 @@ class TestVersionUpdateFields:
         )
         data = client.get("/api/v1/version").json()
         assert data["update_available"] is True
-        assert data["latest_version"] == "9.9.9"
+        assert data["latest_version"] == "1.0.2"
 
 
 class TestVersionStatusEndpoint:
@@ -336,3 +347,118 @@ class TestVersionStatusEndpoint:
         result = asyncio.run(version_module.get_version_status(current_user=superuser))
         assert result.update_available is False
         assert result.telemetry_enabled is False
+
+
+@pytest.fixture
+def legacy_catalog(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Exercise both old-client routes against the same offline GitHub catalog."""
+    from preloop.api.endpoints import version
+    from preloop.services import cli_releases
+    from tests.services.test_cli_releases import ASSETS, release
+
+    response = httpx.Response(
+        200,
+        json=[
+            release("v2.0.0-rc.1", assets=ASSETS[1:]),
+            release("v1.2.0b2"),
+            release("v1.1.0-rc.5"),
+            release("v1.0.2"),
+        ],
+        request=httpx.Request("GET", "https://api.github.com"),
+    )
+    get = AsyncMock(return_value=response)
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(cli_releases, "_expires_at", 0)
+    monkeypatch.setattr(cli_releases, "_catalog", ())
+    monkeypatch.setattr(version, "SERVER_VERSION", "2.0.0-rc.1")
+    monkeypatch.setattr(
+        version, "cli_release_version", cli_releases.cli_release_version
+    )
+
+    return get
+
+
+@pytest.mark.parametrize(("offline", "expected"), [(False, "1.1.0-rc.5"), (True, "")])
+def test_legacy_tracker_selects_cli_offer(
+    legacy_catalog: AsyncMock, offline: bool, expected: str
+) -> None:
+    """The v0.16 check-in offers only verified releases, even on lookup failure."""
+    from fastapi import Request
+    from preloop.api.app import create_app
+
+    if offline:
+        legacy_catalog.side_effect = httpx.ConnectError("unavailable")
+    app = create_app()
+
+    @app.post("/api/v1/cli/version-check")
+    async def tracker(request: Request) -> dict[str, str]:
+        data = await request.json()
+        return {"latest_version": "1.2.0b2", "client": data["version"]}
+
+    response = TestClient(app).post(
+        "/api/v1/cli/version-check",
+        json={"version": "0.16.0", "os": "darwin", "arch": "arm64"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"latest_version": expected, "client": "0.16.0"}
+    assert int(response.headers["content-length"]) == len(response.content)
+
+
+@pytest.mark.usefixtures("legacy_catalog")
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("", "1.1.0-rc.5"),
+        ("?pre=true", "1.2.0b2"),
+        ("?version=v1.2.0b2", "1.2.0b2"),
+        ("?version=2.0.0-rc.1", ""),
+    ],
+)
+def test_legacy_get_selects_only_published_updates(
+    client: TestClient, query: str, expected: str
+) -> None:
+    """The GET fallback reports the running server and CLI offer independently."""
+    result = client.get(
+        "/api/v1/version" + query, headers={"X-Client-Version": "0.16.0"}
+    )
+    assert result.status_code == 200
+    assert result.json()["server_version"] == "2.0.0-rc.1"
+    assert result.json()["latest_version"] == expected
+
+
+def test_legacy_get_on_lookup_failure(
+    client: TestClient, legacy_catalog: AsyncMock
+) -> None:
+    """An unavailable release catalog leaves the CLI offer empty on the GET path."""
+    legacy_catalog.side_effect = httpx.ConnectError("unavailable")
+    response = client.get("/api/v1/version", headers={"X-Client-Version": "0.16.0"})
+    assert response.status_code == 200
+    assert response.json()["server_version"] == "2.0.0-rc.1"
+    assert response.json()["latest_version"] == ""
+
+
+@pytest.mark.parametrize("body", [b"", b"invalid", b"[]", b"null", b"\xff"])
+def test_malformed_tracker_success_returns_empty_offer(
+    monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    """A bad tracker success body cannot break the check-in or advertise an update."""
+    from fastapi import FastAPI, Response
+    from preloop.api.middleware.cli_checkin import CliCheckinReleaseMiddleware
+
+    app = FastAPI()
+    app.add_middleware(CliCheckinReleaseMiddleware)
+    lookup = AsyncMock()
+    monkeypatch.setattr(
+        "preloop.api.middleware.cli_checkin.cli_release_version", lookup
+    )
+
+    @app.post("/api/v1/cli/version-check")
+    def tracker() -> Response:
+        return Response(body, media_type="text/plain")
+
+    response = TestClient(app).post("/api/v1/cli/version-check")
+    assert response.status_code == 200
+    assert response.json() == {"latest_version": ""}
+    assert response.headers["content-type"] == "application/json"
+    assert int(response.headers["content-length"]) == len(response.content)
+    lookup.assert_not_awaited()

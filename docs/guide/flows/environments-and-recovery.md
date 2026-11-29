@@ -356,6 +356,35 @@ runner without the workspace it was told to resume, the runner refuses it
 unpublished work; the local `.expired` tombstone distinguishes retention or
 quota loss from a wrong host.
 
+## Republishing a refused push
+
+When the agent commits a change and the code host then refuses the push, the
+execution fails with category `publication_failed` and a message that starts
+`Publication failed:` and names the cause. The most common one on GitHub is a
+change under `.github/workflows/` pushed with a GitHub App installation that
+lacks the **Workflows: Read and write** permission (or a token without the
+`workflow` scope). Grant the permission in the App's settings and have an
+organization owner accept the updated permissions on the installation.
+
+Preloop also checks this before a run starts: when a GitHub repository's App
+installation does not grant `workflows: write`, the agent's prompt tells it not
+to change `.github/workflows/` and to describe any needed workflow edit
+instead, so the rest of the change can still be published.
+
+The refused commit is not lost. Before pushing, the publication step writes
+`branch.bundle` (the commits since the base branch) and `branch.patch` to the
+execution's evidence pack. To republish it, download the pack from the
+execution page (the evidence download, `evidence-<execution_id>.tar.gz`),
+extract it, and from a clone of the repository:
+
+```bash
+git fetch /path/to/extracted/branch.bundle HEAD:preloop/republish
+git push origin preloop/republish   # with a credential that may push workflows
+```
+
+`git am branch.patch` on a fresh branch works as well. Then open the
+pull request, or rerun the flow once the permission is in place.
+
 ## Validation
 
 The repository includes archive security, tenant/thread isolation, encrypted

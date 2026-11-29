@@ -95,3 +95,6 @@ cli/cmd/preloop/rsrc_windows_*.syso
 # Generated SBOMs (scripts/generate_sbom.sh); published as release assets
 /sbom/
 .ci-import-graph.json
+
+cli/internal/cmd/runtime-packages/*.tgz
+runtime-plugins/*-preloop/src/maintenance.generated.ts

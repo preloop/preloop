@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/preloop/preloop/cli/internal/config"
+	"github.com/preloop/preloop/cli/internal/telemetry"
 	"github.com/preloop/preloop/cli/internal/version"
 )
 
@@ -22,21 +23,28 @@ var updateCmd = &cobra.Command{
 	Long: `Download the matching GitHub release asset for this OS/architecture
 and replace the current binary in place.
 
+Updates include published release candidates and other downloadable releases by
+default. Use --pre to include alpha and beta releases, or --version to select
+an exact published release.
 Use --check to print the latest version and exit without installing.
 Use --yes to skip confirmation and new setup (required when stdin is not a TTY).
 Existing runner services are always refreshed and restarted after an update.
 Interactive updates without --yes offer runner setup and discovered agent integration
 installation or reconciliation, including managed hooks and plugins.
 
-Version lookup uses the same check-in as 'preloop version --check' and is
-skipped when PRELOOP_DISABLE_TELEMETRY is set.`,
+The default lookup uses the same check-in as 'preloop version --check'.
+--pre and --version query the public release endpoint directly.
+PRELOOP_DISABLE_TELEMETRY skips version lookup for all three modes.`,
 	RunE: runUpdate,
 }
 
 func init() {
 	updateCmd.Flags().BoolP("yes", "y", false, "update without prompting or installing new integrations")
 	updateCmd.Flags().Bool("check", false, "print the latest version and exit")
-	updateCmd.AddCommand(updateSetupCmd)
+	updateCmd.Flags().Bool("pre", false, "include published alpha and beta releases")
+	updateCmd.Flags().String("version", "", "install this exact published release")
+	updateCmd.MarkFlagsMutuallyExclusive("pre", "version")
+	updateCmd.AddCommand(updateSetupCmd, updateRuntimePackageCmd)
 	updateSetupCmd.Flags().Bool("yes", false, "skip new setup")
 }
 
@@ -50,7 +58,13 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	info, err := version.ForceCheck()
+	pre, _ := cmd.Flags().GetBool("pre")
+	pinned, _ := cmd.Flags().GetString("version")
+	if !checkOnly && !pre && pinned == "" && telemetry.Disabled() {
+		fmt.Fprintln(cmd.OutOrStdout(), "CLI version lookup disabled. Checking locally required runtime plugins.")
+		return reconcileRuntimePackages(cmd)
+	}
+	info, err := version.ForceCheck(pre, pinned)
 	if err != nil {
 		return err
 	}
@@ -58,11 +72,19 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	latest := version.NormalizeVersion(info.LatestVersion)
 	fmt.Printf("preloop %s\n", version.Version)
 	if latest == "" {
-		return fmt.Errorf("version check returned no latest_version")
+		return fmt.Errorf("no published CLI release with verified assets is available")
 	}
-	fmt.Printf("latest %s\n", info.LatestVersion)
+	if pinned == "" {
+		fmt.Printf("latest %s\n", info.LatestVersion)
+	} else {
+		fmt.Printf("selected %s\n", info.LatestVersion)
+	}
 
-	if !version.UpdateAvailable(version.Version, info.LatestVersion) {
+	changeVersion := version.UpdateAvailable(version.Version, latest)
+	if pinned != "" {
+		changeVersion = version.NormalizeVersion(version.Version) != latest
+	}
+	if !changeVersion {
 		if cmp, ok := version.CompareVersions(version.Version, info.LatestVersion); ok && cmp > 0 {
 			fmt.Println("newer than latest release")
 		} else {
@@ -70,6 +92,9 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		}
 		if !checkOnly && !autoYes && loginTerminal() {
 			return runUpdateSetup(cmd, nil)
+		}
+		if !checkOnly {
+			return reconcileRuntimePackages(cmd)
 		}
 		return nil
 	}
@@ -103,7 +128,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(os.Stdout, "Updated to %s.\n", info.LatestVersion)
 	if err := updateSetupLifecycle(cmd, dest, autoYes); err != nil {
-		return fmt.Errorf("CLI updated, but post-update setup failed: %w; retry with preloop runner setup or preloop agents onboard", err)
+		return fmt.Errorf("CLI updated, but post-update setup failed: %w; retry with preloop update", err)
 	}
 	return nil
 }
@@ -185,7 +210,8 @@ func runUpdateRunner(cmd *cobra.Command, args []string) error {
 // Attempt agent setup even if runner refresh fails.
 func runUpdateSetup(cmd *cobra.Command, args []string) error {
 	cmd.SetIn(bufio.NewReader(cmd.InOrStdin()))
-	runnerErr := runUpdateRunner(cmd, args)
+	runtimeErr := reconcileRuntimePackages(cmd)
+	runnerErr := errors.Join(runtimeErr, runUpdateRunner(cmd, args))
 	yes, _ := cmd.Flags().GetBool("yes")
 	if yes || !loginTerminal() || strings.TrimSpace(FlagToken) != "" ||
 		strings.TrimSpace(os.Getenv(config.EnvToken)) != "" {

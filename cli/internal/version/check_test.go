@@ -2,6 +2,7 @@ package version
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -269,7 +270,7 @@ func TestForceCheckRefusesWhenTelemetryDisabled(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv(telemetry.DisableVersionCheckEnv, "yes")
 
-	_, err := ForceCheck()
+	_, err := ForceCheck(false, "")
 	if err == nil {
 		t.Fatal("ForceCheck must return an error when telemetry is disabled")
 	}
@@ -287,4 +288,40 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func TestDefaultCheckReleaseChannels(t *testing.T) {
+	for _, tc := range []struct{ offer, want string }{
+		{"1.0.2", "1.0.2"},
+		{"1.1.0-rc.4", "1.1.0-rc.4"},
+		{"1.1.0-preview.3", "1.1.0-preview.3"},
+		{"1.1.0+build-beta", "1.1.0+build-beta"},
+		{"1.1.0-alpha.1", ""},
+		{"1.1.0-BETA.2", ""},
+		{"1.1.0a1", ""},
+		{"1.1.0b2", ""},
+		{"V1.1.0b2", ""},
+		{"dev", ""},
+	} {
+		for _, richStatus := range []int{http.StatusOK, http.StatusNotFound} {
+			t.Run(fmt.Sprintf("%s/%d", tc.offer, richStatus), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == CliVersionCheckPath && richStatus == http.StatusNotFound {
+						http.NotFound(w, r)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(VersionInfo{LatestVersion: tc.offer})
+				}))
+				t.Cleanup(server.Close)
+				old := VersionCheckOrigin
+				VersionCheckOrigin = server.URL
+				t.Cleanup(func() { VersionCheckOrigin = old })
+				testenv.SetHome(t, t.TempDir())
+				info, err := fetchVersionInfo("", false)
+				if err != nil || info.LatestVersion != tc.want {
+					t.Fatalf("want %q, got %v, error %v", tc.want, info, err)
+				}
+			})
+		}
+	}
 }

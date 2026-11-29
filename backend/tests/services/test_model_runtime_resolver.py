@@ -266,3 +266,33 @@ def test_resolve_ai_model_runtime_for_structured_direct_credentials(
         "expires": 1893456000000,
         "account_id": "acct-123",
     }
+
+
+def test_gateway_runtime_keeps_the_model_rows_own_identity():
+    """A custom alias replaces the identifier, but the row's identity survives.
+
+    The context-window lookup is keyed by the row's provider and identifier;
+    a gateway run that only carried its alias would lose it.
+    """
+    from types import SimpleNamespace
+
+    ai_model = SimpleNamespace(
+        provider_name="acme",
+        model_identifier="acme-fast",
+        model_parameters=None,
+        api_endpoint="https://api.example.com/v1",
+        endpoint_type="direct",
+        meta_data={
+            "gateway": {
+                "enabled": True,
+                "url": "http://gateway.internal/openai/v1",
+                "model_alias": "vendor/acme-fast-hosted",
+            }
+        },
+    )
+
+    context = resolve_ai_model_runtime(ai_model).to_execution_context()
+
+    assert context["model_identifier"] == "vendor/acme-fast-hosted"
+    assert context["model_upstream_identifier"] == "acme-fast"
+    assert context["model_upstream_provider"] == "acme"

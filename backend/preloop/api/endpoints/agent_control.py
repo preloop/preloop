@@ -56,6 +56,7 @@ from preloop.schemas.agent_control import (
     AgentControlVoiceTranscriptRequest,
     RuntimeSessionControlResponse,
 )
+from preloop.services.sidecar_versions import REQUIRED_SIDECAR_VERSIONS
 from preloop.services.session_search_index import request_embedding
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_AGENT_CONTROL,
@@ -67,6 +68,7 @@ from preloop.services.account_realtime import (
 from preloop.sync.services.event_bus import get_nats_client
 from preloop.services.agent_control_dispatch import (
     CONTROL_NEW_SESSION_UNSUPPORTED_KINDS,
+    ENDED_SUBAGENT_REASON,
     SUPPORTED_CONTROL_AGENT_KINDS,
     TERMINAL_COMMAND_DELIVERY_STATES,
     AgentControlDispatchError,
@@ -79,6 +81,7 @@ from preloop.services.agent_control_dispatch import (
     persist_and_deliver_command,
     TERMINAL_SESSION_REASON,
     TERMINAL_SESSION_REASON_CODE,
+    is_ended_subagent,
     native_session_id,
     resolve_session_control_mode,
     session_managed_agent,
@@ -1885,11 +1888,15 @@ async def managed_agent_control_websocket(
         )
         # The last heartbeat this connection wrote, so a clean close can retire
         # its own presence without stealing a newer connection's.
+        presence = {"status": "online"}
+        runtime = connection.agent_kind or connection.managed_agent_session_source_type
+        if minimum := REQUIRED_SIDECAR_VERSIONS.get(runtime):
+            presence["required_plugin_version"] = minimum
         connected = _connection_envelope(
             connection,
             envelope_type="presence",
             name="connected",
-            payload={"status": "online"},
+            payload=presence,
         )
         await websocket.send_json(connected.model_dump(mode="json"))
         emit_account_event(
@@ -2082,6 +2089,11 @@ def _resolve_session_mode(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Target runtime session does not belong to this managed agent",
+        )
+    if is_ended_subagent(target_session):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {"code": "session_unavailable", "message": ENDED_SUBAGENT_REASON},
         )
     return "existing", target_session
 

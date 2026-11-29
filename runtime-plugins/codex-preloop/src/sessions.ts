@@ -94,7 +94,7 @@ function turnTimeoutMs(config: ControlConfig, metadata?: Record<string, unknown>
   if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0) {
     return Math.min(seconds * 1000, hostLimit ?? Infinity, 24 * 60 * 60 * 1000);
   }
-  const isFlow = metadata?.source === "flow_execution" || limits || metadata?.gateway ||
+  const isFlow = metadata?.source === "flow_execution" || limits ||
     config.codex_employee_scoped;
   return hostLimit ?? (isFlow ? DEFAULT_TURN_TIMEOUT_MS : 0);
 }
@@ -260,6 +260,9 @@ export async function ensureSdkClient(
 }
 
 export class SessionManager {
+  // Idle native sessions handed over by the previous service process.
+  restored = new Map<string, string | null>();
+
   private sessions = new Map<string, OwnedThread>();
   private opening = new Map<string, Promise<OwnedThread>>();
   private registrar: SessionRegistrar;
@@ -313,7 +316,8 @@ export class SessionManager {
       codex_gateway_base_url: gateway.base_url, codex_model: gateway.model,
     } : this.config;
     const client = gateway ? await ensureSdkClient(this.clientFactory, taskConfig) : await this.clientOrLoad();
-    const options = threadOptionsFor(taskConfig, params.cwd);
+    const cwd = (resumeId && this.restored.get(resumeId)) || params.cwd;
+    const options = threadOptionsFor(taskConfig, cwd);
     const thread = resumeId
       ? client.resumeThread(resumeId, options)
       : client.startThread(options);
@@ -348,6 +352,7 @@ export class SessionManager {
         if (resume) this.opening.delete(resume);
       }
     }
+    if (resume) this.restored.delete(resume);
     if (params.commandId) this.commandSessions.set(params.commandId, session);
     const limits = params.metadata?.["run_limits"] as Record<string, number> | undefined;
     if (limits?.max_history_chars && params.text.length > limits.max_history_chars) {
@@ -469,7 +474,9 @@ export class SessionManager {
         this.sessions.delete(session.thread.id);
       }
     }
-    return sessionId;
+    const released = sessionId ?? (targetSessionId && this.restored.has(targetSessionId) ? targetSessionId : undefined);
+    if (released) this.restored.delete(released);
+    return released;
   }
 
   private mostRecent(): OwnedThread | undefined {
@@ -483,9 +490,13 @@ export class SessionManager {
   }
 
   ownedSessionIds(): string[] {
-    const ids = new Set<string>();
+    return this.snapshot().map(([id]) => id);
+  }
+
+  snapshot(): [string, string | null][] {
+    const ids = new Map(this.restored);
     for (const session of this.sessions.values()) {
-      if (session.thread.id) ids.add(session.thread.id);
+      if (session.thread.id) ids.set(session.thread.id, session.cwd ?? null);
     }
     return [...ids];
   }

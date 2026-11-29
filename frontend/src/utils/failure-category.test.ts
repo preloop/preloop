@@ -38,6 +38,7 @@ describe('failure-category', () => {
       'context_truncated_suspected',
       'agent_no_progress',
       'publication_missing',
+      'publication_failed',
       'result_schema_invalid',
       'result_selection_failed',
       'repository_access',

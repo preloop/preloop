@@ -808,8 +808,9 @@ def test_live_legacy_owner_receives_a_prompt(
     )
 
 
+@pytest.mark.parametrize("has_parent", [True, False])
 def test_ended_subagent_cannot_receive_a_prompt(
-    client: TestClient, db_session: Session, test_user: models.User
+    client: TestClient, db_session: Session, test_user: models.User, has_parent: bool
 ) -> None:
     """A completed worker does not become a new command target."""
     agent, parent = native_session(client, db_session, test_user)
@@ -820,19 +821,25 @@ def test_ended_subagent_cannot_receive_a_prompt(
         session_source_id=agent.session_source_id + ":example-worker",
         runtime_principal_type="claude_code",
         runtime_principal_id=agent.session_source_id,
-        parent_session_id=parent.id,
+        parent_session_id=parent.id if has_parent else None,
         started_at=datetime.now(UTC),
         ended_at=datetime.now(UTC),
     )
+    if not has_parent:
+        crud_runtime_session.update(
+            db_session, db_obj=child, obj_in={"subagent_role": "worker"}, commit=False
+        )
     crud_runtime_session.record_start_directory(
         db_session, session=child, cwd="/work/example", control_owned=True
     )
     db_session.commit()
     control = client.get(f"/api/v1/runtime-sessions/{child.id}/control").json()
     assert control["delivery_preview"]["state"] == "unavailable"
-    response = client.post(
-        f"/api/v1/agents/{agent.id}/control/prompts",
-        json={"message": "Continue", "target_session_id": str(child.id)},
-    )
-    assert response.status_code == 409
-    assert "parent session" in response.text
+    for command in ({"message": "Continue"}, {"message": "Stop", "interrupt": True}):
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={**command, "target_session_id": str(child.id)},
+        )
+        assert response.status_code == 409, response.text
+        assert "parent session" in response.text
+        assert not response.json()["detail"].get("resume_command")

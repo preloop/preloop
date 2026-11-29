@@ -1,0 +1,7 @@
+{
+  "@preloop-ai/claude-plugin": "0.1.4",
+  "@preloop-ai/codex-plugin": "0.1.3",
+  "@preloop-ai/opencode-plugin": "0.2.1",
+  "@preloop-ai/harness-plugin": "0.1.0",
+  "@preloop-ai/openclaw-plugin": "0.3.1"
+}

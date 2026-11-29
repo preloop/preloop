@@ -193,6 +193,10 @@ FAILURE_CATEGORY_AGENT_NO_PROGRESS = "agent_no_progress"
 # The run succeeded but the pull request it was configured to open does not
 # exist (nothing pushed, or the push/PR request did not complete).
 FAILURE_CATEGORY_PUBLICATION_MISSING = "publication_missing"
+# The agent's commit exists but the code host refused the push (for example a
+# GitHub App without the workflows permission and a change under
+# .github/workflows/). The work is in the evidence pack's recovery bundle.
+FAILURE_CATEGORY_PUBLICATION_FAILED = "publication_failed"
 # The run finished but its result.json does not match the flow result schema
 # (#868), so the result is not usable even though the agent reported success.
 FAILURE_CATEGORY_RESULT_SCHEMA_INVALID = "result_schema_invalid"
@@ -239,6 +243,7 @@ FAILURE_CATEGORY_MODEL_POLICY = "model_policy"
 FAILURE_CATEGORY_PRECHECK_FAILED = "precheck_failed"
 
 FAILURE_CATEGORIES = (
+    FAILURE_CATEGORY_PUBLICATION_FAILED,
     FAILURE_CATEGORY_LAUNCH_PAYLOAD_TOO_LARGE,
     FAILURE_CATEGORY_AGENT_TOOL_LOOP,
     FAILURE_CATEGORY_RUNNER_UNAVAILABLE,
@@ -629,6 +634,10 @@ _ORCHESTRATOR_ERROR_RE = re.compile(
 )
 
 _STRUCTURAL_MESSAGE_RULES = (
+    (
+        re.compile(r"^Publication failed:"),
+        FAILURE_CATEGORY_PUBLICATION_FAILED,
+    ),
     (
         re.compile(
             r"launch payload exceeds|Repository setup for \d+ repositories is "

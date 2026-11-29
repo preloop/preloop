@@ -196,7 +196,7 @@ class OwnedSession {
   constructor(
     readonly key: string,
     private registrar: SessionRegistrar,
-    private cwd?: string,
+    readonly cwd?: string,
     private onLive?: LiveProgressListener,
     private onSessionStarted?: (id: string, cwd?: string) => void,
     private stopOnTimeout = false,
@@ -527,6 +527,9 @@ export function flowExecutionId(
  * Claude session id through the Agent SDK.
  */
 export class SessionManager {
+  // Idle native sessions handed over by the previous service process.
+  restored = new Map<string, string | null>();
+
   private sessions = new Map<string, OwnedSession>();
   private opening = new Map<string, Promise<OwnedSession>>();
   private registrar: SessionRegistrar;
@@ -668,9 +671,10 @@ export class SessionManager {
   }
 
   private async openForPrompt(params: SendMessageParams, resume?: string): Promise<OwnedSession> {
-    const cwd = params.spawnWorktree
-      ? await createGitWorktree(params.cwd ?? this.config.workspace_root ?? process.cwd())
-      : params.cwd;
+    let cwd = (resume && this.restored.get(resume)) || params.cwd;
+    if (params.spawnWorktree) {
+      cwd = await createGitWorktree(cwd ?? this.config.workspace_root ?? process.cwd());
+    }
     return this.open(resume, cwd, params.model, flowExecutionId(params.metadata), params.onSessionStarted);
   }
 
@@ -701,6 +705,7 @@ export class SessionManager {
         }
       }
     }
+    if (resume) this.restored.delete(resume);
     const timeoutMs = selectTurnTimeoutMs(
       this.config,
       params.metadata,
@@ -765,7 +770,9 @@ export class SessionManager {
       session.close();
       this.sessions.delete(session.key);
     }
-    return sessionId;
+    const released = sessionId ?? (targetSessionId && this.restored.has(targetSessionId) ? targetSessionId : undefined);
+    if (released) this.restored.delete(released);
+    return released;
   }
 
   /** Interrupt an owned session. Observed TUI sessions are not interruptible. */
@@ -794,9 +801,15 @@ export class SessionManager {
   }
 
   ownedSessionIds(): string[] {
-    return [...this.sessions.values()]
-      .filter((session) => session.isLive())
-      .flatMap((session) => session.sessionId ? [session.sessionId] : []);
+    return this.snapshot().map(([id]) => id);
+  }
+
+  snapshot(): [string, string | null][] {
+    const ids = new Map(this.restored);
+    for (const session of this.sessions.values()) {
+      if (session.isLive() && session.sessionId) ids.set(session.sessionId, session.cwd ?? null);
+    }
+    return [...ids];
   }
 
   stop(): void {

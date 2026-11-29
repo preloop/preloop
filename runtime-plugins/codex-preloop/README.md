@@ -165,11 +165,14 @@ sandbox mode).
 ## Usage
 
 ```bash
-npm install -g @preloop-ai/codex-plugin
-preloop-codex-plugin verify            # check the config
-preloop-codex-plugin run               # start the sidecar
-preloop-codex-plugin run --config /path/to/preloop-control.json
+preloop agents onboard "Codex CLI"
+preloop codex sidecar enable
+preloop update
+preloop codex sidecar status
 ```
+
+The service uses an absolute plugin entry under `~/.preloop/runtime-plugins/`.
+The status command reports the loaded plugin version and path.
 
 ## Development
 

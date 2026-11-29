@@ -33,6 +33,7 @@ from starlette.types import ASGIApp
 from starlette.websockets import WebSocketState
 
 from preloop import __version__
+from preloop.api.middleware.cli_checkin import CliCheckinReleaseMiddleware
 from preloop.api.middleware.server_version import ServerVersionMiddleware
 from preloop.config import settings
 from preloop.models.db.session import get_db_session
@@ -1004,6 +1005,9 @@ def _register_control_plane_routes(
     from preloop.api.endpoints.overview import router as overview_router
 
     app.include_router(overview_router, prefix="/api/v1", tags=["overview"])
+    from preloop.api.endpoints.overview_pulse import router as overview_pulse_router
+
+    app.include_router(overview_pulse_router, prefix="/api/v1", tags=["overview"])
     from preloop.api.endpoints import (
         account,
         agent_control,
@@ -1834,6 +1838,9 @@ def create_app() -> FastAPI:
 
     app.state.original_jsonable_encoder = fastapi.encoders.jsonable_encoder
     fastapi.encoders.jsonable_encoder = custom_jsonable_encoder
+
+    # Normalize the small tracker response before outer middleware encodes it.
+    app.add_middleware(CliCheckinReleaseMiddleware)
 
     # Configure CORS
     # In development/local mode, allow all origins for MCP and agent containers
