@@ -74,6 +74,18 @@ export default async function preloopHostGovernance(ctx, options) {
  return hooks;
 }
 `
+	userConfig, _, err := loadOpenCodeUserConfig()
+	if err != nil {
+		return nil, "", nil, nil, err
+	}
+	spec := openCodeRegisteredSpec(userConfig)
+	if openCodeManagedVersion(spec) != "" {
+		entry, _ := json.Marshal(spec)
+		module = strings.Replace(module, "pathToFileURL(require.resolve('@preloop-ai/opencode-plugin')).href", string(entry), 1)
+	} else if spec != openCodePluginPackageName {
+		cacheSpec, _ := json.Marshal(spec)
+		module = strings.Replace(module, "'@preloop-ai/opencode-plugin@latest'", string(cacheSpec), 1)
+	}
 	if mcpToken != "" {
 		module = strings.Replace(module, " process.stdout.write", ` setImmediate(() => { void (async () => {
  const response = await ctx.client.mcp.status();
@@ -95,7 +107,7 @@ export default async function preloopHostGovernance(ctx, options) {
 		wrapperPath = "/" + wrapperPath
 	}
 	wrapperURL := (&url.URL{Scheme: "file", Path: wrapperPath}).String()
-	doc := map[string]any{"plugin": []string{openCodePluginPackageName, wrapperURL}}
+	doc := map[string]any{"plugin": []string{spec, wrapperURL}}
 	if mcpToken != "" {
 		base, e := runnerControlPlaneURL()
 		if e != nil {

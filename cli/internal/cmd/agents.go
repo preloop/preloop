@@ -2043,6 +2043,15 @@ func runAgentsValidate(cmd *cobra.Command, args []string) error {
 func runAgentsInstallPlugin(cmd *cobra.Command, args []string) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	agentName := strings.Join(args, " ")
+	if spec, ok := packagedSidecar(AgentConfig{Name: agentName}); ok {
+		floor := runtimePins[spec.PackageName]
+		if dryRun {
+			fmt.Fprintf(cmd.OutOrStdout(), "Install %s@%s under %s\n", spec.PackageName, floor, runtimePrefix(spec.Command))
+			return nil
+		}
+		_, _, err := prepareSidecar(cmd.Context(), spec, floor, true)
+		return err
+	}
 	if isExtensionHarness(AgentConfig{Name: agentName}) {
 		if dryRun {
 			fmt.Fprintln(cmd.OutOrStdout(), "npm install --ignore-scripts --prefix", harnessPluginRoot(), harnessPluginSpec)
