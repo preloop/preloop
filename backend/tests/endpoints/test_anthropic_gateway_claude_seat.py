@@ -145,7 +145,9 @@ def test_seat_token_without_connection_header_is_401_and_never_looked_up(
     upstream.post.assert_not_called()
 
 
-@pytest.mark.parametrize("header", ["not-a-connection", f"{uuid.uuid4()}.deadbeef"])
+@pytest.mark.parametrize(
+    "header", ["not-a-connection", "00000000-0000-4000-8000-000000000001.deadbeef"]
+)
 def test_forged_connection_header_is_401_and_never_looked_up(
     client, db_session, test_user, profiles, header
 ):
