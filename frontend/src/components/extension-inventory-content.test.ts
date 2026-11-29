@@ -100,11 +100,16 @@ async function mount(options: {
   admin?: boolean;
   settings?: ExtensionContentSettings;
   fingerprint?: string;
+  buckets?: ExtensionAggregate['content_hashes'];
 }): Promise<[ExtensionInventory, Calls]> {
   const calls: Calls = { reads: [], updates: [], pinned: [], acknowledged: 0 };
   const page: ExtensionPage = {
     items: [
-      { ...row(options.approval), extension_kind: options.kind ?? 'skill' },
+      {
+        ...row(options.approval),
+        extension_kind: options.kind ?? 'skill',
+        content_hashes: options.buckets ?? row(options.approval).content_hashes,
+      },
     ],
     next_cursor: null,
     completeness: 'complete',
@@ -171,6 +176,39 @@ async function read(
 }
 
 describe('extension inventory content', () => {
+  it('labels each hook content control with the scopes reporting that hash', async () => {
+    const [element, calls] = await mount({
+      approval: 'approved',
+      kind: 'hook',
+      buckets: [
+        {
+          content_hash: H2,
+          status: 'ok',
+          device_count: 2,
+          pinned: false,
+          scopes: ['user', 'project'],
+        },
+        {
+          content_hash: H1,
+          status: 'ok',
+          device_count: 1,
+          pinned: true,
+          scopes: ['project'],
+        },
+      ],
+    });
+    await expand(element);
+    const buttons = [
+      ...element.shadowRoot!.querySelectorAll<HTMLElement>('.read-content'),
+    ];
+    expect(buttons[0].textContent).to.contain('User');
+    expect(buttons[0].textContent).to.contain('Project');
+    expect(buttons[1].textContent).to.contain('Project');
+    expect(buttons[1].textContent).not.to.contain('User');
+    await read(element, 1);
+    expect(calls.reads).to.deep.equal([H1]);
+  });
+
   it('explains that MCP bodies are not collected and offers no content read', async () => {
     const [element, calls] = await mount({
       approval: 'approved',

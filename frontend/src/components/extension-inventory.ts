@@ -1421,7 +1421,8 @@ export class ExtensionInventory extends LitElement {
    */
   protected renderExtensionContentViewer(
     row: InstalledExtension | ExtensionAggregate,
-    contentHash: string | null
+    contentHash: string | null,
+    scopes: InstalledExtension['scope'][]
   ): TemplateResult | typeof nothing {
     if (!contentHash || !this.canManage || row.extension_kind === 'mcp_server')
       return nothing;
@@ -1436,7 +1437,8 @@ export class ExtensionInventory extends LitElement {
         @click=${() => {
           this.reading = reading ? '' : contentHash;
         }}
-        >${reading ? 'Hide content' : 'Read content'}</sl-button
+        >${reading ? 'Hide content' : 'Read content'}
+        (${scopes.length ? scopes.map(label).join(', ') : 'Scope unavailable'})</sl-button
       >
       ${
         reading
@@ -1603,8 +1605,8 @@ export class ExtensionInventory extends LitElement {
     const devices = 'fingerprint' in row ? [row] : this.detailDevices;
     const hashes =
       'fingerprint' in row
-        ? [row.content_hash ?? null]
-        : (row.content_hashes ?? []).map((bucket) => bucket.content_hash);
+        ? [{ content_hash: row.content_hash ?? null, scopes: [row.scope] }]
+        : (row.content_hashes ?? []);
     return html`<tr class="extension-details">
       <td
         colspan=${this.fingerprint ? (this.selectable ? 6 : 5) : this.selectable ? 7 : 6}
@@ -1658,7 +1660,7 @@ export class ExtensionInventory extends LitElement {
         ${this.deviceError ? html`<p role="status">${this.deviceError}</p>` : nothing}
         ${this.deviceCursor ? html`<sl-button size="small" @click=${() => this.loadDetailDevices(row, true)}>More devices</sl-button>` : nothing}
         ${
-          hashes.some((hash) => hash) &&
+          hashes.some((bucket) => bucket.content_hash) &&
           this.canManage &&
           row.extension_kind !== 'mcp_server'
             ? html`<p>
@@ -1667,7 +1669,20 @@ export class ExtensionInventory extends LitElement {
               </p>`
             : nothing
         }
-        ${hashes.map((hash) => this.renderExtensionContentViewer(row, hash))}
+        ${hashes.map(({ content_hash, scopes }) => {
+          const reportedScopes = scopes ?? [
+            ...new Set(
+              devices
+                .filter((device) => device.content_hash === content_hash)
+                .map((device) => device.scope)
+            ),
+          ];
+          return this.renderExtensionContentViewer(
+            row,
+            content_hash,
+            reportedScopes
+          );
+        })}
         ${
           row.extension_kind === 'mcp_server'
             ? html`<p>

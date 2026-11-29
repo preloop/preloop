@@ -235,7 +235,9 @@ esac
 # review that `preloop agents onboard` opens. Unattended runs keep the full
 # listing they have always printed.
 interactive_setup=0
-if [ -t 0 ] && ! preloop_confirm_set; then
+# A terminal fd alone does not imply this process has a controlling tty.
+# Keep the probe in a subshell because a failed redirect on ':' can exit sh.
+if ! preloop_confirm_set && [ -t 0 ] && ( : < /dev/tty ) 2>/dev/null; then
   interactive_setup=1
 fi
 discovered_agents=0
@@ -258,8 +260,8 @@ fi
 
 # A piped installer may have a controlling terminal, but stdin is script
 # content, not consent. Finish after the read-only scan unless opted in.
-if [ ! -t 0 ] && ! preloop_confirm_set; then
-  echo "Onboarding skipped: stdin is not a terminal; run 'preloop agents onboard' from a terminal after 'preloop login'."
+if [ "$interactive_setup" = "0" ] && ! preloop_confirm_set; then
+  echo "Onboarding skipped: no interactive terminal; run 'preloop agents onboard' from a terminal after 'preloop login'."
   exit 0
 fi
 

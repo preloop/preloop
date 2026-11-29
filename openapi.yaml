@@ -39367,6 +39367,14 @@ components:
         pinned:
           type: boolean
           title: Pinned
+        scopes:
+          items:
+            type: string
+            enum:
+            - user
+            - project
+          type: array
+          title: Scopes
       type: object
       required:
       - content_hash

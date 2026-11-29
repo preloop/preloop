@@ -159,6 +159,32 @@ const sampleMountInfo = `22 1 0:21 / / rw,relatime - overlay overlay rw,lowerdir
 44 22 0:41 / /run/secrets\040dir rw - tmpfs tmpfs rw
 `
 
+func TestAmbiguousMountPointsToComposeSource(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Linux mountinfo paths")
+	}
+	path := "/home/agent/.claude/settings.json"
+	for _, root := range []string{"/settings.json", "/"} {
+		mount := &mountInfoEntry{MountPoint: path, Root: root, FSType: "virtiofs", ReadOnly: true}
+		probe := configWriteProbe{Mount: mount, Target: configWriteTarget{Path: path}, Exists: true}
+		if source := probe.HostSource(); source != "" {
+			t.Errorf("ambiguous source: %q", source)
+		}
+		file := changeFromProbe(&probe, "Settings", writeRoleConfig, "json")
+		var out strings.Builder
+		writeManualFileHeader(&out, file, &manualStep{}, 100)
+		for _, message := range []string{
+			out.String(),
+			renderManualInstructions("Claude Code", manualApplyPlan{Files: []manualFileChange{file}}, "", "resume"),
+			renderManualRemoval("Claude Code", AgentConfig{ConfigPath: path}, localOffboardPlan{Probe: probe}, "", 100),
+		} {
+			if !strings.Contains(message, "docker compose config") || !strings.Contains(message, path) || strings.Contains(message, "probably /settings.json") {
+				t.Errorf("missing mount lookup guidance: %s", message)
+			}
+		}
+	}
+}
+
 func TestMountForPathPicksLongestMountPoint(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the mount table is read from /proc/self/mountinfo, which is Linux only")

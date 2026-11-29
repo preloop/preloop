@@ -426,6 +426,7 @@ class ContentHashBucket(BaseModel):
     status: ContentHashStatus = "ok"
     device_count: int
     pinned: bool
+    scopes: list[Literal["user", "project"]] = Field(default_factory=list)
 
 
 class ExtensionAggregate(BaseModel):

@@ -1429,6 +1429,7 @@ func TestParseCodexManagedGatewayUpstreamInfersModelFromRecentSession(t *testing
 func TestEnrichDiscoveredAgentMarksManagedConfigDrift(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
+	t.Setenv("PRELOOP_URL", "https://preloop.example")
 
 	configPath := filepath.Join(home, ".claude", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
@@ -1489,14 +1490,35 @@ func TestEnrichDiscoveredAgentMarksManagedConfigDrift(t *testing.T) {
 	if !enriched.ConfigDrift {
 		t.Fatalf("expected config drift to be detected, got %#v", enriched)
 	}
-	if !enriched.ReonboardRecommended {
-		t.Fatalf("expected reonboard recommendation, got %#v", enriched)
+	if enriched.ReonboardRecommended {
+		t.Fatalf("direct server change should not require re-onboarding, got %#v", enriched)
 	}
 	if enriched.OnboardingState != "mcp_proxy_only" {
 		t.Fatalf("expected mcp_proxy_only state, got %#v", enriched)
 	}
-	if len(enriched.DriftReasons) == 0 {
-		t.Fatalf("expected drift reasons, got %#v", enriched)
+	if !strings.Contains(strings.Join(enriched.DriftReasons, " "), "servers") {
+		t.Fatalf("expected the changed snapshot field, got %v", enriched.DriftReasons)
+	}
+
+	// The MCP bridge remains valid after the model route disappears.
+	state.ManagedConfig["env"] = map[string]interface{}{
+		"ANTHROPIC_BASE_URL": "https://preloop.example/anthropic",
+		"ANTHROPIC_API_KEY":  "<redacted>",
+	}
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	lostGateway, err := enrichDiscoveredAgentWithRemote(AgentConfig{Name: "Claude Code", ConfigPath: configPath}, nil)
+	if err != nil || !lostGateway.ReonboardRecommended || !strings.Contains(strings.Join(lostGateway.DriftReasons, " "), "gateway_base_url_ok") {
+		t.Fatalf("missing model route: %v, %v", lostGateway.DriftReasons, err)
+	}
+
+	if err := os.WriteFile(configPath, []byte(strings.Replace(currentConfig, "preloop.example/mcp/v1", "example.com/other", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	broken, err := enrichDiscoveredAgentWithRemote(AgentConfig{Name: "Claude Code", ConfigPath: configPath}, nil)
+	if err != nil || !broken.ReonboardRecommended || !strings.Contains(strings.Join(broken.DriftReasons, " "), "preloop_url_ok") {
+		t.Fatalf("broken managed route: %v, %v", broken.DriftReasons, err)
 	}
 }
 
