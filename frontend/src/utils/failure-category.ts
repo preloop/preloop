@@ -144,6 +144,11 @@ export const FAILURE_CATEGORY_META: Record<string, FailureCategoryMeta> = {
     tooltip:
       'The flow was set to open a pull request, but the run ended without one: nothing was pushed or the request did not complete.',
   },
+  publication_failed: {
+    label: 'push refused',
+    tooltip:
+      "The agent committed its work, but the code host refused the push, for example a GitHub App without the Workflows permission and a change under .github/workflows/. The execution's message names the missing permission; the commit is kept in the evidence pack for republishing.",
+  },
   result_schema_invalid: {
     label: 'result schema invalid',
     tooltip:

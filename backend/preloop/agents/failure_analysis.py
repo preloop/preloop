@@ -19,6 +19,7 @@ recorded error classes speak the same vocabulary as the model gateway.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Optional
@@ -27,6 +28,7 @@ from preloop.services.upstream_errors import (
     classify_recorded_error,
     is_terminal_error_class,
 )
+from preloop.agents.publication_failure import scan_publication_failure
 from preloop.utils.execve_limits import PROMPT_NOT_DELIVERED_MARKER
 from preloop.utils.secret_scrubbing import scrub_secrets
 from preloop.utils.workspace_snapshot import SETUP_FAILED_MARKER
@@ -272,6 +274,9 @@ class AgentFailureAnalysis:
     # Raw log lines the classification was derived from (scrubbed, capped).
     # Travels with the agent result so the retry decision can be audited.
     evidence: str = ""
+    # True when ``message`` is the best-effort pick of an error-shaped log
+    # line, not a recognized failure shape.
+    fallback: bool = False
 
 
 def _content_lines(logs_text: str) -> list[str]:
@@ -505,6 +510,46 @@ _CODEX_COMMAND_COMPLETED_RE = re.compile(
 )
 
 
+#: Codex ``--json`` item types that carry tool input/output, not CLI state.
+_CODEX_TOOL_ITEM_TYPES = frozenset(
+    {
+        "command_execution",
+        "mcp_tool_call",
+        "file_change",
+        "web_search",
+        "todo_list",
+        "reasoning",
+    }
+)
+
+
+def _is_codex_tool_event(line: str) -> bool:
+    """Whether a log line is one Codex ``--json`` event for a tool item.
+
+    The hosted Codex run streams JSONL. A ``command_execution`` item holds the
+    command and its full output, which for a CI review is often a failing
+    job's traceback; that is the agent's subject matter, not a harness
+    failure. Agent messages and ``error`` items are kept.
+
+    Args:
+        line: One log line.
+
+    Returns:
+        True when the line is a JSON event whose item is a tool item.
+    """
+    stripped = line.strip()
+    if not stripped.startswith("{") or '"item' not in stripped:
+        return False
+    try:
+        event = json.loads(stripped)
+    except ValueError:
+        return False
+    if not isinstance(event, dict):
+        return False
+    item = event.get("item")
+    return isinstance(item, dict) and item.get("type") in _CODEX_TOOL_ITEM_TYPES
+
+
 def runtime_log_text(logs_text: str) -> str:
     """Exclude Codex command transcripts from runtime failure heuristics.
 
@@ -512,7 +557,7 @@ def runtime_log_text(logs_text: str) -> str:
     our own error markers. Those command results are not harness failures.
     Keep the surrounding CLI output, including terminal errors and summaries.
     """
-    lines = logs_text.splitlines()
+    lines = [line for line in logs_text.splitlines() if not _is_codex_tool_event(line)]
     result: list[str] = []
     command: list[str] | None = None
     completed = False
@@ -653,6 +698,13 @@ def analyze_agent_failure(logs_text: str) -> AgentFailureAnalysis:
                 message=_finalize(message), evidence=_finalize(line)
             )
 
+    # A refused push comes after the agent finished its work; it is the
+    # reason the run failed, whatever noise the agent's output carried.
+    publication = scan_publication_failure(logs_text)
+    if publication is not None:
+        # A generated sentence, longer than the cap for log-derived text.
+        return AgentFailureAnalysis(message=scrub_secrets(publication[1]) or "")
+
     setup_failure = _scan_setup_failure(logs_text)
     if setup_failure is not None:
         return setup_failure
@@ -722,4 +774,5 @@ def analyze_agent_failure(logs_text: str) -> AgentFailureAnalysis:
         message=_finalize(_fallback_message(lines)),
         transient=signal.saw_network_failure,
         evidence=_finalize(signal.evidence),
+        fallback=True,
     )
