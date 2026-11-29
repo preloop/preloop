@@ -1756,6 +1756,20 @@ def create_app() -> FastAPI:
         seen: set[int] = set()
         while cause is not None and id(cause) not in seen:
             if isinstance(cause, SQLAlchemyError):
+                if exc.status_code < 500 and isinstance(exc.detail, str):
+                    # Endpoints can translate a known constraint into a public conflict.
+                    # Detect driver/statement details even when prefixed with context.
+                    private = (
+                        getattr(cause, "statement", None),
+                        str(getattr(cause, "orig", "") or ""),
+                        str(cause),
+                        "[SQL:",
+                        "[parameters:",
+                    )
+                    if not any(part and part in exc.detail for part in private):
+                        seen.add(id(cause))
+                        cause = cause.__cause__ or cause.__context__
+                        continue
                 return JSONResponse(
                     status_code=exc.status_code,
                     content={

@@ -262,3 +262,22 @@ func TestPromptParseAndLaunchErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptOptionLikeTextIsOnePositional(t *testing.T) {
+	for _, text := range []string{"--wait now", "--wait", "--timeout=5", "--session foo", "--handoff now"} {
+		t.Run(text, func(t *testing.T) {
+			dir, args := fakePromptHerdr(t, promptFixture(t, nil), promptSuccess)
+			if result := Prompt(context.Background(), dir, testPromptTarget(), text); result.Delivery != "sent" {
+				t.Fatal(result)
+			}
+			data, err := os.ReadFile(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := bytes.Split(bytes.TrimSuffix(data, []byte{0}), []byte{0})
+			if len(got) != 7 || string(got[3]) != text {
+				t.Fatalf("expected literal prompt %q, got %q", text, got)
+			}
+		})
+	}
+}

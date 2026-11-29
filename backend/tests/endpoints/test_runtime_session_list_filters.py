@@ -498,8 +498,25 @@ def test_list_query_bounds_opening_prompt_reads(
     }
 
 
+@pytest.mark.parametrize(
+    "status,detail,expected",
+    [
+        (500, "error", "Internal server error"),
+        (
+            409,
+            "User is already a member of this team",
+            "User is already a member of this team",
+        ),
+        (422, "statement", "Database request failed"),
+        (400, "error", "Database request failed"),
+        (409, "driver", "Database request failed"),
+    ],
+)
 def test_database_error_wrapped_in_http_exception_is_generic(
     client: Any,
+    status: int,
+    detail: str,
+    expected: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Endpoint wrappers must not serialize database statements or parameters."""
@@ -510,12 +527,20 @@ def test_database_error_wrapped_in_http_exception_is_generic(
     def fail(*args: Any, **kwargs: Any) -> None:
         try:
             raise StatementError(
-                "failure", "SELECT private_column", {"key": "example"}, ValueError()
+                "failure",
+                "SELECT private_column",
+                {"key": "example"},
+                ValueError("driver failed at private_column"),
             )
         except StatementError as exc:
-            raise HTTPException(500, str(exc)) from exc
+            body = {
+                "error": str(exc),
+                "statement": exc.statement,
+                "driver": str(exc.orig),
+            }.get(detail, detail)
+            raise HTTPException(status, body) from exc
 
     monkeypatch.setattr(RuntimeSessionExplorerService, "list_account_sessions", fail)
     response = client.get("/api/v1/runtime-sessions")
-    assert response.status_code == 500
-    assert response.json() == {"detail": "Internal server error"}
+    assert response.status_code == status
+    assert response.json() == {"detail": expected}
