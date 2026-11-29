@@ -427,6 +427,25 @@ func TestOffboardCredentialAtomicRenameFailurePreservesDestination(t *testing.T)
 	}
 }
 
+func TestNormalizeClaudeKeychainOutput(t *testing.T) {
+	const document = `{"label":"café"}`
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"plain JSON", document, document},
+		{"hex JSON object", fmt.Sprintf("%x", document), document},
+		{"plain text", "example", "example"},
+		{"hex non-object JSON", "5b5d", "5b5d"},
+		{"hex incomplete object", "7b", "7b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if normalizeClaudeKeychainOutput(tc.input) != tc.want {
+				t.Fatal("unexpected Keychain output normalization")
+			}
+		})
+	}
+}
+
 func TestClaudeKeychainReadersHandleSecurityOutput(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS Keychain reader")

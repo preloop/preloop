@@ -183,15 +183,19 @@ func defaultReadClaudeOffboardKeychain() (string, error) {
 	if blob == "" {
 		return "", errors.New("active Claude Code keychain credential is empty")
 	}
+	return normalizeClaudeKeychainOutput(blob), nil
+}
+
+func normalizeClaudeKeychainOutput(blob string) string {
 	// security -w can render a JSON item as hex, for example when it
 	// contains non-ASCII metadata. Decode only a JSON object so plain
 	// credential strings retain their original meaning.
 	if decoded, err := hex.DecodeString(blob); err == nil {
 		if candidate := strings.TrimSpace(string(decoded)); strings.HasPrefix(candidate, "{") && json.Valid([]byte(candidate)) {
-			return candidate, nil
+			return candidate
 		}
 	}
-	return blob, nil
+	return blob
 }
 
 func defaultWriteClaudeOffboardKeychain(blob string) error {
