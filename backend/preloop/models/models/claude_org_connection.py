@@ -1,0 +1,71 @@
+"""Claude organizations whose seats may call the Anthropic gateway directly.
+
+A Claude Team or Enterprise admin can push ``env.ANTHROPIC_BASE_URL`` to
+every seat through Claude's own organization managed settings. Claude Code
+then sends the seat's subscription OAuth access token to Preloop's
+``/anthropic/v1`` routes, with no Preloop key on the device. A
+``ClaudeOrgConnection`` row tells the gateway which Claude organization
+belongs to which Preloop account, and which Preloop API key (the binding
+key) supplies the account, allowed models and per-subject budget for those
+requests.
+
+Two invariants are enforced by the database:
+
+* ``claude_organization_uuid`` is unique across all accounts, so a seat can
+  never resolve to two accounts.
+* ``api_key_id`` is unique, so a binding key serves one connection and the
+  ``gateway_subject`` rows it owns are keyed on one Claude organization.
+"""
+
+import uuid
+
+from sqlalchemy import Boolean, ForeignKey, String, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .base import Base
+
+
+class ClaudeOrgConnection(Base):
+    """One Claude organization delivered through org managed settings.
+
+    Attributes:
+        account_id: Owning Preloop account.
+        name: Admin label.
+        claude_organization_uuid: The Claude organization's UUID, as Anthropic's
+            OAuth profile endpoint reports it for a seat token.
+        api_key_id: Binding key (same account) whose models, budgets and
+            gateway subjects the seats' requests use.
+        allowed_email_domains: Lowercase domains; empty means any.
+        enabled: Disabled connections are ignored (seat tokens get 401).
+    """
+
+    __tablename__ = "claude_org_connection"
+    __table_args__ = (
+        UniqueConstraint(
+            "claude_organization_uuid", name="uq_claude_org_connection_org_uuid"
+        ),
+        UniqueConstraint("api_key_id", name="uq_claude_org_connection_api_key"),
+    )
+
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("account.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    claude_organization_uuid: Mapped[str] = mapped_column(String(64), nullable=False)
+    api_key_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("api_key.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    allowed_email_domains: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+    def __repr__(self) -> str:
+        """Return a short representation."""
+        return f"<ClaudeOrgConnection {self.id} org={self.claude_organization_uuid!r}>"

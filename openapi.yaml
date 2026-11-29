@@ -3869,6 +3869,191 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/account/claude-org-connections:
+    get:
+      tags:
+      - Claude Organization Connections
+      - Claude Organization Connections
+      summary: List Claude Org Connections
+      description: List the account's connected Claude organizations.
+      operationId: list_claude_org_connections_api_v1_account_claude_org_connections_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/ClaudeOrgConnectionRead'
+                type: array
+                title: Response List Claude Org Connections Api V1 Account Claude
+                  Org Connections Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Claude Organization Connections
+      - Claude Organization Connections
+      summary: Create Claude Org Connection
+      description: Connect a Claude organization; one organization maps to one account.
+      operationId: create_claude_org_connection_api_v1_account_claude_org_connections_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaudeOrgConnectionCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaudeOrgConnectionRead'
+        '409':
+          description: Organization already connected
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/account/claude-org-connections/{connection_id}:
+    patch:
+      tags:
+      - Claude Organization Connections
+      - Claude Organization Connections
+      summary: Update Claude Org Connection
+      description: Rename, change allowed domains, or enable and disable a connection.
+      operationId: update_claude_org_connection_api_v1_account_claude_org_connections__connection_id__patch
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaudeOrgConnectionUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaudeOrgConnectionRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    delete:
+      tags:
+      - Claude Organization Connections
+      - Claude Organization Connections
+      summary: Delete Claude Org Connection
+      description: 'Disconnect; seats get 401 on their next request.
+
+
+        The binding key is deactivated, not deleted, so usage and gateway
+
+        subjects recorded under it stay readable.'
+      operationId: delete_claude_org_connection_api_v1_account_claude_org_connections__connection_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/claude-org-connections/{connection_id}/managed-settings:
+    get:
+      tags:
+      - Claude Organization Connections
+      - Claude Organization Connections
+      summary: Get Claude Org Managed Settings
+      description: The JSON for claude.ai > Claude Code > Managed settings.
+      operationId: get_claude_org_managed_settings_api_v1_account_claude_org_connections__connection_id__managed_settings_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaudeOrgManagedSettings'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/runtime-sessions/resolve:
     get:
       tags:
@@ -39323,6 +39508,125 @@ components:
         installation; Preloop derives the repository and its tracker from the
 
         project, so no repository URL or tracker is accepted here.'
+    ClaudeOrgConnectionCreate:
+      properties:
+        name:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Name
+        claude_organization_uuid:
+          type: string
+          title: Claude Organization Uuid
+          description: The organization UUID shown by `claude` /status or the admin
+            URL
+        allowed_email_domains:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Allowed Email Domains
+      type: object
+      required:
+      - name
+      - claude_organization_uuid
+      title: ClaudeOrgConnectionCreate
+      description: Connect a Claude organization; the server mints its binding key.
+    ClaudeOrgConnectionRead:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        claude_organization_uuid:
+          type: string
+          title: Claude Organization Uuid
+        api_key_id:
+          type: string
+          format: uuid
+          title: Api Key Id
+        allowed_email_domains:
+          items:
+            type: string
+          type: array
+          title: Allowed Email Domains
+        enabled:
+          type: boolean
+          title: Enabled
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+      type: object
+      required:
+      - id
+      - name
+      - claude_organization_uuid
+      - api_key_id
+      - allowed_email_domains
+      - enabled
+      - created_at
+      - updated_at
+      title: ClaudeOrgConnectionRead
+      description: A connection as the admin API returns it.
+    ClaudeOrgConnectionUpdate:
+      properties:
+        name:
+          anyOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Name
+        allowed_email_domains:
+          anyOf:
+          - items:
+              type: string
+            type: array
+            maxItems: 50
+          - type: 'null'
+          title: Allowed Email Domains
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabled
+      type: object
+      title: ClaudeOrgConnectionUpdate
+      description: Change a connection; omitted fields stay as they are.
+    ClaudeOrgManagedSettings:
+      properties:
+        managed_settings:
+          additionalProperties: true
+          type: object
+          title: Managed Settings
+        hooks_block:
+          additionalProperties: true
+          type: object
+          title: Hooks Block
+        notes:
+          items:
+            type: string
+          type: array
+          title: Notes
+      type: object
+      required:
+      - managed_settings
+      - hooks_block
+      - notes
+      title: ClaudeOrgManagedSettings
+      description: "What the Claude admin pastes into claude.ai managed settings.\n\
+        \nAttributes:\n    managed_settings: Paste as-is (merge into any existing\
+        \ settings).\n    hooks_block: Optional; Preloop approval and session hooks.\
+        \ Only for\n        devices that already hold a Preloop hook credential.\n\
+        \    notes: Plain-language caveats shown next to the JSON."
     CliSessionResponse:
       properties:
         id:
@@ -68363,7 +68667,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

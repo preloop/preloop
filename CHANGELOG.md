@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A Claude Team or Enterprise organization can route every seat through the
+  Anthropic gateway by pasting one `env.ANTHROPIC_BASE_URL` block into its
+  claude.ai managed settings, with no per-device onboarding. Account admins
+  connect the organization under Settings > Claude organization
+  (`/api/v1/account/claude-org-connections`). The gateway resolves each
+  seat's own subscription token with Anthropic, attributes the request to the
+  seat's email and forwards it with that token, and the organization's
+  managed settings keep applying.
+
 - Flows can declare a `precheck`: read-only tracker checks the server runs
   before an execution is dispatched (#2541). When nothing matches, the tick is
   recorded as a `SKIPPED` execution with no worker claim, runner lease, owner
