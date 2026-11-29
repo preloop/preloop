@@ -7,7 +7,28 @@ import { fetchWithAuth } from './api';
 import type { UsageSeriesGranularity } from './utils/usage-projection';
 
 export type OutputKind =
-  'pull_request' | 'merge_request' | 'issue' | 'artifact';
+  'pull_request' | 'merge_request' | 'issue' | 'artifact' | 'outcome';
+
+/** The kinds Preloop counts without an outcome definition. */
+export type BuiltinOutputKind = Exclude<OutputKind, 'outcome'>;
+
+/** Estimated spend per output, from the sessions and runs behind them. */
+export interface PulseCost {
+  /** Mean USD share of the outputs whose spend is known; null with none. */
+  per_outcome_usd: number | null;
+  attributed: number;
+  total: number;
+}
+
+/** Distinct outputs of one account-defined outcome in the window. */
+export interface PulseOutcomeCount {
+  definition_id: string;
+  name: string;
+  unit_label: string;
+  count: number;
+  value: { amount: string; currency: string } | null;
+  cost: PulseCost;
+}
 
 export interface PulseOutput {
   kind: OutputKind;
@@ -18,6 +39,10 @@ export interface PulseOutput {
   agent: string | null;
   url: string | null;
   session_id: string | null;
+  /** The outcome definition met (`kind === 'outcome'` only). */
+  definition_id?: string | null;
+  /** Reported by the agent with no approval behind the report. */
+  self_reported?: boolean;
 }
 
 export interface OverviewPulse {
@@ -42,6 +67,10 @@ export interface OverviewPulse {
     call_buckets?: number[];
     items: PulseOutput[];
     truncated: boolean;
+    /** Account-defined outcomes with outputs; absent on an older server. */
+    outcomes?: PulseOutcomeCount[];
+    kind_costs?: Partial<Record<BuiltinOutputKind, PulseCost>>;
+    cost?: PulseCost | null;
   };
   governance: { policy_blocks: number; redactions: number };
 }
@@ -81,6 +110,8 @@ export function outputKindLabel(kind: OutputKind, count = 1): string {
       return one ? 'MR' : 'MRs';
     case 'issue':
       return one ? 'issue' : 'issues';
+    case 'outcome':
+      return one ? 'outcome' : 'outcomes';
     default:
       return one ? 'artifact' : 'artifacts';
   }
@@ -94,6 +125,8 @@ export function outputActionLabel(action: string): string {
     issue_opened: 'created',
     issue_updated: 'updated',
     published: 'published',
+    delivered: 'delivered',
+    reported: 'reported',
   };
   const parts = action
     .split('+')

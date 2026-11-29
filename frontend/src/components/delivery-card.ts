@@ -12,11 +12,13 @@ import {
   renderHistogram,
 } from './pulse-histogram';
 import { sparklineStyles } from './sparkline';
+import { formatCost } from '../utils/session-observer';
 import {
   outputActionLabel,
   outputKindLabel,
-  type OutputKind,
+  type BuiltinOutputKind,
   type OverviewPulse,
+  type PulseCost,
   type PulseOutput,
 } from '../overview-pulse-api';
 
@@ -26,12 +28,26 @@ export const DELIVERY_PREVIEW_ROWS = 5;
 export const NO_OUTPUTS = 'No agent outputs recorded this period.';
 export const NO_SOURCE = 'No delivery source connected';
 
-const KINDS: { kind: OutputKind; key: keyof OverviewPulse['delivery'] }[] = [
+const KINDS: {
+  kind: BuiltinOutputKind;
+  key: keyof OverviewPulse['delivery'];
+}[] = [
   { kind: 'pull_request', key: 'pull_requests' },
   { kind: 'merge_request', key: 'merge_requests' },
   { kind: 'issue', key: 'issues' },
   { kind: 'artifact', key: 'artifacts' },
 ];
+
+/**
+ * "$0.42 est. per output · 12 of 15 attributed", or "Cost unknown · …" when
+ * no output in the group has priced spend behind it.
+ */
+export function costLine(cost: PulseCost): string {
+  const share = `${cost.attributed.toLocaleString()} of ${cost.total.toLocaleString()} attributed`;
+  return cost.per_outcome_usd === null
+    ? `Cost unknown · ${share}`
+    : `${formatCost(cost.per_outcome_usd)} est. per output · ${share}`;
+}
 
 /**
  * Delivery: how much work the fleet handed over, in the Usage card's shape.
@@ -41,7 +57,9 @@ const KINDS: { kind: OutputKind; key: keyof OverviewPulse['delivery'] }[] = [
  * the rows under it, and rows that name the object, what was done to it,
  * which agent did it and where it lives. Every object counts once in the
  * window: a PR opened and merged is one output. A kind with no outputs is
- * left out rather than printed as a zero.
+ * left out rather than printed as a zero. The account's own outcomes follow
+ * the built-in kinds ("12 tickets resolved") and filter the same way, and
+ * one meta line states the estimated cost per output of the selection.
  */
 @customElement('delivery-card')
 export class DeliveryCard extends LitElement {
@@ -56,7 +74,9 @@ export class DeliveryCard extends LitElement {
    */
   @property({ type: Boolean }) hasSource = true;
 
-  @state() private kind: OutputKind | null = null;
+  @state() private kind: BuiltinOutputKind | null = null;
+  /** An outcome definition selected in place of a built-in kind. */
+  @state() private definition: string | null = null;
   @state() private expanded = false;
   @state() private open = false;
 
@@ -69,25 +89,61 @@ export class DeliveryCard extends LitElement {
     overviewCardStyles,
   ];
 
-  private toggleKind(kind: OutputKind): void {
+  private toggleKind(kind: BuiltinOutputKind): void {
     this.kind = this.kind === kind ? null : kind;
+    this.definition = null;
+    this.expanded = false;
+  }
+
+  private toggleDefinition(id: string): void {
+    this.definition = this.definition === id ? null : id;
+    this.kind = null;
     this.expanded = false;
   }
 
   get rows(): PulseOutput[] {
     const items = this.pulse?.delivery.items ?? [];
+    if (this.definition) {
+      return items.filter((item) => item.definition_id === this.definition);
+    }
     return this.kind ? items.filter((item) => item.kind === this.kind) : items;
+  }
+
+  /** The cost of the selected kind or outcome, else of every output. */
+  private get selectedCost(): PulseCost | null {
+    const delivery = this.pulse?.delivery;
+    if (!delivery) return null;
+    if (this.definition) {
+      return (
+        (delivery.outcomes ?? []).find(
+          (item) => item.definition_id === this.definition
+        )?.cost ?? null
+      );
+    }
+    if (this.kind) return delivery.kind_costs?.[this.kind] ?? null;
+    return delivery.cost ?? null;
+  }
+
+  private renderCost() {
+    const cost = this.selectedCost;
+    if (!cost || cost.total === 0) return nothing;
+    return html`<div class="meta cost-line" data-testid="delivery-cost">
+      ${costLine(cost)}
+    </div>`;
   }
 
   private renderCounts() {
     const delivery = this.pulse?.delivery;
     if (!delivery) return nothing;
     const present = KINDS.filter(({ key }) => Number(delivery[key]) > 0);
-    if (present.length === 0) return nothing;
+    const outcomes = (delivery.outcomes ?? []).filter((item) => item.count > 0);
+    if (present.length === 0 && outcomes.length === 0) return nothing;
+    const sep = (index: number) =>
+      index > 0 ? html`<span class="sep">·</span>` : nothing;
     return html`<div class="figures" data-testid="delivery-counts">
       ${present.map(({ kind, key }, index) => {
         const count = Number(delivery[key]);
-        return html`${index > 0 ? html`<span class="sep">·</span>` : nothing}
+        return html`${sep(index)}
           <button
             type="button"
             class="link-button"
@@ -97,6 +153,21 @@ export class DeliveryCard extends LitElement {
             ${count.toLocaleString()} ${outputKindLabel(kind, count)}
           </button>`;
       })}
+      ${outcomes.map(
+        (item, index) =>
+          html`${sep(present.length + index)}
+            <button
+              type="button"
+              class="link-button"
+              data-definition=${item.definition_id}
+              aria-pressed=${
+                this.definition === item.definition_id ? 'true' : 'false'
+              }
+              @click=${() => this.toggleDefinition(item.definition_id)}
+            >
+              ${item.count.toLocaleString()} ${item.unit_label}
+            </button>`
+      )}
     </div>`;
   }
 
@@ -119,13 +190,26 @@ export class DeliveryCard extends LitElement {
         ${subject}
         <span class="output-when">${formatRelativeTime(item.at)}</span>
       </div>
-      <div class="output-meta">
-        ${outputActionLabel(item.action)}
-        ${outputKindLabel(item.kind)}${
-          item.agent ? html` · ${item.agent}` : nothing
-        }
-      </div>
+      <div class="output-meta">${this.renderRowMeta(item)}</div>
     </div>`;
+  }
+
+  private renderRowMeta(item: PulseOutput) {
+    const agent = item.agent ? html` · ${item.agent}` : nothing;
+    if (item.kind !== 'outcome') {
+      return html`${outputActionLabel(item.action)}
+      ${outputKindLabel(item.kind)}${agent}`;
+    }
+    // A label rather than a state, so meta text and no chip.
+    const name =
+      (this.pulse?.delivery.outcomes ?? []).find(
+        (outcome) => outcome.definition_id === item.definition_id
+      )?.name ?? 'Outcome';
+    return html`${name}${agent}${
+      item.self_reported
+        ? html` · <span data-testid="self-reported">self-reported</span>`
+        : nothing
+    }`;
   }
 
   private renderRows() {
@@ -150,7 +234,8 @@ export class DeliveryCard extends LitElement {
       >
         ${repeat(
           shown,
-          (item) => `${item.kind}:${item.subject}:${item.at}`,
+          (item) =>
+            `${item.kind}:${item.definition_id ?? ''}:${item.subject}:${item.at}`,
           (item) => this.renderRow(item)
         )}
         ${
@@ -217,7 +302,7 @@ export class DeliveryCard extends LitElement {
         ],
         this.ids
       )}
-      ${this.renderCounts()} ${this.renderRows()}
+      ${this.renderCounts()} ${this.renderCost()} ${this.renderRows()}
     `;
   }
 
