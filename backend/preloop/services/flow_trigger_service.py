@@ -2735,6 +2735,9 @@ class FlowTriggerService:
                     ):
                         continue
 
+                from preloop.services.reviewer_week import record_trigger_match
+
+                await record_trigger_match(self.db, flow, project_id, flow_event)
                 flows_to_trigger.append(flow)
 
             if not flows_to_trigger:
@@ -3063,6 +3066,10 @@ class FlowTriggerService:
                             flow.id,
                         )
                         continue
+                    if decision.binding is not None:
+                        await record_trigger_match(
+                            self.db, flow, project_id, event_copy, admitted=True
+                        )
                     binding_document = (
                         decision.binding.model_dump(mode="json")
                         if decision.binding is not None

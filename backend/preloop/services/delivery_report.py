@@ -2652,6 +2652,16 @@ def finalize_for_execution(
     except Exception:  # noqa: BLE001 - unknown spend is reported as unknown
         log.warning("Could not read delivery report spend")
     limits = parse_execution_limits(getattr(flow, "agent_config", None))
+    # Pin the optional assessment to this report's controller-recorded interval.
+    # Its facts are fetched under the reader's own project, flow and cost grants.
+    if isinstance(result, Mapping):
+        from preloop.services.reviewer_week import report_reference
+
+        result = dict(result)
+        result.pop("reviewer_week", None)
+        reference = report_reference(flow, execution)
+        if reference:
+            result["reviewer_week"] = reference
     return finalize_delivery_report(
         result,
         previous=previous,
