@@ -56,6 +56,7 @@ from preloop.schemas.agent_control import (
     AgentControlVoiceTranscriptRequest,
     RuntimeSessionControlResponse,
 )
+from preloop.services.sidecar_versions import REQUIRED_SIDECAR_VERSIONS
 from preloop.services.session_search_index import request_embedding
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_AGENT_CONTROL,
@@ -1858,11 +1859,15 @@ async def managed_agent_control_websocket(
         )
         # The last heartbeat this connection wrote, so a clean close can retire
         # its own presence without stealing a newer connection's.
+        presence = {"status": "online"}
+        runtime = connection.agent_kind or connection.managed_agent_session_source_type
+        if minimum := REQUIRED_SIDECAR_VERSIONS.get(runtime):
+            presence["required_plugin_version"] = minimum
         connected = _connection_envelope(
             connection,
             envelope_type="presence",
             name="connected",
-            payload={"status": "online"},
+            payload=presence,
         )
         await websocket.send_json(connected.model_dump(mode="json"))
         emit_account_event(

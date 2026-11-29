@@ -588,7 +588,9 @@ exposes `turn/steer`; that does not change ownership of interactive terminals.
 
 ## Sidecar updates
 
-Claude and Codex advertise the version from their installed npm manifest.
+The server advertises its release minimum for Claude and Codex in the initial
+WebSocket presence frame. Claude and Codex announce their loaded package
+path and the version from their installed npm manifest.
 The CLI stages a complete package before changing which version the next
 sidecar starts. A separate user-only maintenance socket allows one updater
 to hold admission closed while turns finish. Closing the connection cancels

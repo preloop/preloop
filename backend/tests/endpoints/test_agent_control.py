@@ -3,6 +3,7 @@
 import json
 import logging
 import threading
+from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -426,7 +427,9 @@ def test_capabilities_envelope_verifies_pending_cli_control_config(
     with client.websocket_connect(
         f"/api/v1/agents/control/ws?token={token_body['token']}"
     ) as websocket:
-        assert websocket.receive_json()["type"] == "presence"
+        connected = websocket.receive_json()
+        assert connected["type"] == "presence"
+        assert "required_plugin_version" not in connected["payload"]
         websocket.send_json(
             {
                 "type": "presence",
@@ -580,7 +583,16 @@ def test_capabilities_envelope_verifies_codex_agent(client, db_session, test_use
     with client.websocket_connect(
         f"/api/v1/agents/control/ws?token={token_body['token']}"
     ) as websocket:
-        assert websocket.receive_json()["type"] == "presence"
+        connected = websocket.receive_json()
+        assert connected["type"] == "presence"
+        manifest = (
+            Path(__file__).resolve().parents[3]
+            / "runtime-plugins/codex-preloop/package.json"
+        )
+        assert (
+            connected["payload"]["required_plugin_version"]
+            == json.loads(manifest.read_text())["version"]
+        )
         websocket.send_json(
             {
                 "type": "presence",

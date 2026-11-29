@@ -368,3 +368,17 @@ func TestDuplicateNpmPrefixesAndDanglingUserShim(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenCodeUpdateKeepsNewerNativeInstall(t *testing.T) {
+	testenv.SetTempHome(t)
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	if err := writeOpenCodeUserConfig(map[string]any{"plugin": []string{openCodePluginPackageName}}); err != nil {
+		t.Fatal(err)
+	}
+	prefix := filepath.Join(cache, "opencode", "packages", openCodePluginPackageName+"@latest")
+	writeRuntimeFixture(t, packageDir(prefix, openCodePluginPackageName), openCodePluginPackageName, "9.0.0", "dist/plugin.js")
+	if action, err := refreshOpenCode(t.Context()); action != "" || err != nil {
+		t.Fatalf("newer native installation changed: %q %v", action, err)
+	}
+}

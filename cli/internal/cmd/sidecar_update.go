@@ -374,6 +374,29 @@ func refreshOpenCode(ctx context.Context) (string, error) {
 	if v, ok := strings.CutPrefix(registration, openCodePluginPackageName+"@"); ok && validPluginVersion(v) && newerPlugin(v, floor) {
 		floor = v
 	}
+	// OpenCode keys its native package cache by the registered npm spec.
+	// A bare registration can already have resolved a newer release.
+	if openCodeManagedVersion(registration) == "" {
+		cache := os.Getenv("XDG_CACHE_HOME")
+		if cache == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", err
+			}
+			cache = filepath.Join(home, ".cache")
+		}
+		cacheSpec := registration
+		if cacheSpec == openCodePluginPackageName {
+			cacheSpec += "@latest"
+		}
+		native, err := readRuntimePackage(packageDir(filepath.Join(cache, "opencode", "packages", cacheSpec), openCodePluginPackageName), openCodePluginPackageName)
+		if err != nil {
+			return "", err
+		}
+		if native.version != "" && !newerPlugin(floor, native.version) {
+			return "", nil
+		}
+	}
 	if newerPlugin(floor, pkg.version) {
 		pkg, err = installRuntimeRelease(ctx, "opencode", openCodePluginPackageName, floor, "dist/plugin.js")
 		if err != nil {
