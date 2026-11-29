@@ -99,6 +99,75 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/overview/pulse:
+    get:
+      tags:
+      - overview
+      - overview
+      summary: Fleet activity, agent outputs and policy figures for one window
+      description: "Count agent activity, errors, outputs and policy decisions per\
+        \ window.\n\nActivity is ``tool_call``, ``model_gateway_request`` and policy\
+        \ decision\nrows in the audit trail; console sign-ins are not agent activity\
+        \ and are\nnot counted. An action that failed or was refused counts as an\
+        \ error and\nnot as activity. Outputs are pull and merge requests and issues\
+        \ an agent\nopened, merged or updated, and documents or files it published\
+        \ to a\nsession, each object counted once in the window.\n\nRaises:\n    HTTPException:\
+        \ 422 for an empty window or one with too many buckets."
+      operationId: read_overview_pulse_api_v1_overview_pulse_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: start_date
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date-time
+          description: Window start (ISO 8601).
+          title: Start Date
+        description: Window start (ISO 8601).
+      - name: end_date
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date-time
+          description: Window end, exclusive (ISO 8601); may be in the future.
+          title: End Date
+        description: Window end, exclusive (ISO 8601); may be in the future.
+      - name: granularity
+        in: query
+        required: false
+        schema:
+          enum:
+          - hour
+          - day
+          - month
+          type: string
+          description: Bucket size, the same as the Usage chart's.
+          default: day
+          title: Granularity
+        description: Bucket size, the same as the Usage chart's.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OverviewPulseResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/auth/register:
     post:
       tags:
@@ -55458,6 +55527,47 @@ components:
       type: object
       title: OrganizationUpdate
       description: Model for updating an organization.
+    OverviewPulseResponse:
+      properties:
+        since:
+          type: string
+          format: date-time
+          title: Since
+        until:
+          type: string
+          format: date-time
+          title: Until
+        granularity:
+          type: string
+          enum:
+          - hour
+          - day
+          - month
+          title: Granularity
+        buckets:
+          items:
+            type: string
+            format: date-time
+          type: array
+          title: Buckets
+          description: Bucket starts, UTC.
+        activity:
+          $ref: '#/components/schemas/PulseActivity'
+        delivery:
+          $ref: '#/components/schemas/PulseDelivery'
+        governance:
+          $ref: '#/components/schemas/PulseGovernance'
+      type: object
+      required:
+      - since
+      - until
+      - granularity
+      - buckets
+      - activity
+      - delivery
+      - governance
+      title: OverviewPulseResponse
+      description: Fleet activity, delivery and policy figures for one window.
     OwnerConsentStatusResponse:
       properties:
         status:
@@ -57244,6 +57354,140 @@ components:
       - fetched_at
       title: PullRequestListResponse
       description: Paginated live list of open pull/merge requests.
+    PulseActivity:
+      properties:
+        activity:
+          items:
+            type: integer
+          type: array
+          title: Activity
+          description: Agent actions that did not fail, per bucket.
+        errors:
+          items:
+            type: integer
+          type: array
+          title: Errors
+          description: Agent actions that failed or were refused, per bucket.
+        activity_total:
+          type: integer
+          title: Activity Total
+        errors_total:
+          type: integer
+          title: Errors Total
+      type: object
+      required:
+      - activity
+      - errors
+      - activity_total
+      - errors_total
+      title: PulseActivity
+      description: 'Agent actions per bucket: ordinary activity and errors or denials.'
+    PulseDelivery:
+      properties:
+        total:
+          type: integer
+          title: Total
+        pull_requests:
+          type: integer
+          title: Pull Requests
+        merge_requests:
+          type: integer
+          title: Merge Requests
+        issues:
+          type: integer
+          title: Issues
+        artifacts:
+          type: integer
+          title: Artifacts
+        buckets:
+          items:
+            type: integer
+          type: array
+          title: Buckets
+          description: Outputs per bucket, by the first time each was seen.
+        items:
+          items:
+            $ref: '#/components/schemas/PulseOutput'
+          type: array
+          title: Items
+          description: Newest outputs, at most 30.
+        truncated:
+          type: boolean
+          title: Truncated
+          description: A source read stopped at its row cap; totals are a floor.
+          default: false
+      type: object
+      required:
+      - total
+      - pull_requests
+      - merge_requests
+      - issues
+      - artifacts
+      - buckets
+      title: PulseDelivery
+      description: Distinct agent outputs in the window.
+    PulseGovernance:
+      properties:
+        policy_blocks:
+          type: integer
+          title: Policy Blocks
+        redactions:
+          type: integer
+          title: Redactions
+      type: object
+      required:
+      - policy_blocks
+      - redactions
+      title: PulseGovernance
+      description: Policy decisions in the window.
+    PulseOutput:
+      properties:
+        kind:
+          type: string
+          enum:
+          - pull_request
+          - merge_request
+          - issue
+          - artifact
+          title: Kind
+        subject:
+          type: string
+          maxLength: 300
+          title: Subject
+        action:
+          type: string
+          title: Action
+          description: 'What was done in the window, oldest first, joined by ''+'':
+            opened, merged, issue_opened, issue_updated or published.'
+        at:
+          type: string
+          format: date-time
+          title: At
+          description: First time the output was seen.
+        agent:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+          description: Forge URL, or the console session it is in.
+        session_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Id
+      type: object
+      required:
+      - kind
+      - subject
+      - action
+      - at
+      title: PulseOutput
+      description: One agent output, counted once in the window.
     QRCodeResponse:
       properties:
         token:

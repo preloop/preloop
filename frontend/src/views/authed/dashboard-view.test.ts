@@ -10,6 +10,16 @@ import {
 } from '../../utils/attention-summary';
 import { invalidateApiCaches } from '../../api';
 import './dashboard-control-plane-view';
+import { fleetHistoryHref } from '../../components/fleet-activity-card';
+
+/** The live feed, inside the Fleet activity card's shadow root. */
+function feedOf(element: HTMLElement): HTMLElement | null {
+  return (
+    element.shadowRoot
+      ?.querySelector('fleet-activity-card')
+      ?.shadowRoot?.querySelector('activity-feed') ?? null
+  );
+}
 import type { DashboardView } from './dashboard-control-plane-view';
 
 describe('DashboardView', () => {
@@ -677,8 +687,10 @@ describe('DashboardView', () => {
     // Both boxes own their shadow roots, so the page holds the elements and
     // their own tests hold their contents.
     expect(element.shadowRoot?.querySelector('inventory-card')).to.exist;
-    expect(element.shadowRoot?.querySelector('activity-feed')).to.exist;
-    expect(element.shadowRoot?.textContent).to.contain('Failures and denials');
+    expect(element.shadowRoot?.querySelector('fleet-activity-card')).to.exist;
+    expect(feedOf(element)).to.exist;
+    expect(element.shadowRoot?.querySelector('delivery-card')).to.exist;
+    expect(element.shadowRoot?.querySelector('compliance-card')).to.exist;
     expect(element.shadowRoot?.textContent).to.contain('need attention');
   });
 
@@ -695,65 +707,29 @@ describe('DashboardView', () => {
     expect(urls).not.to.include('/api/v1/auth/api-keys');
   });
 
-  it('lists failures and denials with their real reason, never "allow"', async () => {
-    const at = new Date().toISOString();
-    const call = (id: string, status: string) => ({
-      correlation_id: `c-${id}`,
-      // What core reported before it showed a failed call's own status.
-      outcome: 'allow',
-      primary_event: {
-        id,
-        action: 'tool_call',
-        status,
-        timestamp: at,
-        details: {
-          tool_name: 'update_pull_request',
-          runtime_principal_name: 'reviewer-bot',
-          error_reason: status === 'failed' ? 'HTTP 422' : undefined,
-        },
-      },
-      sub_events: [
-        {
-          id: `p-${id}`,
-          action: 'policy_allow',
-          status: 'allow',
-          timestamp: at,
-          details: { decision: 'allow' },
-        },
-      ],
-    });
-    auditResponse = {
-      groups: [
-        call('f1', 'failed'),
-        call('f2', 'failed'),
-        call('ok', 'executed'),
-      ],
-      total: 2,
-    };
+  it('opens failures and denials in Audit from the Errors filter', async () => {
     const element = await mountDashboard();
     await waitUntil(
-      () => element.shadowRoot?.querySelector('.exceptions-card') != null,
-      'failures card did not render'
+      () => feedOf(element) != null,
+      'fleet activity did not render'
     );
-    const card = element.shadowRoot!.querySelector('.exceptions-card')!;
-    const text = card.textContent!.replace(/\s+/g, ' ');
-    expect(text).to.contain('Failures and denials');
-    expect(text).to.contain('reviewer-bot · update_pull_request');
-    expect(text).to.contain('×2');
-    expect(text).to.contain('HTTP 422');
-    expect(text).to.not.match(/\ballow\b/i);
-    const badges = [...card.querySelectorAll('sl-badge')];
-    expect(badges.map((b) => b.textContent!.trim())).to.deep.equal(['Failed']);
-    expect(card.querySelectorAll('.exception-row')).to.have.length(1);
-    const row = card.querySelector('a.row-primary') as HTMLAnchorElement;
-    expect(row.getAttribute('href')).to.contain('event=f1');
-    const footer = [...card.querySelectorAll('a')].find((a) =>
-      a.textContent!.includes('See all in Audit')
-    )!;
-    const url = new URL(footer.getAttribute('href')!, 'http://x');
+    const card = element.shadowRoot!.querySelector(
+      'fleet-activity-card'
+    ) as HTMLElement & { filter: string; updateComplete: Promise<unknown> };
+    card.filter = 'errors';
+    await card.updateComplete;
+    expect((feedOf(element) as any).filter).to.equal('errors');
+    const link = card.shadowRoot!.querySelector(
+      '[data-testid="fleet-history"]'
+    ) as HTMLAnchorElement;
+    const url = new URL(link.getAttribute('href')!, 'http://x');
+    expect(url.pathname).to.equal('/console/audit');
     expect(url.searchParams.getAll('outcome')).to.include('failed');
     expect(url.searchParams.get('outcome_match')).to.equal('any');
     expect(url.searchParams.get('start_date')).to.match(/^\d{4}-\d{2}-\d{2}$/);
+    expect(fleetHistoryHref('work', null)).to.equal(
+      '/console/audit?event_type=tool_call'
+    );
   });
 
   it('publishes the attention counts when the inputs land, not while rendering', async () => {
@@ -821,10 +797,16 @@ describe('DashboardView', () => {
       urls.filter((url) => url.includes('include_breakdown=true')).length
     ).to.equal(2);
     // One list of agents for the whole load: the attention rules are handed
-    // the list the fold already fetched.
+    // the list the fold already fetched. The other two are the Compliance
+    // card's reads, the same routes Settings > Compliance and Agents use.
     expect(
-      urls.filter((url) => url.startsWith('/api/v1/agents')).length
-    ).to.equal(1);
+      urls.filter((url) => url.startsWith('/api/v1/agents')).sort(),
+      'agents reads'
+    ).to.deep.equal([
+      '/api/v1/agents/discovery-candidates?status=new',
+      '/api/v1/agents/discovery-extensions/state-counts',
+      '/api/v1/agents?status=all&limit=100',
+    ]);
     expect(urls.some((url) => url === '/api/v1/auth/api-usage')).to.be.false;
     // One people list for the page and the activity feed: the feed waits for
     // the page's list instead of racing it with its own (#1590).
@@ -2132,12 +2114,12 @@ describe('DashboardView', () => {
           const inventory = () =>
             root.querySelector('inventory-card') as HTMLElement;
           const original = inventory();
-          const side = root.querySelector('.side-column') as HTMLElement;
+          const side = root.querySelector('.side-stack') as HTMLElement;
           // Prod's Activity feed is far taller than the Gateway card. A
           // spanning column that tall stretched row 1 and opened a gap
           // above the Inventory, then pushed it below the column in Map.
           side.style.minHeight = '2400px';
-          const gateway = root.querySelector('.main-column')!
+          const gateway = root.querySelector('.main-stack')!
             .firstElementChild as HTMLElement;
           // The card is the table, always: the map opens full screen.
           expect(inventory().shadowRoot!.querySelector('[data-inventory-view]'))
@@ -2238,7 +2220,7 @@ describe('DashboardView', () => {
       const inventory = element.shadowRoot?.querySelector(
         'inventory-card'
       ) as HTMLElement;
-      expect(strip.closest('.inventory-stack'), 'inventory area').to.exist;
+      expect(strip.closest('.main-stack'), 'inventory area').to.exist;
       expect(strip.getBoundingClientRect().top).to.be.greaterThan(
         inventory.getBoundingClientRect().top
       );
@@ -2367,30 +2349,63 @@ describe('DashboardView', () => {
       ).to.not.exist;
     });
 
-    it('puts the Inventory under the Gateway card and the feed under Usage', async () => {
-      const element = await mountLoaded();
+    it('stacks Gateway, Inventory, Fleet activity and Usage, Delivery, Compliance', async () => {
+      await setViewport({ width: 1440, height: 900 });
+      try {
+        const element = await mountLoaded();
+        const root = element.shadowRoot!;
+        const top = (selector: string) =>
+          (root.querySelector(selector) as HTMLElement).getBoundingClientRect()
+            .top;
+        const main = root.querySelector('.main-stack')!;
+        const side = root.querySelector('.side-stack')!;
+        for (const tag of [
+          '.gateway-card',
+          'inventory-card',
+          'fleet-activity-card',
+        ])
+          expect(root.querySelector(tag)!.closest('.main-stack'), tag).to.equal(
+            main
+          );
+        for (const tag of ['usage-card', 'delivery-card', 'compliance-card'])
+          expect(root.querySelector(tag)!.closest('.side-stack'), tag).to.equal(
+            side
+          );
+        expect(top('.gateway-card')).to.be.lessThan(top('inventory-card'));
+        expect(top('inventory-card')).to.be.lessThan(
+          top('fleet-activity-card')
+        );
+        expect(top('usage-card')).to.be.lessThan(top('delivery-card'));
+        expect(top('delivery-card')).to.be.lessThan(top('compliance-card'));
+        // Two independent stacks, top-aligned.
+        expect(
+          Math.abs(top('.main-stack') - top('.side-stack'))
+        ).to.be.lessThan(1);
+      } finally {
+        await setViewport({ width: 800, height: 600 });
+      }
+    });
 
-      const inventory = element.shadowRoot?.querySelector(
-        'inventory-card'
-      ) as HTMLElement;
-      const feed = element.shadowRoot?.querySelector(
-        'activity-feed'
-      ) as HTMLElement;
-      const gateway = element.shadowRoot?.querySelector(
-        '.gateway-card'
-      ) as HTMLElement;
-      const usage = element.shadowRoot?.querySelector(
-        'usage-card'
-      ) as HTMLElement;
-
-      expect(inventory.closest('.inventory-stack'), 'Inventory area').to.exist;
-      expect(feed.closest('.side-column'), 'Activity column').to.exist;
-      expect(gateway.getBoundingClientRect().top).to.be.lessThan(
-        inventory.getBoundingClientRect().top
-      );
-      expect(usage.getBoundingClientRect().top).to.be.lessThan(
-        feed.getBoundingClientRect().top
-      );
+    it('reads the summaries first on a phone', async () => {
+      await setViewport({ width: 390, height: 844 });
+      try {
+        const element = await mountLoaded();
+        const root = element.shadowRoot!;
+        const order = [
+          '.slot-fleet',
+          '.slot-delivery',
+          '.slot-usage',
+          '.slot-compliance',
+          '.slot-inventory',
+          '.slot-gateway',
+        ].map(
+          (sel) =>
+            (root.querySelector(sel) as HTMLElement).getBoundingClientRect().top
+        );
+        expect([...order].sort((a, b) => a - b)).to.deep.equal(order);
+      } finally {
+        await setViewport({ width: 800, height: 600 });
+      }
     });
 
     it('labels the tabs with the counts the strip used to carry', async () => {
@@ -3029,6 +3044,9 @@ describe('DashboardView', () => {
       // reads /cost/timeseries once (#1610): 30. Generic plugin Attention
       // adds one shared /attention/extension-items read (#1821): 31.
       // Pending delivery reports ride in that same response.
+      // Fleet activity and Delivery share one /overview/pulse read, and
+      // Compliance reuses the extension state counts and discovered
+      // agents routes of Settings > Compliance and Agents: 34.
       const pageUrls = fetchStub
         .getCalls()
         .map((call) => String(call.args[0]))
@@ -3039,7 +3057,7 @@ describe('DashboardView', () => {
             !url.startsWith('/api/v1/roles') &&
             !url.startsWith('/api/v1/users')
         );
-      expect(pageUrls.length, pageUrls.join('\n')).to.equal(31);
+      expect(pageUrls.length, pageUrls.join('\n')).to.equal(34);
       expect(
         pageUrls.filter((url) =>
           url.startsWith('/api/v1/attention/extension-items')
@@ -3087,8 +3105,14 @@ describe('DashboardView', () => {
         pageUrls.filter((url) => url.startsWith('/api/v1/ai-models/overview'))
           .length
       ).to.equal(1);
+      // One agents list; the other two are Compliance's discovered agents
+      // and extension state counts.
       expect(
-        pageUrls.filter((url) => url.startsWith('/api/v1/agents')).length
+        pageUrls.filter(
+          (url) =>
+            url.startsWith('/api/v1/agents') &&
+            !url.startsWith('/api/v1/agents/discovery-')
+        ).length
       ).to.equal(1);
       expect(
         element.shadowRoot?.querySelector('preloop-deploy-wizard'),
@@ -3430,7 +3454,7 @@ describe('DashboardView', () => {
     it('hands the feed the context it needs to name things', async () => {
       const element = await mountLoaded();
 
-      const feed = element.shadowRoot?.querySelector('activity-feed') as any;
+      const feed = feedOf(element) as any;
       expect(feed.flows[0].name).to.equal('Refund Assistant');
       expect(feed.executions[0].id).to.equal('execution-1');
       expect(feed.agents[0].display_name).to.equal('Ops Agent');
@@ -3442,11 +3466,11 @@ describe('DashboardView', () => {
       try {
         const element = await mountLoaded();
         const side = element.shadowRoot?.querySelector(
-          '.side-column'
+          '.side-stack'
         ) as HTMLElement;
-        const feed = element.shadowRoot?.querySelector(
-          'activity-feed'
-        ) as HTMLElement & { updateComplete: Promise<unknown> };
+        const feed = feedOf(element) as HTMLElement & {
+          updateComplete: Promise<unknown>;
+        };
         await feed.updateComplete;
         const column = getComputedStyle(side);
         // A sticky, viewport-capped rail hid Activity under Usage and did
@@ -3467,11 +3491,11 @@ describe('DashboardView', () => {
       try {
         const element = await mountLoaded();
         const side = element.shadowRoot?.querySelector(
-          '.side-column'
+          '.side-stack'
         ) as HTMLElement;
-        const feed = element.shadowRoot?.querySelector(
-          'activity-feed'
-        ) as HTMLElement & { updateComplete: Promise<unknown> };
+        const feed = feedOf(element) as HTMLElement & {
+          updateComplete: Promise<unknown>;
+        };
         await feed.updateComplete;
         expect(getComputedStyle(side).position).to.equal('static');
         expect(getComputedStyle(side).maxHeight).to.equal('none');
@@ -3775,7 +3799,7 @@ describe('DashboardView', () => {
     it('opens the budget dialog when the feed asks for it', async () => {
       const element = await mountLoaded();
 
-      const feed = element.shadowRoot?.querySelector('activity-feed')!;
+      const feed = feedOf(element)!;
       feed.dispatchEvent(
         new CustomEvent('open-budget-limits', { bubbles: true, composed: true })
       );
