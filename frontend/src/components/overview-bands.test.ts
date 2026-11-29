@@ -7,6 +7,8 @@ import type { OverviewPulse } from './overview-pulse';
 import type { OverviewWork } from './overview-work';
 import { orderedTotals, visibleItems } from './overview-work';
 import { healthTiles } from './overview-fleet-health';
+import type { OverviewFleetHealth } from './overview-fleet-health';
+import sinon from 'sinon';
 import { tickIndexes } from './band-histogram';
 import { tightestBudget } from '../utils/tightest-budget';
 import type {
@@ -222,6 +224,17 @@ describe('fleet health', () => {
     expect(new Set(tiles.map((t) => t.href))).to.deep.equal(
       new Set(['/console/settings/compliance'])
     );
+  });
+
+  it('re-reads the device fleet on refresh instead of the page-load copy', async () => {
+    const el = document.createElement(
+      'overview-fleet-health'
+    ) as OverviewFleetHealth;
+    el.fleetFromHost = true;
+    el.hostFleet = { view: true, page: { items: [], total: 0 } as never };
+    const load = sinon.stub(el, 'load').resolves();
+    await el.refresh();
+    expect(load.calledOnceWith({ view: true, page: null })).to.be.true;
   });
 
   it('shows only extension counts without the fleet capability', async () => {

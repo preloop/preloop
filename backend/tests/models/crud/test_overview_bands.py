@@ -398,6 +398,18 @@ def test_a_create_call_without_a_number_merges_into_its_forge_row() -> None:
     assert merged[1].url is None
 
 
+def test_glab_issue_links_use_the_gitlab_path() -> None:
+    ref = {
+        "kind": "issue",
+        "ref": "#3",
+        "repo": "o/r",
+        "via": "cli",
+        "tool": "glab",
+        "host": "git.example.com",
+    }
+    assert bands._work_ref_url(ref) == "https://git.example.com/o/r/-/issues/3"
+
+
 @pytest.mark.parametrize(
     ("ref", "url"),
     [
@@ -432,3 +444,36 @@ def test_work_ref_links_never_guess_a_gitlab_host(
     ref: dict[str, Any], url: Any
 ) -> None:
     assert bands._work_ref_url(ref) == url
+
+
+def test_create_then_update_of_one_issue_is_one_item() -> None:
+    def call(minutes: int, ref: Any) -> bands.WorkItem:
+        return bands.WorkItem(
+            kind="issue",
+            label="Issues",
+            at=_naive(NOW - timedelta(minutes=minutes)),
+            source="tool_call",
+            title="Issues in o/r",
+            ref=ref,
+            session_id="s-1",
+            repo="o/r",
+        )
+
+    tracker = bands.WorkItem(
+        kind="issue",
+        label="Issues",
+        at=_naive(NOW - timedelta(minutes=9)),
+        source="tracker",
+        title="Bug",
+        url="https://github.com/o/r/issues/5",
+        ref="o/r#5",
+    )
+    second = call(8, None)
+    second.session_id = None
+    merged = bands.merge_items([call(10, None), call(2, "o/r#5"), tracker, second])
+    # The create joins the tracker row even though the update joined it
+    # first; a second create cannot take the same row.
+    assert sorted(i.title for i in merged) == ["Bug", "Issues in o/r"]
+    bug = next(i for i in merged if i.title == "Bug")
+    assert bug.url == "https://github.com/o/r/issues/5"
+    assert bug.session_id == "s-1"

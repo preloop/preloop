@@ -226,11 +226,16 @@ export class OverviewFleetHealth extends LitElement {
       void this.load(this.hostFleet);
   }
 
-  /** Re-read the counts, through the host's fleet page when it has one. */
+  /**
+   * Re-read every count. The host's fleet page is a page-load snapshot, so a
+   * refresh reads the device fleet again under the host's access decision.
+   */
   refresh(): Promise<void> {
     if (this.preset) return Promise.resolve();
     if (this.fleetFromHost)
-      return this.hostFleet ? this.load(this.hostFleet) : Promise.resolve();
+      return this.hostFleet
+        ? this.load({ view: this.hostFleet.view, page: null })
+        : Promise.resolve();
     return this.load();
   }
 

@@ -470,7 +470,8 @@ def _url_key(url: Optional[str]) -> Optional[str]:
 def _work_ref_url(ref: dict[str, Any]) -> Optional[str]:
     """Web URL of a classified reference, or None when it cannot be known.
 
-    GitLab (a ``!N`` reference, the GitLab MCP server or a GitLab host) needs
+    GitLab (a ``!N`` reference, the GitLab MCP server, a ``glab`` command or a
+    GitLab host) needs
     its host: without one the instance may be self-hosted, so no link is
     guessed. GitHub defaults to ``github.com``.
     """
@@ -481,6 +482,7 @@ def _work_ref_url(ref: dict[str, Any]) -> Optional[str]:
     gitlab = (
         number.startswith("!")
         or ref.get("via") == "gitlab_mcp"
+        or ref.get("tool") == "glab"
         or "gitlab" in str(host or "")
     )
     if gitlab:
@@ -748,11 +750,13 @@ def merge_items(items: Iterable[WorkItem]) -> list[WorkItem]:
             continue
         _absorb(current, item)
     unmatched: list[WorkItem] = []
+    taken: set[int] = set()
     for item in rest:
-        target = _create_match(item, merged.values())
+        target = _create_match(item, merged.values(), taken)
         if target is None:
             unmatched.append(item)
         else:
+            taken.add(id(target))
             _absorb(target, item)
     out = [*merged.values(), *unmatched]
     out.sort(key=lambda item: _naive(item.at), reverse=True)
@@ -773,8 +777,15 @@ def _absorb(current: WorkItem, item: WorkItem) -> None:
     current.at = min(_naive(current.at), _naive(item.at))
 
 
-def _create_match(item: WorkItem, candidates: Iterable[WorkItem]) -> Optional[WorkItem]:
-    """The forge or tracker row a ref-less create call most likely produced."""
+def _create_match(
+    item: WorkItem, candidates: Iterable[WorkItem], taken: set[int]
+) -> Optional[WorkItem]:
+    """The forge or tracker row a ref-less create call most likely produced.
+
+    A candidate must come from a forge or tracker (a later update call on the
+    same object may already have joined it) and must not have taken another
+    create call.
+    """
     if item.source != "tool_call" or not item.repo:
         return None
     best: Optional[WorkItem] = None
@@ -782,7 +793,8 @@ def _create_match(item: WorkItem, candidates: Iterable[WorkItem]) -> Optional[Wo
     for candidate in candidates:
         if (
             candidate.kind != item.kind
-            or "tool_call" in candidate.sources
+            or candidate.source == "tool_call"
+            or id(candidate) in taken
             or _ref_repo(candidate.ref) != item.repo
         ):
             continue

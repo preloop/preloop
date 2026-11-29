@@ -2366,11 +2366,6 @@ export class DashboardView extends AuthedElement {
   }
 
   /**
-   * The reads that are too expensive for an event: the 30-day attention
-   * breakdown and the selected range's breakdown. Once a minute, and only
-   * while somebody is looking.
-   */
-  /**
    * Re-read the Pulse, Work delivered and Fleet health bands with the rest
    * of the background inputs. Each band owns one bounded read.
    */
@@ -2383,6 +2378,11 @@ export class DashboardView extends AuthedElement {
     ]);
   }
 
+  /**
+   * The reads that are too expensive for an event: the 30-day attention
+   * breakdown and the selected range's breakdown. Once a minute, and only
+   * while somebody is looking.
+   */
   private async refreshBackgroundInputs(): Promise<void> {
     if (
       this.refreshInFlight ||
