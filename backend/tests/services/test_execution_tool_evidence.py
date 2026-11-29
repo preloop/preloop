@@ -965,3 +965,32 @@ def test_formatted_exec_clip_may_recount_tokens() -> None:
     )
     document = capture_tools({}, _tool_result(text), capture_content=True)
     assert document["observations"][0]["agent_original_tokens"] == 4650
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "https://user:[REDACTED]@git.example.com/r.git",
+        "https://user:***REDACTED***@git.example.com/r.git",
+        "https://***REDACTED***@git.example.com/r.git",
+        "https://[REDACTED]@git.example.com/r.git",
+    ],
+)
+def test_already_masked_url_userinfo_is_not_counted(source: str) -> None:
+    """A marker in URL userinfo is not a new secret, so the record stays complete."""
+    value, facts, unexplained = _redact_value(source)
+    assert value == source
+    assert facts == []
+    assert unexplained is False
+    document = capture_tools({}, _tool_result(source), capture_content=True)
+    assert document["capture_complete"] is True
+    assert "redactions" not in document["observations"][0]
+    summary = _gate_summary(_stored_document(document))
+    assert evidence_satisfied(summary, "complete") is True
+
+
+def test_url_userinfo_in_json_argument_counts_once() -> None:
+    """Outer and nested passes over JSON arguments count one secret once."""
+    _, facts, unexplained = _redact_value('{"url": "https://jane:pw1234@example.com"}')
+    assert facts == [{"rule": "url_userinfo", "count": 1}]
+    assert unexplained is False

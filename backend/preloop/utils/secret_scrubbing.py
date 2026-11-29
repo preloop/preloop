@@ -153,7 +153,8 @@ def _redact_url_credentials(text: str, counts: Dict[str, int]) -> str:
     """
 
     def _password_sub(match: Match[str]) -> str:
-        if _is_placeholder_reference(match.group("password")):
+        password = match.group("password")
+        if _is_placeholder_reference(password) or password in _EXISTING_MARKERS:
             return match.group(0)
         _count(counts, "url_userinfo")
         return f"{match.group('scheme')}{match.group('user')}:{REDACTED}"
@@ -164,7 +165,7 @@ def _redact_url_credentials(text: str, counts: Dict[str, int]) -> str:
         user = match.group("user")
         # Already handled above, or a bare username with no secret in it.
         if (
-            user == REDACTED
+            user in _EXISTING_MARKERS
             or user.lower() in _NON_SECRET_USERINFO
             or _is_placeholder_reference(user)
         ):
