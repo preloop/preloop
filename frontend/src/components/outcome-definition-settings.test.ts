@@ -45,7 +45,7 @@ const LIST = {
   items: [DEFINITION],
 };
 
-function stubApi(permissions: string[]) {
+function stubApi(permissions: string[], patchStatus = 200) {
   const deletes: string[] = [];
   sinon
     .stub(window, 'fetch')
@@ -60,6 +60,9 @@ function stubApi(permissions: string[]) {
       ) {
         deletes.push(path);
         return new Response(null, { status: 204 });
+      }
+      if (init?.method === 'PATCH') {
+        return json({ detail: 'Could not save' }, patchStatus);
       }
       if (path === '/api/v1/outcomes/definitions') return json(LIST);
       return json({}, 404);
@@ -158,5 +161,18 @@ describe('outcome-definition-settings', () => {
     expect(at('not_available')).to.equal('Not available for argument filters');
     expect(at('pending')).to.equal('Counting…');
     expect(at('failed')).to.equal('Failed');
+  });
+
+  it('puts the switch back when the change is refused', async () => {
+    // Protects the enabled column from showing a state the server refused
+    // (rejects a switch left "off" while counting continues).
+    stubApi(['manage_budgets'], 500);
+    const el = await mount();
+    const toggle = el.shadowRoot!.querySelector<any>(
+      'tr[data-definition="def-1"] sl-switch'
+    )!;
+    toggle.checked = false;
+    toggle.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() => toggle.checked === true, 'switch reverted');
   });
 });

@@ -249,6 +249,12 @@ export class OutcomeDefinitionSettings extends LitElement {
       await this.reload();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'danger');
+      // The switch already moved; put it back where the server left it.
+      await this.reload();
+      const control = this.renderRoot.querySelector<HTMLInputElement>(
+        `tr[data-definition="${definition.id}"] sl-switch`
+      );
+      if (control) control.checked = definition.is_enabled;
     }
   }
 

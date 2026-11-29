@@ -2,6 +2,7 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import './outcome-definition-dialog';
 import {
+  ARGUMENT_COUNT_NOTE,
   HISTORY_NOTE,
   type OutcomeDefinitionDialog,
 } from './outcome-definition-dialog';
@@ -152,5 +153,52 @@ describe('outcome-definition-dialog', () => {
     expect(writes[0].body.matcher.argument_filters).to.deep.equal({
       template: 'invoice',
     });
+  });
+
+  it('does not post a form that fails its field rules', async () => {
+    // Protects client-side validation: an empty required name stays in the
+    // dialog (rejects a POST that only surfaces the server's 422).
+    const writes = stubApi();
+    const el = await fixture<OutcomeDefinitionDialog>(
+      html`<outcome-definition-dialog open></outcome-definition-dialog>`
+    );
+    await el.updateComplete;
+    await (el as any).save();
+    expect(writes).to.deep.equal([]);
+    expect(el.open).to.equal(true);
+  });
+
+  it('warns that per-argument counting has no history', async () => {
+    // Protects the history note for an arg: dedupe key with no filter
+    // checked (rejects learning it only from Settings after saving).
+    stubApi();
+    const el = await fixture<OutcomeDefinitionDialog>(
+      html`<outcome-definition-dialog
+        auditEventId="audit-1"
+        open
+      ></outcome-definition-dialog>`
+    );
+    await waitUntil(() => field(el, 'tool')?.value === 'send_email');
+    (el as any).set('dedupeKey', 'arg:template');
+    await el.updateComplete;
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="history-note"]')!
+        .textContent!.trim()
+    ).to.equal(ARGUMENT_COUNT_NOTE);
+  });
+
+  it('lets an edit change the matcher type and fixes it only from the feed', async () => {
+    // Protects the type select: editable when editing, as the API allows
+    // (rejects a lock the UI never explains).
+    stubApi();
+    const el = await fixture<OutcomeDefinitionDialog>(
+      html`<outcome-definition-dialog
+        .definition=${stored()}
+        open
+      ></outcome-definition-dialog>`
+    );
+    await waitUntil(() => field(el, 'name')?.value === 'Invoices sent');
+    expect(field(el, 'matcher-type').disabled).to.equal(false);
   });
 });

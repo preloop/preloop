@@ -9,7 +9,7 @@ import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../styles/console-dialog';
-import { getAllFlows, listProjects } from '../api';
+import { getAllFlowSummaries, listProjects } from '../api';
 import {
   createOutcomeDefinition,
   getOutcomeDefinitionDraft,
@@ -26,6 +26,8 @@ type MatcherType = OutcomeMatcher['type'];
 
 export const HISTORY_NOTE =
   'History is not counted for argument filters; counting starts now.';
+export const ARGUMENT_COUNT_NOTE =
+  'History is not counted when counting once per argument; counting starts now.';
 
 const MATCHER_LABELS: Record<MatcherType, string> = {
   tool_call: 'Tool call',
@@ -212,21 +214,29 @@ export class OutcomeDefinitionDialog extends LitElement {
 
   /** Projects for the scope select and flows for a flow-run matcher. */
   private async loadChoices(): Promise<void> {
-    const [projects, flows] = await Promise.allSettled([
-      listProjects(),
-      this.auditEventId ? Promise.resolve(null) : getAllFlows(),
-    ]);
-    if (projects.status === 'fulfilled') {
-      this.projects = projects.value.map((p: any) => ({
+    if (this.draft.type === 'flow_result') void this.loadFlows();
+    try {
+      const projects = await listProjects();
+      this.projects = projects.map((p: any) => ({
         id: String(p.id),
         name: String(p.name ?? p.slug ?? p.id),
       }));
+    } catch {
+      this.projects = [];
     }
-    if (flows.status === 'fulfilled' && flows.value) {
-      this.flows = flows.value.flows.map((f: any) => ({
+  }
+
+  /** Flow names for the flow select, read only when a flow matcher is shown. */
+  private async loadFlows(): Promise<void> {
+    if (this.flows.length) return;
+    try {
+      const { flows } = await getAllFlowSummaries();
+      this.flows = flows.map((f: any) => ({
         id: String(f.id),
         name: String(f.name ?? f.id),
       }));
+    } catch {
+      this.flows = [];
     }
   }
 
@@ -242,6 +252,7 @@ export class OutcomeDefinitionDialog extends LitElement {
       checked: [],
       candidates: {},
     };
+    if (type === 'flow_result') void this.loadFlows();
   }
 
   private toggleFilter(name: string, on: boolean): void {
@@ -290,6 +301,9 @@ export class OutcomeDefinitionDialog extends LitElement {
 
   private async save(event?: Event): Promise<void> {
     event?.preventDefault();
+    // Field rules first: the footer button sits outside the form.
+    const form = this.renderRoot.querySelector('form');
+    if (form && !form.reportValidity()) return;
     this.saving = true;
     this.error = '';
     try {
@@ -430,14 +444,22 @@ export class OutcomeDefinitionDialog extends LitElement {
             >${name} = ${String(d.candidates[name])}</sl-checkbox
           >`
       )}
-      ${
-        d.type === 'tool_call' && d.checked.length > 0
-          ? html`<div class="meta" data-testid="history-note">
-              ${HISTORY_NOTE}
-            </div>`
-          : nothing
-      }
     </fieldset>`;
+  }
+
+  /** Neither filters nor a per-argument count can be applied to history. */
+  private renderHistoryNote() {
+    const d = this.draft;
+    if (d.type !== 'tool_call') return nothing;
+    const note =
+      d.checked.length > 0
+        ? HISTORY_NOTE
+        : d.dedupeKey.startsWith('arg:')
+          ? ARGUMENT_COUNT_NOTE
+          : null;
+    return note
+      ? html`<div class="meta" data-testid="history-note">${note}</div>`
+      : nothing;
   }
 
   private renderForm() {
@@ -469,7 +491,7 @@ export class OutcomeDefinitionDialog extends LitElement {
         label="Counts"
         name="matcher-type"
         .value=${d.type}
-        ?disabled=${fromFeed || Boolean(this.definition)}
+        ?disabled=${fromFeed}
         @sl-change=${(e: Event) =>
           this.setType(
             String((e.target as HTMLSelectElement).value) as MatcherType
@@ -493,6 +515,7 @@ export class OutcomeDefinitionDialog extends LitElement {
             html`<sl-option value=${option.value}>${option.label}</sl-option>`
         )}
       </sl-select>
+      ${this.renderHistoryNote()}
       <div class="pair">
         <sl-input
           label="Value per outcome"
