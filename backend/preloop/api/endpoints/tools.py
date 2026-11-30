@@ -6,6 +6,7 @@ preloop/services/initialize_mcp.py to ensure consistency between REST API and MC
 
 import json
 import logging
+import re
 from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Optional
@@ -1426,6 +1427,16 @@ async def delete_tool_configuration(
 
 #: Slack incoming webhook URLs. The test message only ever goes to Slack.
 SLACK_WEBHOOK_PATH_PREFIXES = ("/services/", "/workflows/", "/triggers/")
+SLACK_WEBHOOK_ORIGIN = "https://hooks.slack.com"
+_SLACK_PATH_RE = re.compile(r"^/(services|workflows|triggers)/[A-Za-z0-9_/-]{1,200}$")
+
+
+def _slack_webhook_path(url: str) -> str:
+    """The path of a Slack webhook URL; raises ValueError for anything else."""
+    path = urlparse(url.strip()).path
+    if not _SLACK_PATH_RE.fullmatch(path):
+        raise ValueError("not a Slack webhook path")
+    return path
 
 
 class SlackTestRequest(BaseModel):
@@ -1450,6 +1461,8 @@ def _is_slack_webhook_url(url: str) -> bool:
         and parsed.port in (None, 443)
         and not parsed.username
         and parsed.path.startswith(SLACK_WEBHOOK_PATH_PREFIXES)
+        and not parsed.query
+        and bool(_SLACK_PATH_RE.fullmatch(parsed.path))
     )
 
 
@@ -1487,7 +1500,12 @@ async def send_slack_test_message(
     }
     try:
         async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
-            response = await client.post(request.webhook_url.strip(), json=payload)
+            # Rebuilt from the fixed host so only the validated path comes
+            # from the request.
+            response = await client.post(
+                SLACK_WEBHOOK_ORIGIN + _slack_webhook_path(request.webhook_url),
+                json=payload,
+            )
     except httpx.HTTPError:
         return SlackTestResponse(
             ok=False, message="Slack could not be reached. Try again."
