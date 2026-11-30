@@ -778,7 +778,10 @@ async def _request_control_approval(
             session_id = create["runtime_session_id"]
             # Not create_and_notify: an AI or bypass decision must never stand
             # in for the second admin this request exists for.
+            from preloop.api.auth.approval_credentials import requester_fields
+
             approval = await service.create_approval_request(
+                **requester_fields(user),
                 account_id=str(user.account_id),
                 tool_configuration_id=uuid.UUID(create["tool_configuration_id"]),
                 approval_workflow_id=workflow.id,

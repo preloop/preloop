@@ -1306,7 +1306,13 @@ class TestDispatchAndApprovals:
         db_session.flush()
         workflow.approver_user_ids = [test_user.id, other.id]
         db_session.flush()
+        from fastapi import HTTPException
+        from preloop.api.auth.jwt import create_access_token, get_current_user
+
         await _release(world, test_user)
+        service.caller = get_current_user(
+            token=create_access_token({"sub": str(test_user.id)}), db=db_session
+        )
         with patch(
             "preloop.services.issue_lifecycle_worker.dispatch_lifecycle_execution",
             new_callable=AsyncMock,
@@ -1330,6 +1336,27 @@ class TestDispatchAndApprovals:
                     actor_user_id=stranger.id,
                     approved=True,
                 )
+            for approved in (True, False):
+                with pytest.raises(HTTPException) as denied:
+                    await service.decide_approval(
+                        item.id,
+                        ApprovalDecisionRequest(reason="vote"),
+                        actor_user_id=test_user.id,
+                        approved=approved,
+                    )
+                assert denied.value.status_code == 403
+            row = crud_security_maintenance.get_approval_request(
+                db_session,
+                account_id=test_user.account_id,
+                request_id=item.approval_request_id,
+            )
+            assert not row.responses
+            service.caller = get_current_user(
+                token=create_access_token(
+                    {"sub": str(test_user.id), "jti": str(uuid4())}
+                ),
+                db=db_session,
+            )
             pending = await service.decide_approval(
                 item.id,
                 ApprovalDecisionRequest(reason="first vote"),
@@ -3436,6 +3463,7 @@ class TestPublicReviewFindings:
     async def test_batch_managed_credential_does_not_advance(
         self, db_session, world, test_user
     ) -> None:
+        from fastapi import HTTPException
         from preloop.api.endpoints.approval_requests import decide_requests_batch
         from preloop.models.schemas.approval_request import ApprovalBatchDecision
 
@@ -3457,11 +3485,14 @@ class TestPublicReviewFindings:
             new_callable=AsyncMock,
         ):
             item, _impl = await _impl_to_approval(service, world, db_session, test_user)
-            with patch(
-                "preloop.api.endpoints.approval_requests.ApprovalService",
-                return_value=service._approval_service(),
+            with (
+                patch(
+                    "preloop.api.endpoints.approval_requests.ApprovalService",
+                    return_value=service._approval_service(),
+                ),
+                pytest.raises(HTTPException) as denied,
             ):
-                response = await decide_requests_batch(
+                await decide_requests_batch(
                     decision=ApprovalBatchDecision(
                         ids=[item.approval_request_id],
                         approved=True,
@@ -3473,8 +3504,7 @@ class TestPublicReviewFindings:
                     sync_db=db_session,
                 )
         delattr(test_user, "_auth_api_key")
-        assert response.results[0].ok is False
-        assert response.results[0].error == "managed_credential_cannot_decide"
+        assert denied.value.status_code == 403
         db_session.refresh(item)
         assert item.state == "approval_pending"
 
@@ -3963,3 +3993,62 @@ async def test_subscription_model_rejected_before_baseline_reservation(
         await service.schedule_baseline_audit(release["id"], SBOM_B64)
     create.assert_not_called()
     dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["approve", "deny"])
+async def test_maintenance_decision_credentials(
+    db_session: Session,
+    test_user: models.User,
+    world: tuple,
+    action: str,
+) -> None:
+    """Both maintenance routes check the requester and scope before recording a vote."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from preloop.api.auth.jwt import create_access_token
+    from preloop.api.endpoints import security_maintenance
+    from preloop.models.db.session import get_db_session
+
+    app = FastAPI()
+    app.include_router(security_maintenance.router, prefix="/api/v1")
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    service = world[0]
+    await _release(world, test_user)
+    with patch(
+        "preloop.services.issue_lifecycle_worker.dispatch_lifecycle_execution",
+        new_callable=AsyncMock,
+    ):
+        item, _ = await _impl_to_approval(service, world, db_session, test_user)
+        approval = crud_security_maintenance.get_approval_request(
+            db_session,
+            account_id=test_user.account_id,
+            request_id=item.approval_request_id,
+        )
+        with TestClient(app) as client:
+            path = f"/api/v1/security-maintenance/items/{item.id}/{action}"
+            for scopes in (["decide_approvals"], [], ["mcp:read", "mcp:write"]):
+                key, secret = crud_api_key.create_runtime_key(
+                    db_session,
+                    name="Maintenance",
+                    account_id=test_user.account_id,
+                    user_id=test_user.id,
+                    scopes=scopes,
+                )
+                if scopes == ["decide_approvals"]:
+                    approval.api_key_id = key.id
+                    db_session.commit()
+                response = client.post(
+                    path,
+                    headers={"Authorization": f"Bearer {secret}"},
+                    json={"reason": "Review"},
+                )
+                assert response.status_code == 403
+                assert not approval.responses
+            token = create_access_token({"sub": str(test_user.id)})
+            response = client.post(
+                path,
+                headers={"Authorization": f"Bearer {token}"},
+                json={"reason": "Review"},
+            )
+            assert response.status_code == 200, response.text

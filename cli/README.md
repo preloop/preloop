@@ -33,6 +33,11 @@ Windows (PowerShell):
 irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
+For a self-hosted instance, use the install command in its console. Each
+instance serves an installer pinned to its supported CLI version. An unpublished
+development version needs a CLI built from the matching source. An explicit
+`PRELOOP_VERSION` overrides the installer default.
+
 See [docs/windows-cli.md](../docs/windows-cli.md) for Defender false-positive
 recovery and Git Bash `i686` architecture issues.
 
@@ -580,7 +585,8 @@ preloop update --yes                   # Install without prompting or new setup
 
 The default update channel includes stable releases, release candidates, and other
 prereleases except alpha and beta. Each offer requires published CLI binaries
-for all supported platforms and the checksum manifest.
+for all supported platforms and the checksum manifest. The connected instance
+limits offers to its supported CLI range, including explicit version selections.
 
 `preloop update` downloads the GitHub release asset for this OS/architecture
 (the same URL as `scripts/install-cli.sh`) and replaces the current binary

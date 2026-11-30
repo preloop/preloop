@@ -35,10 +35,9 @@ gemini --version
 
 **Step 1: Get Your API Key**
 
-1. Log in to [preloop.ai](https://preloop.ai)
-2. **Settings > API Keys > Create API key**
-3. Name: "Gemini CLI"
-4. Copy the key
+Create a key with `mcp:read` and `mcp:write` using the
+[client key setup instructions](../getting-started/connect-mcp-client.md#1-get-your-api-key).
+Copy the key into the configuration below.
 
 **Step 2: Add Preloop MCP Server**
 

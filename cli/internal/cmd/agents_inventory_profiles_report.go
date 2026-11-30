@@ -125,6 +125,9 @@ func sendAllUsersInventory(w io.Writer, deviceRefs ...string) error {
 	if client == nil {
 		return errors.New("discovery reporting requires a Preloop login or token")
 	}
+	if err := checkInstanceCompatibility(client.BaseURL()); err != nil {
+		return err
+	}
 	salt, err := fetchDiscoverySalt(client)
 	if err != nil {
 		return err

@@ -733,4 +733,11 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert tool_call_index.down_revision == outcomes.revision
     approval_history = script.get_revision("20270111_keep_approval_history")
     assert approval_history.down_revision == tool_call_index.revision
-    assert script.get_heads() == [approval_history.revision]
+    approval_session_digest = script.get_revision("20270111_approval_session_digest")
+    assert approval_session_digest.down_revision == tool_call_index.revision
+    joined = script.get_revision("20270112_approval_merge")
+    assert set(joined.down_revision) == {
+        approval_history.revision,
+        approval_session_digest.revision,
+    }
+    assert script.get_heads() == [joined.revision]

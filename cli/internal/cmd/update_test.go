@@ -46,6 +46,7 @@ func withVersionCheckServer(t *testing.T, latest string) {
 	t.Cleanup(server.Close)
 	old := version.VersionCheckOrigin
 	version.VersionCheckOrigin = server.URL
+	setFlagURL(t, server.URL)
 	t.Cleanup(func() { version.VersionCheckOrigin = old })
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "")
@@ -659,6 +660,7 @@ func TestUpdateSelectsOnlyRequestedRelease(t *testing.T) {
 			t.Cleanup(server.Close)
 			oldOrigin := version.VersionCheckOrigin
 			version.VersionCheckOrigin = server.URL
+			setFlagURL(t, server.URL)
 			t.Cleanup(func() { version.VersionCheckOrigin = oldOrigin })
 			t.Setenv("PRELOOP_DISABLE_TELEMETRY", "")
 			t.Setenv("DISABLE_VERSION_CHECK", "")

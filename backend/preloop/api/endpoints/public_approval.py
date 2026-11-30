@@ -5,7 +5,7 @@ import logging
 from datetime import datetime
 from typing import List, Optional, Sequence
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from sqlalchemy.orm import Session
@@ -17,6 +17,11 @@ from preloop.services.rate_limit import (
     limit_by_path_param_and_ip,
 )
 from preloop.api.loop_safety import run_db_off_loop
+from preloop.api.auth.approval_credentials import (
+    decision_endpoint,
+    require_decision_credential,
+)
+from preloop.api.auth.jwt import get_current_user
 from preloop.models.crud import crud_approval_event, crud_approval_request
 from preloop.models.db.session import get_async_db_session, get_db_session
 from preloop.models.models.approval_event import ApprovalEvent
@@ -262,12 +267,14 @@ _TOKEN_DECISION_ROUTES = ("approve", "decline", "decide")
 # tests/api/test_event_loop_pool_wait.py); the shared body offloads its sync
 # reads with run_db_off_loop instead.
 @router.post("/{request_id}/{route}", dependencies=_PUBLIC_LIMITS)
+@decision_endpoint
 async def decide_approval_request_public(
     request_id: uuid.UUID,
     route: str,
     token: str = Query(..., description="Approval token"),
     body: Optional[TokenDecisionBody] = None,
     db_sync: Session = Depends(get_db_session),
+    request: Request = None,
 ) -> ApprovalRequestPublic:
     """Approve or decline with the token from the link (no login required).
 
@@ -301,7 +308,7 @@ async def decide_approval_request_public(
     decision = ApprovalDecisionRequest(
         action=action, comment=body.comment, answer=body.answer, result=body.result
     )
-    return await _decide_with_token(request_id, decision, token, db_sync)
+    return await _decide_with_token(request_id, decision, token, db_sync, request)
 
 
 async def _decide_with_token(
@@ -309,6 +316,7 @@ async def _decide_with_token(
     decision: ApprovalDecisionRequest,
     token: str,
     db_sync: Session,
+    request: Request | None = None,
 ) -> ApprovalRequestPublic:
     """Shared body of every token-authenticated decision route."""
     # Validate token using CRUD layer (sync)
@@ -323,6 +331,19 @@ async def _decide_with_token(
         raise HTTPException(
             status_code=404, detail="Approval request not found or invalid token"
         )
+
+    if request is not None and "authorization" in request.headers:
+
+        def check_bearer() -> None:
+            scheme, _, bearer = request.headers["authorization"].partition(" ")
+            if scheme.lower() != "bearer" or not bearer:
+                raise HTTPException(401, "Expected a bearer credential")
+            user = get_current_user(token=bearer, db=db_sync, request=request)
+            if user.account_id != approval_request.account_id:
+                raise HTTPException(403, "Credential belongs to a different account")
+            require_decision_credential(db_sync, user, approval_request)
+
+        await run_db_off_loop(check_bearer)
 
     # Check if already resolved
     if approval_request.status in ["approved", "declined", "cancelled", "expired"]:

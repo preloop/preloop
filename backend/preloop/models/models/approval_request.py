@@ -3,7 +3,7 @@
 import secrets
 import uuid
 from datetime import datetime
-from typing import Optional, TYPE_CHECKING
+from typing import ClassVar, Optional, TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
@@ -14,6 +14,7 @@ from sqlalchemy import (
     Enum as SQLEnum,
     Index,
     inspect,
+    null,
     text,
     false as sa_false,
 )
@@ -71,6 +72,8 @@ class ApprovalRequest(Base):
     An approval request is created when a tool requiring approval is called.
     The MCP tool execution pauses and waits for approval/decline via webhook link.
     """
+
+    UNKNOWN_LEGACY_REQUESTER: ClassVar[str] = "unknown-before-upgrade"
 
     __tablename__ = "approval_request"
     __table_args__ = (
@@ -176,6 +179,15 @@ class ApprovalRequest(Base):
         nullable=True,
         index=True,
         comment="API key the requesting caller authenticated with (if known)",
+    )
+
+    requester_session_digest: Mapped[Optional[str]] = mapped_column(
+        # Current writers send the credential or NULL for a system request.
+        # The database default identifies rows written by older versions.
+        String(64).evaluates_none(),
+        nullable=True,
+        default=null(),
+        server_default=UNKNOWN_LEGACY_REQUESTER,
     )
 
     tool_name: Mapped[str] = mapped_column(

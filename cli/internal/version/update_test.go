@@ -487,7 +487,7 @@ func TestForceCheckStillUsedByUpdateLookup(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "")
 	t.Setenv("DISABLE_VERSION_CHECK", "")
-	info, err := ForceCheck(false, "")
+	info, err := ForceCheck(false, "", VersionCheckOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestMissingReleaseAssetGivesInstallerRecovery(t *testing.T) {
 	ReleaseDownloadBase = server.URL
 	t.Cleanup(func() { ReleaseDownloadBase = oldBase })
 	_, err := downloadReleaseAsset(context.Background(), "1.2.3-rc.4", "darwin", "arm64")
-	for _, text := range []string{"HTTP 404", "preloop-darwin-arm64", "SHA256SUMS", "curl -fsSL https://preloop.ai/install/cli | PRELOOP_VERSION=<v> sh"} {
+	for _, text := range []string{"HTTP 404", "preloop-darwin-arm64", "SHA256SUMS", "install command from your connected instance"} {
 		if err == nil || !strings.Contains(err.Error(), text) {
 			t.Fatalf("missing %q in error: %v", text, err)
 		}

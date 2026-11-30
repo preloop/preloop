@@ -20,6 +20,7 @@ class CRUDRegistrationToken(CRUDBase[RegistrationToken]):
         *,
         user_id: UUID,
         expiry_minutes: int = 15,
+        grants_decision_scope: bool = False,
     ) -> RegistrationToken:
         """Create a new registration token.
 
@@ -27,6 +28,7 @@ class CRUDRegistrationToken(CRUDBase[RegistrationToken]):
             db: Database session
             user_id: ID of the user this token is for
             expiry_minutes: Token expiry time in minutes (default: 15)
+            grants_decision_scope: A login authorized this device to decide approvals.
 
         Returns:
             Created registration token
@@ -40,6 +42,7 @@ class CRUDRegistrationToken(CRUDBase[RegistrationToken]):
         # Create token
         db_obj = RegistrationToken(
             token=token_value,
+            grants_decision_scope=grants_decision_scope,
             user_id=user_id,
             expires_at=expires_at,
             is_consumed=False,

@@ -59,7 +59,9 @@ func TestDiscoverNoninteractiveNeverOnboards(t *testing.T) {
 				}
 				command := newDiscoverTestCmd(t, flags...)
 				output := captureStdout(t, func() error {
-					rootCmd.PersistentPreRun(agentsDiscoverCmd, nil)
+					if err := rootCmd.PersistentPreRunE(agentsDiscoverCmd, nil); err != nil {
+						return err
+					}
 					return runAgentsDiscover(command, nil)
 				})
 				if !strings.Contains(output, "Onboarding skipped") || !strings.Contains(output, "preloop agents onboard") {

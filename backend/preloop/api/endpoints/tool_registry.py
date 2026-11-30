@@ -8,6 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.approval_credentials import (
+    decision_endpoint,
+    require_decision_credential,
+)
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.models import models
@@ -80,6 +84,7 @@ def list_registry(
 @router.post(
     "/tools/registry/{entry_id}/decision", response_model=RegistryEntryResponse
 )
+@decision_endpoint
 @require_permission("manage_policies")
 def decide_registry(
     entry_id: UUID,
@@ -108,6 +113,7 @@ def decide_registry(
             else None
         )
         if request is not None and request.status == "pending":
+            require_decision_credential(db, current_user, request)
             await ApprovalService(
                 adapter, os.getenv("PRELOOP_URL", "http://localhost:8000")
             ).update_approval_request(

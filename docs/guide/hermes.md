@@ -233,8 +233,8 @@ If tools are gated, ignore these lines and use the verify path above.
 
 ## Manual configuration
 
-If you would rather wire Hermes by hand, create an API key under
-**Settings > API Keys** in the console and add Preloop to the `mcp_servers`
+For manual setup, create a key with `mcp:read` and `mcp:write` using the
+[client key setup instructions](getting-started/connect-mcp-client.md#1-get-your-api-key). Add Preloop to the `mcp_servers`
 block of `~/.hermes/config.yaml`:
 
 ```yaml

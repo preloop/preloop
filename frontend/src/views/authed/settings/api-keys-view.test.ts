@@ -280,6 +280,27 @@ describe('ApiKeysView', () => {
     expect(String(toolCalls[0].args[0])).to.equal('/api/v1/tools');
   });
 
+  it('creates an MCP key from the client setup link', async () => {
+    const previousUrl = window.location.href;
+    window.history.replaceState(null, '', '?purpose=mcp_client');
+    try {
+      const element = await fixture<ApiKeysView>(
+        html`<api-keys-view></api-keys-view>`
+      );
+      await waitUntil(() => !(element as any).isLoading);
+      (element as any).newKeyName = 'Editor';
+      await element.handleCreateApiKey();
+      const post = fetchStub
+        .getCalls()
+        .find((call) => call.args[1]?.method === 'POST');
+      expect(JSON.parse(String(post?.args[1]?.body)).purpose).to.equal(
+        'mcp_client'
+      );
+    } finally {
+      window.history.replaceState(null, '', previousUrl);
+    }
+  });
+
   it('renders activity status', async () => {
     const element = await fixture<ApiKeysView>(
       html`<api-keys-view></api-keys-view>`
