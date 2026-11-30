@@ -267,6 +267,15 @@ class CatalogHintRead(BaseModel):
     condition: str = Field(..., description="Rule condition for the intent")
 
 
+class CatalogAmountRead(BaseModel):
+    """A money argument in the smallest currency unit."""
+
+    tool: str = Field(..., description="Tool name agents see on this server")
+    argument: str
+    minor_units: int
+    units_label: str
+
+
 class CatalogServerRead(BaseModel):
     """A well-known remote MCP server that can be added in one click."""
 
@@ -282,6 +291,9 @@ class CatalogServerRead(BaseModel):
     docs_url: str
     starter_rules: List[CatalogStarterRuleRead]
     hints: Optional[List[CatalogHintRead]] = Field(
+        None, description="Only on an account server's catalog entry"
+    )
+    amounts: Optional[List[CatalogAmountRead]] = Field(
         None, description="Only on an account server's catalog entry"
     )
 
@@ -387,6 +399,15 @@ def get_mcp_server_catalog_entry(
             condition=hint.condition(),
         )
         for hint in entry.hints
+    ]
+    read.amounts = [
+        CatalogAmountRead(
+            tool=exposed_tool_name(server.tool_prefix, amount.tool),
+            argument=amount.argument,
+            minor_units=amount.minor_units,
+            units_label=amount.units_label,
+        )
+        for amount in entry.amounts
     ]
     return read
 

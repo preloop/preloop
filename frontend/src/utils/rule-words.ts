@@ -30,6 +30,21 @@ export interface RuleHint {
   condition: string;
 }
 
+/** A money argument in the smallest currency unit (5000 = 50.00). */
+export interface RuleAmount {
+  tool: string;
+  argument: string;
+  minor_units: number;
+  units_label: string;
+}
+
+const ORDER_WORDS: Record<string, string> = {
+  '>': 'over',
+  '>=': 'at least',
+  '<': 'under',
+  '<=': 'at most',
+};
+
 /** A condition as the builder holds it. */
 export interface WordsCondition {
   field: string;
@@ -129,10 +144,16 @@ const OPERATOR_WORDS: Record<string, string> = {
  */
 export function describeCondition(
   condition: WordsCondition,
-  hints: RuleHint[] = []
+  hints: RuleHint[] = [],
+  amounts: RuleAmount[] = []
 ): string {
   const { field, operator, value } = condition;
   if (!field || value === '') return '';
+  const amount = amounts.find((a) => a.argument === field);
+  if (amount && ORDER_WORDS[operator] && !isNaN(Number(value))) {
+    const main = (Number(value) / amount.minor_units).toFixed(2);
+    return `when the amount is ${ORDER_WORDS[operator]} ${main} (${value} in ${amount.units_label})`;
+  }
   if (operator === 'in') {
     const values = splitValues(value);
     const hint = hints.find(
@@ -174,6 +195,7 @@ export function describeRuleSentence(options: {
   conditions: WordsCondition[];
   joiner?: 'AND' | 'OR';
   hints?: RuleHint[];
+  amounts?: RuleAmount[];
   celExpression?: string;
 }): string {
   const subject = `When any agent calls ${
@@ -184,10 +206,44 @@ export function describeRuleSentence(options: {
     phrase = `when ${options.celExpression.trim()}`;
   } else {
     const parts = options.conditions
-      .map((c) => describeCondition(c, options.hints))
+      .map((c) => describeCondition(c, options.hints, options.amounts))
       .filter(Boolean);
     phrase = parts.join(options.joiner === 'OR' ? ' or ' : ' and ');
   }
   const head = phrase ? `${subject} ${phrase}` : subject;
   return `${head}: ${describeAction(options.action, options.workflowName)}.`;
+}
+
+/**
+ * The arguments a rule's condition read, with the values a call sent.
+ *
+ * @param expression The matched rule's condition.
+ * @param args The call's arguments.
+ * @returns `[path, value]` pairs for paths present in the call.
+ */
+export function testedArguments(
+  expression: string | null | undefined,
+  args: Record<string, unknown> | null | undefined
+): [string, string][] {
+  if (!expression || !args) return [];
+  const paths = [
+    ...new Set(
+      Array.from(
+        expression.matchAll(/\bargs\.([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/g)
+      ).map((m) => m[1])
+    ),
+  ];
+  const out: [string, string][] = [];
+  for (const path of paths) {
+    const value = path
+      .split('.')
+      .reduce<any>(
+        (node, key) =>
+          node && typeof node === 'object' ? node[key] : undefined,
+        args
+      );
+    if (value === undefined) continue;
+    out.push([path, typeof value === 'string' ? value : JSON.stringify(value)]);
+  }
+  return out;
 }

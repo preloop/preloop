@@ -24,6 +24,7 @@ from preloop.services.mcp_catalog import (
 from preloop.services.policy.schema import PolicyDocument
 from preloop.services.policy_generation import (
     PolicyGenerationService,
+    PolicyNotExpressibleError,
     PolicyReferenceError,
 )
 from preloop.services.policy_references import (
@@ -344,3 +345,87 @@ class TestGenerateWithFakeModel:
         with pytest.raises(PolicyReferenceError) as excinfo:
             _generate(service, [INVENTED_TOOL_YAML, INVENTED_TOOL_YAML])
         assert [p.tool for p in excinfo.value.problems] == ["create_refund"]
+
+
+# ---------------------------------------------------------------------------
+# Amounts in the smallest currency unit
+# ---------------------------------------------------------------------------
+
+AMOUNT_RULE_YAML = REFUND_RULE_YAML.replace(
+    REFUND_CONDITION, REFUND_CONDITION + " && args.parameters.amount > 5000"
+)
+
+
+class TestAmounts:
+    def test_prompt_says_amounts_are_in_minor_units(self) -> None:
+        block = render_inventory_block(stripe_inventory())
+        assert "`args.parameters.amount` is in the smallest currency unit" in block
+        assert "`args.parameters.amount > 5000`" in block
+
+    def test_sentence_states_both_units(self) -> None:
+        amounts = get_catalog_server("stripe").amounts  # type: ignore[union-attr]
+        assert (
+            describe_condition("args.parameters.amount > 5000", (), amounts)
+            == "when the amount is over 50.00 (5000 in Stripe's units)"
+        )
+
+    def test_refunds_over_50_dollars_with_a_fake_model(
+        self, service: PolicyGenerationService
+    ) -> None:
+        result, fake = _generate(service, [AMOUNT_RULE_YAML])
+        assert (
+            "args.parameters.amount > 5000"
+            in fake.completion.call_args.kwargs["messages"][0]["content"]
+        )
+        [change] = result["changes"]
+        assert change["sentences"] == [
+            "When any agent calls Stripe stripe_api_write for a refund when the "
+            "amount is over 50.00 (5000 in Stripe's units): ask for approval using "
+            "Default Approval Workflow."
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Requests a rule cannot check
+# ---------------------------------------------------------------------------
+
+
+class TestNotExpressible:
+    def test_unsupported_answer_is_reported_not_retried(
+        self, service: PolicyGenerationService
+    ) -> None:
+        model = MagicMock(provider_name="openai")
+        with (
+            patch.object(service, "_resolve_model", return_value=model),
+            patch.object(service, "_current_policy", return_value=current_policy()),
+            patch.object(service, "_build_context_block", return_value=""),
+            patch(
+                "preloop.services.policy_generation.resolve_model_call_credentials",
+                return_value={},
+            ),
+            patch("preloop.services.policy_generation.litellm") as fake,
+        ):
+            fake.completion.return_value = _response(
+                "UNSUPPORTED: the weekday and the customer's mood"
+            )
+            with pytest.raises(PolicyNotExpressibleError) as excinfo:
+                service.generate_from_prompt(
+                    "only allow refunds on tuesdays when the customer is happy"
+                )
+        assert fake.completion.call_count == 1
+        [problem] = excinfo.value.problems
+        assert problem.kind == "not_expressible"
+        assert "weekday" in problem.message
+
+    def test_made_up_keys_inside_free_form_objects_are_flagged(
+        self, service: PolicyGenerationService
+    ) -> None:
+        invented = REFUND_RULE_YAML.replace(
+            REFUND_CONDITION,
+            REFUND_CONDITION + ' && args.parameters.refund_day == "tuesday"',
+        )
+        result, _ = _generate(service, [invented])
+        assert any("parameters.refund_day" in w for w in result["warnings"])
+        # A money argument the catalog knows is not flagged.
+        result, _ = _generate(service, [AMOUNT_RULE_YAML])
+        assert result["warnings"] == []

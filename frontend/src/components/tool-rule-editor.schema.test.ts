@@ -129,6 +129,14 @@ describe('ToolRuleEditor built from the tool schema', () => {
       'args.stripe_api_operation_id in ["PostRefunds", "PostChargesChargeRefunds"]'
     );
     expect(saved.description).to.equal('Refund');
+    const chips = root.querySelectorAll('[data-testid="value-chips"] sl-tag');
+    expect(chips.length).to.equal(2);
+    // Examples hide once there are values.
+    expect(root.querySelector('[data-testid="value-suggestions"]')).to.not
+      .exist;
+    (chips[0] as HTMLElement).dispatchEvent(new CustomEvent('sl-remove'));
+    await el.updateComplete;
+    expect((el as any)._simpleValue).to.equal('PostChargesChargeRefunds');
   });
 
   it('reopens an "is one of" rule in the builder', async () => {
@@ -156,6 +164,7 @@ describe('ToolRuleEditor built from the tool schema', () => {
     const suggestions = el.shadowRoot!.querySelector(
       '[data-testid="value-suggestions"]'
     )!;
+    expect(suggestions.textContent).to.contain('Examples:');
     expect(suggestions.textContent).to.contain('PostCustomers');
 
     (el as any)._simpleField = 'parameters.amount';

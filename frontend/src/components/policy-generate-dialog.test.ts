@@ -355,6 +355,9 @@ describe('PolicyGenerateDialog', () => {
       result.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING
     ).to.not.equal(0);
     expect(details.open).to.be.false;
+    // The exact rule sits with the YAML, out of the way of the two sentences.
+    expect(details.querySelector('[data-testid="generate-rules"]')).to.exist;
+    expect(details.textContent).to.contain('Exact rule and YAML');
     const primary = Array.from(
       root.querySelectorAll('sl-button[variant="primary"]')
     );

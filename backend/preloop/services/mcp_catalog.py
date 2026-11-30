@@ -52,6 +52,24 @@ class CatalogHint(BaseModel):
         return f"args.{self.argument} == {json.dumps(self.equals)}"
 
 
+class CatalogAmount(BaseModel):
+    """An argument that holds money in the smallest currency unit."""
+
+    tool: str
+    argument: str
+    minor_units: int = 100
+    units_label: str = "minor units"
+
+    def prompt_line(self) -> str:
+        """Tell the rule author how to turn "over 50 dollars" into a number."""
+        example = 50 * self.minor_units
+        return (
+            f"Amounts: `args.{self.argument}` is in the smallest currency unit "
+            f'({self.minor_units} per main unit). "over 50 dollars" means '
+            f"`args.{self.argument} > {example}`."
+        )
+
+
 class CatalogStarterRule(BaseModel):
     """A rule offered as a checkbox right after the server is added."""
 
@@ -80,6 +98,7 @@ class CatalogServer(BaseModel):
     match: CatalogMatch = Field(default_factory=CatalogMatch)
     starter_rules: List[CatalogStarterRule] = Field(default_factory=list)
     hints: List[CatalogHint] = Field(default_factory=list)
+    amounts: List[CatalogAmount] = Field(default_factory=list)
 
     def hint(self, intent: str) -> Optional[CatalogHint]:
         """Return the hint for ``intent``, if the entry has one."""

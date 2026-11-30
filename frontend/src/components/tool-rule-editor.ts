@@ -12,6 +12,7 @@ import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/switch/switch.js';
+import '@shoelace-style/shoelace/dist/components/tag/tag.js';
 import './approval-workflow-dialog';
 import './policy-simulator';
 import type { ApprovalWorkflow } from './tool-card';
@@ -21,6 +22,7 @@ import {
   describeRuleSentence,
   schemaPaths,
   splitValues,
+  type RuleAmount,
   type RuleHint,
   type SchemaPath,
 } from '../utils/rule-words';
@@ -122,6 +124,8 @@ export class ToolRuleEditor extends LitElement {
 
   /** Known intents for this tool ("a refund"), from the server catalog. */
   @state() private _hints: RuleHint[] = [];
+  /** Money arguments of this tool, in the smallest currency unit. */
+  @state() private _amounts: RuleAmount[] = [];
   /** Server name a person reads ("Stripe"), from the catalog. */
   @state() private _serverLabel = '';
   @state() private _recentCalls: RecentToolCall[] = [];
@@ -297,6 +301,17 @@ export class ToolRuleEditor extends LitElement {
         cursor: pointer;
         text-decoration: underline;
         text-underline-offset: 2px;
+      }
+
+      .simple-condition > .wide {
+        grid-column: 1 / -1;
+      }
+
+      .value-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-2x-small);
+        margin-bottom: var(--sl-spacing-2x-small);
       }
 
       .inner-path {
@@ -501,6 +516,7 @@ export class ToolRuleEditor extends LitElement {
     ]);
     if (tool !== this.toolName) return;
     this._hints = (entry?.hints || []).filter((h) => h.tool === tool);
+    this._amounts = (entry?.amounts || []).filter((a) => a.tool === tool);
     this._serverLabel = entry?.name || this.serverName || '';
     this._recentCalls = calls;
   }
@@ -1199,7 +1215,10 @@ export class ToolRuleEditor extends LitElement {
     `;
   }
 
-  /** A value field with the schema's examples, enum values or true/false. */
+  /**
+   * A value field. "is one of" keeps each value as a removable chip that
+   * wraps; schema examples show only while the field is empty.
+   */
   private _renderValueInput(
     field: string,
     operator: string,
@@ -1207,36 +1226,69 @@ export class ToolRuleEditor extends LitElement {
     onChange: (val: string) => void
   ) {
     const suggestions = this._pathFor(field)?.suggestions || [];
-    const pick = (suggestion: string) => {
-      if (operator !== 'in') return onChange(suggestion);
-      const values = splitValues(value);
-      if (!values.includes(suggestion))
-        onChange([...values, suggestion].join(', '));
+    const values = splitValues(value);
+    const add = (raw: string) => {
+      const extra = splitValues(raw).filter((v) => !values.includes(v));
+      if (extra.length) onChange([...values, ...extra].join(', '));
     };
+    const examples =
+      suggestions.length && !value.trim()
+        ? html`<div class="suggestions" data-testid="value-suggestions">
+            <span class="hint">Examples:</span>
+            ${suggestions.map(
+              (sug) =>
+                html`<button
+                  type="button"
+                  class="suggestion"
+                  @click=${() => (operator === 'in' ? add(sug) : onChange(sug))}
+                >
+                  ${sug}
+                </button>`
+            )}
+          </div>`
+        : '';
+    if (operator !== 'in') {
+      return html`<sl-input
+          aria-label="Condition value"
+          size="small"
+          .value=${value}
+          @sl-input=${(e: Event) => onChange((e.target as any).value)}
+          placeholder="e.g., production"
+        ></sl-input>
+        ${examples}`;
+    }
     return html`
+      <div class="value-chips" data-testid="value-chips">
+        ${values.map(
+          (v) =>
+            html`<sl-tag
+              size="small"
+              removable
+              @sl-remove=${() =>
+                onChange(values.filter((x) => x !== v).join(', '))}
+              >${v}</sl-tag
+            >`
+        )}
+      </div>
       <sl-input
-        aria-label="Condition value"
+        aria-label="Add a value"
         size="small"
-        .value=${value}
-        @sl-input=${(e: Event) => onChange((e.target as any).value)}
-        placeholder=${operator === 'in' ? 'values, separated by commas' : 'e.g., production'}
+        placeholder="add a value, then Enter"
+        @keydown=${(e: KeyboardEvent) => {
+          const input = e.target as any;
+          if (e.key === 'Enter' || e.key === ',') {
+            e.preventDefault();
+            add(input.value);
+            input.value = '';
+          }
+        }}
+        @sl-change=${(e: Event) => {
+          const input = e.target as any;
+          add(input.value);
+          input.value = '';
+        }}
       ></sl-input>
-      ${
-        suggestions.length
-          ? html`<div class="suggestions" data-testid="value-suggestions">
-              ${suggestions.map(
-                (sug) =>
-                  html`<button
-                    type="button"
-                    class="suggestion"
-                    @click=${() => pick(sug)}
-                  >
-                    ${sug}
-                  </button>`
-              )}
-            </div>`
-          : ''
-      }
+      ${examples}
     `;
   }
 
@@ -1282,6 +1334,7 @@ export class ToolRuleEditor extends LitElement {
       conditions,
       joiner: this._conditionOperator,
       hints: this._hints,
+      amounts: this._amounts,
       celExpression:
         this._hasAdvancedConditions && this._useCelEditor
           ? this._conditionExpression
@@ -1313,7 +1366,7 @@ export class ToolRuleEditor extends LitElement {
                 (v) => (this._simpleOperator = v)
               )}
             </div>
-            <div>
+            <div class=${this._simpleOperator === 'in' ? 'wide' : ''}>
               <label>Value</label>
               ${this._renderValueInput(
                 this._simpleField,
@@ -1368,7 +1421,7 @@ export class ToolRuleEditor extends LitElement {
                     this._updateCondition(i, 'operator', v)
                   )}
                 </div>
-                <div>
+                <div class=${cond.operator === 'in' ? 'wide' : ''}>
                   ${i === 0 ? html`<label>Value</label>` : ''}
                   ${this._renderValueInput(
                     cond.field,

@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models.crud import crud_mcp_server, crud_mcp_tool
 from preloop.services.mcp_catalog import (
+    CatalogAmount,
     CatalogHint,
     CatalogServer,
     match_catalog_server,
@@ -43,6 +44,11 @@ _ARG_PATH_RE = re.compile(r"\bargs\.([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)")
 
 #: ``args.x in [...]`` with a literal list.
 _IN_LIST_RE = re.compile(r"^args\.([\w.]+)\s+in\s+\[(.*)\]$", re.DOTALL)
+
+#: ``args.x > 5000`` and the other order comparisons with a number.
+_ORDER_RE = re.compile(r"^args\.([\w.]+)\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)$")
+
+_ORDER_WORDS = {">": "over", ">=": "at least", "<": "under", "<=": "at most"}
 
 #: ``args.x == value`` or ``!=``.
 _EQUALS_RE = re.compile(r"^args\.([\w.]+)\s*(==|!=)\s*(.+)$")
@@ -83,6 +89,17 @@ class InventoryServer:
             else tool_name
         )
         return [h for h in self.catalog.hints if h.tool == upstream]
+
+    def amounts_for(self, tool_name: str) -> List[CatalogAmount]:
+        """Money arguments of an exposed tool name, from the catalog."""
+        if not self.catalog:
+            return []
+        upstream = (
+            self.tools[tool_name].upstream_name
+            if tool_name in self.tools
+            else tool_name
+        )
+        return [a for a in self.catalog.amounts if a.tool == upstream]
 
 
 @dataclass
@@ -245,6 +262,8 @@ def render_inventory_block(
                 lines.append(f"Description: {description}")
             schema = json.dumps(_compact_schema(tool.input_schema), sort_keys=True)
             lines.append(f"Input schema: {schema}")
+            for amount in server.amounts_for(tool.name):
+                lines.append(amount.prompt_line())
             for hint in server.hints_for(tool.name):
                 condition = hint.condition()
                 lines.append(
@@ -371,6 +390,56 @@ def find_reference_problems(
     return problems
 
 
+def _listed_path(schema: Dict[str, Any], path: Sequence[str]) -> bool:
+    """True when every part of ``path`` is a property the schema lists."""
+    node: Any = schema
+    for part in path:
+        properties = node.get("properties") if isinstance(node, dict) else None
+        if not isinstance(properties, dict) or part not in properties:
+            return False
+        node = properties[part]
+    return True
+
+
+def unlisted_argument_warnings(
+    generated: PolicyDocument,
+    current: Optional[PolicyDocument],
+    inventory: ToolInventory,
+) -> List[str]:
+    """Warn about conditions on keys inside free-form objects.
+
+    Such keys pass the reference check (the schema does not list what a
+    free-form object holds), but the model may have made them up. Keys the
+    catalog knows (money arguments) are not warned about.
+
+    Returns:
+        One plain sentence per tool with unlisted keys.
+    """
+    warnings: List[str] = []
+    for tool in _changed_tools(generated, current):
+        server, found = inventory.find(tool.source or "mcp", tool.name)
+        if found is None:
+            continue
+        known = {a.argument for a in server.amounts_for(tool.name)} if server else set()
+        unlisted = sorted(
+            {
+                path
+                for condition in tool.conditions or []
+                for path in condition_arguments(condition.expression)
+                if path not in known
+                and not _listed_path(found.input_schema, path.split("."))
+            }
+        )
+        if unlisted:
+            warnings.append(
+                f"{tool.name}: the tool's schema does not list "
+                + ", ".join(unlisted)
+                + ". Check that calls really send these, or the rule may "
+                "never match or always match."
+            )
+    return warnings
+
+
 def problems_feedback(
     problems: Iterable[ReferenceProblem], inventory: ToolInventory
 ) -> str:
@@ -413,7 +482,11 @@ def _format_values(values: Sequence[Any], limit: int = 3) -> str:
     return f"{text} and {rest} more" if rest > 0 else text
 
 
-def describe_condition(expression: str, hints: Sequence[CatalogHint] = ()) -> str:
+def describe_condition(
+    expression: str,
+    hints: Sequence[CatalogHint] = (),
+    amounts: Sequence[CatalogAmount] = (),
+) -> str:
     """Say in plain words which calls a condition picks.
 
     Args:
@@ -427,6 +500,27 @@ def describe_condition(expression: str, hints: Sequence[CatalogHint] = ()) -> st
     text = (expression or "").strip()
     if not text or text.lower() == "true":
         return ""
+    if "&&" in text and "||" not in text and "(" not in text:
+        phrases = [
+            describe_condition(part, hints, amounts) for part in text.split("&&")
+        ]
+        sentence = phrases[0]
+        for phrase in phrases[1:]:
+            if sentence.startswith("for ") and phrase.startswith("when "):
+                sentence = f"{sentence} {phrase}"
+            else:
+                sentence = f"{sentence} and {phrase.removeprefix('when ')}"
+        return sentence
+    order = _ORDER_RE.match(text)
+    if order:
+        argument, operator, raw = order.groups()
+        amount = next((a for a in amounts if a.argument == argument), None)
+        if amount:
+            main = float(raw) / amount.minor_units
+            return (
+                f"when the amount is {_ORDER_WORDS[operator]} {main:,.2f} "
+                f"({raw} in {amount.units_label})"
+            )
     in_list = _IN_LIST_RE.match(text)
     if in_list:
         argument, raw = in_list.group(1), in_list.group(2)
@@ -479,13 +573,16 @@ def describe_rule(
     condition: Optional[ToolCondition],
     workflow: Optional[str],
     hints: Sequence[CatalogHint] = (),
+    amounts: Sequence[CatalogAmount] = (),
 ) -> str:
     """One sentence for one rule.
 
     Example: ``When any agent calls Stripe stripe_api_write for a refund:
     ask for approval using Default Approval Workflow.``
     """
-    phrase = describe_condition(condition.expression if condition else "", hints)
+    phrase = describe_condition(
+        condition.expression if condition else "", hints, amounts
+    )
     action = _action(condition) if condition else "require_approval"
     subject = f"When any agent calls {server_label} {tool_name}"
     if phrase:
@@ -515,6 +612,7 @@ def describe_changes(
         server, _ = inventory.find(tool.source or "mcp", tool.name)
         label = server.display_name if server else (tool.source or "")
         hints = server.hints_for(tool.name) if server else []
+        amounts = server.amounts_for(tool.name) if server else []
         old = before.get(_tool_key(tool))
         old_conditions = {
             (c.expression, _action(c)) for c in ((old.conditions or []) if old else [])
@@ -537,6 +635,7 @@ def describe_changes(
                     condition=condition,
                     workflow=tool.approval_workflow,
                     hints=hints,
+                    amounts=amounts,
                 ),
             }
             rules.append(rule)
@@ -553,6 +652,7 @@ def describe_changes(
                     condition=removed,
                     workflow=old.approval_workflow if old else None,
                     hints=hints,
+                    amounts=amounts,
                 )
             )
         if not tool.conditions and tool.approval_workflow and tool.enabled:
@@ -563,6 +663,7 @@ def describe_changes(
                     condition=None,
                     workflow=tool.approval_workflow,
                     hints=hints,
+                    amounts=amounts,
                 )
             )
         changes.append(

@@ -104,6 +104,14 @@ def test_catalog_entry_for_an_account_server(
     assert refunds["argument"] == "stripe_api_operation_id"
     assert "PostRefunds" in refunds["values"]
     assert refunds["condition"].startswith("args.stripe_api_operation_id in [")
+    assert entry["amounts"] == [
+        {
+            "tool": "stripe_api_write",
+            "argument": "parameters.amount",
+            "minor_units": 100,
+            "units_label": "Stripe's units",
+        }
+    ]
 
 
 def test_recent_calls_offer_distinct_real_arguments(

@@ -1598,7 +1598,7 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
     const missing = results.filter((r) => r.status === 'missing_tool');
     if (saved.length) {
       showToast(
-        `Rules saved. ${saved.map((r) => r.summary).join(' ')}`,
+        `Starter rules created: ${saved.map((r) => r.summary).join(' ')}`,
         'success'
       );
     }

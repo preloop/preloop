@@ -1920,6 +1920,7 @@ async def generate_policy(
     from preloop.services.policy_generation import (
         PolicyGenerationError,
         PolicyGenerationService,
+        PolicyNotExpressibleError,
         PolicyReferenceError,
     )
     from preloop.services.policy_references import render_inventory_block
@@ -1977,6 +1978,7 @@ async def generate_policy(
             )
         warnings = service._validate_output(yaml_output)
         check(yaml_output)
+        warnings += service.argument_warnings(yaml_output, inventory, current)
         result = {
             "yaml": yaml_output,
             "warnings": warnings,
@@ -1993,8 +1995,11 @@ async def generate_policy(
             detail={
                 "code": "unknown_references",
                 "message": (
-                    "The suggestion named tools or arguments your account "
-                    "does not have, so it was not shown."
+                    "Part of the request cannot be checked by a rule, so "
+                    "nothing was suggested."
+                    if isinstance(exc, PolicyNotExpressibleError)
+                    else "The suggestion named tools or arguments your "
+                    "account does not have, so it was not shown."
                 ),
                 "problems": [p.as_dict() for p in exc.problems],
             },
@@ -2050,6 +2055,7 @@ async def generate_policy_from_audit(
     from preloop.services.policy_generation import (
         PolicyGenerationError,
         PolicyGenerationService,
+        PolicyNotExpressibleError,
         PolicyReferenceError,
     )
 
@@ -2125,8 +2131,11 @@ async def generate_policy_from_audit(
             detail={
                 "code": "unknown_references",
                 "message": (
-                    "The suggestion named tools or arguments your account "
-                    "does not have, so it was not shown."
+                    "Part of the request cannot be checked by a rule, so "
+                    "nothing was suggested."
+                    if isinstance(exc, PolicyNotExpressibleError)
+                    else "The suggestion named tools or arguments your "
+                    "account does not have, so it was not shown."
                 ),
                 "problems": [p.as_dict() for p in exc.problems],
             },

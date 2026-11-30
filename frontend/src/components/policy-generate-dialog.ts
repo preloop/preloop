@@ -370,8 +370,13 @@ export class PolicyGenerateDialog extends LitElement {
                             ${this._problems.map((p) => html`<li>${p.message}</li>`)}
                           </ul>
                           <div>
-                            Try again and name the server and what the call
-                            does, for example "refunds on Stripe need approval".
+                            ${
+                              this._problems.every(
+                                (p) => p.kind === 'not_expressible'
+                              )
+                                ? 'A rule can only check what a call sends: the tool and its arguments.'
+                                : 'Try again and name the server and what the call does, for example "refunds on Stripe need approval".'
+                            }
                           </div>`
                       : ''
                   }
@@ -424,10 +429,11 @@ export class PolicyGenerateDialog extends LitElement {
             ? html`
                 <section class="result" data-testid="generate-result">
                   <h4>What this will do</h4>
-                  ${this._renderPlainWords()} ${this._renderExactRules()}
+                  ${this._renderPlainWords()}
                 </section>
                 <sl-details class="yaml-changes">
-                  <span slot="summary">YAML changes</span>
+                  <span slot="summary">Exact rule and YAML</span>
+                  ${this._renderExactRules()}
                   <div class="yaml-header">
                     <span class="scope-line">${this._diffSummary}</span>
                     <div class="yaml-actions">
@@ -491,8 +497,8 @@ export class PolicyGenerateDialog extends LitElement {
     const sentences = this._changes.flatMap((change) => change.sentences);
     if (sentences.length === 0) {
       return html`<p class="unchanged" data-testid="generate-plain">
-        ${this._diffSummary || 'Changes to your policy settings.'} Open YAML
-        changes for the details.
+        ${this._diffSummary || 'Changes to your policy settings.'} Open Exact
+        rule and YAML for the details.
       </p>`;
     }
     return html`

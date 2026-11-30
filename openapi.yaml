@@ -38867,6 +38867,29 @@ components:
         ceiling that silently does not apply, so an unknown key is rejected on
 
         write rather than stored and ignored.'
+    CatalogAmountRead:
+      properties:
+        tool:
+          type: string
+          title: Tool
+          description: Tool name agents see on this server
+        argument:
+          type: string
+          title: Argument
+        minor_units:
+          type: integer
+          title: Minor Units
+        units_label:
+          type: string
+          title: Units Label
+      type: object
+      required:
+      - tool
+      - argument
+      - minor_units
+      - units_label
+      title: CatalogAmountRead
+      description: A money argument in the smallest currency unit.
     CatalogHintRead:
       properties:
         intent:
@@ -38956,6 +38979,14 @@ components:
             type: array
           - type: 'null'
           title: Hints
+          description: Only on an account server's catalog entry
+        amounts:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CatalogAmountRead'
+            type: array
+          - type: 'null'
+          title: Amounts
           description: Only on an account server's catalog entry
       type: object
       required:

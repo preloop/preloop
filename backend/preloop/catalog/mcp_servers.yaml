@@ -31,6 +31,10 @@
 #   values       argument values that mean this intent (for `in` conditions)
 #   equals       a single value instead of `values`
 #   source       where the values come from
+#
+# Amount fields (`amounts`): an argument holding money in the smallest
+# currency unit. `minor_units` is how many make one main unit (100 for
+# cents); `units_label` names them in sentences.
 
 servers:
   - id: stripe
@@ -63,6 +67,13 @@ servers:
         tool: stripe_api_read
         action: allow
         default: true
+    amounts:
+      # Stripe amounts are integers in the smallest currency unit
+      # (docs.stripe.com/currencies#zero-decimal); 5000 is 50.00 USD.
+      - tool: stripe_api_write
+        argument: parameters.amount
+        minor_units: 100
+        units_label: Stripe's units
     hints:
       # Operation ids from Stripe's public OpenAPI spec
       # (github.com/stripe/openapi, openapi/spec3.json, API version

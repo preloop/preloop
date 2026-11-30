@@ -44,6 +44,7 @@ from preloop.services.policy.schema import (
 )
 from preloop.services.policy_references import (
     ReferenceProblem,
+    unlisted_argument_warnings,
     ToolInventory,
     build_tool_inventory,
     describe_changes,
@@ -116,6 +117,20 @@ class PolicyReferenceError(PolicyGenerationError):
         super().__init__(
             "The proposal named things this account does not have: "
             + " ".join(p.message for p in problems)
+        )
+
+
+class PolicyNotExpressibleError(PolicyReferenceError):
+    """The request depends on something no tool argument carries."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(
+            [
+                ReferenceProblem(
+                    kind="not_expressible",
+                    message=f"Not something a rule can check: {what}",
+                )
+            ]
         )
 
 
@@ -205,6 +220,7 @@ class PolicyGenerationService:
             )
         warnings = self._validate_output(yaml_output)
         self.reference_checker(inventory, current)(yaml_output)
+        warnings += self.argument_warnings(yaml_output, inventory, current)
 
         return {
             "yaml": yaml_output,
@@ -291,6 +307,19 @@ class PolicyGenerationService:
         except Exception:
             return []
         return describe_changes(document, current, inventory)
+
+    @staticmethod
+    def argument_warnings(
+        yaml_text: str,
+        inventory: ToolInventory,
+        current: Optional[PolicyDocument],
+    ) -> List[str]:
+        """Warnings for conditions on keys the tool's schema does not list."""
+        try:
+            document = PolicyDocument(**(yaml.safe_load(yaml_text) or {}))
+        except Exception:
+            return []
+        return unlisted_argument_warnings(document, current, inventory)
 
     def generate_from_audit_logs(
         self,
@@ -777,6 +806,12 @@ No markdown fences, no explanation.
   default one when the user does not name one). Put it in the tool's
   `approval_workflow`.
 - Give each new condition a short `description` in plain words.
+- Never invent an argument. A condition may read a key inside an object
+  argument without listed properties only when the tool's description or
+  a Known intent says calls send it.
+- If the request depends on something no argument carries (time of day,
+  weekday, someone's mood, facts outside the call), output only one line:
+  `UNSUPPORTED: <what cannot be checked, in a few words>` and no YAML.
 
 ### EXAMPLE: APPROVAL FOR ONE OPERATION OF A GENERIC TOOL
 ```yaml
@@ -933,6 +968,11 @@ defaults:
                 )
                 check_reasoning_model_empty_content(response)
                 raw = response.choices[0].message.content or ""
+                unsupported = re.match(r"\s*UNSUPPORTED:\s*(.+)", raw, re.S)
+                if unsupported:
+                    raise PolicyNotExpressibleError(
+                        unsupported.group(1).strip().splitlines()[0][:300]
+                    )
                 yaml_text = self._extract_yaml(raw)
 
                 # Quick-validate
@@ -941,6 +981,8 @@ defaults:
                     check(yaml_text)
                 return yaml_text
 
+            except PolicyNotExpressibleError:
+                raise
             except PolicyGenerationError as pge:
                 if attempt == 0:
                     # Retry with error feedback

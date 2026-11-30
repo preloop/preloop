@@ -10716,6 +10716,7 @@ export interface CatalogServer {
   starter_rules: CatalogStarterRule[];
   /** Only on an account server's entry, with the server's tool names. */
   hints?: import('./utils/rule-words').RuleHint[] | null;
+  amounts?: import('./utils/rule-words').RuleAmount[] | null;
 }
 
 export interface StarterRuleResult {

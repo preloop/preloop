@@ -140,6 +140,24 @@ describe('MCPServerForm catalog', () => {
     ]);
   });
 
+  it('shows only how to connect and the rules; the rest under Advanced', async () => {
+    const el = await form();
+    pick(el, 'stripe');
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const advanced = root.querySelector('sl-details.advanced') as any;
+    expect(advanced.open).to.be.false;
+    expect(advanced.querySelector('sl-input[name="url"]')).to.exist;
+    expect(
+      root.querySelector('[data-testid="catalog-connect"]')!.textContent
+    ).to.contain('sign in to Stripe');
+    expect(root.textContent).to.not.contain('Disconnected');
+    const rules = root.querySelector('[data-testid="starter-rules"]')!;
+    expect(
+      rules.compareDocumentPosition(advanced) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.not.equal(0);
+  });
+
   it('keeps ticked rules for after the OAuth sign-in', async () => {
     const el = await form();
     pick(el, 'stripe');

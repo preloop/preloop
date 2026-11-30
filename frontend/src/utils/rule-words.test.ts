@@ -4,6 +4,7 @@ import {
   describeCondition,
   describeRuleSentence,
   schemaPaths,
+  testedArguments,
   type RuleHint,
 } from './rule-words';
 
@@ -92,6 +93,23 @@ describe('rule words', () => {
     ).to.equal('for a live-mode write');
   });
 
+  it('states amounts in both units', () => {
+    expect(
+      describeCondition(
+        { field: 'parameters.amount', operator: '>', value: '5000' },
+        [],
+        [
+          {
+            tool: 'stripe_api_write',
+            argument: 'parameters.amount',
+            minor_units: 100,
+            units_label: "Stripe's units",
+          },
+        ]
+      )
+    ).to.equal("when the amount is over 50.00 (5000 in Stripe's units)");
+  });
+
   it('reads any other condition as words', () => {
     expect(
       describeCondition({
@@ -137,5 +155,21 @@ describe('rule words', () => {
     ).to.equal(
       'When any agent calls stripe_api_read: let it run without approval.'
     );
+  });
+
+  it('shows the values the matched rule tested', () => {
+    expect(
+      testedArguments(
+        'args.stripe_api_operation_id in ["PostRefunds"] && args.parameters.amount > 5000',
+        {
+          stripe_api_operation_id: 'PostRefunds',
+          parameters: { amount: 7000, charge: 'ch_example' },
+        }
+      )
+    ).to.deep.equal([
+      ['stripe_api_operation_id', 'PostRefunds'],
+      ['parameters.amount', '7000'],
+    ]);
+    expect(testedArguments(null, {})).to.deep.equal([]);
   });
 });
