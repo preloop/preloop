@@ -131,17 +131,35 @@ def concerns(expression: str, hints: Sequence[CatalogHint]) -> bool:
     return False
 
 
+#: Requests about something other than MCP tool calls.
+_NOT_MCP_RE = re.compile(
+    r"\b(shell|bash|command|terminal|file|files|web ?fetch|"
+    r"model (request|response|input|output)|prompt|pii|sensitive|secret|"
+    r"redact|default|unknown tools?|unlisted)\b",
+    re.IGNORECASE,
+)
+
+
+def _names(name: str, text: str) -> bool:
+    """True when ``name`` is a word in ``text``, not part of a host name."""
+    return bool(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)", text))
+
+
 def _find_server(
     prompt: str, inventory: ToolInventory, scope_server: Optional[str]
 ) -> Optional[InventoryServer]:
     if scope_server:
         return inventory._server(scope_server)
+    if _NOT_MCP_RE.search(prompt):
+        # About native tools, model traffic, sensitive data or defaults: the
+        # whole-document author handles those, even when a server is named
+        # (for example a shell command that calls api.stripe.com).
+        return None
     lowered = prompt.lower()
     named = [
         s
         for s in inventory.servers.values()
-        if re.search(rf"\b{re.escape(s.name.lower())}\b", lowered)
-        or re.search(rf"\b{re.escape(s.display_name.lower())}\b", lowered)
+        if _names(s.name.lower(), lowered) or _names(s.display_name.lower(), lowered)
     ]
     if len(named) == 1:
         return named[0]
@@ -381,7 +399,26 @@ def assemble(
         key = (rule.source.lower(), rule.tool)
         proposed.setdefault(key, []).append(rule)
 
-    for key in list(dict.fromkeys(list(scope.tools) + list(proposed))):
+    real = {
+        (server.name.lower(), name)
+        for server in ([scope.server] if scope.server else [])
+        for name in server.tools
+    }
+    # A tool the account does not have is left to the reference check, which
+    # tells the model the real names; a real tool outside the scope is not
+    # this request's to change.
+    unknown = [key for key in proposed if key not in scope.tools and key not in real]
+    outside = [key for key in proposed if key not in scope.tools and key in real]
+    if outside:
+        raise RuleEditError(
+            "Only change the tools this request is about ("
+            + ", ".join(name for _, name in scope.tools)
+            + "); the answer also wrote rules for "
+            + ", ".join(name for _, name in outside)
+            + "."
+        )
+    source_name = scope.server.name if scope.server else None
+    for key in list(scope.tools) + unknown:
         rules = proposed.get(key, [])
         concerned = set(scope.concerned.get(key, []))
         tool = by_key.get(key)
@@ -415,11 +452,21 @@ def assemble(
         removed = [c for i, c in enumerate(old) if i in concerned]
         if concerned:
             position = min(concerned)
+            # First match wins: a new rule that lets calls through or asks
+            # for approval must not get ahead of a block that stays.
+            if any(_action(n) != "deny" for n in new):
+                kept_denies = [
+                    i
+                    for i, c in enumerate(old)
+                    if i not in concerned and _action(c) == "deny"
+                ]
+                if kept_denies:
+                    position = max(position, max(kept_denies) + 1)
             before = [
                 c for i, c in enumerate(old) if i < position and i not in concerned
             ]
             after = [
-                c for i, c in enumerate(old) if i > position and i not in concerned
+                c for i, c in enumerate(old) if i >= position and i not in concerned
             ]
             final = before + new + after
         else:
@@ -435,7 +482,9 @@ def assemble(
         if tool is None:
             if not new:
                 continue
-            tool = ToolDefinition(name=key[1], source=key[0], conditions=final)
+            tool = ToolDefinition(
+                name=key[1], source=source_name or key[0], conditions=final
+            )
             if workflow:
                 tool.approval_workflow = workflow
             tools.append(tool)
@@ -477,11 +526,28 @@ def check_unrelated_kept(
         if new_tool is None:
             raise RuleEditError(f"The proposal dropped the tool {tool.name}.")
         concerned = set(scope.concerned.get(key, [])) if key in scope.tools else set()
-        if key not in scope.tools and key not in _touched(scope, proposed, current):
+        if key not in scope.tools:
             if _tool_dump(tool) != _tool_dump(new_tool):
                 raise RuleEditError(f"The proposal changed {tool.name}.")
             continue
         wanted = [c for i, c in enumerate(tool.conditions or []) if i not in concerned]
+        kept_blocks = [c for c in wanted if _action(c) == "deny"]
+        if kept_blocks:
+            after_rules = list(new_tool.conditions or [])
+            last_block = max(
+                (
+                    index
+                    for index, c in enumerate(after_rules)
+                    if any(_same_rule(c, b) for b in kept_blocks)
+                ),
+                default=-1,
+            )
+            for c in after_rules[: max(last_block, 0)]:
+                if _action(c) != "deny" and not any(_same_rule(c, w) for w in wanted):
+                    raise RuleEditError(
+                        f"A new rule on {tool.name} would get ahead of the block "
+                        f"`{kept_blocks[-1].expression}`."
+                    )
         position = 0
         remaining = list(new_tool.conditions or [])
         for condition in wanted:
@@ -495,17 +561,6 @@ def check_unrelated_kept(
                     f"for `{condition.expression}`."
                 )
             position += 1
-
-
-def _touched(
-    scope: EditScope, proposed: PolicyDocument, current: PolicyDocument
-) -> set:
-    before = {tool_key(t): _tool_dump(t) for t in current.tools or []}
-    return {
-        tool_key(t)
-        for t in proposed.tools or []
-        if before.get(tool_key(t)) != _tool_dump(t)
-    }
 
 
 def _tool_dump(tool: ToolDefinition) -> Any:
@@ -670,7 +725,9 @@ def run_examples(
                 label=example.label,
                 before=before,
                 after=after,
-                expected=expected.get(example.label, default),
+                expected=(
+                    expected.get(example.label, default) if about_request else before
+                ),
             )
         )
     return checks

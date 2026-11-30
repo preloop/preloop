@@ -494,3 +494,112 @@ class TestExport:
         [tool] = policy.tools or []
         [condition] = tool.conditions or []
         assert (condition.expression, str(condition.action)) == ("true", "allow")
+
+
+# ---------------------------------------------------------------------------
+# Review findings on #2675
+# ---------------------------------------------------------------------------
+
+
+BROAD = "let agents read anything from Stripe but ask me before they change anything"
+
+
+class TestReviewFindings:
+    def test_broad_replacement_never_gets_ahead_of_a_block(self) -> None:
+        """A block that is not the first rule still wins after a broad edit."""
+        current = starter_policy()
+        current.tools[0].conditions.append(  # type: ignore[index, union-attr]
+            ToolCondition(expression=CANCEL, action="deny")
+        )
+        result, _ = generate(
+            BROAD,
+            [answer([rule("true")], {"a live-mode write": "require_approval"})],
+            current,
+        )
+        assert conditions(result, "stripe_api_write") == [
+            (CANCEL, "deny"),
+            ("true", "require_approval"),
+        ]
+
+    def test_difference_check_rejects_a_rule_ahead_of_a_kept_block(self) -> None:
+        current = starter_policy()
+        current.tools[0].conditions.append(  # type: ignore[index, union-attr]
+            ToolCondition(expression=CANCEL, action="deny")
+        )
+        scope = edit_scope(BROAD, current, stripe_inventory())
+        assert scope is not None
+        broken = current.model_copy(deep=True)
+        broken.tools[0].conditions = [  # type: ignore[index]
+            ToolCondition(expression="true", action="allow"),
+            ToolCondition(expression=CANCEL, action="deny"),
+        ]
+        with pytest.raises(RuleEditError, match="ahead of the block"):
+            check_unrelated_kept(current, broken, scope)
+
+    @pytest.mark.parametrize(
+        "prompt",
+        [
+            "block any shell command that calls api.stripe.com",
+            "redact PII in model requests about stripe customers",
+            "deny unknown tools by default on stripe",
+        ],
+    )
+    def test_requests_not_about_mcp_calls_use_the_document_author(
+        self, prompt: str
+    ) -> None:
+        assert edit_scope(prompt, starter_policy(), stripe_inventory()) is None
+
+    def test_a_host_name_is_not_the_server_name(self) -> None:
+        assert (
+            edit_scope(
+                "anything going to api.stripe.com needs a look",
+                starter_policy(),
+                stripe_inventory(),
+            )
+            is None
+        )
+
+    def test_new_tool_entry_keeps_the_servers_real_name(self) -> None:
+        inventory = stripe_inventory()
+        server = inventory.servers.pop("stripe")
+        server.name = "Stripe"
+        inventory.servers["Stripe"] = server
+        service = PolicyGenerationService(MagicMock(), str(uuid.uuid4()))
+        service._inventory = inventory
+        current = PolicyDocument(
+            **yaml.safe_load('version: "1.0"\nmetadata:\n  name: empty\n')
+        )
+        with (
+            patch.object(service, "_resolve_model", return_value=MagicMock()),
+            patch.object(service, "_current_policy", return_value=current),
+            patch.object(
+                service, "_complete", return_value=answer([rule(CANCEL, "deny")])
+            ),
+        ):
+            result = service.generate_from_prompt("nobody may cancel subscriptions")
+        [tool] = PolicyDocument(**yaml.safe_load(result["yaml"])).tools or []
+        assert tool.source == "Stripe"
+
+    def test_rules_for_a_real_tool_outside_the_scope_are_sent_back(self) -> None:
+        stray = answer(
+            [
+                rule(OVER_50),
+                {"tool": "stripe_api_read", "expression": "true", "action": "deny"},
+            ],
+            {"a 5.00 refund": "allow", "an 80.00 refund": "require_approval"},
+        )
+        result, complete = generate(FIFTY, [stray, GOOD_FIFTY])
+        assert complete.call_count == 2
+        assert "stripe_api_read" in complete.call_args.args[1][-1]["content"]
+        assert conditions(result, "stripe_api_read") == [("true", "allow")]
+        with pytest.raises(PolicyGenerationError, match="Only change the tools"):
+            generate(FIFTY, [stray, stray])
+
+    def test_expected_outcomes_for_unrelated_calls_are_ignored(self) -> None:
+        """Declaring the changed outcome does not let a too-broad rule pass."""
+        broad = answer(
+            [rule("true", "deny")],
+            {"a 5.00 refund": "deny", "a live-mode write": "deny", "a read": "allow"},
+        )
+        with pytest.raises(PolicyGenerationError, match="a live-mode write"):
+            generate("refunds need to be blocked", [broad, broad])

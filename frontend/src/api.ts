@@ -9630,11 +9630,13 @@ export async function generatePolicy(options: {
 export async function generatePolicyFromAudit(options?: {
   startDate?: string;
   endDate?: string;
+  signal?: AbortSignal;
 }): Promise<GeneratedPolicy> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/policies/generate-from-audit',
     {
       method: 'POST',
+      signal: options?.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         start_date: options?.startDate || null,

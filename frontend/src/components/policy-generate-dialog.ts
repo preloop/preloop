@@ -765,6 +765,7 @@ export class PolicyGenerateDialog extends LitElement {
         result = await generatePolicyFromAudit({
           startDate: this._startDate || undefined,
           endDate: this._endDate || undefined,
+          signal: this._abort.signal,
         });
       } else {
         result = await generatePolicy({
