@@ -1,0 +1,246 @@
+"""Cross-worker cold pulls, handoff and labelled-container retention."""
+
+from collections.abc import AsyncIterator
+import asyncio
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+from aiodocker.exceptions import DockerError
+from sqlalchemy.orm import Session
+
+from preloop.agents import docker_lifecycle as lifecycle
+from preloop.agents.container import ContainerAgentExecutor
+from preloop.models.crud import crud_flow_execution
+
+
+@pytest.mark.asyncio
+async def test_two_executions_share_a_cold_pull() -> None:
+    docker = AsyncMock()
+    docker.system.info.return_value = {"ID": "fixture"}
+    in_pull, finish = asyncio.Event(), asyncio.Event()
+    available = False
+
+    async def inspect_image(image: str) -> dict:
+        if not available:
+            raise DockerError(404, "missing")
+        return {"Id": image}
+
+    async def pull(image: str, *, stream: bool) -> AsyncIterator[dict]:
+        assert stream
+        yield {"status": "pulling"}
+        nonlocal available
+        in_pull.set()
+        await finish.wait()
+        available = True
+
+    docker.images.inspect.side_effect = inspect_image
+    docker.images.pull = MagicMock(side_effect=pull)
+    progress: list[int] = []
+    report = AsyncMock(side_effect=progress.append)
+    first = asyncio.create_task(lifecycle.ensure_agent_image(docker, "image", report))
+    await asyncio.wait_for(in_pull.wait(), 3)
+    second = asyncio.create_task(lifecycle.ensure_agent_image(docker, "image", report))
+    await asyncio.sleep(0)
+    finish.set()
+    await asyncio.gather(first, second)
+    docker.images.pull.assert_called_once()
+    assert progress == [0, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [True, False])
+async def test_pull_failure_is_reported(
+    timeout: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docker = AsyncMock()
+    docker.system.info.return_value = {"ID": "fixture"}
+    docker.images.inspect.side_effect = DockerError(404, "missing")
+
+    async def pull(image: str, *, stream: bool) -> AsyncIterator[dict]:
+        assert stream
+        yield {"status": "pulling"}
+        if timeout:
+            await asyncio.sleep(5)
+        raise DockerError(403, "registry denied")
+
+    docker.images.pull = MagicMock(side_effect=pull)
+    monkeypatch.setenv("AGENT_IMAGE_PULL_TIMEOUT_SECONDS", "1")
+    reason = "exceeded 1s" if timeout else "registry denied"
+    with pytest.raises(RuntimeError, match=reason):
+        await lifecycle.ensure_agent_image(docker, "image", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["created", "running", "exited"])
+async def test_reclaim_finds_runtime_after_worker_exit(state: str) -> None:
+    executor = ContainerAgentExecutor("fixture", {}, "image")
+    docker = AsyncMock()
+    executor._docker_client = docker
+    container = docker.containers.get.return_value
+    container.id = "id"
+    container.show.return_value = {
+        "Config": {
+            "Labels": {
+                lifecycle.EXECUTION_LABEL: "run",
+                lifecycle.FLOW_LABEL: "flow",
+                lifecycle.AGENT_LABEL: "fixture",
+            }
+        },
+        "State": {"Status": state},
+    }
+    result = await executor.find_launch(
+        "docker:agent-run", execution_id="run", flow_id="flow"
+    )
+    if state == "created":
+        assert result is None
+        container.delete.assert_awaited_once()
+    else:
+        assert result == "id"
+        container.delete.assert_not_awaited()
+    container.start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,age,instance,expect_removal",
+    [
+        ("RUNNING", 48, "fixture", False),
+        ("FAILED", 23, "fixture", False),
+        ("FAILED", 24, "fixture", True),
+        ("SUCCEEDED", 0, "fixture", True),
+        (None, 48, "fixture", True),
+        (None, 48, "other", False),
+        (None, 48, None, False),
+    ],
+)
+async def test_sweep_respects_ownership_and_failed_retention(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str | None,
+    age: int,
+    instance: str | None,
+    expect_removal: bool,
+) -> None:
+    docker, container, foreign = AsyncMock(), AsyncMock(), AsyncMock()
+    owner, flow = uuid4(), uuid4()
+    labels = {
+        lifecycle.EXECUTION_LABEL: str(owner),
+        lifecycle.FLOW_LABEL: str(flow),
+        lifecycle.AGENT_LABEL: "fixture",
+    }
+    if instance:
+        labels[lifecycle.INSTANCE_LABEL] = instance
+    container.show.return_value = {
+        "Config": {"Labels": labels},
+        "State": {"Status": "exited"},
+    }
+    foreign.show.return_value = {
+        "Config": {"Labels": {}},
+        "State": {"Status": "exited"},
+    }
+    container.log = MagicMock(return_value=AsyncMock())
+    docker.containers.list.return_value = [container, foreign]
+    monkeypatch.setattr(lifecycle, "instance_id", lambda: "fixture")
+    # FlowExecution.end_time is stored as a UTC timestamp without time zone.
+    ended = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=age)
+    monkeypatch.setattr(
+        crud_flow_execution,
+        "container_lifetime",
+        lambda *args, **kwargs: (flow, status, ended, False) if status else None,
+    )
+    await lifecycle.remove_finished_containers(docker, db=db_session)
+    assert container.delete.await_count == int(expect_removal)
+    foreign.delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_kubelet_pull_timeout_reports_reason_and_stops_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The kubelet's pull clock survives monitor adoption."""
+    from types import SimpleNamespace as Record
+
+    agent = ContainerAgentExecutor("fixture", {}, "image", use_kubernetes=True)
+    agent.pull_progress = AsyncMock()
+    agent._k8s_core_api = AsyncMock()
+    start = datetime.now(timezone.utc) - timedelta(seconds=12)
+    waiting = Record(reason="ImagePullBackOff", message="registry unavailable")
+    pod = Record(
+        metadata=Record(uid="pod"),
+        status=Record(
+            start_time=start,
+            container_statuses=[
+                Record(
+                    name="agent",
+                    state=Record(running=None, terminated=None, waiting=waiting),
+                )
+            ],
+        ),
+    )
+    agent._k8s_core_api.list_namespaced_pod.return_value = Record(items=[pod])
+    event = Record(
+        reason="Pulling",
+        first_timestamp=start,
+        involved_object=Record(field_path="spec.containers{agent}"),
+    )
+    agent._k8s_core_api.list_namespaced_event.return_value = Record(items=[event])
+    stop = AsyncMock()
+    monkeypatch.setattr(agent, "_stop_kubernetes_pod", stop)
+    monkeypatch.setenv("AGENT_IMAGE_PULL_TIMEOUT_SECONDS", "5")
+    assert await agent._kubernetes_pull_status("fixture") == "FAILED"
+    result = await agent.get_result("fixture")
+    assert (
+        result.error_message == "Pulling agent image exceeded 5s: registry unavailable"
+    )
+    stop.assert_awaited_once_with("fixture")
+    assert agent.pull_progress.await_args.args[0] >= 12
+
+
+@pytest.mark.asyncio
+async def test_failed_pull_is_shared_but_later_execution_can_retry() -> None:
+    docker = AsyncMock()
+    docker.system.info.return_value = {"ID": "fixture"}
+    docker.images.inspect.side_effect = DockerError(404, "missing")
+    image = f"example.com/fixture:{uuid4()}"
+    pulling, finish = asyncio.Event(), asyncio.Event()
+
+    async def pull(name: str, *, stream: bool) -> AsyncIterator[dict]:
+        pulling.set()
+        await finish.wait()
+        yield {"error": "registry unavailable"}
+
+    docker.images.pull = MagicMock(side_effect=pull)
+    first = asyncio.create_task(lifecycle.ensure_agent_image(docker, image, None))
+    await asyncio.wait_for(pulling.wait(), 3)
+    second = asyncio.create_task(lifecycle.ensure_agent_image(docker, image, None))
+    await asyncio.sleep(0.1)
+    finish.set()
+    outcomes = await asyncio.gather(first, second, return_exceptions=True)
+    assert all(
+        isinstance(exc, RuntimeError) and "registry unavailable" in str(exc)
+        for exc in outcomes
+    )
+    docker.images.pull.assert_called_once()
+    with pytest.raises(RuntimeError, match="registry unavailable"):
+        await lifecycle.ensure_agent_image(docker, image, None)
+    assert docker.images.pull.call_count == 2
+
+
+def test_nested_cold_pull_uses_one_pinned_connection(db_session: Session) -> None:
+    """Leave the worker pool available for heartbeats at full concurrency."""
+    from sqlalchemy.engine import Engine
+
+    engine = db_session.get_bind()
+    engine = engine if isinstance(engine, Engine) else engine.engine
+    with crud_flow_execution.runtime_lease(
+        db_session, key=f"flow-run:{uuid4()}"
+    ) as run:
+        assert run
+        checked_out = engine.pool.checkedout()
+        with crud_flow_execution.runtime_lease(
+            db_session, key=f"agent-image:{uuid4()}"
+        ) as pull:
+            assert pull
+            assert engine.pool.checkedout() == checked_out

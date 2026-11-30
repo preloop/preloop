@@ -13,6 +13,7 @@ import re
 from sqlalchemy.orm import Session
 from nats.aio.client import Client
 
+from preloop.agents.docker_lifecycle import retire_successful_agent
 from preloop.models import models, schemas
 from preloop.models.crud import (
     crud_account,
@@ -40,6 +41,7 @@ from preloop.agents import (
 )
 from preloop.agents.container import (
     AGENT_SESSION_SUFFIX_KEY,
+    ContainerAgentExecutor,
     RUN_DEADLINE_EPOCH_CONTEXT_KEY,
     RUNTIME_DEADLINE_CONTEXT_KEY,
 )
@@ -1097,6 +1099,7 @@ class FlowExecutionOrchestrator:
         self.nats_client: Client = nats_client
         self.execution_logger = FlowExecutionLogger()
         self._tool_history_restored = False
+        self._runtime_attempt_id: uuid.UUID | None = uuid.uuid4()
         self.temporary_api_key_id: Optional[uuid.UUID] = None
         self._log_streaming_task: Optional[asyncio.Task] = None
         self._runner_log_cursor: Optional[tuple[datetime, uuid.UUID]] = None
@@ -2229,6 +2232,7 @@ class FlowExecutionOrchestrator:
         payload: Dict[str, Any],
         *,
         credential_masker: CredentialMasker | None = None,
+        stored_log_id: str | None = None,
     ) -> None:
         """
         Publishes a structured message to the NATS stream for real-time updates.
@@ -2272,6 +2276,10 @@ class FlowExecutionOrchestrator:
             message = await stamp_execution_event_async(
                 message, credential_masker=credential_masker
             )
+            if stored_log_id:
+                from preloop.sync.services.realtime_publisher import PERSISTED_FLAG
+
+                message.update({PERSISTED_FLAG: True, "log_id": stored_log_id})
             subject = f"flow-updates.{self.execution_log.id}"
             encoded_message = json.dumps(message).encode()
 
@@ -2831,9 +2839,16 @@ class FlowExecutionOrchestrator:
         """
         try:
             runtime_session = self._sync_runtime_session()
+            if self.execution_log and self._runtime_attempt_id:
+                crud_flow_execution.record_runtime_attempt(
+                    self.db,
+                    execution_id=self.execution_log.id,
+                    attempt_id=self._runtime_attempt_id,
+                )
             return create_flow_runtime_token(
                 self.db,
                 flow=self.flow,
+                attempt_id=self._runtime_attempt_id,
                 execution_id=self.execution_log.id if self.execution_log else None,
                 runtime_session_id=(
                     runtime_session.id if runtime_session is not None else None
@@ -2880,12 +2895,13 @@ class FlowExecutionOrchestrator:
         return status in TERMINAL_EXECUTION_STATUSES or status in PARKED_STATUSES
 
     def _revoke_execution_runtime_tokens(self) -> int:
-        """Revoke every runtime token minted for this execution."""
+        """Retire the credentials of the runtime attempt this monitor owns."""
         account_id = getattr(self.flow, "account_id", None)
         execution_id = self.execution_log.id if self.execution_log else None
         revoked = revoke_flow_runtime_tokens(
             self.db,
             account_id=account_id,
+            attempt_id=self._runtime_attempt_id,
             execution_id=execution_id,
         )
         if revoked == 0 and self.temporary_api_key_id:
@@ -5066,12 +5082,18 @@ class FlowExecutionOrchestrator:
 
         # Runner WebSockets already persisted and published this line.
         if publish_raw:
+            payload: dict[str, Any] = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "line": log_line,
+            }
+            launch = getattr(self.execution_log, "runtime_launch_name", None)
+            if isinstance(launch, str) and launch.startswith("docker:"):
+                payload.update(
+                    docker_container_id=session_reference, docker_log_ordinal=log_count
+                )
             await self._publish_update(
                 "agent_log_line",
-                {
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "line": log_line,
-                },
+                payload,
                 credential_masker=credential_masker,
             )
 
@@ -5357,6 +5379,31 @@ class FlowExecutionOrchestrator:
             except Exception as e:
                 logger.error(f"Error unsubscribing from commands: {type(e).__name__}")
 
+    def _check_launch_claim(self) -> None:
+        """Fence a delayed launch if a peer owns the execution after a DB outage."""
+        if self._orchestrator_worker_id and not crud_flow_execution.touch_heartbeat(
+            self.db,
+            execution_id=self.execution_log.id,
+            worker_id=self._orchestrator_worker_id,
+        ):
+            raise asyncio.CancelledError("Execution lease changed during launch")
+        if crud_flow_execution.get_stop_request(
+            self.db, execution_id=self.execution_log.id
+        ):
+            raise ExecutionStoppedError("Execution was stopped during launch")
+        self._end_read_transaction()
+
+    async def _record_pull_progress(self, seconds: int) -> None:
+        """Store and stream cold-start progress to the execution log."""
+        payload = {"line": f"Pulling agent image ({seconds}s elapsed)"}
+        row = crud_flow_execution_log.append_log(
+            self.db,
+            str(self.execution_log.id),
+            {"type": "agent_log_line", "payload": payload},
+        )
+        await self._publish_update("agent_log_line", payload, stored_log_id=str(row.id))
+        self._end_read_transaction()
+
     async def _start_agent_session(
         self, execution_context: Dict[str, Any]
     ) -> tuple[str, Any]:
@@ -5510,6 +5557,25 @@ class FlowExecutionOrchestrator:
             ):
                 self._refuse_hosted_approval_gap(execution_context)
                 self._refuse_invalid_hook_binding(execution_context)
+
+            if isinstance(agent_executor, ContainerAgentExecutor):
+                launch = agent_executor.launch_name(execution_context)
+                prior = self.execution_log.runtime_launch_name
+                if prior and prior != launch:
+                    await agent_executor.find_launch(
+                        prior,
+                        execution_id=str(self.execution_log.id),
+                        flow_id=str(self.flow_id),
+                        require_finished=True,
+                    )
+                crud_flow_execution.record_runtime_attempt(
+                    self.db,
+                    execution_id=self.execution_log.id,
+                    attempt_id=self._runtime_attempt_id,
+                    launch_name=launch,
+                )
+                agent_executor.pull_progress = self._record_pull_progress
+                agent_executor.check_launch_claim = self._check_launch_claim
 
             # Start the agent
             session_reference = await agent_executor.start(execution_context)
@@ -5839,6 +5905,7 @@ class FlowExecutionOrchestrator:
                 try:
                     captured = await getter(session_reference)
                 except Exception:
+                    self._record_post_result_failure("artifact_capture")
                     logger.warning("Failed to read result artifact")
                 else:
                     # Commit before any bulk transfer, checkpoint or cleanup.
@@ -5960,7 +6027,9 @@ class FlowExecutionOrchestrator:
         result = getattr(self, "_captured_result", None)
         if result is None:
             result = getattr(getattr(self, "execution_log", None), "result", None)
-        if isinstance(result, dict):
+        from preloop.models.crud.flow_execution import ARTIFACT_TRANSFER_FAILURES
+
+        if failure in ARTIFACT_TRANSFER_FAILURES or isinstance(result, dict):
             self._record_completion(post_result_failures=[failure])
 
     def _persist_merged_artifact(
@@ -9531,6 +9600,8 @@ class FlowExecutionOrchestrator:
             Dict with execution results including status, output, errors
         """
         logger.info(f"Monitoring agent execution {session_reference}")
+        if isinstance(agent_executor, ContainerAgentExecutor):
+            agent_executor.pull_progress = self._record_pull_progress
         timeout_budget = self._execution_timeout_budget()
         # One wall-clock deadline from launch for the whole execution: it
         # already includes startup, and a retry attempt resumes it rather
@@ -9576,31 +9647,9 @@ class FlowExecutionOrchestrator:
             # treating the execution as succeeded.
             post_sentinel_grace = 120  # seconds
             sentinel_seen_at: Optional[float] = None
-            last_heartbeat_at = -30  # force first heartbeat near start
-            heartbeat_interval = 30
-
             while not deadline.expired():
                 elapsed = deadline.elapsed_seconds()
                 monitored = elapsed - monitor_started_at
-                if (
-                    self._orchestrator_worker_id
-                    and self.execution_log is not None
-                    and monitored - last_heartbeat_at >= heartbeat_interval
-                ):
-                    try:
-                        crud_flow_execution.touch_heartbeat(
-                            self.db,
-                            execution_id=self.execution_log.id,
-                            worker_id=self._orchestrator_worker_id,
-                        )
-                        last_heartbeat_at = monitored
-                    except Exception as heartbeat_error:
-                        logger.warning(
-                            "Failed to touch orchestrator heartbeat for %s: %s",
-                            self.execution_log.id,
-                            type(heartbeat_error).__name__,
-                        )
-
                 stop_request = crud_flow_execution.get_stop_request(
                     self.db,
                     execution_id=self.execution_log.id,
@@ -10294,6 +10343,13 @@ class FlowExecutionOrchestrator:
                 "mcp_usage_logs": self.execution_logger.get_mcp_usage_logs(),
                 "result": result_artifact,
             }
+            if (
+                isinstance(agent_executor, ContainerAgentExecutor)
+                and agent_executor.pull_wait_reason
+            ):
+                timeout_result["error_message"] += (
+                    f" while pulling agent image: {agent_executor.pull_wait_reason}"
+                )
             self._name_stream_stall(timeout_result, timeout_budget)
             return timeout_result
 
@@ -11120,6 +11176,10 @@ class FlowExecutionOrchestrator:
         """
         try:
             if not self.flow or not self.execution_log:
+                return
+            if not crud_flow_execution.claim_terminal_effects(
+                self.db, execution_id=self.execution_log.id
+            ):
                 return
             report_notice: Optional[Dict[str, Any]] = None
             try:
@@ -13000,3 +13060,4 @@ class FlowExecutionOrchestrator:
                 )
             # Retire the runtime token, but only if this execution is over.
             self._cleanup_temporary_api_token()
+            await retire_successful_agent(self.execution_log)

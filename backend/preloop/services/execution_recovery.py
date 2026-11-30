@@ -65,6 +65,7 @@ def _retire_runtime_credentials(db: Session, execution: models.FlowExecution) ->
         db,
         account_id=account_id,
         execution_id=execution.id,
+        attempt_id=getattr(execution, "runtime_attempt_id", None),
     )
 
 
@@ -471,6 +472,28 @@ class ExecutionRecoveryService:
 
         from datetime import datetime, timezone
         from preloop.models.schemas.flow_execution import FlowExecutionUpdate
+
+        # Modern local dispatch uses the same durable claim as the broker.
+        # A second API process starting up must respect a live owner's pull.
+        if isinstance(
+            getattr(execution, "runtime_launch_name", None), str
+        ) or isinstance(getattr(execution, "orchestrator_worker_id", None), str):
+            from preloop.services.flow_execution_dispatcher import (
+                claim_stale_after_seconds,
+            )
+            from preloop.services.flow_execution_runner import claim_and_run_execution
+
+            execution_id = str(execution.id)
+            heartbeat = execution.orchestrator_heartbeat_at
+
+            async def reclaim() -> None:
+                if heartbeat is not None:
+                    age = (datetime.now(timezone.utc) - heartbeat).total_seconds()
+                    await asyncio.sleep(max(0, claim_stale_after_seconds() - age + 1))
+                await claim_and_run_execution(execution_id, nats_client=nats_client)
+
+            self.recovery_tasks.append(asyncio.create_task(reclaim()))
+            return
 
         # If execution doesn't have an agent session yet, it failed during startup
         if not execution.agent_session_reference:

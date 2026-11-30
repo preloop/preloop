@@ -28,19 +28,19 @@ def revoke_flow_runtime_tokens(
     *,
     account_id: Any,
     execution_id: Any,
+    attempt_id: Any = None,
     commit: bool = True,
 ) -> int:
-    """Revoke every runtime token minted for one flow execution.
+    """Revoke the credentials of a single flow runtime attempt.
 
-    Revoking by execution rather than by key id is deliberate: an execution
-    that was interrupted and handed to another worker can own more than one
-    minted key, and the worker that finishes the run is not always the worker
-    that minted the key it is holding.
+    Recovery uses the persisted attempt identifier. A NULL identifier retires
+    legacy untagged keys of executions launched before the upgrade.
 
     Args:
         db: Active database session.
         account_id: Account owning the execution.
         execution_id: Flow execution whose credentials are being retired.
+        attempt_id: Credential scope recorded before the agent launch.
         commit: Whether to commit the revocation.
 
     Returns:
@@ -53,6 +53,7 @@ def revoke_flow_runtime_tokens(
             db,
             account_id=account_id,
             execution_id=execution_id,
+            attempt_id=attempt_id,
             commit=commit,
         )
     except Exception as exc:
@@ -150,6 +151,7 @@ def create_flow_runtime_token(
     *,
     flow: Any,
     execution_id: Optional[UUID],
+    attempt_id: Optional[UUID] = None,
     runtime_session_id: Optional[UUID] = None,
     ai_model_id: Any = None,
     owner_user_id: UUID | None = None,
@@ -223,6 +225,8 @@ def create_flow_runtime_token(
                 "username": principal_user.username,
             },
         }
+        if attempt_id is not None:
+            context_data["runtime_attempt_id"] = str(attempt_id)
         from preloop.services.read_only_review import (
             read_only_review,
             validate_read_only_flow,

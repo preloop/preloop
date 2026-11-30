@@ -117,6 +117,19 @@ class ExecutionMonitor:
             except Exception as e:
                 logger.error("Error settling commit statuses: %s", type(e).__name__)
 
+            from preloop.services.flow_execution_dispatcher import (
+                flow_execution_worker_enabled,
+            )
+
+            if not flow_execution_worker_enabled():
+                try:
+                    from preloop.agents.docker_lifecycle import sweep_docker_agents
+
+                    with next(get_db()) as db:
+                        await sweep_docker_agents(db)
+                except Exception as exc:
+                    logger.warning("Agent sweep failed: %s", type(exc).__name__)
+
             # Wait before next check
             try:
                 await asyncio.sleep(self.check_interval)
@@ -247,6 +260,16 @@ class ExecutionMonitor:
             # Calculate how long the execution has been in current state
             now = datetime.now(timezone.utc)
             elapsed = now - execution.start_time.replace(tzinfo=timezone.utc)
+
+            from preloop.services.flow_execution_dispatcher import (
+                claim_stale_after_seconds,
+            )
+
+            heartbeat = getattr(execution, "orchestrator_heartbeat_at", None)
+            if isinstance(heartbeat, datetime) and now - heartbeat < timedelta(
+                seconds=claim_stale_after_seconds()
+            ):
+                return
 
             # Only check executions that have been running for a while
             if elapsed < self.stale_threshold:

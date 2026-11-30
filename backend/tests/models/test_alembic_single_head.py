@@ -731,4 +731,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert outcomes.down_revision == claude_org.revision
     tool_call_index = script.get_revision("20270110_audit_tool_call_ts_idx")
     assert tool_call_index.down_revision == outcomes.revision
-    assert script.get_heads() == [tool_call_index.revision]
+    runtime_attempt = script.get_revision("20270111_flow_runtime_attempt")
+    assert runtime_attempt.down_revision == tool_call_index.revision
+    assert script.get_heads() == [runtime_attempt.revision]

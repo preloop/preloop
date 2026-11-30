@@ -117,6 +117,14 @@ one `NAME=value` entry cannot exceed 128 KiB). Templates without the filter
 are unchanged. Operator-facing grammar also lives in
 [Webhook Triggers](../webhook-triggers.md#prompt-placeholders).
 
+## Agent launch and retention
+
+Each worker takes a PostgreSQL session lock for the execution before claiming its row and acknowledging JetStream. The worker refreshes the row heartbeat during startup, image pull, monitoring, and finalization. A duplicate delivery leaves the current owner in charge. On process exit PostgreSQL releases the session lock, and the stale-claim reaper can dispatch recovery. The worker stores the backend and session name before creation so a peer can recover an agent that started before the session reference was saved.
+
+Docker workers sharing a database and daemon coordinate cold pulls by daemon ID and image reference. Pull elapsed time appears in the execution log. Set `AGENT_IMAGE_PULL_TIMEOUT_SECONDS` on the worker to bound the wait in seconds. Its default of `0` preserves the existing unlimited Docker pull. Kubernetes workers observe the kubelet's pull events and retain the existing Job deadline.
+
+After capturing the result and logs, a successful execution removes its stopped Docker agents. Failed agents remain available for `AGENT_FAILED_CONTAINER_RETENTION_SECONDS` (default `86400`). The worker sweeps its daemon on each reclaim pass. An installation label identifies orphaned agents after their database row disappears. Named workspace volumes have a separate lifecycle. Kubernetes Jobs retain `AGENT_JOB_TTL_SECONDS` (default `3600`), and the TTL controller removes their dependent pods.
+
 ## Agent launch payload (container environment)
 
 Custom agent images and private runners must not assume the rendered prompt

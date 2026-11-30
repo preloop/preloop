@@ -15,13 +15,19 @@ import re
 import shlex
 import tarfile
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Awaitable, Callable, Any, Dict, List, Optional
 
 import aiodocker
 from aiodocker.exceptions import DockerError
 
+from preloop.agents.docker_lifecycle import (
+    INSTANCE_LABEL,
+    ensure_agent_image,
+    image_pull_timeout,
+)
+from preloop.services.upstream_identity import instance_id
 from preloop.agents.resources import docker_memory_bytes
 from preloop.services.native_result import (
     NATIVE_RESULT_BUNDLE_PATH,
@@ -1357,6 +1363,12 @@ class ContainerAgentExecutor(AgentExecutor):
         self._direct_evidence = False
         self.evidence_transport_error: Optional[str] = None
         self.use_kubernetes = use_kubernetes
+        self._agent_image_ready = False
+        self._last_pull_report = -30
+        self.pull_wait_reason: str | None = None
+        self._pull_failure: str | None = None
+        self.check_launch_claim: Callable[[], None] | None = None
+        self.pull_progress: Callable[[int], Awaitable[None]] | None = None
         self._docker_client: Optional[aiodocker.Docker] = None
         self._containers: Dict[str, Any] = {}  # Track running containers
         self._k8s_initialized = False
@@ -1372,6 +1384,69 @@ class ContainerAgentExecutor(AgentExecutor):
         # channel). Executor instances live for a single execution, so no
         # eviction is needed.
         self._k8s_terminal_log_cache: Dict[str, list[str]] = {}
+
+    def launch_name(self, context: dict[str, Any]) -> str:
+        """Return the recoverable backend and provider name before submission."""
+        backend = "job" if self.use_kubernetes and KUBERNETES_AVAILABLE else "docker"
+        name = kubernetes_job_name(
+            context["execution_id"],
+            session_suffix=context.get(AGENT_SESSION_SUFFIX_KEY),
+        )
+        return f"{backend}:{name}"
+
+    async def find_launch(
+        self,
+        name: str,
+        *,
+        execution_id: str,
+        flow_id: str,
+        require_finished: bool = False,
+    ) -> str | None:
+        """Find a previously submitted session, including a finished agent.
+
+        A Docker container interrupted before its first start can be discarded
+        and seeded again. Only the lease holder performs this reconciliation.
+        """
+        backend, _, reference = name.partition(":")
+        if backend == "job":
+            await self._init_kubernetes_clients()
+            try:
+                job = await self._k8s_batch_api.read_namespaced_job(
+                    reference, self.agent_namespace
+                )
+            except ApiException as exc:
+                if exc.status == 404:
+                    return None
+                raise
+            labels = job.metadata.labels or {}
+            live = self._job_is_live(job)
+        elif backend == "docker":
+            docker = await self._get_docker_client()
+            try:
+                container = await docker.containers.get(reference)
+                info = await container.show()
+            except DockerError as exc:
+                if exc.status == 404:
+                    return None
+                raise
+            labels = info["Config"].get("Labels") or {}
+            state = info["State"]["Status"]
+            live = state not in {"dead", "exited"}
+            reference = container.id
+        else:
+            raise ValueError("Unknown agent launch backend")
+        if (
+            labels.get("preloop.execution_id") != execution_id
+            or labels.get("preloop.flow_id") != flow_id
+            or not labels.get("preloop.agent_type")
+        ):
+            raise RuntimeError("Stored launch name belongs to a different runtime")
+        if require_finished and live:
+            raise RuntimeError("Previous agent session is still live")
+        if backend == "docker" and state == "created":
+            await container.delete(v=True)
+            return None
+        return reference
 
     async def _prepare_environment_services(
         self, execution_context: dict[str, Any]
@@ -1526,7 +1601,16 @@ class ContainerAgentExecutor(AgentExecutor):
         # PRELOOP_EVIDENCE_LOG_PLAINTEXT is applied with the token in
         # _apply_git_credential_env (1 when the log channel is allowed, 0
         # when it is refused).
-        if self.environment_profile and not self.use_kubernetes:
+        if (
+            self.environment_profile
+            and self.environment_profile.services
+            and not self.use_kubernetes
+        ):
+            # Leave no dependency containers or network behind if the
+            # worker dies during a cold agent-image pull.
+            await ensure_agent_image(
+                await self._get_docker_client(), self.image, self.pull_progress
+            )
             await self._prepare_environment_services(execution_context)
 
         self.logger.info(
@@ -1556,7 +1640,6 @@ class ContainerAgentExecutor(AgentExecutor):
         Returns:
             Container ID
         """
-        docker = await self._get_docker_client()
         execution_id = execution_context["execution_id"]
 
         # Prepare environment variables. The prompt travels base64-chunked
@@ -1670,29 +1753,67 @@ class ContainerAgentExecutor(AgentExecutor):
                 ).items()
             ]
 
+        return await self._launch_docker_container(
+            container_config, execution_context, restore_workspace=True
+        )
+
+    async def _launch_docker_container(
+        self,
+        container_config: dict[str, Any],
+        execution_context: dict[str, Any],
+        *,
+        restore_workspace: bool = False,
+    ) -> str:
+        """Pull, create and seed one named session for every Docker harness."""
+        execution_id = execution_context["execution_id"]
+        docker = await self._get_docker_client()
         self._guard_docker_launch_payload(
             container_config, what=f"{self.agent_type} container for {execution_id}"
         )
 
         try:
-            # Pull image if not available
+            await ensure_agent_image(docker, self.image, self.pull_progress)
+            if self.check_launch_claim:
+                self.check_launch_claim()
+            installation = instance_id()
+            if installation:
+                container_config["Labels"][INSTANCE_LABEL] = installation
+            name = kubernetes_job_name(
+                execution_id,
+                session_suffix=execution_context.get(AGENT_SESSION_SUFFIX_KEY),
+            )
             try:
-                await docker.images.inspect(self.image)
-            except DockerError:
-                self.logger.info(f"Pulling image {self.image}...")
-                await docker.images.pull(self.image)
-
-            # Create and start container
-            container = await docker.containers.create(config=container_config)
+                container = await docker.containers.create(
+                    config=container_config, name=name
+                )
+            except DockerError as conflict:
+                if conflict.status != 409:
+                    raise
+                container = await docker.containers.get(name)
+                info = await container.show()
+                labels = info["Config"].get("Labels") or {}
+                if (
+                    labels.get("preloop.execution_id") != execution_id
+                    or labels.get("preloop.flow_id") != execution_context["flow_id"]
+                    or labels.get("preloop.agent_type") != self.agent_type
+                ):
+                    raise RuntimeError(
+                        "Conflicting Docker container has different ownership"
+                    ) from conflict
+                if info["State"]["Status"] != "created":
+                    return container.id
             container_id = container.id
 
             # Restore a prior execution's workspace (correlated resume) into
             # the fresh volume BEFORE the entrypoint runs, so the init script
             # finds the repository already checked out and skips the clone.
-            await self._restore_docker_workspace(container, execution_context)
+            if restore_workspace:
+                await self._restore_docker_workspace(container, execution_context)
 
             await self._seed_docker_repository_setup(container, execution_context)
 
+            if self.check_launch_claim:
+                self.check_launch_claim()
             await container.start()
 
             self._containers[container_id] = container
@@ -2222,6 +2343,8 @@ class ContainerAgentExecutor(AgentExecutor):
 
         for attempt in range(max_attempts):
             try:
+                if self.check_launch_claim:
+                    self.check_launch_claim()
                 await self._k8s_batch_api.create_namespaced_job(
                     namespace=self.agent_namespace, body=job
                 )
@@ -2469,6 +2592,80 @@ class ContainerAgentExecutor(AgentExecutor):
             )
             return AgentStatus.FAILED
 
+    async def _kubernetes_pull_status(self, job_name: str) -> AgentStatus:
+        """Observe the kubelet's agent-image pull while the pod is pending."""
+        if self._agent_image_ready or self.pull_progress is None:
+            return AgentStatus.RUNNING
+        pods = await self._k8s_core_api.list_namespaced_pod(
+            namespace=self.agent_namespace, label_selector=f"job-name={job_name}"
+        )
+        for pod in pods.items:
+            states = pod.status.container_statuses or []
+            agent = next((item for item in states if item.name == "agent"), None)
+            if agent and (agent.state.running or agent.state.terminated):
+                self._agent_image_ready = True
+                self.pull_wait_reason = None
+                return AgentStatus.RUNNING
+            waiting = agent.state.waiting if agent else None
+            reason = getattr(waiting, "reason", None)
+            try:
+                events = await self._k8s_core_api.list_namespaced_event(
+                    namespace=self.agent_namespace,
+                    field_selector=f"involvedObject.uid={pod.metadata.uid}",
+                )
+            except ApiException as exc:
+                if exc.status != 403:
+                    raise
+                # External kubeconfigs may grant only pod status access.
+                events = None
+            agent_events = [
+                event
+                for event in (events.items if events else [])
+                if event.involved_object.field_path == "spec.containers{agent}"
+            ]
+            if any(event.reason == "Pulled" for event in agent_events):
+                self._agent_image_ready = True
+                self.pull_wait_reason = None
+                return AgentStatus.RUNNING
+            starts = [
+                event.first_timestamp or event.event_time
+                for event in agent_events
+                if event.reason == "Pulling"
+            ]
+            if not starts and reason not in {
+                "ErrImagePull",
+                "ImagePullBackOff",
+                "InvalidImageName",
+            }:
+                continue
+            start = min(
+                (stamp for stamp in starts if stamp), default=pod.status.start_time
+            )
+            elapsed = (
+                max(0, int((datetime.now(timezone.utc) - start).total_seconds()))
+                if start
+                else 0
+            )
+            self.pull_wait_reason = self._mask_execution_output(
+                scrub_secrets(
+                    getattr(waiting, "message", None) or reason or "pulling agent image"
+                )
+            )
+            if elapsed >= self._last_pull_report + 30:
+                await self.pull_progress(elapsed)
+                self._last_pull_report = elapsed
+            limit = image_pull_timeout()
+            if reason == "InvalidImageName" or (limit > 0 and elapsed >= limit):
+                detail = (
+                    f"exceeded {limit}s" if reason != "InvalidImageName" else "failed"
+                )
+                await self._stop_kubernetes_pod(job_name)
+                self._pull_failure = (
+                    f"Pulling agent image {detail}: {self.pull_wait_reason}"
+                )
+                return AgentStatus.FAILED
+        return AgentStatus.STARTING
+
     async def _get_kubernetes_status(self, job_name: str) -> AgentStatus:
         """
         Get status of a Kubernetes Job.
@@ -2489,7 +2686,7 @@ class ContainerAgentExecutor(AgentExecutor):
 
             # Check Job conditions
             if job.status.active and job.status.active > 0:
-                return AgentStatus.RUNNING
+                return await self._kubernetes_pull_status(job_name)
 
             if job.status.succeeded and job.status.succeeded > 0:
                 return AgentStatus.SUCCEEDED
@@ -2557,6 +2754,12 @@ class ContainerAgentExecutor(AgentExecutor):
         Returns:
             Execution result
         """
+        if self._pull_failure:
+            return AgentExecutionResult(
+                status=AgentStatus.FAILED,
+                session_reference=session_reference,
+                error_message=self._pull_failure,
+            )
         if self.use_kubernetes:
             return await self._get_kubernetes_result(session_reference)
 
