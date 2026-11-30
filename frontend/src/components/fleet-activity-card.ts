@@ -90,6 +90,8 @@ export class FleetActivityCard extends LitElement {
   @property({ type: String }) rangePhrase = '';
   @property({ attribute: false }) feedContext: FeedContext = {};
   @property({ type: Boolean }) usersFromHost = false;
+  /** Forwarded to the feed: tool rows offer "Count this as work". */
+  @property({ type: Boolean }) canDefineOutcomes = false;
 
   @state() private filter: FeedFilter = 'all';
   @state() private open = false;
@@ -281,6 +283,7 @@ export class FleetActivityCard extends LitElement {
               .budgetPolicies=${context.budgetPolicies ?? []}
               .users=${context.users ?? null}
               ?usersFromHost=${this.usersFromHost}
+              ?canDefineOutcomes=${this.canDefineOutcomes}
             ></activity-feed>
             <div class="footer">
               <a

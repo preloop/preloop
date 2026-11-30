@@ -32,6 +32,7 @@ import {
 import './attribution-line';
 import type { AttributionSource } from './attribution-line';
 import './repository-chip';
+import './outcome-definition-dialog';
 import { getApprovalRepository } from '../utils/approval-identity';
 
 export type FeedTone = 'success' | 'warning' | 'danger' | 'neutral';
@@ -1430,6 +1431,14 @@ export class ActivityFeed extends LitElement {
    */
   @property({ type: Number }) preview = 0;
   @property({ type: String }) filter: FeedFilter = 'all';
+  /**
+   * The viewer may define outcomes (`manage_budgets`): tool rows then offer
+   * "Count this as work", which opens the outcome dialog on that call.
+   */
+  @property({ type: Boolean }) canDefineOutcomes = false;
+
+  /** The audit event the outcome dialog is open on, if any. */
+  @state() private outcomeEventId: string | null = null;
 
   @state() private events: FeedEvent[] = [];
   /** Live rows held while the reader is in the preview, newest first. */
@@ -2357,6 +2366,18 @@ export class ActivityFeed extends LitElement {
                 : nothing
           }
           ${
+            event.kind === 'tool' && event.eventId && this.canDefineOutcomes
+              ? html`<button
+                  type="button"
+                  data-testid="count-as-work"
+                  @click=${() =>
+                    (this.outcomeEventId = event.eventId as string)}
+                >
+                  Count this as work
+                </button>`
+              : nothing
+          }
+          ${
             event.budget
               ? nothing
               : html`<a href=${auditHref}>Open in audit</a>`
@@ -2546,8 +2567,22 @@ export class ActivityFeed extends LitElement {
       </div>`;
   }
 
+  private renderOutcomeDialog() {
+    if (!this.canDefineOutcomes || !this.outcomeEventId) return nothing;
+    return html`<outcome-definition-dialog
+      .auditEventId=${this.outcomeEventId}
+      open
+      @outcome-definition-closed=${() => (this.outcomeEventId = null)}
+    ></outcome-definition-dialog>`;
+  }
+
   render() {
-    if (this.preview > 0) return this.renderPreview();
+    return html`${
+      this.preview > 0 ? this.renderPreview() : this.renderCard()
+    }${this.renderOutcomeDialog()}`;
+  }
+
+  private renderCard() {
     return html`
       <sl-card class="content-card">
         <div slot="header" class="card-head">

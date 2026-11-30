@@ -1,93 +1,206 @@
 import { expect, fixture, html } from '@open-wc/testing';
+import './delivery-card';
+import { costLine, type DeliveryCard } from './delivery-card';
+import type { OverviewPulse, PulseOutput } from '../overview-pulse-api';
 
-import './delivery-card.ts';
-import type { DeliveryCard } from './delivery-card';
-import type { OverviewPulse, PulseDeliveryCounts } from '../overview-pulse-api';
+const AT = new Date().toISOString();
 
-function pulse(prior: PulseDeliveryCounts | null): OverviewPulse {
+function output(overrides: Partial<PulseOutput>): PulseOutput {
   return {
-    since: '2026-11-01T00:00:00Z',
-    until: '2026-12-01T00:00:00Z',
+    kind: 'pull_request',
+    subject: 'example-org/api#1',
+    action: 'opened',
+    at: AT,
+    agent: 'Code reviewer',
+    url: null,
+    session_id: null,
+    ...overrides,
+  };
+}
+
+function pulse(delivery: Partial<OverviewPulse['delivery']>): OverviewPulse {
+  return {
+    since: AT,
+    until: AT,
     granularity: 'day',
-    buckets: ['2026-11-01T00:00:00Z', '2026-11-02T00:00:00Z'],
+    buckets: [AT],
     activity: {
-      activity: [0, 0],
-      errors: [0, 0],
-      activity_total: 0,
+      activity: [1],
+      errors: [0],
+      activity_total: 1,
       errors_total: 0,
     },
     delivery: {
-      total: 12,
-      pull_requests: 9,
+      total: 0,
+      pull_requests: 0,
       merge_requests: 0,
-      issues: 3,
+      issues: 0,
       artifacts: 0,
-      buckets: [5, 7],
+      buckets: [0],
       items: [],
       truncated: false,
-      prior,
+      ...delivery,
     },
     governance: { policy_blocks: 0, redactions: 0 },
-  } as OverviewPulse;
+  };
 }
 
-const render = (p: OverviewPulse | null) =>
-  fixture<DeliveryCard>(
-    html`<delivery-card
-      .pulse=${p}
-      timeRange="this-month"
-      rangePhrase="this month"
-    ></delivery-card>`
+const WITH_OUTCOMES = pulse({
+  total: 4,
+  pull_requests: 1,
+  buckets: [4],
+  items: [
+    output({}),
+    output({
+      kind: 'outcome',
+      subject: 'TCK-1',
+      action: 'reported',
+      agent: 'Support agent',
+      definition_id: 'def-tickets',
+      self_reported: true,
+    }),
+    output({
+      kind: 'outcome',
+      subject: 'TCK-2',
+      action: 'reported',
+      agent: 'Support agent',
+      definition_id: 'def-tickets',
+    }),
+    output({
+      kind: 'outcome',
+      subject: 'send_email',
+      action: 'delivered',
+      agent: 'Mail agent',
+      definition_id: 'def-emails',
+    }),
+  ],
+  outcomes: [
+    {
+      definition_id: 'def-tickets',
+      name: 'Tickets',
+      unit_label: 'tickets resolved',
+      count: 2,
+      value: null,
+      cost: { per_outcome_usd: 0.25, attributed: 2, total: 2 },
+    },
+    {
+      definition_id: 'def-emails',
+      name: 'Emails',
+      unit_label: 'emails sent',
+      count: 1,
+      value: null,
+      cost: { per_outcome_usd: null, attributed: 0, total: 1 },
+    },
+    {
+      definition_id: 'def-quiet',
+      name: 'Quiet',
+      unit_label: 'quiet things',
+      count: 0,
+      value: null,
+      cost: { per_outcome_usd: null, attributed: 0, total: 0 },
+    },
+  ],
+  kind_costs: {
+    pull_request: { per_outcome_usd: 0.42, attributed: 1, total: 1 },
+  },
+  cost: { per_outcome_usd: 0.42, attributed: 3, total: 4 },
+});
+
+async function mount(data: OverviewPulse): Promise<DeliveryCard> {
+  const el = await fixture<DeliveryCard>(
+    html`<delivery-card .pulse=${data} rangePhrase="30d"></delivery-card>`
   );
+  await el.updateComplete;
+  return el;
+}
 
-const text = (el: Element | null | undefined) =>
-  (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+function figures(el: DeliveryCard): HTMLButtonElement[] {
+  return Array.from(
+    el.shadowRoot!.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="delivery-counts"] button'
+    )
+  );
+}
 
-describe('delivery-card', () => {
-  it('compares the total and each kind with the previous window like Usage', async () => {
-    const el = await render(
-      pulse({
-        total: 10,
-        pull_requests: 6,
-        merge_requests: 0,
-        issues: 4,
-        artifacts: 0,
-      })
-    );
-    const root = el.shadowRoot!;
-    expect(text(root.querySelector('[data-testid="delivery-delta"]'))).to.equal(
-      '▲ 20% vs prior month'
-    );
-    const kinds = [
-      ...root.querySelectorAll('[data-testid="delivery-kind-delta"]'),
-    ];
-    expect(kinds.map(text)).to.deep.equal(['▲ 50%', '▼ 25%']);
+function rows(el: DeliveryCard): string[] {
+  return Array.from(el.shadowRoot!.querySelectorAll('.output-row')).map((row) =>
+    (row.textContent || '').replace(/\s+/g, ' ').trim()
+  );
+}
+
+function cost(el: DeliveryCard): string {
+  return (
+    el.shadowRoot!.querySelector('[data-testid="delivery-cost"]')
+      ?.textContent || ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+describe('delivery-card outcomes', () => {
+  it('lists each outcome with outputs after the built-in kinds and filters by it', async () => {
+    // AC 20. Protects the "<count> <unit_label>" figure and its filter;
+    // rejects a zero-count outcome printed as "0 quiet things" and a click
+    // that leaves other definitions' rows in the list.
+    const el = await mount(WITH_OUTCOMES);
+    expect(figures(el).map((b) => b.textContent!.trim())).to.deep.equal([
+      '1 PR',
+      '2 tickets resolved',
+      '1 emails sent',
+    ]);
+    figures(el)[1].click();
+    await el.updateComplete;
+    expect(figures(el)[1].getAttribute('aria-pressed')).to.equal('true');
+    expect(el.rows.map((row) => row.subject)).to.deep.equal(['TCK-1', 'TCK-2']);
+    figures(el)[1].click();
+    await el.updateComplete;
+    expect(el.rows).to.have.length(4);
   });
 
-  it('prints no delta without a prior window', async () => {
-    const el = await render(pulse(null));
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="delivery-delta"]')
-    ).to.equal(null);
-    const none = await render(
-      pulse({
-        total: 0,
-        pull_requests: 0,
-        merge_requests: 0,
-        issues: 0,
-        artifacts: 0,
-      })
-    );
-    expect(
-      none.shadowRoot!.querySelector('[data-testid="delivery-delta"]')
-    ).to.equal(null);
+  it('states the cost of the selection, or that it is unknown', async () => {
+    // AC 21. Protects the cost line: a figure ending in "est." when known,
+    // "Cost unknown" when no output has priced spend; rejects showing the
+    // all-outputs figure for a selected outcome.
+    const el = await mount(WITH_OUTCOMES);
+    expect(cost(el)).to.equal('$0.42 est. per output · 3 of 4 attributed');
+    figures(el)[2].click();
+    await el.updateComplete;
+    expect(cost(el)).to.equal('Cost unknown · 0 of 1 attributed');
+    figures(el)[1].click();
+    await el.updateComplete;
+    expect(cost(el)).to.equal('$0.25 est. per output · 2 of 2 attributed');
+    expect(cost(el).split(' per output')[0]).to.match(/est\.$/);
   });
 
-  it('draws its histogram on the shared time axis', async () => {
-    const el = await render(pulse(null));
-    const chart = el.shadowRoot!.querySelector('pulse-histogram')!;
-    await chart.updateComplete;
-    expect(chart.starts).to.have.length(2);
-    expect(chart.shadowRoot!.querySelectorAll('.chart-tick')).to.have.length(2);
+  it('labels an outcome row by its definition and marks a self-report', async () => {
+    // AC 22. Protects "<definition name> · <agent>" and the self-reported
+    // label as plain meta text; rejects a chip (a label is not a state).
+    const el = await mount(WITH_OUTCOMES);
+    el.shadowRoot!.querySelector<HTMLButtonElement>('.detail-toggle')!.click();
+    await el.updateComplete;
+    const [, reported, verified] = rows(el);
+    expect(reported).to.contain('Tickets · Support agent · self-reported');
+    expect(verified).to.contain('Tickets · Support agent');
+    expect(verified).not.to.contain('self-reported');
+    expect(el.shadowRoot!.querySelector('.output-row sl-badge')).to.equal(null);
+  });
+
+  it('renders as before for a server that sends no outcomes or costs', async () => {
+    // Protects the rollback guard (`?? []`): an older pulse body still
+    // renders its built-in figures and no cost line.
+    const el = await mount(
+      pulse({ total: 1, pull_requests: 1, items: [output({})] })
+    );
+    expect(figures(el).map((b) => b.textContent!.trim())).to.deep.equal([
+      '1 PR',
+    ]);
+    expect(cost(el)).to.equal('');
+  });
+
+  it('formats sub-cent costs to four decimals as DESIGN.md asks', () => {
+    // Protects the money rule ("$0.0042", not "< $0.01" or "$0.00").
+    expect(
+      costLine({ per_outcome_usd: 0.0042, attributed: 1, total: 1 })
+    ).to.equal('$0.0042 est. per output · 1 of 1 attributed');
   });
 });
