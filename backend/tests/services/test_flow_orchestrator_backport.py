@@ -185,7 +185,7 @@ async def test_backport_is_bounded_by_the_flow_timeout_budget() -> None:
 
     with (
         patch.object(subject, "_run_backport", slow),
-        patch("preloop.services.flow_orchestrator.FLOW_TIMEOUT_SECONDS_MIN", 0),
+        patch("preloop.services.flow_timeout_budget.FLOW_TIMEOUT_SECONDS_MIN", 0),
     ):
         subject.flow.timeout_seconds = 0.05
         result = await subject._run_backport_within_budget(PLAN)
