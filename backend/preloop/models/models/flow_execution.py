@@ -155,6 +155,14 @@ def resolve_execution_agent_selection(
     return (flow_agent_type, flow_ai_model_id)
 
 
+class AgentImagePullFailure(Base):
+    """Last failed cold pull for a daemon and image, shared by its waiters."""
+
+    __tablename__ = "agent_image_pull_failure"
+    generation = Column(UUID(as_uuid=True), nullable=False)
+    reason = Column(String(1024), nullable=False)
+
+
 class FlowExecution(Base):
     __tablename__ = "flow_execution"
     __table_args__ = (
@@ -262,6 +270,9 @@ class FlowExecution(Base):
     execution_logs = Column(
         JSONB, nullable=True
     )  # Full execution logs (array of log messages)
+    runtime_attempt_id = Column(UUID(as_uuid=True), nullable=True)
+    runtime_launch_name = Column(String(80), nullable=True)
+    terminal_effects_claimed_at = Column(DateTime(timezone=True), nullable=True)
     agent_session_reference = Column(
         String, nullable=True
     )  # e.g., agent session ID, K8s job ID, Docker container ID, process ID

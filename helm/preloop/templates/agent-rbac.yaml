@@ -26,6 +26,10 @@ rules:
   - apiGroups: ["batch"]
     resources: ["jobs/status"]
     verbs: ["get", "list"]
+  # The worker reads kubelet pull timestamps for the pending agent pod.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
   # Permissions to read Pod status and logs
   - apiGroups: [""]
     resources: ["pods"]

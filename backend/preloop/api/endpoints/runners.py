@@ -1704,6 +1704,7 @@ async def runner_ws(
                     db,
                     account_id=runner.account_id,
                     execution_id=execution_id,
+                    attempt_id=execution.runtime_attempt_id,
                     commit=False,
                 )
                 db.commit()

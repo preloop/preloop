@@ -16,6 +16,11 @@ MAX_LOG_MESSAGE_CHARS = 65536
 _TRUNCATION_MARKER = " [truncated]"
 
 
+def docker_log_id(execution_id: str, container_id: str, ordinal: int) -> str:
+    """Identify a Docker log frame across live delivery and terminal replay."""
+    return str(uuid.uuid5(uuid.UUID(execution_id), f"docker:{container_id}:{ordinal}"))
+
+
 def _clean_text(value: str) -> str:
     """Replace NUL, which PostgreSQL text and JSONB reject, and cap length."""
     if "\x00" in value:

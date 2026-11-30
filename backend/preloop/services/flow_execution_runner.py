@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Optional, Set, TypedDict
+from typing import Any, Awaitable, Callable, Optional, Set
+
+from preloop.agents.docker_lifecycle import retire_successful_agent
+from sqlalchemy.orm import Session
 
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import crud, models
-from preloop.models.crud import crud_flow, crud_flow_execution, crud_issue_lifecycle
+from preloop.models.crud import crud_flow, crud_flow_execution
 from preloop.models.db.session import get_db_session
 from preloop.models.schemas.flow_execution import FlowExecutionUpdate
 from preloop.services.flow_execution_dispatcher import (
@@ -32,12 +36,6 @@ NakCallback = Callable[[float], Awaitable[None]]
 
 # Executions this process currently holds a claim for (deploy drain).
 _active_claimed_execution_ids: Set[str] = set()
-
-
-class _ClaimOptions(TypedDict, total=False):
-    """Optional claim overrides without widening the CRUD keyword types."""
-
-    allow_same_worker: bool
 
 
 def get_active_claimed_execution_ids() -> Set[str]:
@@ -312,6 +310,9 @@ async def resume_existing_execution(
             )
         return
 
+    orchestrator._runtime_attempt_id = getattr(
+        orchestrator.execution_log, "runtime_attempt_id", None
+    )
     orchestrator._is_recovered = True
     orchestrator._get_flow_details()
 
@@ -430,6 +431,7 @@ async def resume_existing_execution(
         # both alive on purpose, because the agent was still using them.
         orchestrator._sync_runtime_session(ended_at=datetime.now(timezone.utc))
         orchestrator._revoke_execution_runtime_tokens()
+        await retire_successful_agent(orchestrator.execution_log)
         logger.info(
             "Resumed execution %s completed with status %s",
             orchestrator.execution_log.id,
@@ -483,12 +485,40 @@ async def _redispatch_after_interrupt(
         )
 
 
+async def _renew_execution_claim(
+    execution_id: str, worker_id: str, stale_after: int, owner: asyncio.Task[Any]
+) -> None:
+    """Keep the reaper informed from admission through terminal publication."""
+
+    def renew() -> bool:
+        with next(get_db_session()) as heartbeat_db:
+            return crud_flow_execution.touch_heartbeat(
+                heartbeat_db, execution_id=execution_id, worker_id=worker_id
+            )
+
+    while True:
+        await asyncio.sleep(min(30, max(1, stale_after) / 3))
+        try:
+            if not await run_db_off_loop(renew):
+                owner.cancel("Execution lease was released")
+                return
+        except Exception as exc:
+            # The session lock still excludes competing orchestrators.
+            logger.warning(
+                "Execution heartbeat failed for %s: %s",
+                execution_id,
+                type(exc).__name__,
+            )
+
+
 async def claim_and_run_execution(
     execution_id: str,
     *,
     resume: bool = False,
     ack: Optional[AckCallback] = None,
     nak: Optional[NakCallback] = None,
+    session_factory: Callable[[], Session] | None = None,
+    nats_client: Any = None,
 ) -> dict[str, Any]:
     """Claim a flow execution, ack JetStream, then run or resume orchestration.
 
@@ -508,6 +538,8 @@ async def claim_and_run_execution(
         execution_id: Flow execution UUID string.
         resume: When True, resume monitoring an existing agent session.
         ack: Optional callback invoked after a successful claim (ack-after-claim).
+        session_factory: Session factory for a local dispatch.
+        nats_client: Connected publisher supplied by local dispatch.
         nak: Optional callback that returns the message to the stream after a
             delay, used when the account cap held this execution back.
 
@@ -521,21 +553,24 @@ async def claim_and_run_execution(
 
     worker_id = get_orchestrator_worker_id()
     stale_after = claim_stale_after_seconds()
-    db = next(get_db_session())
+    db = session_factory() if session_factory else next(get_db_session())
     claimed = False
     interrupted = False
     session_reference: Optional[str] = None
     execution_id_str = str(execution_id)
+    lease = ExitStack()
+    heartbeat: asyncio.Task[None] | None = None
     try:
-        claim_options: _ClaimOptions = {}
-        if crud_issue_lifecycle.has_triage_execution(db, execution_id=execution_id):
-            claim_options["allow_same_worker"] = False
+        if not lease.enter_context(
+            crud_flow_execution.runtime_lease(db, key=f"flow-run:{execution_id_str}")
+        ):
+            return {"status": "skipped", "execution_id": execution_id_str}
         execution = crud_flow_execution.claim_execution(
             db,
             execution_id=execution_id,
             worker_id=worker_id,
             stale_after_seconds=stale_after,
-            **claim_options,
+            allow_same_worker=False,
         )
         if execution is None:
             queued_reason = crud_flow_execution.get_queued_reason(
@@ -564,6 +599,11 @@ async def claim_and_run_execution(
             return {"status": "skipped", "execution_id": execution_id_str}
 
         claimed = True
+        owner = asyncio.current_task()
+        assert owner is not None
+        heartbeat = asyncio.create_task(
+            _renew_execution_claim(execution_id_str, worker_id, stale_after, owner)
+        )
         _active_claimed_execution_ids.add(execution_id_str)
         session_reference = execution.agent_session_reference
         if ack is not None:
@@ -596,6 +636,34 @@ async def claim_and_run_execution(
             )
             db.commit()
             return {"status": "missing_flow", "execution_id": execution_id_str}
+        launch = getattr(execution, "runtime_launch_name", None)
+        if isinstance(launch, str):
+            from preloop.agents.container import ContainerAgentExecutor
+
+            probe = ContainerAgentExecutor("recovery", {}, image="")
+            try:
+                found = await probe.find_launch(
+                    launch,
+                    execution_id=execution_id_str,
+                    flow_id=str(execution.flow_id),
+                )
+            finally:
+                await probe.aclose()
+            if found and found != session_reference:
+                session_reference = found
+                crud_flow_execution.record_session_reference(
+                    db, execution_id=execution.id, session_reference=found
+                )
+        previous_attempt = getattr(execution, "runtime_attempt_id", None)
+        if not session_reference and isinstance(previous_attempt, uuid.UUID):
+            from preloop.services.flow_runtime_token import revoke_flow_runtime_tokens
+
+            revoke_flow_runtime_tokens(
+                db,
+                execution_id=execution.id,
+                account_id=flow_row.account_id,
+                attempt_id=previous_attempt,
+            )
         if session_reference and _is_terminal(execution):
             # Only an unconfirmed stop makes a terminal run claimable. Finish
             # that stop without an orchestrator, which would write and
@@ -637,7 +705,8 @@ async def claim_and_run_execution(
                 )
                 return {"status": "halt_lookup_error", "execution_id": execution_id_str}
 
-        nats_client = await get_nats_client()
+        if nats_client is None:
+            nats_client = await get_nats_client()
         flow_id = execution.flow_id
         if isinstance(flow_id, str):
             flow_id = uuid.UUID(flow_id)
@@ -698,6 +767,9 @@ async def claim_and_run_execution(
         )
         raise
     finally:
+        if heartbeat is not None:
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
         if claimed:
             _active_claimed_execution_ids.discard(execution_id_str)
             try:
@@ -710,11 +782,12 @@ async def claim_and_run_execution(
                     execution_id_str,
                     type(release_error).__name__,
                 )
-            if interrupted:
-                await _redispatch_after_interrupt(
-                    execution_id_str,
-                    session_reference=session_reference,
-                )
+        lease.close()
+        if claimed and interrupted:
+            await _redispatch_after_interrupt(
+                execution_id_str,
+                session_reference=session_reference,
+            )
         try:
             db.close()
         except Exception:

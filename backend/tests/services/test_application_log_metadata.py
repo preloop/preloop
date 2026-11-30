@@ -480,11 +480,9 @@ async def test_kubernetes_failures_keep_status_without_response_content(
     from preloop.agents.errors import AgentStartError
 
     caplog.set_level(logging.DEBUG)
-    executor = container.ContainerAgentExecutor.__new__(
-        container.ContainerAgentExecutor
+    executor = container.ContainerAgentExecutor(
+        "codex", {}, "example/agent:latest", use_kubernetes=True
     )
-    executor.logger = logging.getLogger(container.__name__)
-    executor.agent_namespace = "example-agents"
     executor._k8s_batch_api = AsyncMock()
     error = ApiException(status=status, reason=MARKER)
     error.body = MARKER

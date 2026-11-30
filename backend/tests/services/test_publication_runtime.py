@@ -14,14 +14,17 @@ from preloop.services.trusted_publisher import PublicationError
 
 
 @pytest.mark.asyncio
-async def test_docker_removal_uses_labels_created_by_real_start(monkeypatch):
+async def test_docker_removal_uses_labels_created_by_real_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     execution = str(uuid4())
     executor = ContainerAgentExecutor("codex", {}, "example/harness:stable")
     container = SimpleNamespace(id="a" * 64, start=AsyncMock(), delete=AsyncMock())
     docker = SimpleNamespace(images=SimpleNamespace(inspect=AsyncMock()))
     captured = {}
 
-    async def create(*, config):
+    async def create(*, config: dict, name: str) -> SimpleNamespace:
+        assert name == f"agent-{execution}"
         captured.update(config)
         return container
 

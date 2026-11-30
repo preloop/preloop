@@ -1,6 +1,7 @@
 import logging
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
@@ -20,6 +21,7 @@ from sqlalchemy import (
     true,
     union,
 )
+from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 from sqlalchemy.orm import (
@@ -55,6 +57,14 @@ from preloop.models.schemas.flow_execution import (
 from .base import CRUDBase
 
 logger = logging.getLogger(__name__)
+
+_execution_lock_connection: ContextVar[Connection | None] = ContextVar(
+    "execution_lock_connection", default=None
+)
+
+ARTIFACT_TRANSFER_FAILURES = frozenset(
+    {"artifact_capture", "artifact_storage", "artifact_quota", "checkpoint_upload"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -5354,10 +5364,29 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         Yields:
             True when this caller may run the pass.
         """
+        from preloop.services.execution_reaper import STALE_CLAIM_REAPER_LOCK_KEY
+
+        with self.runtime_lease(db, key=STALE_CLAIM_REAPER_LOCK_KEY) as acquired:
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    try:
+                        db.rollback()
+                    except Exception:
+                        logger.warning(
+                            "Rollback after the stale-claim reaper pass failed"
+                        )
+
+    @contextmanager
+    def runtime_lease(self, db: Session, *, key: str) -> Iterator[bool]:
+        """Try a named session lock on a dedicated checkout across awaits/commits.
+
+        A process exit releases the lock even during a cold pull. Keep this
+        connection out of transactions while the caller talks to the runtime.
+        """
         from sqlalchemy import text
         from sqlalchemy.engine import Engine
-
-        from preloop.services.execution_reaper import STALE_CLAIM_REAPER_LOCK_KEY
 
         bind = db.get_bind()
         dialect = getattr(getattr(bind, "dialect", None), "name", None)
@@ -5366,46 +5395,52 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             return
 
         engine = bind if isinstance(bind, Engine) else bind.engine
-        with engine.connect() as lock_conn:
+        # An image pull nested inside the execution lease can take its second
+        # advisory lock on the same connection. Ten cold starts must not need
+        # twenty pinned checkouts before any of their heartbeats can run.
+        parent = (
+            _execution_lock_connection.get() if key.startswith("agent-image:") else None
+        )
+        checkout = nullcontext(parent) if parent is not None else engine.connect()
+        with checkout as lock_conn:
             acquired = bool(
                 lock_conn.execute(
                     text("SELECT pg_try_advisory_lock(hashtextextended(:key, 0))"),
-                    {"key": STALE_CLAIM_REAPER_LOCK_KEY},
+                    {"key": key},
                 ).scalar()
             )
             # Session-level lock survives commit. End autobegin so this
             # checkout is not idle-in-transaction across the pass.
             lock_conn.commit()
             if not acquired:
-                logger.debug(
-                    "Stale-claim reaper lease is held elsewhere; %s skips this pass",
-                    holder or "this worker",
-                )
                 yield False
                 return
+            token = (
+                _execution_lock_connection.set(lock_conn)
+                if key.startswith("flow-run:")
+                else None
+            )
             try:
                 yield True
             finally:
+                if token is not None:
+                    _execution_lock_connection.reset(token)
                 released = False
-                try:
-                    db.rollback()
-                except Exception:  # noqa: BLE001 - must not skip the unlock below
-                    logger.warning("Rollback after the stale-claim reaper pass failed")
                 try:
                     released = bool(
                         lock_conn.execute(
                             text(
                                 "SELECT pg_advisory_unlock(hashtextextended(:key, 0))"
                             ),
-                            {"key": STALE_CLAIM_REAPER_LOCK_KEY},
+                            {"key": key},
                         ).scalar()
                     )
                     lock_conn.commit()
                 except Exception:  # noqa: BLE001
-                    logger.warning("Failed to release the stale-claim reaper lease")
+                    logger.warning("Failed to release the runtime lease")
                 if not released:
                     logger.error(
-                        "Stale-claim reaper lease was not released; closing the "
+                        "Runtime lease was not released; closing the "
                         "connection so Postgres drops the lock now, not at recycle"
                     )
                     lock_conn.invalidate()
@@ -5449,11 +5484,96 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         db.commit()
         return int(updated or 0)
 
+    def image_pull_failure(
+        self, db: Session, *, key: uuid.UUID
+    ) -> tuple[uuid.UUID, str] | None:
+        """Read a cold-pull outcome without holding a transaction while waiting."""
+        row = (
+            db.query(
+                models.AgentImagePullFailure.generation,
+                models.AgentImagePullFailure.reason,
+            )
+            .filter_by(id=key)
+            .first()
+        )
+        db.commit()
+        return (row[0], row[1]) if row else None
+
+    def finish_image_pull(
+        self, db: Session, *, key: uuid.UUID, failure: str | None
+    ) -> None:
+        """Record a failure for current waiters, or clear it after a successful retry."""
+        if failure is None:
+            db.query(models.AgentImagePullFailure).filter_by(id=key).delete()
+        else:
+            db.merge(
+                models.AgentImagePullFailure(
+                    id=key, generation=uuid.uuid4(), reason=failure[:1024]
+                )
+            )
+        db.commit()
+
+    def container_lifetime(
+        self, db: Session, *, execution_id: uuid.UUID
+    ) -> tuple[uuid.UUID, str, datetime | None, bool] | None:
+        """Read ownership, retention clock and recorded artifact-transfer failures."""
+        row = (
+            db.query(
+                FlowExecution.flow_id,
+                FlowExecution.status,
+                FlowExecution.end_time,
+                FlowExecution.startup_receipt["_completion"]["post_result_failures"],
+            )
+            .filter(FlowExecution.id == execution_id)
+            .first()
+        )
+        db.commit()
+        if row is None:
+            return None
+        failed = set(row[3] or []) & ARTIFACT_TRANSFER_FAILURES
+        return row[0], row[1], row[2], bool(failed)
+
+    def record_runtime_attempt(
+        self,
+        db: Session,
+        *,
+        execution_id: Any,
+        attempt_id: uuid.UUID,
+        launch_name: str | None = None,
+    ) -> None:
+        """Persist the credential scope and runtime name before launch."""
+        db.query(FlowExecution).filter(FlowExecution.id == execution_id).update(
+            {
+                FlowExecution.runtime_attempt_id: attempt_id,
+                FlowExecution.runtime_launch_name: launch_name,
+            }
+        )
+        db.commit()
+
+    def claim_terminal_effects(self, db: Session, *, execution_id: Any) -> bool:
+        """Reserve terminal notifications before calling external services."""
+        count = (
+            db.query(FlowExecution)
+            .filter(
+                FlowExecution.id == execution_id,
+                FlowExecution.terminal_effects_claimed_at.is_(None),
+            )
+            .update(
+                {FlowExecution.terminal_effects_claimed_at: datetime.now(timezone.utc)}
+            )
+        )
+        db.commit()
+        return bool(count)
+
     def get_queued_reason(self, db: Session, *, execution_id: Any) -> Optional[str]:
-        """Why this execution has not been admitted yet, or None."""
+        """Return a queue reason only while the execution still awaits admission."""
         return (
             db.query(FlowExecution.queued_reason)
-            .filter(FlowExecution.id == execution_id)
+            .filter(
+                FlowExecution.id == execution_id,
+                FlowExecution.status == "PENDING",
+                FlowExecution.stop_requested_at.is_(None),
+            )
             .scalar()
         )
 
