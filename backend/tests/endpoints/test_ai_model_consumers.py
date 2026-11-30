@@ -778,3 +778,59 @@ def test_openapi_documents_the_409_inside_detail() -> None:
     schema = spec["components"]["schemas"][ref.rsplit("/", 1)[-1]]
     assert schema["required"] == ["detail"]
     assert schema["properties"]["detail"]["$ref"].endswith("/AIModelInUseDetail")
+
+
+def test_offboard_model_cleanup_refuses_disabled_flow_references(
+    app: FastAPI, db_session: Session, test_user: models.User
+) -> None:
+    """Automatic cleanup keeps a login while any saved flow still needs it."""
+    model = _model(db_session, test_user.account_id, "Example credential")
+    _flow(db_session, test_user.account_id, "Disabled flow", model, enabled=False)
+
+    response = TestClient(app).delete(
+        f"/api/v1/ai-models/{model.id}?protect_references=true"
+    )
+
+    assert response.status_code == 409
+    assert "flows still use this model" in response.json()["detail"]["message"]
+    assert crud.crud_ai_model.get(db_session, id=model.id) is not None
+
+
+@pytest.mark.parametrize("has_owner_metadata", [False, True])
+def test_protected_delete_keeps_model_bound_to_another_agent(
+    app: FastAPI, db_session: Session, test_user: models.User, has_owner_metadata: bool
+) -> None:
+    """An explicit binding protects a model created through any entry point."""
+    model = _model(db_session, test_user.account_id, "Example shared model")
+    if has_owner_metadata:
+        crud.crud_ai_model.update(
+            db_session,
+            db_obj=model,
+            obj_in={"meta_data": {"managed_agent_id": str(uuid4())}},
+        )
+    agent = crud.crud_managed_agent.create_custom_agent(
+        db_session, account_id=test_user.account_id, display_name="Example agent"
+    )
+    crud.crud_managed_agent_ai_model_binding.replace_for_agent(
+        db_session,
+        account_id=str(test_user.account_id),
+        agent_id=str(agent.id),
+        bindings=[
+            {
+                "ai_model_id": str(model.id),
+                "binding_type": "configured",
+                "config_key": "model",
+                "gateway_alias": "example/model",
+                "is_primary": True,
+                "status": "gateway_ready",
+            }
+        ],
+    )
+
+    response = TestClient(app).delete(
+        f"/api/v1/ai-models/{model.id}?protect_references=true"
+    )
+
+    assert response.status_code == 409
+    assert "Another agent" in response.json()["detail"]["message"]
+    assert crud.crud_ai_model.get(db_session, id=model.id) is not None

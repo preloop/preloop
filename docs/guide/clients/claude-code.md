@@ -53,7 +53,7 @@ to review the suggested JSON and merge it into the existing policy under
 Replace the host placeholder with your Preloop gateway. Confirm routing and
 per-seat authentication with your administrator before rollout.
 
-Choose MCP only (`--no-model-routing`) to leave model routing to the
+Choose tool governance (`--governance-only`) to leave model routing to the
 organization. To route this device locally, answer the policy question
 explicitly or pass `--accept-claude-policy-loss`. A general `--yes` or
 `PRELOOP_CONFIRM=1` does not accept this choice. File-based managed settings
@@ -347,7 +347,7 @@ preloop agents restore "claude code"    # restore the most recent local backup
 preloop agents offboard "claude code"   # restore config and remove managed enrollment
 ```
 
-`offboard` also removes the approvals hook and its credential if they were installed, and can optionally clean up the managed model and MCP servers in your account (`--remove-model`, `--remove-mcp-servers`).
+`offboard` removes the approval hooks and their Preloop key. It removes the model rows holding the copied Claude login by default. Pass `--remove-model=no` to keep them. If a saved flow still uses a model, change the flow before removing the model. Use `--remove-mcp-servers` to clean up imported MCP servers.
 
 When the settings file is read-only, `offboard` prints the exact removal, changes nothing in Preloop until the block is gone, and reports `Offboarded` only for a file that no longer points at Preloop. See [offboarding a sandboxed agent](sandboxed-agents.md#offboarding).
 

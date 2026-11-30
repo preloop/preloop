@@ -246,8 +246,10 @@ func (r *onboardRun) selectCandidates(named []string) error {
 		return fmt.Errorf("--name sets the display name of one agent, and this run covers %d; choose one with --agents <id>", len(r.candidates))
 	}
 	// Agents with verified model routing first, the rest after them.
-	verified, unverified, _ := partitionCandidatesByModelRouting(r.client, r.candidates)
-	r.candidates = append(verified, unverified...)
+	if r.sel.ModelRouting && (!r.sel.PromptGoal || !r.interactive()) {
+		verified, unverified, _ := partitionCandidatesByModelRouting(r.client, r.candidates)
+		r.candidates = append(verified, unverified...)
+	}
 	return nil
 }
 
@@ -270,7 +272,7 @@ func (r *onboardRun) approvalsFor(agent AgentConfig) bool {
 	if r.sel.Approvals != nil {
 		return *r.sel.Approvals
 	}
-	if r.interactive() && nativeApprovalGatesInstalled(agent) {
+	if r.interactive() && (!r.sel.ModelRouting || nativeApprovalGatesInstalled(agent)) {
 		return true
 	}
 	return false
@@ -287,11 +289,15 @@ func (r *onboardRun) optionsFor(agent AgentConfig) managedEnrollmentOptions {
 	opts.AgentPrepared = true
 	opts.Explain = r.sel.Explain
 	opts.NoModelRouting = !r.sel.ModelRouting
+	opts.ImportMCPServers = r.sel.ImportMCPServers
 	opts.NoAgentControl = !r.sel.AgentControl
 	opts.Approvals = r.approvalsFor(agent)
 	opts.PreferredModel = strings.TrimSpace(r.sel.Model)
 	if model := strings.TrimSpace(r.sel.models[onboardAgentID(agent)]); model != "" {
 		opts.PreferredModel = model
+	}
+	if opts.NoModelRouting {
+		opts.PreferredModel = ""
 	}
 	return opts
 }
@@ -389,6 +395,28 @@ func (r *onboardRun) plan() onboardPlan {
 		}
 		opts := r.optionsFor(agent)
 		state, err := r.planAgent(agent, opts)
+		var governanceReason string
+		if r.interactive() && !opts.NoModelRouting {
+			switch {
+			case err != nil:
+				governanceReason = firstErrorLine(err)
+			case state.blocked != nil:
+				governanceReason = firstErrorLine(state.blocked)
+			case state.managedGatewayEnabled && state.mcp.ManagedModelAlias == "" && !isOpenClawAgent(agent):
+				governanceReason = describeEnrollmentPlan(state).Capabilities[0].Reason
+			}
+			if governanceReason != "" {
+				fallback := opts
+				fallback.NoModelRouting = true
+				fallback.PreferredModel = ""
+				fallback.Approvals = r.sel.Approvals == nil || *r.sel.Approvals
+				if governance, fallbackErr := r.planAgent(agent, fallback); fallbackErr == nil && governance.blocked == nil {
+					state, err = governance, nil
+				} else {
+					governanceReason = ""
+				}
+			}
+		}
 		if err != nil {
 			plan.Agents = append(plan.Agents, agentPlan{
 				Agent:       agent,
@@ -399,6 +427,9 @@ func (r *onboardRun) plan() onboardPlan {
 			continue
 		}
 		described := describeEnrollmentPlan(state)
+		if governanceReason != "" {
+			described.PlanLines = append(described.PlanLines, "Tool governance only. Model spend setup unavailable: "+governanceReason)
+		}
 		if described.Reonboard && candidate.ReonboardRecommended && len(candidate.DriftReasons) > 0 {
 			described.PlanLines = append(described.PlanLines, "outdated: "+strings.Join(candidate.DriftReasons, " "))
 		}
@@ -508,6 +539,9 @@ func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnc
 	if !r.sel.ModelRouting {
 		options = append(options, "--no-model-routing")
 	}
+	if r.sel.ImportMCPServers {
+		options = append(options, "--import-mcp")
+	}
 	if !r.sel.AgentControl {
 		options = append(options, "--no-agent-control")
 	}
@@ -548,10 +582,19 @@ func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnc
 		if name != "" {
 			parts = append(parts, "--name "+shellQuoteAgentName(name))
 		}
-		if model != "" {
+		localGovernance := len(agents) == 1 && agents[0].state != nil && agents[0].state.opts.NoModelRouting
+		if model != "" && !localGovernance {
 			parts = append(parts, "--model "+model)
 		}
-		parts = append(parts, options...)
+		for _, option := range options {
+			if option == "--approvals" && len(agents) == 1 && agents[0].capabilityState(capabilityApprovals) != capabilityStateOn {
+				continue
+			}
+			parts = append(parts, option)
+		}
+		if localGovernance && r.sel.ModelRouting {
+			parts = append(parts, "--no-model-routing")
+		}
 		if subscription {
 			asksOnce = true
 		} else {
@@ -563,7 +606,8 @@ func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnc
 	perAgent := false
 	for _, agent := range plan.Agents {
 		id := onboardAgentID(agent.Agent)
-		if strings.TrimSpace(r.sel.names[id]) != "" || strings.TrimSpace(r.sel.models[id]) != "" {
+		if strings.TrimSpace(r.sel.names[id]) != "" || strings.TrimSpace(r.sel.models[id]) != "" ||
+			(r.sel.ModelRouting && agent.state != nil && agent.state.opts.NoModelRouting) {
 			perAgent = true
 		}
 	}
@@ -592,7 +636,36 @@ func (r *onboardRun) againCommand(plan onboardPlan) (string, bool) {
 }
 
 // execute runs the whole thing and returns the command's error.
+func (r *onboardRun) chooseGoal() error {
+	fmt.Fprintln(r.output, "What do you want to set up?")                                                  //nolint:errcheck
+	fmt.Fprintln(r.output, "  1. Control what your agents can do (tools, approvals, audit)")               //nolint:errcheck
+	fmt.Fprintln(r.output, "  2. Also track and limit model spend (routes model traffic through Preloop)") //nolint:errcheck
+	for {
+		answer, err := promptForTextInput(r.input, r.output, "Choose [1/2, default 1]: ")
+		if err != nil {
+			return fmt.Errorf("failed to read setup choice: %w", err)
+		}
+		switch answer {
+		case "", "1", "2":
+			r.sel.ModelRouting = answer == "2"
+			return nil
+		default:
+			fmt.Fprintln(r.output, "Enter 1 or 2.") //nolint:errcheck
+		}
+	}
+}
+
 func (r *onboardRun) execute() error {
+	if r.sel.PromptGoal && r.interactive() && len(r.selected()) > 0 {
+		if err := r.chooseGoal(); err != nil {
+			return err
+		}
+	}
+	if r.interactive() && !r.sel.ImportMCPServers {
+		if err := r.chooseMCPImports(); err != nil {
+			return err
+		}
+	}
 	plan := r.plan()
 	if len(plan.Agents) == 0 {
 		r.renderer.Plan(r.output, plan, r.sel)
@@ -688,11 +761,7 @@ func manualStepsWaitingError(outcomes []agentOnboardingOutcome) error {
 // show prints the review: compact, or the full text with --explain.
 func (r *onboardRun) show(plan onboardPlan, withMenu bool) {
 	if withMenu {
-		menu := "c change   e explain everything   n cancel"
-		if plan.offerMCPOnly() {
-			menu = "m MCP only   " + menu
-		}
-		plan.OptionNotes = append(plan.OptionNotes, menu)
+		plan.OptionNotes = append(plan.OptionNotes, "c change   e explain everything   n cancel")
 	}
 	if r.sel.Explain {
 		r.explain(plan)
@@ -777,7 +846,8 @@ func (r *onboardRun) apply(plan onboardPlan) ([]agentOnboardingOutcome, []agentR
 					writeWrapped(r.output, "      ", "      ", hint, r.caps.Width)
 				}
 			}
-		} else if outcome.Status != agentOnboardingStatusWaiting {
+		} else if outcome.Status != agentOnboardingStatusWaiting &&
+			(agent.state == nil || !agent.state.opts.NoModelRouting) {
 			enrolled = append(enrolled, agent.Agent)
 		}
 		if err != nil && firstErr == nil {
@@ -1091,11 +1161,7 @@ func (p *plainReviewer) Review(plan onboardPlan) (onboardPlan, reviewDecision, e
 	r.show(plan, true)
 	for {
 		applicable := applicableAgents(plan)
-		choices := "Y/n/c/e"
-		if plan.offerMCPOnly() {
-			choices += "/m"
-		}
-		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Apply to %s? [%s]: ", agentCountLabel(applicable), choices))
+		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Apply to %s? [Y/n/c/e]: ", agentCountLabel(applicable)))
 		if err != nil {
 			return plan, reviewCancel, fmt.Errorf("failed to read confirmation: %w", err)
 		}
@@ -1107,12 +1173,6 @@ func (p *plainReviewer) Review(plan onboardPlan) (onboardPlan, reviewDecision, e
 		case "e", "explain", "?":
 			r.explain(plan)
 			continue
-		case "m", "mcp":
-			if !plan.offerMCPOnly() {
-				fmt.Fprintln(r.output, "Choose one of the displayed options.") //nolint:errcheck
-				continue
-			}
-			r.sel.ModelRouting = false
 		case "c", "change":
 			if err := p.change(plan); err != nil {
 				return plan, reviewCancel, err
@@ -1213,7 +1273,7 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 	}
 	if state := r.runnerState(); state == capabilityStateOn || state == capabilityStateOff {
 		runner := state == capabilityStateOn
-		if runner, err = p.askYesNo("Runner (a background service that can run flows here)?", runner); err != nil {
+		if runner, err = p.askYesNo("Install a runner? Only needed to run Preloop flows on this machine.", runner); err != nil {
 			return err
 		}
 		r.sel.Runner = &runner

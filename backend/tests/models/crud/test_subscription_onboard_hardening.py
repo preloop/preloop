@@ -225,21 +225,27 @@ def test_payload_cannot_bypass_shared_secret_ownership(
 
 
 @pytest.mark.parametrize("schema", [AIModelCreate, AIModelUpdate])
+@pytest.mark.parametrize(
+    ("refreshable", "advice"),
+    [
+        (True, "Open Claude Code once so it refreshes its login"),
+        (False, "claude auth login --claudeai"),
+    ],
+)
 def test_expired_import_refused_before_storage(
-    schema: type[AIModelCreate | AIModelUpdate],
+    schema: type[AIModelCreate | AIModelUpdate], refreshable: bool, advice: str
 ) -> None:
-    """An expired local credential receives a login instruction at the API boundary."""
+    """An expired access token gets recovery advice before any write."""
     fields = (
         {"name": "new", "provider_name": "anthropic", "model_identifier": "new"}
         if schema is AIModelCreate
         else {}
     )
-    with pytest.raises(ValueError, match="claude auth login --claudeai"):
-        schema(
-            **fields,
-            credential_type=CLAUDE,
-            credential_payload={**payload("dead"), "expires": 1700000000000},
-        )
+    credentials = {**payload("dead"), "expires": 1700000000000}
+    if not refreshable:
+        credentials.pop("refresh")
+    with pytest.raises(ValueError, match=advice):
+        schema(**fields, credential_type=CLAUDE, credential_payload=credentials)
 
 
 def test_codex_refreshable_import_retains_existing_contract() -> None:

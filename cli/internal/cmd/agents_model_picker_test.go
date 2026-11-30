@@ -44,9 +44,9 @@ func TestListGatewayModelChoicesIncludesInferredAndAccount(t *testing.T) {
 
 	client := api.NewClientWithToken(server.URL, "token")
 	var out bytes.Buffer
-	choices := listGatewayModelChoices(client, &managedGatewayUpstream{
+	choices := listGatewayModelChoices(client, AgentConfig{Name: "Claude Code"}, &managedGatewayUpstream{
 		ManagedModelAlias: "openai/gpt-5.6-sol",
-		CredentialType:    "oauth_openai_codex",
+		CredentialType:    "oauth_anthropic_claude_code",
 		APIKey:            "sk-test",
 	}, &out)
 	if len(choices) != 2 {
@@ -201,7 +201,7 @@ func TestListGatewayModelChoicesWarnsOnAPIFailure(t *testing.T) {
 
 	client := api.NewClientWithToken(server.URL, "token")
 	var out bytes.Buffer
-	choices := listGatewayModelChoices(client, &managedGatewayUpstream{
+	choices := listGatewayModelChoices(client, AgentConfig{Name: "Claude Code"}, &managedGatewayUpstream{
 		ManagedModelAlias: "openai/gpt-5.6-sol",
 		APIKey:            "sk-test",
 	}, &out)
@@ -264,7 +264,7 @@ func TestPickerDoesNotReplaceDiscoveredIdentityWithStaleAlias(t *testing.T) {
 	}))
 	defer server.Close()
 	inferred := &managedGatewayUpstream{ProviderName: "openai", ModelIdentifier: "gpt-6.1-sol", ManagedModelAlias: "openai/gpt-6.1-sol", APIKey: "synthetic-key"}
-	choices := listGatewayModelChoices(api.NewClientWithToken(server.URL, "token"), inferred, io.Discard)
+	choices := listGatewayModelChoices(api.NewClientWithToken(server.URL, "token"), AgentConfig{Name: "Claude Code"}, inferred, io.Discard)
 	if len(choices) != 1 || choices[0].Model != nil {
 		t.Fatalf("stale model replaced discovered identity: %#v", choices)
 	}
@@ -383,7 +383,7 @@ func TestManagedAliasRecoveryPreservesUserAliases(t *testing.T) {
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode([]aiModelResponse{model}) }))
 			defer server.Close()
-			choices := listGatewayModelChoices(api.NewClientWithToken(server.URL, "token"), nil, io.Discard)
+			choices := listGatewayModelChoices(api.NewClientWithToken(server.URL, "token"), AgentConfig{Name: "Claude Code"}, nil, io.Discard)
 			if tc.conflict && len(choices) != 0 {
 				t.Fatal("corrupted import remains selectable")
 			}
@@ -486,13 +486,13 @@ func TestManagedAliasSourceIdentityChoicesAndReuse(t *testing.T) {
 				_ = json.NewEncoder(w).Encode([]aiModelResponse{model})
 			}))
 			defer server.Close()
-			choices := listGatewayModelChoices(api.NewClientWithToken(server.URL, "token"), nil, io.Discard)
+			choices := listGatewayModelChoices(api.NewClientWithToken(server.URL, "token"), AgentConfig{Name: "Claude Code"}, nil, io.Discard)
 			if (len(choices) == 0) != tc.conflict {
 				t.Errorf("unexpected choices: %#v", choices)
 			}
 			upstream := &managedGatewayUpstream{ProviderName: tc.provider, SourceProviderID: tc.source,
 				ModelIdentifier: "old-model", ManagedModelAlias: tc.alias}
-			if reused := findReusableManagedGatewayAIModel([]aiModelResponse{model}, upstream); (reused == nil) != tc.conflict {
+			if reused := findReusableManagedGatewayAIModel([]aiModelResponse{model}, upstream, AgentConfig{Name: "Claude Code"}); (reused == nil) != tc.conflict {
 				t.Errorf("unexpected reuse: %#v", reused)
 			}
 		})
@@ -518,7 +518,7 @@ func TestAccountSelectionUsesSourceProviderIdentity(t *testing.T) {
 				if source == "zai" && updated.APIKey != "synthetic-local-key" {
 					t.Fatalf("compatible credential lost: %#v", updated)
 				}
-				if reused := findReusableManagedGatewayAIModel([]aiModelResponse{*selected}, local); (reused != nil) != (source == "zai") {
+				if reused := findReusableManagedGatewayAIModel([]aiModelResponse{*selected}, local, AgentConfig{Name: "Hermes"}); (reused != nil) != (source == "zai") {
 					t.Fatalf("cross-source reuse: %#v", reused)
 				}
 			})
@@ -593,7 +593,7 @@ func TestPickerDoesNotMergeDifferentSourceProviders(t *testing.T) {
 	}))
 	defer server.Close()
 	inferred := &managedGatewayUpstream{ProviderName: "openai", SourceProviderID: "zai", ModelIdentifier: "old-model", ManagedModelAlias: "team/assistant"}
-	choices := listGatewayModelChoices(api.NewClientWithToken(server.URL, "token"), inferred, io.Discard)
+	choices := listGatewayModelChoices(api.NewClientWithToken(server.URL, "token"), AgentConfig{Name: "Claude Code"}, inferred, io.Discard)
 	if len(choices) != 1 || choices[0].Model != nil {
 		t.Fatalf("account replaced local source identity: %#v", choices)
 	}
@@ -653,11 +653,11 @@ func TestReadOnlyCatalogModelsExcludedFromOnboarding(t *testing.T) {
 			}))
 			defer server.Close()
 			client := api.NewClientWithToken(server.URL, "test")
-			if got := listGatewayModelChoices(client, nil, io.Discard); len(got) != 0 {
+			if got := listGatewayModelChoices(client, AgentConfig{Name: "Claude Code"}, nil, io.Discard); len(got) != 0 {
 				t.Error("read-only model offered as an account credential")
 			}
 			upstream := &managedGatewayUpstream{ProviderName: "anthropic", ModelIdentifier: "claude-sonnet-4-5", ManagedModelAlias: "anthropic/claude-sonnet-4-5"}
-			choices := listGatewayModelChoices(client, upstream, io.Discard)
+			choices := listGatewayModelChoices(client, AgentConfig{Name: "Claude Code"}, upstream, io.Discard)
 			if len(choices) != 1 || choices[0].Model != nil {
 				t.Error("inference attached to a read-only row")
 			}
@@ -666,10 +666,33 @@ func TestReadOnlyCatalogModelsExcludedFromOnboarding(t *testing.T) {
 				t.Fatal(err)
 			}
 			parsed := &openClawParsedConfig{ProviderName: "anthropic", ModelID: upstream.ModelIdentifier}
-			if findReusableManagedGatewayAIModel(rows, upstream) != nil ||
+			if findReusableManagedGatewayAIModel(rows, upstream, AgentConfig{Name: "Claude Code"}) != nil ||
 				findReusableAIModel(rows, parsed, upstream.ManagedModelAlias) != nil {
 				t.Error("apply would update a read-only row")
 			}
 		})
+	}
+}
+
+func TestClaudeSetupModelChoicesSkipCodexLogin(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]aiModelResponse{
+			{ID: "chatgpt", ProviderName: "openai-codex", ModelIdentifier: "gpt-5.5", CredentialType: "oauth_openai_codex", HasAPIKey: true},
+			{ID: "claude", ProviderName: "anthropic", ModelIdentifier: "claude-sonnet-4-6", CredentialType: "oauth_anthropic_claude_code", HasAPIKey: true},
+			{ID: "flash", Name: "DeepSeek V4.1 Flash", ProviderName: "qwen", ModelIdentifier: "deepseek-v4.1-flash", IsBuiltIn: true, ReadOnly: true, HasAPIKey: true,
+				MetaData: map[string]interface{}{"gateway": map[string]interface{}{"enabled": true, "model_alias": "qwen/deepseek-v4.1-flash-hosted"}}},
+		})
+	}))
+	defer server.Close()
+
+	selection, err := planManagedModelSelection(api.NewClientWithToken(server.URL, "example"), AgentConfig{Name: "Claude Code"}, nil, managedEnrollmentOptions{AutoApprove: true}, nil, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selection.Model == nil || selection.Model.ID != "claude" || len(selection.Choices) != 2 {
+		t.Fatalf("expected Claude and built-in choices, got %#v", selection.Choices)
+	}
+	if got := selection.Choices[1].Label; !strings.HasPrefix(got, "DeepSeek V4.1 Flash ") || strings.Contains(got, "qwen/") {
+		t.Fatalf("unexpected built-in label %q", got)
 	}
 }

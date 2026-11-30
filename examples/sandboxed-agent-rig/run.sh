@@ -224,8 +224,8 @@ JSON
   compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/.credentials.json' <<JSON
 {"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-synthetic-container-login-0001","refreshToken":"sk-ant-ort01-rig-synthetic-refresh-0001","expiresAt":$(( ($(date +%s) + 86400 * 30) * 1000 )),"scopes":["user:inference"],"subscriptionType":"team"}}
 JSON
-  # No agent named and one key pressed: Enter at the review.
-  run_tty "$svc" '\n' "preloop agents onboard"
+  # Pick model spend controls, then accept the review.
+  run_tty "$svc" '2\n\n' "preloop agents onboard"
   expect_status 0
   expect "Preloop setup on this machine"
   expect "Preloop will hold and rotate the Claude Code subscription login"
@@ -245,7 +245,7 @@ JSON
   run "$svc" "claude -p 'Reply with the single word ACK.' --output-format text"
 
   note "Cancelling the review changes nothing."
-  run_tty "$svc" 'n\n' "preloop agents onboard"
+  run_tty "$svc" '\nn\n' "preloop agents onboard"
   expect_status 0
   expect "Nothing was changed."
 
@@ -272,9 +272,8 @@ variant_ro_settings() {
 JSON
 
   run "$svc" 'id -u; stat -c "%u %a %n" ~/.claude/settings.json; grep " /home/agent/.claude/settings.json " /proc/self/mountinfo | cut -d" " -f4-6'
-  # Enter at the one review (apply with the defaults), then "later" at the
-  # wait prompt: the change is made in a second step.
-  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code'"
+  # Pick model spend controls, accept the review, and apply the file later.
+  run_tty "$svc" '2\n\nlater\n' "preloop agents onboard 'Claude Code'"
   expect_status 3
   expect "Apply to 1 agent? [Y/n/c/e]:"
   refute "Agent name ["
@@ -390,7 +389,7 @@ variant_ro_everything() {
   local svc=agent-ro-everything
   begin ro-everything "read-only root filesystem and settings, ~/.preloop not writable, login from CLAUDE_CODE_OAUTH_TOKEN"
   run "$svc" "touch ~/.preloop/probe 2>&1 | head -1; touch ~/.claude/probe 2>&1 | head -1"
-  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --manual-output /tmp/preloop-setup"
+  run_tty "$svc" '2\n\nlater\n' "preloop agents onboard 'Claude Code' --manual-output /tmp/preloop-setup"
   expect_status 3
   expect ">>  Claude Code   your turn: 3 files to change"
   expect "Also create /home/agent/.claude.json from the prepared file:"
@@ -484,9 +483,9 @@ JSON
 variant_no_login() {
   local svc=agent-no-login
   begin no-login "read-only settings and no Claude login anywhere"
-  run_tty "$svc" 'm\n\nlater\n' "preloop agents onboard 'Claude Code' --no-credential-import"
+  run_tty "$svc" '\n\nlater\n' "preloop agents onboard 'Claude Code' --no-credential-import"
   expect_status 3
-  expect "m MCP only"
+  expect "Options: model routing off, approval hooks on"
   note "Issue a replacement key through the console's credential API and fill the pending settings block."
   host "apply the console merge block to the read-only mount's source"
   compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" "$svc" python3 - <<'PY' | python3 -c 'import json, sys; from pathlib import Path; doc=json.load(sys.stdin); Path(sys.argv[1]).write_text(json.dumps(doc))' state/no-login/claude/settings.json
@@ -548,7 +547,7 @@ PY
 variant_stale_login() {
   local svc=agent-stale-login
   begin stale-login "read-only settings and a login the provider rejects"
-  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code'"
+  run_tty "$svc" '2\n\nlater\n' "preloop agents onboard 'Claude Code'"
   expect_status 3
   host "cp <complete result from the sandbox> state/stale-login/claude/settings.json"
   compose exec -T "$svc" bash -c 'cat "$(ls -d ~/.preloop/manual-setup/* | grep -v -- -offboard | head -1)/settings.json"' > "$OUT/.stale-login.json"
@@ -617,7 +616,7 @@ variant_subscription_picker() {
   compose exec -T agent-writable bash -c 'umask 077; cat > ~/.claude/settings.json' <<<"$settings"
   compose exec -T agent-writable bash -c 'umask 077; cat > ~/.claude/.credentials.json' <<<"$login"
   run agent-writable 'grep -c "\"model\"" ~/.claude/settings.json || true'
-  run_tty agent-writable 'n\n' "preloop agents onboard 'Claude Code'"
+  run_tty agent-writable '2\nn\n' "preloop agents onboard 'Claude Code'"
   expect "(subscription login)"
   refute "model: anthropic/claude-haiku-4-5"
   expect "Nothing was changed."
@@ -637,7 +636,7 @@ PY
   run agent-ro-settings 'grep " /home/agent/.claude/settings.json " /proc/self/mountinfo | cut -d" " -f4-6; grep -c "\"model\"" ~/.claude/settings.json || true'
   local before
   before=$(grep -c "(subscription login)" "$TRANSCRIPT" || true)
-  run_tty agent-ro-settings 'n\n' "preloop agents onboard 'Claude Code'"
+  run_tty agent-ro-settings '2\nn\n' "preloop agents onboard 'Claude Code'"
   if [ "$(grep -c "(subscription login)" "$TRANSCRIPT" || true)" -le "$before" ]; then
     echo "RIG FAILURE ($CURRENT): the read-only variant did not offer the subscription first" >&2
     FAILURES=$((FAILURES + 1))
