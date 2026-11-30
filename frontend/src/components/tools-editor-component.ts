@@ -82,8 +82,14 @@ export class ToolsEditorComponent extends LitElement {
   @property({ type: Object }) toolStats: Record<string, GatewayUsageByTool> =
     {};
 
-  /** Maximum tool rows or empty server headers per page; zero is unpaged. */
+  /**
+   * Maximum servers (groups) per page; zero is unpaged. A page never splits
+   * a server: its header says how many tools it has, and all of them are
+   * on the same page.
+   */
   @property({ type: Number }) pageSize = 0;
+  /** A search or filter is active: servers with no match are left out. */
+  @property({ type: Boolean }) filtered = false;
   @state() private pageIndex = 0;
   private pageCatalogKey = '';
 
@@ -261,10 +267,15 @@ export class ToolsEditorComponent extends LitElement {
     const groups: ToolGroup[] = [];
     const tools = this.tools.filter((t) => t.source !== 'agent');
 
-    for (const server of this.mcpServers) {
+    // Newest server first, so the one just added is where the user looks.
+    const servers = [...this.mcpServers].sort((a, b) =>
+      (b.created_at || '').localeCompare(a.created_at || '')
+    );
+    for (const server of servers) {
       const serverTools = tools.filter(
         (t) => t.source === 'mcp' && t.source_id === server.id
       );
+      if (this.filtered && serverTools.length === 0) continue;
       groups.push({
         id: server.id,
         name: server.name,
@@ -712,9 +723,9 @@ export class ToolsEditorComponent extends LitElement {
 
   render() {
     const allGroups = this._getToolGroups();
-    const rowCount = (group: ToolGroup): number =>
-      group.collapsed ? 1 : Math.max(1, group.tools.length);
-    const total = allGroups.reduce((n, group) => n + rowCount(group), 0);
+    // Page by server: a group is one row of the pager however many tools it
+    // has, so a server's tools are never split across pages.
+    const total = allGroups.length;
     const pageIndex =
       this.pageSize > 0
         ? Math.min(
@@ -723,27 +734,11 @@ export class ToolsEditorComponent extends LitElement {
           )
         : 0;
     const start = pageIndex * this.pageSize;
-    let offset = 0;
-    const groups = allGroups
-      .map((group) => {
-        const groupStart = offset;
-        offset += rowCount(group);
-        const visibleTools =
-          this.pageSize > 0
-            ? group.tools.slice(
-                Math.max(0, start - groupStart),
-                Math.max(0, start + this.pageSize - groupStart)
-              )
-            : group.tools;
-        return {
-          group,
-          visibleTools,
-          visible:
-            this.pageSize <= 0 ||
-            (offset > start && groupStart < start + this.pageSize),
-        };
-      })
-      .filter((item) => item.visible);
+    const groups = (
+      this.pageSize > 0
+        ? allGroups.slice(start, start + this.pageSize)
+        : allGroups
+    ).map((group) => ({ group, visibleTools: group.tools }));
     return html`
       <div class="tool-groups">
         ${
@@ -769,7 +764,7 @@ export class ToolsEditorComponent extends LitElement {
       ${
         this.pageSize > 0
           ? html`<table-pagination
-              noun="tools and groups"
+              noun="servers"
               .pageSize=${this.pageSize}
               .pageSizes=${[this.pageSize]}
               .pageIndex=${pageIndex}

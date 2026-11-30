@@ -9430,6 +9430,45 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/approval-workflows/slack-test:
+    post:
+      tags:
+      - Tools
+      summary: Send Slack Test Message
+      description: "Post one test message to a Slack incoming webhook.\n\nOnly Slack's\
+        \ own webhook host is accepted, so this cannot be pointed at\nanother address.\
+        \ Redirects are not followed.\n\nArgs:\n    request: The webhook URL from\
+        \ the approval workflow form.\n    current_user: The signed-in user.\n\nReturns:\n\
+        \    Whether Slack accepted the message, in words for the form."
+      operationId: send_slack_test_message_api_v1_approval_workflows_slack_test_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlackTestRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SlackTestResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/approval-workflows:
     get:
       tags:
@@ -66898,6 +66937,31 @@ components:
       - source
       title: SkillsSource
       description: Policy-only skills-directory marker.
+    SlackTestRequest:
+      properties:
+        webhook_url:
+          type: string
+          maxLength: 2048
+          title: Webhook Url
+      type: object
+      required:
+      - webhook_url
+      title: SlackTestRequest
+      description: An incoming webhook URL to send one test message to.
+    SlackTestResponse:
+      properties:
+        ok:
+          type: boolean
+          title: Ok
+        message:
+          type: string
+          title: Message
+      type: object
+      required:
+      - ok
+      - message
+      title: SlackTestResponse
+      description: Whether Slack accepted the test message.
     SpeechToTextResponse:
       properties:
         text:

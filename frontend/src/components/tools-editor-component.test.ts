@@ -543,10 +543,12 @@ describe('ToolsEditorComponent bounded pages', () => {
     access_rules: [],
   });
 
-  it('pages across server boundaries while retaining whole-group counts', async () => {
+  it('never splits a server across pages and lists every tool it counts', async () => {
+    // "Says 11 tools, I see 7": the old pager cut a server's tools at the
+    // page edge while its header still counted all of them.
     const servers = [
-      { id: 'first', name: 'First server' },
-      { id: 'second', name: 'Second server' },
+      { id: 'first', name: 'First server', created_at: '2026-11-02' },
+      { id: 'second', name: 'Second server', created_at: '2026-11-01' },
     ];
     const tools = Array.from({ length: 16 }, (_, i) =>
       exampleTool(`tool_${i}`, 'mcp', i < 8 ? 'first' : 'second')
@@ -559,36 +561,28 @@ describe('ToolsEditorComponent bounded pages', () => {
       ></tools-editor-component>`
     );
     const root = el.shadowRoot!;
-    expect(root.querySelectorAll('tool-list-item').length).to.equal(10);
-    expect(root.querySelectorAll('.section-meta')[0].textContent).to.contain(
-      '8/8'
-    );
-    const pager = root.querySelector('table-pagination')!;
-    pager.dispatchEvent(
-      new CustomEvent('page-change', { detail: { pageIndex: 1 } })
-    );
-    await el.updateComplete;
-    expect(root.querySelectorAll('.tool-group').length).to.equal(1);
-    expect(root.querySelectorAll('tool-list-item').length).to.equal(6);
-    el.tools = tools.map((tool) => ({ ...tool, schema: { type: 'object' } }));
-    await el.updateComplete;
-    expect(root.querySelectorAll('tool-list-item').length).to.equal(6);
-    expect((pager as HTMLElement & { pageIndex: number }).pageIndex).to.equal(
-      1
-    );
-    el.tools = [tools[0]];
-    await el.updateComplete;
-    expect(root.querySelectorAll('tool-list-item').length).to.equal(1);
+    const groups = Array.from(root.querySelectorAll('.tool-group'));
+    expect(groups.length).to.equal(2);
+    for (const group of groups) {
+      expect(group.querySelector('.section-meta')!.textContent).to.contain(
+        '8/8'
+      );
+      expect(group.querySelectorAll('tool-list-item').length).to.equal(8);
+    }
+    const pager = root.querySelector('table-pagination') as HTMLElement & {
+      total: number;
+    };
+    expect(pager.total).to.equal(2);
   });
 
-  it('counts restored collapsed groups once and repages after expanding', async () => {
-    sessionStorage.setItem('preloopCollapsedGroups', JSON.stringify(['first']));
-    const servers = [
-      { id: 'first', name: 'First server' },
-      { id: 'second', name: 'Second server' },
-    ];
-    const tools = Array.from({ length: 70 }, (_, i) =>
-      exampleTool(`tool_${i}`, 'mcp', i < 50 ? 'first' : 'second')
+  it('pages by server when there are more servers than fit', async () => {
+    const servers = Array.from({ length: 12 }, (_, i) => ({
+      id: `s${i}`,
+      name: `Server ${i}`,
+      created_at: `2026-11-${String(30 - i).padStart(2, '0')}`,
+    }));
+    const tools = servers.flatMap((server) =>
+      [0, 1, 2].map((n) => exampleTool(`${server.id}_t${n}`, 'mcp', server.id))
     );
     const el = await fixture<ToolsEditorComponent>(
       html`<tools-editor-component
@@ -598,43 +592,38 @@ describe('ToolsEditorComponent bounded pages', () => {
       ></tools-editor-component>`
     );
     const root = el.shadowRoot!;
-    const pager = root.querySelector('table-pagination') as HTMLElement & {
-      total: number;
-      pageRows: number;
-      pageIndex: number;
-      updateComplete: Promise<unknown>;
-    };
-    expect(pager.total).to.equal(21);
-    expect(pager.pageRows).to.equal(10);
+    expect(root.querySelectorAll('.tool-group').length).to.equal(10);
+    expect(root.querySelectorAll('tool-list-item').length).to.equal(30);
+    root
+      .querySelector('table-pagination')!
+      .dispatchEvent(
+        new CustomEvent('page-change', { detail: { pageIndex: 1 } })
+      );
+    await el.updateComplete;
     expect(root.querySelectorAll('.tool-group').length).to.equal(2);
-    expect(root.querySelectorAll('tool-list-item').length).to.equal(9);
-    pager.dispatchEvent(
-      new CustomEvent('page-change', { detail: { pageIndex: 2 } })
+    expect(root.querySelectorAll('tool-list-item').length).to.equal(6);
+  });
+
+  it('lists the newest server first and hides servers a search leaves empty', async () => {
+    const servers = [
+      { id: 'old', name: 'crm', created_at: '2026-11-01T00:00:00Z' },
+      { id: 'new', name: 'stripe', created_at: '2026-11-30T00:00:00Z' },
+    ];
+    const el = await fixture<ToolsEditorComponent>(
+      html`<tools-editor-component
+        .pageSize=${10}
+        .tools=${[exampleTool('stripe_api_write', 'mcp', 'new')]}
+        .mcpServers=${servers}
+      ></tools-editor-component>`
     );
+    const titles = () =>
+      Array.from(el.shadowRoot!.querySelectorAll('.section-title')).map(
+        (t) => t.textContent
+      );
+    expect(titles()).to.deep.equal(['stripe', 'crm']);
+    el.filtered = true;
     await el.updateComplete;
-    expect(pager.pageRows).to.equal(1);
-    expect(root.querySelectorAll('.tool-group').length).to.equal(1);
-    expect(root.querySelectorAll('tool-list-item').length).to.equal(1);
-    // Expand the first server from page one: all 70 tools become reachable.
-    pager.dispatchEvent(
-      new CustomEvent('page-change', { detail: { pageIndex: 0 } })
-    );
-    await el.updateComplete;
-    root.querySelector<HTMLButtonElement>('.section-toggle')!.click();
-    await el.updateComplete;
-    expect(pager.total).to.equal(70);
-    expect(pager.pageIndex).to.equal(0);
-    expect(root.querySelectorAll('tool-list-item').length).to.equal(10);
-    // Collapse on a later page: reset the range rather than stranding it.
-    pager.dispatchEvent(
-      new CustomEvent('page-change', { detail: { pageIndex: 4 } })
-    );
-    await el.updateComplete;
-    root.querySelector<HTMLButtonElement>('.section-toggle')!.click();
-    await el.updateComplete;
-    expect(pager.total).to.equal(21);
-    expect(pager.pageIndex).to.equal(0);
-    expect(root.querySelectorAll('tool-list-item').length).to.equal(9);
+    expect(titles()).to.deep.equal(['stripe']);
   });
 
   it('bounds empty server headers too', async () => {
@@ -660,7 +649,7 @@ describe('ToolsEditorComponent bounded pages', () => {
     expect(root.textContent).to.contain('Example server 29');
   });
 
-  it('bounds native rows even when a tool appears under multiple adapters', async () => {
+  it('keeps each native adapter whole when a tool appears under several', async () => {
     const tools = Array.from({ length: 20 }, (_, i) => ({
       ...exampleTool(`native_${i}`, 'agent'),
       adapters: ['codex-cli', 'claude-code'],
@@ -673,14 +662,11 @@ describe('ToolsEditorComponent bounded pages', () => {
       ></tools-editor-component>`
     );
     const root = el.shadowRoot!;
-    expect(root.querySelectorAll('tool-list-item').length).to.equal(10);
-    root
-      .querySelector('table-pagination')!
-      .dispatchEvent(
-        new CustomEvent('page-change', { detail: { pageIndex: 3 } })
-      );
-    await el.updateComplete;
-    expect(root.querySelectorAll('tool-list-item').length).to.equal(10);
+    const groups = Array.from(root.querySelectorAll('.tool-group'));
+    expect(groups.length).to.equal(2);
+    for (const group of groups) {
+      expect(group.querySelectorAll('tool-list-item').length).to.equal(20);
+    }
     expect(root.textContent).to.contain('Codex CLI');
   });
 });

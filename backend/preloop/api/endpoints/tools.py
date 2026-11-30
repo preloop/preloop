@@ -6,10 +6,12 @@ preloop/services/initialize_mcp.py to ensure consistency between REST API and MC
 
 import json
 import logging
+from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Optional
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
@@ -1420,6 +1422,89 @@ async def delete_tool_configuration(
 
 
 # Approval workflow endpoints
+
+
+#: Slack incoming webhook URLs. The test message only ever goes to Slack.
+SLACK_WEBHOOK_PATH_PREFIXES = ("/services/", "/workflows/", "/triggers/")
+
+
+class SlackTestRequest(BaseModel):
+    """An incoming webhook URL to send one test message to."""
+
+    webhook_url: str = Field(..., max_length=2048)
+
+
+class SlackTestResponse(BaseModel):
+    """Whether Slack accepted the test message."""
+
+    ok: bool
+    message: str
+
+
+def _is_slack_webhook_url(url: str) -> bool:
+    """True for ``https://hooks.slack.com/services/...`` and Slack's siblings."""
+    parsed = urlparse(url.strip())
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == "hooks.slack.com"
+        and parsed.port in (None, 443)
+        and not parsed.username
+        and parsed.path.startswith(SLACK_WEBHOOK_PATH_PREFIXES)
+    )
+
+
+@router.post("/approval-workflows/slack-test", response_model=SlackTestResponse)
+@require_permission("manage_tools")
+async def send_slack_test_message(
+    request: SlackTestRequest,
+    current_user: User = Depends(get_current_active_user),
+) -> SlackTestResponse:
+    """Post one test message to a Slack incoming webhook.
+
+    Only Slack's own webhook host is accepted, so this cannot be pointed at
+    another address. Redirects are not followed.
+
+    Args:
+        request: The webhook URL from the approval workflow form.
+        current_user: The signed-in user.
+
+    Returns:
+        Whether Slack accepted the message, in words for the form.
+    """
+    if not _is_slack_webhook_url(request.webhook_url):
+        return SlackTestResponse(
+            ok=False,
+            message=(
+                "That is not a Slack incoming webhook URL. It starts with "
+                "https://hooks.slack.com/services/."
+            ),
+        )
+    payload = {
+        "text": (
+            "Preloop test message. Approval requests from this workflow will "
+            "appear in this channel with a Review button."
+        )
+    }
+    try:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+            response = await client.post(request.webhook_url.strip(), json=payload)
+    except httpx.HTTPError:
+        return SlackTestResponse(
+            ok=False, message="Slack could not be reached. Try again."
+        )
+    if response.status_code == 200:
+        return SlackTestResponse(
+            ok=True, message="Sent. Check the channel you picked in Slack."
+        )
+    reason = response.text.strip()[:80] if response.text else ""
+    return SlackTestResponse(
+        ok=False,
+        message=(
+            f"Slack did not accept it ({response.status_code}"
+            f"{': ' + reason if reason else ''}). Copy the URL again from "
+            "your Slack app's Incoming Webhooks page."
+        ),
+    )
 
 
 @router.get("/approval-workflows", response_model=List[ApprovalWorkflowResponse])

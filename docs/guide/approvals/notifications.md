@@ -106,6 +106,8 @@ forwards the environment with each iOS push.
 
 Slack and Mattermost notifications post to an **incoming webhook** configured per approval workflow. The message includes the tool name, redacted arguments, agent reasoning, and a Review button that opens the token-based approval page.
 
+Step-by-step Slack setup, with a test message: [Slack approvals](slack.md).
+
 Configure via `channel_configs` on the workflow, in policy YAML:
 
 ```yaml

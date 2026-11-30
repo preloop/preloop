@@ -1567,6 +1567,18 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
 
   // ─── MCP Server handlers ────────────────────────────
 
+  /** A search or any MCP filter is set. */
+  private _mcpFiltersActive(): boolean {
+    const { query, statuses, servers, rules, workflows } = this.filters;
+    return Boolean(
+      query?.trim() ||
+      statuses.length ||
+      servers.length ||
+      rules.length ||
+      workflows.length
+    );
+  }
+
   private async _handleServerAdded(e: CustomEvent) {
     this.isAddingMCPServer = false;
     // A catalog server comes with its own starter rules; the AI suggestion
@@ -2496,6 +2508,7 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
     return html`
       <tools-editor-component
         .pageSize=${10}
+        ?filtered=${this._mcpFiltersActive()}
         ?inert=${this.toolsContextLoading || this.toolsSchemasLoading}
         @toggle-expand=${() => this.loadToolSchemas()}
         family="mcp"

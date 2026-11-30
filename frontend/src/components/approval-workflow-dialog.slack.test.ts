@@ -1,0 +1,62 @@
+import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+
+import './approval-workflow-dialog';
+
+describe('approval-workflow-dialog Slack', () => {
+  let fetchStub: sinon.SinonStub;
+  let posted: any = null;
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-access-token');
+    posted = null;
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/approval-workflows/slack-test')) {
+          posted = JSON.parse(String(init?.body));
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              message: 'Sent. Check the channel you picked in Slack.',
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response('[]', { status: 200 });
+      });
+  });
+
+  afterEach(() => {
+    fetchStub.restore();
+    localStorage.clear();
+  });
+
+  it('shows Slack setup steps and sends a test message', async () => {
+    const el: any = await fixture(
+      html`<approval-workflow-dialog open></approval-workflow-dialog>`
+    );
+    el._approvalType = 'slack';
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const steps = root.querySelector('[data-testid="slack-steps"]')!;
+    expect(steps.querySelectorAll('li').length).to.equal(4);
+    expect(steps.querySelector('a')!.getAttribute('href')).to.equal(
+      'https://api.slack.com/messaging/webhooks'
+    );
+    expect(steps.textContent).to.contain('Add New Webhook to Workspace');
+    expect(root.querySelector('.slack-guide a')!.getAttribute('href')).to.equal(
+      'https://docs.preloop.ai/guide/approvals/slack'
+    );
+
+    el._webhookUrl = 'https://hooks.slack.com/services/T000/B000/XXXX';
+    await el.updateComplete;
+    (root.querySelector('[data-testid="slack-test"]') as HTMLElement).click();
+    await waitUntil(() => root.querySelector('.slack-test [role="status"]'));
+    expect(posted).to.deep.equal({
+      webhook_url: 'https://hooks.slack.com/services/T000/B000/XXXX',
+    });
+    expect(root.querySelector('.slack-test')!.textContent).to.contain('Sent.');
+  });
+});
