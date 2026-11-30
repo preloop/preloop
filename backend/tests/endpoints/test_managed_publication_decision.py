@@ -363,6 +363,14 @@ class TestManagedPublicationDecision:
             ordinary = _row_snapshot(db_engine, seed.account_id, ordinary_id)
             assert ordinary.status == "pending"
             with Session(db_engine) as db:
+                denials = crud.crud_audit_log.get_by_account(
+                    db,
+                    account_id=seed.account_id,
+                    action="approval_decision",
+                    status="denied",
+                    reason_code="api_key_scope_denied",
+                )
+                assert len(denials) == 1
                 with pytest.raises(
                     ProductProvenanceError, match="human platform approval"
                 ):
