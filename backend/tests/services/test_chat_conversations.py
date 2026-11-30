@@ -815,6 +815,9 @@ async def test_relinked_identity_releases_old_address(
         f.db.refresh(observer)
         assert observer.status == "cancelled"
     else:
+        # The observer comes due a few seconds after start. Park it so this
+        # input, not a due observer tick, is what releases the address.
+        park(f)
         receive(f, text="Continue")
         await drain(f, real_app)
         assert (
