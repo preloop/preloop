@@ -479,6 +479,7 @@ type managedGatewayUpstream struct {
 	CredentialPayload map[string]interface{}
 	UsesAmbientAuth   bool
 	ManagedModelAlias string
+	ModelAliasGuess   string
 	BuiltInModel      *aiModelResponse
 	// AllowServerCredentialReuse lets an explicit operator model pick reuse a
 	// credential already stored on the matching account AI model, even for
@@ -1771,12 +1772,14 @@ func parseClaudeManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstre
 			Notes:             notes,
 		}, nil
 	}
+	var modelAliasGuess string
 	if selection := claudeSelectionFromModelRef(modelRef); selection != "" {
 		if alias := resolveClaudeSelectionFromAnthropicModels(selection); alias != "" {
 			modelRef = alias
 			notes = append(notes, fmt.Sprintf("Anthropic lists %s for Claude Code's %q selector.", alias, selection))
 		} else if alias := claudeSelectionFallbackModelAlias(selection); alias != "" {
 			modelRef = alias
+			modelAliasGuess = alias
 			notes = append(notes, fmt.Sprintf("Could not verify Claude Code's %q selector with Anthropic. Using %s as a best guess.", selection, alias))
 		}
 	}
@@ -1864,6 +1867,7 @@ func parseClaudeManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstre
 		CredentialSource:  credentialSource,
 		CredentialPayload: credentialPayload,
 		ManagedModelAlias: managedAlias,
+		ModelAliasGuess:   modelAliasGuess,
 		Notes:             notes,
 	}, nil
 }

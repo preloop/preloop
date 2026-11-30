@@ -400,6 +400,8 @@ func (r *onboardRun) plan() onboardPlan {
 			switch {
 			case err != nil:
 				governanceReason = firstErrorLine(err)
+			case state.blocked != nil:
+				governanceReason = firstErrorLine(state.blocked)
 			case state.managedGatewayEnabled && state.mcp.ManagedModelAlias == "" && !isOpenClawAgent(agent):
 				governanceReason = describeEnrollmentPlan(state).Capabilities[0].Reason
 			}
@@ -408,7 +410,7 @@ func (r *onboardRun) plan() onboardPlan {
 				fallback.NoModelRouting = true
 				fallback.PreferredModel = ""
 				fallback.Approvals = r.sel.Approvals == nil || *r.sel.Approvals
-				if governance, fallbackErr := r.planAgent(agent, fallback); fallbackErr == nil {
+				if governance, fallbackErr := r.planAgent(agent, fallback); fallbackErr == nil && governance.blocked == nil {
 					state, err = governance, nil
 				} else {
 					governanceReason = ""
@@ -584,7 +586,12 @@ func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnc
 		if model != "" && !localGovernance {
 			parts = append(parts, "--model "+model)
 		}
-		parts = append(parts, options...)
+		for _, option := range options {
+			if option == "--approvals" && len(agents) == 1 && agents[0].capabilityState(capabilityApprovals) != capabilityStateOn {
+				continue
+			}
+			parts = append(parts, option)
+		}
 		if localGovernance && r.sel.ModelRouting {
 			parts = append(parts, "--no-model-routing")
 		}

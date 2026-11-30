@@ -641,6 +641,9 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 
 	if routed {
 		plan.ModelAlias = state.mcp.ManagedModelAlias
+		if state.upstream != nil && state.upstream.ModelAliasGuess == plan.ModelAlias {
+			plan.PlanLines = append(plan.PlanLines, "Anthropic could not confirm this model. It is a best guess.")
+		}
 		plan.ModelSource = modelSourceLabel(state.custody)
 		if state.upstream != nil && state.upstream.CredentialSource == claudeOAuthSourceEnv && plan.ModelSource == "subscription login" {
 			// Which login moves matters when a stored one is also present.

@@ -94,7 +94,10 @@ export class UpdateBanner extends LitElement {
       return;
     }
     const identity = versionCheckIdentity(token);
-    if (deniedIdentity === identity) return;
+    if (deniedIdentity === identity) {
+      this._status = null;
+      return;
+    }
     try {
       const response = await fetchWithAuth(REST_API_PREFIX + '/version/status');
       const current = localStorage.getItem('accessToken');

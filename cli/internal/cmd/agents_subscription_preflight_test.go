@@ -387,4 +387,12 @@ func TestClaudeAliasFallbackIsIdentifiedAsAnEstimate(t *testing.T) {
 	if strings.Contains(notes, "to current Anthropic model") || !strings.Contains(notes, "best guess") {
 		t.Fatalf("fallback was not disclosed: %s", notes)
 	}
+	plan := describeEnrollmentPlan(&enrollmentPlanState{
+		agent:    AgentConfig{Name: "Claude Code", ConfigPath: path},
+		upstream: upstream,
+		mcp:      managedMCPEnrollmentPlan{ManagedModelAlias: upstream.ManagedModelAlias},
+	})
+	if !strings.Contains(strings.Join(plan.PlanLines, " "), "best guess") {
+		t.Fatal("the setup review hides the unverified model estimate")
+	}
 }
