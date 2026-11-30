@@ -350,6 +350,8 @@ type managedEnrollmentOptions struct {
 	// NoModelRouting onboards MCP only (`--no-model-routing`): no model
 	// credential is read or imported and no AI model is created.
 	NoModelRouting bool
+	// ImportMCPServers permits adding existing remote MCP servers.
+	ImportMCPServers bool
 	// NoAgentControl skips the Agent Control file, plugin and sidecar
 	// (`--no-agent-control`). The enrollment still counts as applied.
 	NoAgentControl bool
@@ -403,6 +405,7 @@ type aiModelResponse struct {
 	Name                      string                 `json:"name"`
 	ProviderName              string                 `json:"provider_name"`
 	ModelIdentifier           string                 `json:"model_identifier"`
+	ModelKind                 string                 `json:"model_kind"`
 	APIEndpoint               string                 `json:"api_endpoint"`
 	MetaData                  map[string]interface{} `json:"meta_data"`
 	CredentialType            string                 `json:"credential_type"`
@@ -476,6 +479,7 @@ type managedGatewayUpstream struct {
 	CredentialPayload map[string]interface{}
 	UsesAmbientAuth   bool
 	ManagedModelAlias string
+	BuiltInModel      *aiModelResponse
 	// AllowServerCredentialReuse lets an explicit operator model pick reuse a
 	// credential already stored on the matching account AI model, even for
 	// agent kinds that do not otherwise qualify for Claude-style OAuth reuse.
@@ -492,7 +496,7 @@ func (u *managedGatewayUpstream) CanRouteThroughGateway() bool {
 		strings.TrimSpace(u.ManagedModelAlias) == "" {
 		return false
 	}
-	return u.UsesAmbientAuth ||
+	return u.BuiltInModel != nil || u.UsesAmbientAuth ||
 		strings.TrimSpace(u.APIKey) != "" ||
 		len(u.CredentialPayload) > 0
 }
@@ -1083,11 +1087,11 @@ func prepareAgentForRemoteServerSync(agent AgentConfig, baseURL string) AgentCon
 }
 
 func parseOpenClawMCP(path string) (map[string]MCPDef, error) {
-	parsed, err := parseOpenClawConfig(path)
+	document, err := loadJSON5Document(path)
 	if err != nil {
 		return nil, err
 	}
-	return parsed.MCPServers, nil
+	return parseServerMapFromDocument(document), nil
 }
 
 func parseOpenClawConfig(path string) (*openClawParsedConfig, error) {
@@ -1768,16 +1772,12 @@ func parseClaudeManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstre
 		}, nil
 	}
 	if selection := claudeSelectionFromModelRef(modelRef); selection != "" {
-		if resolvedAlias := resolveClaudeSelectionGatewayModelAlias(selection, nil, nil); resolvedAlias != "" {
-			modelRef = resolvedAlias
-			notes = append(
-				notes,
-				fmt.Sprintf(
-					"Resolved Claude Code model selector %q to current Anthropic model %s.",
-					selection,
-					modelRef,
-				),
-			)
+		if alias := resolveClaudeSelectionFromAnthropicModels(selection); alias != "" {
+			modelRef = alias
+			notes = append(notes, fmt.Sprintf("Anthropic lists %s for Claude Code's %q selector.", alias, selection))
+		} else if alias := claudeSelectionFallbackModelAlias(selection); alias != "" {
+			modelRef = alias
+			notes = append(notes, fmt.Sprintf("Could not verify Claude Code's %q selector with Anthropic. Using %s as a best guess.", selection, alias))
 		}
 	}
 	apiKey, apiKeyNote := resolveClaudeAuthToken(document)
@@ -1980,7 +1980,7 @@ func serverHasReusableGatewayCredential(
 	if err := client.Get(api.RESTPrefix+"/ai-models", &existing); err != nil {
 		return false
 	}
-	target := findReusableManagedGatewayAIModel(existing, upstream)
+	target := findReusableManagedGatewayAIModel(existing, upstream, agent)
 	if target == nil || !target.HasAPIKey {
 		return false
 	}
@@ -5819,6 +5819,9 @@ func syncManagedGatewayAIModel(
 	if client == nil || upstream == nil {
 		return nil, nil, nil
 	}
+	if upstream.BuiltInModel != nil {
+		return upstream.BuiltInModel, nil, nil
+	}
 	hasLocalCredential := upstream.CanRouteThroughGateway()
 	if !hasLocalCredential &&
 		!upstreamEligibleForServerCredentialReuse(agent, upstream) {
@@ -5830,7 +5833,7 @@ func syncManagedGatewayAIModel(
 		return nil, nil, fmt.Errorf("failed to list AI models: %w", err)
 	}
 
-	target := findReusableManagedGatewayAIModel(existing, upstream)
+	target := findReusableManagedGatewayAIModel(existing, upstream, agent)
 	// An existing model may already own a collision-suffixed alias. Keep it
 	// stable on re-enrollment instead of requesting the occupied alias again.
 	if target != nil {
@@ -5853,6 +5856,9 @@ func syncManagedGatewayAIModel(
 	)
 	metaData["managed_by"] = "preloop agents onboard"
 	metaData["source_agent"] = upstream.SourceAgent
+	if managedAgent != nil && target == nil && isOAuthCredentialType(upstream.CredentialType) && len(upstream.CredentialPayload) > 0 {
+		metaData["onboarding_subscription_owner"] = managedAgent.ID
+	}
 	metaData = mergeManagedGatewayUpstreamMeta(metaData, upstream)
 	notes := append([]string{}, upstream.Notes...)
 	if !hasLocalCredential {
@@ -6291,6 +6297,7 @@ func findReusableAIModel(
 func findReusableManagedGatewayAIModel(
 	models []aiModelResponse,
 	upstream *managedGatewayUpstream,
+	agent AgentConfig,
 ) *aiModelResponse {
 	if upstream == nil {
 		return nil
@@ -6301,7 +6308,8 @@ func findReusableManagedGatewayAIModel(
 	fingerprintMatches := make([]*aiModelResponse, 0)
 	aliasMatches := make([]*aiModelResponse, 0)
 	for i := range models {
-		if !models[i].editableForOnboarding() || managedGatewayAliasConflictsWithIdentity(models[i]) {
+		if !models[i].editableForOnboarding() || managedGatewayAliasConflictsWithIdentity(models[i]) ||
+			!gatewayModelFitsAgent(agent, models[i].ProviderName, models[i].CredentialType) {
 			continue
 		}
 		if models[i].ProviderName != upstream.ProviderName ||
@@ -7055,9 +7063,8 @@ func buildManagedRemoteServerRequest(
 		importMode = "command"
 		if isLikelyMCporterBackedServer(server) {
 			warning = fmt.Sprintf(
-				"MCP server %q was imported from a command-based mcporter-style entry using inferred URL %s.",
+				"MCP server %q was imported from a command-based mcporter-style entry using its remote URL.",
 				name,
-				targetURL,
 			)
 		}
 	}

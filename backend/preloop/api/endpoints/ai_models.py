@@ -1155,6 +1155,10 @@ def delete_ai_model(
     ] = False,
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
+    protect_references: Annotated[
+        bool,
+        Query(description="Keep models still selected by saved flows or other agents."),
+    ] = False,
 ) -> Response:
     """Delete an AI Model by its ID.
 
@@ -1167,7 +1171,7 @@ def delete_ai_model(
     silently substituting a different model. The audit entry names every
     orphaned flow, enabled or not.
     """
-    from preloop.models.crud import crud_flow
+    from preloop.models.crud import crud_flow, crud_managed_agent_ai_model_binding
     from preloop.services.ai_model_usage_links import flow_links
 
     ensure_permission_in_oss(db, current_user, "delete_ai_models")
@@ -1186,20 +1190,36 @@ def delete_ai_model(
     # A disabled flow cannot fail now, so only enabled ones block. Disabled
     # ones still lose the model: they are marked and audited below.
     enabled = [flow for flow in consumers if flow.is_enabled]
-    if enabled and not force:
-        count = len(enabled)
+    if protect_references:
+        owner = (model.meta_data or {}).get("managed_agent_id")
+        if owner and crud_managed_agent_ai_model_binding.model_bound_to_other_agent(
+            db,
+            account_id=str(current_user.account_id),
+            ai_model_id=str(model_id),
+            agent_id=owner,
+        ):
+            raise HTTPException(
+                409, detail={"message": "Another agent still uses this model."}
+            )
+    blocking_flows = consumers if protect_references else enabled
+    if blocking_flows and (protect_references or not force):
+        count = len(blocking_flows)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=AIModelInUseDetail(
                 message=(
-                    f"{count} enabled flow{'' if count == 1 else 's'} still "
-                    f"use{'s' if count == 1 else ''} this model. Point them at "
-                    "another model, or delete with force=true to leave them "
-                    "without one."
+                    "Saved flows still use this model. Change their model first."
+                    if protect_references
+                    else (
+                        f"{count} enabled flow{'' if count == 1 else 's'} still "
+                        f"use{'s' if count == 1 else ''} this model. Point them at "
+                        "another model, or delete with force=true to leave them "
+                        "without one."
+                    )
                 ),
                 flow_count=count,
                 disabled_flow_count=len(consumers) - count,
-                flows=flow_links(db, user=current_user, flows=enabled),
+                flows=flow_links(db, user=current_user, flows=blocking_flows),
             ).model_dump(mode="json"),
         )
     previous = _model_audit_state(model)

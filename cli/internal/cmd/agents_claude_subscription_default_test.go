@@ -66,7 +66,7 @@ func TestSubscriptionLoginWithEmptySettingsIsOfferedFirst(t *testing.T) {
 		if !isOAuthCredentialType(upstream.CredentialType) {
 			t.Fatalf("credential type = %q, want subscription OAuth", upstream.CredentialType)
 		}
-		choices := listGatewayModelChoices(nil, upstream, io.Discard)
+		choices := listGatewayModelChoices(nil, AgentConfig{Name: "Claude Code"}, upstream, io.Discard)
 		if len(choices) == 0 || !choices[0].Inferred || !strings.Contains(choices[0].Label, "subscription/OAuth") {
 			t.Fatalf("first choice = %+v, want the inferred subscription", choices)
 		}

@@ -17199,6 +17199,15 @@ paths:
           title: Force
         description: Delete even though flows select the model. Those flows are marked
           with missing model selections and named in the audit entry.
+      - name: protect_references
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Keep models still selected by saved flows or other agents.
+          default: false
+          title: Protect References
+        description: Keep models still selected by saved flows or other agents.
       responses:
         '204':
           description: Successful Response

@@ -35,8 +35,12 @@ func preflightClaudeSubscriptionLogin(agent AgentConfig, opts managedEnrollmentO
 		return nil
 	}
 	credential, _ := resolveClaudeOAuthCredential()
-	if credential != nil && !credential.ready(time.Now().UnixMilli()) {
-		return errors.New(credential.repairAdvice())
+	if credential != nil {
+		if !credential.ready(time.Now().UnixMilli()) {
+			return errors.New(credential.repairAdvice())
+		}
+	} else if _, err := os.Stat(claudeCredentialFilePath()); err == nil {
+		return errors.New("Claude Code's credentials file has no usable login. Open Claude Code, sign in, then rerun.")
 	}
 	return nil
 }

@@ -974,7 +974,7 @@ func resolveClaudeSelectionFromAnthropicModels(selection string) string {
 // local Anthropic credential is available.
 func resolveClaudeLiveAccessToken() string {
 	credential, _ := resolveClaudeOAuthCredential()
-	if credential != nil {
+	if credential != nil && credential.ready(time.Now().UnixMilli()) {
 		if token := strings.TrimSpace(credential.AccessToken); token != "" {
 			return token
 		}

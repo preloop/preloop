@@ -374,3 +374,17 @@ func TestClaudeSubscriptionStoreSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeAliasFallbackIsIdentifiedAsAnEstimate(t *testing.T) {
+	home := setPreflightTestEnv(t)
+	path := filepath.Join(home, ".claude", "settings.json")
+	writePreflightFixture(t, path, `{"model":"sonnet"}`)
+	upstream, err := parseClaudeManagedGatewayUpstream(AgentConfig{Name: "Claude Code", ConfigPath: path})
+	if err != nil || upstream == nil {
+		t.Fatalf("expected a fallback model, got %v", err)
+	}
+	notes := strings.Join(upstream.Notes, "\n")
+	if strings.Contains(notes, "to current Anthropic model") || !strings.Contains(notes, "best guess") {
+		t.Fatalf("fallback was not disclosed: %s", notes)
+	}
+}

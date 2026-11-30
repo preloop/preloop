@@ -206,6 +206,11 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		return err
 	}
 
+	for _, name := range sortedServerNames(agent.MCPServers) {
+		if _, selected := syncAgent.MCPServers[name]; !selected && !isPreloopOwnedMCPServer(name, agent.MCPServers[name]) {
+			serverSync.Skipped = append(serverSync.Skipped, name)
+		}
+	}
 	allowedServers := append([]string{}, serverSync.Added...)
 	allowedServers = append(allowedServers, serverSync.Reused...)
 	prepared, existingManaged, err := ensureManagedAgentIdentityReady(
@@ -220,8 +225,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		return err
 	}
 	agent = prepared
-	syncAgent = prepareAgentForRemoteServerSync(agent, baseURL)
-	runtimeSession, err := issueRuntimeSessionToken(client, syncAgent, allowedServers)
+	runtimeSession, err := issueRuntimeSessionToken(client, agent, allowedServers)
 	if err != nil {
 		return fmt.Errorf("failed to bootstrap managed agent identity: %w", err)
 	}
@@ -270,10 +274,11 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		}
 	}
 
-	plan, err = buildManagedMCPEnrollmentPlan(
+	plan, err = buildMCPEnrollmentPlan(
 		agent,
 		baseURL,
 		credentialResp.Token,
+		opts.NoModelRouting,
 	)
 	if err != nil {
 		return err
@@ -332,7 +337,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 				// Sibling rows share the primary model's credential secret —
 				// one live OAuth token lineage — and get their own bindings
 				// so principal-bound model authorization admits them.
-				if isClaudeCodeAgent(agent) {
+				if isClaudeCodeAgent(agent) && !syncedModel.IsBuiltIn {
 					familyBindings, familyAliasList, familyNotes, familyErr :=
 						syncClaudeSiblingFamilyAIModels(
 							client,
@@ -469,36 +474,42 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	if err := syncClaudeCodeManagedMCPServer(agent, baseURL, credentialResp.Token); err != nil {
 		return err
 	}
-	if err := ensureClaudeAPIKeyPreApproved(agent, credentialResp.Token, detail); err != nil {
-		// Non-fatal: the enrollment itself succeeded; older Claude Code
-		// builds will just show their API-key approval dialog.
-		fmt.Fprintf(detail, "  Warning: could not pre-approve the gateway key in Claude Code's user config: %v\n", err) //nolint:errcheck
+	if !opts.NoModelRouting {
+		if err := ensureClaudeAPIKeyPreApproved(agent, credentialResp.Token, detail); err != nil {
+			// Non-fatal: the enrollment itself succeeded; older Claude Code
+			// builds will just show their API-key approval dialog.
+			fmt.Fprintf(detail, "  Warning: could not pre-approve the gateway key in Claude Code's user config: %v\n", err) //nolint:errcheck
+		}
 	}
 	var launcherSkipped *managedLauncherSkippedError
-	if err := syncManagedAgentRuntimeArtifacts(agent, baseURL, credentialResp.Token); err != nil {
-		if !errors.As(err, &launcherSkipped) {
-			return err
-		}
-		// A missing agent binary must not fail the onboarding: the MCP and
-		// model-routing configuration above already applied, so finish the
-		// enrollment, warn, and report the agent as partially onboarded.
-		fmt.Fprintf(detail, "  Warning: %s\n", launcherSkipped.Error()) //nolint:errcheck
-		if hint := wslMissingExecutableHint(); hint != "" {
-			fmt.Fprintf(detail, "           %s\n", hint) //nolint:errcheck
+	if !opts.NoModelRouting || isCodexCLIAgent(agent) {
+		if err := syncManagedAgentRuntimeArtifacts(agent, baseURL, credentialResp.Token); err != nil {
+			if !errors.As(err, &launcherSkipped) {
+				return err
+			}
+			// A missing agent binary must not fail the onboarding: the MCP and
+			// model-routing configuration above already applied, so finish the
+			// enrollment, warn, and report the agent as partially onboarded.
+			fmt.Fprintf(detail, "  Warning: %s\n", launcherSkipped.Error()) //nolint:errcheck
+			if hint := wslMissingExecutableHint(); hint != "" {
+				fmt.Fprintf(detail, "           %s\n", hint) //nolint:errcheck
+			}
 		}
 	}
 	ui.step(stepConfig, stepStatusOK, configFileLabel(agent.ConfigPath)+" updated, backup saved")
 	var claudeDesktopRoute *claudeDesktopRouteInstallResult
-	if isClaudeDesktopAgent(agent) {
+	if isClaudeDesktopAgent(agent) && !opts.NoModelRouting {
 		// Full onboarding for Desktop: install this device's direct model
 		// route (asks once; needs administrator rights) and hand the
 		// credential helper this agent's credential so Desktop traffic is
 		// attributed to it. Nothing here fails the enrollment; what could not
 		// be done is reported in the notes and the validation result.
-		if err := seedClaudeDesktopGatewayCredential(client, credentialResp); err != nil {
-			fmt.Fprintf(detail, "  Warning: could not pre-seed the Claude Desktop credential helper: %v\n", err) //nolint:errcheck
+		routeResult := applyClaudeDesktopModelRoute(input, output, baseURL, opts.AutoApprove)
+		if routeResult.Routed() {
+			if err := seedClaudeDesktopGatewayCredential(client, credentialResp); err != nil {
+				fmt.Fprintf(detail, "  Warning: could not pre-seed the Claude Desktop credential helper: %v\n", err) //nolint:errcheck
+			}
 		}
-		routeResult := applyClaudeDesktopModelRoute(input, output, baseURL, answered)
 		claudeDesktopRoute = &routeResult
 		routeNotes := detail
 		if !routeResult.Routed() {
@@ -583,6 +594,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		validationDocument,
 		baseURL,
 	)
+	if opts.NoModelRouting {
+		validationResult["model_routing_disabled"] = true
+	}
 	validationResult = mergeStringMaps(validationResult, pluginInstallResult)
 	validationResult = mergeStringMaps(validationResult, gatewayRestartResult)
 	if claudeDesktopRoute != nil {
@@ -639,7 +653,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	if err := saveLocalEnrollmentState(backupState); err != nil {
 		return err
 	}
-	if controlErr := managedRuntimeControlReadinessError(agent, validationResult); controlErr != nil {
+	if controlErr := managedRuntimeControlReadinessError(agent, validationResult); controlErr != nil && !opts.NoModelRouting {
 		ui.step(stepControl, stepStatusFailed, fmt.Sprintf("Agent Control is not ready: %v", validationResult["control_plugin_verification"]))
 		validationResult["validation_passed"] = false
 		if _, err := validateManagedEnrollmentRecord(client, agent, enrollment.ID, validationResult, "validation_failed"); err != nil {
@@ -931,7 +945,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		}
 		if len(serverSync.Skipped) > 0 {
 			// They stay in the agent's configuration and bypass Preloop.
-			receipt.Warnings = append(receipt.Warnings, "MCP servers not imported into Preloop (local or unsupported): "+strings.Join(serverSync.Skipped, ", "))
+			receipt.Warnings = append(receipt.Warnings, "MCP servers left in your agent settings: "+strings.Join(serverSync.Skipped, ", "))
 		}
 		if plan.MCPConfigSkipped {
 			receipt.Warnings = append(receipt.Warnings, publicPlanNote(claudeDesktopBridgeSkippedNote(plan.ManagedServerURL)))

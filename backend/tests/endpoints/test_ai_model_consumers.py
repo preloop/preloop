@@ -778,3 +778,19 @@ def test_openapi_documents_the_409_inside_detail() -> None:
     schema = spec["components"]["schemas"][ref.rsplit("/", 1)[-1]]
     assert schema["required"] == ["detail"]
     assert schema["properties"]["detail"]["$ref"].endswith("/AIModelInUseDetail")
+
+
+def test_offboard_model_cleanup_refuses_disabled_flow_references(
+    app: FastAPI, db_session: Session, test_user: models.User
+) -> None:
+    """Automatic cleanup keeps a login while any saved flow still needs it."""
+    model = _model(db_session, test_user.account_id, "Example credential")
+    _flow(db_session, test_user.account_id, "Disabled flow", model, enabled=False)
+
+    response = TestClient(app).delete(
+        f"/api/v1/ai-models/{model.id}?protect_references=true"
+    )
+
+    assert response.status_code == 409
+    assert "flows still use this model" in response.json()["detail"]["message"]
+    assert crud.crud_ai_model.get(db_session, id=model.id) is not None

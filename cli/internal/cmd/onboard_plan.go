@@ -72,6 +72,9 @@ type onboardSelection struct {
 	Model string
 	// ModelRouting is false under --no-model-routing: MCP only.
 	ModelRouting bool
+	// PromptGoal asks what to set up before checking any model login.
+	PromptGoal       bool
+	ImportMCPServers bool
 	// AgentControl is false under --no-agent-control.
 	AgentControl bool
 	// Approvals is nil when not chosen: off on a first onboarding, and in
@@ -285,8 +288,13 @@ func planManagedEnrollment(
 	var err error
 	var notices bytes.Buffer
 	// Local prerequisites fail before the first prompt, in --dry-run too.
+	var controlUnavailable string
 	if err := preflightLocalAgentPrerequisites(agent, opts); err != nil {
-		return nil, err
+		if !opts.NoModelRouting {
+			return nil, err
+		}
+		opts.NoAgentControl = true
+		controlUnavailable = "Remote steering and stopping need Node.js 20 or later."
 	}
 	if shouldPromptForEnrollmentName(opts) {
 		agent, err = prepareAgentForEnrollment(input, output, agent, false)
@@ -302,6 +310,7 @@ func planManagedEnrollment(
 	pinModelFamilies := resolveEnrollmentPinModelFamilies(agent, opts)
 
 	syncAgent := prepareAgentForRemoteServerSync(agent, baseURL)
+	syncAgent.MCPServers = mcpServersForImport(syncAgent, baseURL, opts.ImportMCPServers)
 
 	// Resolve upstream ambiguity interactively before building the plan
 	// preview: when the agent's local state offers several credentialed
@@ -363,17 +372,21 @@ func planManagedEnrollment(
 			return nil, err
 		}
 	}
-	if !opts.DryRun && !(isClaudeCodeAgent(agent) && gatewayHints.SelectedAIModel != nil) {
+	if !opts.NoModelRouting && !opts.DryRun && !(isClaudeCodeAgent(agent) && gatewayHints.SelectedAIModel != nil) {
 		printAgentAuthPreflightNotice(&notices, agent)
 	}
 
-	plan, err := buildManagedMCPEnrollmentPlan(
+	plan, err := buildMCPEnrollmentPlan(
 		agent,
 		baseURL,
 		"<token created at apply time>",
+		opts.NoModelRouting,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if controlUnavailable != "" {
+		plan.Notes = append(plan.Notes, controlUnavailable)
 	}
 	if staleEntries := detectStaleOpenClawPluginEntries(agent, plan.ManagedDocument); len(staleEntries) > 0 {
 		plan.Notes = append(plan.Notes, staleOpenClawPluginEntriesNote(staleEntries))
@@ -458,10 +471,7 @@ func planManagedEnrollment(
 	if note := mcpOnlyAgentModelNote(agent); note != "" && !plan.MCPConfigSkipped {
 		plan.Notes = append(plan.Notes, note)
 	}
-	if isClaudeDesktopAgent(agent) {
-		// Desktop model routing is part of the default onboarding (installed
-		// into the OS managed configuration with administrator rights), so
-		// the preview says what will happen before the confirmation.
+	if isClaudeDesktopAgent(agent) && !opts.NoModelRouting {
 		plan.Notes = append(plan.Notes, claudeDesktopRoutePlanNote(baseURL))
 	}
 
