@@ -22,10 +22,11 @@ import type {
 } from '../types';
 import { budgetTrackStyles, renderBudgetTrack } from '../styles/budget-track';
 import { renderSparklineSvg, sparklineIds, sparklineStyles } from './sparkline';
+import { chartAxisStyles, renderTimeAxis } from './chart-axis';
+import { periodDeltaText } from '../utils/period-delta';
 import {
   isCalendarTimeRange,
   normalizeTimeRangeKey,
-  timeRangeComparisonLabel,
   timeRangeShortLabel,
   type TimeRangeKey,
 } from '../utils/time-range';
@@ -45,6 +46,11 @@ import {
 } from '../utils/usage-projection';
 
 export type UsageUnit = 'tokens' | 'dollars';
+
+/** A bucket key ("2026-11-03" or an hour's ISO time) as its UTC start. */
+function slotStart(key: string): Date {
+  return new Date(key.length === 10 ? `${key}T00:00:00Z` : key);
+}
 
 export const USAGE_UNIT_STORAGE_KEY = 'overview_usage_unit';
 export const USAGE_RANGE_STORAGE_KEY = 'overview_usage_range';
@@ -168,6 +174,7 @@ export class UsageCard extends LitElement {
 
   static styles = [
     sparklineStyles,
+    chartAxisStyles,
     budgetTrackStyles,
     budgetForecastStyles,
     css`
@@ -678,23 +685,12 @@ export class UsageCard extends LitElement {
         style="width: 35%; height: 0.8rem; margin-top: var(--sl-spacing-2x-small);"
       ></sl-skeleton>`;
     }
-    const prior = this.valueFor(this.priorSummary);
-    if (prior <= 0) {
-      return nothing;
-    }
-    const current = this.valueFor(this.summary);
-    const change = ((current - prior) / prior) * 100;
-    const rounded = Math.round(change);
-    if (rounded === 0) {
-      return html`<div class="delta">
-        No change vs ${timeRangeComparisonLabel(this.timeRange)}
-      </div>`;
-    }
-    const arrow = rounded > 0 ? '▲' : '▼';
-    return html`<div class="delta">
-      ${arrow} ${Math.abs(rounded)}% vs
-      ${timeRangeComparisonLabel(this.timeRange)}
-    </div>`;
+    const text = periodDeltaText(
+      this.valueFor(this.summary),
+      this.valueFor(this.priorSummary),
+      this.timeRange
+    );
+    return text ? html`<div class="delta">${text}</div>` : nothing;
   }
 
   private renderSecondaryLine() {
@@ -783,7 +779,7 @@ export class UsageCard extends LitElement {
     });
     const areaPoints = `0,${height} ${points.join(' ')} ${width},${height}`;
 
-    return this.renderSparklineSvg(
+    const chart = this.renderSparklineSvg(
       this.unit === 'dollars'
         ? `Estimated spend per day ${this.rangeSpan}`
         : `Tokens per day ${this.rangeSpan}`,
@@ -802,6 +798,11 @@ export class UsageCard extends LitElement {
           vector-effect="non-scaling-stroke"
         ></polyline>`
     );
+    return html`${chart}${renderTimeAxis(
+      source.rows.map((row) => slotStart(row.date)),
+      source.granularity,
+      'point'
+    )}`;
   }
 
   /** One svg, one clip: the reveal uncovers data and projection together. */
@@ -908,7 +909,11 @@ export class UsageCard extends LitElement {
           vector-effect="non-scaling-stroke"
         ></line>`
     );
-    return html`${chart}${this.renderProjectionLegend(projection)}`;
+    return html`${chart}${renderTimeAxis(
+      slots.map((slot) => slotStart(slot.key)),
+      granularity,
+      'point'
+    )}${this.renderProjectionLegend(projection)}`;
   }
 
   private renderProjectionLegend(

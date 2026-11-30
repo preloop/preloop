@@ -253,6 +253,12 @@ const FLOW_EXECUTIONS_PAGE_SIZE = 100;
  * the window it needs later.
  */
 const FOLD_SESSIONS_LIMIT = 20;
+/**
+ * A full reload within this long of the last pulse read keeps its figures:
+ * the pulse is a window's counts, not a live feed, and the cards' rows have
+ * their own live socket.
+ */
+const PULSE_REUSE_MS = 60_000;
 
 /** The page of gateway calls the failures card reads on a live refresh. */
 const GATEWAY_FAILURES_REFRESH_LIMIT = 25;
@@ -632,6 +638,17 @@ export class DashboardView extends AuthedElement {
   @state() private pulseRange: TimeRangeKey | null = null;
   @state() private pulseFailed = false;
   @state() private fetchingPulse = false;
+  /** The pulse request in flight, so a second ask for its range joins it. */
+  private pulseInFlight: {
+    range: TimeRangeKey;
+    promise: Promise<void>;
+    ticket: number;
+  } | null = null;
+  private pulseTicket = 0;
+  /** When the pulse on screen was read (ms since epoch). */
+  private pulseReadAt = 0;
+  /** The Compliance reads of this load, started with the fold. */
+  private compliancePromise: Promise<void> | null = null;
   /** Compliance "now" counts; see `buildComplianceChecks`. */
   @state() private unapprovedExtensions: CheckValue | undefined = null;
   @state() private discoveredNotOnboarded: CheckValue | undefined = null;
@@ -2801,6 +2818,8 @@ export class DashboardView extends AuthedElement {
     markOverviewTiming('overview-usage-range-change');
     this.updatingUsage = true;
     void this.loadUsageSeries(range);
+    // The pulse cards follow the range at once, not behind a queued refresh.
+    void this.loadPulse(range);
     const busy =
       this.refreshInFlight ||
       this.backgroundRefreshInFlight ||
@@ -2984,6 +3003,14 @@ export class DashboardView extends AuthedElement {
       }
       const featuresPromise = this.fetchFeatures();
       this.featuresReady = featuresPromise;
+      // Fleet activity, Delivery and Compliance read nothing the fold
+      // reads, so they start with it rather than after it: each card
+      // paints the moment its own response lands. The pulse is one request
+      // per window (a second call for the same window joins the first).
+      void this.loadPulse(range);
+      if (!options.preserveLoadingState) {
+        this.compliancePromise = this.loadCompliance();
+      }
       if (!options.preserveLoadingState) {
         // The activity feed waits for this list instead of asking for its
         // own, so it starts as soon as the permission and the licence flag
@@ -3216,6 +3243,7 @@ export class DashboardView extends AuthedElement {
   ): Promise<void> {
     if (options.rangeChangeOnly) {
       await Promise.all([
+        // Started with the range change itself; this joins that request.
         this.loadPulse(),
         this.refreshGatewayInteractions(startDateStr),
         this.refreshUsageBreakdown(startDateStr, options.range),
@@ -3233,8 +3261,9 @@ export class DashboardView extends AuthedElement {
       options.range
     );
     const secondaryPromise = this.fetchSecondaryDashboardData(startDateStr);
+    // Started with the fold (see fetchDashboardData); these join them.
     const pulsePromise = this.loadPulse();
-    const compliancePromise = this.loadCompliance();
+    const compliancePromise = this.compliancePromise ?? Promise.resolve();
 
     await Promise.all([inventoryPromise, breakdownPromise]);
     markOverviewTiming('overview-inventory-ready');
@@ -3257,10 +3286,9 @@ export class DashboardView extends AuthedElement {
    * A range change clears the figures first, so a number from the last
    * window never sits under the new label.
    */
-  private async loadPulse(
+  private loadPulse(
     range: TimeRangeKey = this.gatewayTimeRange
   ): Promise<void> {
-    if (this.pulseRange !== range) this.pulse = null;
     const now = new Date();
     const bounds = usagePeriodBounds(range, now) ?? {
       // "All time" has no period: the last year, by month.
@@ -3271,27 +3299,52 @@ export class DashboardView extends AuthedElement {
       normalizeTimeRangeKey(range) === 'all'
         ? 'month'
         : usageSeriesGranularity(range);
-    this.fetchingPulse = true;
-    try {
-      const pulse = await getOverviewPulse({
-        startDate: bounds.start.toISOString(),
-        endDate: bounds.end.toISOString(),
-        granularity,
-      });
-      if (!this.isConnected || range !== this.gatewayTimeRange) return;
-      this.pulse = pulse;
-      this.pulseRange = range;
-      this.pulseFailed = false;
-      markOverviewTiming('overview-pulse-ready');
-    } catch (error) {
-      if (range !== this.gatewayTimeRange) return;
-      console.warn('Overview pulse unavailable', error);
-      this.pulse = null;
-      this.pulseRange = range;
-      this.pulseFailed = true;
-    } finally {
-      if (range === this.gatewayTimeRange) this.fetchingPulse = false;
+    // One request per window: the same range asked again while its request
+    // is in flight (the fold, the range change and the deferred wave all
+    // ask) joins it. A range answered within the minute, figures or
+    // failure, is not read again.
+    if (this.pulseInFlight?.range === range) return this.pulseInFlight.promise;
+    if (
+      this.pulseRange === range &&
+      now.getTime() - this.pulseReadAt < PULSE_REUSE_MS
+    ) {
+      return Promise.resolve();
     }
+    if (this.pulseRange !== range) this.pulse = null;
+    // The Usage card's own previous window, so Delivery's delta compares
+    // with exactly what Usage's does.
+    const prior = resolvePreviousTimeRange(range);
+    this.fetchingPulse = true;
+    const ticket = ++this.pulseTicket;
+    const promise = (async () => {
+      try {
+        const pulse = await getOverviewPulse({
+          startDate: bounds.start.toISOString(),
+          endDate: bounds.end.toISOString(),
+          granularity,
+          priorStartDate: prior.startDate,
+          priorEndDate: prior.endDate,
+        });
+        if (!this.isConnected || range !== this.gatewayTimeRange) return;
+        this.pulse = pulse;
+        this.pulseRange = range;
+        this.pulseFailed = false;
+        this.pulseReadAt = Date.now();
+        markOverviewTiming('overview-pulse-ready');
+      } catch (error) {
+        if (range !== this.gatewayTimeRange) return;
+        console.warn('Overview pulse unavailable', error);
+        this.pulse = null;
+        this.pulseRange = range;
+        this.pulseFailed = true;
+        this.pulseReadAt = Date.now();
+      } finally {
+        if (this.pulseInFlight?.ticket === ticket) this.pulseInFlight = null;
+        if (range === this.gatewayTimeRange) this.fetchingPulse = false;
+      }
+    })();
+    this.pulseInFlight = { range, promise, ticket };
+    return promise;
   }
 
   /**
@@ -5269,10 +5322,8 @@ export class DashboardView extends AuthedElement {
     return html`
       <fleet-activity-card
         .pulse=${this.currentPulse}
-        ?loading=${this.fetchingPulse}
         ?failed=${this.pulseFailed && this.pulseRange === this.gatewayTimeRange}
         .rangePhrase=${this.pulseRangePhrase}
-        .startDate=${this.getGatewayStartDate()}
         .feedContext=${{
           flows: this.flows,
           agents: this.managedAgents,
@@ -5293,9 +5344,9 @@ export class DashboardView extends AuthedElement {
     return html`
       <delivery-card
         .pulse=${this.currentPulse}
-        ?loading=${this.fetchingPulse}
         ?failed=${this.pulseFailed && this.pulseRange === this.gatewayTimeRange}
         .rangePhrase=${this.pulseRangePhrase}
+        .timeRange=${this.gatewayTimeRange}
         ?hasSource=${
           this.trackers.length > 0 ||
           this.totalAgentsCount > 0 ||

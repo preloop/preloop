@@ -8,16 +8,10 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import './activity-feed.ts';
 import type { FeedContext, FeedFilter } from './activity-feed';
 import { overviewCardStyles } from './overview-card-styles';
-import {
-  histogramIds,
-  histogramStyles,
-  renderHistogram,
-  renderHistogramLegend,
-  type HistogramSeries,
-} from './pulse-histogram';
-import { sparklineStyles } from './sparkline';
-import { exceptionsAuditHref } from '../utils/audit-exceptions';
-import type { OverviewPulse } from '../overview-pulse-api';
+import './pulse-histogram.ts';
+import { histogramHasData, type HistogramSeries } from './pulse-histogram';
+import { WORK_TOOLS } from './activity-feed';
+import type { OverviewPulse, PulseDefinition } from '../overview-pulse-api';
 
 /** Rows the preview shows on a wide screen and on a phone. */
 export const FLEET_PREVIEW_ROWS = 6;
@@ -30,48 +24,70 @@ const FILTER_LABELS: Record<FeedFilter, string> = {
   work: 'Work',
 };
 
-/** A calendar day in the reader's zone, the Audit page's date filter. */
-function auditDay(startDate: string | null): string | null {
-  const start = startDate ? new Date(startDate) : null;
-  if (!start || Number.isNaN(start.getTime())) return null;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}`;
-}
+/**
+ * What Fleet activity counts, when the server did not say (an older core).
+ * The server's copy (`OverviewPulse.activity.definition`) wins: the link is
+ * built from the same lists the histogram was counted with.
+ */
+export const FLEET_DEFINITION: PulseDefinition = {
+  event_type: 'tool_call',
+  error_statuses: ['failed', 'upstream_error', 'declined'],
+  ran_statuses: ['executed'],
+  work_tools: [...WORK_TOOLS],
+};
 
-/** The Audit page on the same filter and window as the card. */
+/**
+ * The Audit page on exactly the card's rows: the same event type, the same
+ * window (to the instant, not the calendar day) and the same filter.
+ *
+ * - All: every `tool_call` row in the window.
+ * - Errors: those whose outcome is one of the error statuses.
+ * - Work: those that ran (`executed`) and called one of the work tools.
+ */
 export function fleetHistoryHref(
   filter: FeedFilter,
-  startDate: string | null
+  window: { since: string; until: string } | null,
+  definition: PulseDefinition = FLEET_DEFINITION
 ): string {
-  if (filter === 'errors') return exceptionsAuditHref(startDate);
   const params = new URLSearchParams();
-  if (filter === 'work') params.set('event_type', 'tool_call');
-  const day = auditDay(startDate);
-  if (day) params.set('start_date', day);
-  const query = params.toString();
-  return `/console/audit${query ? `?${query}` : ''}`;
+  params.append('event_type', definition.event_type);
+  if (filter === 'errors') {
+    for (const status of definition.error_statuses) {
+      params.append('outcome', status);
+    }
+    params.set('outcome_match', 'any');
+  } else if (filter === 'work') {
+    for (const status of definition.ran_statuses) {
+      params.append('outcome', status);
+    }
+    params.set('outcome_match', 'any');
+    for (const tool of definition.work_tools) params.append('tool', tool);
+  }
+  if (window) {
+    params.set('since', window.since);
+    params.set('until', window.until);
+  }
+  return `/console/audit?${params}`;
 }
 
 /**
  * Fleet activity: how busy the fleet is and how much of it is failing.
  *
- * One stacked histogram over the page range (ordinary activity, work
- * delivered, errors and denials; console sign-ins are not fleet activity),
- * the totals in text above it, an All | Errors | Work filter that applies to
- * both the chart and the rows, then a bounded preview of the live feed and
- * a link to the same filter on the Audit page.
- *
- * The work series is the Delivery card's own count per bucket; the card does
- * not print its total, because Delivery does.
+ * Fleet activity is the account's tool calls, the Audit page's `tool_call`
+ * rows. One histogram over the page range, stacked from three disjoint
+ * series that add up to every call: errors (failed or refused, red), work
+ * (a work tool that ran, green) and the rest (blue). Model gateway calls are
+ * the Usage card's figure and console sign-ins are people, so neither is
+ * here. The All | Errors | Work filter applies to the chart, the rows and
+ * the Audit link alike: Errors and Work draw only their own series, the rows
+ * are the same calls, and the link opens Audit on exactly that set.
  */
 @customElement('fleet-activity-card')
 export class FleetActivityCard extends LitElement {
   @property({ attribute: false }) pulse: OverviewPulse | null = null;
-  @property({ type: Boolean }) loading = false;
   @property({ type: Boolean }) failed = false;
   /** "this month": the page range, set on the Usage card. */
   @property({ type: String }) rangePhrase = '';
-  @property({ type: String }) startDate: string | null = null;
   @property({ attribute: false }) feedContext: FeedContext = {};
   @property({ type: Boolean }) usersFromHost = false;
 
@@ -79,18 +95,12 @@ export class FleetActivityCard extends LitElement {
   @state() private open = false;
   @state() private narrow = false;
 
-  private readonly ids = histogramIds('fleet');
   private media: MediaQueryList | null = null;
   private onMedia = () => {
     this.narrow = this.media?.matches ?? false;
   };
 
-  static styles = [
-    unsafeCSS(consoleStyles),
-    sparklineStyles,
-    histogramStyles,
-    overviewCardStyles,
-  ];
+  static styles = [unsafeCSS(consoleStyles), overviewCardStyles];
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -106,57 +116,45 @@ export class FleetActivityCard extends LitElement {
     super.disconnectedCallback();
   }
 
-  /** The three series, bottom up: errors first so a burst reads at once. */
+  /** The series under the filter, bottom up: errors first, so a burst reads. */
   get series(): HistogramSeries[] {
     const pulse = this.pulse;
     if (!pulse) return [];
-    const work = pulse.delivery.buckets;
-    const errors = pulse.activity.errors;
-    // In All the stack adds up to the "N agent actions" figure: errors plus
-    // successful actions, with the actions that delivered an output drawn
-    // as work. Only outputs a tool call produced are actions; flow-run PRs
-    // and session files are not, so they appear under Work alone.
-    const callWork = pulse.activity.activity.map((value, i) =>
-      Math.min(value, pulse.delivery.call_buckets?.[i] ?? 0)
-    );
-    const activity = pulse.activity.activity.map(
-      (value, i) => value - callWork[i]
-    );
-    const all: Record<FeedFilter, HistogramSeries[]> = {
-      all: [
-        {
-          name: 'Errors and denials',
-          values: errors,
-          color: '--sl-color-danger-500',
-        },
-        {
-          name: 'Work delivered',
-          values: callWork,
-          color: '--sl-color-success-500',
-        },
-        {
-          name: 'Activity',
-          values: activity,
-          color: '--sl-color-primary-500',
-          opacity: 0.45,
-        },
-      ],
-      errors: [
-        {
-          name: 'Errors and denials',
-          values: errors,
-          color: '--sl-color-danger-500',
-        },
-      ],
-      work: [
-        {
-          name: 'Work delivered',
-          values: work,
-          color: '--sl-color-success-500',
-        },
-      ],
+    const { activity, errors } = pulse.activity;
+    const work = pulse.activity.work ?? activity.map(() => 0);
+    const errorSeries: HistogramSeries = {
+      name: 'Errors',
+      values: errors,
+      color: '--sl-color-danger-500',
     };
-    return all[this.filter];
+    const workSeries: HistogramSeries = {
+      name: 'Work',
+      values: work,
+      color: '--sl-color-success-500',
+    };
+    if (this.filter === 'errors') return [errorSeries];
+    if (this.filter === 'work') return [workSeries];
+    return [
+      errorSeries,
+      workSeries,
+      {
+        name: 'Other calls',
+        values: activity,
+        color: '--sl-color-primary-500',
+      },
+    ];
+  }
+
+  /** Every call in the window: the three series add up to it. */
+  private get totals(): { calls: number; errors: number; work: number } {
+    const a = this.pulse?.activity;
+    if (!a) return { calls: 0, errors: 0, work: 0 };
+    const work = a.work_total ?? 0;
+    return {
+      calls: a.activity_total + a.errors_total + work,
+      errors: a.errors_total,
+      work,
+    };
   }
 
   private setFilter(event: Event): void {
@@ -177,20 +175,19 @@ export class FleetActivityCard extends LitElement {
         style="width: 60%; height: 1rem;"
       ></sl-skeleton>`;
     }
-    const { activity_total: actions, errors_total: errors } = pulse.activity;
-    const total = actions + errors;
-    if (total === 0) {
+    const { calls, errors } = this.totals;
+    if (calls === 0) {
       return html`<div class="empty-line" data-testid="fleet-quiet">
-        No agent activity ${this.rangePhrase}.
+        No tool calls ${this.rangePhrase}.
       </div>`;
     }
     const format = (n: number) => n.toLocaleString();
     return html`<div class="figures" data-testid="fleet-figures">
-      <span><strong>${format(total)}</strong> agent actions</span>
+      <span><strong>${format(calls)}</strong> tool calls</span>
       ${
         errors > 0
           ? html`<span class="sep">·</span>
-              <span><strong>${format(errors)}</strong> failed or denied</span>`
+              <span><strong>${format(errors)}</strong> failed or refused</span>`
           : nothing
       }
       <span class="sep">·</span>
@@ -199,35 +196,46 @@ export class FleetActivityCard extends LitElement {
   }
 
   private renderChart() {
-    if (this.loading && !this.pulse) {
+    const pulse = this.pulse;
+    if (!pulse) {
+      if (this.failed) return nothing;
+      // The chart's final height: bars, axis and legend.
       return html`<sl-skeleton
+        class="chart-skeleton"
         effect="none"
-        style="width: 100%; height: 40px;"
+        style="width: 100%; height: var(--overview-chart-height);"
       ></sl-skeleton>`;
     }
     const series = this.series;
-    const chart = renderHistogram(
-      `${series.map((s) => s.name).join(', ')} per ${
-        this.pulse?.granularity ?? 'day'
-      } ${this.rangePhrase}`,
-      series,
-      this.ids
-    );
-    if (chart === nothing) {
+    if (!histogramHasData(series)) {
       // Nothing in the window under this filter: no empty frame.
-      return this.pulse &&
-        this.pulse.activity.activity_total + this.pulse.activity.errors_total >
-          0
-        ? html`<div class="empty-line">
+      return this.totals.calls > 0
+        ? html`<div class="empty-line chart-empty">
             ${
               this.filter === 'errors'
-                ? `No errors or denials ${this.rangePhrase}.`
-                : `No work delivered ${this.rangePhrase}.`
+                ? `No failed or refused calls ${this.rangePhrase}.`
+                : `No work tool calls ${this.rangePhrase}.`
             }
           </div>`
         : nothing;
     }
-    return html`${chart}${renderHistogramLegend(series)}`;
+    return html`<pulse-histogram
+      data-testid="fleet-histogram"
+      .label=${`${series.map((s) => s.name).join(', ')} per ${
+        pulse.granularity
+      } ${this.rangePhrase}`}
+      .series=${series}
+      .starts=${pulse.buckets}
+      .granularity=${pulse.granularity}
+      ?legend=${true}
+    ></pulse-histogram>`;
+  }
+
+  private get historyLabel(): string {
+    if (this.filter === 'errors')
+      return 'These failed or refused calls in Audit';
+    if (this.filter === 'work') return 'These work tool calls in Audit';
+    return 'These tool calls in Audit';
   }
 
   render() {
@@ -276,16 +284,15 @@ export class FleetActivityCard extends LitElement {
             ></activity-feed>
             <div class="footer">
               <a
-                href=${fleetHistoryHref(this.filter, this.startDate)}
+                href=${fleetHistoryHref(
+                  this.filter,
+                  this.pulse
+                    ? { since: this.pulse.since, until: this.pulse.until }
+                    : null,
+                  this.pulse?.activity.definition ?? FLEET_DEFINITION
+                )}
                 data-testid="fleet-history"
-                >${
-                  this.filter === 'errors'
-                    ? 'All failures and denials in Audit'
-                    : this.filter === 'work'
-                      ? 'All tool calls in Audit'
-                      : 'Full history in Audit'
-                }
-                →</a
+                >${this.historyLabel} →</a
               >
             </div>
           </div>

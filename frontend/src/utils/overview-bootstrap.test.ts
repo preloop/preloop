@@ -136,6 +136,29 @@ describe('Overview response stream', () => {
     }
   });
 
+  it('sends the pulse and Compliance reads at once, not after a manifest', async () => {
+    const previousUrl = window.location.href;
+    history.replaceState(null, '', '/console');
+    try {
+      // The bootstrap stream is open and has not sent its manifest: a read
+      // it would serve waits; these go straight to the network.
+      for (const path of [
+        'overview/pulse?start_date=2026-11-01T00:00:00Z',
+        'agents/discovery-extensions/state-counts',
+        'agents/discovery-candidates?status=new',
+      ]) {
+        expect(readOverviewInput(`/api/v1/${path}`, 'tenant-a'), path).to.equal(
+          null
+        );
+      }
+      expect(readOverviewInput('/api/v1/agents', 'tenant-a')).to.not.equal(
+        null
+      );
+    } finally {
+      history.replaceState(null, '', previousUrl);
+    }
+  });
+
   it('releases pending readers when the view disconnects', async () => {
     send({ paths: ['/api/v1/agents'] });
     await load.read('/api/v1/not-in-manifest', 'tenant-a');

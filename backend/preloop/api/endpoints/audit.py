@@ -407,6 +407,13 @@ def list_grouped_audit_logs(
     tool_name: Optional[str] = Query(
         None, description="Filter by tool name (substring match)"
     ),
+    tool: Optional[List[str]] = Query(
+        None,
+        description=(
+            "Filter by exact tool name(s); a row matches any of them. The "
+            "Overview's Fleet activity Work filter links here with its tools."
+        ),
+    ),
     start_date: Optional[datetime] = Query(
         None, description="Filter by start date (ISO 8601)"
     ),
@@ -475,6 +482,7 @@ def list_grouped_audit_logs(
                 outcome_filter=outcome,
                 **_outcome_match_kwargs(outcome_match, outcome),
                 tool_name_filter=tool_name,
+                **({"tool_names": tool} if tool else {}),
                 start_date=start_date,
                 end_date=end_date,
                 consent_ref=consent_ref,

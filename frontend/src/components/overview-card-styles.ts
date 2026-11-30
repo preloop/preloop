@@ -10,6 +10,18 @@ export const overviewCardStyles = css`
   :host {
     display: block;
     min-width: 0;
+    /* A histogram's full height: 40px of bars, the 1rem time axis under
+       them and the legend line. A skeleton or an empty filter holds it, so
+       the card does not jump when its data lands or the filter changes. */
+    --overview-chart-height: calc(40px + 2px + 1rem + 4px + 1.125rem);
+    --overview-chart-height-bare: calc(40px + 2px + 1rem);
+  }
+
+  .chart-empty {
+    align-items: center;
+    box-sizing: border-box;
+    display: flex;
+    min-height: var(--overview-chart-height);
   }
 
   .content-card {

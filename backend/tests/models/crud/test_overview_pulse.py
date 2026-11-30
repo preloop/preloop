@@ -66,12 +66,14 @@ def _audit(
     status: str,
     at: datetime,
     details: Optional[dict[str, Any]] = None,
+    tool: Optional[str] = None,
 ) -> None:
     db.add(
         models.AuditLog(
             account_id=account_id,
             action=action,
             resource_type="tool",
+            resource_id=tool,
             status=status,
             details=details or {},
             timestamp=at.replace(tzinfo=None),
@@ -105,6 +107,27 @@ def test_window_buckets_follow_the_usage_granularity() -> None:
     assert hours.index(NOW - timedelta(hours=3)) == 0
 
 
+def test_a_mid_bucket_start_keeps_the_first_bucket_rows(
+    db_session: Session,
+) -> None:
+    # A local month starts at 23:00 UTC the day before: date_trunc puts
+    # its first hour of rows in a bucket that starts before ``since``.
+    account = _account(db_session)
+    since = datetime(2026, 10, 31, 23, tzinfo=UTC)
+    until = datetime(2026, 11, 30, 23, tzinfo=UTC)
+    for at in (since, since + timedelta(minutes=30), until - timedelta(hours=1)):
+        _audit(db_session, account.id, "tool_call", "executed", at, tool="read")
+    _audit(db_session, account.id, "tool_call", "executed", since - timedelta(1))
+    db_session.flush()
+
+    window = pulse.resolve_window(since, until, "day")
+    counts = pulse.activity_buckets(db_session, account_id=account.id, window=window)
+
+    assert window.index(datetime(2026, 10, 31)) == 0
+    assert counts.activity[0] == 2
+    assert sum(counts.activity) == 3
+
+
 def test_window_rejects_empty_and_oversized_windows() -> None:
     with pytest.raises(ValueError):
         pulse.resolve_window(NOW, NOW, "day")
@@ -112,15 +135,32 @@ def test_window_rejects_empty_and_oversized_windows() -> None:
         pulse.resolve_window(NOW - timedelta(days=30), NOW, "hour")
 
 
-def test_activity_splits_errors_and_ignores_console_sign_ins(
+def test_activity_counts_tool_calls_split_into_errors_work_and_the_rest(
     db_session: Session,
 ) -> None:
     account = _account(db_session)
     other = _account(db_session)
     at = NOW - timedelta(minutes=20)
     for _ in range(3):
-        _audit(db_session, account.id, "tool_call", "executed", at)
-    _audit(db_session, account.id, "tool_call", "failed", at)
+        _audit(db_session, account.id, "tool_call", "executed", at, tool="read")
+    _audit(db_session, account.id, "tool_call", "pending_approval", at, tool="x")
+    # Errors: what the audit writes for a failed or refused call.
+    for status in ("failed", "upstream_error", "declined"):
+        _audit(db_session, account.id, "tool_call", status, at, tool="read")
+    # Work: a work tool that ran. A work tool that failed is an error.
+    _audit(db_session, account.id, "tool_call", "executed", at, tool="create_issue")
+    _audit(
+        db_session,
+        account.id,
+        "tool_call",
+        "executed",
+        at,
+        tool="create_pull_request",
+    )
+    _audit(db_session, account.id, "tool_call", "failed", at, tool="create_issue")
+    # Not Fleet activity: gateway calls (Usage), policy rows (the tool call
+    # is the Audit row), people using the console, another account, and a
+    # call outside the window.
     _audit(db_session, account.id, "model_gateway_request", "upstream_error", at)
     _audit(db_session, account.id, "model_gateway_request", "success", at)
     _audit(db_session, account.id, "policy_deny", "deny", at)
@@ -134,8 +174,9 @@ def test_activity_splits_errors_and_ignores_console_sign_ins(
     counts = pulse.activity_buckets(db_session, account_id=account.id, window=window)
 
     assert sum(counts.activity) == 4
-    assert sum(counts.errors) == 3
-    assert counts.activity[19] == 4 and counts.errors[19] == 3
+    assert sum(counts.errors) == 4
+    assert sum(counts.work) == 2
+    assert (counts.activity[19], counts.errors[19], counts.work[19]) == (4, 4, 2)
 
 
 def test_policy_blocks_and_redactions_are_counted_in_the_window(

@@ -105,14 +105,18 @@ paths:
       - overview
       - overview
       summary: Fleet activity, agent outputs and policy figures for one window
-      description: "Count agent activity, errors, outputs and policy decisions per\
-        \ window.\n\nActivity is ``tool_call``, ``model_gateway_request`` and policy\
-        \ decision\nrows in the audit trail; console sign-ins are not agent activity\
-        \ and are\nnot counted. An action that failed or was refused counts as an\
-        \ error and\nnot as activity. Outputs are pull and merge requests and issues\
-        \ an agent\nopened, merged or updated, and documents or files it published\
-        \ to a\nsession, each object counted once in the window.\n\nRaises:\n    HTTPException:\
-        \ 422 for an empty window or one with too many buckets."
+      description: "Count tool calls, errors, outputs and policy decisions per window.\n\
+        \nFleet activity is the account's ``tool_call`` audit rows, the rows the\n\
+        Audit page lists under that event type: a call that failed or was\nrefused\
+        \ is an error, a call of a work tool that ran is work, and every\nother call\
+        \ is activity. Model gateway calls are the Usage card's figure\nand console\
+        \ sign-ins are people, so neither is counted. Outputs are pull\nand merge\
+        \ requests and issues an agent opened, merged or updated, and\ndocuments or\
+        \ files it published to a session, each object counted once\nin the window.\
+        \ With ``prior_start_date`` and ``prior_end_date`` the\nresponse also carries\
+        \ the output counts of that window, for the delta.\n\nRaises:\n    HTTPException:\
+        \ 422 for an empty window, one with too many buckets, or\n        a comparison\
+        \ window with only one bound or no length."
       operationId: read_overview_pulse_api_v1_overview_pulse_get
       security:
       - bearerAuth: []
@@ -148,6 +152,30 @@ paths:
           default: day
           title: Granularity
         description: Bucket size, the same as the Usage chart's.
+      - name: prior_start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: 'Start of the window Delivery is compared with (ISO 8601):
+            the Usage card''s previous window.'
+          title: Prior Start Date
+        description: 'Start of the window Delivery is compared with (ISO 8601): the
+          Usage card''s previous window.'
+      - name: prior_end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: End of the comparison window, exclusive (ISO 8601).
+          title: Prior End Date
+        description: End of the comparison window, exclusive (ISO 8601).
       responses:
         '200':
           description: Successful Response
@@ -12640,6 +12668,20 @@ paths:
           description: Filter by tool name (substring match)
           title: Tool Name
         description: Filter by tool name (substring match)
+      - name: tool
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          description: Filter by exact tool name(s); a row matches any of them. The
+            Overview's Fleet activity Work filter links here with its tools.
+          title: Tool
+        description: Filter by exact tool name(s); a row matches any of them. The
+          Overview's Fleet activity Work filter links here with its tools.
       - name: start_date
         in: query
         required: false
@@ -58092,19 +58134,33 @@ components:
             type: integer
           type: array
           title: Activity
-          description: Agent actions that did not fail, per bucket.
+          description: Tool calls that are neither errors nor work, per bucket.
         errors:
           items:
             type: integer
           type: array
           title: Errors
-          description: Agent actions that failed or were refused, per bucket.
+          description: Tool calls that failed or were refused, per bucket.
+        work:
+          items:
+            type: integer
+          type: array
+          title: Work
+          description: Calls of a work tool that ran, per bucket.
         activity_total:
           type: integer
           title: Activity Total
         errors_total:
           type: integer
           title: Errors Total
+        work_total:
+          type: integer
+          title: Work Total
+          default: 0
+        definition:
+          anyOf:
+          - $ref: '#/components/schemas/PulseDefinition'
+          - type: 'null'
       type: object
       required:
       - activity
@@ -58112,7 +58168,40 @@ components:
       - activity_total
       - errors_total
       title: PulseActivity
-      description: 'Agent actions per bucket: ordinary activity and errors or denials.'
+      description: Tool calls per bucket in three disjoint series.
+    PulseDefinition:
+      properties:
+        event_type:
+          type: string
+          title: Event Type
+          description: 'The audit action counted: tool_call.'
+        error_statuses:
+          items:
+            type: string
+          type: array
+          title: Error Statuses
+          description: Statuses counted as errors (failed or refused).
+        ran_statuses:
+          items:
+            type: string
+          type: array
+          title: Ran Statuses
+          description: Statuses of a call that ran.
+        work_tools:
+          items:
+            type: string
+          type: array
+          title: Work Tools
+          description: Tools whose call that ran is counted as work.
+      type: object
+      required:
+      - event_type
+      - error_statuses
+      - ran_statuses
+      - work_tools
+      title: PulseDefinition
+      description: What Fleet activity counts, so a link can ask Audit for the same
+        rows.
     PulseDelivery:
       properties:
         total:
@@ -58154,6 +58243,12 @@ components:
           title: Truncated
           description: A source read stopped at its row cap; totals are a floor.
           default: false
+        prior:
+          anyOf:
+          - $ref: '#/components/schemas/PulseDeliveryCounts'
+          - type: 'null'
+          description: The same counts for the previous window, when one was asked
+            for (prior_start_date and prior_end_date).
       type: object
       required:
       - total
@@ -58164,6 +58259,36 @@ components:
       - buckets
       title: PulseDelivery
       description: Distinct agent outputs in the window.
+    PulseDeliveryCounts:
+      properties:
+        total:
+          type: integer
+          title: Total
+        pull_requests:
+          type: integer
+          title: Pull Requests
+        merge_requests:
+          type: integer
+          title: Merge Requests
+        issues:
+          type: integer
+          title: Issues
+        artifacts:
+          type: integer
+          title: Artifacts
+        truncated:
+          type: boolean
+          title: Truncated
+          default: false
+      type: object
+      required:
+      - total
+      - pull_requests
+      - merge_requests
+      - issues
+      - artifacts
+      title: PulseDeliveryCounts
+      description: Distinct outputs of a window, in total and per kind.
     PulseGovernance:
       properties:
         policy_blocks:

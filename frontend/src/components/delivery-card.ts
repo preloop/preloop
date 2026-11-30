@@ -1,4 +1,4 @@
-import { LitElement, html, nothing, unsafeCSS } from 'lit';
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
@@ -6,17 +6,14 @@ import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { formatRelativeTime } from './relative-time-label';
 import { overviewCardStyles } from './overview-card-styles';
-import {
-  histogramIds,
-  histogramStyles,
-  renderHistogram,
-} from './pulse-histogram';
-import { sparklineStyles } from './sparkline';
+import './pulse-histogram.ts';
+import { periodChangeShort, periodDeltaText } from '../utils/period-delta';
 import {
   outputActionLabel,
   outputKindLabel,
   type OutputKind,
   type OverviewPulse,
+  type PulseDeliveryCounts,
   type PulseOutput,
 } from '../overview-pulse-api';
 
@@ -26,7 +23,7 @@ export const DELIVERY_PREVIEW_ROWS = 5;
 export const NO_OUTPUTS = 'No agent outputs recorded this period.';
 export const NO_SOURCE = 'No delivery source connected';
 
-const KINDS: { kind: OutputKind; key: keyof OverviewPulse['delivery'] }[] = [
+const KINDS: { kind: OutputKind; key: keyof PulseDeliveryCounts }[] = [
   { kind: 'pull_request', key: 'pull_requests' },
   { kind: 'merge_request', key: 'merge_requests' },
   { kind: 'issue', key: 'issues' },
@@ -55,19 +52,53 @@ export class DeliveryCard extends LitElement {
    * so with the way to connect one.
    */
   @property({ type: Boolean }) hasSource = true;
+  /**
+   * The Usage card's range key ("this-month"), for the comparison label:
+   * Delivery compares with the same previous window Usage does.
+   */
+  @property({ type: String }) timeRange = '';
 
   @state() private kind: OutputKind | null = null;
   @state() private expanded = false;
   @state() private open = false;
 
-  private readonly ids = histogramIds('delivery');
-
   static styles = [
     unsafeCSS(consoleStyles),
-    sparklineStyles,
-    histogramStyles,
     overviewCardStyles,
+    css`
+      /* The Usage card's delta: information, not an alarm, so no colour. */
+      .delta,
+      .kind-delta {
+        color: var(--console-meta-color);
+        font-size: 0.8125rem;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .delta {
+        margin-top: var(--sl-spacing-2x-small);
+      }
+
+      .kind-delta {
+        margin-left: 0.3em;
+      }
+    `,
   ];
+
+  /** The previous window's counts, when the response carries them. */
+  private get prior(): PulseDeliveryCounts | null {
+    return this.pulse?.delivery.prior ?? null;
+  }
+
+  /** "▲ 20% vs prior month" under the headline, as on the Usage card. */
+  private renderDelta() {
+    const delivery = this.pulse?.delivery;
+    const prior = this.prior;
+    if (!delivery || !prior) return nothing;
+    const text = periodDeltaText(delivery.total, prior.total, this.timeRange);
+    return text
+      ? html`<div class="delta" data-testid="delivery-delta">${text}</div>`
+      : nothing;
+  }
 
   private toggleKind(kind: OutputKind): void {
     this.kind = this.kind === kind ? null : kind;
@@ -84,18 +115,34 @@ export class DeliveryCard extends LitElement {
     if (!delivery) return nothing;
     const present = KINDS.filter(({ key }) => Number(delivery[key]) > 0);
     if (present.length === 0) return nothing;
+    const prior = this.prior;
     return html`<div class="figures" data-testid="delivery-counts">
       ${present.map(({ kind, key }, index) => {
         const count = Number(delivery[key]);
+        // The same change, against the same window, as the headline; the
+        // "vs prior month" is said once, under the headline.
+        const change = prior
+          ? periodChangeShort(count, Number(prior[key]))
+          : null;
         return html`${index > 0 ? html`<span class="sep">·</span>` : nothing}
-          <button
-            type="button"
-            class="link-button"
-            aria-pressed=${this.kind === kind ? 'true' : 'false'}
-            @click=${() => this.toggleKind(kind)}
-          >
-            ${count.toLocaleString()} ${outputKindLabel(kind, count)}
-          </button>`;
+          <span>
+            <button
+              type="button"
+              class="link-button"
+              aria-pressed=${this.kind === kind ? 'true' : 'false'}
+              @click=${() => this.toggleKind(kind)}
+            >
+              ${count.toLocaleString()} ${outputKindLabel(kind, count)}</button
+            >${
+              change
+                ? html`<span
+                    class="kind-delta"
+                    data-testid="delivery-kind-delta"
+                    >${change}</span
+                  >`
+                : nothing
+            }
+          </span>`;
       })}
     </div>`;
   }
@@ -176,13 +223,21 @@ export class DeliveryCard extends LitElement {
       </div>`;
     }
     if (!delivery) {
-      return html`<sl-skeleton
-          effect="none"
-          style="width: 45%; height: 2.2rem;"
-        ></sl-skeleton>
+      // The headline, its label and delta, and the chart with its axis: the
+      // card's final height, so nothing below it moves when the data lands.
+      return html`<div>
+          <sl-skeleton
+            effect="none"
+            style="width: 45%; height: 2.2rem;"
+          ></sl-skeleton>
+          <sl-skeleton
+            effect="none"
+            style="width: 35%; height: 0.85rem; margin-top: var(--sl-spacing-2x-small);"
+          ></sl-skeleton>
+        </div>
         <sl-skeleton
           effect="none"
-          style="width: 100%; height: 40px;"
+          style="width: 100%; height: var(--overview-chart-height-bare);"
         ></sl-skeleton>`;
     }
     if (delivery.total === 0) {
@@ -204,19 +259,21 @@ export class DeliveryCard extends LitElement {
         <div class="primary-label">
           output${total === 1 ? '' : 's'} · ${this.rangePhrase}
         </div>
+        ${this.renderDelta()}
       </div>
-      ${renderHistogram(
-        `Agent outputs per ${this.pulse?.granularity ?? 'day'} ${this.rangePhrase}`,
-        [
+      <pulse-histogram
+        data-testid="delivery-histogram"
+        .label=${`Agent outputs per ${this.pulse?.granularity ?? 'day'} ${this.rangePhrase}`}
+        .series=${[
           {
             name: 'Outputs',
             values: delivery.buckets,
             color: '--sl-color-primary-500',
-            opacity: 0.85,
           },
-        ],
-        this.ids
-      )}
+        ]}
+        .starts=${this.pulse?.buckets ?? []}
+        .granularity=${this.pulse?.granularity ?? 'day'}
+      ></pulse-histogram>
       ${this.renderCounts()} ${this.renderRows()}
     `;
   }

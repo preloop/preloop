@@ -725,4 +725,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert delivery.down_revision == quota.revision
     guide = script.get_revision("20270108_user_guide_preference")
     assert guide.down_revision == delivery.revision
-    assert script.get_heads() == [guide.revision]
+    tool_call_index = script.get_revision("20270109_audit_tool_call_ts_idx")
+    assert tool_call_index.down_revision == guide.revision
+    assert script.get_heads() == [tool_call_index.revision]

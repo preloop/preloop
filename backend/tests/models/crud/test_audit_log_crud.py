@@ -911,6 +911,27 @@ class TestGroupedStandalonePolicyDecisions:
         assert groups[0]["primary_event"].action == "policy_deny"
         assert groups[0]["primary_event"].resource_id == "delete_repo"
 
+    def test_tool_names_filter_is_exact_and_any_of(
+        self, db_session: Session, test_account
+    ):
+        # The Overview's Work link names its tools: an exact match on any
+        # of them, never a substring of another tool's name.
+        for tool, cid in (
+            ("create_issue", "c-1"),
+            ("create_pull_request", "c-2"),
+            ("create_issue_comment", "c-3"),
+            ("read_file", "c-4"),
+        ):
+            self._log(db_session, test_account, "tool_call", tool, cid, "executed")
+        groups, total = crud_audit_log.get_grouped_by_correlation(
+            db_session,
+            account_id=test_account.id,
+            event_type_filter=["tool_call"],
+            tool_names=["create_issue", "create_pull_request"],
+        )
+        assert total == 2
+        assert sorted(g["correlation_id"] for g in groups) == ["c-1", "c-2"]
+
     def test_standalone_outcome_comes_from_the_decision(
         self, db_session: Session, test_account
     ):
