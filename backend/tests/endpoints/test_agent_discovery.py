@@ -762,3 +762,28 @@ def test_create_rejects_free_form_device_fields(client):
         },
     )
     assert response.status_code == 422
+
+
+def test_ignore_and_restore_write_audit_rows(client, db_session, test_user):
+    """protects=the inline Ignore on Settings > Compliance is audited;
+    fails_when=a status change is unaudited or a no-op logs a row;
+    no_claim=the audit service itself is stubbed.
+    """
+    client.post(REPORTS, json=_report("c" * 64, _candidate("cursor")))
+    candidate_id = client.get(CANDIDATES).json()["items"][0]["id"]
+    target = "preloop.api.endpoints.agent_discovery.log_config_change"
+    with patch(target) as log:
+        url = f"{CANDIDATES}/{candidate_id}"
+        assert client.patch(url, json={"status": "ignored"}).status_code == 200
+        assert client.patch(url, json={"status": "ignored"}).status_code == 200
+        assert client.patch(url, json={"status": "new"}).status_code == 200
+    actions = [call.kwargs["action"] for call in log.call_args_list]
+    assert actions == ["ignored", "restored"]
+    first = log.call_args_list[0].kwargs
+    assert first["config_type"] == "discovered_agent"
+    assert first["old_value"]["status"] == "new"
+    assert first["new_value"] == {
+        "candidate_id": candidate_id,
+        "agent_kind": "cursor",
+        "status": "ignored",
+    }

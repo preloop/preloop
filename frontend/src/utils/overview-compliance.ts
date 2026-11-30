@@ -6,6 +6,8 @@
  * of truth; each check names where its number comes from.
  */
 
+import { complianceSectionHref, type SectionKey } from '../compliance-settings';
+
 export type CheckScope = 'now' | 'period';
 
 /** A measured count, `null` while it loads, `'unavailable'` after a failed read. */
@@ -23,6 +25,8 @@ export interface ComplianceCheck {
   href?: string;
   /** Instead of `href`: an event the host turns into a dialog. */
   action?: 'open-budget-limits';
+  /** The row on Settings > Compliance that sets this check's policy. */
+  section: SectionKey;
 }
 
 export interface BudgetPolicyLike {
@@ -87,6 +91,7 @@ export function buildComplianceChecks(
   const checks: ComplianceCheck[] = [
     {
       id: 'not-onboarded',
+      section: 'onboarding',
       scope: 'now',
       label: 'discovered agents not onboarded',
       one: 'discovered agent not onboarded',
@@ -97,6 +102,7 @@ export function buildComplianceChecks(
   if (inputs.outsideRequiredRunner !== undefined) {
     checks.push({
       id: 'outside-runner',
+      section: 'runner',
       scope: 'now',
       // The available signal for agent approval: a harness the runner
       // policy requires to run under a governed runner, reporting outside one.
@@ -109,14 +115,16 @@ export function buildComplianceChecks(
   checks.push(
     {
       id: 'unapproved-extensions',
+      section: 'extensions',
       scope: 'now',
       label: 'unapproved extensions loaded',
       one: 'unapproved extension loaded',
       value: inputs.unapprovedExtensions,
-      href: '/console/settings/compliance',
+      href: complianceSectionHref('outOfPolicy'),
     },
     {
       id: 'over-hard-budget',
+      section: 'budgets',
       scope: 'now',
       label: 'agents over hard budget',
       one: 'agent over hard budget',
@@ -125,6 +133,7 @@ export function buildComplianceChecks(
     },
     {
       id: 'over-soft-budget',
+      section: 'budgets',
       scope: 'now',
       label: 'agents over soft budget',
       one: 'agent over soft budget',
@@ -133,6 +142,7 @@ export function buildComplianceChecks(
     },
     {
       id: 'redactions',
+      section: 'redaction',
       scope: 'period',
       // Records rewritten by stored-row redaction batches.
       label: 'records redacted',
@@ -142,6 +152,7 @@ export function buildComplianceChecks(
     },
     {
       id: 'policy-blocks',
+      section: 'blocks',
       scope: 'period',
       label: 'policy blocks',
       one: 'policy block',
