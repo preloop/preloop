@@ -954,6 +954,60 @@ describe('AuditView', () => {
     document.body.removeChild(element);
   });
 
+  describe('the exact window and tools of an Overview link', () => {
+    it('asks for the window to the instant and the named tools only', async () => {
+      const before = window.location.pathname + window.location.search;
+      window.history.replaceState(
+        {},
+        '',
+        '/console/audit?event_type=tool_call&outcome=executed' +
+          '&tool=create_issue&tool=create_pull_request' +
+          '&since=2026-11-01T05:00:00.000Z&until=2026-12-01T05:00:00.000Z'
+      );
+      const timelineUrls = () =>
+        fetchStub
+          .getCalls()
+          .map((call) => String(call.args[0]))
+          .filter((url) => url.startsWith('/api/v1/audit-logs/grouped'));
+      const element = document.createElement('audit-view') as AuditView;
+      try {
+        document.body.appendChild(element);
+        await waitUntil(() => !(element as any)._loading, 'did not load');
+        await element.updateComplete;
+
+        const query = new URL(timelineUrls().at(-1)!, 'http://x').searchParams;
+        expect(query.getAll('tool')).to.deep.equal([
+          'create_issue',
+          'create_pull_request',
+        ]);
+        expect(query.get('start_date')).to.equal('2026-11-01T05:00:00.000Z');
+        // Half-open window, inclusive API bound: the last millisecond in it.
+        expect(query.get('end_date')).to.equal('2026-12-01T04:59:59.999Z');
+        // The day inputs show the window's UTC days.
+        expect((element as any)._startDate).to.equal('2026-11-01');
+        expect((element as any)._throughDate).to.equal('2026-12-01');
+        const scope = element.shadowRoot!.querySelector(
+          '[data-testid="audit-linked-scope"]'
+        );
+        expect(scope?.textContent).to.contain('Tools: create_issue');
+
+        // The address keeps the window; editing a day drops it for days.
+        (element as any)._syncFilterLocation();
+        expect(
+          new URLSearchParams(window.location.search).get('since')
+        ).to.equal('2026-11-01T05:00:00.000Z');
+        (element as any)._dropExactWindow();
+        (element as any)._syncFilterLocation();
+        const after = new URLSearchParams(window.location.search);
+        expect(after.has('since')).to.equal(false);
+        expect(after.get('start_date')).to.equal('2026-11-01');
+      } finally {
+        element.remove();
+        window.history.replaceState({}, '', before);
+      }
+    });
+  });
+
   describe('outcome_match from a link', () => {
     it('reads, forwards, keeps and clears "any of these outcomes"', async () => {
       const before = window.location.pathname + window.location.search;

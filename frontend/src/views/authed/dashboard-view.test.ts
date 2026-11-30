@@ -319,10 +319,11 @@ describe('DashboardView', () => {
           outcome: 'failed',
           primary_event: {
             id: 'audit-1',
-            action: 'model_gateway_request',
+            action: 'tool_call',
+            resource_id: 'run_tests',
             status: 'failed',
             timestamp: '2026-03-07T10:00:00Z',
-            details: { requested_model: 'gpt-5.4' },
+            details: { runtime_principal_name: 'Example agent' },
           },
           sub_events: [],
         },
@@ -567,6 +568,36 @@ describe('DashboardView', () => {
             tool_calls_total: auditResponse.total,
             tool_calls_failed: 0,
             exceptions: auditResponse,
+          });
+        }
+
+        if (url.startsWith('/api/v1/overview/pulse')) {
+          const query = new URL(url, 'http://x').searchParams;
+          return json({
+            since: query.get('start_date'),
+            until: query.get('end_date'),
+            granularity: query.get('granularity'),
+            buckets: [query.get('start_date')],
+            activity: {
+              activity: [3],
+              errors: [1],
+              work: [1],
+              activity_total: 3,
+              errors_total: 1,
+              work_total: 1,
+            },
+            delivery: {
+              total: 0,
+              pull_requests: 0,
+              merge_requests: 0,
+              issues: 0,
+              artifacts: 0,
+              buckets: [0],
+              items: [],
+              truncated: false,
+              prior: null,
+            },
+            governance: { policy_blocks: 0, redactions: 0 },
           });
         }
 
@@ -815,6 +846,55 @@ describe('DashboardView', () => {
     expect(urls).not.to.include('/api/v1/auth/api-keys');
   });
 
+  it('paints Fleet activity and Delivery while the fold is still loading', async () => {
+    // The pulse used to start in the deferred wave, after every fold read
+    // had answered; the cards waited on the slowest of them.
+    let releaseSummary = () => {};
+    summaryGate = new Promise<void>((resolve) => {
+      releaseSummary = resolve;
+    });
+    try {
+      const element = await mountDashboard();
+      const card = () =>
+        element.shadowRoot!.querySelector('fleet-activity-card') as
+          (HTMLElement & { pulse: unknown }) | null;
+      await waitUntil(
+        () => card()?.pulse != null,
+        'the pulse waited for the fold'
+      );
+      expect(element['loading'], 'the fold is still held').to.equal(true);
+      const pulses = fetchStub
+        .getCalls()
+        .map((call) => String(call.args[0]))
+        .filter((url) => url.startsWith('/api/v1/overview/pulse'));
+      expect(pulses, 'one pulse request for the window').to.have.length(1);
+      // The same previous window the Usage card compares with.
+      const query = new URL(pulses[0], 'http://x').searchParams;
+      const prior = element['getPriorGatewayWindow']();
+      expect(query.get('prior_start_date')).to.equal(prior.startDate);
+      expect(query.get('prior_end_date')).to.equal(prior.endDate);
+    } finally {
+      releaseSummary();
+    }
+  });
+
+  it('reads the pulse again after a quick switch away and back', async () => {
+    // A then B then A, with B still in flight: the figures for A must come
+    // back, not stay cleared under A's label until the reuse window ends.
+    const element = await mountDashboard();
+    await waitUntil(() => element['pulse'] != null, 'the pulse never landed');
+    const first = element['gatewayTimeRange'];
+    const other = first === 'last-7' ? 'last-30' : 'last-7';
+    element['gatewayTimeRange'] = other;
+    void element['loadPulse'](other);
+    element['gatewayTimeRange'] = first;
+    await element['loadPulse'](first);
+    await waitUntil(
+      () => element['currentPulse'] != null,
+      'the pulse stayed null after switching back'
+    );
+  });
+
   it('opens failures and denials in Audit from the Errors filter', async () => {
     const element = await mountDashboard();
     await waitUntil(
@@ -823,7 +903,12 @@ describe('DashboardView', () => {
     );
     const card = element.shadowRoot!.querySelector(
       'fleet-activity-card'
-    ) as HTMLElement & { filter: string; updateComplete: Promise<unknown> };
+    ) as HTMLElement & {
+      filter: string;
+      pulse: unknown;
+      updateComplete: Promise<unknown>;
+    };
+    await waitUntil(() => card.pulse != null, 'the pulse never landed');
     card.filter = 'errors';
     await card.updateComplete;
     expect((feedOf(element) as any).filter).to.equal('errors');
@@ -832,10 +917,16 @@ describe('DashboardView', () => {
     ) as HTMLAnchorElement;
     const url = new URL(link.getAttribute('href')!, 'http://x');
     expect(url.pathname).to.equal('/console/audit');
+    expect(url.searchParams.getAll('event_type')).to.deep.equal(['tool_call']);
     expect(url.searchParams.getAll('outcome')).to.include('failed');
     expect(url.searchParams.get('outcome_match')).to.equal('any');
-    expect(url.searchParams.get('start_date')).to.match(/^\d{4}-\d{2}-\d{2}$/);
-    expect(fleetHistoryHref('work', null)).to.equal(
+    // The card's own window, to the instant.
+    const pulse = (
+      card as unknown as { pulse: { since: string; until: string } }
+    ).pulse;
+    expect(url.searchParams.get('since')).to.equal(pulse.since);
+    expect(url.searchParams.get('until')).to.equal(pulse.until);
+    expect(fleetHistoryHref('all', null)).to.equal(
       '/console/audit?event_type=tool_call'
     );
   });
@@ -3888,7 +3979,11 @@ describe('DashboardView', () => {
             !url.startsWith('/api/v1/flows/summary') &&
             url !== '/api/v1/flows' &&
             url !== '/api/v1/tools/summary' &&
-            url !== '/api/v1/tools'
+            url !== '/api/v1/tools' &&
+            // Fleet activity, Delivery and Compliance start with the fold
+            // so each paints when its own read lands; they do not hold it.
+            !url.startsWith('/api/v1/overview/pulse') &&
+            !url.startsWith('/api/v1/agents/discovery-')
         );
       const duplicates = foldUrls.filter(
         (url, index) => foldUrls.indexOf(url) !== index

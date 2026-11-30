@@ -227,8 +227,18 @@ export const AUDIT_NEWS_ACTIONS = [
   'runtime_session_created',
   'runtime_session_ended',
 ] as const;
+/** What an `onlyTools` feed reads: the rows Fleet activity counts. */
+export const FLEET_FEED_ACTIONS = ['tool_call'] as const;
 /** How long the feed waits for a host that says it is fetching the users. */
 const HOST_USERS_WAIT_MS = 1500;
+
+/** Tool call outcomes that mean the call ran and did not succeed. */
+const TOOL_FAILED_OUTCOMES = new Set([
+  'failed',
+  'failure',
+  'upstream_error',
+  'error',
+]);
 
 /** What a feed row is, for the Overview's Fleet activity filters. */
 export type FeedCategory = 'signin' | 'error' | 'work' | 'activity';
@@ -290,13 +300,20 @@ export function feedCategory(event: FeedEvent): FeedCategory {
   return 'activity';
 }
 
-/** True when a row belongs in the list under `filter` (sign-ins never do). */
+/**
+ * True when a row belongs in Fleet activity's list under `filter`.
+ *
+ * Fleet activity is the account's tool calls (the Audit page's `tool_call`
+ * rows, which its histogram counts), so only tool rows are listed: a
+ * session starting, a configuration change or a sign-in is on the Audit
+ * page but not in this card's count, and so not in its list either.
+ */
 export function matchesFeedFilter(
   event: FeedEvent,
   filter: FeedFilter
 ): boolean {
+  if (event.kind !== 'tool') return false;
   const category = feedCategory(event);
-  if (category === 'signin') return false;
   if (filter === 'errors') return category === 'error';
   if (filter === 'work') return category === 'work';
   return true;
@@ -693,7 +710,10 @@ export function feedEventFromAuditGroup(
         href,
         openLabel: href ? 'Open session' : undefined,
       };
-      if (normalized === 'require_approval') {
+      if (
+        normalized === 'require_approval' ||
+        normalized === 'pending_approval'
+      ) {
         return {
           ...shape,
           tone: 'warning',
@@ -703,7 +723,9 @@ export function feedEventFromAuditGroup(
           foldKey: `tool:approval:${caller || ''}:${tool}`,
         };
       }
-      if (normalized === 'deny') {
+      // The audit writes a refused call as ``declined`` and its policy
+      // decision as ``deny``; both are the call being blocked.
+      if (normalized === 'deny' || normalized === 'declined') {
         return {
           ...shape,
           tone: 'warning',
@@ -711,7 +733,7 @@ export function feedEventFromAuditGroup(
           foldKey: `tool:deny:${caller || ''}:${tool}`,
         };
       }
-      if (normalized === 'failed') {
+      if (TOOL_FAILED_OUTCOMES.has(normalized)) {
         return {
           ...shape,
           tone: 'danger',
@@ -1385,6 +1407,13 @@ export class ActivityFeed extends LitElement {
   /** Overview trades one bounded speculative slice for one fewer round trip. */
   @property({ type: Boolean }) parallelHistory = false;
   /**
+   * Read and keep tool calls only (Fleet activity). Every audit read asks
+   * for `event_type=tool_call` and other socket events are dropped, so the
+   * fill and the cap count only rows the card can show: a page of session
+   * or sign-in events can no longer fill the rail and leave it empty.
+   */
+  @property({ type: Boolean }) onlyTools = false;
+  /**
    * The account's people, when the host already has them.
    *
    * `null` means nobody handed them over and the feed looks them up itself,
@@ -1964,7 +1993,8 @@ export class ActivityFeed extends LitElement {
     params.set('count_limit', '1');
     if (skip) params.set('skip', String(skip));
     if (since) params.set('start_date', since);
-    for (const action of actions ?? []) params.append('event_type', action);
+    const scope = this.onlyTools ? FLEET_FEED_ACTIONS : (actions ?? []);
+    for (const action of scope) params.append('event_type', action);
     const response = await fetchWithAuth(
       `${REST_API_PREFIX}/audit-logs/grouped?${params}`
     );
@@ -2185,6 +2215,7 @@ export class ActivityFeed extends LitElement {
   ingest(topic: string, message: unknown): void {
     const event = feedEventFromRealtime(topic, message, this.context);
     if (!event || this.seen.has(event.id)) return;
+    if (this.onlyTools && event.kind !== 'tool') return;
     this.seen.add(event.id);
     if (this.preview > 0 && (this.reading || this.openId !== null)) {
       this.held = [event, ...this.held].slice(0, FEED_CAP);

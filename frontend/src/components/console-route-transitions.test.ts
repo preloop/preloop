@@ -280,13 +280,13 @@ const GATEWAY_TRAFFIC = Array.from({ length: 50 }, (_, index) => ({
 }));
 const AUDIT_HISTORY = Array.from({ length: 20 }, (_, index) => ({
   correlation_id: null,
-  outcome: 'created',
+  outcome: 'executed',
   primary_event: {
     id: `hist-${index}`,
     user_id: null,
-    action: 'runtime_session_created',
-    resource_id: `sess-${index}`,
-    status: 'created',
+    action: 'tool_call',
+    resource_id: `read_file_${index}`,
+    status: 'executed',
     details: { runtime_principal_name: 'Hermes' },
     timestamp: new Date(Date.now() - (index + 1) * 3600000).toISOString(),
   },

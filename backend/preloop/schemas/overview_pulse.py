@@ -8,17 +8,36 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+class PulseDefinition(BaseModel):
+    """What Fleet activity counts, so a link can ask Audit for the same rows."""
+
+    event_type: str = Field(description="The audit action counted: tool_call.")
+    error_statuses: list[str] = Field(
+        description="Statuses counted as errors (failed or refused)."
+    )
+    ran_statuses: list[str] = Field(description="Statuses of a call that ran.")
+    work_tools: list[str] = Field(
+        description="Tools whose call that ran is counted as work."
+    )
+
+
 class PulseActivity(BaseModel):
-    """Agent actions per bucket: ordinary activity and errors or denials."""
+    """Tool calls per bucket in three disjoint series."""
 
     activity: list[int] = Field(
-        description="Agent actions that did not fail, per bucket."
+        description="Tool calls that are neither errors nor work, per bucket."
     )
     errors: list[int] = Field(
-        description="Agent actions that failed or were refused, per bucket."
+        description="Tool calls that failed or were refused, per bucket."
+    )
+    work: list[int] = Field(
+        default_factory=list,
+        description="Calls of a work tool that ran, per bucket.",
     )
     activity_total: int
     errors_total: int
+    work_total: int = 0
+    definition: PulseDefinition | None = None
 
 
 class PulseCost(BaseModel):
@@ -113,6 +132,24 @@ class PulseDelivery(BaseModel):
     cost: PulseCost | None = Field(
         default=None, description="Cost per output over every output."
     )
+    prior: PulseDeliveryCounts | None = Field(
+        default=None,
+        description=(
+            "The same counts for the previous window, when one was asked for "
+            "(prior_start_date and prior_end_date)."
+        ),
+    )
+
+
+class PulseDeliveryCounts(BaseModel):
+    """Distinct outputs of a window, in total and per kind."""
+
+    total: int
+    pull_requests: int
+    merge_requests: int
+    issues: int
+    artifacts: int
+    truncated: bool = False
 
 
 class PulseGovernance(BaseModel):

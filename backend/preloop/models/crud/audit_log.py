@@ -731,6 +731,7 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         outcome_filter: Optional[List[str]] = None,
         outcome_match: str = "all",
         tool_name_filter: Optional[str] = None,
+        tool_names: Optional[List[str]] = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         consent_ref: Optional[str] = None,
@@ -762,6 +763,7 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                 outcome in ``outcome_filter`` appears in its chain; ``"any"``
                 keeps it when at least one does ("failed or denied").
             tool_name_filter: Filter by tool name (substring match)
+            tool_names: Keep rows whose tool is exactly one of these
             start_date: Filter by start date
             consent_ref: Exact delegated grant consent reference
             include_last_known_consent: Also match historical consent evidence
@@ -832,6 +834,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             scope_filters.append(AuditLog.timestamp <= end_date)
         if tool_name_filter:
             scope_filters.append(AuditLog.resource_id.ilike(f"%{tool_name_filter}%"))
+        if tool_names:
+            scope_filters.append(AuditLog.resource_id.in_(tool_names))
 
         # The total is counted per part: one count per OR branch, so the
         # plain action branch stays an index-only count.

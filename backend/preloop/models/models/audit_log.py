@@ -55,6 +55,16 @@ class AuditLog(Base):
             "account_id",
             postgresql_where=text("chain_seq IS NULL"),
         ),
+        # The Overview's Fleet activity histogram counts an account's tool
+        # calls per bucket by status and tool. Covering and partial, so a
+        # month reads only that month's tool calls, from the index alone.
+        Index(
+            "ix_audit_log_tool_call_account_ts",
+            "account_id",
+            "timestamp",
+            postgresql_include=["status", "resource_id"],
+            postgresql_where=text("action = 'tool_call'"),
+        ),
         Index(
             "ix_audit_log_account_grant_consent",
             "account_id",

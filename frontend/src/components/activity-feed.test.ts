@@ -672,6 +672,84 @@ describe('activity-feed', () => {
       }
     });
 
+    it('fills a tool-only feed past a page of session and sign-in events', async () => {
+      // Fleet activity lists tool calls. Twenty session and sign-in groups
+      // used to fill the rail before a tool call was read, and the card then
+      // showed "Nothing yet" under a histogram full of calls.
+      localStorage.setItem('accessToken', 'test-token');
+      const original = window.fetch;
+      const urls: string[] = [];
+      const at = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+      const noise = Array.from({ length: 20 }, (_, n) => ({
+        correlation_id: null,
+        outcome: 'success',
+        primary_event: {
+          id: `noise-${n}`,
+          action: n % 2 ? 'authentication' : 'runtime_session_created',
+          status: 'success',
+          timestamp: at(n + 1),
+          details: {},
+        },
+        sub_events: [],
+      }));
+      const tool = {
+        correlation_id: 'c-1',
+        outcome: 'executed',
+        primary_event: {
+          id: 'tool-1',
+          action: 'tool_call',
+          resource_id: 'create_issue',
+          status: 'executed',
+          timestamp: at(30),
+          details: { runtime_principal_name: 'Example agent' },
+        },
+        sub_events: [],
+      };
+      window.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        urls.push(url);
+        if (url.includes('/audit-logs/grouped')) {
+          // The server honours the filter: tool calls only when asked.
+          const groups = url.includes('event_type=tool_call')
+            ? [tool]
+            : [...noise, tool];
+          return new Response(JSON.stringify({ groups, total: groups.length }));
+        }
+        return new Response(JSON.stringify([]));
+      }) as typeof window.fetch;
+      try {
+        const el = await fixture<ActivityFeed>(
+          html`<activity-feed
+            .preview=${6}
+            .parallelHistory=${true}
+            ?onlyTools=${true}
+          ></activity-feed>`
+        );
+        await waitUntil(() => el.previewRows.length > 0, 'no tool row listed');
+        expect(el.previewRows[0].event.id).to.equal('tool-1');
+        const audit = urls.filter((url) => url.includes('/audit-logs/grouped'));
+        expect(audit.length).to.be.greaterThan(0);
+        for (const url of audit) {
+          expect(
+            new URL(url, 'http://x').searchParams.getAll('event_type')
+          ).to.deep.equal(['tool_call']);
+        }
+        // A socket event that is not a tool call is not kept either.
+        el.ingest('audit', {
+          id: 'signin-live',
+          action: 'authentication',
+          status: 'success',
+          timestamp: new Date().toISOString(),
+        });
+        expect(
+          el['events'].some((e: { id: string }) => e.id === 'signin-live')
+        ).to.equal(false);
+      } finally {
+        window.fetch = original;
+        localStorage.removeItem('accessToken');
+      }
+    });
+
     it('never reads the same drowned page twice', async () => {
       // The prod bug of 2026-09-08. A gateway doing thousands of calls a day
       // fills every unfiltered page with traffic the feed drops, and dropping

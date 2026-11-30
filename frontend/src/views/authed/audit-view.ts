@@ -188,6 +188,13 @@ const OUTCOME_OPTIONS = [
 const AUDIT_LIST_ID = 'audit-events';
 const AUDIT_PAGE_SIZES = [25, 50, 100];
 
+/** An ISO instant from the URL, normalised, or '' when it is not one. */
+function validInstant(value: string | null): string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return '';
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? '' : parsed.toISOString();
+}
+
 @customElement('audit-view')
 export class AuditView extends AuthedElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -222,6 +229,19 @@ export class AuditView extends AuthedElement {
    */
   @state() private _outcomeMatchAny = false;
   @state() private _toolNameFilter = '';
+  /**
+   * Exact tools (repeatable `tool` in the URL): the Overview's Work link
+   * names the work tools, which no one substring matches.
+   */
+  @state() private _toolFilters: string[] = [];
+  /**
+   * An exact window (`since` and `until` in the URL, ISO instants), from a
+   * link that has to match a count to the instant, such as the Overview's
+   * Fleet activity. The day inputs show its UTC days; editing either one
+   * drops the exact window for the days.
+   */
+  @state() private _windowSince = '';
+  @state() private _windowUntil = '';
   @state() private _startDate = '';
   @state() private _throughDate = '';
   @state() private _minCost = '';
@@ -483,10 +503,20 @@ export class AuditView extends AuthedElement {
       params.set('outcome_match', 'any');
     }
     if (this._toolNameFilter) params.set('tool_name', this._toolNameFilter);
-    if (this._startDate)
-      params.set('start_date', new Date(this._startDate).toISOString());
-    if (this._throughDate)
-      params.set('end_date', `${this._throughDate}T23:59:59.999999Z`);
+    for (const tool of this._toolFilters) params.append('tool', tool);
+    if (this._windowSince && this._windowUntil) {
+      params.set('start_date', this._windowSince);
+      // The window is half-open; the API's end bound is inclusive.
+      params.set(
+        'end_date',
+        new Date(new Date(this._windowUntil).getTime() - 1).toISOString()
+      );
+    } else {
+      if (this._startDate)
+        params.set('start_date', new Date(this._startDate).toISOString());
+      if (this._throughDate)
+        params.set('end_date', `${this._throughDate}T23:59:59.999999Z`);
+    }
     if (this._minCost) params.set('min_cost', this._minCost);
     if (this._maxCost) params.set('max_cost', this._maxCost);
     return params;
@@ -711,14 +741,28 @@ export class AuditView extends AuthedElement {
     this._outcomeFilters = params.getAll('outcome');
     this._outcomeMatchAny = params.get('outcome_match') === 'any';
     this._toolNameFilter = params.get('tool_name') ?? '';
-    this._startDate = validFilterDate(params.get('start_date'));
-    // URLs use the next midnight, except legacy same-day selections that
-    // stored both dates as the selected day.
-    const endBoundary = validFilterDate(params.get('end_date'));
-    this._throughDate =
-      endBoundary && endBoundary !== this._startDate
-        ? shiftUtcDate(endBoundary, -1)
-        : endBoundary;
+    this._toolFilters = params.getAll('tool').filter(Boolean);
+    const since = validInstant(params.get('since'));
+    const until = validInstant(params.get('until'));
+    if (since && until && since < until) {
+      this._windowSince = since;
+      this._windowUntil = until;
+      this._startDate = since.slice(0, 10);
+      this._throughDate = new Date(new Date(until).getTime() - 1)
+        .toISOString()
+        .slice(0, 10);
+    } else {
+      this._windowSince = '';
+      this._windowUntil = '';
+      this._startDate = validFilterDate(params.get('start_date'));
+      // URLs use the next midnight, except legacy same-day selections that
+      // stored both dates as the selected day.
+      const endBoundary = validFilterDate(params.get('end_date'));
+      this._throughDate =
+        endBoundary && endBoundary !== this._startDate
+          ? shiftUtcDate(endBoundary, -1)
+          : endBoundary;
+    }
     this._minCost = params.get('min_cost') ?? '';
     this._maxCost = params.get('max_cost') ?? '';
     // A linked page of the timeline opens on that page, at that size.
@@ -772,8 +816,14 @@ export class AuditView extends AuthedElement {
       outcome: this._outcomeFilters,
       outcome_match: this._outcomeMatchAny ? 'any' : null,
       tool_name: this._toolNameFilter,
-      start_date: this._startDate,
-      end_date: this._throughDate ? shiftUtcDate(this._throughDate, 1) : null,
+      tool: this._toolFilters,
+      since: this._windowSince || null,
+      until: this._windowUntil || null,
+      start_date: this._windowSince ? null : this._startDate,
+      end_date:
+        !this._windowSince && this._throughDate
+          ? shiftUtcDate(this._throughDate, 1)
+          : null,
       min_cost: this._minCost,
       max_cost: this._maxCost,
     });
@@ -812,6 +862,8 @@ export class AuditView extends AuthedElement {
       this._eventTypeFilters.length ||
       this._outcomeFilters.length ||
       this._toolNameFilter ||
+      this._toolFilters.length ||
+      this._windowSince ||
       this._startDate ||
       this._throughDate ||
       this._minCost ||
@@ -825,6 +877,9 @@ export class AuditView extends AuthedElement {
     this._outcomeFilters = [];
     this._outcomeMatchAny = false;
     this._toolNameFilter = '';
+    this._toolFilters = [];
+    this._windowSince = '';
+    this._windowUntil = '';
     this._startDate = '';
     this._throughDate = '';
     this._minCost = '';
@@ -1637,7 +1692,7 @@ export class AuditView extends AuthedElement {
                       ? html`<audit-integrity-strip></audit-integrity-strip>`
                       : nothing
                   }
-                  ${this._renderFilterBar()}
+                  ${this._renderFilterBar()} ${this._renderLinkedScope()}
                   ${
                     this._loading
                       ? html`<div class="loading">
@@ -1771,6 +1826,62 @@ export class AuditView extends AuthedElement {
     return match ? match[1] : null;
   }
 
+  /** The days in the inputs replace the exact window they were showing. */
+  private _dropExactWindow(): void {
+    this._windowSince = '';
+    this._windowUntil = '';
+  }
+
+  /**
+   * The filters a link set that the bar has no control for: the exact
+   * window and the exact tools. Each is a removable tag, so the page says
+   * what it is narrowed to.
+   */
+  private _renderLinkedScope() {
+    if (!this._windowSince && this._toolFilters.length === 0) return nothing;
+    const when = (iso: string) =>
+      new Date(iso).toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    return html`<div class="linked-scope" data-testid="audit-linked-scope">
+      ${
+        this._windowSince
+          ? html`<sl-tag
+              size="small"
+              removable
+              data-testid="audit-window-tag"
+              @sl-remove=${() => {
+                this._dropExactWindow();
+                this._startDate = '';
+                this._throughDate = '';
+                this._applyFilters();
+              }}
+              >From ${when(this._windowSince)} to
+              ${when(this._windowUntil)}</sl-tag
+            >`
+          : nothing
+      }
+      ${
+        this._toolFilters.length
+          ? html`<sl-tag
+              size="small"
+              removable
+              data-testid="audit-tools-tag"
+              title=${this._toolFilters.join(', ')}
+              @sl-remove=${() => {
+                this._toolFilters = [];
+                this._applyFilters();
+              }}
+              >Tools: ${this._toolFilters.join(', ')}</sl-tag
+            >`
+          : nothing
+      }
+    </div>`;
+  }
+
   private _renderFilterBar() {
     return html`
       <div class="filter-bar">
@@ -1855,6 +1966,7 @@ export class AuditView extends AuthedElement {
           .value=${this._startDate}
           @sl-change=${(e: Event) => {
             this._startDate = (e.target as HTMLInputElement).value;
+            this._dropExactWindow();
             this._applyFilters();
           }}
         ></sl-input>
@@ -1866,6 +1978,7 @@ export class AuditView extends AuthedElement {
           .value=${this._throughDate}
           @sl-change=${(e: Event) => {
             this._throughDate = (e.target as HTMLInputElement).value;
+            this._dropExactWindow();
             this._applyFilters();
           }}
         ></sl-input>
@@ -2387,6 +2500,23 @@ export class AuditView extends AuthedElement {
       /* ── Filter bar ────────────────────────── */
       /* Seven controls on one line at 1440: a proportional grid keeps
          "Max $" out of a second row, and the fields keep their order. */
+      .linked-scope {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        margin-top: var(--sl-spacing-x-small);
+      }
+
+      .linked-scope sl-tag::part(base) {
+        max-width: 100%;
+      }
+
+      .linked-scope sl-tag::part(content) {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
       .filter-bar {
         display: grid;
         grid-template-columns:

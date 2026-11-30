@@ -18,6 +18,15 @@ export interface OverviewLoad {
   close(): void;
 }
 
+/** Overview reads no stream serves; they go straight to the network. */
+export const STREAM_BYPASS = [
+  'cost/timeseries',
+  'audit-logs/grouped',
+  'overview/pulse',
+  'agents/discovery-extensions/state-counts',
+  'agents/discovery-candidates',
+];
+
 let active: OverviewLoad | null = null;
 let shell: OverviewLoad | null = null;
 
@@ -49,8 +58,11 @@ export function readOverviewInput(
   if (parsed.origin !== window.location.origin) return null;
   const path = parsed.pathname.replace(REST_API_PREFIX + '/', '');
   if (path === 'features' && !shell) beginOverviewShell();
-  // These independent reads start immediately beside the bootstrap stream.
-  if (['cost/timeseries', 'audit-logs/grouped'].includes(path)) return null;
+  // These independent reads start immediately beside the bootstrap stream:
+  // neither stream serves them, so waiting for a stream's manifest only to
+  // learn that held them for nothing (the Fleet activity, Delivery and
+  // Compliance cards sat behind the whole shell).
+  if (STREAM_BYPASS.includes(path)) return null;
   const currentShell = shell;
   const currentLoad = active;
   if (!currentShell && !currentLoad) return null;

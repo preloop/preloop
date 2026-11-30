@@ -3,12 +3,14 @@
 Every read is scoped to one account and one half-open UTC window
 ``[since, until)`` and is served by an existing index:
 
-* Activity and errors per bucket: ``ix_audit_log_account_action_status_ts_ip``
-  (account, action, status, timestamp) over the agent actions below. The
-  query has no status predicate, so the planner uses the index's leading
-  (account, action) columns and filters the timestamp. Console sign-ins and
-  configuration changes are not agent activity and are not read.
-* Policy blocks and redactions: the same index, actions ``policy_deny`` and
+* Fleet activity per bucket: the partial covering index
+  ``ix_audit_log_tool_call_account_ts`` (account, timestamp) INCLUDE (status,
+  resource_id) WHERE action = 'tool_call'. A window is one index range read
+  from the index alone. Fleet activity is the account's tool calls, the
+  Audit page's ``tool_call`` rows: model gateway calls are the Usage card's,
+  and console sign-ins and configuration changes are people, not the fleet.
+* Policy blocks and redactions: ``ix_audit_log_account_action_status_ts_ip``,
+  actions ``policy_deny`` and
   ``redaction_applied`` (one row per stored-row redaction batch; its
   ``details.changed`` is the number of records the batch rewrote).
 * Agent outputs from classified tool calls: the partial
@@ -62,23 +64,28 @@ SOURCE_ROW_LIMIT = 2000
 #: Most output rows returned for the drill-down.
 ITEM_LIMIT = 30
 
-#: Audit actions that are something an agent did. Console sign-ins,
-#: configuration changes and role changes are people using the console.
-AGENT_ACTIONS = (
-    "tool_call",
-    "model_gateway_request",
-    "policy_deny",
-    "policy_require_approval",
-)
-#: Statuses under which an agent action failed or was refused.
-ERROR_STATUSES = (
-    "failed",
-    "failure",
-    "error",
-    "upstream_error",
-    "budget_denied",
-    "deny",
-    "denied",
+#: The audit action Fleet activity counts: one row per governed tool call,
+#: one row of the Audit page's timeline.
+TOOL_CALL_ACTION = "tool_call"
+#: Tool call statuses that mean the call failed or was refused: what the
+#: audit writes for a governed call (``failed``, ``upstream_error``, and
+#: ``declined`` for a call a policy or an approver refused). Each is an
+#: outcome the Audit page filters by, so its Errors link is the same set.
+ERROR_STATUSES = ("failed", "upstream_error", "declined")
+#: The status of a call that ran.
+RAN_STATUSES = ("executed",)
+#: Tools whose successful call hands over an object: a pull or merge request,
+#: an issue, or a published file. A call of one that ran is "work".
+WORK_TOOLS = (
+    "create_pull_request",
+    "create_merge_request",
+    "merge_pull_request",
+    "merge_merge_request",
+    "update_pull_request",
+    "update_merge_request",
+    "create_issue",
+    "update_issue",
+    "deposit_artifact",
 )
 POLICY_BLOCK_ACTION = "policy_deny"
 REDACTION_ACTION = ACTION_REDACTION_APPLIED
@@ -144,11 +151,18 @@ class Window:
         return self.until.replace(tzinfo=UTC)
 
     def index(self, at: datetime) -> Optional[int]:
-        """Bucket of ``at``, or None when it falls outside the window."""
+        """Bucket of ``at``, or None when it falls outside the window.
+
+        ``at`` may be a bucket start from ``date_trunc``: the first bucket
+        starts before ``since`` when the window starts mid-bucket (a local
+        midnight is mid-day in UTC), and its rows are still in the window.
+        """
         at = naive_utc(at)
-        if at < self.since or at >= self.until or not self.starts:
+        if at >= self.until or not self.starts:
             return None
         start = _floor(at, self.granularity)
+        if start < self.starts[0]:
+            return None
         lo, hi = 0, len(self.starts) - 1
         while lo <= hi:
             mid = (lo + hi) // 2
@@ -158,8 +172,7 @@ class Window:
                 lo = mid + 1
             else:
                 hi = mid - 1
-        # ``since`` is mid-bucket: the first bucket holds it.
-        return 0 if start < self.starts[0] else None
+        return None
 
 
 def resolve_window(
@@ -193,16 +206,17 @@ def resolve_window(
 
 @dataclass
 class ActivityCounts:
-    """Agent actions per bucket, split into ordinary activity and errors."""
+    """Tool calls per bucket in three disjoint series."""
 
     activity: list[int]
     errors: list[int]
+    work: list[int]
 
 
 def activity_buckets(
     db: Session, *, account_id: uuid.UUID, window: Window
 ) -> ActivityCounts:
-    """Count agent actions and their failures and refusals per bucket.
+    """Count the account's tool calls per bucket: work, errors and the rest.
 
     Args:
         db: Request database session.
@@ -210,21 +224,25 @@ def activity_buckets(
         window: Resolved window.
 
     Returns:
-        Two series as long as the window: actions that did not fail, and
-        actions that failed or were refused. The two are disjoint.
+        Three series as long as the window, disjoint and adding up to every
+        tool call: calls that failed or were refused (``ERROR_STATUSES``),
+        calls of a ``WORK_TOOLS`` tool that ran (``RAN_STATUSES``), and every
+        other call.
     """
     a = models.AuditLog
     bucket = func.date_trunc(window.granularity, a.timestamp).label("bucket")
-    failed = (a.action == POLICY_BLOCK_ACTION) | a.status.in_(ERROR_STATUSES)
+    failed = a.status.in_(ERROR_STATUSES)
+    work = a.status.in_(RAN_STATUSES) & a.resource_id.in_(WORK_TOOLS)
     rows = db.execute(
         select(
             bucket,
             func.count().label("total"),
             func.count().filter(failed).label("errors"),
+            func.count().filter(work).label("work"),
         )
         .where(
             a.account_id == account_id,
-            a.action.in_(AGENT_ACTIONS),
+            a.action == TOOL_CALL_ACTION,
             a.timestamp >= window.since,
             a.timestamp < window.until,
         )
@@ -232,13 +250,117 @@ def activity_buckets(
     ).all()
     activity = [0] * len(window.starts)
     errors = [0] * len(window.starts)
+    works = [0] * len(window.starts)
     for row in rows:
         index = window.index(row.bucket)
         if index is None:
             continue
         errors[index] += int(row.errors)
-        activity[index] += int(row.total) - int(row.errors)
-    return ActivityCounts(activity=activity, errors=errors)
+        works[index] += int(row.work)
+        activity[index] += int(row.total) - int(row.errors) - int(row.work)
+    # A call held for approval keeps ``pending_approval`` on its own row;
+    # what became of it is on its approval chain. Audit lists the call by
+    # that outcome, so it is counted by it too.
+    for at, outcome, tool in _held_call_outcomes(
+        db, account_id=account_id, window=window
+    ):
+        index = window.index(at)
+        if index is None:
+            continue
+        if outcome in ERROR_STATUSES:
+            activity[index] -= 1
+            errors[index] += 1
+        elif outcome in RAN_STATUSES and tool in WORK_TOOLS:
+            activity[index] -= 1
+            works[index] += 1
+    return ActivityCounts(activity=activity, errors=errors, work=works)
+
+
+#: Status of a tool call waiting on an approver.
+HELD_STATUS = "pending_approval"
+#: Approval chain rows that say what became of a held call.
+_APPROVAL_RESULT_ACTIONS = ("approval_tool_executed", "approval_denied")
+
+
+def _held_call_outcomes(
+    db: Session, *, account_id: uuid.UUID, window: Window
+) -> list[tuple[datetime, Optional[str], Optional[str]]]:
+    """What became of each held tool call in the window, as Audit says it.
+
+    Mirrors the grouped timeline: the chain is the rows sharing the call's
+    ``correlation_id``, plus the rows naming an ``approval_id`` created in
+    that chain. The last ``approval_tool_executed`` status is the outcome
+    (``executed``, ``failed`` or ``upstream_error``); without one, an
+    ``approval_denied`` makes it ``declined``; otherwise it is still held.
+
+    Args:
+        db: Request database session.
+        account_id: Selected account.
+        window: Resolved window.
+
+    Returns:
+        ``(timestamp, outcome or None, tool)`` per held call.
+    """
+    a = models.AuditLog
+    cid = a.details["correlation_id"].astext
+    held = db.execute(
+        select(a.timestamp, a.resource_id, cid.label("cid")).where(
+            a.account_id == account_id,
+            a.action == TOOL_CALL_ACTION,
+            a.status == HELD_STATUS,
+            a.timestamp >= window.since,
+            a.timestamp < window.until,
+        )
+    ).all()
+    cids = {row.cid for row in held if row.cid}
+    if not cids:
+        return [(row.timestamp, None, row.resource_id) for row in held]
+    approval = a.details["approval_id"].astext
+    chain = db.execute(
+        select(a.action, a.status, a.timestamp, cid.label("cid"), approval.label("aid"))
+        .where(
+            a.account_id == account_id,
+            a.action.in_(("approval_created", *_APPROVAL_RESULT_ACTIONS)),
+            cid.in_(cids),
+        )
+        .order_by(a.timestamp)
+    ).all()
+    by_approval = {
+        r.aid: r.cid for r in chain if r.action == "approval_created" and r.aid
+    }
+    linked = []
+    if by_approval:
+        linked = db.execute(
+            select(a.action, a.status, a.timestamp, approval.label("aid"))
+            .where(
+                a.account_id == account_id,
+                a.action.in_(_APPROVAL_RESULT_ACTIONS),
+                approval.in_(list(by_approval)),
+            )
+            .order_by(a.timestamp)
+        ).all()
+    results: dict[str, list[tuple[datetime, str, str]]] = {}
+    for r in chain:
+        if r.action in _APPROVAL_RESULT_ACTIONS:
+            results.setdefault(r.cid, []).append((r.timestamp, r.action, r.status))
+    for r in linked:
+        key = by_approval.get(r.aid)
+        if key:
+            results.setdefault(key, []).append((r.timestamp, r.action, r.status))
+    outcomes = []
+    for row in held:
+        steps = sorted(set(results.get(row.cid, [])))
+        executed = [
+            status for _, action, status in steps if action == "approval_tool_executed"
+        ]
+        if executed:
+            outcome: Optional[str] = executed[-1]
+        elif any(action == "approval_denied" for _, action, _ in steps):
+            outcome = "declined"
+        else:
+            outcome = None
+        outcomes.append((row.timestamp, outcome, row.resource_id))
+    return outcomes
 
 
 @dataclass
@@ -785,8 +907,12 @@ def aware(value: datetime) -> datetime:
 __all__ = [
     "BUILTIN_KINDS",
     "Cost",
+    "ERROR_STATUSES",
     "ITEM_LIMIT",
     "MAX_BUCKETS",
+    "RAN_STATUSES",
+    "TOOL_CALL_ACTION",
+    "WORK_TOOLS",
     "ActivityCounts",
     "Delivery",
     "GovernanceCounts",
