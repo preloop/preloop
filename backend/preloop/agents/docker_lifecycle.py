@@ -236,8 +236,6 @@ async def remove_finished_containers(
                             continue
                 else:
                     flow_id, status, ended, artifact_failure = lifecycle
-                    if artifact_failure:
-                        continue
                     if str(flow_id) != labels[FLOW_LABEL]:
                         continue
                     if status not in crud_flow_execution.TERMINAL_EXECUTION_STATUSES:
@@ -252,6 +250,10 @@ async def remove_finished_containers(
                             seconds=retention
                         ) > datetime.now(timezone.utc):
                             continue
+                    elif artifact_failure:
+                        # The source may contain the only copy of a successful
+                        # run's artifacts. An operator can recover it in place.
+                        continue
                     if info["State"]["Status"] not in {"dead", "exited", "created"}:
                         await container.stop()
                     await _store_terminal_logs(container, db, owner)

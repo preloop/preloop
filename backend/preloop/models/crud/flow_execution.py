@@ -5566,10 +5566,14 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         return bool(count)
 
     def get_queued_reason(self, db: Session, *, execution_id: Any) -> Optional[str]:
-        """Why this execution has not been admitted yet, or None."""
+        """Return a queue reason only while the execution still awaits admission."""
         return (
             db.query(FlowExecution.queued_reason)
-            .filter(FlowExecution.id == execution_id)
+            .filter(
+                FlowExecution.id == execution_id,
+                FlowExecution.status == "PENDING",
+                FlowExecution.stop_requested_at.is_(None),
+            )
             .scalar()
         )
 

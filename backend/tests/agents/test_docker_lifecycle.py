@@ -104,15 +104,17 @@ async def test_reclaim_finds_runtime_after_worker_exit(state: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "status,age,instance,expect_removal",
+    "status,age,instance,artifact_failure,expect_removal",
     [
-        ("RUNNING", 48, "fixture", False),
-        ("FAILED", 23, "fixture", False),
-        ("FAILED", 24, "fixture", True),
-        ("SUCCEEDED", 0, "fixture", True),
-        (None, 48, "fixture", True),
-        (None, 48, "other", False),
-        (None, 48, None, False),
+        ("RUNNING", 48, "fixture", False, False),
+        ("FAILED", 23, "fixture", False, False),
+        ("FAILED", 24, "fixture", False, True),
+        ("FAILED", 24, "fixture", True, True),
+        ("SUCCEEDED", 0, "fixture", False, True),
+        ("SUCCEEDED", 48, "fixture", True, False),
+        (None, 48, "fixture", False, True),
+        (None, 48, "other", False, False),
+        (None, 48, None, False, False),
     ],
 )
 async def test_sweep_respects_ownership_and_failed_retention(
@@ -121,6 +123,7 @@ async def test_sweep_respects_ownership_and_failed_retention(
     status: str | None,
     age: int,
     instance: str | None,
+    artifact_failure: bool,
     expect_removal: bool,
 ) -> None:
     docker, container, foreign = AsyncMock(), AsyncMock(), AsyncMock()
@@ -148,7 +151,9 @@ async def test_sweep_respects_ownership_and_failed_retention(
     monkeypatch.setattr(
         crud_flow_execution,
         "container_lifetime",
-        lambda *args, **kwargs: (flow, status, ended, False) if status else None,
+        lambda *args, **kwargs: (
+            (flow, status, ended, artifact_failure) if status else None
+        ),
     )
     await lifecycle.remove_finished_containers(docker, db=db_session)
     assert container.delete.await_count == int(expect_removal)

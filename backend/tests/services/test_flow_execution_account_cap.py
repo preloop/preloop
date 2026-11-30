@@ -211,6 +211,41 @@ class TestClaimRespectsTheAccountCap:
             == QUEUED_REASON_ACCOUNT_CAP
         )
 
+    @pytest.mark.asyncio
+    async def test_stopped_cap_queued_execution_ends_local_retry(
+        self, db_session: Session, two_accounts: dict
+    ) -> None:
+        """A terminal row with an old queue reason cannot request another retry."""
+        from preloop.services.flow_execution_runner import claim_and_run_execution
+
+        account = next(iter(two_accounts))
+        first, queued, _ = two_accounts[account]
+        for execution in (first, queued):
+            crud_flow_execution.claim_execution(
+                db_session,
+                execution_id=execution.id,
+                worker_id="worker-a",
+                stale_after_seconds=120,
+                account_cap=1,
+            )
+        assert (
+            crud_flow_execution.get_queued_reason(db_session, execution_id=queued.id)
+            == QUEUED_REASON_ACCOUNT_CAP
+        )
+        assert crud_flow_execution.mark_stopped(
+            db_session,
+            execution_id=queued.id,
+            error_message="Stopped while queued",
+            confirm_if_never_launched=True,
+        )
+        result = await claim_and_run_execution(
+            str(queued.id),
+            session_factory=lambda: Session(
+                bind=db_session.connection(), join_transaction_mode="create_savepoint"
+            ),
+        )
+        assert result["status"] == "skipped"
+
     def test_capped_execution_is_claimed_once_a_slot_frees(
         self, db_session: Session, two_accounts
     ):

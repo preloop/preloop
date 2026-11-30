@@ -125,6 +125,9 @@ Docker workers sharing a database and daemon coordinate cold pulls by daemon ID 
 
 After capturing the result and logs, a successful execution removes its stopped Docker agents. Failed agents remain available for `AGENT_FAILED_CONTAINER_RETENTION_SECONDS` (default `86400`). The worker sweeps its daemon on each reclaim pass. An installation label identifies orphaned agents after their database row disappears. Named workspace volumes have a separate lifecycle. Kubernetes Jobs retain `AGENT_JOB_TTL_SECONDS` (default `3600`), and the TTL controller removes their dependent pods.
 
+If a successful run records an artifact capture, storage, quota or checkpoint upload failure, its stopped container remains available until an operator recovers the missing data. Some harnesses keep the only copy in the container's writable layer. On the worker's Docker host, find the source with `docker ps -a --filter label=preloop.execution_id=<execution-id> --filter label=preloop.agent_type --filter label=preloop.flow_id`. Copy the required files from `/workspace` with `docker cp` and save the container logs in access-controlled storage. Verify the recovered files and transcript before removing that container by ID with `docker rm`. Failed and timed-out runs still expire at the configured retention limit even when artifact transfer failed. The sweep writes their Docker transcript before removal.
+
+
 ## Agent launch payload (container environment)
 
 Custom agent images and private runners must not assume the rendered prompt
