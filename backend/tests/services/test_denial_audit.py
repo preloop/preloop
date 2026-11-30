@@ -212,6 +212,37 @@ def test_denied_shell_calls_are_individual_agent_events(
     )
 
 
+@pytest.mark.parametrize(
+    ("reason", "status"),
+    [
+        ("approval_pending", "pending_approval"),
+        ("approval_expired", "expired"),
+        ("approval_denied", "declined"),
+    ],
+)
+def test_shell_approval_outcome(
+    db_session: Session, test_user: models.User, reason: str, status: str
+) -> None:
+    """A refused native hook response may mean parked, expired or declined."""
+    write_denial(
+        db_session,
+        account_id=test_user.account_id,
+        principal_id=uuid4(),
+        principal_type="managed_agent",
+        action="agent_permission_denied",
+        target="Bash",
+        reason_code=reason,
+        command="echo example",
+    )
+    row = db_session.scalars(
+        select(models.AuditLog).where(
+            models.AuditLog.account_id == test_user.account_id,
+            models.AuditLog.action == "tool_call",
+        )
+    ).one()
+    assert row.status == status
+
+
 def test_denied_shell_command_preview_is_bounded(
     db_session: Session, test_user: models.User
 ) -> None:

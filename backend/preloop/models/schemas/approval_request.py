@@ -83,9 +83,13 @@ def public_event_detail(event_type: str, detail: str) -> str:
 
 
 def classify_approval_risk(
-    tool_name: Optional[str], tool_args: Optional[Dict[str, Any]] = None
+    tool_name: Optional[str],
+    tool_args: Optional[Dict[str, Any]] = None,
+    rule_context: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Return `low` or `danger`. Unknown tools fail closed as danger."""
+    """Describe an unmatched hook escalation as unassessed on all surfaces."""
+    if (rule_context or {}).get("source") == "agent_permission_hook":
+        return "unassessed"
     name = (tool_name or "").lower()
     args = tool_args if isinstance(tool_args, dict) else {}
     command = str(args.get("command") or args.get("cmd") or "").lower()
@@ -299,11 +303,8 @@ class ApprovalRequestResponse(ApprovalRequestBase):
 
     @computed_field
     def risk_level(self) -> str:
-        """danger for destructive/spend tools, otherwise low.
-
-        Unknown is treated as danger so notification actions stay fail-closed.
-        """
-        return classify_approval_risk(self.tool_name, self.tool_args)
+        """Display risk for the request, including unassessed hook escalations."""
+        return classify_approval_risk(self.tool_name, self.tool_args, self.rule_context)
 
     @computed_field
     def was_bypassed(self) -> bool:

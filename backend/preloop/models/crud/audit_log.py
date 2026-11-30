@@ -1173,8 +1173,10 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                 # the "allow" that let it run: the decision is still in the
                 # chain (and matched by an "allow" filter), but the row has to
                 # say what happened. Otherwise a failure reads "allow".
-                if event.action == "tool_call" and event.status in (
-                    _FAILED_TOOL_CALL_STATUSES
+                if event.action == "tool_call" and (
+                    event.status in _FAILED_TOOL_CALL_STATUSES
+                    or event.status == "cancelled"
+                    or (outcome == "allow" and event.status in ("denied", "declined"))
                 ):
                     outcome = event.status
 

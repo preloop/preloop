@@ -1819,6 +1819,7 @@ async def evaluate_policy_async(
     resolve_tool_configuration: bool = True,
     record: bool = True,
     record_denials: bool = True,
+    record_unmatched_allow: bool = True,
     trace: Optional[list[dict[str, Any]]] = None,
     defer_note_scope: bool = False,
     tool_source: Optional[str] = None,
@@ -2060,7 +2061,11 @@ async def evaluate_policy_async(
                 workflow=workflow,
             )
 
-        if record:
+        # A host permission hook may still escalate an unmatched call or
+        # hand it to the MCP gateway for its own decision.
+        if record and (
+            decision.action != "allow" or decision.matched or record_unmatched_allow
+        ):
             _log_policy_decision_async(
                 account_id=account_id,
                 tool_name=tool_name,

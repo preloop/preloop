@@ -1843,7 +1843,7 @@ export class LandingView extends LitElement {
                               prerequisites: [],
                               setup_instructions:
                                 'Install the CLI to onboard existing agents or connect them manually.',
-                              code: `${cliInstallCommand()}\n\npreloop login\n\npreloop agents discover`,
+                              code: `${cliInstallCommand()}\n\npreloop login\n\npreloop agents onboard`,
                             },
                           ]}
                           defaultTab="cli"

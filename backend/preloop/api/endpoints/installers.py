@@ -1,6 +1,9 @@
 """Public installers pinned to the instance's CLI compatibility contract."""
 
 import logging
+import os
+import re
+import shlex
 from importlib.resources import files
 from urllib.parse import quote
 
@@ -77,4 +80,19 @@ def get_installer(
     content = render_installer(
         name, template.read_text(encoding="utf-8"), MAX_CLIENT_VERSION
     )
+    if script == "cli":
+        instance_url = (os.getenv("PRELOOP_URL") or str(request.base_url)).rstrip("/")
+        # Include only a public HTTP origin and optional deployment prefix.
+        # Neither credentials nor query parameters belong in a public download.
+        if not re.fullmatch(
+            r"https?://(?:[A-Za-z0-9._-]+|\[[0-9a-fA-F:]+\])"
+            r"(?::[0-9]+)?(?:/[A-Za-z0-9._~/%-]*)?",
+            instance_url,
+        ):
+            raise HTTPException(400, "Invalid instance URL")
+        content = content.replace(
+            "installer_instance_url=''",
+            f"installer_instance_url={shlex.quote(instance_url)}",
+            1,
+        )
     return PlainTextResponse(content, headers=headers)

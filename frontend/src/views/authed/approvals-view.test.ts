@@ -174,6 +174,29 @@ describe('ApprovalsView', () => {
     return element;
   }
 
+  it('refreshes missed requests without a socket event and stops on disconnect', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['setInterval', 'clearInterval'],
+    });
+    try {
+      const requests: unknown[] = [];
+      const element = await renderList(requests);
+      requests.push(baseRequest({ id: 'missed' }));
+      await clock.tickAsync(15000);
+      await waitUntil(() =>
+        (element as any).approvalRequests.some(
+          (row: { id: string }) => row.id === 'missed'
+        )
+      );
+      element.remove();
+      const calls = fetchStub.callCount;
+      await clock.tickAsync(30000);
+      expect(fetchStub.callCount).to.equal(calls);
+    } finally {
+      clock.restore();
+    }
+  });
+
   it('lists always-allowed runner flows and revokes one', async () => {
     flowGrants = [
       {

@@ -572,6 +572,8 @@ async def apply_native_access_rules(
         },
         account_id,
         record_denials=False,
+        record_unmatched_allow=record_unapplied_approval_as_allow
+        and (mcp_identity is None or mcp_identity[0] != "preloop"),
         tool_configuration_id=config.id if config is not None else None,
         tool_source=tool_source,
         native_check_tool_source=(

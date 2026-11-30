@@ -468,6 +468,14 @@ describe('activity-feed', () => {
           )
         );
       expect(shape('failed')?.text).to.equal('Claude Code failed to run Bash');
+      for (const status of ['denied', 'refused', 'declined']) {
+        expect(shape(status)?.text).to.equal(
+          'Claude Code was blocked from Bash'
+        );
+      }
+      expect(shape('expired')?.text).to.equal(
+        'Claude Code’s call to Bash expired'
+      );
       expect(shape('deny')?.text).to.equal('Claude Code was blocked from Bash');
       expect(shape('require_approval')?.text).to.equal(
         'Claude Code needs approval for Bash'

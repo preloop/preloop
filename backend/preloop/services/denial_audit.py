@@ -155,7 +155,11 @@ def write_denial(
             action="tool_call",
             resource_type="tool",
             resource_id=target,
-            status="denied",
+            status={
+                "approval_pending": "pending_approval",
+                "approval_expired": "expired",
+                "approval_denied": "declined",
+            }.get(reason_code, "denied"),
             details={
                 "tool_name": target,
                 "tool_args": arguments,

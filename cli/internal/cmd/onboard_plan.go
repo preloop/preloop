@@ -9,8 +9,10 @@ package cmd
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/api"
@@ -691,9 +693,18 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 		plan.ManualFile = "requested with --manual"
 	}
 	if state.blocked != nil {
-		plan.Blocked = state.blocked.Error()
+		plan.Blocked = onboardingPlanReason(state.blocked)
 	}
 	return plan
+}
+
+// onboardingPlanReason keeps filesystem diagnostics out of the review.
+func onboardingPlanReason(err error) string {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return "the local configuration could not be accessed"
+	}
+	return firstErrorLine(err)
 }
 
 // planOnboarding works out the plan for every agent given. It reads local
@@ -711,7 +722,7 @@ func planOnboarding(
 	for _, agent := range agents {
 		state, err := planManagedEnrollment(client, baseURL, normalizeDiscoveredAgent(agent), opts, input, output)
 		if err != nil {
-			plan.Skipped = append(plan.Skipped, skippedAgent{Name: resolveAgentDisplayName(agent), Reason: firstErrorLine(err)})
+			plan.Skipped = append(plan.Skipped, skippedAgent{Name: resolveAgentDisplayName(agent), Reason: onboardingPlanReason(err)})
 			continue
 		}
 		plan.Agents = append(plan.Agents, describeEnrollmentPlan(state))

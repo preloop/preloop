@@ -1040,75 +1040,30 @@ async def require_approval(
                     if parked_payload is not None:
                         return (False, parked_payload)
 
-                # Send initial notification via Context (FastMCP streaming)
+                from fastmcp.server.dependencies import get_context
+
+                from preloop.services.ask_user_inband import approval_console_url
+
+                if ctx is None:
+                    # Result-policy gates run outside the registered tool wrapper.
+                    try:
+                        ctx = get_context()
+                    except RuntimeError:
+                        pass  # A non-MCP caller has no progress channel.
+
+                waiting_message = (
+                    "Waiting for approval in Preloop: "
+                    + approval_console_url(base_url, approval_request_id)
+                )
                 if ctx:
                     try:
-                        logger.debug(
-                            f"Context: has report_progress={hasattr(ctx, 'report_progress')}"
-                        )
-                        # Report progress at 0% with status message. Include
-                        # the token-free console deep link so an interactive
-                        # user watching the stream can answer without
-                        # switching devices (issue #130).
-                        from preloop.services.ask_user_inband import (
-                            approval_console_url,
-                        )
-
-                        status_message = (
-                            f"Approval request sent via {channels_display} — "
-                            f"answer at "
-                            f"{approval_console_url(base_url, approval_request_id)}"
-                        )
-                        # Check if progressToken is available (do not log - sensitive)
-                        progress_token = None
-                        try:
-                            progress_token = (
-                                ctx.request_context.meta.get("progressToken")
-                                if ctx.request_context.meta
-                                else None
-                            )
-                        except Exception as e:
-                            logger.error(
-                                f"Error getting progressToken: {type(e).__name__}"
-                            )
-
-                        # Only send progress notification if we have a valid progressToken
-                        if progress_token is not None:
-                            # Try to send directly via session to debug
-                            try:
-                                await ctx.session.send_progress_notification(
-                                    progress_token=progress_token,
-                                    progress=0.0,
-                                    total=100.0,
-                                    message=status_message,
-                                    related_request_id=ctx.request_id,
-                                )
-                                logger.info(
-                                    "✅ DIRECT send_progress_notification succeeded"
-                                )
-                            except Exception as e:
-                                logger.error(
-                                    f"❌ DIRECT send_progress_notification failed: {type(e).__name__}"
-                                )
-
-                        result = await ctx.report_progress(
-                            progress=0, total=100, message=status_message
-                        )
-                        logger.info(
-                            "Initial approval progress sent: request_id=%s",
-                            approval_request_id,
-                        )
-                        logger.debug(
-                            "Approval progress context: request_id=%s", ctx.request_id
+                        await ctx.report_progress(
+                            progress=0, total=100, message=waiting_message
                         )
                     except Exception as e:
-                        logger.error(
-                            f"Could not send progress via Context: {type(e).__name__}"
+                        logger.debug(
+                            "Approval progress unavailable: %s", type(e).__name__
                         )
-                else:
-                    logger.warning(
-                        "❌ No Context available - cannot send progress notifications!"
-                    )
 
                 # Polling loop with progress updates. Every poll uses a fresh
                 # short-lived session; no session is held across the sleep.
@@ -1416,20 +1371,10 @@ async def require_approval(
                     if ctx and int(elapsed) % 10 == 0 and elapsed > 0:
                         try:
                             progress_pct = int((elapsed / timeout_seconds) * 100)
-                            remaining = timeout_seconds - elapsed
-
-                            # Create meaningful status message
-                            status_message = (
-                                f"Waiting for approval via {channels_display} "
-                                f"({int(remaining)}s remaining)"
-                            )
-
-                            # Use Context.report_progress for streaming
                             await ctx.report_progress(
-                                progress=progress_pct, total=100, message=status_message
-                            )
-                            logger.info(
-                                f"[Polling] Sent progress: {progress_pct}% - {status_message}"
+                                progress=progress_pct,
+                                total=100,
+                                message=waiting_message,
                             )
                         except Exception as e:
                             # Ignore ClosedResourceError - client may have disconnected

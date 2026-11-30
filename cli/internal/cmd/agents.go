@@ -55,7 +55,7 @@ type AgentConfig struct {
 	// RuntimeState reports whether the agent's runtime (executable or app
 	// bundle) was actually found: present / missing / unknown — see
 	// detectAgentRuntimeState. "missing" flags a config-only leftover from
-	// an uninstalled agent; "unknown" is treated as present.
+	// an uninstalled agent; "unknown" requires explicit selection for onboarding.
 	RuntimeState         string   `json:"runtime_state,omitempty"`
 	RuntimeDetail        string   `json:"runtime_detail,omitempty"`
 	ConfigDrift          bool     `json:"config_drift,omitempty"`
@@ -3337,31 +3337,6 @@ func inferAgentDisplayName(agent AgentConfig) string {
 		if err == nil && strings.TrimSpace(name) != "" {
 			return strings.TrimSpace(name)
 		}
-
-		if data, err := os.ReadFile(candidate); err == nil {
-			if extracted := extractAgentNameViaAPI(string(data)); extracted != "" && extracted != "Unknown Agent" {
-				return extracted
-			}
-		}
-	}
-	return ""
-}
-
-func extractAgentNameViaAPI(content string) string {
-	client, err := api.NewClient(FlagToken, FlagURL)
-	if err != nil || !client.IsAuthenticated() {
-		return ""
-	}
-
-	request := map[string]string{
-		"identity_content": content,
-	}
-	var result struct {
-		Name string `json:"name"`
-	}
-
-	if err := client.Post(api.RESTPrefix+"/agents/extract-name", request, &result); err == nil {
-		return strings.TrimSpace(result.Name)
 	}
 	return ""
 }
@@ -3399,29 +3374,14 @@ func parseAgentIdentityFile(path string) (string, error) {
 
 	lines := strings.Split(string(data), "\n")
 
-	// First pass: OpenClaw exact pattern match
+	// Only an explicitly labelled identity field identifies an agent.
 	for _, line := range lines {
-		if idx := strings.Index(line, "**Name:** "); idx != -1 {
-			name := strings.TrimSpace(line[idx+len("**Name:** "):])
-			if name != "" {
-				return name, nil
-			}
+		field := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
+		field = strings.ReplaceAll(field, "**", "")
+		key, value, ok := strings.Cut(field, ":")
+		if ok && strings.EqualFold(strings.TrimSpace(key), "name") && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value), nil
 		}
-	}
-
-	// Second pass: Generic matches
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if idx := strings.Index(strings.ToLower(trimmed), "name:"); idx != -1 {
-			return strings.TrimSpace(trimmed[idx+len("name:"):]), nil
-		}
-		if strings.HasPrefix(trimmed, "#") {
-			return strings.TrimSpace(strings.TrimLeft(trimmed, "#")), nil
-		}
-		return trimmed, nil
 	}
 	return "", fmt.Errorf("identity file %s did not contain a usable name", path)
 }
@@ -3896,7 +3856,7 @@ func discoverAgentsWithAuth(w io.Writer, printWarnings, checkAuth bool) ([]Agent
 			servers, err := spec.Parser(fullPath)
 			if err != nil {
 				if printWarnings {
-					fmt.Fprintf(w, "  Warning: could not parse %s config at %s: %v\n", spec.Name, fullPath, err) //nolint:errcheck
+					fmt.Fprintf(w, "  %s: its existing configuration could not be read.\n", spec.Name) //nolint:errcheck
 				}
 				continue
 			}

@@ -1630,6 +1630,7 @@ def _stored_policy_row(audit_kwargs: dict[str, Any]) -> dict[str, Any]:
 async def _run_native_hook(
     *,
     tool_config: Any,
+    tool_name: str = "Bash",
     scoped_rules: list[Any] | None = None,
     access_rules: list[Any] | None = None,
     db: Any | None = None,
@@ -1675,6 +1676,10 @@ async def _run_native_hook(
             "get_tool_config_by_name_and_source_async",
             new=AsyncMock(return_value=tool_config),
         ),
+        patch(
+            "preloop.models.crud.tool_configuration.get_tool_config_for_route_async",
+            new=AsyncMock(return_value=tool_config),
+        ),
         patch("preloop.services.approval_service.ApprovalService") as service_cls,
         patch(
             "preloop.services.policy_evaluator.get_meta_data_async",
@@ -1706,7 +1711,7 @@ async def _run_native_hook(
             **_permission_kwargs(
                 account_id=account_id,
                 source="codex_cli",
-                tool_name="Bash",
+                tool_name=tool_name,
                 tool_input={"command": "git status"},
                 client_decision=client_decision,
                 **(
@@ -1718,6 +1723,18 @@ async def _run_native_hook(
             evaluation_phase=evaluation_phase,
         )
     return result, audit_calls, service
+
+
+@pytest.mark.asyncio
+async def test_proxy_hook_unmatched_allow_is_provisional() -> None:
+    """The gateway owns the outcome once the permission hook passes a call."""
+    result, calls, _ = await _run_native_hook(
+        tool_config=_bash_config(workflow_id=None),
+        tool_name="mcp__preloop__example",
+        client_decision="allow",
+    )
+    assert result[0] == "allow"
+    assert calls == []
 
 
 def _scoped_shell_meta(agent_id: uuid.UUID, *, source: str) -> dict[str, Any]:

@@ -35458,10 +35458,7 @@ components:
         risk_level:
           type: string
           title: Risk Level
-          description: 'danger for destructive/spend tools, otherwise low.
-
-
-            Unknown is treated as danger so notification actions stay fail-closed.'
+          description: Display risk for the request, including unassessed hook escalations.
           readOnly: true
         was_bypassed:
           type: boolean

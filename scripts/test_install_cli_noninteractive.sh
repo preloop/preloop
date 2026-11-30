@@ -2,6 +2,11 @@
 # Offline checks of the installer's post-install discovery and prompt paths.
 set -eu
 export PRELOOP_DISABLE_TELEMETRY=true
+# This suite also runs from developers' terminals. Give its child installers
+# the same absence of a controlling terminal that an unattended install sees.
+if ( : < /dev/tty ) 2>/dev/null; then
+  exec python3 -c 'import subprocess, sys; sys.exit(subprocess.call(["sh", sys.argv[1]], stdin=subprocess.DEVNULL, start_new_session=True))' "$0"
+fi
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TEST_ROOT"' EXIT INT TERM
@@ -79,9 +84,18 @@ finally:
 assert "Onboarding skipped" in result.stdout, result.stdout
 assert not result.stderr, result.stderr
 PYTEST
+# An installer served for a self-hosted instance seeds login before returning.
+sed "s|^installer_instance_url=''$|installer_instance_url='https://example.com:8443'|" "$TEST_ROOT/post-install.sh" > "$TEST_ROOT/served.sh"
+mv "$TEST_ROOT/served.sh" "$TEST_ROOT/post-install.sh"
+sh "$TEST_ROOT/run.sh" "$TEST_ROOT" < /dev/null > "$TEST_ROOT/output"
+grep -Fxq "api_url: 'https://example.com:8443'" "$HOME/.preloop/config.yaml"
+grep -Fxq '  preloop login' "$TEST_ROOT/output"
+grep -Fxq '  preloop agents onboard' "$TEST_ROOT/output"
+PRELOOP_URL='https://other.example.com' sh "$TEST_ROOT/run.sh" "$TEST_ROOT" < /dev/null > "$TEST_ROOT/output"
+grep -Fxq "api_url: 'https://example.com:8443'" "$HOME/.preloop/config.yaml"
 # An explicit opt-in still reaches the mutating command without /dev/tty.
 : > "$PRELOOP_TEST_LOG"
-PRELOOP_CONFIRM=1 sh "$TEST_ROOT/run.sh" "$TEST_ROOT" <&- > "$TEST_ROOT/output"
+PRELOOP_CONFIRM=1 PRELOOP_URL=https://example.com:8443 sh "$TEST_ROOT/run.sh" "$TEST_ROOT" <&- > "$TEST_ROOT/output"
 grep -q '^agents onboard$' "$PRELOOP_TEST_LOG"
 [ -f "$HOME/unexpected-mutation" ]
 echo 'PASS PRELOOP_CONFIRM explicitly enables unattended onboarding'

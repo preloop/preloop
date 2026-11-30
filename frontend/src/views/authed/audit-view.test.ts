@@ -529,6 +529,18 @@ describe('AuditView', () => {
     });
   });
 
+  it('attributes a denied shell call to its runtime principal', () => {
+    const view = document.createElement('audit-view') as AuditView;
+    expect(
+      (view as any)._formatActorLabel({
+        action: 'tool_call',
+        status: 'denied',
+        user_id: null,
+        details: { runtime_principal_name: 'Example agent' },
+      })
+    ).to.equal('Example agent');
+  });
+
   it('renders expandable runtime session events and API token attribution', async () => {
     const element = document.createElement('audit-view') as AuditView;
     document.body.appendChild(element);

@@ -215,7 +215,7 @@ export class ApprovalsView extends AuthedElement {
 
   /** Bumped per list load; a slower, older response is dropped. */
   private loadSeq = 0;
-  private lifecycle = 0;
+  private refreshTimer?: number;
   private loadController?: AbortController;
   private statsController?: AbortController;
 
@@ -595,14 +595,16 @@ export class ApprovalsView extends AuthedElement {
 
   async connectedCallback() {
     super.connectedCallback();
-    const lifecycle = ++this.lifecycle;
     this.readFilterLocation();
     window.addEventListener('popstate', this.onFilterPopState);
     this.addEventListener('keydown', this.onKeyDown);
     void this.loadFlowGrants();
+    this.connectWebSocket();
+    this.refreshTimer = window.setInterval(() => {
+      if (!document.hidden && !this.loadController)
+        void this.loadApprovalRequests();
+    }, 15000);
     await this.loadApprovalRequests();
-    if (this.isConnected && lifecycle === this.lifecycle)
-      this.connectWebSocket();
   }
 
   /** Standing "always allow this flow on this runner" grants of this owner. */
@@ -655,7 +657,7 @@ export class ApprovalsView extends AuthedElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    ++this.lifecycle;
+    window.clearInterval(this.refreshTimer);
     ++this.loadSeq;
     this.loadController?.abort();
     this.statsController?.abort();
@@ -951,7 +953,10 @@ export class ApprovalsView extends AuthedElement {
         return;
       }
       // Add to the beginning of the list
-      this.approvalRequests = [newApproval, ...this.approvalRequests];
+      this.approvalRequests = [
+        newApproval,
+        ...this.approvalRequests.filter((row) => row.id !== newApproval.id),
+      ];
       this.applyFilters();
       this.calculateStats();
     }
@@ -1146,7 +1151,10 @@ export class ApprovalsView extends AuthedElement {
         ? `Couldn't load approval requests. ${detail}`
         : "Couldn't load approval requests.";
     } finally {
-      if (seq === this.loadSeq) this.loading = false;
+      if (seq === this.loadSeq) {
+        this.loading = false;
+        this.loadController = undefined;
+      }
     }
   }
 

@@ -238,8 +238,7 @@ func (r *onboardRun) selectCandidates(named []string) error {
 		r.candidates = chosen
 		r.single = len(chosen) == 1
 	} else {
-		// A run over everything never touches config-only agents whose
-		// runtime is reliably missing; they need to be named.
+		// Select only confirmed installs by default. Other agents can be named.
 		r.candidates, r.configOnly = splitRuntimeMissingCandidates(candidates)
 	}
 	if strings.TrimSpace(r.sel.Name) != "" && len(r.candidates) != 1 {
@@ -399,9 +398,9 @@ func (r *onboardRun) plan() onboardPlan {
 		if r.interactive() && !opts.NoModelRouting {
 			switch {
 			case err != nil:
-				governanceReason = firstErrorLine(err)
+				governanceReason = onboardingPlanReason(err)
 			case state.blocked != nil:
-				governanceReason = firstErrorLine(state.blocked)
+				governanceReason = onboardingPlanReason(state.blocked)
 			case state.managedGatewayEnabled && state.mcp.ManagedModelAlias == "" && !isOpenClawAgent(agent):
 				governanceReason = describeEnrollmentPlan(state).Capabilities[0].Reason
 			}
@@ -421,7 +420,7 @@ func (r *onboardRun) plan() onboardPlan {
 			plan.Agents = append(plan.Agents, agentPlan{
 				Agent:       agent,
 				DisplayName: resolveAgentDisplayName(agent),
-				Blocked:     firstErrorLine(err),
+				Blocked:     onboardingPlanReason(err),
 				planErr:     err,
 			})
 			continue
@@ -447,7 +446,7 @@ func (r *onboardRun) plan() onboardPlan {
 	for _, agent := range r.configOnly {
 		plan.Skipped = append(plan.Skipped, skippedAgent{
 			Name:   resolveAgentDisplayName(agent),
-			Reason: "configuration found but the agent is not installed; name it to set it up anyway",
+			Reason: onboardingRuntimeReason(agent) + "; name it to set it up anyway",
 		})
 	}
 

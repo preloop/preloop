@@ -107,18 +107,18 @@ func TestDetectAgentRuntimeStateUnreliableProbesReportUnknown(t *testing.T) {
 	}
 }
 
-func TestSplitRuntimeMissingCandidatesTreatsUnknownAsUsable(t *testing.T) {
+func TestSplitRuntimeMissingCandidatesRequiresConfirmedRuntime(t *testing.T) {
 	candidates := []AgentConfig{
 		{Name: "Claude Code", RuntimeState: string(agentRuntimeStatePresent)},
 		{Name: "Antigravity", RuntimeState: string(agentRuntimeStateMissing)},
 		{Name: "Devin", RuntimeState: string(agentRuntimeStateUnknown)},
 	}
 	usable, configOnly := splitRuntimeMissingCandidates(candidates)
-	if len(usable) != 2 || usable[0].Name != "Claude Code" || usable[1].Name != "Devin" {
-		t.Fatalf("expected present+unknown agents usable, got %#v", usable)
+	if len(usable) != 1 || usable[0].Name != "Claude Code" {
+		t.Fatalf("expected only the present agent usable, got %#v", usable)
 	}
-	if len(configOnly) != 1 || configOnly[0].Name != "Antigravity" {
-		t.Fatalf("expected only the missing-runtime agent excluded, got %#v", configOnly)
+	if len(configOnly) != 2 || configOnly[0].Name != "Antigravity" || configOnly[1].Name != "Devin" {
+		t.Fatalf("expected both unconfirmed agents excluded, got %#v", configOnly)
 	}
 }
 

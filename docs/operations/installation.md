@@ -89,22 +89,20 @@ accepted through `extraEnv`; remove or disable both entries to opt back in.
 
 ## 2. Connect the CLI to your instance
 
-Set `PRELOOP_URL` to the URL you use to open your console. For a local
-installation on port 3000, run the following commands.
+Download the CLI from the URL you use to open your console. For example,
+on a local installation:
 
 ```bash
-export PRELOOP_URL=http://localhost:3000
-curl -fsSL "$PRELOOP_URL/install/cli" | sh
-preloop login
-preloop agents discover
+curl -fsSL http://localhost:3000/install/cli | sh
 ```
 
-The installer defaults to the version your instance accepts. To select a
-published release explicitly, append `?version=<version>` to the installer URL.
+On first install, the script saves the instance URL and offers sign-in
+and agent onboarding through the terminal. To finish later, run
+`preloop login` followed by `preloop agents onboard`.
 
-The CLI stores the instance URL in `~/.preloop/config.yaml`, so every later
-command targets your deployment. You can also set it per-command:
-`PRELOOP_URL=http://localhost:3000 preloop login`.
+The installer defaults to the version your instance accepts. An explicit
+`?version=<version>` redirects to the published release script. Pass
+`PRELOOP_URL=http://localhost:3000` to that script to select your instance.
 
 !!! info "Windows"
     The CLI runs natively on Windows (`amd64` and `arm64` binaries ship with
