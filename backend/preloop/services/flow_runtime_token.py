@@ -19,8 +19,41 @@ from preloop.models.crud import (
 )
 from preloop.models.models.flow_execution import resolve_execution_agent_selection
 from preloop.services.event_webhooks.emitters import emit_session_ended
+from preloop.services.flow_timeout_budget import (
+    RUNTIME_DEADLINE_GRACE_SECONDS,
+    resolve_flow_timeout_seconds,
+)
 
 logger = logging.getLogger(__name__)
+
+#: Shortest lifetime of a flow execution's runtime token. Runs with a short
+#: budget keep the two hours every run had before the lifetime followed the
+#: budget; the token is revoked when the execution ends either way.
+RUNTIME_TOKEN_MIN_LIFETIME_SECONDS = 7200
+
+
+def flow_runtime_token_lifetime(flow: Any) -> timedelta:
+    """How long a non-interactive execution's runtime token stays valid.
+
+    The token has to authenticate for as long as the agent may run: the
+    flow's wall-clock budget (its ``timeout_seconds``, else the global
+    default, clamped) plus the grace the runtime gets past its deadline.
+    The full budget is used even for a run resumed after a park, which may
+    only spend the remainder, so the token can never be the shorter one.
+
+    Args:
+        flow: Flow the execution belongs to.
+
+    Returns:
+        The lifetime, never shorter than ``RUNTIME_TOKEN_MIN_LIFETIME_SECONDS``.
+    """
+    budget_seconds, _source = resolve_flow_timeout_seconds(flow)
+    return timedelta(
+        seconds=max(
+            RUNTIME_TOKEN_MIN_LIFETIME_SECONDS,
+            budget_seconds + RUNTIME_DEADLINE_GRACE_SECONDS,
+        )
+    )
 
 
 def revoke_flow_runtime_tokens(
@@ -154,7 +187,11 @@ def create_flow_runtime_token(
     ai_model_id: Any = None,
     owner_user_id: UUID | None = None,
 ) -> tuple[Optional[str], Optional[UUID]]:
-    """Mint a two-hour MCP token scoped to one flow execution.
+    """Mint a runtime (gateway and MCP) token scoped to one flow execution.
+
+    The token expires after the flow's timeout budget plus a grace (see
+    :func:`flow_runtime_token_lifetime`), and is revoked earlier when the
+    execution ends.
 
     ``ai_model_id`` is the model this execution actually runs (after matrix
     overrides and routing records). When omitted it is resolved from the
@@ -198,7 +235,7 @@ def create_flow_runtime_token(
                 seconds=int(getattr(flow, "timeout_seconds", None) or 86400) + 300
             )
             if owner_user_id is not None
-            else timedelta(hours=2)
+            else flow_runtime_token_lifetime(flow)
         )
         flow_id = getattr(flow, "id", None)
         flow_name = getattr(flow, "name", None) or str(flow_id)

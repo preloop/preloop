@@ -110,6 +110,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A flow execution's runtime token (model gateway and MCP) now stays valid for
+  the flow's timeout budget plus five minutes, and never less than the two
+  hours it had before. It used to expire after a fixed two hours, so a run
+  with a longer budget (`timeout_seconds` or `FLOW_EXECUTION_MAX_WAIT_SECONDS`)
+  lost gateway access mid-run with `401 Invalid authentication credentials`.
+  The token is still revoked when the execution ends. Server-side only; no
+  CLI or runner upgrade is needed.
+
 - Tool evidence no longer records `credential_scrub` for a value a named rule
   already masked, or for URL userinfo and other known-token masks: the scrubber
   now names each mask (`url_userinfo`, `authorization_header`, ...), so such a
