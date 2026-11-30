@@ -1,0 +1,9 @@
+{
+  "env": {"EXAMPLE_PRIVATE_VALUE": "fixture-value-must-stay-local"},
+  "allowManagedHooksOnly": true,
+  "allowManagedMcpServersOnly": true,
+  "allowedMcpServers": [{"serverName": "example"}],
+  "deniedMcpServers": [{"serverName": "preloop"}],
+  "permissions": {"deny": ["mcp__preloop__*"]},
+  "strictKnownMarketplaces": []
+}

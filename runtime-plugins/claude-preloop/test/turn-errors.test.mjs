@@ -150,7 +150,7 @@ test("error subtypes without is_error also fail the turn", async () => {
   manager.stop();
 });
 
-test("a hung turn times out and aborts the Claude Code child", async () => {
+test("a hung flow turn times out and aborts the Claude Code child", async () => {
   const state = {};
   const lines = [];
   const manager = new SessionManager(
@@ -158,7 +158,7 @@ test("a hung turn times out and aborts the Claude Code child", async () => {
     hangingFactory(state),
     { log: (line) => lines.push(line) },
   );
-  await assert.rejects(manager.sendMessage({ text: "go" }), /timed out after 30ms/);
+  await assert.rejects(manager.sendMessage({ text: "go", metadata: { source: "flow_execution", flow_execution_id: "11111111-2222-4333-8444-555555555555" } }), /timed out after 30ms/);
   assert.equal(state.options.abortController.signal.aborted, true);
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(state.aborted, true);

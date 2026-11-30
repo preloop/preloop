@@ -42,6 +42,28 @@ deploy. Anthropic documents [authentication precedence](https://code.claude.com/
 [organization-policy diagnostics](https://code.claude.com/docs/en/managed-settings),
 and [connector authentication requirements](https://code.claude.com/docs/en/mcp#use-mcp-servers-from-claudeai).
 
+## Organization-managed routing
+
+When onboarding finds a non-empty Claude remote policy cache, it shows the
+organization route before changing model routing. The review includes the JSON directly. Instances that
+support organization delivery also have **Settings > Claude organization**
+at the displayed Preloop console URL. Ask your Claude administrator
+to review the suggested JSON and merge it into the existing policy under
+[Organization settings > Claude Code > Managed settings](https://claude.ai/admin-settings/claude-code).
+Replace the host placeholder with your Preloop gateway. Confirm routing and
+per-seat authentication with your administrator before rollout.
+
+Choose MCP only (`--no-model-routing`) to leave model routing to the
+organization. To route this device locally, answer the policy question
+explicitly or pass `--accept-claude-policy-loss`. A general `--yes` or
+`PRELOOP_CONFIRM=1` does not accept this choice. File-based managed settings
+can still apply on a locally routed device.
+
+`preloop agents discover --inventory` shows the cached remote keys, device
+policy keys and the restrictions on approvals, MCP or the plugin marketplace.
+Compare the inventory with Claude Code's `/status` to see the sources used
+by a running session.
+
 ## Native approval waits
 
 The hook inherits the account's **Native tool approvals** mode, whose default

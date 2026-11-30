@@ -82,7 +82,7 @@ func TestUsageHookCodexSubagentUsesThreadIdAndParent(t *testing.T) {
 	withUsageHookServer(t, usageHookOKHandler(t, &gotBody))
 
 	stdin := strings.Join([]string{
-		`{"timestamp":"2026-07-27T11:14:14.370Z","type":"session_meta","payload":{"session_id":"parent-thread","id":"child-thread","forked_from_id":"parent-thread","parent_thread_id":"parent-thread","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent-thread","depth":1,"agent_path":"/secret/path","agent_nickname":"Godel"}}},"thread_source":"subagent","agent_nickname":"Godel"}}`,
+		`{"timestamp":"2026-07-27T11:14:14.370Z","type":"session_meta","payload":{"session_id":"parent-thread","id":"child-thread","cwd":"/work/example","forked_from_id":"parent-thread","parent_thread_id":"parent-thread","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent-thread","depth":1,"agent_path":"/secret/path","agent_nickname":"Godel"}}},"thread_source":"subagent","agent_nickname":"Godel"}}`,
 		`{"timestamp":"2026-07-27T10:58:12.945Z","type":"session_meta","payload":{"session_id":"parent-thread","id":"parent-thread","source":"exec","thread_source":"user"}}`,
 		`{"timestamp":"2026-07-27T11:14:15.000Z","type":"turn_context","payload":{"model":"openai/gpt-5"}}`,
 		`{"timestamp":"2026-07-27T11:14:16.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":5,"output_tokens":1,"total_tokens":6},"total_token_usage":{"input_tokens":5,"output_tokens":1,"total_tokens":6}}}}`,
@@ -102,6 +102,9 @@ func TestUsageHookCodexSubagentUsesThreadIdAndParent(t *testing.T) {
 	}
 	if start["conversation_id"] != "child-thread" {
 		t.Fatalf("conversation_id must be payload.id, not session_id, got %#v", start["conversation_id"])
+	}
+	if start["metadata"].(map[string]interface{})["start_directory"] != "/work/example" {
+		t.Fatal("missing child start directory")
 	}
 	if start["parent_conversation_id"] != "parent-thread" {
 		t.Fatalf("parent_conversation_id: %#v", start["parent_conversation_id"])

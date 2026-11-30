@@ -853,6 +853,9 @@ async def test_conversation_read_failures_are_retried_or_explained(
     conversations.runtime_turn(
         f.db, row, turn=1, answer="Ready", finished=True, error=False
     )
+    # The turn observer becomes due five seconds after start. Park it so this
+    # case reads the follow-up, not an older watch that a slow start leaves due.
+    park(f)
     receipt = receive(f, text="Continue after the read")
     count = delivery.call_count
     error = (
@@ -904,6 +907,9 @@ async def test_bounded_read_outage_sends_explicit_refusal(
 
     f = fixture_db
     await start(f, real_app, delivery)
+    # The observer comes due a few seconds after start; on a slow runner it
+    # would otherwise be claimed first and answer instead of the command.
+    park(f)
     receipt = receive(f, text=command)
     crud_chat.work.update(f.db, db_obj=receipt, obj_in={"attempts": 2})
     monkeypatch.setattr(
@@ -946,6 +952,9 @@ async def test_terminal_binding_cleanup_precedes_commands(
         notice="Synthetic terminal notice.",
         stop_reason="dispatch_failed" if state == "failed" else "ended",
     )
+    # Keep the observer out of the drain so the command, not a due observer
+    # tick, is what releases the address.
+    park(f)
     receive(f, text=command)
     await drain(f, real_app)
     if command == "/status":

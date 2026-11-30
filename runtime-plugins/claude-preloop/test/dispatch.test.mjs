@@ -207,6 +207,7 @@ function fakeSocket({ open = true } = {}) {
   const sent = [];
   return {
     sent,
+    get responses() { return sent.filter(frame => frame.name !== "command_ack"); },
     OPEN: 1,
     readyState: open ? 1 : 3,
     send(data) {
@@ -284,7 +285,7 @@ test("reconnect replays only outcomes that missed delivery", async () => {
     }),
   );
   // Presence frames (the reachable session list) may ride along.
-  const frames = live.sent.filter((frame) => frame.name !== "session_mode" && frame.name !== "command_session");
+  const frames = live.responses.filter((frame) => frame.name !== "session_mode" && frame.name !== "command_session");
   assert.equal(frames.length, 2);
   assert.equal(frames[0].name, "command_progress");
   assert.equal(frames[0].payload.command_id, "live-1");
@@ -312,14 +313,14 @@ test("replay of a failed command resends the error, not a bare duplicate", async
     payload: { text: "   " },
   });
   await sidecar.handleFrame(socket, failed);
-  assert.equal(socket.sent.length, 1);
-  assert.equal(socket.sent[0].name, "command_error");
-  assert.match(socket.sent[0].payload.error, /non-empty text/);
+  assert.equal(socket.responses.length, 1);
+  assert.equal(socket.responses[0].name, "command_error");
+  assert.match(socket.responses[0].payload.error, /non-empty text/);
   await sidecar.handleFrame(socket, failed);
-  assert.equal(socket.sent.length, 2);
-  assert.equal(socket.sent[1].name, "command_error");
-  assert.match(socket.sent[1].payload.error, /non-empty text/);
-  assert.notEqual(socket.sent[1].payload.status, "duplicate");
+  assert.equal(socket.responses.length, 2);
+  assert.equal(socket.responses[1].name, "command_error");
+  assert.match(socket.responses[1].payload.error, /non-empty text/);
+  assert.notEqual(socket.responses[1].payload.status, "duplicate");
   assert.deepEqual(state.texts, []);
   sidecar.stop();
 });
@@ -335,10 +336,10 @@ test("replay of a completed command resends the stored result", async () => {
   });
   await sidecar.handleFrame(socket, completed);
   await sidecar.handleFrame(socket, completed);
-  assert.equal(socket.sent.length, 2);
-  assert.equal(socket.sent[0].name, "command_result");
-  assert.equal(socket.sent[1].name, "command_result");
-  assert.equal(socket.sent[1].payload.result, "ok: once");
+  assert.equal(socket.responses.length, 2);
+  assert.equal(socket.responses[0].name, "command_result");
+  assert.equal(socket.responses[1].name, "command_result");
+  assert.equal(socket.responses[1].payload.result, "ok: once");
   assert.deepEqual(state.texts, ["once"]);
   sidecar.stop();
 });
@@ -417,6 +418,42 @@ test("a new conversation does not take over an unrelated local terminal", async 
   try {
     await sidecar.dispatch({ type: "command", name: "send_message", message_id: "new-example", payload: { text: "Example", start_new_session: true } });
     assert.equal(takeovers, 0);
+  } finally { sidecar.stop(); }
+});
+
+
+test("acknowledges a received command before its turn completes", async () => {
+  const { sidecar } = makeSidecar();
+  const socket = fakeSocket();
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  sidecar.dispatch = () => gate;
+  const running = sidecar.handleFrame(socket, JSON.stringify({
+    type: "command", name: "send_message", message_id: "pending-turn", payload: {text: "Continue"},
+  }));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(socket.sent.map(frame => frame.name), ["command_ack"]);
+    assert.equal(socket.sent[0].payload.command_id, "pending-turn");
+  } finally {
+    finish("done");
+    await running;
+    sidecar.stop();
+  }
+});
+
+
+test("an owned follow-up leaves an unrelated local launcher alone", async () => {
+  const { sidecar } = makeSidecar();
+  try {
+    await sidecar.dispatch({type: "command", name: "send_message",
+      payload: {text: "begin", start_new_session: true}});
+    sidecar.launcher.mode = "local";
+    sidecar.launcher.lastSessionId = "other-conversation";
+    await sidecar.dispatch({type: "command", name: "send_message",
+      payload: {text: "continue", target_session_id: "runtime-row", session_source_id: "session-1"}});
+    assert.equal(sidecar.launcher.mode, "local");
+    assert.equal(sidecar.launcher.lastSessionId, "other-conversation");
   } finally { sidecar.stop(); }
 });
 

@@ -143,6 +143,13 @@ class AgentControlCommandStatusResponse(BaseModel):
     expires_at: Optional[datetime] = None
 
 
+class DeliveryPreview(BaseModel):
+    """Describe how the next line will reach the selected session."""
+
+    state: Literal["delivered_now", "next_step", "resumes_session", "unavailable"]
+    description: str
+
+
 class RuntimeSessionControlResponse(BaseModel):
     """Whether a line typed on an attached session starts a new turn (#1150).
 
@@ -155,6 +162,7 @@ class RuntimeSessionControlResponse(BaseModel):
     """
 
     runtime_session_id: UUID
+    delivery_preview: DeliveryPreview
     mode: Literal["command", "note"]
     reason_code: Optional[
         Literal[

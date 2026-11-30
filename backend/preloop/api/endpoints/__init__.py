@@ -12,6 +12,7 @@ __all__ = [
     "cost",
     "features",
     "gemini_gateway",
+    "guide",
     "health",
     "issues",
     "mcp_servers",

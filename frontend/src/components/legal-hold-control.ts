@@ -45,6 +45,13 @@ export class LegalHoldControl extends LitElement {
   @state() private busy = false;
   @state() private error: string | null = null;
 
+  /**
+   * Bumped by every lookup and every place or release, so a lookup that
+   * answers after a newer one, or after the operator changed the hold,
+   * is dropped instead of overwriting the fresher state.
+   */
+  private holdVersion = 0;
+
   static styles = css`
     :host {
       display: inline-flex;
@@ -93,6 +100,7 @@ export class LegalHoldControl extends LitElement {
   }
 
   private async loadHold(): Promise<void> {
+    const version = ++this.holdVersion;
     if (!this.resourceId) {
       this.hold = null;
       return;
@@ -104,6 +112,9 @@ export class LegalHoldControl extends LitElement {
         resourceId: this.resourceId,
         limit: 5,
       });
+      if (version !== this.holdVersion) {
+        return;
+      }
       this.hold =
         rows.find(
           (row) =>
@@ -112,7 +123,9 @@ export class LegalHoldControl extends LitElement {
             row.active
         ) ?? null;
     } catch {
-      this.hold = null;
+      if (version === this.holdVersion) {
+        this.hold = null;
+      }
     }
   }
 
@@ -136,14 +149,18 @@ export class LegalHoldControl extends LitElement {
     this.error = null;
     try {
       if (this.dialog === 'place') {
-        this.hold = await createLegalHold({
+        const placed = await createLegalHold({
           resource_type: this.resourceType,
           resource_id: this.resourceId,
           reason,
         });
+        this.holdVersion++;
+        this.hold = placed;
         showToast('Legal hold placed.', 'success');
       } else if (this.hold) {
-        this.hold = await releaseLegalHold(this.hold.id, reason);
+        const released = await releaseLegalHold(this.hold.id, reason);
+        this.holdVersion++;
+        this.hold = released;
         showToast('Legal hold released.', 'success');
       }
       this.dialog = null;

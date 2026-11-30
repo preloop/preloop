@@ -33,6 +33,7 @@ import (
 
 // AgentConfig describes a discovered AI agent MCP configuration.
 type AgentConfig struct {
+	orgPolicy          *claudeOrgPolicy
 	Name               string            `json:"name"`
 	DisplayName        string            `json:"display_name,omitempty"`
 	RuntimePrincipalID string            `json:"runtime_principal_id,omitempty"`
@@ -1011,6 +1012,7 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.Bool("explain", false, "print the full credential custody and plan text before the confirmation, and the detailed result after it")
 	flags.StringSlice("agents", nil, "agents to onboard, by id (for example claude-code,codex-cli,cursor); default: every onboardable agent found")
 	flags.String("name", "", "display name for the agent in Preloop (a run over one agent only)")
+	flags.Bool(orgPolicyFlag, false, "explicitly accept losing Claude organization server-managed settings when routing this device through Preloop")
 	flags.Bool("no-model-routing", false, "onboard MCP only: do not route model calls through Preloop and do not read or import a model credential")
 	flags.Bool("no-agent-control", false, "do not install the Agent Control file, plugin or sidecar (remote steer and stop)")
 	flags.Bool("report-extensions", true, "after onboarding, report installed plugins, skills, hooks and commands to your Preloop account (also PRELOOP_DISCOVERY_REPORT; see docs/guide/agent-discovery-reporting.md)")
@@ -1089,6 +1091,11 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 	}
 
 	annotateClaudeDesktopModelRoutes(discovered, discoveryPreloopURL())
+	for i := range discovered {
+		if isClaudeCodeAgent(discovered[i]) {
+			discovered[i].orgPolicy = currentClaudeOrgPolicy(discovered[i], "")
+		}
+	}
 
 	if asJSON {
 		enc := json.NewEncoder(cmd.OutOrStdout())
@@ -1129,6 +1136,7 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		fmt.Printf("     Agent Name: %s\n", resolveAgentDisplayName(agent))
 		fmt.Printf("     Runtime principal: %s\n", runtimePrincipalIDForAgent(agent))
 		fmt.Printf("     Config: %s\n", agent.ConfigPath)
+		agent.orgPolicy.writeReview(os.Stdout, "")
 		fmt.Printf("     Auth: %s\n", agentAuthListingLabel(agent))
 		if runtimeLabel := agentRuntimeListingLabel(agent); runtimeLabel != "" {
 			fmt.Printf("     Runtime: %s\n", runtimeLabel)
@@ -1160,7 +1168,11 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		if serverCount > 0 {
 			fmt.Printf("     MCP Servers (%d):\n", serverCount)
 			for name := range agent.MCPServers {
-				fmt.Printf("       - %s\n", name)
+				if agent.orgPolicy != nil && agent.orgPolicy.excludesLocalMCP(name, agent.MCPServers[name]) {
+					fmt.Printf("       - %s (%s)\n", name, excludedByOrg)
+				} else {
+					fmt.Printf("       - %s\n", name)
+				}
 			}
 		} else {
 			fmt.Println("     No MCP servers configured")
@@ -1241,6 +1253,7 @@ func printBriefDiscovery(w io.Writer, discovered []AgentConfig) {
 		if agent.IsOnboarded {
 			state = "onboarded"
 		}
+		agent.orgPolicy.writeReview(w, "")
 		fmt.Fprintf(w, "  %-*s  %s  (%s)\n", nameWidth, resolveAgentDisplayName(agent), agent.ConfigPath, state) //nolint:errcheck
 	}
 }
@@ -1371,28 +1384,30 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	acceptPolicyLoss, _ := cmd.Flags().GetBool(orgPolicyFlag)
 	opts := managedEnrollmentOptions{
-		NoCredentialImport:  noCredentialImport,
-		DryRun:              dryRun,
-		AutoApprove:         autoApprove,
-		LiveValidate:        liveValidate,
-		SkipLiveValidate:    skipLiveValidate,
-		Approvals:           approvals,
-		NoUsageHooks:        noUsageHooks,
-		NoSidecar:           noSidecar,
-		StoreTranscript:     storeTranscript,
-		PreferredModel:      strings.TrimSpace(preferredModel),
-		PinModelFamilies:    pinModelFamilies,
-		PinModelFamiliesSet: pinModelFamiliesSet,
-		ForceManual:         forceManual,
-		ManualOutputDir:     strings.TrimSpace(manualOutputDir),
-		Tags:                tags,
-		Explain:             selection.Explain,
-		NoModelRouting:      !selection.ModelRouting,
-		NoAgentControl:      !selection.AgentControl,
-		SkipConfirmation:    false,
-		Input:               input,
-		Output:              os.Stdout,
+		AcceptClaudePolicyLoss: acceptPolicyLoss,
+		NoCredentialImport:     noCredentialImport,
+		DryRun:                 dryRun,
+		AutoApprove:            autoApprove,
+		LiveValidate:           liveValidate,
+		SkipLiveValidate:       skipLiveValidate,
+		Approvals:              approvals,
+		NoUsageHooks:           noUsageHooks,
+		NoSidecar:              noSidecar,
+		StoreTranscript:        storeTranscript,
+		PreferredModel:         strings.TrimSpace(preferredModel),
+		PinModelFamilies:       pinModelFamilies,
+		PinModelFamiliesSet:    pinModelFamiliesSet,
+		ForceManual:            forceManual,
+		ManualOutputDir:        strings.TrimSpace(manualOutputDir),
+		Tags:                   tags,
+		Explain:                selection.Explain,
+		NoModelRouting:         !selection.ModelRouting,
+		NoAgentControl:         !selection.AgentControl,
+		SkipConfirmation:       false,
+		Input:                  input,
+		Output:                 os.Stdout,
 	}
 
 	client, err := api.NewClient(FlagToken, FlagURL)

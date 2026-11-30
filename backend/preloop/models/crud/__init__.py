@@ -58,6 +58,7 @@ from ..models import (
 )
 from . import restricted_runtime as crud_restricted_runtime
 from . import notification_preferences
+from . import user_guide_preference
 from . import runtime_session_artifact as crud_runtime_session_artifact
 from . import runtime_session_turn_state  # noqa: F401
 from . import tool_approval_condition
@@ -586,6 +587,7 @@ __all__ = [
     "crud_oauth_token",
     "tool_approval_condition",
     "notification_preferences",
+    "user_guide_preference",
     "CRUDPolicySnapshot",
     "CRUDRuntimeSession",
     "CRUDRuntimeSessionActivity",

@@ -140,6 +140,7 @@ export interface TalkSessionAlternative {
 @customElement('talk-composer')
 export class TalkComposer extends LitElement {
   @property({ attribute: false }) workingDirectory = '';
+  @property({ attribute: false }) suggestedDirectory = '';
   @state() private startOptions: TalkStartOptions | null = null;
   private commandTimers = new Map<string, number>();
   private directoryLoadId = 0;
@@ -153,9 +154,12 @@ export class TalkComposer extends LitElement {
       if (this.agent?.id !== agentId || loadId !== this.directoryLoadId) return;
       this.controlError = null;
       this.startOptions = options;
-      if (!this.workingDirectory)
+      if (!this.workingDirectory && options.capabilities.start_directory)
         this.workingDirectory =
-          options.recent_directories[0] || options.default_directory || '';
+          this.suggestedDirectory ||
+          options.recent_directories[0] ||
+          options.default_directory ||
+          '';
     } catch (error) {
       if (this.agent?.id !== agentId || loadId !== this.directoryLoadId) return;
       this.startOptions = null;
@@ -225,6 +229,28 @@ export class TalkComposer extends LitElement {
             pending.startNewSession &&
             !pending.targetSessionId &&
             !status.runtime_session_id;
+          if (
+            unbound &&
+            pending.legacyStart &&
+            status.terminal &&
+            status.delivery_state === 'finished'
+          ) {
+            this.statusMessage =
+              'Prompt completed. Select the session with /resume to continue.';
+            this.setPending(
+              this.pending.map((item) =>
+                item.id === pendingId
+                  ? {
+                      ...item,
+                      state: 'sent',
+                      legacyStart: 'completed',
+                      deliveryMessage: 'Prompt completed',
+                    }
+                  : item
+              )
+            );
+            return;
+          }
           if (
             status.terminal &&
             (status.delivery_state !== 'finished' || unbound)
@@ -678,6 +704,7 @@ export class TalkComposer extends LitElement {
       this.endedGuardVisible = false;
     }
     if (changed.has('sessionId')) {
+      if (this.sessionId) this.clearCompletedLegacyStart();
       // Up recalls this session's prompts only, from the newest again.
       this.historyCursor = null;
       // A new session has no answer yet: show no control buttons until the
@@ -1187,6 +1214,16 @@ export class TalkComposer extends LitElement {
     });
   }
 
+  /** An explicit new target releases a completed start that could not bind. */
+  public clearCompletedLegacyStart(): void {
+    if (this.pending.some((item) => item.legacyStart === 'completed')) {
+      this.statusMessage = null;
+      this.setPending(
+        this.pending.filter((item) => item.legacyStart !== 'completed')
+      );
+    }
+  }
+
   private get startingSession(): boolean {
     return (
       this.startsNewSession &&
@@ -1222,8 +1259,13 @@ export class TalkComposer extends LitElement {
     }
     if (!text || !this.agent || this.startingSession) return;
     if (!getAgentControlState(this.agent).enabled) return;
-    if (this.sessionControl?.reason_code === 'sidecar_update_required') {
-      this.controlError = this.sessionControl.reason;
+    if (
+      this.sessionControl?.delivery_preview?.state === 'unavailable' ||
+      this.sessionControl?.reason_code === 'sidecar_update_required'
+    ) {
+      this.controlError =
+        this.sessionControl.delivery_preview?.description ||
+        this.sessionControl.reason;
       return;
     }
     if (
@@ -1235,19 +1277,6 @@ export class TalkComposer extends LitElement {
       if (this.agent?.id !== targetAgentId) return;
       if (!this.startOptions) {
         this.controlError = 'Could not load start options. Try sending again.';
-        return;
-      }
-      if (
-        !this.startOptions.capabilities.start_directory ||
-        !this.startOptions?.capabilities.command_session
-      ) {
-        this.controlError =
-          'Update the connected sidecar for working directories and session binding. Run preloop update and update the runtime plugin, then restart it.';
-        return;
-      }
-      if (!this.workingDirectory.trim()) {
-        this.controlError =
-          'Choose a project or working directory before starting a session';
         return;
       }
     }
@@ -1277,6 +1306,12 @@ export class TalkComposer extends LitElement {
       inputMode,
       targetSessionId,
       startNewSession: this.startsNewSession,
+      legacyStart:
+        this.startsNewSession &&
+        !!this.startOptions &&
+        !this.startOptions.capabilities.command_session
+          ? 'pending'
+          : undefined,
     };
     // The turn shows in the thread before the server has seen it: a chat that
     // swallows what you typed until a round trip finishes reads as broken.

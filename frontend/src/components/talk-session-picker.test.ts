@@ -56,6 +56,37 @@ describe('Talk session finder', () => {
     expect(el.textContent).to.contain('/workspace/catalog');
     expect(el.textContent).to.contain('Opening request child');
   });
+  it('keeps ended subagents visible as context and lets the operator resume the parent', async () => {
+    const el = await fixture<TalkSessionPicker>(
+      html`<talk-session-picker
+        .sessions=${[
+          session('parent', { ended_at: '2026-01-01' }),
+          session('child', {
+            parent_session_id: 'parent',
+            ended_at: '2026-01-01',
+          }),
+          session('orphan', {
+            subagent_role: 'worker',
+            ended_at: '2026-01-01',
+          }),
+        ]}
+      ></talk-session-picker>`
+    );
+    (el.querySelector('sl-button[aria-expanded]') as HTMLElement).click();
+    await el.updateComplete;
+    const selected = sinon.spy();
+    el.addEventListener('talk-session-select', selected);
+    for (const id of ['child', 'orphan']) {
+      const option = el.querySelector<HTMLButtonElement>(
+        `[data-session-id="${id}"]`
+      )!;
+      expect(option.disabled).to.equal(true);
+      option.click();
+    }
+    expect(selected).not.to.have.been.called;
+    el.querySelector<HTMLButtonElement>('[data-session-id="parent"]')!.click();
+    expect(selected.firstCall.args[0].detail.sessionId).to.equal('parent');
+  });
   it('searches the agent with a POST body and reveals content matches with parent context', async () => {
     localStorage.setItem('accessToken', 'synthetic-token');
     const fetch = sinon.stub(window, 'fetch').resolves(

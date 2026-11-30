@@ -29,6 +29,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { pluginVersion } from "./maintenance.generated.js";
 import type {
   CodexClient,
   CodexRunOptions,
@@ -498,7 +499,7 @@ export class AppServerDriver implements CodexClient {
       try {
         const init = asObject(
           await this.request("initialize", {
-            clientInfo: { name: "preloop_codex_sidecar", title: null, version: "0.1.0" },
+            clientInfo: { name: "preloop_codex_sidecar", title: null, version: pluginVersion },
             capabilities: { experimentalApi: true },
           }),
         );

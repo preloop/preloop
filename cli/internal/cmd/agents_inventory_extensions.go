@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -24,6 +25,7 @@ const inventoryExtensionLimit = 200
 const inventoryExtensionDirectoryLimit = 256
 
 type inventoryExtension struct {
+	LoadState      string `json:"load_state,omitempty"`
 	Kind           string `json:"kind"`
 	ID             string `json:"id"`
 	Version        string `json:"version,omitempty"`
@@ -46,6 +48,7 @@ type inventoryExtension struct {
 }
 
 type extensionScan struct {
+	orgPolicy    *claudeOrgPolicy
 	home, salt   string
 	agent        string
 	hookDetails  map[string][]extensionHookMatcher
@@ -248,6 +251,12 @@ func (s *extensionScan) add(ext inventoryExtension) {
 	if len(s.extensions) == inventoryExtensionLimit {
 		s.fail("extension_limit")
 		return
+	}
+	if s.orgPolicy != nil {
+		rules := &s.orgPolicy.effective
+		if ext.Kind == "hook" && (truePolicyFlag(rules.HooksOnly) || truePolicyFlag(rules.DisableHooks) || s.orgPolicy.userDisablesHooks || (ext.SourceKind == "local" && slices.Contains(rules.PluginOnly, "hooks"))) {
+			ext.LoadState = excludedByOrg
+		}
 	}
 	rawID := ext.ID
 	ext.ID = extensionIdentifier(ext.ID)

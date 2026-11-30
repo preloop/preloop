@@ -28,16 +28,14 @@ describe('talk-start-picker', () => {
     expect(selected).to.equal('/work/example');
   });
 
-  it('explains missing capabilities with an update command before sending', async () => {
+  it('offers the configured workspace on older sidecars', async () => {
     const el = await fixture<TalkStartPicker>(
       html`<talk-start-picker
         .options=${{ capabilities: {}, projects: [], recent_directories: [] }}
       ></talk-start-picker>`
     );
-    expect(el.shadowRoot!.textContent).to.contain(
-      'Update the connected sidecar'
-    );
-    expect(el.shadowRoot!.textContent).to.contain('preloop update');
+    expect(el.shadowRoot!.textContent).to.contain('configured workspace');
+    expect(el.shadowRoot!.textContent).not.to.contain('npm install');
   });
 });
 

@@ -46,7 +46,7 @@ def envelope(**changes: object) -> dict:
         {"source_ref": str(uuid4())},
         {"last_used_at": NOW.isoformat()},
         {"errors": ["https://example.com"]},
-        {"schema_version": 6},
+        {"schema_version": 7},
     ],
 )
 def test_private_or_unknown_fields_rejected(extra: dict) -> None:
@@ -674,3 +674,53 @@ def test_future_core_report_is_rejected_before_recording(
         assert exc.value.status_code == 422
         assert exc.value.detail == "Collection window is in the future"
         observations.record.assert_not_called()
+
+
+def test_claude_policy_preserves_only_bounded_facts() -> None:
+    """Version six records exclusions and rejects unreviewed policy data."""
+    app = {
+        "agent_kind": "claude_code",
+        "config_path_hash": "a" * 64,
+        "completeness": "complete",
+        "extensions": [
+            {
+                "kind": "mcp_server",
+                "id": "preloop",
+                "scope": "user",
+                "source_kind": "local",
+                "load_state": "installed_but_not_loaded",
+            }
+        ],
+        "claude_org_policy": {
+            "fetched": True,
+            "cached_keys": ["deniedMcpServers", "env", "strictPluginOnlyCustomization"],
+            "blocks": ["deniedMcpServers", "strictPluginOnlyCustomization.mcp"],
+        },
+    }
+    payload = envelope(schema_version=6, applications=[app])
+    observed = DiscoveryEvidence.model_validate(payload).model_dump(mode="json")
+    assert observed["applications"][0]["claude_org_policy"]["blocks"] == [
+        "deniedMcpServers",
+        "strictPluginOnlyCustomization.mcp",
+    ]
+    assert observed["applications"][0]["extensions"][0]["load_state"] == (
+        "installed_but_not_loaded"
+    )
+    for invalid in [
+        {**payload, "schema_version": 5},
+        {**payload, "applications": [{**app, "agent_kind": "cursor"}]},
+        {
+            **payload,
+            "applications": [
+                {
+                    **app,
+                    "claude_org_policy": {
+                        **app["claude_org_policy"],
+                        "cached_keys": ["PRIVATE_ENV_KEY"],
+                    },
+                }
+            ],
+        },
+    ]:
+        with pytest.raises(ValidationError):
+            DiscoveryEvidence.model_validate(invalid)

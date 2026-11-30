@@ -706,11 +706,12 @@ def test_shared_store_outage_fails_closed(
         raise OperationalError("unavailable", {}, None)
 
     monkeypatch.setattr(crud_rate_limit, "peek", fail)
-    with pytest.raises(OperationalError):
-        api.post(
-            BASE + "/verify",
-            json={"challenge_token": token, "code": mfa.totp(secret).at(now[0])},
-        )
+    response = api.post(
+        BASE + "/verify",
+        json={"challenge_token": token, "code": mfa.totp(secret).at(now[0])},
+    )
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal server error"}
 
 
 @pytest.mark.parametrize(

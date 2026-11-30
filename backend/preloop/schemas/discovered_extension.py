@@ -196,6 +196,7 @@ class ExtensionMetadata(BaseModel):
     source_ref_hash: str | None = Field(default=None, pattern=HASH_PATTERN)
     scope: Literal["user", "project"]
     project_ref_hash: str | None = Field(default=None, pattern=HASH_PATTERN)
+    load_state: Literal["installed_but_not_loaded"] | None = None
     enabled: Literal["true", "false", "unknown"] = "unknown"
     content_hash: str | None = Field(default=None, pattern=HASH_PATTERN)
     content_hash_status: ContentHashStatus = "ok"
@@ -210,6 +211,8 @@ class ExtensionMetadata(BaseModel):
     ) -> dict[str, Any]:
         """Keep historical v3 replay bytes stable when details are absent."""
         data: dict[str, Any] = handler(self)
+        if self.load_state is None:
+            data.pop("load_state", None)
         if self.details is None:
             data.pop("details", None)
             return data
@@ -255,6 +258,8 @@ class ExtensionMetadata(BaseModel):
     @model_validator(mode="after")
     def consistent_scope(self) -> "ExtensionMetadata":
         """Do not alias projects or accept ambiguous hook aggregates."""
+        if self.load_state and self.kind not in {"hook", "mcp_server"}:
+            raise ValueError("Policy load state applies only to hooks and MCP servers")
         if (self.scope == "project") != (self.project_ref_hash is not None):
             raise ValueError(
                 "Project scope requires a project hash; user scope forbids it"

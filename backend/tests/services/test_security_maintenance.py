@@ -1475,7 +1475,7 @@ class TestHttpRbac:
         from preloop.models.db.session import get_db_session as get_db
 
         monkeypatch.setenv("DISABLE_RBAC", "false")
-        settings.disable_rbac = False
+        monkeypatch.setattr(settings, "disable_rbac", False)
         app = create_app()
         app.dependency_overrides[get_db] = lambda: db_session
         with TestClient(app) as client:
@@ -1504,8 +1504,6 @@ class TestHttpRbac:
                 json={"reason": "agent cannot approve"},
             )
             assert blocked.status_code == 403
-        settings.disable_rbac = True
-        monkeypatch.setenv("DISABLE_RBAC", "true")
 
 
 class TestRebuildCheckoutAndSweep:

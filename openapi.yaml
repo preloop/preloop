@@ -6048,6 +6048,7 @@ paths:
           anyOf:
           - type: string
             minLength: 1
+            maxLength: 512
           - type: 'null'
           title: Query
       - name: session_source_type
@@ -13786,6 +13787,64 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MobileDeviceRegistrationResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/guide/me:
+    get:
+      tags:
+      - Guide
+      summary: Read your own Overview guide state
+      description: Return the caller's guide state; defaults when nothing is stored.
+      operationId: read_guide_preference_api_v1_guide_me_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuidePreferenceResponse'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    patch:
+      tags:
+      - Guide
+      summary: Update your own Overview guide state
+      description: Apply only the keys sent; ``skipped_steps`` replaces the whole
+        map.
+      operationId: update_guide_preference_api_v1_guide_me_patch
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuidePreferenceUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuidePreferenceResponse'
         '422':
           description: Validation Error
           content:
@@ -25885,6 +25944,7 @@ paths:
         required: true
         schema:
           type: string
+          format: uuid
           title: Agent Id
       responses:
         '200':
@@ -33727,6 +33787,12 @@ components:
           - type: 'null'
           title: Source
           description: Agent adapter, e.g. 'claude_code'
+        cwd:
+          anyOf:
+          - type: string
+            maxLength: 4096
+          - type: 'null'
+          title: Cwd
         subagent_role:
           anyOf:
           - type: string
@@ -39627,6 +39693,89 @@ components:
         \ settings).\n    hooks_block: Optional; Preloop approval and session hooks.\
         \ Only for\n        devices that already hold a Preloop hook credential.\n\
         \    notes: Plain-language caveats shown next to the JSON."
+    ClaudeOrgPolicy:
+      properties:
+        fetched:
+          type: boolean
+          title: Fetched
+        cached_keys:
+          items:
+            type: string
+            enum:
+            - allowManagedHooksOnly
+            - allowManagedMcpServersOnly
+            - deniedMcpServers
+            - strictKnownMarketplaces
+            - allowedMcpServers
+            - permissions
+            - env
+            - hooks
+            - availableModels
+            - model
+            - blockedMarketplaces
+            - enabledPlugins
+            - managedSourcesBehavior
+            - disableAllHooks
+            - allowManagedPermissionRulesOnly
+            - strictPluginOnlyCustomization
+            - managedMcpServers
+            - other
+          type: array
+          maxItems: 32
+          title: Cached Keys
+        managed_keys:
+          items:
+            type: string
+            enum:
+            - allowManagedHooksOnly
+            - allowManagedMcpServersOnly
+            - deniedMcpServers
+            - strictKnownMarketplaces
+            - allowedMcpServers
+            - permissions
+            - env
+            - hooks
+            - availableModels
+            - model
+            - blockedMarketplaces
+            - enabledPlugins
+            - managedSourcesBehavior
+            - disableAllHooks
+            - allowManagedPermissionRulesOnly
+            - strictPluginOnlyCustomization
+            - managedMcpServers
+            - other
+          type: array
+          maxItems: 32
+          title: Managed Keys
+        blocks:
+          items:
+            type: string
+            enum:
+            - disableAllHooks
+            - strictPluginOnlyCustomization.hooks
+            - strictPluginOnlyCustomization.mcp
+            - allowManagedHooksOnly
+            - allowManagedMcpServersOnly
+            - deniedMcpServers
+            - permissions.deny
+            - strictKnownMarketplaces
+          type: array
+          maxItems: 8
+          title: Blocks
+        incomplete:
+          type: boolean
+          title: Incomplete
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - fetched
+      - cached_keys
+      - blocks
+      title: ClaudeOrgPolicy
+      description: Local file evidence. Only known key names and restriction IDs cross
+        devices.
     CliSessionResponse:
       properties:
         id:
@@ -41567,6 +41716,25 @@ components:
       - type
       title: DefaultBranchCiCheck
       description: The combined check state of a branch head.
+    DeliveryPreview:
+      properties:
+        state:
+          type: string
+          enum:
+          - delivered_now
+          - next_step
+          - resumes_session
+          - unavailable
+          title: State
+        description:
+          type: string
+          title: Description
+      type: object
+      required:
+      - state
+      - description
+      title: DeliveryPreview
+      description: Describe how the next line will reach the selected session.
     DeliveryReport:
       properties:
         workstation_fingerprint:
@@ -42827,6 +42995,7 @@ components:
           - 3
           - 4
           - 5
+          - 6
           title: Schema Version
           default: 1
         extension_completeness:
@@ -45316,6 +45485,12 @@ components:
             pattern: ^sha256:[0-9a-f]{64}$
           - type: 'null'
           title: Project Ref Hash
+        load_state:
+          anyOf:
+          - type: string
+            const: installed_but_not_loaded
+          - type: 'null'
+          title: Load State
         enabled:
           type: string
           enum:
@@ -50632,6 +50807,86 @@ components:
       - active
       title: GrantSample
       description: Synthetic dry-run identity, never an upstream token or client credential.
+    GuidePreferenceResponse:
+      properties:
+        intent:
+          anyOf:
+          - type: string
+            enum:
+            - govern
+            - flows
+            - explore
+          - type: 'null'
+          title: Intent
+        welcome_dismissed:
+          type: boolean
+          title: Welcome Dismissed
+        next_steps_hidden:
+          type: boolean
+          title: Next Steps Hidden
+        skipped_steps:
+          additionalProperties:
+            type: string
+          type: object
+          title: Skipped Steps
+        legacy_migrated:
+          type: boolean
+          title: Legacy Migrated
+        delivery_report_enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Delivery Report Enabled
+      type: object
+      required:
+      - intent
+      - welcome_dismissed
+      - next_steps_hidden
+      - skipped_steps
+      - legacy_migrated
+      - delivery_report_enabled
+      title: GuidePreferenceResponse
+      description: The caller's guide state, with defaults when nothing is stored.
+    GuidePreferenceUpdate:
+      properties:
+        intent:
+          anyOf:
+          - type: string
+            enum:
+            - govern
+            - flows
+            - explore
+          - type: 'null'
+          title: Intent
+        welcome_dismissed:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Welcome Dismissed
+        next_steps_hidden:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Next Steps Hidden
+        skipped_steps:
+          anyOf:
+          - patternProperties:
+              ^[a-z0-9-]{1,64}$:
+                type: string
+                maxLength: 128
+            type: object
+            maxProperties: 32
+          - type: 'null'
+          title: Skipped Steps
+        legacy_migrated:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Legacy Migrated
+      additionalProperties: false
+      type: object
+      title: GuidePreferenceUpdate
+      description: A partial update. Only the keys sent are applied.
     HTTPValidationError:
       properties:
         detail:
@@ -51027,7 +51282,9 @@ components:
         status:
           anyOf:
           - type: string
-            const: herdr_protocol_unsupported
+            enum:
+            - herdr_protocol_unsupported
+            - snapshot_unavailable
           - type: 'null'
           title: Status
         agents:
@@ -55329,6 +55586,10 @@ components:
           type: string
           pattern: ^[0-9a-f]{64}$
           title: Config Path Hash
+        claude_org_policy:
+          anyOf:
+          - $ref: '#/components/schemas/ClaudeOrgPolicy'
+          - type: 'null'
         config_scope:
           type: string
           enum:
@@ -61705,6 +61966,8 @@ components:
           type: string
           format: uuid
           title: Runtime Session Id
+        delivery_preview:
+          $ref: '#/components/schemas/DeliveryPreview'
         mode:
           type: string
           enum:
@@ -61768,6 +62031,7 @@ components:
       type: object
       required:
       - runtime_session_id
+      - delivery_preview
       - mode
       title: RuntimeSessionControlResponse
       description: 'Whether a line typed on an attached session starts a new turn

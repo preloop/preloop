@@ -21,6 +21,7 @@ reads vectors that already exist and never embeds anything. All of them bind
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Literal, Optional, Sequence, Tuple
@@ -33,7 +34,6 @@ from sqlalchemy import (
     case,
     cast,
     delete,
-    distinct,
     func,
     literal,
     null,
@@ -1090,15 +1090,6 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
             db=db, account_id=account_id, tsquery=tsquery, filters=filters
         )
 
-        total = int(
-            db.query(func.count(distinct(SessionSearchDocument.runtime_session_id)))
-            .filter(*conditions)
-            .scalar()
-            or 0
-        )
-        if total == 0:
-            return [], 0
-
         chunk_rank = cast(
             func.ts_rank(SessionSearchDocument.search_vector, tsquery), Float
         )
@@ -1111,35 +1102,95 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         )
         last_match_at = func.max(SessionSearchDocument.occurred_at)
 
-        # Grouping by the runtime session primary key lets PostgreSQL resolve
-        # the other session columns by functional dependency, so the join can
-        # carry session identity without widening the GROUP BY.
-        ranked_rows = (
+        ranks = (
             db.query(
-                RuntimeSession.id.label("runtime_session_id"),
-                RuntimeSession.session_source_type.label("session_source_type"),
-                RuntimeSession.session_source_id.label("session_source_id"),
-                RuntimeSession.session_reference.label("session_reference"),
-                RuntimeSession.title.label("title"),
-                RuntimeSession.started_at.label("started_at"),
-                RuntimeSession.last_activity_at.label("last_activity_at"),
+                SessionSearchDocument.runtime_session_id.label("session_id"),
                 score.label("score"),
                 best_rank.label("best_chunk_rank"),
                 matched_chunks.label("matched_chunk_count"),
                 func.min(SessionSearchDocument.occurred_at).label("first_match_at"),
                 last_match_at.label("last_match_at"),
             )
-            .join(
-                RuntimeSession,
-                RuntimeSession.id == SessionSearchDocument.runtime_session_id,
-            )
             .filter(*conditions)
-            .group_by(RuntimeSession.id)
-            # Relevance first, and only then recency: ordering by time is the
-            # wrong answer to "where did an agent do this", which is the whole
-            # reason this endpoint exists. The session id tail break keeps
-            # paging stable when two sessions score identically.
-            .order_by(score.desc(), last_match_at.desc(), RuntimeSession.id.asc())
+            .group_by(SessionSearchDocument.runtime_session_id)
+            .subquery()
+        )
+        prefix = re.fullmatch(r"[a-fA-F0-9][a-fA-F0-9-]{3,35}", normalized)
+        active = filters or SessionSearchFilters()
+        content_filters = (
+            active.source_kind,
+            active.artifact_kind,
+            active.artifact_labels,
+            active.api_key_id,
+            active.flow_id,
+            active.model_alias,
+            active.provider_name,
+            active.runtime_principal_id,
+        )
+        include_identity = bool(prefix) and not any(content_filters)
+        ranked = (
+            db.query(
+                RuntimeSession.id.label("runtime_session_id"),
+                RuntimeSession.session_source_type,
+                RuntimeSession.session_source_id,
+                RuntimeSession.session_reference,
+                RuntimeSession.title,
+                RuntimeSession.started_at,
+                RuntimeSession.last_activity_at,
+                ranks.c.score,
+                ranks.c.best_chunk_rank,
+                ranks.c.matched_chunk_count,
+                ranks.c.first_match_at,
+                ranks.c.last_match_at,
+            )
+            .join(
+                ranks, ranks.c.session_id == RuntimeSession.id, isouter=include_identity
+            )
+            .filter(RuntimeSession.account_id == account_id)
+        )
+        if prefix:
+            pattern = normalized.lower() + "%"
+            id_match = or_(
+                cast(RuntimeSession.id, String).like(pattern),
+                RuntimeSession.session_reference.ilike(pattern),
+                RuntimeSession.session_source_id.ilike(pattern),
+                func.split_part(RuntimeSession.session_source_id, ":", 2).ilike(
+                    pattern
+                ),
+            )
+            if include_identity:
+                from preloop.models.crud.session_discovery import selection_ids
+
+                scope = selection_ids(
+                    db,
+                    account_id=account_id,
+                    session_ids=active.session_ids,
+                    principals=active.session_principals,
+                    source_types=active.session_source_types,
+                    source_type=active.session_source_type,
+                    status=active.session_status,
+                    has_artifacts=active.session_has_artifacts,
+                    workspace_id=active.session_workspace_id,
+                )
+                identity = and_(id_match, RuntimeSession.id.in_(scope))
+                observed = func.coalesce(
+                    RuntimeSession.last_activity_at, RuntimeSession.started_at
+                )
+                if active.start_date:
+                    identity = and_(identity, observed >= active.start_date)
+                if active.end_date:
+                    identity = and_(
+                        identity, RuntimeSession.started_at < active.end_date
+                    )
+                ranked = ranked.filter(or_(identity, ranks.c.session_id.isnot(None)))
+            ranked = ranked.order_by(case((id_match, 0), else_=1))
+        total = ranked.order_by(None).count()
+        ranked_rows = (
+            ranked.order_by(
+                ranks.c.score.desc().nullslast(),
+                ranks.c.last_match_at.desc().nullslast(),
+                RuntimeSession.id,
+            )
             .limit(limit)
             .offset(offset)
             .all()
