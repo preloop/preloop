@@ -56,31 +56,28 @@ class CRUDManagedAgentAIModelBinding(CRUDBase[ManagedAgentAIModelBinding]):
         )
 
     def model_bound_to_other_agent(
-        self, db: Session, *, account_id: str, ai_model_id: str, agent_id: str
+        self, db: Session, *, account_id: str, ai_model_id: str, agent_id: str | None
     ) -> bool:
-        """Tell whether a model is bound to an agent other than ``agent_id``.
+        """Check model bindings in the account, optionally excluding one agent.
 
-        Inactive bindings count: they still name a slot of another agent.
+        Inactive bindings count because they still name an agent's model slot.
 
         Args:
             db: Database session.
             account_id: Owning account.
             ai_model_id: AI model id.
-            agent_id: The agent whose own bindings are ignored.
+            agent_id: The agent whose own bindings are ignored, if known.
 
         Returns:
-            True when another managed agent has a binding to the model.
+            True when an agent's binding still references the model.
         """
-        return (
-            db.query(self.model.id)
-            .filter(
-                self.model.account_id == account_id,
-                self.model.ai_model_id == ai_model_id,
-                self.model.managed_agent_id != agent_id,
-            )
-            .first()
-            is not None
+        query = db.query(self.model.id).filter(
+            self.model.account_id == account_id,
+            self.model.ai_model_id == ai_model_id,
         )
+        if agent_id is not None:
+            query = query.filter(self.model.managed_agent_id != agent_id)
+        return query.first() is not None
 
     def list_for_agent(
         self,

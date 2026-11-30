@@ -17176,7 +17176,9 @@ paths:
 
         silently substituting a different model. The audit entry names every
 
-        orphaned flow, enabled or not.'
+        orphaned flow, enabled or not. Protected cleanup also checks disabled
+
+        flows and other agents'' model bindings.'
       operationId: delete_ai_model_api_v1_ai_models__model_id__delete
       security:
       - bearerAuth: []

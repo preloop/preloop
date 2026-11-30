@@ -1169,7 +1169,8 @@ def delete_ai_model(
     flow records which model it lost and reports missing health until its
     affected selections are repaired. Routing rules are retained to avoid
     silently substituting a different model. The audit entry names every
-    orphaned flow, enabled or not.
+    orphaned flow, enabled or not. Protected cleanup also checks disabled
+    flows and other agents' model bindings.
     """
     from preloop.models.crud import crud_flow, crud_managed_agent_ai_model_binding
     from preloop.services.ai_model_usage_links import flow_links
@@ -1191,8 +1192,12 @@ def delete_ai_model(
     # ones still lose the model: they are marked and audited below.
     enabled = [flow for flow in consumers if flow.is_enabled]
     if protect_references:
-        owner = (model.meta_data or {}).get("managed_agent_id")
-        if owner and crud_managed_agent_ai_model_binding.model_bound_to_other_agent(
+        metadata = model.meta_data if isinstance(model.meta_data, dict) else {}
+        try:
+            owner = str(uuid.UUID(str(metadata.get("managed_agent_id"))))
+        except ValueError:
+            owner = None
+        if crud_managed_agent_ai_model_binding.model_bound_to_other_agent(
             db,
             account_id=str(current_user.account_id),
             ai_model_id=str(model_id),

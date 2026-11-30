@@ -761,11 +761,7 @@ func manualStepsWaitingError(outcomes []agentOnboardingOutcome) error {
 // show prints the review: compact, or the full text with --explain.
 func (r *onboardRun) show(plan onboardPlan, withMenu bool) {
 	if withMenu {
-		menu := "c change   e explain everything   n cancel"
-		if plan.offerMCPOnly() {
-			menu = "m MCP only   " + menu
-		}
-		plan.OptionNotes = append(plan.OptionNotes, menu)
+		plan.OptionNotes = append(plan.OptionNotes, "c change   e explain everything   n cancel")
 	}
 	if r.sel.Explain {
 		r.explain(plan)
@@ -1165,11 +1161,7 @@ func (p *plainReviewer) Review(plan onboardPlan) (onboardPlan, reviewDecision, e
 	r.show(plan, true)
 	for {
 		applicable := applicableAgents(plan)
-		choices := "Y/n/c/e"
-		if plan.offerMCPOnly() {
-			choices += "/m"
-		}
-		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Apply to %s? [%s]: ", agentCountLabel(applicable), choices))
+		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Apply to %s? [Y/n/c/e]: ", agentCountLabel(applicable)))
 		if err != nil {
 			return plan, reviewCancel, fmt.Errorf("failed to read confirmation: %w", err)
 		}
@@ -1181,12 +1173,6 @@ func (p *plainReviewer) Review(plan onboardPlan) (onboardPlan, reviewDecision, e
 		case "e", "explain", "?":
 			r.explain(plan)
 			continue
-		case "m", "mcp":
-			if !plan.offerMCPOnly() {
-				fmt.Fprintln(r.output, "Choose one of the displayed options.") //nolint:errcheck
-				continue
-			}
-			r.sel.ModelRouting = false
 		case "c", "change":
 			if err := p.change(plan); err != nil {
 				return plan, reviewCancel, err

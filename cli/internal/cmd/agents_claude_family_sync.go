@@ -84,7 +84,7 @@ func previewClaudeSiblingFamilyAliases(upstream *managedGatewayUpstream) []strin
 // through the same key/OAuth bundle, while Bedrock and other providers use
 // per-model identifiers we cannot infer safely.
 func claudeUpstreamSupportsFamilyImport(upstream *managedGatewayUpstream) bool {
-	if upstream == nil {
+	if upstream == nil || upstream.BuiltInModel != nil {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(upstream.ProviderName), "anthropic")
