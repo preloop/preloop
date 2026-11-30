@@ -72,6 +72,13 @@ describe('MCPServerForm', () => {
     );
   }
 
+  /** Requests that change something; the catalog read on open is not one. */
+  function writes() {
+    return fetchStub
+      .getCalls()
+      .filter((c) => ((c.args[1] as RequestInit)?.method || 'GET') !== 'GET');
+  }
+
   async function createForm(server: object | null = null) {
     const el = (await fixture(
       html`<mcp-server-form
@@ -156,7 +163,7 @@ describe('MCPServerForm', () => {
       await el.updateComplete;
 
       expect((el as any).errorMessage).to.equal('Server name is required');
-      expect(fetchStub).not.to.have.been.called;
+      expect(writes()).to.be.empty;
       // Announced to screen readers, not only painted red.
       const error = el.shadowRoot?.querySelector('.error');
       expect(error?.getAttribute('role')).to.equal('alert');
@@ -181,7 +188,7 @@ describe('MCPServerForm', () => {
       await el.updateComplete;
 
       expect((el as any).errorMessage).to.equal('Server URL is required');
-      expect(fetchStub).not.to.have.been.called;
+      expect(writes()).to.be.empty;
     });
 
     it('shows error when bearer auth selected but token is empty', async () => {
@@ -197,7 +204,7 @@ describe('MCPServerForm', () => {
       expect((el as any).errorMessage).to.equal(
         'Bearer token is required when using bearer authentication'
       );
-      expect(fetchStub).not.to.have.been.called;
+      expect(writes()).to.be.empty;
     });
   });
 
@@ -330,7 +337,11 @@ describe('MCPServerForm', () => {
       await (el as any).handleSave();
       const first = fetchStub
         .getCalls()
-        .find((c) => String(c.args[0]).includes('/api/v1/mcp-servers'));
+        .find(
+          (c) =>
+            String(c.args[0]).includes('/api/v1/mcp-servers') &&
+            c.args[1]?.method === 'POST'
+        );
       expect(JSON.parse(first!.args[1].body).tool_prefix).to.equal(null);
 
       fetchStub.resetHistory();
@@ -341,7 +352,11 @@ describe('MCPServerForm', () => {
       await (second as any).handleSave();
       const call = fetchStub
         .getCalls()
-        .find((c) => String(c.args[0]).includes('/api/v1/mcp-servers'));
+        .find(
+          (c) =>
+            String(c.args[0]).includes('/api/v1/mcp-servers') &&
+            c.args[1]?.method === 'POST'
+        );
       expect(JSON.parse(call!.args[1].body).tool_prefix).to.equal('crm');
     });
 
@@ -352,7 +367,7 @@ describe('MCPServerForm', () => {
       (el as any).toolPrefix = 'CRM-1';
       await (el as any).handleSave();
       expect((el as any).errorMessage).to.contain('Tool prefix');
-      expect(fetchStub).not.to.have.been.called;
+      expect(writes()).to.be.empty;
     });
 
     it('shows the server warnings in the edit dialog', async () => {

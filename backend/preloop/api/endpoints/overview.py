@@ -13,6 +13,10 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
 from preloop.api.auth.jwt import get_current_active_user
+from preloop.models.db.session import get_db_session
+from preloop.models.models.user import User
+from preloop.services.configuration_gating import configuration_capabilities
+from sqlalchemy.orm import Session
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -27,8 +31,22 @@ def overview_reads(
     prior_end: str,
     now: datetime,
     phase: Literal["full", "gateway"] = "full",
+    price_overrides: bool = True,
 ) -> list[str]:
-    """Build only the reads used by Overview; callers cannot supply paths."""
+    """Build only the reads used by Overview; callers cannot supply paths.
+
+    Args:
+        start_date: Window start, ISO.
+        prior_start: Prior window start, ISO.
+        prior_end: Prior window end, ISO.
+        now: Current time.
+        phase: ``full`` or ``gateway``.
+        price_overrides: False when the account's plan has no custom model
+            prices; the read would only answer 402.
+
+    Returns:
+        Read paths, in a fixed order.
+    """
 
     def url(path: str, **params: object) -> str:
         return (
@@ -93,7 +111,11 @@ def overview_reads(
             include_breakdown="true",
             breakdown=["models"],
         ),
-        url("billing/cost/pricing-overrides", active_only="true"),
+        *(
+            [url("billing/cost/pricing-overrides", active_only="true")]
+            if price_overrides
+            else []
+        ),
         url("attention/spend-outliers"),
         url("attention/dismissals"),
         url("mcp-findings"),
@@ -111,6 +133,24 @@ def overview_reads(
     return reads
 
 
+def price_overrides_readable(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> bool:
+    """Whether the account's plan has custom model prices to read.
+
+    Args:
+        current_user: The signed-in user.
+        db: Database session.
+
+    Returns:
+        False on a plan without them, so Overview does not ask and get 402.
+    """
+    return configuration_capabilities(db, str(current_user.account_id))[
+        "custom_model_prices"
+    ]
+
+
 @router.get(
     "/overview/bootstrap",
     dependencies=[Depends(get_current_active_user)],
@@ -124,6 +164,7 @@ async def overview_bootstrap(
     prior_end: datetime,
     now: datetime,
     phase: Literal["full", "gateway"] = "full",
+    price_overrides: bool = Depends(price_overrides_readable),
 ) -> StreamingResponse:
     """Stream independently authorized results, with no cross-request cache.
 
@@ -136,22 +177,34 @@ async def overview_bootstrap(
         return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
     paths = overview_reads(
-        iso(start_date), iso(prior_start), iso(prior_end), now, phase
+        iso(start_date),
+        iso(prior_start),
+        iso(prior_end),
+        now,
+        phase,
+        price_overrides=price_overrides,
     )
     return stream_reads(request, paths)
 
 
 @router.get(
     "/overview/shell",
-    dependencies=[Depends(get_current_active_user)],
     response_class=StreamingResponse,
     responses={200: {"content": {"application/x-ndjson": {}}}},
 )
-async def overview_shell(request: Request) -> StreamingResponse:
-    """Read the Overview shell in parallel without cross-user caching."""
+async def overview_shell(
+    request: Request,
+    current_user: User = Depends(get_current_active_user),
+) -> StreamingResponse:
+    """Read the Overview shell in parallel without cross-user caching.
+
+    The update status is an instance-admin read; other users would get a
+    403 on every refresh, so it is only in their manifest when they can read
+    it.
+    """
     paths = [
         "features",
-        "version/status",
+        *(["version/status"] if current_user.is_superuser else []),
         "licence/status",
         "auth/users/me",
         "billing/nudges",

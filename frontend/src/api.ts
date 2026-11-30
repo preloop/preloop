@@ -2191,6 +2191,9 @@ export async function getModelPriceOverrides(options?: {
   if (options?.modelAlias) params.set('model_alias', options.modelAlias);
   if (options?.activeOnly) params.set('active_only', 'true');
   const query = params.toString();
+  // Nobody asked for a passive read: on a plan without custom prices it
+  // would only answer 402, on every refresh.
+  if (options?.passive && !(await customModelPricesReadable())) return [];
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/billing/cost/pricing-overrides${query ? `?${query}` : ''}`,
     { passive: options?.passive === true }
@@ -10018,6 +10021,31 @@ export interface ConfigurationCapabilities {
   single_user_approvals: boolean;
   advanced_budget_administration: boolean;
   advanced_approvals: boolean;
+  /** The plan has custom model prices (price overrides). */
+  custom_model_prices?: boolean;
+}
+
+let customPricesCheck: {
+  token: string | null;
+  value: Promise<boolean>;
+} | null = null;
+
+/**
+ * Whether the account's plan has custom model prices, asked once per
+ * sign-in. When the check itself fails the answer is yes, which keeps the
+ * old behaviour (the passive read then handles its own 402).
+ */
+export function customModelPricesReadable(): Promise<boolean> {
+  const token = localStorage.getItem('accessToken');
+  if (!customPricesCheck || customPricesCheck.token !== token) {
+    customPricesCheck = {
+      token,
+      value: getConfigurationCapabilities()
+        .then((caps) => caps.custom_model_prices !== false)
+        .catch(() => true),
+    };
+  }
+  return customPricesCheck.value;
 }
 
 export async function getConfigurationCapabilities(): Promise<ConfigurationCapabilities> {

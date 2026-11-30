@@ -491,6 +491,29 @@ export class GovernanceRuleSetEditor extends LitElement {
           <sl-icon slot="prefix" name="plus-lg"></sl-icon>
           ${this.addButtonLabel}
         </sl-button>
+        ${
+          this.serverName && !this.readOnly
+            ? html`<sl-button
+                size="small"
+                variant="text"
+                data-testid="describe-tool-rule"
+                @click=${() =>
+                  this.dispatchEvent(
+                    new CustomEvent('describe-rule', {
+                      detail: {
+                        serverName: this.serverName,
+                        toolName: this.toolName,
+                      },
+                      bubbles: true,
+                      composed: true,
+                    })
+                  )}
+              >
+                <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
+                Describe a rule
+              </sl-button>`
+            : ''
+        }
       </div>
 
       <tool-rule-editor

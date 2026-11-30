@@ -572,6 +572,27 @@ export class ToolsEditorComponent extends LitElement {
                           )}
                       ></sl-icon-button>
                     </sl-tooltip>
+                    <sl-tooltip
+                      content=${
+                        this.hasDefaultAIModel
+                          ? 'Describe a rule for this server in your own words'
+                          : 'Set a default AI model to describe rules in your own words'
+                      }
+                    >
+                      <sl-icon-button
+                        name="chat-left-text"
+                        label=${`Describe a rule for ${group.name}`}
+                        data-testid="describe-server-rule"
+                        @click=${() =>
+                          this.dispatchEvent(
+                            new CustomEvent('describe-rule', {
+                              detail: { serverName: group.server.name },
+                              bubbles: true,
+                              composed: true,
+                            })
+                          )}
+                      ></sl-icon-button>
+                    </sl-tooltip>
                     <sl-tooltip content="Edit server">
                       <sl-icon-button
                         name="pencil"

@@ -11,6 +11,16 @@ import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import './capability-extension';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import { savePendingStarterRules } from '../utils/pending-starter-rules';
+
+/**
+ * The tool names agents will see for a prefix, as the server stores it: the
+ * separator is added for the user, so trailing underscores are dropped.
+ */
+export function normalizeToolPrefix(prefix: string): string {
+  return prefix.trim().replace(/_+$/, '');
+}
 
 @customElement('mcp-server-form')
 export class MCPServerForm extends LitElement {
@@ -55,6 +65,12 @@ export class MCPServerForm extends LitElement {
   @state() private oauthScope = '';
   @state() private oauthConnecting = false;
 
+  /** Well-known servers that can be added in one click. */
+  @state() private _catalog: api.CatalogServer[] = [];
+  @state() private _catalogEntry: api.CatalogServer | null = null;
+  /** Starter rules the user keeps ticked for the chosen catalog server. */
+  @state() private _starterRuleIds: string[] = [];
+
   static styles = [
     consoleDialogStyles,
     css`
@@ -75,6 +91,43 @@ export class MCPServerForm extends LitElement {
         margin-bottom: 1rem;
         font-size: 0.875rem;
       }
+      .catalog {
+        margin-bottom: 1rem;
+      }
+      .catalog-title {
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        margin: 0 0 0.5rem;
+      }
+      .catalog-choices {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+      .catalog-note {
+        font-size: var(--console-text-body, 14px);
+        margin: 0.75rem 0 0;
+      }
+      .catalog-note a {
+        color: var(--console-link-color, var(--sl-color-primary-600));
+      }
+      .starter-rules {
+        border: none;
+        padding: 0;
+        margin: 0 0 1rem;
+      }
+      .starter-rules legend {
+        font-size: var(--sl-input-label-font-size-medium);
+        margin-bottom: 0.5rem;
+        padding: 0;
+      }
+      .starter-rules sl-checkbox {
+        display: block;
+        margin-bottom: 0.25rem;
+      }
+      .prefix-preview code {
+        font-family: var(--sl-font-mono);
+      }
       .help-text {
         font-size: 0.875rem;
         color: var(--sl-color-neutral-600);
@@ -89,6 +142,14 @@ export class MCPServerForm extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    if (!this.server) {
+      void this._api
+        .getMcpServerCatalog()
+        .then(
+          (catalog) => (this._catalog = Array.isArray(catalog) ? catalog : [])
+        )
+        .catch(() => (this._catalog = []));
+    }
     if (this.server) {
       this.serverName = this.server.name;
       this.serverUrl = this.server.url;
@@ -120,6 +181,7 @@ export class MCPServerForm extends LitElement {
         ?open=${this.opened}
         @sl-request-close=${() => this.closeModal()}
       >
+        ${this._renderCatalog()}
         <sl-input
           label="Server Name"
           name="name"
@@ -165,11 +227,8 @@ export class MCPServerForm extends LitElement {
           placeholder="e.g., crm"
           maxlength="32"
         ></sl-input>
-        <div class="help-text">
-          When set, this server's tools are exposed to agents as prefix_tool.
-          Use it only when another server exposes the same tool names. Lowercase
-          letters, digits and underscores, at most 32 characters. Changing it
-          renames the tools agents see.
+        <div class="help-text prefix-preview" data-testid="prefix-preview">
+          ${this._prefixPreview()}
         </div>
 
         <sl-select
@@ -258,6 +317,7 @@ export class MCPServerForm extends LitElement {
               `
             : ''
         }
+        ${this._renderStarterRules()}
         ${
           this.errorMessage
             ? html`<p class="error" role="alert">${this.errorMessage}</p>`
@@ -296,6 +356,113 @@ export class MCPServerForm extends LitElement {
     `;
   }
 
+  /** A row of well-known servers; picking one fills in the form. */
+  private _renderCatalog() {
+    if (this.server || this._catalog.length === 0) return '';
+    const entry = this._catalogEntry;
+    return html`
+      <div class="catalog" data-testid="mcp-catalog">
+        <p class="catalog-title">Popular servers, or enter your own below</p>
+        <div class="catalog-choices">
+          ${this._catalog.map(
+            (item) =>
+              html`<sl-button
+                size="small"
+                pill
+                variant=${entry?.id === item.id ? 'primary' : 'default'}
+                data-catalog-id=${item.id}
+                @click=${() => this._pickCatalog(item)}
+                >${item.name}</sl-button
+              >`
+          )}
+        </div>
+        ${
+          entry
+            ? html`<p class="catalog-note">
+                ${entry.description}
+                ${entry.auth_type === 'oauth' ? 'You sign in to it after you click Add.' : ''}
+                ${entry.auth_note || ''}
+                <a href=${entry.docs_url} target="_blank" rel="noopener"
+                  >${entry.name}'s setup page</a
+                >
+              </p>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  private _pickCatalog(entry: api.CatalogServer) {
+    this._catalogEntry = entry;
+    this.serverName = entry.id;
+    this.serverUrl = entry.url;
+    this.transport = entry.transport;
+    this.authType = entry.auth_type;
+    this.toolPrefix = entry.suggested_prefix || '';
+    this._starterRuleIds = entry.starter_rules
+      .filter((rule) => rule.default)
+      .map((rule) => rule.id);
+    this.errorMessage = '';
+  }
+
+  /** What the prefix does to tool names, live, with an example. */
+  private _prefixPreview() {
+    const typed = this.toolPrefix.trim();
+    const prefix = normalizeToolPrefix(typed);
+    const example =
+      this._catalogEntry?.starter_rules[0]?.tool ||
+      this.server?.tools?.[0]?.name ||
+      'search';
+    if (!prefix) {
+      return html`Agents see the server's own tool names, such as
+        <code>${example}</code>. Set a prefix only when another server has tools
+        with the same names. ${this._catalogEntry?.prefix_note || ''}`;
+    }
+    return html`Agents will see <code>${prefix}_${example}</code>.
+      ${
+        typed !== prefix
+          ? html`The underscore between the prefix and the tool name is added
+            for you.`
+          : ''
+      }
+      ${
+        example.startsWith(`${prefix}_`)
+          ? html`This server's tool names already start with
+              <code>${prefix}_</code>; you may not need a prefix.`
+          : ''
+      }
+      Changing it later renames the tools agents see.`;
+  }
+
+  /** Starter rules of the chosen catalog server, as checkboxes. */
+  private _renderStarterRules() {
+    const entry = this._catalogEntry;
+    if (this.server || !entry || entry.starter_rules.length === 0) return '';
+    return html`
+      <fieldset class="starter-rules" data-testid="starter-rules">
+        <legend>Rules to start with</legend>
+        ${entry.starter_rules.map(
+          (rule) =>
+            html`<sl-checkbox
+              value=${rule.id}
+              ?checked=${this._starterRuleIds.includes(rule.id)}
+              @sl-change=${(e: any) => {
+                const on = e.target.checked;
+                this._starterRuleIds = on
+                  ? [...new Set([...this._starterRuleIds, rule.id])]
+                  : this._starterRuleIds.filter((id) => id !== rule.id);
+              }}
+              >${rule.label}</sl-checkbox
+            >`
+        )}
+        <div class="help-text">
+          Approvals go to your default approval workflow. You can change any
+          rule later on the Tools page.
+        </div>
+      </fieldset>
+    `;
+  }
+
   async handleSave(connect = false) {
     const connectRequested = connect === true;
     this.isLoading = true;
@@ -321,7 +488,7 @@ export class MCPServerForm extends LitElement {
       return;
     }
 
-    const prefix = this.toolPrefix.trim();
+    const prefix = normalizeToolPrefix(this.toolPrefix);
     if (prefix && !/^[a-z0-9_]{1,32}$/.test(prefix)) {
       this.errorMessage =
         'Tool prefix must be lowercase letters, digits and underscores, at most 32 characters';
@@ -391,14 +558,34 @@ export class MCPServerForm extends LitElement {
         );
       } else {
         const newServer = await this._api.createMCPServer(serverData);
-        // For new OAuth servers, redirect immediately (keep modal open)
+        const starterRuleIds = this._catalogEntry ? this._starterRuleIds : [];
+        // For new OAuth servers, redirect immediately (keep modal open). The
+        // tools are known only after sign-in, so ticked rules wait for it.
         if (this.authType === 'oauth') {
+          if (this._catalogEntry) {
+            savePendingStarterRules(newServer.id, starterRuleIds);
+          }
           this._startOAuthFlow(newServer.id);
           return;
         }
+        let starterRules: api.StarterRuleResult[] | null = null;
+        if (starterRuleIds.length) {
+          try {
+            starterRules = await this._api.applyStarterRules(
+              newServer.id,
+              starterRuleIds
+            );
+          } catch {
+            starterRules = null;
+          }
+        }
         this.dispatchEvent(
           new CustomEvent('server-added', {
-            detail: { server: newServer },
+            detail: {
+              server: newServer,
+              catalogId: this._catalogEntry?.id || null,
+              starterRules,
+            },
           })
         );
       }

@@ -1,7 +1,7 @@
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { fetchWithAuth } from '../api';
+import { fetchWithAuth, getUserProfile } from '../api';
 
 interface VersionStatus {
   version: string;
@@ -79,9 +79,16 @@ export class UpdateBanner extends LitElement {
       return;
     }
     try {
+      // The update status is for instance admins only. Asking as anyone else
+      // got a 403 on every load, so do not ask.
+      const user = await getUserProfile().catch(() => null);
+      if (!user?.is_superuser) {
+        this._status = null;
+        return;
+      }
       const response = await fetchWithAuth(REST_API_PREFIX + '/version/status');
       if (!response.ok) {
-        // Non-superusers (403) and older backends (404) simply get no banner.
+        // Older backends (404) simply get no banner.
         this._status = null;
         return;
       }
@@ -113,7 +120,7 @@ export class UpdateBanner extends LitElement {
     return html`
       <div class="banner" role="status">
         <span>
-          Preloop ${status.latest_version} is available — you are running
+          Preloop ${status.latest_version} is available. You are running
           ${status.version}.
         </span>
         <a href=${url} target="_blank" rel="noopener">View upgrade guide</a>

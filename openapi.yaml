@@ -83,7 +83,14 @@ paths:
       tags:
       - overview
       summary: Overview Shell
-      description: Read the Overview shell in parallel without cross-user caching.
+      description: 'Read the Overview shell in parallel without cross-user caching.
+
+
+        The update status is an instance-admin read; other users would get a
+
+        403 on every refresh, so it is only in their manifest when they can read
+
+        it.'
       operationId: overview_shell_api_v1_overview_shell_get
       responses:
         '200':
