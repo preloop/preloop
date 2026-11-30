@@ -429,3 +429,34 @@ class TestNotExpressible:
         # A money argument the catalog knows is not flagged.
         result, _ = _generate(service, [AMOUNT_RULE_YAML])
         assert result["warnings"] == []
+
+
+class TestReviewRegressions:
+    def test_invented_tool_without_a_source_is_rejected(self) -> None:
+        no_source = INVENTED_TOOL_YAML.replace("    source: stripe\n", "")
+        problems = find_reference_problems(
+            proposal(no_source), current_policy(), stripe_inventory()
+        )
+        assert [(p.kind, p.tool) for p in problems] == [
+            ("unknown_tool", "create_refund")
+        ]
+
+    def test_real_tool_without_a_source_passes(self) -> None:
+        no_source = REFUND_RULE_YAML.replace("    source: stripe\n", "")
+        assert (
+            find_reference_problems(
+                proposal(no_source), current_policy(), stripe_inventory()
+            )
+            == []
+        )
+
+    def test_path_below_a_string_argument_is_rejected(self) -> None:
+        tools = REFUND_RULE_YAML.replace(
+            REFUND_CONDITION, "args.stripe_context.foo == 1"
+        )
+        problems = find_reference_problems(
+            proposal(tools), current_policy(), stripe_inventory()
+        )
+        assert [(p.kind, p.argument) for p in problems] == [
+            ("unknown_argument", "stripe_context.foo")
+        ]

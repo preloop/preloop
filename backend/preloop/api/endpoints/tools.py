@@ -1467,7 +1467,7 @@ def _is_slack_webhook_url(url: str) -> bool:
 
 
 @router.post("/approval-workflows/slack-test", response_model=SlackTestResponse)
-@require_permission("manage_tools")
+@require_permission("manage_approval_workflows")
 async def send_slack_test_message(
     request: SlackTestRequest,
     current_user: User = Depends(get_current_active_user),

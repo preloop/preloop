@@ -1589,6 +1589,12 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
     if (e.detail?.starterRules) {
       this._reportStarterRules(e.detail.starterRules);
     }
+    if (e.detail?.starterError) {
+      showToast(
+        `The server was added, but its starter rules were not saved: ${e.detail.starterError} They will be tried again when you reload the Tools page.`,
+        'warning'
+      );
+    }
     await this.loadData();
   }
 
@@ -1629,9 +1635,10 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
       ) {
         continue;
       }
-      clearPendingStarterRules(serverId);
       try {
         this._reportStarterRules(await applyStarterRules(serverId, ruleIds));
+        // Only forget the ticked rules once they are saved.
+        clearPendingStarterRules(serverId);
         applied.add(serverId);
       } catch (err: any) {
         showToast(

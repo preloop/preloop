@@ -182,6 +182,44 @@ describe('MCPServerForm catalog', () => {
     expect(event.detail.starterRules[0].status).to.equal('created');
   });
 
+  it('keeps the ticked rules and says so when they fail to save', async () => {
+    fetchStub.restore();
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method || 'GET').toUpperCase();
+        if (url.endsWith('/mcp-servers/catalog')) {
+          return new Response(JSON.stringify([STRIPE, TOKEN_SERVER]), {
+            status: 200,
+          });
+        }
+        if (url.endsWith('/starter-rules')) {
+          return new Response(JSON.stringify({ detail: 'Not allowed' }), {
+            status: 403,
+          });
+        }
+        if (url.endsWith('/mcp-servers') && method === 'POST') {
+          return new Response(JSON.stringify({ id: 'srv-token' }), {
+            status: 200,
+          });
+        }
+        return new Response('{}', { status: 200 });
+      });
+    const el = await form();
+    pick(el, 'example');
+    await el.updateComplete;
+    (el as any).bearerToken = 'example-token';
+    const added = oneEvent(el, 'server-added');
+    await el.handleSave();
+    const event = await added;
+    expect(event.detail.starterRules).to.equal(null);
+    expect(event.detail.starterError).to.be.a('string');
+    expect(pendingStarterRules()).to.deep.equal({
+      'srv-token': ['refunds-need-approval'],
+    });
+  });
+
   it('shows the resulting tool name and never doubles the separator', async () => {
     expect(normalizeToolPrefix('stripe_')).to.equal('stripe');
     expect(normalizeToolPrefix('pay__')).to.equal('pay');

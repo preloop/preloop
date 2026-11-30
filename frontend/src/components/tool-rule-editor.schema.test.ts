@@ -202,6 +202,12 @@ describe('ToolRuleEditor built from the tool schema', () => {
   it('writes booleans as booleans', async () => {
     const el = await open();
     (el as any)._simpleField = 'livemode';
+    (el as any)._simpleOperator = 'in';
+    (el as any)._simpleValue = 'true';
+    expect((el as any)._buildSimpleExpression()).to.equal(
+      'args.livemode in [true]'
+    );
+    (el as any)._simpleField = 'livemode';
     (el as any)._simpleOperator = '==';
     (el as any)._simpleValue = 'true';
     expect((el as any)._buildSimpleExpression()).to.equal(

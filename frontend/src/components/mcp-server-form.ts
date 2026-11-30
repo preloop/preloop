@@ -614,14 +614,19 @@ export class MCPServerForm extends LitElement {
           return;
         }
         let starterRules: api.StarterRuleResult[] | null = null;
+        let starterError: string | null = null;
         if (starterRuleIds.length) {
           try {
             starterRules = await this._api.applyStarterRules(
               newServer.id,
               starterRuleIds
             );
-          } catch {
-            starterRules = null;
+          } catch (error: any) {
+            // The server is added; keep the ticked rules so the Tools page
+            // can say what failed and try them again.
+            savePendingStarterRules(newServer.id, starterRuleIds);
+            starterError =
+              error?.message || 'The starter rules could not be saved.';
           }
         }
         this.dispatchEvent(
@@ -630,6 +635,7 @@ export class MCPServerForm extends LitElement {
               server: newServer,
               catalogId: this._catalogEntry?.id || null,
               starterRules,
+              starterError,
             },
           })
         );

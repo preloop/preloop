@@ -290,13 +290,17 @@ def _schema_has_path(schema: Dict[str, Any], path: Sequence[str]) -> bool:
     node: Any = schema
     for part in path:
         if not isinstance(node, dict):
-            return True
-        properties = node.get("properties")
-        if not isinstance(properties, dict) or not properties:
-            return True
-        if part not in properties:
             return False
-        node = properties[part]
+        properties = node.get("properties")
+        if isinstance(properties, dict) and properties:
+            if part in properties:
+                node = properties[part]
+                continue
+            return bool(node.get("additionalProperties"))
+        # No listed properties: only an object (or a schema that says
+        # nothing about its type) can hold keys. A string cannot.
+        node_type = node.get("type")
+        return node_type in (None, "object") or bool(node.get("additionalProperties"))
     return True
 
 
@@ -308,6 +312,17 @@ def condition_arguments(expression: str) -> List[str]:
         if path not in seen:
             seen.append(path)
     return seen
+
+
+def _source(tool: ToolDefinition) -> str:
+    """The tool's source; one the proposal left out is checked as MCP.
+
+    ``ToolDefinition.source`` defaults to ``builtin``, so an invented MCP
+    tool without a ``source`` would otherwise skip the check.
+    """
+    if "source" not in tool.model_fields_set:
+        return "mcp"
+    return tool.source or "mcp"
 
 
 def _tool_key(tool: ToolDefinition) -> Tuple[str, str]:
@@ -350,7 +365,7 @@ def find_reference_problems(
     """
     problems: List[ReferenceProblem] = []
     for tool in _changed_tools(generated, current):
-        source = tool.source or "mcp"
+        source = _source(tool)
         if is_known_tool_source(source) and source.lower() != "mcp":
             continue
         server, found = inventory.find(source, tool.name)
@@ -417,7 +432,7 @@ def unlisted_argument_warnings(
     """
     warnings: List[str] = []
     for tool in _changed_tools(generated, current):
-        server, found = inventory.find(tool.source or "mcp", tool.name)
+        server, found = inventory.find(_source(tool), tool.name)
         if found is None:
             continue
         known = {a.argument for a in server.amounts_for(tool.name)} if server else set()
@@ -609,7 +624,7 @@ def describe_changes(
     before = {_tool_key(t): t for t in (current.tools or [])} if current else {}
     changes: List[Dict[str, Any]] = []
     for tool in _changed_tools(generated, current):
-        server, _ = inventory.find(tool.source or "mcp", tool.name)
+        server, _ = inventory.find(_source(tool), tool.name)
         label = server.display_name if server else (tool.source or "")
         hints = server.hints_for(tool.name) if server else []
         amounts = server.amounts_for(tool.name) if server else []

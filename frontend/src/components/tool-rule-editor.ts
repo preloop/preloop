@@ -791,10 +791,13 @@ export class ToolRuleEditor extends LitElement {
       case 'in': {
         const values = splitValues(value);
         if (values.length === 0) return '';
+        const type = this._pathFor(field)?.type;
         const literal = (v: string) =>
-          !isNaN(Number(v)) && this._pathFor(field)?.type !== 'string'
+          type === 'boolean' && (v === 'true' || v === 'false')
             ? v
-            : `"${escapeCelString(v)}"`;
+            : !isNaN(Number(v)) && type !== 'string'
+              ? v
+              : `"${escapeCelString(v)}"`;
         return `${fieldRef} in [${values.map(literal).join(', ')}]`;
       }
       case '==':

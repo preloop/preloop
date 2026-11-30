@@ -416,7 +416,7 @@ def get_mcp_server_catalog_entry(
     "/mcp-servers/{server_id}/starter-rules",
     response_model=StarterRulesResponse,
 )
-@require_permission("manage_tools")
+@require_permission("create_mcp_servers")
 async def apply_mcp_server_starter_rules(
     server_id: UUID,
     request: StarterRulesRequest,
@@ -439,7 +439,7 @@ async def apply_mcp_server_starter_rules(
             starter rules.
     """
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
+        lambda: ensure_permission_in_oss(db, current_user, "create_mcp_servers")
     )
     account_id = str(current_user.account_id)
     server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
