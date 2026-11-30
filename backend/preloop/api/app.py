@@ -1723,12 +1723,21 @@ def create_app() -> FastAPI:
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         """Return validation diagnostics without serializing or logging inputs."""
+        path = getattr(request.scope.get("route"), "path", request.url.path)
+        section = path.removeprefix("/api/v1/").lstrip("/").partition("/")[0]
+        carries_credentials = section in {
+            "ai-models",
+            "auth",
+            "mcp-servers",
+            "oauth",
+            "trackers",
+        }
         detail = [
             {
                 # The last segment for an unknown field is a submitted key.
                 "loc": (
                     error["loc"][:-1]
-                    if error["type"] == "extra_forbidden"
+                    if carries_credentials and error["type"] == "extra_forbidden"
                     else error["loc"]
                 ),
                 "type": error["type"],
