@@ -1,6 +1,9 @@
 """Tests for ContainerAgentExecutor."""
 
-from unittest.mock import AsyncMock, patch, PropertyMock
+from collections.abc import AsyncIterator
+from uuid import uuid4
+from sqlalchemy.exc import SQLAlchemyError
+from unittest.mock import MagicMock, AsyncMock, patch, PropertyMock
 
 import pytest
 
@@ -299,7 +302,7 @@ class TestContainerAgentExecutor:
         mock_container.start = AsyncMock()
 
         # Capture the config passed to create
-        async def capture_create(config):
+        async def capture_create(config: dict, *, name: str) -> AsyncMock:
             # Verify labels are present
             assert "Labels" in config
             labels = config["Labels"]
@@ -331,7 +334,7 @@ class TestContainerAgentExecutor:
         mock_container.start = AsyncMock()
 
         # Capture the config passed to create
-        async def capture_create(config):
+        async def capture_create(config: dict, *, name: str) -> AsyncMock:
             # Verify resource limits are present
             assert "HostConfig" in config
             host_config = config["HostConfig"]
@@ -1052,3 +1055,60 @@ class TestKubernetesLogFiltering:
         )
 
         assert lines == ["agent output"] + emission
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("storage_fails", [False, True])
+async def test_finished_container_removed_after_capture(
+    mock_docker: AsyncMock, monkeypatch: pytest.MonkeyPatch, storage_fails: bool
+) -> None:
+    """Finish transcript storage before deleting the labelled source."""
+    from preloop.agents import docker_lifecycle as runtime
+    from preloop.services.websocket_manager import get_log_queue, persist_execution_log
+
+    execution_id = str(uuid4())
+    container = AsyncMock()
+    container.id = "a" * 64
+    container.show.return_value = {
+        "Config": {
+            "Labels": {
+                "preloop.execution_id": execution_id,
+                "preloop.flow_id": "flow",
+                "preloop.agent_type": "test-agent",
+            }
+        },
+        "State": {"Status": "exited"},
+    }
+
+    async def frames(*, stdout: bool, stderr: bool, follow: bool) -> AsyncIterator[str]:
+        assert stdout and stderr and follow
+        yield "fixture stdout"
+
+    await persist_execution_log(
+        execution_id,
+        {
+            "type": "agent_log_line",
+            "payload": {
+                "line": "fixture stdout",
+                "docker_container_id": container.id,
+                "docker_log_ordinal": 1,
+            },
+        },
+    )
+    queue = get_log_queue()
+    live_record = queue.get_nowait()
+    queue.task_done()
+
+    def store(db: object, batch: list[tuple[str, dict]]) -> None:
+        assert batch == [live_record]
+        container.delete.assert_not_awaited()
+        if storage_fails:
+            raise SQLAlchemyError("fixture storage failure")
+
+    mock_docker.containers.list.return_value = [container]
+    container.log = frames
+    monkeypatch.setattr(runtime.crud_flow_execution_log, "append_logs", store)
+    await runtime.remove_finished_containers(
+        mock_docker, execution_id=execution_id, db=MagicMock()
+    )
+    assert container.delete.await_count == int(not storage_fails)

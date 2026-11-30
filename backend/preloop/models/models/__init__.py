@@ -53,7 +53,7 @@ from .flow_definition_snapshot import (
     FlowDefinitionSnapshot,
 )
 from .flow_feedback import FlowFeedback, FlowThread
-from .flow_execution import FlowExecution
+from .flow_execution import AgentImagePullFailure, FlowExecution
 from .execution_realtime_cursor import ExecutionRealtimeCursor
 from .fleet import FleetFinding, FleetAlertSettings
 from .live_activity import (
@@ -349,6 +349,7 @@ __all__ = [
     "FlowDefinitionSnapshot",
     "ExecutionConfigurationSelection",
     "FlowArtifact",
+    "AgentImagePullFailure",
     "FlowExecution",
     "ExecutionResultGrant",
     "ReviewPublicationReceipt",

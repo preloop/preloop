@@ -685,6 +685,9 @@ class PreloopSyncNatsWorker:
                         db,
                         capacity_probe=self._flow_pool_has_capacity,
                     )
+                    from preloop.agents.docker_lifecycle import sweep_docker_agents
+
+                    await sweep_docker_agents(db)
                 finally:
                     db.close()
             except asyncio.CancelledError:

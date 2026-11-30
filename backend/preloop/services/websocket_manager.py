@@ -365,8 +365,24 @@ async def persist_execution_log(execution_id: str, log_data: dict) -> None:
     NATS runs each subscription's callbacks in its own worker. Waiting here
     pauses only the persister, not the client reader or realtime subscriptions.
     """
+    persistence_id = str(uuid.uuid4())
+    payload = log_data.get("payload") or {}
+    container_id, ordinal = (
+        payload.get("docker_container_id"),
+        payload.get("docker_log_ordinal"),
+    )
+    if (
+        log_data.get("type") == "agent_log_line"
+        and isinstance(container_id, str)
+        and len(container_id) == 64
+        and type(ordinal) is int
+        and ordinal > 0
+    ):
+        from preloop.models.crud.flow_execution_log import docker_log_id
+
+        persistence_id = docker_log_id(execution_id, container_id, ordinal)
     await get_log_queue().put(
-        (execution_id, {**log_data, "_persistence_id": str(uuid.uuid4())})
+        (execution_id, {**log_data, "_persistence_id": persistence_id})
     )
 
 

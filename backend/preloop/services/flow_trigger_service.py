@@ -1696,7 +1696,6 @@ class FlowTriggerService:
             dispatch_execute,
             flow_execution_worker_enabled,
         )
-        from preloop.services.flow_execution_runner import run_existing_execution
         from preloop.services.flow_orchestrator import _make_json_serializable
         from preloop.services.issue_triage_controller import (
             is_triage_flow,
@@ -1857,36 +1856,20 @@ class FlowTriggerService:
             logger.info("Created flow execution: %s", execution_id)
 
         async def _local_run() -> None:
-            from preloop.models.crud import crud_issue_lifecycle
             from preloop.services.flow_execution_runner import claim_and_run_execution
+            from preloop.services.execution_concurrency import (
+                ACCOUNT_CAP_NAK_DELAY_SECONDS,
+            )
 
-            orchestrator_db = self._create_orchestrator_session()
-            try:
-                if crud_issue_lifecycle.has_triage_execution(
-                    orchestrator_db, execution_id=execution_id
-                ):
-                    # A repeated PENDING delivery may queue this callback again.
-                    # Use the worker's exclusive durable claim before starting
-                    # any local triage orchestration, just as broker delivery does.
-                    orchestrator_db.close()
-                    await claim_and_run_execution(str(execution_id))
-                    return
-                exec_row = crud_flow_execution.get(orchestrator_db, id=execution_id)
-                if not exec_row:
-                    raise ValueError(f"Failed to load execution {execution_id}")
-                flow_id = flow.id
-                if isinstance(flow_id, str):
-                    flow_id = uuid.UUID(flow_id)
-                orchestrator = FlowExecutionOrchestrator(
-                    orchestrator_db,
-                    flow_id=flow_id,
-                    trigger_event_data=exec_row.trigger_event_details or event_data,
+            while True:
+                result = await claim_and_run_execution(
+                    str(execution_id),
+                    session_factory=self._create_orchestrator_session,
                     nats_client=nats_client,
                 )
-                orchestrator.execution_log = exec_row
-                await run_existing_execution(orchestrator)
-            finally:
-                orchestrator_db.close()
+                if result["status"] != "account_cap_queued":
+                    return
+                await asyncio.sleep(ACCOUNT_CAP_NAK_DELAY_SECONDS)
 
         if flow_execution_worker_enabled():
             await dispatch_execute(execution_id)

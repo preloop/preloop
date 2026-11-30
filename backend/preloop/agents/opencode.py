@@ -9,7 +9,6 @@ import shlex
 import re
 from typing import Any, Dict
 
-from aiodocker.exceptions import DockerError
 
 from preloop.agents.resources import docker_memory_bytes
 from preloop.utils.execve_limits import (
@@ -213,7 +212,6 @@ class OpenCodeAgent(ContainerAgentExecutor):
         Returns:
             Container ID
         """
-        docker = await self._get_docker_client()
         execution_id = execution_context["execution_id"]
 
         # Log execution context for debugging
@@ -324,37 +322,7 @@ class OpenCodeAgent(ContainerAgentExecutor):
             },
         }
 
-        self._guard_docker_launch_payload(
-            container_config, what=f"{self.agent_type} container for {execution_id}"
-        )
-
-        try:
-            # Pull image if not available
-            try:
-                await docker.images.inspect(self.image)
-            except DockerError:
-                self.logger.info(f"Pulling image {self.image}...")
-                await docker.images.pull(self.image)
-
-            # Create and start container
-            container = await docker.containers.create(config=container_config)
-            container_id = container.id
-
-            await self._seed_docker_repository_setup(container, execution_context)
-            await container.start()
-
-            self._containers[container_id] = container
-
-            self.logger.info(
-                f"Started OpenCode CLI container {container_id[:12]} for execution {execution_id}"
-            )
-            return container_id
-
-        except DockerError as e:
-            self.logger.error(
-                f"Failed to start OpenCode CLI container for execution {execution_id}: {type(e).__name__}"
-            )
-            raise RuntimeError(f"Failed to start OpenCode CLI container: {e}")
+        return await self._launch_docker_container(container_config, execution_context)
 
     def _build_cli_session_blocks(
         self, execution_context: Dict[str, Any]

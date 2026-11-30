@@ -740,4 +740,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         approval_history.revision,
         approval_session_digest.revision,
     }
-    assert script.get_heads() == [joined.revision]
+    runtime_attempt = script.get_revision("20270111_flow_runtime_attempt")
+    assert runtime_attempt.down_revision == approval_session_digest.revision
+    final = script.get_revision("20270113_approval_runtime_merge")
+    assert set(final.down_revision) == {joined.revision, runtime_attempt.revision}
+    assert script.get_heads() == [final.revision]

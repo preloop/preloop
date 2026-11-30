@@ -23,14 +23,13 @@ def flow_execution_worker_enabled() -> bool:
     return bool(getattr(settings, "flow_execution_worker_enabled", False))
 
 
+_WORKER_BOOT_ID = uuid.uuid4().hex
+
+
 def get_orchestrator_worker_id() -> str:
     """Stable worker identity for claim leases (pod name preferred)."""
-    return (
-        os.getenv("POD_NAME")
-        or os.getenv("HOSTNAME")
-        or socket.gethostname()
-        or f"worker-{os.getpid()}"
-    )
+    host = os.getenv("POD_NAME") or os.getenv("HOSTNAME") or socket.gethostname()
+    return f"{host[:200]}:{os.getpid()}:{_WORKER_BOOT_ID}"
 
 
 def claim_stale_after_seconds() -> int:

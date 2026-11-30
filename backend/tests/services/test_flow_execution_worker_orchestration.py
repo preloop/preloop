@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Iterator
 import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud import crud_flow, crud_flow_execution
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import (
@@ -25,7 +27,7 @@ from preloop.services.flow_execution_dispatcher import (
 
 
 @pytest.fixture
-def flow_for_claim(db_session: Session, test_user):
+def flow_for_claim(db_session: Session, test_user: models.User) -> models.Flow:
     """Minimal enabled flow for claim lease tests."""
     flow = crud_flow.create(
         db=db_session,
@@ -48,7 +50,9 @@ def flow_for_claim(db_session: Session, test_user):
     return flow
 
 
-def _create_pending_execution(db_session: Session, flow_id) -> object:
+def _create_pending_execution(
+    db_session: Session, flow_id: uuid.UUID
+) -> models.FlowExecution:
     execution = crud_flow_execution.create(
         db_session,
         obj_in=FlowExecutionCreate(
@@ -173,7 +177,7 @@ async def test_local_triage_callbacks_use_the_worker_claim_path(
         "preloop.services.flow_execution_dispatcher.flow_execution_worker_enabled",
         lambda: False,
     )
-    claim = AsyncMock()
+    claim = AsyncMock(return_value={"status": "completed"})
     direct = AsyncMock()
     monkeypatch.setattr(
         "preloop.services.flow_execution_runner.claim_and_run_execution", claim
@@ -205,6 +209,63 @@ async def test_local_triage_callbacks_use_the_worker_claim_path(
     assert claim.await_count == 2
     assert all(call.args == (str(execution.id),) for call in claim.await_args_list)
     direct.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_kubernetes_job_retry_requires_current_claim(
+    db_session: Session, flow_for_claim: models.Flow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker that loses its lease during backoff cannot submit another Job."""
+    from kubernetes_asyncio.client.exceptions import ApiException
+
+    from preloop.agents import container
+    from preloop.services import flow_orchestrator
+
+    execution = _create_pending_execution(db_session, flow_for_claim.id)
+    execution_id = execution.id
+    orchestrator = flow_orchestrator.FlowExecutionOrchestrator(
+        db_session, flow_for_claim.id, {}, AsyncMock()
+    )
+    orchestrator.flow = flow_for_claim
+    orchestrator.execution_log = crud_flow_execution.claim_execution(
+        db_session, execution_id=execution_id, worker_id="worker-a"
+    )
+    assert orchestrator.execution_log is not None
+    orchestrator._orchestrator_worker_id = "worker-a"
+    executor = container.ContainerAgentExecutor(
+        "codex", {}, "example/agent:latest", use_kubernetes=True
+    )
+    monkeypatch.setattr(
+        flow_orchestrator,
+        "create_executor_for_execution",
+        MagicMock(return_value=executor),
+    )
+    monkeypatch.setattr(executor, "_init_kubernetes_clients", AsyncMock())
+    batch = AsyncMock()
+    executor._k8s_batch_api = batch
+    batch.create_namespaced_job.side_effect = [ApiException(status=503), None]
+
+    async def transfer_claim(_delay: float) -> None:
+        assert crud_flow_execution.release_claim(
+            db_session, execution_id=execution_id, worker_id="worker-a"
+        )
+        assert crud_flow_execution.claim_execution(
+            db_session, execution_id=execution_id, worker_id="worker-b"
+        )
+
+    monkeypatch.setattr(container, "_sleep_before_job_create_retry", transfer_claim)
+    monkeypatch.setattr(container.settings, "agent_job_create_max_attempts", 2)
+    with pytest.raises(asyncio.CancelledError, match="Execution lease changed"):
+        await orchestrator._start_agent_session(
+            {
+                "agent_type": "codex",
+                "agent_config": {},
+                "execution_id": str(execution_id),
+                "flow_id": str(flow_for_claim.id),
+                "prompt": "hello",
+            }
+        )
+    batch.create_namespaced_job.assert_awaited_once()
 
 
 def test_touch_heartbeat_and_release(db_session: Session, flow_for_claim) -> None:
@@ -558,4 +619,100 @@ def test_claim_refuses_a_queued_execution_stopped_from_the_console(
             stale_after_seconds=120,
         )
         is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_redelivery_during_cold_pull_launches_and_comments_once(
+    db_session: Session, flow_for_claim: models.Flow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broker redelivery before a session reference exists cannot reenter."""
+    from aiodocker.exceptions import DockerError
+    from preloop.agents.container import ContainerAgentExecutor
+    from preloop.services import flow_execution_runner as runner
+    from preloop.services.jira_pr_writeback import write_pull_request_to_jira
+    from preloop.sync.tasks import execute_flow
+
+    execution = _create_pending_execution(db_session, flow_for_claim.id)
+    execution_id = str(execution.id)
+    started, release = asyncio.Event(), asyncio.Event()
+    docker, tracker = AsyncMock(), AsyncMock()
+    docker.system.info.return_value = {"ID": "fixture-daemon"}
+    docker.images.inspect.side_effect = DockerError(404, {"message": "cold"})
+    docker.containers.create.return_value.id = "fixture-agent"
+
+    async def pull(image: str, *, stream: bool) -> AsyncIterator[dict]:
+        assert stream
+        yield {"status": "pulling"}
+        started.set()
+        await release.wait()
+
+    async def run_agent(orchestrator: object) -> None:
+        agent = ContainerAgentExecutor("fixture", {}, "example.com/fixture")
+        agent._docker_client = docker
+        await agent.start(
+            {
+                "flow_id": str(flow_for_claim.id),
+                "execution_id": execution_id,
+                "prompt": "fixture",
+            }
+        )
+        await write_pull_request_to_jira(
+            jira_client=tracker,
+            issue_key="EX-1",
+            pr_url="https://example.com/r/pull/1",
+            branch="example",
+            execution_id=execution_id,
+        )
+
+    def sessions() -> Iterator[Session]:
+        return iter(
+            [
+                Session(
+                    bind=db_session.connection(),
+                    join_transaction_mode="create_savepoint",
+                )
+            ]
+        )
+
+    docker.images.pull = MagicMock(side_effect=pull)
+    monkeypatch.setattr(runner, "get_db_session", sessions)
+    monkeypatch.setattr(runner, "claim_stale_after_seconds", lambda: 1)
+    monkeypatch.setattr(runner, "flows_halted", lambda *args: False)
+    monkeypatch.setattr(runner, "get_nats_client", AsyncMock())
+    monkeypatch.setattr(runner, "run_existing_execution", run_agent)
+    owner = asyncio.create_task(execute_flow(execution_id))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        db_session.expire_all()
+        first = crud_flow_execution.get(
+            db_session, id=execution_id
+        ).orchestrator_heartbeat_at
+        await asyncio.sleep(1.1)
+        db_session.expire_all()
+        renewed = crud_flow_execution.get(
+            db_session, id=execution_id
+        ).orchestrator_heartbeat_at
+        assert renewed > first
+        for _ in range(2):
+            assert (await execute_flow(execution_id))["status"] == "skipped"
+    finally:
+        release.set()
+        await owner
+    docker.images.pull.assert_called_once()
+    docker.containers.create.assert_awaited_once()
+    docker.containers.create.return_value.start.assert_awaited_once()
+    tracker.add_comment.assert_awaited_once()
+
+
+def test_terminal_effects_can_only_be_reserved_once(
+    db_session: Session, flow_for_claim: models.Flow
+) -> None:
+    """A later finalizer cannot acquire an already committed notification."""
+    execution = _create_pending_execution(db_session, flow_for_claim.id)
+    assert crud_flow_execution.claim_terminal_effects(
+        db_session, execution_id=execution.id
+    )
+    assert not crud_flow_execution.claim_terminal_effects(
+        db_session, execution_id=execution.id
     )

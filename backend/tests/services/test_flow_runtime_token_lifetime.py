@@ -319,6 +319,24 @@ class TestRuntimeTokenSurvivesWorkerHandoff:
         for key_id in (first_key_id, second_key_id):
             assert crud_api_key.get(db_session, id=key_id).is_active is False
 
+    def test_late_attempt_only_revokes_its_own_token(
+        self, db_session: Session, token_flow: Flow, trigger_data: dict
+    ) -> None:
+        """A previous monitor cannot invalidate a replacement's credential."""
+        execution = FlowExecution(flow_id=token_flow.id, status="RUNNING")
+        db_session.add(execution)
+        db_session.commit()
+        first = _new_orchestrator(db_session, token_flow, trigger_data)
+        second = _new_orchestrator(db_session, token_flow, trigger_data)
+        for monitor in (first, second):
+            monitor.flow = token_flow
+            monitor.execution_log = execution
+        _, first_id = first._create_temporary_api_token()
+        _, second_id = second._create_temporary_api_token()
+        assert first._revoke_execution_runtime_tokens() == 1
+        assert not crud_api_key.get(db_session, id=first_id).is_active
+        assert crud_api_key.get(db_session, id=second_id).is_active
+
     def test_a_sibling_executions_token_is_untouched(
         self, db_session: Session, token_flow: Flow, trigger_data
     ):
