@@ -455,12 +455,13 @@ describe('activity-feed', () => {
     });
 
     it('says what happened to a tool call, caller first', () => {
-      const shape = (outcome: string) =>
+      const shape = (outcome: string, status = outcome) =>
         feedEventFromAuditGroup(
           auditGroup(
             'tool_call',
             {
               id: `t-${outcome}`,
+              status,
               resource_id: 'Bash',
               details: { managed_agent_name: 'Claude Code' },
             },
@@ -473,6 +474,9 @@ describe('activity-feed', () => {
           'Claude Code was blocked from Bash'
         );
       }
+      expect(shape('approved', 'pending_approval')?.text).to.equal(
+        'Claude Code received approval for Bash'
+      );
       expect(shape('expired')?.text).to.equal(
         'Claude Code’s call to Bash expired'
       );

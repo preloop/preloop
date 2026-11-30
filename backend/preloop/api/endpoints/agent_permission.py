@@ -803,6 +803,7 @@ def _audit_permission_denial(
     reason_code: str,
     rule_message: str | None = None,
     command: str | None = None,
+    approval_id: str | None = None,
 ) -> None:
     """Recover stored attribution even when authentication refused the key."""
     from preloop.services.denial_audit import write_denial
@@ -841,6 +842,7 @@ def _audit_permission_denial(
             action="agent_permission_denied",
             target=tool_name.replace(token, "[REDACTED]") if token else tool_name,
             reason_code=reason_code,
+            approval_id=approval_id,
             command=command.replace(token, "[REDACTED]")
             if command and token
             else command,
@@ -893,6 +895,7 @@ async def agent_permission_check(
             token,
             payload.tool_name,
             code,
+            approval_id=result.request_id,
             rule_message=result.reason if code == "permission_denied" else None,
             command=(payload.tool_input or {}).get("command")
             or (payload.tool_input or {}).get("cmd")
@@ -908,6 +911,7 @@ async def _audit_permission_denial_safely(
     reason_code: str,
     rule_message: str | None = None,
     command: str | None = None,
+    approval_id: str | None = None,
 ) -> None:
     """Keep an audit outage from replacing the original permission decision."""
     try:
@@ -916,6 +920,7 @@ async def _audit_permission_denial_safely(
                 token,
                 tool_name,
                 reason_code,
+                approval_id=approval_id,
                 rule_message=rule_message,
                 command=command if isinstance(command, str) else None,
             )

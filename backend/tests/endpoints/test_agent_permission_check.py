@@ -1088,3 +1088,78 @@ def test_permission_check_denies_unapproved_skill_and_mcp(client, enabled: bool)
     else:
         assert [d["decision"] for d in decisions] == ["allow"] * 3
         assert decide.await_count == 3
+
+
+@pytest.mark.parametrize(
+    ("decision", "outcome", "errors"),
+    [("denied", "declined", 1), ("expired", "expired", 1), ("approved", "approved", 0)],
+)
+def test_parked_shell_call_follows_approval_in_audit_and_overview(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    decision: str,
+    outcome: str,
+    errors: int,
+) -> None:
+    """A native request may emit its lifecycle outside any MCP correlation."""
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from preloop.api.endpoints import agent_permission
+    from preloop.models.crud import crud_audit_log, overview_pulse
+
+    token = _issue_opencode_runtime_token(client)
+    request_id = str(uuid4())
+    parked = agent_permission.AgentPermissionCheckResponse(
+        decision="deny",
+        reason="Waiting for approval",
+        parked=True,
+        request_id=request_id,
+    )
+    with patch.object(
+        agent_permission, "_agent_permission_check", AsyncMock(return_value=parked)
+    ):
+        response = client.post(
+            PERMISSION_CHECK_URL,
+            headers={"Authorization": f"Bearer {token}"},
+            json={"tool_name": "Bash", "tool_input": {"command": "echo example"}},
+        )
+    assert response.status_code == 200
+    # Lifecycle records can be delivered after the native hook has returned.
+    for event in ("created", decision):
+        crud_audit_log.log_action(
+            db_session,
+            account_id=test_user.account_id,
+            action=f"approval_{event}",
+            resource_type="approval",
+            resource_id=request_id,
+            status=event,
+            details={"approval_id": request_id},
+        )
+    groups, _ = crud_audit_log.get_grouped_by_correlation(
+        db_session, account_id=test_user.account_id
+    )
+    related = [
+        g for g in groups if g["primary_event"].resource_id in ("Bash", request_id)
+    ]
+    assert len(related) == 1
+    group = related[0]
+    assert group["primary_event"].details["approval_id"] == request_id
+    assert group["outcome"] == outcome
+    assert {e.action for e in group["sub_events"]} == {
+        "approval_created",
+        f"approval_{decision}",
+    }
+    now = datetime.now(UTC)
+    window = overview_pulse.resolve_window(
+        now - timedelta(hours=1), now + timedelta(minutes=1), "hour"
+    )
+    counts = overview_pulse.activity_buckets(
+        db_session, account_id=test_user.account_id, window=window
+    )
+    assert (sum(counts.errors), sum(counts.activity), sum(counts.work)) == (
+        errors,
+        1 - errors,
+        0,
+    )

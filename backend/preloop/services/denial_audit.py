@@ -110,6 +110,7 @@ def write_denial(
     rule_message: str | None = None,
     command: str | None = None,
     principal_name: str | None = None,
+    approval_id: str | None = None,
 ) -> None:
     """Record a redacted shell call or count a refusal against its principal."""
     message = REASONS[reason_code]
@@ -148,6 +149,16 @@ def write_denial(
         preview = arguments.get("command") if isinstance(arguments, dict) else None
         if isinstance(preview, str) and len(preview) > 2000:
             arguments["command"] = preview[:1999] + "…"
+        approval_link = {}
+        if approval_id:
+            # Native hooks can return before the approval-created audit is delivered.
+            correlation_id = crud_audit_log.get_approval_correlation_id(
+                db, account_id=account_id, approval_id=approval_id
+            )
+            approval_link = {
+                "approval_id": approval_id,
+                "correlation_id": correlation_id or f"native-approval:{approval_id}",
+            }
         crud_audit_log.log_action(
             db,
             account_id=account_id,
@@ -161,6 +172,7 @@ def write_denial(
                 "approval_denied": "declined",
             }.get(reason_code, "denied"),
             details={
+                **approval_link,
                 "tool_name": target,
                 "tool_args": arguments,
                 "rule_matched": message,

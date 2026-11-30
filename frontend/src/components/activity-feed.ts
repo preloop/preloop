@@ -733,6 +733,14 @@ export function feedEventFromAuditGroup(
           foldKey: `tool:deny:${caller || ''}:${tool}`,
         };
       }
+      if (normalized === 'approved' && event.status === 'pending_approval') {
+        return {
+          ...shape,
+          tone: 'neutral',
+          text: `${who} received approval for ${tool}`,
+          foldKey: `tool:approved:${caller || ''}:${tool}`,
+        };
+      }
       if (['cancelled', 'expired', 'timed_out'].includes(normalized)) {
         return {
           ...shape,

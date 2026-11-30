@@ -31,7 +31,7 @@ const FILTER_LABELS: Record<FeedFilter, string> = {
  */
 export const FLEET_DEFINITION: PulseDefinition = {
   event_type: 'tool_call',
-  error_statuses: ['failed', 'upstream_error', 'declined'],
+  error_statuses: ['failed', 'upstream_error', 'declined', 'expired'],
   ran_statuses: ['executed'],
   work_tools: [...WORK_TOOLS],
 };
