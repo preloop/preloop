@@ -247,3 +247,46 @@ def test_server_outside_the_catalog_has_no_starter_rules(
         json={"rule_ids": ["refunds-need-approval"]},
     )
     assert response.status_code == 400
+
+
+def test_generated_rule_without_source_is_applied_to_the_mcp_tool(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """A proposal that left out ``source`` is saved on the MCP server."""
+    from preloop.services.policy_references import (
+        build_tool_inventory,
+        fill_missing_sources,
+    )
+
+    server = _stripe_server(db_session, test_user)
+    proposal = (
+        'version: "1.0"\n'
+        "metadata:\n  name: proposal\n"
+        "tools:\n"
+        "  - name: stripe_api_write\n"
+        "    approval_workflow: Default Approval Workflow\n"
+        "    conditions:\n"
+        "      - expression: 'args.stripe_api_operation_id in [\"PostRefunds\"]'\n"
+        "        action: require_approval\n"
+    )
+    filled = fill_missing_sources(
+        proposal, build_tool_inventory(db_session, str(test_user.account_id))
+    )
+    response = client.post(
+        "/api/v1/policies/upload",
+        files={"file": ("p.yaml", filled.encode(), "application/x-yaml")},
+    )
+    assert response.status_code == 200, response.text
+    configs = [
+        c
+        for c in db_session.query(models.ToolConfiguration)
+        .filter_by(account_id=test_user.account_id, tool_name="stripe_api_write")
+        .all()
+    ]
+    assert [(c.tool_source, c.mcp_server_id) for c in configs] == [("mcp", server.id)]
+    assert (
+        _decide(
+            db_session, test_user, server, "stripe_api_write", _write("PostRefunds")
+        )
+        == "require_approval"
+    )

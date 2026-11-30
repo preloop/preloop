@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+import yaml
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import crud_mcp_server, crud_mcp_tool
@@ -323,6 +324,41 @@ def _source(tool: ToolDefinition) -> str:
     if "source" not in tool.model_fields_set:
         return "mcp"
     return tool.source or "mcp"
+
+
+def fill_missing_sources(yaml_text: str, inventory: ToolInventory) -> str:
+    """Write the MCP server into tool entries that left ``source`` out.
+
+    ``ToolDefinition.source`` defaults to ``builtin``, so a proposal for a
+    real MCP tool without ``source`` would be checked as MCP but saved as a
+    built-in tool and never govern the MCP calls. An entry whose name exists
+    on exactly one server gets that server's name; anything else is left for
+    the reference check to reject.
+
+    Args:
+        yaml_text: Proposed policy YAML.
+        inventory: The account's MCP tool inventory.
+
+    Returns:
+        The YAML with sources filled in, or the input unchanged.
+    """
+    try:
+        data = yaml.safe_load(yaml_text)
+    except yaml.YAMLError:
+        return yaml_text
+    if not isinstance(data, dict) or not isinstance(data.get("tools"), list):
+        return yaml_text
+    changed = False
+    for tool in data["tools"]:
+        if not isinstance(tool, dict) or tool.get("source"):
+            continue
+        owners = [s for s in inventory.servers.values() if tool.get("name") in s.tools]
+        if len(owners) == 1:
+            tool["source"] = owners[0].name
+            changed = True
+    if not changed:
+        return yaml_text
+    return yaml.dump(data, default_flow_style=False, sort_keys=False)
 
 
 def _tool_key(tool: ToolDefinition) -> Tuple[str, str]:

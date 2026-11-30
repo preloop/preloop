@@ -441,6 +441,20 @@ class TestReviewRegressions:
             ("unknown_tool", "create_refund")
         ]
 
+    def test_real_tool_without_a_source_is_saved_on_its_server(
+        self, service: PolicyGenerationService
+    ) -> None:
+        """Checked as MCP and saved as MCP: the proposal names the server."""
+        no_source = REFUND_RULE_YAML.replace("    source: stripe\n", "")
+        result, _ = _generate(service, [no_source])
+        [tool] = [
+            t
+            for t in PolicyDocument(**yaml.safe_load(result["yaml"])).tools or []
+            if t.name == "stripe_api_write"
+        ]
+        assert tool.source == "stripe"
+        assert "source" in tool.model_fields_set
+
     def test_real_tool_without_a_source_passes(self) -> None:
         no_source = REFUND_RULE_YAML.replace("    source: stripe\n", "")
         assert (

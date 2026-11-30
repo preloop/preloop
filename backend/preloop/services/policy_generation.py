@@ -44,6 +44,7 @@ from preloop.services.policy.schema import (
 )
 from preloop.services.policy_references import (
     ReferenceProblem,
+    fill_missing_sources,
     unlisted_argument_warnings,
     ToolInventory,
     build_tool_inventory,
@@ -974,6 +975,8 @@ defaults:
                         unsupported.group(1).strip().splitlines()[0][:300]
                     )
                 yaml_text = self._extract_yaml(raw)
+                if self._inventory is not None:
+                    yaml_text = fill_missing_sources(yaml_text, self._inventory)
 
                 # Quick-validate
                 self._validate_output(yaml_text)
