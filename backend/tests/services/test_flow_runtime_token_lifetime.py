@@ -562,8 +562,36 @@ class TestRuntimeTokenOutlivesFlowBudget:
         )
 
         lifetime = _lifetime_seconds(crud_api_key.get(db_session, id=key_id), minted_at)
-        ceiling = FLOW_TIMEOUT_SECONDS_MAX + RUNTIME_DEADLINE_GRACE_SECONDS
+        ceiling = (
+            FLOW_TIMEOUT_SECONDS_MAX
+            + RUNTIME_DEADLINE_GRACE_SECONDS
+            + settings.flow_confirmation_nudge_timeout_seconds
+            + RUNTIME_DEADLINE_GRACE_SECONDS
+        )
         assert ceiling <= lifetime <= ceiling + 60
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("nudge_timeout", [300, 1800])
+    async def test_token_covers_a_confirmation_nudge_started_at_the_deadline(
+        self, db_session: Session, token_flow: Flow, trigger_data, nudge_timeout: int
+    ):
+        """The nudge reuses the token and starts when the main run is over.
+
+        Worst case the main agent exits at its deadline, and the nudge then
+        runs for its own timeout plus the runtime grace.
+        """
+        _set_flow_timeout(db_session, token_flow, SIX_HOURS)
+        orchestrator = _new_orchestrator(db_session, token_flow, trigger_data)
+        orchestrator.flow = token_flow
+        orchestrator.execution_log = _running_execution(db_session, token_flow)
+
+        with patch.object(
+            settings, "flow_confirmation_nudge_timeout_seconds", nudge_timeout
+        ):
+            token, _ = orchestrator._create_temporary_api_token()
+
+        nudge_backstop = nudge_timeout + RUNTIME_DEADLINE_GRACE_SECONDS
+        assert await _authenticates_after(db_session, token, SIX_HOURS + nudge_backstop)
 
     @pytest.mark.asyncio
     async def test_long_lived_token_is_still_revoked_when_the_run_ends(

@@ -131,6 +131,7 @@ from preloop.services.flow_timeout_budget import (  # noqa: F401 (bounds re-expo
     FLOW_TIMEOUT_SECONDS_MAX,
     FLOW_TIMEOUT_SECONDS_MIN,
     RUNTIME_DEADLINE_GRACE_SECONDS,
+    confirmation_nudge_timeout_seconds,
     resolve_flow_timeout_seconds,
 )
 from preloop.services.follow_up_filing import (
@@ -5457,10 +5458,7 @@ class FlowExecutionOrchestrator:
             # would cut a longer nudge short.
             try:
                 if execution_context.get("confirmation_nudge") is True:
-                    nudge_timeout = max(
-                        30,
-                        int(settings.flow_confirmation_nudge_timeout_seconds),
-                    )
+                    nudge_timeout = confirmation_nudge_timeout_seconds()
                     backstop = nudge_timeout + RUNTIME_DEADLINE_GRACE_SECONDS
                 else:
                     run_deadline = self._execution_deadline(
@@ -8883,7 +8881,7 @@ class FlowExecutionOrchestrator:
             return _finish("skipped_no_execution_context")
 
         max_tokens = max(256, int(settings.flow_confirmation_nudge_max_tokens))
-        timeout_seconds = max(30, int(settings.flow_confirmation_nudge_timeout_seconds))
+        timeout_seconds = confirmation_nudge_timeout_seconds()
         log_lines = prior_log_lines or self.execution_logger.get_agent_output_lines()
 
         nudge_context = dict(context)

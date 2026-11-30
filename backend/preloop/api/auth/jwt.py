@@ -157,7 +157,7 @@ def _reject_finished_flow_execution_key(
     The orchestrator revokes these keys when the run ends. This check keeps
     the binding server-side for the case where that revocation was missed
     (worker crash, failed commit): the key dies with its execution rather
-    than with its expiry (the flow's budget plus a grace). Parked executions
+    than with its expiry (sized to the flow's budget). Parked executions
     keep their key, since they resume. An execution that cannot be found is
     left to the callers' own provenance checks.
     """

@@ -41,7 +41,8 @@ def _retire_runtime_credentials(db: Session, execution: models.FlowExecution) ->
     Recovery decides an execution is over without ever running its
     orchestrator's teardown, so it has to retire the credentials itself.
     Otherwise the gateway token of a run that recovery just marked FAILED keeps
-    authenticating until its two-hour expiry.
+    authenticating until its expiry, which follows the flow's timeout
+    budget and can be a day away.
     """
     if execution is None:
         return

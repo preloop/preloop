@@ -76,3 +76,17 @@ def resolve_flow_timeout_seconds(flow: Any) -> tuple[int, str]:
             clamped,
         )
     return clamped, "flow"
+
+
+def confirmation_nudge_timeout_seconds() -> int:
+    """Seconds the confirmation nudge may run after the main agent exits.
+
+    The nudge is a second session of the same execution. It starts once the
+    main run is over and has its own timeout rather than what is left of the
+    execution's budget, so anything sized to the whole execution has to add
+    it on top.
+
+    Returns:
+        ``FLOW_CONFIRMATION_NUDGE_TIMEOUT_SECONDS``, floored at 30 seconds.
+    """
+    return max(30, int(settings.flow_confirmation_nudge_timeout_seconds))
