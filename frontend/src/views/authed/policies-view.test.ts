@@ -377,6 +377,19 @@ describe('PoliciesView', () => {
     }
   });
 
+  it('opens the Sensitive data tab from a compliance deep link', async () => {
+    // protects=the redaction link on Settings > Compliance lands on its tab;
+    // fails_when=?tab=sensitive-data is ignored; no_claim=tab contents.
+    const originalUrl = window.location.pathname + window.location.search;
+    try {
+      history.replaceState({}, '', '/console/policies?tab=sensitive-data');
+      const element = await mountWithProfile(['view_policies'], {});
+      expect((element as any)._activeTab).to.equal('sensitive-data');
+    } finally {
+      history.replaceState({}, '', originalUrl);
+    }
+  });
+
   it('shows the governance tab, read only for view_policies members', async () => {
     const element = await mountWithProfile(['view_policies'], {
       governance_review: true,

@@ -40,6 +40,7 @@ import {
   buildComplianceChecks,
   type CheckValue,
 } from '../../utils/overview-compliance';
+import { isRestrictedTool } from '../../compliance-settings';
 import { getExtensionStateCounts } from '../../compliance-api';
 import {
   runnerPolicyRequest,
@@ -4166,15 +4167,8 @@ export class DashboardView extends AuthedElement {
    * here.
    */
   private get hasToolPolicy(): boolean {
-    return this.tools.some(
-      (tool) =>
-        Boolean(tool.config_id) &&
-        !isSeededSendNote(tool) &&
-        (!tool.is_enabled ||
-          Boolean(tool.approval_workflow_id) ||
-          tool.has_approval_condition === true ||
-          (tool.access_rules?.length ?? 0) > 0)
-    );
+    // Settings > Compliance counts restricted tools with the same test.
+    return this.tools.some(isRestrictedTool);
   }
 
   /**

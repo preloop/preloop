@@ -1,7 +1,8 @@
 """Account policy editing and preview; exporting does not install policy."""
 
+import logging
 from collections.abc import Sequence
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from uuid import UUID
 
@@ -35,7 +36,10 @@ from preloop.services.extension_policy_render import (
     RenderRefusalError,
     render_overlay,
 )
+from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agents/extension-policy", tags=["Extension enforcement"])
 runner_router = APIRouter(tags=["Runner discovery"])
@@ -71,6 +75,8 @@ def put_policy(
 ) -> EnforcementPolicy:
     """Replace the whole document only if its revision still matches."""
     ensure_permission_in_oss(db, current_user, "manage_agents")
+    before = policies.get(db, account_id=account.id, agent_kind=agent_kind)
+    old_options = dict(before.options or {}) if before else {}
     try:
         row = policies.upsert(
             db,
@@ -85,7 +91,46 @@ def put_policy(
         raise HTTPException(409, str(exc)) from exc
     result: EnforcementPolicy = EnforcementPolicy.model_validate(row)
     db.commit()
+    _audit_policy_change(db, current_user, agent_kind, old_options, result)
     return result
+
+
+def _audit_policy_change(
+    db: Session,
+    user: models.User,
+    agent_kind: str,
+    old_options: dict[str, Any],
+    saved: EnforcementPolicy,
+) -> None:
+    """Record who changed the enforcement options; a failure never fails the call.
+
+    Only the options and revision are logged. Marketplace sources can carry
+    credentials in their headers, so they stay out of the audit row.
+
+    Args:
+        db: Active database session.
+        user: The administrator who saved the policy.
+        agent_kind: The agent the policy applies to.
+        old_options: The options before the save; empty before the first save.
+        saved: The policy as stored.
+    """
+    try:
+        log_config_change(
+            db,
+            user=user,
+            config_type="extension_enforcement_policy",
+            action="updated",
+            old_value={"agent_kind": agent_kind, "options": old_options},
+            new_value={
+                "agent_kind": agent_kind,
+                "options": saved.options.model_dump(),
+                "revision": saved.revision,
+            },
+        )
+    except Exception as exc:
+        logger.warning(
+            "Enforcement policy audit row was not written: %s", type(exc).__name__
+        )
 
 
 @router.get(

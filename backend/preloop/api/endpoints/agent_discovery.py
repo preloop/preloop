@@ -51,6 +51,7 @@ from preloop.schemas.agent_discovery import (
     DiscoverySaltResponse,
 )
 from preloop.services.event_webhooks.emitters import emit_agent_discovered
+from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
@@ -273,6 +274,10 @@ def update_discovery_candidate(
 ) -> DiscoveredAgentCandidateSummary:
     """Mark a candidate ignored, or put an ignored one back to ``new``."""
     ensure_permission_in_oss(db, current_user, "manage_agents")
+    before = crud_discovered_agent_candidate.get_for_account(
+        db, account_id=account.id, candidate_id=candidate_id
+    )
+    previous = before.status if before is not None else None
     candidate = crud_discovered_agent_candidate.set_status(
         db,
         account_id=account.id,
@@ -284,8 +289,40 @@ def update_discovery_candidate(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Discovery candidate not found",
         )
+    if previous != candidate.status:
+        _audit_candidate_status(db, current_user, candidate, previous)
     evaluate_fleet_findings(db, account_id=account.id)
     return _summary(candidate)
+
+
+def _audit_candidate_status(
+    db: Session,
+    user: models.User,
+    candidate: models.DiscoveredAgentCandidate,
+    previous: Optional[str],
+) -> None:
+    """Record an ignore or restore decision; a failure never fails the call.
+
+    Args:
+        db: Active database session.
+        user: The person who made the decision.
+        candidate: The candidate after the change.
+        previous: Its status before the change.
+    """
+    identity = {"candidate_id": str(candidate.id), "agent_kind": candidate.agent_kind}
+    try:
+        log_config_change(
+            db,
+            user=user,
+            config_type="discovered_agent",
+            action="ignored" if candidate.status == "ignored" else "restored",
+            old_value={**identity, "status": previous},
+            new_value={**identity, "status": candidate.status},
+        )
+    except Exception as exc:
+        logger.warning(
+            "Discovered agent audit row was not written: %s", type(exc).__name__
+        )
 
 
 class RunnerDiscoveryPolicy(BaseModel):

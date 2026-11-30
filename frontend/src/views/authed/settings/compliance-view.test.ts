@@ -13,10 +13,12 @@ import {
   registerCsv,
   CSV_COLUMNS,
 } from '../../../compliance-api';
+import sinon from 'sinon';
 import {
   EMPTY_REGISTER,
   REPORTED_NOT_ATTESTED,
-  TEAM_EDITION_NOTE,
+  inlineActions,
+  type ComplianceActionDeps,
 } from './compliance-view';
 import './compliance-view';
 import type { ComplianceView } from './compliance-view';
@@ -229,9 +231,13 @@ describe('Compliance view', () => {
     });
   }
 
-  async function render(): Promise<ComplianceView> {
+  async function render(
+    actions?: ComplianceActionDeps
+  ): Promise<ComplianceView> {
     const el = await fixture<ComplianceView>(
-      html`<compliance-view></compliance-view>`
+      actions
+        ? html`<compliance-view .actions=${actions}></compliance-view>`
+        : html`<compliance-view></compliance-view>`
     );
     await waitUntil(
       () => el.shadowRoot?.querySelector('[data-testid="decisions"]'),
@@ -262,7 +268,6 @@ describe('Compliance view', () => {
     expect(
       root.querySelector('[data-testid="decisions"]')?.textContent
     ).to.contain('Approved → Unapproved');
-    expect(root.querySelector('[data-testid="edition-note"]')).to.equal(null);
     expect(root.textContent?.toLowerCase()).not.to.contain('compliant');
     expect(root.querySelector('[data-testid="export-csv"]')).to.exist;
   });
@@ -317,11 +322,184 @@ describe('Compliance view', () => {
     setup(false);
     const el = await render();
     const root = el.shadowRoot!;
-    expect(
-      root.querySelector('[data-testid="edition-note"]')?.textContent?.trim()
-    ).to.equal(TEAM_EDITION_NOTE);
     expect(root.querySelector('[data-testid="register"]')).to.equal(null);
     expect(root.querySelector('[data-testid="tile-extensions"]')).to.exist;
     expect(api.callsTo(/^\/api\/v1\/fleet\//)).to.be.empty;
+  });
+
+  function actionDeps(
+    manage: boolean,
+    overrides: Partial<ComplianceActionDeps> = {}
+  ) {
+    return {
+      access: sinon.stub().resolves({ view: true, manage }),
+      pendingExtensions: sinon.stub().resolves({
+        truncated: false,
+        items: [
+          {
+            agent_kind: 'claude_code',
+            extension_kind: 'skill',
+            extension_id: 'review-helper',
+            reason: 'unapproved',
+            approval_state: 'unapproved',
+            content_hash: null,
+          },
+        ],
+      }),
+      candidates: sinon.stub().resolves({
+        truncated: false,
+        items: [
+          {
+            id: 'cand-1',
+            agent_kind: 'cursor',
+            agent_version: null,
+            workstation_fingerprint: 'f'.repeat(64),
+            config_path_hash: 'a'.repeat(64),
+            mcp_server_count: 0,
+            enrolled: false,
+            os_family: 'macos',
+            status: 'new',
+            managed_agent_id: null,
+            first_seen_at: '2026-11-27T10:00:00Z',
+            last_seen_at: '2026-11-28T10:00:00Z',
+          },
+        ],
+      }),
+      setApproval: sinon.stub().resolves(),
+      ignoreCandidate: sinon.stub().resolves({}),
+      confirm: sinon.stub().resolves(true),
+      ...overrides,
+    } as ComplianceActionDeps & Record<string, sinon.SinonStub>;
+  }
+
+  it('offers the inline decision each finding allows', () => {
+    // protects=which decisions are inline; fails_when=a version constraint
+    // gets an inline approve or changed content cannot be pinned;
+    // no_claim=none.
+    const base = { approval_state: 'unapproved', content_hash: null };
+    expect(inlineActions({ ...base, reason: 'unapproved' })).to.deep.equal([
+      'approve',
+    ]);
+    expect(
+      inlineActions({
+        reason: 'content_changed',
+        approval_state: 'approved',
+        content_hash: 'sha256:x',
+      })
+    ).to.deep.equal(['pin', 'unapprove']);
+    expect(
+      inlineActions({
+        reason: 'version_outside_constraint',
+        approval_state: 'approved',
+        content_hash: null,
+      })
+    ).to.deep.equal(['unapprove']);
+  });
+
+  it('approves, pins and unapproves register extensions after confirmation', async () => {
+    // protects=inline extension decisions on the team register; fails_when=a
+    // decision skips the dialog, names the wrong identity or the pin loses
+    // its hash; no_claim=mocked routes.
+    setup(true);
+    const actions = actionDeps(true);
+    const el = await render(actions);
+    const root = el.shadowRoot!;
+    const button = (action: string, id: string) =>
+      root.querySelector(
+        `[data-action="${action}"][data-extension="${id}"]`
+      ) as HTMLElement;
+    button('approve', 'review-helper').click();
+    await waitUntil(() => actions.setApproval.callCount === 1);
+    expect(actions.confirm.callCount).to.equal(1);
+    expect(actions.setApproval.firstCall.args[0]).to.include({
+      agent_kind: 'claude_code',
+      extension_kind: 'skill',
+      extension_id: 'review-helper',
+    });
+    expect(actions.setApproval.firstCall.args[1]).to.equal('approved');
+    await waitUntil(() => button('pin', 'release-check'));
+    button('pin', 'release-check').click();
+    await waitUntil(() => actions.setApproval.callCount === 2);
+    expect(actions.setApproval.secondCall.args.slice(1)).to.deep.equal([
+      'approved',
+      'sha256:' + 'b'.repeat(64),
+    ]);
+    await waitUntil(() => button('unapprove', 'build-tools'));
+    button('unapprove', 'build-tools').click();
+    await waitUntil(() => actions.setApproval.callCount === 3);
+    expect(actions.setApproval.thirdCall.args[1]).to.equal('unapproved');
+    expect(
+      root.querySelector('[data-testid="register"]')?.textContent
+    ).to.contain('Open');
+  });
+
+  it('writes nothing when a decision is cancelled', async () => {
+    // protects=confirmation; fails_when=a cancelled dialog still writes;
+    // no_claim=mocked routes.
+    setup(false);
+    const actions = actionDeps(true, { confirm: sinon.stub().resolves(false) });
+    const el = await render(actions);
+    const root = el.shadowRoot!;
+    (root.querySelector('[data-action="approve"]') as HTMLElement).click();
+    (root.querySelector('[data-action="ignore"]') as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(actions.setApproval.called).to.equal(false);
+    expect(actions.ignoreCandidate.called).to.equal(false);
+  });
+
+  it('lists unapproved extensions and discovered agents with actions in the open-source edition', async () => {
+    // protects=inline actions without the fleet; fails_when=the list is
+    // missing, ignore is not sent or the onboard command is absent;
+    // no_claim=mocked routes.
+    setup(false);
+    const actions = actionDeps(true);
+    const el = await render(actions);
+    const root = el.shadowRoot!;
+    const table = root.querySelector('[data-testid="actionable-table"]')!;
+    expect(table.querySelector('[data-pending="review-helper"]')).to.exist;
+    const copy = table.querySelector(
+      '[data-action="onboard"]'
+    ) as HTMLElement & {
+      value: string;
+    };
+    expect(copy.value).to.equal('preloop agents onboard cursor');
+    (table.querySelector('[data-action="ignore"]') as HTMLElement).click();
+    await waitUntil(() => actions.ignoreCandidate.called);
+    expect(actions.ignoreCandidate.firstCall.args[0]).to.equal('cand-1');
+    // The page reloads so the decision history shows the change.
+    await waitUntil(() => actions.candidates.callCount === 2);
+  });
+
+  it('says when a list holds only the first rows', async () => {
+    // protects=honesty about capped lists; fails_when=a truncated extension
+    // or agent list reads as complete; no_claim=mocked routes.
+    setup(false);
+    const base = actionDeps(true);
+    const actions = actionDeps(true, {
+      candidates: sinon.stub().callsFake(async () => ({
+        ...(await base.candidates()),
+        truncated: true,
+      })),
+    });
+    const el = await render(actions);
+    const note = el.shadowRoot!.querySelector(
+      '[data-testid="actionable-truncated"]'
+    );
+    expect(note?.textContent?.replace(/\s+/g, ' ')).to.contain(
+      'discovered agent'
+    );
+    expect(note?.textContent).not.to.contain('unapproved extension');
+  });
+
+  it('shows rows without decision controls to a reader', async () => {
+    // protects=RBAC on inline actions; fails_when=a reader sees approve,
+    // pin, unapprove or ignore; no_claim=server checks are separate.
+    setup(true);
+    const el = await render(actionDeps(false));
+    const root = el.shadowRoot!;
+    expect(
+      root.querySelector('[data-action]:not([data-action="onboard"])')
+    ).to.equal(null);
+    expect(root.querySelector('[data-testid="register"]')).to.exist;
   });
 });

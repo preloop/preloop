@@ -307,3 +307,40 @@ def test_api_policy_round_trips_through_shared_cli_fixture() -> None:
     policy = EnforcementPolicy.model_validate(fixture["policy"])
     response = render_overlay(policy, [], platform="linux")
     assert response.model_dump(mode="json") == fixture["response"]
+
+
+def test_policy_save_writes_an_audit_row_without_marketplaces(
+    client: TestClient,
+) -> None:
+    """protects=the Compliance page's mode control leaves an audit trail;
+    fails_when=a save is unaudited or marketplace headers reach the audit row;
+    no_claim=the audit service itself is stubbed.
+    """
+    with patch("preloop.api.endpoints.extension_policy.log_config_change") as log:
+        saved = client.put(
+            URL,
+            json={
+                "options": {"deny_unapproved_at_runtime": True},
+                "marketplaces": [
+                    {
+                        "name": "internal",
+                        "state": "allowed",
+                        "register": False,
+                        "source": {
+                            "source": "url",
+                            "url": "https://example.com/m.json",
+                            "headers": {"Authorization": "Bearer secret"},
+                        },
+                    }
+                ],
+            },
+            headers={"If-Match": "0"},
+        )
+    assert saved.status_code == 200, saved.text
+    log.assert_called_once()
+    kwargs = log.call_args.kwargs
+    assert kwargs["config_type"] == "extension_enforcement_policy"
+    assert kwargs["old_value"]["options"] == {}
+    assert kwargs["new_value"]["options"]["deny_unapproved_at_runtime"] is True
+    assert kwargs["new_value"]["revision"] == 1
+    assert "secret" not in repr(kwargs)

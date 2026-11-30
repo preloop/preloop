@@ -4,6 +4,7 @@ import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { overviewCardStyles } from './overview-card-styles';
+import { complianceSectionHref } from '../compliance-settings';
 import {
   CHECK_NAMES,
   type CheckScope,
@@ -76,6 +77,13 @@ export class ComplianceCard extends LitElement {
           ? html`<span class="output-when">Unavailable</span>`
           : nothing
       }
+      <a
+        class="output-when"
+        data-manage=${check.section}
+        href=${complianceSectionHref(check.section)}
+        aria-label=${`Manage the policy for ${check.label}`}
+        >Manage</a
+      >
     </div>`;
   }
 
@@ -185,7 +193,9 @@ export class ComplianceCard extends LitElement {
       <sl-card class="content-card">
         <div slot="header" class="card-head">
           <div class="title">Compliance</div>
-          <a class="range" href="/console/settings/compliance">Settings</a>
+          <a class="range" href="/console/settings/compliance"
+            >Manage compliance</a
+          >
         </div>
         <div class="body">${this.renderBody()}</div>
       </sl-card>

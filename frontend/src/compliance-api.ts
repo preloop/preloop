@@ -81,6 +81,49 @@ export interface ComplianceRow {
   lastReport: string | null;
   decideHref: string;
   findingIds: string[];
+  /** The extension behind each unapproved-extension finding, for inline decisions. */
+  extensionFindings: ExtensionFindingRef[];
+}
+
+/** One extension a finding names, with what the evaluator said about it. */
+export interface ExtensionFindingRef {
+  agent_kind: string;
+  extension_kind: 'plugin' | 'skill' | 'hook' | 'command' | 'mcp_server';
+  extension_id: string;
+  reason: string;
+  approval_state: string;
+  content_hash: string | null;
+}
+
+const EXTENSION_KINDS = new Set([
+  'plugin',
+  'skill',
+  'hook',
+  'command',
+  'mcp_server',
+]);
+
+/** The decision key a finding names, or null when its evidence is incomplete. */
+export function extensionFindingRef(
+  finding: FleetFinding
+): ExtensionFindingRef | null {
+  if (finding.rule !== 'unapproved_extension') return null;
+  const agent = text(finding.evidence?.agent_kind);
+  const kind = text(finding.evidence?.kind);
+  const id = text(finding.evidence?.extension_id);
+  if (!agent || !id || !EXTENSION_KINDS.has(kind)) return null;
+  const hash = text(finding.evidence?.content_hash);
+  return {
+    agent_kind: agent,
+    extension_kind: kind as ExtensionFindingRef['extension_kind'],
+    extension_id: id,
+    reason: findingReason(finding),
+    approval_state: text(finding.evidence?.approval_state) || 'unknown',
+    content_hash:
+      hash && text(finding.evidence?.content_hash_status) !== 'unreadable'
+        ? hash
+        : null,
+  };
 }
 
 export interface ComplianceSummary {
@@ -223,6 +266,17 @@ export function buildRegister(
           ? extensionFindingHref(decide)
           : decide.href || extensionFindingHref(decide),
       findingIds: items.map((f) => f.id),
+      extensionFindings: [
+        ...new Map(
+          items
+            .map(extensionFindingRef)
+            .filter((ref): ref is ExtensionFindingRef => ref !== null)
+            .map((ref) => [
+              `${ref.agent_kind}/${ref.extension_kind}/${ref.extension_id}`,
+              ref,
+            ])
+        ).values(),
+      ],
     };
   });
   rows.sort((a, b) => Date.parse(a.since) - Date.parse(b.since));

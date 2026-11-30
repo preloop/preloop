@@ -965,9 +965,12 @@ export class PoliciesView extends LitElement {
     if (
       accessTab === 'access-rules' ||
       accessTab === 'files' ||
-      accessTab === 'governance'
+      accessTab === 'governance' ||
+      accessTab === 'sensitive-data'
     )
       this._activeTab = accessTab;
+    // Settings > Compliance links straight to the redaction settings.
+    if (accessTab === 'sensitive-data') void this._loadSensitiveOptions();
     void this._loadIfPermitted();
   }
 
