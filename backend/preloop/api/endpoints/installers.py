@@ -2,6 +2,7 @@
 
 import logging
 from importlib.resources import files
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
@@ -31,7 +32,7 @@ def get_installer(
 ) -> Response:
     """Serve the instance default or redirect an explicit pin to its release asset."""
     script, name = _ASSETS[request.scope["route"].path]
-    if version and not RELEASE_VERSION.fullmatch(version):
+    if len(version) > 255 or (version and not RELEASE_VERSION.fullmatch(version)):
         raise HTTPException(400, "Installer version must be semantic versioning")
 
     if settings.installer_audit_account_id:
@@ -65,8 +66,9 @@ def get_installer(
             logger.error("Failed to record installer download")
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
     if version:
+        tag = quote(f"v{version}", safe="")
         return RedirectResponse(
-            f"https://github.com/preloop/preloop/releases/download/v{version}/{name}",
+            f"https://github.com/preloop/preloop/releases/download/{tag}/{name}",
             status_code=302,
             headers=headers,
         )

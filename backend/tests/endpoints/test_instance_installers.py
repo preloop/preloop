@@ -61,4 +61,13 @@ def test_explicit_installer_release_redirect(client: TestClient) -> None:
     response = client.get("/install/cli?version=1.0.2", follow_redirects=False)
     assert response.status_code == 302
     assert response.headers["location"].endswith("/download/v1.0.2/install-cli.sh")
-    assert client.get("/install/cli?version=invalid").status_code == 400
+    response = client.get(
+        "/install/cli", params={"version": "1.0.2+build"}, follow_redirects=False
+    )
+    assert response.headers["location"] == (
+        "https://github.com/preloop/preloop/releases/download/v1.0.2%2Bbuild/install-cli.sh"
+    )
+    for invalid in ("invalid", "1.2.3-" + "a" * 250):
+        assert (
+            client.get("/install/cli", params={"version": invalid}).status_code == 400
+        )
