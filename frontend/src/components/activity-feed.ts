@@ -284,6 +284,7 @@ export function feedCategory(event: FeedEvent): FeedCategory {
   if (
     event.tone === 'danger' ||
     event.foldKey?.startsWith('tool:deny:') ||
+    event.foldKey?.startsWith('tool:expired:') ||
     type === 'policy_deny' ||
     type === 'budget_limit_reached' ||
     type === 'approval_denied'
