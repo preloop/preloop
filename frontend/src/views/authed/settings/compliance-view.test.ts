@@ -333,32 +333,38 @@ describe('Compliance view', () => {
   ) {
     return {
       access: sinon.stub().resolves({ view: true, manage }),
-      pendingExtensions: sinon.stub().resolves([
-        {
-          agent_kind: 'claude_code',
-          extension_kind: 'skill',
-          extension_id: 'review-helper',
-          reason: 'unapproved',
-          approval_state: 'unapproved',
-          content_hash: null,
-        },
-      ]),
-      candidates: sinon.stub().resolves([
-        {
-          id: 'cand-1',
-          agent_kind: 'cursor',
-          agent_version: null,
-          workstation_fingerprint: 'f'.repeat(64),
-          config_path_hash: 'a'.repeat(64),
-          mcp_server_count: 0,
-          enrolled: false,
-          os_family: 'macos',
-          status: 'new',
-          managed_agent_id: null,
-          first_seen_at: '2026-11-27T10:00:00Z',
-          last_seen_at: '2026-11-28T10:00:00Z',
-        },
-      ]),
+      pendingExtensions: sinon.stub().resolves({
+        truncated: false,
+        items: [
+          {
+            agent_kind: 'claude_code',
+            extension_kind: 'skill',
+            extension_id: 'review-helper',
+            reason: 'unapproved',
+            approval_state: 'unapproved',
+            content_hash: null,
+          },
+        ],
+      }),
+      candidates: sinon.stub().resolves({
+        truncated: false,
+        items: [
+          {
+            id: 'cand-1',
+            agent_kind: 'cursor',
+            agent_version: null,
+            workstation_fingerprint: 'f'.repeat(64),
+            config_path_hash: 'a'.repeat(64),
+            mcp_server_count: 0,
+            enrolled: false,
+            os_family: 'macos',
+            status: 'new',
+            managed_agent_id: null,
+            first_seen_at: '2026-11-27T10:00:00Z',
+            last_seen_at: '2026-11-28T10:00:00Z',
+          },
+        ],
+      }),
       setApproval: sinon.stub().resolves(),
       ignoreCandidate: sinon.stub().resolves({}),
       confirm: sinon.stub().resolves(true),
@@ -462,6 +468,27 @@ describe('Compliance view', () => {
     expect(actions.ignoreCandidate.firstCall.args[0]).to.equal('cand-1');
     // The page reloads so the decision history shows the change.
     await waitUntil(() => actions.candidates.callCount === 2);
+  });
+
+  it('says when a list holds only the first rows', async () => {
+    // protects=honesty about capped lists; fails_when=a truncated extension
+    // or agent list reads as complete; no_claim=mocked routes.
+    setup(false);
+    const base = actionDeps(true);
+    const actions = actionDeps(true, {
+      candidates: sinon.stub().callsFake(async () => ({
+        ...(await base.candidates()),
+        truncated: true,
+      })),
+    });
+    const el = await render(actions);
+    const note = el.shadowRoot!.querySelector(
+      '[data-testid="actionable-truncated"]'
+    );
+    expect(note?.textContent?.replace(/\s+/g, ' ')).to.contain(
+      'discovered agent'
+    );
+    expect(note?.textContent).not.to.contain('unapproved extension');
   });
 
   it('shows rows without decision controls to a reader', async () => {

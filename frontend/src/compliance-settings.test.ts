@@ -120,6 +120,9 @@ describe('compliance settings', () => {
     // no_claim=none.
     expect(noPoliciesConfigured(CLEAN)).to.equal(true);
     expect(noPoliciesConfigured({ ...CLEAN, mode: null })).to.equal(false);
+    expect(
+      noPoliciesConfigured({ ...CLEAN, onboardingRequired: null })
+    ).to.equal(false);
     expect(noPoliciesConfigured({ ...CLEAN, budgetLimits: null })).to.equal(
       false
     );

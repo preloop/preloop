@@ -171,6 +171,7 @@ export interface PolicySnapshot {
 export function noPoliciesConfigured(snapshot: PolicySnapshot): boolean {
   const known = [
     snapshot.mode,
+    snapshot.onboardingRequired,
     snapshot.budgetLimits,
     snapshot.restrictedTools,
   ].every((value) => value !== null);
@@ -189,6 +190,8 @@ export type DefaultKey = 'extension-mode' | 'onboarding';
 
 export interface ComplianceDefault {
   key: DefaultKey;
+  /** The extension mode this default applies, for `extension-mode`. */
+  mode?: ExtensionMode;
   title: string;
   detail: string;
 }
@@ -209,6 +212,7 @@ export function complianceDefaults(options: {
   if (options.fleet && options.canManageFleet)
     defaults.push({
       key: 'extension-mode',
+      mode: 'warn',
       title: 'Warn on unapproved extensions',
       detail:
         'A device that loads an extension marked Unapproved opens a finding and notifies by attention. Nothing is stopped.',
@@ -216,6 +220,7 @@ export function complianceDefaults(options: {
   else if (options.canManageAgents)
     defaults.push({
       key: 'extension-mode',
+      mode: 'block',
       title: 'Block unapproved extensions',
       detail:
         'The Preloop approval hook denies calls to extensions you mark Unapproved. Extensions nobody has decided on keep working.',

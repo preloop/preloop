@@ -372,6 +372,34 @@ describe('compliance-policy-settings', () => {
     ).to.equal(true);
   });
 
+  it('treats an unreadable fleet rule as unknown for an editor', async () => {
+    // protects=an editor (manage_agents without fleet access) never sees
+    // Record over Warn, and set-up never shows over unread fleet policies;
+    // fails_when=the mode reads Record, the control is offered or set-up
+    // appears; no_claim=mocked APIs.
+    const d = deps({
+      ...OWNER,
+      viewFleet: false,
+      manageFleet: false,
+    });
+    const el = await mount(d);
+    expect(d.fleetRules.called).to.equal(false);
+    expect(q(el, '[data-testid="mode-unknown"]').textContent).to.contain(
+      'could not be read'
+    );
+    expect(q(el, '[data-control="extension-mode"]')).to.equal(null);
+    expect(q(el, '[data-testid="setup"]')).to.equal(null);
+  });
+
+  it('treats a rejected fleet rule read as unknown', async () => {
+    // protects=a failed fleet read is not "no policies"; fails_when=set-up
+    // shows or Record is claimed; no_claim=mocked APIs.
+    const d = deps(OWNER, { fleetRules: sinon.stub().rejects(new Error('x')) });
+    const el = await mount(d);
+    expect(q(el, '[data-testid="setup"]')).to.equal(null);
+    expect(q(el, '[data-testid="mode-unknown"]')).to.exist;
+  });
+
   it('outlines the row a link names', async () => {
     // protects=the Overview deep link lands on its row; fails_when=reveal
     // misses the id; no_claim=scroll position.

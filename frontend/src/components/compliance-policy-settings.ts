@@ -303,6 +303,8 @@ export class CompliancePolicySettings extends LitElement {
 
   get mode(): ExtensionMode | null {
     if (!this.enforcement) return null;
+    // Warn lives in the fleet rule: unread, the mode is unknown, not Record.
+    if (this.access?.fleet && !this.rules) return null;
     return extensionMode(
       this.enforcement.options,
       this.rule('unapproved_extension')
@@ -315,7 +317,12 @@ export class CompliancePolicySettings extends LitElement {
     const onboarding = this.rule('discovered_not_onboarded');
     return noPoliciesConfigured({
       mode: this.mode,
-      onboardingRequired: onboarding ? onboarding.enabled : null,
+      // On a fleet edition an unread onboarding rule is unknown, not unset.
+      onboardingRequired: onboarding
+        ? onboarding.enabled
+        : this.access.fleet
+          ? null
+          : false,
       runnerRequirement: this.runner?.account.requirement ?? null,
       runnerOverrides: this.runner ? runnerOverrides(this.runner) : 0,
       budgetLimits: this.budgets
@@ -497,7 +504,7 @@ export class CompliancePolicySettings extends LitElement {
     await this.run('defaults', async () => {
       for (const item of chosen) {
         if (item.key === 'extension-mode')
-          await this.writeMode(this.access?.manageFleet ? 'warn' : 'block');
+          await this.writeMode(item.mode ?? 'block');
         if (item.key === 'onboarding')
           await this.writeRules((rule) =>
             rule.rule === 'discovered_not_onboarded'
@@ -600,7 +607,13 @@ export class CompliancePolicySettings extends LitElement {
     const value = option
       ? html`<strong>${option[1]}</strong>
           <span class="sub">${option[2]}</span>`
-      : html`<span class="meta">Visible to people who manage agents.</span>`;
+      : html`<span class="meta" data-testid="mode-unknown"
+          >${
+            access.manageAgents && this.enforcement
+              ? 'Unknown: the device fleet alert rule could not be read.'
+              : 'Visible to people who manage agents.'
+          }</span
+        >`;
     const control =
       access.manageAgents && mode
         ? html`<sl-select

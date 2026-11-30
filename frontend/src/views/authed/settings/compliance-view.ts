@@ -71,11 +71,17 @@ export type InlineExtension = Pick<
   content_hash: string | null;
 };
 
+/** A capped list; `truncated` is true when the server holds more rows. */
+export interface InlineList<T> {
+  items: T[];
+  truncated: boolean;
+}
+
 /** Overridable writes and reads for the inline decisions. */
 export interface ComplianceActionDeps {
   access: () => Promise<{ view: boolean; manage: boolean }>;
-  pendingExtensions: () => Promise<InlineExtension[]>;
-  candidates: () => Promise<DiscoveredAgentCandidate[]>;
+  pendingExtensions: () => Promise<Partial<InlineList<InlineExtension>>>;
+  candidates: () => Promise<Partial<InlineList<DiscoveredAgentCandidate>>>;
   setApproval: (
     extension: InlineExtension,
     state: 'approved' | 'unapproved',
@@ -87,16 +93,24 @@ export interface ComplianceActionDeps {
 
 export const defaultActionDeps: ComplianceActionDeps = {
   access: extensionAccess,
-  pendingExtensions: async () =>
-    (await getExtensions({ state: 'unapproved' })).items.map((row) => ({
-      agent_kind: row.agent_kind,
-      extension_kind: row.extension_kind,
-      extension_id: row.extension_id,
-      reason: 'unapproved',
-      approval_state: row.approval_state,
-      content_hash: null,
-    })),
-  candidates: async () => (await getDiscoveryCandidates(['new'])).items,
+  pendingExtensions: async () => {
+    const page = await getExtensions({ state: 'unapproved' });
+    return {
+      truncated: page.next_cursor !== null,
+      items: page.items.map((row) => ({
+        agent_kind: row.agent_kind,
+        extension_kind: row.extension_kind,
+        extension_id: row.extension_id,
+        reason: 'unapproved',
+        approval_state: row.approval_state,
+        content_hash: null,
+      })),
+    };
+  },
+  candidates: async () => {
+    const page = await getDiscoveryCandidates(['new']);
+    return { items: page.items, truncated: page.truncated === true };
+  },
   setApproval: (extension, state, contentHash) =>
     setExtensionApproval(
       { ...extension, approval_state: extension.approval_state as never },
@@ -150,6 +164,7 @@ export class ComplianceView extends LitElement {
   @state() private canManage = false;
   @state() private pending: InlineExtension[] = [];
   @state() private candidates: DiscoveredAgentCandidate[] = [];
+  @state() private truncatedLists: Array<'extensions' | 'agents'> = [];
   @state() private busy = '';
   @property({ attribute: false }) actions: ComplianceActionDeps =
     defaultActionDeps;
@@ -260,14 +275,22 @@ export class ComplianceView extends LitElement {
         // The register carries extension findings on a fleet edition; the
         // single-account page lists unapproved extensions itself.
         !this.team && extensions.view
-          ? this.actions.pendingExtensions().catch(() => [])
-          : Promise.resolve([]),
+          ? this.actions
+              .pendingExtensions()
+              .catch((): Partial<InlineList<InlineExtension>> => ({}))
+          : Promise.resolve<Partial<InlineList<InlineExtension>>>({}),
         extensions.view
-          ? this.actions.candidates().catch(() => [])
-          : Promise.resolve([]),
+          ? this.actions
+              .candidates()
+              .catch((): Partial<InlineList<DiscoveredAgentCandidate>> => ({}))
+          : Promise.resolve<Partial<InlineList<DiscoveredAgentCandidate>>>({}),
       ]);
-      this.pending = pending;
-      this.candidates = candidates;
+      this.pending = pending.items ?? [];
+      this.candidates = candidates.items ?? [];
+      this.truncatedLists = [
+        ...(pending.truncated ? (['extensions'] as const) : []),
+        ...(candidates.truncated ? (['agents'] as const) : []),
+      ];
       const [counts, decisions, fleet, findings] = await Promise.all([
         getExtensionStateCounts(),
         getExtensionDecisions(20),
@@ -693,6 +716,32 @@ export class ComplianceView extends LitElement {
       <h2 id="actionable">
         ${this.team ? 'Discovered agents not onboarded' : 'Out of policy now'}
       </h2>
+      ${
+        this.truncatedLists.length
+          ? html`<p
+              class="meta"
+              role="status"
+              data-testid="actionable-truncated"
+            >
+              Showing the first rows only. See every
+              ${this.truncatedLists
+                .map((list) =>
+                  list === 'extensions'
+                    ? html`<a href="/console/agents?section=extensions"
+                        >unapproved extension</a
+                      >`
+                    : html`<a href="/console/agents#not-yet-governed"
+                        >discovered agent</a
+                      >`
+                )
+                .reduce(
+                  (acc: unknown[], link, i) =>
+                    i ? [...acc, ' and ', link] : [link],
+                  []
+                )}.
+            </p>`
+          : nothing
+      }
       ${
         pending.length === 0 && candidates.length === 0
           ? html`<div class="empty-state" data-testid="empty">
