@@ -560,3 +560,53 @@ def test_triage_target_resolution_keeps_authenticated_scope(
     assert crud_issue_lifecycle.issue_target(db_session, **arguments).id == rig.issue.id
     arguments[f"{scope}_id"] = uuid4()
     assert crud_issue_lifecycle.issue_target(db_session, **arguments) is None
+
+
+def test_triage_error_carries_and_logs_its_reason(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The rejection code is available to execution handling and operator logs."""
+    error = controller.TriageControllerError("triage_project_required")
+    assert error.reason == "triage_project_required"
+    assert error.reason in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_jira_triage_start_failure_is_visible_on_execution(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record a terminal run when Jira cannot provide authoritative triage context."""
+    from copy import deepcopy
+
+    from preloop.services.flow_trigger_service import FlowTriggerService
+    from preloop.services.issue_triage_provider import TriageProviderError
+    from preloop.sync.webhook_payloads import JIRA_ISSUE_CREATED
+
+    rig = _rig(db_session, monkeypatch)
+    payload = deepcopy(JIRA_ISSUE_CREATED)
+    CRUDBase(models.Issue).update(
+        db_session,
+        db_obj=rig.issue,
+        obj_in={"key": payload["issue"]["key"], "external_id": payload["issue"]["id"]},
+    )
+    monkeypatch.setattr(
+        rig.provider,
+        "read_issue",
+        AsyncMock(side_effect=TriageProviderError("invalid_issue_state")),
+    )
+    service = FlowTriggerService(db_session)
+    execution = await service._start_flow_execution(
+        rig.flow,
+        {
+            "source": "jira",
+            "type": "issue_opened",
+            "project_id": str(rig.project.id),
+            "payload": payload,
+        },
+        nats_client=AsyncMock(),
+    )
+
+    assert execution.status == "FAILED"
+    assert "invalid_issue_state" in execution.error_message
+    assert execution.end_time is not None
+    assert not execution.trigger_event_details.get("triage_context")

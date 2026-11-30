@@ -120,3 +120,13 @@ def test_enabled_map_from_configs_filters_builtins():
         _FakeConfig("external_tool", "mcp", True),
     ]
     assert enabled_map_from_configs(configs) == {"add_comment": False}
+
+
+def test_bitbucket_cloud_unlocks_create_pull_request_for_jira_account() -> None:
+    """A Jira and Bitbucket setup exposes the Bitbucket-backed write tool."""
+    unlocked = unlocked_tool_names_after_tracker(
+        had_tracker=True,
+        types_before=["jira"],
+        types_after=["jira", "bitbucket"],
+    )
+    assert "create_pull_request" in unlocked

@@ -524,6 +524,14 @@ class TestShippedPresetProfile:
         ).read_text()
         assert "git_clone_config.verification.profile" in log
 
+        from preloop.agents.failure_analysis import analyze_agent_failure
+
+        message = analyze_agent_failure(result.stdout).message
+        assert (
+            "A repository verification profile is required for code changes." in message
+        )
+        assert "Add runnable checks" in message
+
     def test_conflict_markers_in_a_commit_are_caught(
         self, tmp_path: pathlib.Path, preset_profile: dict
     ):

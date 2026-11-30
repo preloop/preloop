@@ -16,7 +16,13 @@ from preloop.sync.trackers.jira import JiraTracker
 @pytest.fixture
 def routing(monkeypatch):
     anchor_id = str(uuid4())
-    tracker = SimpleNamespace(id="tracker", account_id="account")
+    tracker = SimpleNamespace(
+        id="tracker",
+        account_id="account",
+        tracker_type="jira",
+        url="https://site",
+        connection_details={},
+    )
     anchor = SimpleNamespace(id=anchor_id, tracker_id=tracker.id, tracker=tracker)
     project = SimpleNamespace(
         identifier="10000",
@@ -227,3 +233,17 @@ def test_shared_callback_requires_owned_registration_and_matching_anchor(
         routing.anchor.tracker_id = "different"
         with pytest.raises(TrackerResponseError):
             tracker._validated_shared_callback(None, requested, callback)
+
+
+def test_project_only_scope_dispatches_and_respects_the_bound_site(
+    routing: SimpleNamespace,
+) -> None:
+    """The selected project implies only the configured site for callbacks."""
+    routing.rules[:] = [
+        SimpleNamespace(scope_type="PROJECT", rule_type="INCLUDE", identifier="PRJ")
+    ]
+    assert prepare(routing)["matched_trackers"] == 1
+    routing.dispatch.reset_mock()
+    routing.project.organization.identifier = "old-site"
+    assert prepare(routing)["matched_trackers"] == 0
+    routing.dispatch.assert_not_called()

@@ -35,14 +35,27 @@ class IssueTriageProvider:
     """Use an already authorized tracker client; never accept external URLs."""
 
     def __init__(self, client: Any, number: str) -> None:
-        if not isinstance(number, str) or not re.fullmatch(r"[1-9][0-9]*", number):
-            raise TriageProviderError("invalid_issue_number")
         self.client = client
         self.number = number
         self.kind = client.tracker_type
         config = client.connection_details
         if not isinstance(config, dict):
             raise TriageProviderError("invalid_tracker_scope")
+        if self.kind == "jira":
+            project = str(config.get("project_key") or "")
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*|[1-9][0-9]*", project):
+                raise TriageProviderError("invalid_project_scope")
+            if not isinstance(number, str) or not re.fullmatch(
+                r"[A-Z][A-Z0-9_]*-[1-9][0-9]*", number
+            ):
+                raise TriageProviderError("invalid_jira_issue_key")
+            if not project.isdecimal() and number.rsplit("-", 1)[0] != project:
+                raise TriageProviderError("issue_project_mismatch")
+            self.project = project
+            self.issue_path = f"issue/{number}"
+            return
+        if not isinstance(number, str) or not re.fullmatch(r"[1-9][0-9]*", number):
+            raise TriageProviderError("invalid_issue_number")
         if self.kind == "github":
             owner, repo = config.get("owner"), config.get("repo")
             if not all(
@@ -95,6 +108,11 @@ class IssueTriageProvider:
                 return await self.client._request(
                     method, path, data=data, params=params
                 )
+            if self.kind == "jira":
+                # v2 reads and writes the description as a wiki-markup string.
+                return await self.client._make_request(
+                    method, path, params=params, json_data=data, api_version="2"
+                )
             request = getattr(self.client.gl, f"http_{method.lower()}")
             kwargs: dict[str, Any] = {}
             if params is not None:
@@ -111,6 +129,8 @@ class IssueTriageProvider:
         raw = await self._request("GET", self.issue_path)
         if not isinstance(raw, dict):
             raise TriageProviderError("invalid_issue_response")
+        if self.kind == "jira":
+            return self._read_jira_issue(raw)
         identity = raw.get("number" if self.kind == "github" else "iid")
         if isinstance(identity, bool) or str(identity) != self.number:
             raise TriageProviderError("issue_identity_mismatch")
@@ -175,8 +195,51 @@ class IssueTriageProvider:
             updated_at=updated,
         )
 
+    def _read_jira_issue(self, raw: dict[str, Any]) -> TriageIssue:
+        """Verify the issue key and the project reported by Jira."""
+        if raw.get("key") != self.number:
+            raise TriageProviderError("issue_identity_mismatch")
+        fields = raw.get("fields")
+        if not isinstance(fields, dict):
+            raise TriageProviderError("invalid_issue_response")
+        project = fields.get("project")
+        identity_field = "id" if self.project.isdecimal() else "key"
+        if not isinstance(project, dict) or project.get(identity_field) != self.project:
+            raise TriageProviderError("issue_project_mismatch")
+        title, body = fields.get("summary"), fields.get("description")
+        if not isinstance(title, str) or not isinstance(body, (str, type(None))):
+            raise TriageProviderError("invalid_issue_content")
+        status = fields.get("status")
+        category = status.get("statusCategory") if isinstance(status, dict) else None
+        state = category.get("key") if isinstance(category, dict) else None
+        if state not in ("new", "indeterminate", "done"):
+            raise TriageProviderError("invalid_issue_state")
+        labels, updated = fields.get("labels"), fields.get("updated")
+        if not isinstance(labels, list) or any(
+            not isinstance(label, str) or not label for label in labels
+        ):
+            raise TriageProviderError("invalid_issue_labels")
+        if not isinstance(updated, (str, type(None))):
+            raise TriageProviderError("invalid_issue_metadata")
+        return TriageIssue(
+            title=title,
+            body=body or "",
+            state="closed" if state == "done" else "open",
+            url=f"{self.client.jira_url}/browse/{self.number}",
+            labels=labels,
+            updated_at=updated,
+        )
+
     async def catalogue(self) -> list[dict[str, str]]:
         """Return a complete bounded label catalogue, never a truncated prefix."""
+        if self.kind == "jira":
+            # Jira creates labels on assignment. There is no project label
+            # resource or label description to configure before assigning one.
+            return [
+                {"name": name, "description": f"Preloop issue {family}: {value}"}
+                for name in STANDARD_LABEL_COLORS
+                for family, value in [name.split(":", 1)]
+            ]
         labels: list[dict[str, str]] = []
         seen: set[str] = set()
         for page in range(1, CATALOGUE_MAX_PAGES + 1):
@@ -223,6 +286,13 @@ class IssueTriageProvider:
         """Write title/body only; scope freshness is checked by the caller."""
         if not isinstance(title, str) or not title.strip() or not isinstance(body, str):
             raise TriageProviderError("invalid_triage_content")
+        if self.kind == "jira":
+            await self._request(
+                "PUT",
+                self.issue_path,
+                data={"fields": {"summary": title, "description": body}},
+            )
+            return
         key = "body" if self.kind == "github" else "description"
         await self._request(
             "PATCH" if self.kind == "github" else "PUT",
@@ -243,6 +313,14 @@ class IssueTriageProvider:
             raise TriageProviderError("overlapping_label_delta")
         add, remove = list(dict.fromkeys(add)), list(dict.fromkeys(remove))
         if not add and not remove:
+            return
+        if self.kind == "jira":
+            changes = [{"add": name} for name in add] + [
+                {"remove": name} for name in remove
+            ]
+            await self._request(
+                "PUT", self.issue_path, data={"update": {"labels": changes}}
+            )
             return
         if self.kind == "gitlab":
             data: dict[str, Any] = {}

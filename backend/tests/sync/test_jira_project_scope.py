@@ -116,7 +116,8 @@ async def test_jira_listing_selection_matches_scanner(
     scanner = TrackerClient(tracker, initialize_client=False)
     scanner.client = adapter
     found = await scanner.scan_projects(db_session, org)
-    expected = expected if organization_rule == "INCLUDE" else []
+    if organization_rule == "EXCLUDE" or (organization_rule is None and not inclusions):
+        expected = []
     assert sorted(project.identifier for project in found) == expected
     assert all(project.organization_id == org.id for project in found)
     # Existing projects are filtered by the same contract as discovery.

@@ -79,6 +79,28 @@ managed provider is not configured): site URL, Atlassian account email and an
 API token from <https://id.atlassian.com/manage-profile/security/api-tokens>.
 This path is not renewed automatically.
 
+For the API, put the Atlassian account email in `config.username`. Send this
+body to `POST /api/v1/trackers` with a Preloop bearer token:
+
+```json
+{
+  "name": "Jira Cloud",
+  "type": "jira",
+  "auth_type": "api_token",
+  "url": "https://example.atlassian.net",
+  "api_key": "<atlassian-api-token>",
+  "config": {"username": "jane.doe@example.com"},
+  "scope_rules": [
+    {"scope_type": "PROJECT", "rule_type": "INCLUDE", "identifier": "PILOT"}
+  ]
+}
+```
+
+Replace `PILOT` with the project key or its numeric Jira project ID. A project
+inclusion selects the tracker's site and limits sync to the included projects.
+Use an organization inclusion for the site hostname if you want to sync the
+whole site. The response gives you the Preloop tracker ID for flow triggers.
+
 A classic token (no scopes) calls `https://<site>.atlassian.net` directly.
 A scoped token is rejected there with 401. Preloop then reads
 `https://<site>/_edge/tenant_info` for the site `cloudId` and sends REST
@@ -95,3 +117,7 @@ callback `<PRELOOP_URL>/api/v1/private/webhooks/jira/<organization id>`, the
 organization webhook secret, and the events issue created, issue updated,
 comment created and comment updated. A classic token still registers the
 webhook itself.
+
+After sync, `GET /api/v1/trackers/{tracker_id}` returns the connection and
+webhook status. If it reports `manual_required`, use the URL, events and
+secret in `jira_manual_webhook` to configure the Jira webhook.

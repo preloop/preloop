@@ -422,10 +422,16 @@ BUILTIN_TOOLS = [
     },
     {
         "name": "create_pull_request",
-        "description": "Create a pull request (GitHub) or merge request (GitLab). Auto-detects platform from project. Use extra_options for GitLab-specific options like squash, remove_source_branch, assignee_ids, reviewer_ids, milestone_id.",
+        "description": (
+            "Create a pull request (GitHub or Bitbucket Cloud) or merge request "
+            "(GitLab). Auto-detects the platform from the synced project. "
+            "For Bitbucket Cloud, use reviewer account IDs or UUIDs and "
+            "extra_options.close_source_branch. GitLab supports options such as "
+            "squash, remove_source_branch, assignee_ids, reviewer_ids and milestone_id."
+        ),
         "source": "builtin",
         "requires_tracker": True,
-        "required_tracker_types": ["github", "gitlab"],
+        "required_tracker_types": ["github", "gitlab", "bitbucket"],
         "schema": {
             "type": "object",
             "properties": {

@@ -82,8 +82,16 @@ def _patch_zero_users():
 class TestBootstrapTokenRule:
     """Computed rule on a zero-user instance with a token configured."""
 
-    def test_zero_users_valid_token_registers(self, register_client, monkeypatch):
-        """Valid token claims the instance even with registration disabled."""
+    @pytest.mark.parametrize("hosted", [False, True])
+    def test_zero_users_valid_token_registers(
+        self,
+        register_client: TestClient,
+        db_session: Session,
+        monkeypatch: pytest.MonkeyPatch,
+        hosted: bool,
+    ) -> None:
+        """A valid self-hosted claim becomes the instance administrator."""
+        monkeypatch.setenv("PRELOOP_HOSTED", "true" if hosted else "false")
         monkeypatch.setattr(settings, "bootstrap_token", BOOTSTRAP_TOKEN)
         monkeypatch.setattr(settings, "registration_enabled", False)
         creds = _unique_creds("ok")
@@ -96,6 +104,10 @@ class TestBootstrapTokenRule:
 
         assert response.status_code == 201, response.json()
         assert response.json()["username"] == creds["username"]
+        assert response.json()["is_superuser"] is (not hosted)
+        user = crud_user.get_by_username(db_session, username=creds["username"])
+        assert user is not None
+        assert user.is_superuser is (not hosted)
 
     def test_zero_users_missing_token_403(self, register_client, monkeypatch):
         """Missing token is refused even with registration ENABLED."""
@@ -141,6 +153,7 @@ class TestNoTokenRegression:
             )
 
         assert response.status_code == 201, response.json()
+        assert response.json()["is_superuser"] is False
 
     def test_zero_users_no_token_env_registration_disabled(
         self, register_client, monkeypatch
@@ -180,14 +193,16 @@ class TestClaimedInstance:
         self, register_client, monkeypatch, test_user: User
     ):
         """Regression: open registration keeps working once users exist."""
-        monkeypatch.setattr(settings, "bootstrap_token", "")
+        monkeypatch.setattr(settings, "bootstrap_token", BOOTSTRAP_TOKEN)
         monkeypatch.setattr(settings, "registration_enabled", True)
 
         response = register_client.post(
-            "/api/v1/auth/register", json=_unique_creds("open")
+            "/api/v1/auth/register",
+            json={**_unique_creds("open"), "bootstrap_token": BOOTSTRAP_TOKEN},
         )
 
         assert response.status_code == 201, response.json()
+        assert response.json()["is_superuser"] is False
 
 
 class TestConcurrentFirstSignup:

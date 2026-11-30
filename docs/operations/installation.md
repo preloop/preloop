@@ -36,6 +36,12 @@ Default local ports:
 
 If you skipped first-user creation, use the **setup link** the installer prints at the end (`<PRELOOP_URL>/register#bootstrap=<token>`). While the instance has zero users, registration requires this token, so a freshly exposed instance cannot be claimed by whoever finds it first; the token is ignored once any user exists. The token travels in the URL fragment and is printed only to the terminal, never written to `install.log`. Invite teammates from the console afterwards.
 
+The owner who claims a self-hosted instance with the setup link becomes its
+administrator. If you already have a self-hosted owner who needs administrator
+access, run `docker compose exec api python scripts/manage_superusers.py promote <username>`
+from the installation directory. For a native install, run the Python script
+directly in the server environment.
+
 ### Unattended installs
 
 Every prompt has an environment variable, so the whole install can run non-interactively:

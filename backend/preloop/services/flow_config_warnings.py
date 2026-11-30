@@ -9,7 +9,8 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
-from preloop.models.crud import crud_ai_model, crud_flow
+from preloop.models import models
+from preloop.models.crud import crud_ai_model, crud_flow, crud_tracker
 from preloop.models.schemas.executor_eligibility import ExecutorEligibility
 from preloop.schemas.openrouter import (
     STRUCTURED_RESULTS_DOCS_URL,
@@ -20,6 +21,33 @@ from preloop.services.litellm_routing import is_openrouter_model
 logger = logging.getLogger(__name__)
 
 OPENROUTER_UNPINNED_STRUCTURED_RESULT = "openrouter_unpinned_structured_result"
+
+
+def tracker_trigger_source_error(
+    db: Session, *, source: str | None, account_id: Any
+) -> str | None:
+    """Explain how to replace a Jira or Bitbucket type with its tracker ID."""
+    if not isinstance(source, str) or source.strip().lower() not in {
+        "jira",
+        "bitbucket",
+    }:
+        return None
+    tracker_type = models.TrackerType(source.strip().lower())
+    trackers = crud_tracker.get_by_type(
+        db, tracker_type=tracker_type, account_id=str(account_id)
+    )
+    choices = sorted(
+        f"{tracker.name} ({tracker.id})"
+        for tracker in trackers
+        if not tracker.is_deleted
+    )
+    message = (
+        f"Events cannot match trigger_event_source={source!r}. "
+        "Set trigger_event_source to the tracker ID."
+    )
+    if choices:
+        return f"{message} Available sources: {', '.join(choices)}."
+    return f"{message} Add a {tracker_type.value} tracker in Trackers first."
 
 
 def unpinned_openrouter_model(ai_model: Any) -> bool:
@@ -109,6 +137,18 @@ def flow_config_warnings(
         )
 
         warnings: list[dict[str, Any]] = review_posting_warnings(flow)
+        owner = getattr(flow, "account_id", None)
+        if (
+            owner is not None
+            and account_id is not None
+            and str(owner) == str(account_id)
+        ):
+            if message := tracker_trigger_source_error(
+                db, source=getattr(flow, "trigger_event_source", None), account_id=owner
+            ):
+                warnings.append(
+                    {"code": "invalid_tracker_trigger_source", "message": message}
+                )
         eligibility = executor_eligibility or flow_executor_eligibility(db, flow)
         if not eligibility.eligible:
             warnings.append(

@@ -28,6 +28,7 @@ location-matching precedence and compares which config block each URL lands in.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -334,3 +335,19 @@ def test_agent_deployment_has_scoped_install_and_cleanup_timeout(
             ordinary = _resolve(config, url)
             assert ordinary is not None
             assert "proxy_read_timeout 300s;" in ordinary, name
+
+
+@pytest.mark.parametrize("path", ["/docs", "/metrics", "/openapi.json"])
+@pytest.mark.parametrize(
+    "read_config", [_read_docker_template, _read_helm_server_block]
+)
+def test_api_diagnostic_paths_do_not_serve_console_shell(
+    path: str, read_config: Callable[[], str]
+) -> None:
+    """Unproxied backend diagnostic paths have an explicit console 404."""
+    config = read_config()
+    for url in (path, path + "/"):
+        body = _resolve(config, url)
+        assert body is not None and "return 404;" in body
+    api = _resolve(config, "/api/v1/features")
+    assert api is not None and "proxy_pass" in api

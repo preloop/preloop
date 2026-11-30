@@ -36,8 +36,7 @@ class EmailError(Exception):
 
     Attributes:
         reason: One sentence safe to show an administrator. It names the
-            setting to check and never includes credentials, message content
-            or the server's raw reply.
+            setting to check or includes a bounded SMTP data rejection.
     """
 
     def __init__(self, message: str, *, reason: Optional[str] = None) -> None:
@@ -63,7 +62,7 @@ def email_is_configured() -> bool:
 
 
 def _failure_reason(error: Exception, stage: str = "") -> str:
-    """Map an SMTP failure to one fixed sentence without server-supplied text."""
+    """Distinguish SMTP rejections from transport failures."""
     if isinstance(error, smtplib.SMTPNotSupportedError) and stage == "login":
         return (
             "The mail server does not offer SMTP login; remove SMTP_USERNAME "
@@ -77,7 +76,18 @@ def _failure_reason(error: Exception, stage: str = "") -> str:
         return "The mail server refused the recipient address."
     if isinstance(error, smtplib.SMTPSenderRefused):
         return "The mail server refused the sender address (SMTP_FROM)."
-    if isinstance(error, (OSError, smtplib.SMTPConnectError)):
+    if isinstance(error, smtplib.SMTPDataError):
+        reply = error.smtp_error
+        if isinstance(reply, bytes):
+            reply = reply.decode("utf-8", errors="replace")
+        if SMTP_PASSWORD:
+            reply = reply.replace(SMTP_PASSWORD, "[redacted]")
+        if detail := " ".join(reply.split())[:500]:
+            return detail
+    network_failure = isinstance(
+        error, (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected)
+    ) or (isinstance(error, OSError) and not isinstance(error, smtplib.SMTPException))
+    if network_failure:
         return (
             "The mail server could not be reached; check SMTP_HOST, SMTP_PORT "
             "and SMTP_SECURITY."
@@ -197,7 +207,12 @@ def send_email(
             logger.info("Email sent to %s", to_email)
         return True
     except Exception as e:
-        logger.error(f"Failed to send email: {type(e).__name__}")
+        if isinstance(e, smtplib.SMTPResponseException):
+            logger.error(
+                "Failed to send email: %s (SMTP %s)", type(e).__name__, e.smtp_code
+            )
+        else:
+            logger.error("Failed to send email: %s", type(e).__name__)
         raise EmailError(
             f"Failed to send email: {str(e)}", reason=_failure_reason(e, stage)
         ) from e

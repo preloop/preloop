@@ -47188,6 +47188,8 @@ components:
           - type: string
           - type: 'null'
           title: Trigger Event Source
+          description: For Jira and Bitbucket Cloud triggers, use the tracker UUID
+            from GET /api/v1/trackers.
         trigger_event_types:
           anyOf:
           - items:
@@ -48428,6 +48430,8 @@ components:
           - type: string
           - type: 'null'
           title: Trigger Event Source
+          description: For Jira and Bitbucket Cloud triggers, use the tracker UUID
+            from GET /api/v1/trackers.
         trigger_event_types:
           anyOf:
           - items:
@@ -49037,6 +49041,8 @@ components:
           - type: string
           - type: 'null'
           title: Trigger Event Source
+          description: For Jira and Bitbucket Cloud triggers, use the tracker UUID
+            from GET /api/v1/trackers.
         trigger_event_types:
           anyOf:
           - items:

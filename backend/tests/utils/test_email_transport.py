@@ -164,3 +164,49 @@ def test_host_without_credentials_is_configured(monkeypatch) -> None:
     monkeypatch.setattr(email, "SMTP_USERNAME", "jane@example.com")
     monkeypatch.setattr(email, "SMTP_PASSWORD", "secret")
     assert email.email_is_configured() is False
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (
+            smtplib.SMTPDataError(554, b"Sender address is not verified."),
+            "Sender address is not verified.",
+        ),
+        (
+            smtplib.SMTPHeloError(501, b"Invalid greeting."),
+            "The mail server did not accept the message.",
+        ),
+        (
+            smtplib.SMTPException("Unexpected mail response"),
+            "The mail server did not accept the message.",
+        ),
+    ],
+)
+def test_smtp_protocol_failures_are_reported_as_rejections(
+    smtp: dict[str, MagicMock],
+    caplog: pytest.LogCaptureFixture,
+    error: smtplib.SMTPException,
+    reason: str,
+) -> None:
+    """SMTP replies report a rejection and log the numeric reply code."""
+    _server(smtp["SMTP"]).sendmail.side_effect = error
+    with pytest.raises(EmailError) as caught:
+        _send()
+    assert caught.value.reason == reason
+    if isinstance(error, smtplib.SMTPResponseException):
+        assert str(error.smtp_code) in caplog.text
+        assert error.smtp_error.decode() not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error", [smtplib.SMTPConnectError(421, b"Unavailable"), ConnectionRefusedError()]
+)
+def test_smtp_connection_failures_keep_network_guidance(
+    smtp: dict[str, MagicMock], error: OSError
+) -> None:
+    """Connection failures continue to point at the transport settings."""
+    smtp["SMTP"].side_effect = error
+    with pytest.raises(EmailError, match="Failed to send email") as caught:
+        _send()
+    assert "SMTP_HOST" in caught.value.reason

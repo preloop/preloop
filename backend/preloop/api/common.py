@@ -28,7 +28,10 @@ from preloop.sync.exceptions import (
 )
 from preloop.sync.trackers import create_tracker_client
 from preloop.sync.trackers.base import BaseTracker
-from preloop.utils.tracker_scope import project_scope_identifiers
+from preloop.utils.tracker_scope import (
+    jira_scope_site,
+    project_scope_identifiers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -118,9 +121,9 @@ def project_scope_denial(
 ) -> Optional[str]:
     """Say why a project is outside its tracker's scope, or None when inside.
 
-    Rule 1: the organization must be included and not excluded. Rule 2: the
-    project must not be excluded. Rule 3: when project-level includes exist,
-    the project must be one of them.
+    The organization must be in scope and project exclusions take precedence.
+    A Jira project inclusion implies its site. When project-level includes
+    exist, the project must be one of them.
 
     Args:
         db: Database session.
@@ -145,12 +148,16 @@ def project_scope_denial(
     )
     org_rules = [rule for rule in scope_rules if rule.scope_type == "ORGANIZATION"]
     project_rules = [rule for rule in scope_rules if rule.scope_type == "PROJECT"]
+    includes = [rule for rule in project_rules if rule.rule_type == "INCLUDE"]
     if any(
         rule.rule_type == "EXCLUDE" and rule.identifier == org_identifier
         for rule in org_rules
     ):
         return "Access denied: Organization is explicitly excluded."
-    if not any(
+    implied_site = bool(includes) and org_identifier.casefold() == jira_scope_site(
+        tracker
+    )
+    if not implied_site and not any(
         rule.rule_type == "INCLUDE" and rule.identifier == org_identifier
         for rule in org_rules
     ):
@@ -160,7 +167,6 @@ def project_scope_denial(
         for rule in project_rules
     ):
         return "Access denied: Project is explicitly excluded."
-    includes = [rule for rule in project_rules if rule.rule_type == "INCLUDE"]
     if includes and not any(rule.identifier in scope_identifiers for rule in includes):
         return "Access denied: Project is not in the tracker's include list."
     return None
@@ -356,6 +362,7 @@ async def get_tracker_client(
             full_config["project_key"] = (
                 (project.tracker_settings or {}).get("project_key")
                 or (project.meta_data or {}).get("project_key")
+                or project.slug
                 or project.identifier
             )
 
@@ -520,12 +527,8 @@ def get_accessible_projects(
 ) -> List[Project]:
     """Get the list of accessible projects for the given user and project IDs.
 
-    Applies TrackerScopeRule filtering to ensure only projects that match the
-    tracker's scope configuration are returned. This follows the same logic as
-    preloop sync scanner:
-    1. Organization must be in INCLUDE rules
-    2. Project must not be in EXCLUDE rules
-    3. If PROJECT INCLUDE rules exist, project must be in them
+    Applies tracker scope rules, including the implicit site for Jira project
+    inclusions.
 
     Args:
         db: Database session
@@ -543,61 +546,41 @@ def get_accessible_projects(
     )
 
     @cache
-    def tracker_scope(tracker_id: UUID) -> tuple[set[str], set[str], set[str]]:
-        """Read and index the shared scope once per tracker for this request."""
+    def tracker_scope(tracker_id: UUID) -> dict[tuple[str, str], set[str]]:
+        """Read and index the scope once per tracker for this request."""
         rules = crud_tracker_scope_rule.get_by_tracker(
             db, tracker_id=str(tracker_id), account_id=current_user.account_id
         )
-        # Build rule sets (same logic as scanner/core.py)
-        org_inclusions = {
-            r.identifier
-            for r in rules
-            if r.scope_type == "ORGANIZATION" and r.rule_type == "INCLUDE"
-        }
-        project_inclusions = {
-            r.identifier
-            for r in rules
-            if r.scope_type == "PROJECT" and r.rule_type == "INCLUDE"
-        }
-        project_exclusions = {
-            r.identifier
-            for r in rules
-            if r.scope_type == "PROJECT" and r.rule_type == "EXCLUDE"
-        }
-
-        return org_inclusions, project_inclusions, project_exclusions
+        indexed: dict[tuple[str, str], set[str]] = {}
+        for rule in rules:
+            indexed.setdefault((rule.scope_type, rule.rule_type), set()).add(
+                rule.identifier
+            )
+        return indexed
 
     filtered_projects = []
     for project in all_projects:
-        tracker = project.organization.tracker
-        org_inclusions, project_inclusions, project_exclusions = tracker_scope(
-            tracker.id
-        )
-        # Check organization inclusion (required)
-        if project.organization.identifier not in org_inclusions:
-            logger.debug(
-                f"Skipping project {project.name} - organization {project.organization.identifier} "
-                f"not in inclusion list for tracker {tracker.id}"
-            )
+        organization = project.organization
+        tracker = organization.tracker
+        scope = tracker_scope(tracker.id)
+        project_includes = scope.get(("PROJECT", "INCLUDE"), set())
+        organization_includes = scope.get(("ORGANIZATION", "INCLUDE"), set())
+        if tracker.tracker_type == "jira":
+            if organization.identifier in scope.get(("ORGANIZATION", "EXCLUDE"), set()):
+                continue
+            implied_site = bool(
+                project_includes
+            ) and organization.identifier.casefold() == jira_scope_site(tracker)
+        else:
+            implied_site = False
+        if not implied_site and organization.identifier not in organization_includes:
             continue
-
-        scope_identifiers = project_scope_identifiers(
+        identities = project_scope_identifiers(
             tracker.tracker_type, project.identifier, jira_key=project.slug
         )
-        # Check project exclusion
-        if scope_identifiers.intersection(project_exclusions):
-            logger.debug(
-                f"Skipping project {project.name} ({project.identifier}) - in exclusion list"
-            )
+        if identities.intersection(scope.get(("PROJECT", "EXCLUDE"), set())):
             continue
-
-        # Check project inclusion (if any inclusion rules exist)
-        if project_inclusions and not scope_identifiers.intersection(
-            project_inclusions
-        ):
-            logger.debug(
-                f"Skipping project {project.name} ({project.identifier}) - not in inclusion list"
-            )
+        if project_includes and not identities.intersection(project_includes):
             continue
 
         filtered_projects.append(project)

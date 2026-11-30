@@ -136,6 +136,8 @@ def secondary_event_types(
         payload, dict
     ):
         return ()
+    if source and source.lower() == "jira" and event_type == "issue_opened":
+        return ("issue_labeled",) if payload.get("added_labels") else ()
     if event_type not in _JIRA_UPDATE_TYPES:
         return ()
     extras: List[str] = []
@@ -1288,8 +1290,16 @@ def extract_filter_fields(
         if issue_type:
             filter_fields["issue_type"] = issue_type.get("name")
 
-        # Changelog deltas (jira:issue_updated only)
-        added_labels, removed_labels = jira_label_delta(payload)
+        # A creation carries the initial labels in fields, without a changelog.
+        if raw_event_type == "jira:issue_created":
+            added_labels = (
+                [label for label in labels if isinstance(label, str) and label]
+                if isinstance(labels, list)
+                else []
+            )
+            removed_labels = []
+        else:
+            added_labels, removed_labels = jira_label_delta(payload)
         if added_labels:
             filter_fields["added_labels"] = added_labels
         if removed_labels:

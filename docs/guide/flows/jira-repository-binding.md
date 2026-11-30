@@ -97,6 +97,10 @@ labels this edit added or removed. On `issue_updated` it matches the
 issue's current labels. `trigger_config.status_to` (the "Moved to status"
 field in the flow form) matches the new status name exactly.
 
+A `jira:issue_created` delivery starts `issue_opened` flows. Its initial labels
+also qualify for `issue_labeled` flows. A flow subscribed to both runs once for
+the delivery.
+
 ## Known limits
 
 - Isolated publication binds GitHub repositories only, so a GitLab or

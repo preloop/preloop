@@ -529,6 +529,9 @@ def create_flow(
 ):
     """Create new flow."""
     ensure_permission_in_oss(db, current_user, "create_flows")
+    _reject_invalid_tracker_trigger_source(
+        db, flow_in.trigger_event_source, current_user.account_id
+    )
     webhook_config_omitted = "webhook_config" not in flow_in.model_fields_set
     # Check for name uniqueness within account
     # Note: We intentionally allow flows to have the same name as global presets,
@@ -754,6 +757,18 @@ def _reject_invalid_precheck(
         )
     except (PrecheckConfigError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _reject_invalid_tracker_trigger_source(
+    db: Session, source: str | None, account_id: Any
+) -> None:
+    """Reject provider types that tracker events cannot match."""
+    from preloop.services.flow_config_warnings import tracker_trigger_source_error
+
+    if message := tracker_trigger_source_error(
+        db, source=source, account_id=account_id
+    ):
+        raise HTTPException(status_code=422, detail=message)
 
 
 def _with_config_warnings(db: Session, flow: Any, *, account_id: Any) -> Any:
@@ -4762,9 +4777,13 @@ def prepare_flow_update(
     # Schedule triggers must always keep a valid cron schedule_config
     effective_source = (
         flow_in.trigger_event_source
-        if flow_in.trigger_event_source is not None
+        if "trigger_event_source" in flow_in.model_fields_set
         else flow.trigger_event_source
     )
+    if "trigger_event_source" in flow_in.model_fields_set or flow_in.is_enabled is True:
+        _reject_invalid_tracker_trigger_source(
+            db, effective_source, current_user.account_id
+        )
     # Reject a schedule_config sent for a flow whose (effective) trigger
     # source is not 'schedule' - it would be stored but never reconciled.
     if flow_in.schedule_config and effective_source != "schedule":
