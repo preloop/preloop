@@ -730,7 +730,7 @@ export class UsageCard extends LitElement {
       class="sparkline-skeleton"
       data-testid="usage-sparkline-skeleton"
       effect="sheen"
-      style="width: 100%; height: 40px;"
+      style="width: 100%; height: calc(40px + 2px + 1rem);"
     ></sl-skeleton>`;
   }
 

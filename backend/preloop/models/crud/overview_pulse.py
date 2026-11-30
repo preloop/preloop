@@ -258,7 +258,109 @@ def activity_buckets(
         errors[index] += int(row.errors)
         works[index] += int(row.work)
         activity[index] += int(row.total) - int(row.errors) - int(row.work)
+    # A call held for approval keeps ``pending_approval`` on its own row;
+    # what became of it is on its approval chain. Audit lists the call by
+    # that outcome, so it is counted by it too.
+    for at, outcome, tool in _held_call_outcomes(
+        db, account_id=account_id, window=window
+    ):
+        index = window.index(at)
+        if index is None:
+            continue
+        if outcome in ERROR_STATUSES:
+            activity[index] -= 1
+            errors[index] += 1
+        elif outcome in RAN_STATUSES and tool in WORK_TOOLS:
+            activity[index] -= 1
+            works[index] += 1
     return ActivityCounts(activity=activity, errors=errors, work=works)
+
+
+#: Status of a tool call waiting on an approver.
+HELD_STATUS = "pending_approval"
+#: Approval chain rows that say what became of a held call.
+_APPROVAL_RESULT_ACTIONS = ("approval_tool_executed", "approval_denied")
+
+
+def _held_call_outcomes(
+    db: Session, *, account_id: uuid.UUID, window: Window
+) -> list[tuple[datetime, Optional[str], Optional[str]]]:
+    """What became of each held tool call in the window, as Audit says it.
+
+    Mirrors the grouped timeline: the chain is the rows sharing the call's
+    ``correlation_id``, plus the rows naming an ``approval_id`` created in
+    that chain. The last ``approval_tool_executed`` status is the outcome
+    (``executed``, ``failed`` or ``upstream_error``); without one, an
+    ``approval_denied`` makes it ``declined``; otherwise it is still held.
+
+    Args:
+        db: Request database session.
+        account_id: Selected account.
+        window: Resolved window.
+
+    Returns:
+        ``(timestamp, outcome or None, tool)`` per held call.
+    """
+    a = models.AuditLog
+    cid = a.details["correlation_id"].astext
+    held = db.execute(
+        select(a.timestamp, a.resource_id, cid.label("cid")).where(
+            a.account_id == account_id,
+            a.action == TOOL_CALL_ACTION,
+            a.status == HELD_STATUS,
+            a.timestamp >= window.since,
+            a.timestamp < window.until,
+        )
+    ).all()
+    cids = {row.cid for row in held if row.cid}
+    if not cids:
+        return [(row.timestamp, None, row.resource_id) for row in held]
+    approval = a.details["approval_id"].astext
+    chain = db.execute(
+        select(a.action, a.status, a.timestamp, cid.label("cid"), approval.label("aid"))
+        .where(
+            a.account_id == account_id,
+            a.action.in_(("approval_created", *_APPROVAL_RESULT_ACTIONS)),
+            cid.in_(cids),
+        )
+        .order_by(a.timestamp)
+    ).all()
+    by_approval = {
+        r.aid: r.cid for r in chain if r.action == "approval_created" and r.aid
+    }
+    linked = []
+    if by_approval:
+        linked = db.execute(
+            select(a.action, a.status, a.timestamp, approval.label("aid"))
+            .where(
+                a.account_id == account_id,
+                a.action.in_(_APPROVAL_RESULT_ACTIONS),
+                approval.in_(list(by_approval)),
+            )
+            .order_by(a.timestamp)
+        ).all()
+    results: dict[str, list[tuple[datetime, str, str]]] = {}
+    for r in chain:
+        if r.action in _APPROVAL_RESULT_ACTIONS:
+            results.setdefault(r.cid, []).append((r.timestamp, r.action, r.status))
+    for r in linked:
+        key = by_approval.get(r.aid)
+        if key:
+            results.setdefault(key, []).append((r.timestamp, r.action, r.status))
+    outcomes = []
+    for row in held:
+        steps = sorted(set(results.get(row.cid, [])))
+        executed = [
+            status for _, action, status in steps if action == "approval_tool_executed"
+        ]
+        if executed:
+            outcome: Optional[str] = executed[-1]
+        elif any(action == "approval_denied" for _, action, _ in steps):
+            outcome = "declined"
+        else:
+            outcome = None
+        outcomes.append((row.timestamp, outcome, row.resource_id))
+    return outcomes
 
 
 @dataclass

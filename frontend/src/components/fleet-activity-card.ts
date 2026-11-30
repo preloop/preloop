@@ -277,6 +277,7 @@ export class FleetActivityCard extends LitElement {
               .preview=${rows}
               .filter=${this.filter}
               .parallelHistory=${true}
+              ?onlyTools=${true}
               .flows=${context.flows ?? []}
               .agents=${context.agents ?? []}
               .executions=${context.executions ?? []}

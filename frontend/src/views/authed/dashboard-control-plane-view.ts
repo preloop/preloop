@@ -637,7 +637,6 @@ export class DashboardView extends AuthedElement {
   @state() private pulse: OverviewPulse | null = null;
   @state() private pulseRange: TimeRangeKey | null = null;
   @state() private pulseFailed = false;
-  @state() private fetchingPulse = false;
   /** The pulse request in flight, so a second ask for its range joins it. */
   private pulseInFlight: {
     range: TimeRangeKey;
@@ -3306,15 +3305,22 @@ export class DashboardView extends AuthedElement {
     if (this.pulseInFlight?.range === range) return this.pulseInFlight.promise;
     if (
       this.pulseRange === range &&
+      (this.pulse !== null || this.pulseFailed) &&
       now.getTime() - this.pulseReadAt < PULSE_REUSE_MS
     ) {
       return Promise.resolve();
     }
-    if (this.pulseRange !== range) this.pulse = null;
+    if (this.pulseRange !== range) {
+      // The figures on screen belong to another range: drop them and what
+      // said they were fresh, so switching back asks again.
+      this.pulse = null;
+      this.pulseRange = null;
+      this.pulseFailed = false;
+      this.pulseReadAt = 0;
+    }
     // The Usage card's own previous window, so Delivery's delta compares
     // with exactly what Usage's does.
     const prior = resolvePreviousTimeRange(range);
-    this.fetchingPulse = true;
     const ticket = ++this.pulseTicket;
     const promise = (async () => {
       try {
@@ -3340,7 +3346,6 @@ export class DashboardView extends AuthedElement {
         this.pulseReadAt = Date.now();
       } finally {
         if (this.pulseInFlight?.ticket === ticket) this.pulseInFlight = null;
-        if (range === this.gatewayTimeRange) this.fetchingPulse = false;
       }
     })();
     this.pulseInFlight = { range, promise, ticket };

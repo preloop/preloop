@@ -128,6 +128,69 @@ def test_a_mid_bucket_start_keeps_the_first_bucket_rows(
     assert sum(counts.activity) == 3
 
 
+def test_a_held_call_counts_by_what_its_approval_chain_says(
+    db_session: Session,
+) -> None:
+    """A pending_approval call is counted by its chain, as Audit lists it."""
+    account = _account(db_session)
+    at = NOW - timedelta(minutes=30)
+    later = at + timedelta(minutes=5)
+
+    def held(cid: str, tool: str) -> None:
+        _audit(
+            db_session,
+            account.id,
+            "tool_call",
+            "pending_approval",
+            at,
+            details={"correlation_id": cid},
+            tool=tool,
+        )
+
+    held("c-ran", "create_issue")  # ran after approval: work
+    _audit(
+        db_session,
+        account.id,
+        "approval_tool_executed",
+        "executed",
+        later,
+        details={"correlation_id": "c-ran", "approval_id": "a-1"},
+    )
+    held("c-failed", "read")  # ran and failed: error
+    _audit(
+        db_session,
+        account.id,
+        "approval_created",
+        "success",
+        at,
+        details={"correlation_id": "c-failed", "approval_id": "a-2"},
+    )
+    _audit(
+        db_session,
+        account.id,
+        "approval_tool_executed",
+        "failed",
+        later,
+        details={"approval_id": "a-2"},
+    )
+    held("c-denied", "read")  # an approver said no: error
+    _audit(
+        db_session,
+        account.id,
+        "approval_denied",
+        "success",
+        later,
+        details={"correlation_id": "c-denied"},
+    )
+    held("c-waiting", "create_issue")  # still waiting: other
+    db_session.flush()
+
+    window = pulse.resolve_window(SINCE, UNTIL, "day")
+    counts = pulse.activity_buckets(db_session, account_id=account.id, window=window)
+
+    assert (sum(counts.activity), sum(counts.errors), sum(counts.work)) == (1, 2, 1)
+
+
 def test_window_rejects_empty_and_oversized_windows() -> None:
     with pytest.raises(ValueError):
         pulse.resolve_window(NOW, NOW, "day")

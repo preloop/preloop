@@ -878,6 +878,23 @@ describe('DashboardView', () => {
     }
   });
 
+  it('reads the pulse again after a quick switch away and back', async () => {
+    // A then B then A, with B still in flight: the figures for A must come
+    // back, not stay cleared under A's label until the reuse window ends.
+    const element = await mountDashboard();
+    await waitUntil(() => element['pulse'] != null, 'the pulse never landed');
+    const first = element['gatewayTimeRange'];
+    const other = first === 'last-7' ? 'last-30' : 'last-7';
+    element['gatewayTimeRange'] = other;
+    void element['loadPulse'](other);
+    element['gatewayTimeRange'] = first;
+    await element['loadPulse'](first);
+    await waitUntil(
+      () => element['currentPulse'] != null,
+      'the pulse stayed null after switching back'
+    );
+  });
+
   it('opens failures and denials in Audit from the Errors filter', async () => {
     const element = await mountDashboard();
     await waitUntil(
