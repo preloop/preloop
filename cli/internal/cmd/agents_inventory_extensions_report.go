@@ -66,7 +66,11 @@ func addDiscoveryExtensions(report *discoveryReportRequest, salt, home string, d
 			app = inventoryApp{Extensions: []inventoryExtension{}, Completeness: "partial"}
 		}
 		candidate.Extensions = &app.Extensions
-		evidence.Applications = append(evidence.Applications, inventoryReportApplication{AgentKind: candidate.AgentKind, ConfigPathHash: candidate.ConfigPathHash, ProfileRef: ref, Installed: "unknown", Configured: "unknown", Completeness: app.Completeness, Extensions: &app.Extensions})
+		policy := app.ClaudeOrgPolicy
+		if policy != nil {
+			evidence.SchemaVersion = 6
+		}
+		evidence.Applications = append(evidence.Applications, inventoryReportApplication{ClaudeOrgPolicy: policy, AgentKind: candidate.AgentKind, ConfigPathHash: candidate.ConfigPathHash, ProfileRef: ref, Installed: "unknown", Configured: "unknown", Completeness: app.Completeness, Extensions: &app.Extensions})
 		if app.Completeness != "complete" {
 			evidence.Completeness = "partial"
 			evidence.Errors = []string{"unavailable"}
@@ -156,6 +160,23 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 	}
 	if !rejectedSchema {
 		return err
+	}
+	if report.Evidence.SchemaVersion == 6 {
+		report, _ = projectReportExtensions(report, func(exts []inventoryExtension) []inventoryExtension {
+			for i := range exts {
+				exts[i].LoadState = ""
+			}
+			return exts
+		})
+		for i := range report.Evidence.Applications {
+			report.Evidence.Applications[i].ClaudeOrgPolicy = nil
+		}
+		report.Evidence.SchemaVersion = 5
+		if err := postInventoryReport(client, report, response); err != nil {
+			return err
+		}
+		response.OrgPolicyOmitted = true
+		return nil
 	}
 	if report.Evidence.SchemaVersion == 5 {
 		// A server from before decision metadata: keep the v4 details.

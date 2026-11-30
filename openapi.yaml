@@ -39331,6 +39331,89 @@ components:
         installation; Preloop derives the repository and its tracker from the
 
         project, so no repository URL or tracker is accepted here.'
+    ClaudeOrgPolicy:
+      properties:
+        fetched:
+          type: boolean
+          title: Fetched
+        cached_keys:
+          items:
+            type: string
+            enum:
+            - allowManagedHooksOnly
+            - allowManagedMcpServersOnly
+            - deniedMcpServers
+            - strictKnownMarketplaces
+            - allowedMcpServers
+            - permissions
+            - env
+            - hooks
+            - availableModels
+            - model
+            - blockedMarketplaces
+            - enabledPlugins
+            - managedSourcesBehavior
+            - disableAllHooks
+            - allowManagedPermissionRulesOnly
+            - strictPluginOnlyCustomization
+            - managedMcpServers
+            - other
+          type: array
+          maxItems: 32
+          title: Cached Keys
+        managed_keys:
+          items:
+            type: string
+            enum:
+            - allowManagedHooksOnly
+            - allowManagedMcpServersOnly
+            - deniedMcpServers
+            - strictKnownMarketplaces
+            - allowedMcpServers
+            - permissions
+            - env
+            - hooks
+            - availableModels
+            - model
+            - blockedMarketplaces
+            - enabledPlugins
+            - managedSourcesBehavior
+            - disableAllHooks
+            - allowManagedPermissionRulesOnly
+            - strictPluginOnlyCustomization
+            - managedMcpServers
+            - other
+          type: array
+          maxItems: 32
+          title: Managed Keys
+        blocks:
+          items:
+            type: string
+            enum:
+            - disableAllHooks
+            - strictPluginOnlyCustomization.hooks
+            - strictPluginOnlyCustomization.mcp
+            - allowManagedHooksOnly
+            - allowManagedMcpServersOnly
+            - deniedMcpServers
+            - permissions.deny
+            - strictKnownMarketplaces
+          type: array
+          maxItems: 8
+          title: Blocks
+        incomplete:
+          type: boolean
+          title: Incomplete
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - fetched
+      - cached_keys
+      - blocks
+      title: ClaudeOrgPolicy
+      description: Local file evidence. Only known key names and restriction IDs cross
+        devices.
     CliSessionResponse:
       properties:
         id:
@@ -42550,6 +42633,7 @@ components:
           - 3
           - 4
           - 5
+          - 6
           title: Schema Version
           default: 1
         extension_completeness:
@@ -45039,6 +45123,12 @@ components:
             pattern: ^sha256:[0-9a-f]{64}$
           - type: 'null'
           title: Project Ref Hash
+        load_state:
+          anyOf:
+          - type: string
+            const: installed_but_not_loaded
+          - type: 'null'
+          title: Load State
         enabled:
           type: string
           enum:
@@ -55054,6 +55144,10 @@ components:
           type: string
           pattern: ^[0-9a-f]{64}$
           title: Config Path Hash
+        claude_org_policy:
+          anyOf:
+          - $ref: '#/components/schemas/ClaudeOrgPolicy'
+          - type: 'null'
         config_scope:
           type: string
           enum:

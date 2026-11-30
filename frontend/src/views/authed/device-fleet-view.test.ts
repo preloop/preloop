@@ -810,7 +810,22 @@ describe('Device fleet', () => {
           body: {
             device,
             observations: [
-              { source_ref: 'observer-1', received_at: '2026-10-16T12:00:00Z' },
+              {
+                source_ref: 'observer-1',
+                received_at: '2026-10-16T12:00:00Z',
+                evidence: {
+                  applications: [
+                    {
+                      agent_kind: 'claude_code',
+                      claude_org_policy: {
+                        fetched: true,
+                        cached_keys: ['allowManagedHooksOnly'],
+                        blocks: ['allowManagedHooksOnly'],
+                      },
+                    },
+                  ],
+                },
+              },
             ],
           },
         },
@@ -841,6 +856,9 @@ describe('Device fleet', () => {
       'section[aria-label="Device evidence"]'
     );
     expect(evidence.textContent).to.include('Workstation reporter');
+    expect(evidence.textContent).to.include(
+      'Claude organization policy · remote settings cached · blocked: approval hooks'
+    );
     expect(evidence.querySelector('details code').textContent).to.equal(
       'observer-1'
     );

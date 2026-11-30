@@ -247,6 +247,7 @@ func disclosureShortText(item disclosure) string {
 // once, before the confirmation, and apply reads it instead of resolving
 // the model, the credential or the writability again.
 type enrollmentPlanState struct {
+	orgPolicy             *claudeOrgPolicy
 	client                *api.Client
 	baseURL               string
 	agent                 AgentConfig
@@ -523,6 +524,9 @@ func planManagedEnrollment(
 		// temp file beside it; it leaves nothing behind.
 		writability: runWritabilityPreflight(onboardingWriteTargets(agent, opts)),
 	}
+	if isClaudeCodeAgent(agent) {
+		state.orgPolicy = currentClaudeOrgPolicy(agent, baseURL)
+	}
 	state.modelChoices = modelChoices
 	return state, nil
 }
@@ -531,6 +535,7 @@ func planManagedEnrollment(
 // agent: the wording onboarding printed before the compact review existed.
 // It is what --explain and --dry-run show.
 func writeEnrollmentExplanation(w io.Writer, state *enrollmentPlanState, dryRun bool) {
+	state.writeOrgPolicyReview(w)
 	fmt.Fprint(w, state.notices) //nolint:errcheck
 	printCredentialCustody(w, state.custody)
 	if state.blocked != nil {
@@ -656,7 +661,7 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 			break
 		}
 	}
-	if isClaudeCodeAgent(agent) && routed {
+	if isClaudeCodeAgent(agent) && routed && !state.orgPolicy.remotePolicyPossible() {
 		plan.Disclosures = append(plan.Disclosures, disclosure{
 			ID:      disclosureManagedSettingsLoss,
 			Short:   "While routed, Claude Code does not fetch organisation-managed settings or claude.ai connectors.",
