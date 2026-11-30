@@ -17,6 +17,7 @@ from preloop.utils import get_client_ip_optional
 
 router = APIRouter(include_in_schema=False)
 logger = logging.getLogger(__name__)
+_RELEASE_DOWNLOAD_URL = "https://github.com/preloop/preloop/releases/download/"
 _ASSETS = {
     "/install/cli": ("cli", "install-cli.sh"),
     "/install/cli.ps1": ("cli_ps1", "install-cli.ps1"),
@@ -68,7 +69,7 @@ def get_installer(
     if version:
         tag = quote(f"v{version}", safe="")
         return RedirectResponse(
-            f"https://github.com/preloop/preloop/releases/download/{tag}/{name}",
+            _RELEASE_DOWNLOAD_URL + f"{tag}/{name}",
             status_code=302,
             headers=headers,
         )
