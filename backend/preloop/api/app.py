@@ -1008,6 +1008,9 @@ def _register_control_plane_routes(
     from preloop.api.endpoints.overview_pulse import router as overview_pulse_router
 
     app.include_router(overview_pulse_router, prefix="/api/v1", tags=["overview"])
+    from preloop.api.endpoints.outcomes import router as outcomes_router
+
+    app.include_router(outcomes_router, prefix="/api/v1", tags=["outcomes"])
     from preloop.api.endpoints import (
         account,
         agent_control,
@@ -1173,6 +1176,13 @@ def _register_control_plane_routes(
         gateway_identity_providers.router,
         prefix="/api/v1",
         tags=["Gateway Identity Providers"],
+    )
+    from preloop.api.endpoints import claude_org_connections
+
+    app.include_router(
+        claude_org_connections.router,
+        prefix="/api/v1",
+        tags=["Claude Organization Connections"],
     )
     # Before account.router: its "/runtime-sessions/{runtime_session_id}"
     # route would otherwise capture "/runtime-sessions/resolve". Gateway

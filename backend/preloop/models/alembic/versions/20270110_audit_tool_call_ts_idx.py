@@ -1,7 +1,7 @@
 """Index an account's tool calls by time for the Overview's Fleet activity.
 
-Revision ID: 20270109_audit_tool_call_ts_idx
-Revises: 20270108_user_guide_preference
+Revision ID: 20270110_audit_tool_call_ts_idx
+Revises: 20270109_outcomes
 
 Fleet activity counts tool calls per bucket, split by status and tool. The
 only index it could use led on ``(account_id, action, status, timestamp)``,
@@ -19,8 +19,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "20270109_audit_tool_call_ts_idx"
-down_revision: Union[str, None] = "20270108_user_guide_preference"
+revision: str = "20270110_audit_tool_call_ts_idx"
+down_revision: Union[str, None] = "20270109_outcomes"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

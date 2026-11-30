@@ -1,0 +1,83 @@
+"""Schemas for Claude organizations connected to the Anthropic gateway."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import datetime
+from typing import Any, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z]{2,63}$")
+
+
+def _org_uuid(value: str) -> str:
+    try:
+        return str(uuid.UUID(value.strip()))
+    except (ValueError, AttributeError) as exc:
+        raise ValueError("claude_organization_uuid must be a UUID") from exc
+
+
+def _domains(values: list[str]) -> list[str]:
+    cleaned = sorted({v.strip().lower().lstrip("@") for v in values if v.strip()})
+    for domain in cleaned:
+        if not _DOMAIN.match(domain):
+            raise ValueError(f"not an email domain: {domain}")
+    return cleaned
+
+
+class ClaudeOrgConnectionCreate(BaseModel):
+    """Connect a Claude organization; the server mints its binding key."""
+
+    name: str = Field(min_length=1, max_length=255)
+    claude_organization_uuid: str = Field(
+        description="The organization UUID shown by `claude` /status or the admin URL"
+    )
+    allowed_email_domains: list[str] = Field(default_factory=list, max_length=50)
+
+    _uuid = field_validator("claude_organization_uuid")(_org_uuid)
+    _dom = field_validator("allowed_email_domains")(_domains)
+
+
+class ClaudeOrgConnectionUpdate(BaseModel):
+    """Change a connection; omitted fields stay as they are."""
+
+    name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    allowed_email_domains: Optional[list[str]] = Field(default=None, max_length=50)
+    enabled: Optional[bool] = None
+
+    @field_validator("allowed_email_domains")
+    @classmethod
+    def _dom(cls, values: Optional[list[str]]) -> Optional[list[str]]:
+        return None if values is None else _domains(values)
+
+
+class ClaudeOrgConnectionRead(BaseModel):
+    """A connection as the admin API returns it."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    claude_organization_uuid: str
+    api_key_id: uuid.UUID
+    allowed_email_domains: list[str]
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class ClaudeOrgManagedSettings(BaseModel):
+    """What the Claude admin pastes into claude.ai managed settings.
+
+    Attributes:
+        managed_settings: Paste as-is (merge into any existing settings).
+        hooks_block: Optional; Preloop approval and session hooks. Only for
+            devices that already hold a Preloop hook credential.
+        notes: Plain-language caveats shown next to the JSON.
+    """
+
+    managed_settings: dict[str, Any]
+    hooks_block: dict[str, Any]
+    notes: list[str]

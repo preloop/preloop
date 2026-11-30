@@ -34,6 +34,13 @@ from preloop.services.gateway_upstream_identity import (
     fallback_session_id,
     to_trusted_upstream_error,
 )
+from preloop.services.gateway_claude_seat_auth import (
+    AUTH_METHOD_CLAUDE_SEAT,
+    authenticate_seat_bearer,
+)
+from preloop.services.gateway_claude_seat_auth import (
+    CONNECTION_HEADER as SEAT_CONNECTION_HEADER,
+)
 from preloop.services.gateway_idp_auth import authenticate_idp_bearer
 from preloop.services.model_gateway_auth import (
     ModelGatewayAuthContext,
@@ -90,6 +97,13 @@ async def get_anthropic_gateway_auth_context(
         idp_context = await authenticate_idp_bearer(token, db)
         if idp_context is not None:
             return idp_context
+        # A Claude seat's own subscription token, sent because the Claude
+        # organization pushed this gateway as ANTHROPIC_BASE_URL.
+        seat_context = await authenticate_seat_bearer(
+            token, db, request.headers.get(SEAT_CONNECTION_HEADER)
+        )
+        if seat_context is not None:
+            return seat_context
 
     auth_context = await authenticate_bearer_token(
         token, db, owns_db_session=True, allow_read_only_review=True
@@ -153,7 +167,12 @@ def _attribution(
     }
     if auth_context.auth_method is not None:
         attribution["auth_method"] = auth_context.auth_method
-        attribution["idp_provider_id"] = str(auth_context.idp_provider_id)
+        if auth_context.idp_provider_id is not None:
+            attribution["idp_provider_id"] = str(auth_context.idp_provider_id)
+        if auth_context.claude_org_connection_id is not None:
+            attribution["claude_org_connection_id"] = str(
+                auth_context.claude_org_connection_id
+            )
     return attribution
 
 
@@ -194,7 +213,12 @@ def _run(
         return call()
     except ModelGatewayAPIError as exc:
         error = exc
-        if auth_context.gateway_subject is not None:
+        # A Claude seat is a direct client (Claude Code), not an apps gateway
+        # that understands the trusted upstream 429 contract.
+        if (
+            auth_context.gateway_subject is not None
+            and auth_context.auth_method != AUTH_METHOD_CLAUDE_SEAT
+        ):
             error = to_trusted_upstream_error(exc, auth_context.gateway_subject)
         error = _client_facing_allowlist_error(error)
         if service.upstream_response_headers:

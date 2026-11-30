@@ -336,6 +336,42 @@ def _meta_object(
 # ---------------------------------------------------------------------------
 
 
+def block_kind(block: Any, *, kind: str | None = None) -> str | None:
+    """The kind ``from_mcp_content_block`` stores for one block, without decoding.
+
+    ``kind`` wins over ``_meta["preloop.dev/artifact"].kind``, which wins
+    over inference from the block type and media type, with the same media
+    type precedence per block type as the deposit itself. Used by outcome
+    matching, which must agree with storage on whether a deposit is a
+    published file.
+
+    Returns:
+        The kind, or None for a block the deposit would refuse.
+    """
+    if not isinstance(block, Mapping):
+        return None
+    block_type = block.get("type")
+    meta = _preloop_meta(block.get("_meta"))
+    content_type = meta.get("content_type")
+    is_text = False
+    if block_type == MCP_TYPE_TEXT:
+        is_text = True
+    elif block_type in (MCP_TYPE_IMAGE, MCP_TYPE_AUDIO, MCP_TYPE_RESOURCE_LINK):
+        content_type = block.get("mimeType") or content_type
+    elif block_type == MCP_TYPE_RESOURCE:
+        resource = block.get("resource")
+        if not isinstance(resource, Mapping):
+            return None
+        content_type = resource.get("mimeType") or content_type
+        is_text = isinstance(resource.get("text"), str)
+    else:
+        return None
+    content_type = content_type or (
+        DEFAULT_TEXT_CONTENT_TYPE if is_text else DEFAULT_BINARY_CONTENT_TYPE
+    )
+    return kind or meta.get("kind") or infer_kind(content_type, block_type)
+
+
 def from_mcp_content_block(
     block: Mapping[str, Any],
     *,
@@ -397,7 +433,8 @@ def from_mcp_content_block(
         DEFAULT_TEXT_CONTENT_TYPE if text is not None else DEFAULT_BINARY_CONTENT_TYPE
     )
     return make_payload(
-        kind=kind or meta.get("kind") or infer_kind(content_type, block_type),
+        # One rule with outcome matching (``block_kind``).
+        kind=block_kind(block, kind=kind) or infer_kind(content_type, block_type),
         name=name,
         content_type=content_type,
         data=data,

@@ -28,6 +28,7 @@ from preloop.services.dynamic_fastmcp import (
 from preloop.tools.builtin_defs import (
     ASK_USER_TOOL,
     DEPOSIT_ARTIFACT_TOOL,
+    REPORT_OUTCOME_TOOL,
     GET_ARTIFACT_TOOL,
     SEARCH_ARTIFACTS_TOOL,
     GET_EXECUTION_TOOL,
@@ -1809,6 +1810,83 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
     )
     deposit_artifact_tool.parameters = deepcopy(DEPOSIT_ARTIFACT_TOOL["schema"])
     mcp.add_tool(deposit_artifact_tool)
+
+    # Register Tool 7k: report_outcome (shared metadata:
+    # tools.builtin_defs.REPORT_OUTCOME_TOOL). An agent reports one unit of
+    # delivered work against an outcome type the account defined. Same order
+    # as deposit_artifact: the session-bound caller, then approval, then the
+    # write in a thread (services.outcome_matching.report_outcome).
+    async def report_outcome(
+        type: str,
+        reference: str,
+        summary: str = "",
+        ctx: Optional[Context] = None,
+    ) -> ToolResult:
+        """Record one reported outcome on the caller's account.
+
+        Returns:
+            A CallToolResult whose structuredContent names the event, or a
+            tool error whose text starts with its code (``no_session``,
+            ``unknown_outcome_type:``).
+        """
+        from mcp.types import TextContent
+
+        from anyio import to_thread
+        from preloop.models.db import session as db_session_module
+        from preloop.services import outcome_matching
+        from preloop.services.dynamic_fastmcp_http import get_current_user_context
+
+        user_context = get_current_user_context()
+        if not user_context or not getattr(user_context, "runtime_session_id", None):
+            return ToolResult(
+                content=[TextContent(type="text", text="no_session")],
+                is_error=True,
+            )
+        correlation_id = _correlation_id_var.get(None)
+        approved, denial = await require_approval(
+            tool_name=REPORT_OUTCOME_TOOL["name"],
+            tool_source="builtin",
+            account_id=user_context.account_id,
+            arguments={"type": type, "reference": reference, "summary": summary},
+            ctx=ctx,
+            workflow_id=_rule_workflow_id_var.get(None),
+            correlation_id=correlation_id,
+            justification=_justification_var.get(None),
+        )
+        if not approved:
+            return ToolResult(
+                content=[TextContent(type="text", text=str(denial))],
+                is_error=True,
+            )
+
+        def _run() -> outcome_matching.ReportResult:
+            db = next(db_session_module.get_db_session())
+            try:
+                return outcome_matching.report_outcome(
+                    db,
+                    user_context=user_context,
+                    outcome_type=type,
+                    reference=reference,
+                    summary=summary or "",
+                    correlation_id=correlation_id,
+                )
+            finally:
+                db.close()
+
+        outcome = await to_thread.run_sync(_run)
+        return ToolResult(
+            content=[TextContent(type="text", text=outcome.text)],
+            structured_content=outcome.structured,
+            is_error=outcome.is_error,
+        )
+
+    report_outcome_tool = FunctionTool.from_function(
+        report_outcome,
+        description=REPORT_OUTCOME_TOOL["description"],
+        output_schema=None,
+    )
+    report_outcome_tool.parameters = deepcopy(REPORT_OUTCOME_TOOL["schema"])
+    mcp.add_tool(report_outcome_tool)
 
     # Register Tools 7i/7j: search_artifacts and get_artifact (shared
     # metadata: tools.builtin_defs.SEARCH_ARTIFACTS_TOOL / GET_ARTIFACT_TOOL).

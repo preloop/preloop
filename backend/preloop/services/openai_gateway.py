@@ -3142,11 +3142,7 @@ class OpenAIGatewayService:
         """
         if (ai_model.provider_name or "").strip().lower() != "anthropic":
             return None
-        base_url = (
-            str(ai_model.api_endpoint).rstrip("/")
-            if ai_model.api_endpoint
-            else ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
-        )
+        base_url = self._anthropic_passthrough_base_url(ai_model)
         if base_url.endswith("/v1"):
             base_url = base_url[: -len("/v1")]
         url = f"{base_url}/v1/messages/count_tokens"
@@ -7182,6 +7178,21 @@ class OpenAIGatewayService:
     # governance tool-stripping, attribution, and usage recording keep
     # running exactly as on the litellm path.
     # ------------------------------------------------------------------
+    def _seat_oauth_token(self) -> Optional[str]:
+        """The Claude seat token on this request's auth context, if any."""
+        token = getattr(self.auth_context, "seat_oauth_token", None)
+        return token if isinstance(token, str) and token else None
+
+    def _anthropic_passthrough_base_url(self, ai_model: GatewayModel) -> str:
+        """Upstream base URL for the Anthropic passthrough.
+
+        A seat token is only ever sent to Anthropic itself, never to an
+        ``api_endpoint`` configured on the account's model row.
+        """
+        if self._seat_oauth_token() is None and ai_model.api_endpoint:
+            return str(ai_model.api_endpoint).rstrip("/")
+        return ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
+
     def _anthropic_oauth_passthrough_token(
         self, ai_model: GatewayModel
     ) -> Optional[str]:
@@ -7200,8 +7211,26 @@ class OpenAIGatewayService:
                 could not be refreshed.
         """
         if (ai_model.provider_name or "").strip().lower() != "anthropic":
+            if self._seat_oauth_token() is not None:
+                # Never spend the account's own provider credential on a seat
+                # that authenticated with its Claude subscription.
+                raise ModelGatewayAPIError(
+                    provider="anthropic",
+                    status_code=400,
+                    message=(
+                        "Claude organization seats can only use Anthropic "
+                        "models on this gateway"
+                    ),
+                    error_type="invalid_request_error",
+                )
             return None
         self._last_upstream_credential_type = None
+        seat_token = self._seat_oauth_token()
+        if seat_token is not None:
+            # A connected Claude seat brought its own subscription token: the
+            # request runs on that seat, never on the model's stored key.
+            self._last_upstream_credential_type = "oauth"
+            return seat_token
         if self._owns_db_session:
             ai_model = self._model_for_credentials(ai_model)
         try:
@@ -7440,11 +7469,7 @@ class OpenAIGatewayService:
         self._upstream_is_openrouter = False
         self._record_effective_request_parameters(body)
 
-        base_url = (
-            str(ai_model.api_endpoint).rstrip("/")
-            if ai_model.api_endpoint
-            else ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
-        )
+        base_url = self._anthropic_passthrough_base_url(ai_model)
         url = f"{base_url}/v1/messages"
 
         beta_flags = [ANTHROPIC_OAUTH_BETA_FLAG]
@@ -10042,9 +10067,12 @@ class OpenAIGatewayService:
         # their tool message. Codex code-mode ``exec`` cells that yield and
         # later ``notify()`` record more than one output for one call id
         # (#2173); chat-completions allows one tool message per id, so later
-        # outputs are appended to that message. Reset when a new tool turn
-        # starts, so outputs for earlier turns stay orphans.
+        # outputs are appended to that message.
         answered_tool_messages: Dict[str, int] = {}
+        # An exec cell may notify after another tool (e.g. wait) has run.
+        # Remember the original custom call and fill in its message index
+        # when its acknowledgement arrives.
+        exec_message_indices: Dict[str, Optional[int]] = {}
         # Tool message index -> its output parts, joined once at the end so N
         # repeats cost O(total bytes) rather than re-copying per output.
         merged_tool_outputs: Dict[int, List[str]] = {}
@@ -10108,9 +10136,8 @@ class OpenAIGatewayService:
             pending_tool_call_ids = {tool_call["id"] for tool_call in staged_tool_calls}
             staged_tool_calls = []
 
-        def merge_tool_output(call_id: str, item: Dict[str, Any]) -> None:
+        def merge_tool_output(message_index: int, item: Dict[str, Any]) -> None:
             """Append a further output for an answered call (Codex notify)."""
-            message_index = answered_tool_messages[call_id]
             parts = merged_tool_outputs.setdefault(
                 message_index, [messages[message_index]["content"]]
             )
@@ -10162,17 +10189,27 @@ class OpenAIGatewayService:
                     )
                 if normalized_tool_call:
                     staged_tool_calls.append(normalized_tool_call)
+                    call_id = normalized_tool_call["id"]
+                    if item_type == "custom_tool_call" and item.get("name") == "exec":
+                        exec_message_indices[call_id] = None
+                    else:
+                        exec_message_indices.pop(call_id, None)
                 answered_tool_messages.clear()
                 continue
 
             if item_type == "custom_tool_call_output":
                 flush_staged_tool_calls()
                 call_id = custom_tool_call_output(item)
-                if call_id and call_id in answered_tool_messages:
-                    merge_tool_output(call_id, item)
+                message_index = answered_tool_messages.get(call_id) if call_id else None
+                if message_index is None and call_id:
+                    message_index = exec_message_indices.get(call_id)
+                if message_index is not None:
+                    merge_tool_output(message_index, item)
                     continue
                 if not call_id or call_id not in pending_tool_call_ids:
                     raise tool_response_error(index, output_reason(call_id))
+                if call_id in exec_message_indices:
+                    exec_message_indices[call_id] = len(messages)
                 answered_tool_messages[call_id] = len(messages)
                 messages.append(
                     {
@@ -10202,7 +10239,7 @@ class OpenAIGatewayService:
                 flush_staged_tool_calls()
                 call_id = item.get("call_id")
                 if call_id and call_id in answered_tool_messages:
-                    merge_tool_output(call_id, item)
+                    merge_tool_output(answered_tool_messages[call_id], item)
                     continue
                 if not call_id or call_id not in pending_tool_call_ids:
                     raise tool_response_error(index, output_reason(call_id))

@@ -154,9 +154,9 @@ def test_idle_stop_and_two_resumes_produce_answers(
     monkeypatch.setattr(
         driver,
         "Path",
-        lambda path: session_marker
-        if str(path) == "/tmp/preloop-cli-session-id"
-        else Path(path),
+        lambda path: (
+            session_marker if str(path) == "/tmp/preloop-cli-session-id" else Path(path)
+        ),
     )
     crud.save(db_session, thread, idle_timeout_seconds=1)
 

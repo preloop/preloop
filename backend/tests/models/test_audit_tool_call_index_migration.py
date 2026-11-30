@@ -27,7 +27,7 @@ MIGRATION_PATH = (
     / "models"
     / "alembic"
     / "versions"
-    / "20270109_audit_tool_call_ts_idx.py"
+    / "20270110_audit_tool_call_ts_idx.py"
 )
 
 

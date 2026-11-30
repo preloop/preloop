@@ -2,6 +2,8 @@
 
 from collections import Counter
 from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -111,6 +113,84 @@ def test_returns_buckets_totals_and_capped_items() -> None:
     assert body["delivery"]["merge_requests"] == 0
     assert len(body["delivery"]["items"]) == pulse.ITEM_LIMIT
     assert body["governance"] == {"policy_blocks": 2, "redactions": 1}
+
+
+def test_outcomes_value_and_cost_reach_the_response(
+    client: TestClient, db_session: Any, test_user: Any
+) -> None:
+    """AC 14, 18 and the response additions: one item per definition with
+    outputs, its value (count x unit value), the cost per output and the
+    self-reported flag on items. Rejects a response that drops defined work
+    or prices it without spend."""
+    from preloop.models.crud import crud_outcome_event
+    from tests import outcomes_support as support
+
+    account_id = test_user.account_id
+    row = support.definition(
+        db_session,
+        account_id,
+        name="Tickets",
+        unit_label="tickets resolved",
+        matcher_type="reported",
+        tool_name=None,
+        reported_type="ticket_resolved",
+        dedupe_key="reference",
+        value_amount=Decimal("12.50"),
+        value_currency="USD",
+    )
+    support.definition(db_session, account_id, name="Quiet")
+    runtime = support.session(db_session, account_id)
+    at = datetime(2026, 11, 2, 10, tzinfo=UTC)
+    for key in ("TCK-1", "TCK-2"):
+        crud_outcome_event.record(
+            db_session,
+            definition=row,
+            source_ref=f"correlation:{key}",
+            object_key=key,
+            occurred_at=at,
+            subject=key,
+            runtime_session_id=runtime.id,
+            self_reported=True,
+        )
+    db_session.add(
+        models.ApiUsage(
+            account_id=account_id,
+            endpoint="/v1/messages",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            action_type="model_gateway",
+            estimated_cost=0.5,
+            timestamp=at.replace(tzinfo=None),
+            runtime_session_id=runtime.id,
+        )
+    )
+    db_session.flush()
+    response = client.get(
+        f"{BASE}?start_date=2026-11-01T00:00:00Z&end_date=2026-11-03T00:00:00Z"
+    )
+    assert response.status_code == 200, response.text
+    delivery = response.json()["delivery"]
+    assert delivery["total"] == 2
+    assert delivery["outcomes"] == [
+        {
+            "definition_id": str(row.id),
+            "name": "Tickets",
+            "unit_label": "tickets resolved",
+            "count": 2,
+            "value": {"amount": "25.00", "currency": "USD"},
+            "cost": {"per_outcome_usd": 0.25, "attributed": 2, "total": 2},
+        }
+    ]
+    assert delivery["cost"] == {"per_outcome_usd": 0.25, "attributed": 2, "total": 2}
+    assert delivery["kind_costs"]["pull_request"] == {
+        "per_outcome_usd": None,
+        "attributed": 0,
+        "total": 0,
+    }
+    assert {i["definition_id"] for i in delivery["items"]} == {str(row.id)}
+    assert all(i["self_reported"] and i["kind"] == "outcome" for i in delivery["items"])
+    assert sum(delivery["call_buckets"]) == 2
 
 
 def test_reads_the_prior_window_for_the_delivery_delta() -> None:
