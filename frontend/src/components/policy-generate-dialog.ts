@@ -1,7 +1,15 @@
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { fetchWithAuth, generatePolicy, generatePolicyFromAudit } from '../api';
+import {
+  fetchWithAuth,
+  generatePolicy,
+  generatePolicyFromAudit,
+  PolicyReferenceError,
+  type PolicyReferenceProblem,
+  type PolicyToolChange,
+} from '../api';
+import { showToast } from './confirm-dialog';
 import {
   unifiedYamlDiff,
   yamlDocumentsEqual,
@@ -25,6 +33,10 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 export class PolicyGenerateDialog extends LitElement {
   @property({ type: Boolean }) open = false;
   @property({ type: String }) currentYaml = '';
+  /** MCP server the request starts from (a server's "Describe a rule"). */
+  @property({ type: String }) scopeServer = '';
+  /** Tool the request starts from, the name agents see. Needs scopeServer. */
+  @property({ type: String }) scopeTool = '';
 
   @state() private _prompt = '';
   @state() private _includeContext = true;
@@ -38,6 +50,9 @@ export class PolicyGenerateDialog extends LitElement {
   @state() private _activeTab = 'prompt';
   @state() private _startDate = '';
   @state() private _endDate = '';
+  @state() private _changes: PolicyToolChange[] = [];
+  @state() private _problems: PolicyReferenceProblem[] = [];
+  @state() private _saving = false;
 
   static styles = [
     consoleDialogStyles,
@@ -164,6 +179,79 @@ export class PolicyGenerateDialog extends LitElement {
         gap: 0.75rem;
         justify-content: flex-end;
       }
+
+      .scope-line {
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        margin: 0 0 0.75rem;
+      }
+
+      .scope-line code,
+      .plain code,
+      .rule-line code {
+        font-family: var(--sl-font-mono);
+        font-size: 0.8125rem;
+      }
+
+      .result {
+        margin-top: 1rem;
+      }
+
+      .result h4 {
+        margin: 0 0 0.5rem;
+        font-size: var(--console-text-card-title, 15px);
+        font-weight: 600;
+        color: var(--sl-color-neutral-900);
+      }
+
+      .plain {
+        margin: 0;
+        padding-left: 1.25rem;
+        font-size: var(--console-text-body, 14px);
+        line-height: 1.5;
+        color: var(--sl-color-neutral-900);
+      }
+
+      .plain li + li {
+        margin-top: 0.25rem;
+      }
+
+      .unchanged {
+        margin: 0.5rem 0 0;
+        font-size: var(--console-text-body, 14px);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+      }
+
+      .rule-lines {
+        margin: 1rem 0 0;
+        padding: 0;
+        list-style: none;
+        border-top: 1px solid
+          var(--console-hairline, var(--sl-color-neutral-200));
+      }
+
+      .rule-line {
+        padding: 0.5rem 0;
+        border-bottom: 1px solid
+          var(--console-hairline, var(--sl-color-neutral-200));
+        font-size: var(--console-text-meta, 13px);
+        color: var(--sl-color-neutral-800);
+        overflow-wrap: anywhere;
+      }
+
+      .rule-line .label {
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        margin-right: 0.25rem;
+      }
+
+      .problems {
+        margin: 0.5rem 0 0;
+        padding-left: 1.25rem;
+      }
+
+      sl-details.yaml-changes {
+        margin-top: 1rem;
+      }
     `,
   ];
 
@@ -176,10 +264,20 @@ export class PolicyGenerateDialog extends LitElement {
         @sl-after-hide=${this._handleAfterHide}
       >
         <p class="description">
-          Describe the policy you want, or the edits to the current policy. The
-          account default model proposes YAML. Review the diff, then Save.
-          Nothing is applied until you Save.
+          Say what should happen in your own words, for example "refunds on
+          Stripe need approval". You will see what the rule does before anything
+          is saved.
         </p>
+        ${
+          this.scopeServer
+            ? html`<p class="scope-line" data-testid="generate-scope">
+                For
+                ${
+                  this.scopeTool ? html`<code>${this.scopeTool}</code> on ` : ''
+                }<code>${this.scopeServer}</code>
+              </p>`
+            : ''
+        }
 
         <sl-tab-group @sl-tab-show=${this._handleTabChange}>
           <sl-tab
@@ -200,9 +298,9 @@ export class PolicyGenerateDialog extends LitElement {
           <sl-tab-panel name="prompt">
             <div class="form-group">
               <sl-textarea
-                label="Describe your policy"
-                placeholder="e.g. Require approval for any payment over $500. Deny all file deletion tools. Allow read-only tools without approval."
-                rows="5"
+                label="What should happen?"
+                placeholder="e.g. Refunds on Stripe need approval. Block deleting files. Reads run without approval."
+                rows="4"
                 .value=${this._prompt}
                 @sl-input=${(e: Event) =>
                   (this._prompt = (e.target as HTMLTextAreaElement).value)}
@@ -216,7 +314,7 @@ export class PolicyGenerateDialog extends LitElement {
                   (this._includeContext = (e.target as any).checked)}
                 ?disabled=${this._loading}
               >
-                Include current config as context
+                Keep my current rules in mind
               </sl-switch>
             </div>
           </sl-tab-panel>
@@ -252,7 +350,7 @@ export class PolicyGenerateDialog extends LitElement {
             ? html`
                 <div class="loading-container">
                   <sl-spinner></sl-spinner>
-                  <span>Generating policy…</span>
+                  <span>Writing a rule from your words…</span>
                 </div>
               `
             : ''
@@ -260,9 +358,23 @@ export class PolicyGenerateDialog extends LitElement {
         ${
           this._error
             ? html`
-                <sl-alert variant="danger" open>
+                <sl-alert variant="danger" open data-testid="generate-error">
                   <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
                   ${this._error}
+                  ${
+                    this._problems.length
+                      ? html`<ul
+                            class="problems"
+                            data-testid="generate-problems"
+                          >
+                            ${this._problems.map((p) => html`<li>${p.message}</li>`)}
+                          </ul>
+                          <div>
+                            Try again and name the server and what the call
+                            does, for example "refunds on Stripe need approval".
+                          </div>`
+                      : ''
+                  }
                   ${
                     this._isMissingModelError
                       ? html`
@@ -310,30 +422,26 @@ export class PolicyGenerateDialog extends LitElement {
         ${
           this._generatedYaml && !this._unchanged
             ? html`
-                <div class="yaml-header">
-                  <h4>YAML diff vs current policy</h4>
-                  <div class="yaml-actions">
-                    <sl-copy-button
-                      .value=${this._generatedYaml}
-                    ></sl-copy-button>
-                    <sl-button size="small" @click=${this._downloadYaml}>
-                      <sl-icon slot="prefix" name="download"></sl-icon>
-                      Download
-                    </sl-button>
+                <section class="result" data-testid="generate-result">
+                  <h4>What this will do</h4>
+                  ${this._renderPlainWords()} ${this._renderExactRules()}
+                </section>
+                <sl-details class="yaml-changes">
+                  <span slot="summary">YAML changes</span>
+                  <div class="yaml-header">
+                    <span class="scope-line">${this._diffSummary}</span>
+                    <div class="yaml-actions">
+                      <sl-copy-button
+                        .value=${this._generatedYaml}
+                      ></sl-copy-button>
+                      <sl-button size="small" @click=${this._downloadYaml}>
+                        <sl-icon slot="prefix" name="download"></sl-icon>
+                        Download
+                      </sl-button>
+                    </div>
                   </div>
-                </div>
-                ${
-                  this._diffSummary
-                    ? html`<p class="description">${this._diffSummary}</p>`
-                    : ''
-                }
-                <div class="yaml-diff">
-                  <pre>${this._unifiedDiff}</pre>
-                </div>
-                <sl-details>
-                  <span slot="summary">Full generated YAML</span>
-                  <div class="yaml-preview">
-                    <pre>${this._generatedYaml}</pre>
+                  <div class="yaml-diff">
+                    <pre>${this._unifiedDiff}</pre>
                   </div>
                 </sl-details>
               `
@@ -351,7 +459,7 @@ export class PolicyGenerateDialog extends LitElement {
                     variant="primary"
                     @click=${this._applyPolicy}
                     ?disabled=${this._unchanged}
-                    ?loading=${this._loading}
+                    ?loading=${this._loading || this._saving}
                   >
                     Save
                   </sl-button>
@@ -369,12 +477,64 @@ export class PolicyGenerateDialog extends LitElement {
                     }
                   >
                     <sl-icon slot="prefix" name="magic"></sl-icon>
-                    Generate
+                    Suggest a rule
                   </sl-button>
                 `
           }
         </div>
       </sl-dialog>
+    `;
+  }
+
+  /** The proposal in plain words, then "Everything else: unchanged." */
+  private _renderPlainWords() {
+    const sentences = this._changes.flatMap((change) => change.sentences);
+    if (sentences.length === 0) {
+      return html`<p class="unchanged" data-testid="generate-plain">
+        ${this._diffSummary || 'Changes to your policy settings.'} Open YAML
+        changes for the details.
+      </p>`;
+    }
+    return html`
+      <ul class="plain" data-testid="generate-plain">
+        ${sentences.map((sentence) => html`<li>${sentence}</li>`)}
+      </ul>
+      <p class="unchanged">Everything else: unchanged.</p>
+    `;
+  }
+
+  /** The exact rules a person can check against the tool's arguments. */
+  private _renderExactRules() {
+    const rules = this._changes.flatMap((change) =>
+      change.rules.filter((rule) => rule.new).map((rule) => ({ change, rule }))
+    );
+    if (rules.length === 0) return '';
+    const actionLabel: Record<string, string> = {
+      require_approval: 'Ask for approval',
+      deny: 'Block',
+      allow: 'Allow',
+    };
+    return html`
+      <ul class="rule-lines" data-testid="generate-rules">
+        ${rules.map(
+          ({ change, rule }) =>
+            html`<li class="rule-line">
+              <div>
+                <span class="label">Tool</span><code>${change.tool}</code>
+                <span class="label">on</span>${change.server_label}
+              </div>
+              <div>
+                <span class="label">When</span><code>${rule.expression}</code>
+              </div>
+              <div>
+                <span class="label">Then</span
+                >${actionLabel[rule.action] || rule.action}${
+                  rule.approval_workflow ? ` (${rule.approval_workflow})` : ''
+                }
+              </div>
+            </li>`
+        )}
+      </ul>
     `;
   }
 
@@ -428,6 +588,8 @@ export class PolicyGenerateDialog extends LitElement {
     this._unchanged = false;
     this._diffSummary = '';
     this._warnings = [];
+    this._changes = [];
+    this._problems = [];
 
     try {
       let result;
@@ -440,11 +602,14 @@ export class PolicyGenerateDialog extends LitElement {
         result = await generatePolicy({
           prompt: this._prompt,
           includeCurrentConfig: this._includeContext,
+          scopeMcpServerName: this.scopeServer || undefined,
+          scopeToolName: this.scopeTool || undefined,
         });
       }
 
       this._generatedYaml = result.yaml;
       this._warnings = result.warnings || [];
+      this._changes = result.changes || [];
       const current = await this._loadCurrentYaml();
       this._unchanged = yamlDocumentsEqual(current, result.yaml);
       this._unifiedDiff = this._unchanged
@@ -455,6 +620,9 @@ export class PolicyGenerateDialog extends LitElement {
         : await this._loadDiffSummary(result.yaml);
     } catch (err: any) {
       this._error = err.message || 'Generation failed';
+      if (err instanceof PolicyReferenceError) {
+        this._problems = err.problems;
+      }
     } finally {
       this._loading = false;
     }
@@ -472,17 +640,54 @@ export class PolicyGenerateDialog extends LitElement {
     URL.revokeObjectURL(url);
   }
 
-  private _applyPolicy() {
-    this.dispatchEvent(
-      new CustomEvent('policy-apply', {
-        detail: { yaml: this._generatedYaml },
-        bubbles: true,
-        composed: true,
-      })
-    );
+  /**
+   * Save applies the proposal in one step and tells the page to reload.
+   * The plain-words summary above is the review; there is no second diff.
+   */
+  private async _applyPolicy() {
+    if (!this._generatedYaml || this._saving) return;
+    this._saving = true;
+    this._error = '';
+    try {
+      const formData = new FormData();
+      formData.append(
+        'file',
+        new File([this._generatedYaml], 'generated.yaml', {
+          type: 'application/x-yaml',
+        })
+      );
+      const response = await fetchWithAuth(
+        REST_API_PREFIX + '/policies/upload',
+        { method: 'POST', body: formData }
+      );
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const detail = data?.detail;
+        throw new Error(
+          (typeof detail === 'string' ? detail : detail?.message) ||
+            'The rule could not be saved.'
+        );
+      }
+      const yaml = this._generatedYaml;
+      showToast('Rule saved. It applies to the next call.', 'success');
+      this.dispatchEvent(
+        new CustomEvent('policy-saved', {
+          detail: { yaml },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      this._handleClose();
+    } catch (err: any) {
+      this._error = err.message || 'The rule could not be saved.';
+    } finally {
+      this._saving = false;
+    }
   }
 
   private _discard() {
+    this._changes = [];
+    this._problems = [];
     this._generatedYaml = '';
     this._unifiedDiff = '';
     this._unchanged = false;
@@ -506,6 +711,9 @@ export class PolicyGenerateDialog extends LitElement {
   }
 
   private _resetGenerateState() {
+    this._changes = [];
+    this._problems = [];
+    this._saving = false;
     this._prompt = '';
     this._generatedYaml = '';
     this._unifiedDiff = '';

@@ -45,7 +45,7 @@ def validate_tool_prefix(prefix: Optional[str]) -> Optional[str]:
         prefix: Requested prefix. ``None`` or an empty string clears it.
 
     Returns:
-        The prefix unchanged, or ``None``.
+        The prefix without trailing underscores, or ``None``.
 
     Raises:
         ValueError: If the prefix is not lowercase ``[a-z0-9_]``, 1 to 32
@@ -53,6 +53,12 @@ def validate_tool_prefix(prefix: Optional[str]) -> Optional[str]:
     """
     if prefix is None or prefix == "":
         return None
+    # The separator is added for the user: "stripe_" would expose
+    # "stripe__refund". Drop trailing underscores instead.
+    if isinstance(prefix, str):
+        prefix = prefix.rstrip("_")
+        if prefix == "":
+            return None
     if not isinstance(prefix, str) or not TOOL_PREFIX_PATTERN.match(prefix):
         raise ValueError(
             "tool_prefix must be 1 to 32 characters of lowercase letters, "

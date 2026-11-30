@@ -9518,11 +9518,75 @@ export async function completeGitHubInstallation(
 }
 
 // Policy Generation API
+/** One rule of a tool a generated policy adds or edits. */
+export interface PolicyRuleChange {
+  expression: string;
+  action: 'allow' | 'deny' | 'require_approval' | string;
+  approval_workflow?: string | null;
+  new: boolean;
+  summary: string;
+}
+
+/** A tool a generated policy adds or edits, described in plain words. */
+export interface PolicyToolChange {
+  server?: string | null;
+  server_label: string;
+  tool: string;
+  sentences: string[];
+  rules: PolicyRuleChange[];
+}
+
+export interface GeneratedPolicy {
+  yaml: string;
+  warnings: string[];
+  changes?: PolicyToolChange[];
+}
+
+/** Something a generated policy named that the account does not have. */
+export interface PolicyReferenceProblem {
+  kind: 'unknown_server' | 'unknown_tool' | 'unknown_argument' | string;
+  message: string;
+  server?: string | null;
+  tool?: string | null;
+  argument?: string | null;
+}
+
+/**
+ * The AI rule author proposed a tool, server or argument the account does
+ * not have. The proposal is never shown as something to save.
+ */
+export class PolicyReferenceError extends Error {
+  problems: PolicyReferenceProblem[];
+
+  constructor(message: string, problems: PolicyReferenceProblem[]) {
+    super(message);
+    this.name = 'PolicyReferenceError';
+    this.problems = problems;
+  }
+}
+
+async function generatedPolicyOrThrow(
+  response: Response,
+  fallback: string
+): Promise<GeneratedPolicy> {
+  if (response.ok) return response.json();
+  const errorData = await response.json().catch(() => ({}));
+  const detail = errorData?.detail;
+  if (detail && detail.code === 'unknown_references') {
+    throw new PolicyReferenceError(
+      detail.message || fallback,
+      Array.isArray(detail.problems) ? detail.problems : []
+    );
+  }
+  throw new Error(extractErrorMessage(errorData, fallback));
+}
+
 export async function generatePolicy(options: {
   prompt: string;
   includeCurrentConfig?: boolean;
   scopeMcpServerName?: string;
-}): Promise<{ yaml: string; warnings: string[] }> {
+  scopeToolName?: string;
+}): Promise<GeneratedPolicy> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/policies/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -9532,21 +9596,18 @@ export async function generatePolicy(options: {
       ...(options.scopeMcpServerName
         ? { scope_mcp_server_name: options.scopeMcpServerName }
         : {}),
+      ...(options.scopeMcpServerName && options.scopeToolName
+        ? { scope_tool_name: options.scopeToolName }
+        : {}),
     }),
   });
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to generate policy')
-    );
-  }
-  return response.json();
+  return generatedPolicyOrThrow(response, 'Failed to generate policy');
 }
 
 export async function generatePolicyFromAudit(options?: {
   startDate?: string;
   endDate?: string;
-}): Promise<{ yaml: string; warnings: string[] }> {
+}): Promise<GeneratedPolicy> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/policies/generate-from-audit',
     {
@@ -9558,16 +9619,10 @@ export async function generatePolicyFromAudit(options?: {
       }),
     }
   );
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(
-        errorData,
-        'Failed to generate policy from audit logs'
-      )
-    );
-  }
-  return response.json();
+  return generatedPolicyOrThrow(
+    response,
+    'Failed to generate policy from audit logs'
+  );
 }
 
 export interface BudgetPolicy {

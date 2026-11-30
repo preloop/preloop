@@ -42,6 +42,15 @@ from preloop.services.policy.schema import (
     ToolDefinition,
     is_known_tool_source,
 )
+from preloop.services.policy_references import (
+    ReferenceProblem,
+    ToolInventory,
+    build_tool_inventory,
+    describe_changes,
+    find_reference_problems,
+    problems_feedback,
+    render_inventory_block,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -95,12 +104,41 @@ class PolicyGenerationError(Exception):
     """Raised when policy generation fails."""
 
 
+class PolicyReferenceError(PolicyGenerationError):
+    """The proposal names servers, tools or arguments the account lacks.
+
+    Attributes:
+        problems: What could not be resolved, one entry per reference.
+    """
+
+    def __init__(self, problems: List[ReferenceProblem]) -> None:
+        self.problems = problems
+        super().__init__(
+            "The proposal named things this account does not have: "
+            + " ".join(p.message for p in problems)
+        )
+
+
+#: How the model should write a rule on a tool that runs many operations.
+GENERIC_TOOL_EXAMPLE = """\
+tools:
+  - name: <tool-name>
+    source: <mcp-server-name>
+    approval_workflow: <existing-workflow-name>
+    conditions:
+      - expression: "args.<operation-argument> in ['<OperationA>', '<OperationB>']"
+        action: require_approval
+        description: <the intent in a few words>
+"""
+
+
 class PolicyGenerationService:
     """Generates valid policy YAML using an LLM configured on the account."""
 
     def __init__(self, db: Session, account_id: str) -> None:
         self.db = db
         self.account_id = account_id
+        self._inventory: Optional[ToolInventory] = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -112,35 +150,53 @@ class PolicyGenerationService:
         *,
         include_current_config: bool = True,
         scope_mcp_server_name: Optional[str] = None,
+        scope_tool_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Generate a policy YAML from a natural-language description.
 
         Args:
             prompt: User's description of the desired policy.
             include_current_config: If True, include the account's current
-                MCP servers and tools as context for the LLM.
+                policy as context for the LLM. The account's MCP tools and
+                their input schemas are always included.
             scope_mcp_server_name: When set, starter-policy generation
                 scopes LLM context and raw output to this MCP server.
+            scope_tool_name: When set with a server, the request is about
+                this one tool.
 
         Returns:
-            ``{"yaml": "<valid policy YAML>", "warnings": [...]}``
+            ``{"yaml": ..., "warnings": [...], "changes": [...]}``
 
         Raises:
             PolicyGenerationError: If no model is configured or the LLM
                 produces invalid output after retries.
+            PolicyReferenceError: If the proposal still names a server, tool
+                or argument the account does not have after a retry.
         """
         model = self._resolve_model()
         schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
+        inventory = self.inventory()
+        current = self._current_policy()
 
         context_block = ""
         if include_current_config:
             context_block = self._build_context_block(
                 prompt, scope_mcp_server_name=scope_mcp_server_name
             )
+        context_block += render_inventory_block(
+            inventory,
+            scope_server=scope_mcp_server_name,
+            scope_tool=scope_tool_name,
+        )
 
         system_prompt = self._build_system_prompt(schema_json, context_block)
 
-        yaml_output = self._call_llm(model, system_prompt, prompt)
+        yaml_output = self._call_llm(
+            model,
+            system_prompt,
+            self._scoped_user_message(prompt, scope_mcp_server_name, scope_tool_name),
+            check=self.reference_checker(inventory, current),
+        )
         if include_current_config:
             yaml_output = self._merge_preserving_unrelated(
                 yaml_output,
@@ -148,8 +204,93 @@ class PolicyGenerationService:
                 scope_mcp_server_name=scope_mcp_server_name,
             )
         warnings = self._validate_output(yaml_output)
+        self.reference_checker(inventory, current)(yaml_output)
 
-        return {"yaml": yaml_output, "warnings": warnings}
+        return {
+            "yaml": yaml_output,
+            "warnings": warnings,
+            "changes": self.describe(yaml_output, inventory, current),
+        }
+
+    # ------------------------------------------------------------------
+    # References to the account's real tools
+    # ------------------------------------------------------------------
+
+    def inventory(self) -> ToolInventory:
+        """The account's MCP tools, read once per service instance."""
+        if self._inventory is None:
+            self._inventory = build_tool_inventory(self.db, self.account_id)
+        return self._inventory
+
+    def _current_policy(self) -> Optional[PolicyDocument]:
+        """The account's current policy, or ``None`` when it cannot be read."""
+        try:
+            return export_current_policy(
+                self.db,
+                account_id=self.account_id,
+                policy_name="(current configuration)",
+            )
+        except Exception as exc:
+            logger.warning("Could not export current policy: %s", type(exc).__name__)
+            return None
+
+    @staticmethod
+    def _scoped_user_message(
+        prompt: str,
+        scope_mcp_server_name: Optional[str],
+        scope_tool_name: Optional[str],
+    ) -> str:
+        """Prefix the user's words with the server or tool they started from."""
+        if scope_mcp_server_name and scope_tool_name:
+            return (
+                f"(This request is about tool `{scope_tool_name}` on MCP server "
+                f"`{scope_mcp_server_name}`.)\n{prompt}"
+            )
+        if scope_mcp_server_name:
+            return (
+                f"(This request is about MCP server `{scope_mcp_server_name}`.)"
+                f"\n{prompt}"
+            )
+        return prompt
+
+    @staticmethod
+    def reference_checker(
+        inventory: ToolInventory, current: Optional[PolicyDocument]
+    ) -> Callable[[str], None]:
+        """Return a check that raises when YAML names unknown tools or args.
+
+        Args:
+            inventory: The account's MCP tool inventory.
+            current: The current policy; unchanged tools are not checked.
+
+        Returns:
+            A callable taking policy YAML. It raises
+            :class:`PolicyReferenceError` with every unresolved reference.
+        """
+
+        def _check(yaml_text: str) -> None:
+            try:
+                document = PolicyDocument(**(yaml.safe_load(yaml_text) or {}))
+            except Exception:
+                return
+            problems = find_reference_problems(document, current, inventory)
+            if problems:
+                raise PolicyReferenceError(problems)
+
+        return _check
+
+    @staticmethod
+    def describe(
+        yaml_text: str,
+        inventory: ToolInventory,
+        current: Optional[PolicyDocument],
+    ) -> List[Dict[str, Any]]:
+        """Plain-words description of what a proposal changes on MCP tools."""
+        try:
+            document = PolicyDocument(**(yaml.safe_load(yaml_text) or {}))
+        except Exception:
+            return []
+        return describe_changes(document, current, inventory)
 
     def generate_from_audit_logs(
         self,
@@ -617,6 +758,30 @@ No markdown fences, no explanation.
   require_approval. Detector attributes include pii.found,
   injection.score, and moderation.flagged.
 
+### TOOLS AND ARGUMENTS MUST EXIST
+- An entry under `tools` for an MCP tool MUST use a tool name and
+  `source` (server name) listed under "MCP TOOLS THIS ACCOUNT HAS". Never
+  invent a tool name. A proposal naming any other tool is rejected.
+- Conditions may only read `args.<name>` paths that the tool's input
+  schema lists. Inside an object argument without listed properties any
+  nested path is allowed.
+- Some servers expose one generic tool for many operations (for example
+  a "write" tool that takes an operation id). To govern one kind of
+  operation, add a condition on the operation argument, as in the example
+  below, instead of a new tool. When a "Known intent" line matches the
+  request, use its condition exactly.
+- A tool rule with conditions only affects calls that match a condition;
+  other calls keep their current behaviour. Do not add a catch-all
+  condition unless the user asks for it.
+- For approvals, reference an existing approval workflow by name (the
+  default one when the user does not name one). Put it in the tool's
+  `approval_workflow`.
+- Give each new condition a short `description` in plain words.
+
+### EXAMPLE: APPROVAL FOR ONE OPERATION OF A GENERIC TOOL
+```yaml
+{GENERIC_TOOL_EXAMPLE}```
+
 ### REUSE EXISTING CONFIGURATION
 If a "CURRENT ACCOUNT CONFIGURATION" block is provided below, you MUST
 follow these rules:
@@ -718,11 +883,30 @@ defaults:
 {context_block}
 """
 
-    def _call_llm(self, model: AIModel, system_prompt: str, user_message: str) -> str:
+    def _call_llm(
+        self,
+        model: AIModel,
+        system_prompt: str,
+        user_message: str,
+        check: Optional[Callable[[str], None]] = None,
+    ) -> str:
         """Call the LLM and extract YAML from the response.
 
         Makes up to 2 attempts; the second attempt includes validation
         errors from the first.
+
+        Args:
+            model: The account model to call.
+            system_prompt: System prompt.
+            user_message: The user's request.
+            check: Optional extra validation, such as the reference check.
+                It raises ``PolicyGenerationError`` to trigger the retry.
+
+        Returns:
+            The YAML text.
+
+        Raises:
+            PolicyGenerationError: If both attempts fail validation.
         """
         litellm_model = self._to_litellm_model(model)
         creds_kwargs = resolve_model_call_credentials(model, db=self.db)
@@ -753,18 +937,23 @@ defaults:
 
                 # Quick-validate
                 self._validate_output(yaml_text)
+                if check is not None:
+                    check(yaml_text)
                 return yaml_text
 
             except PolicyGenerationError as pge:
                 if attempt == 0:
                     # Retry with error feedback
+                    feedback = str(pge)
+                    if isinstance(pge, PolicyReferenceError) and self._inventory:
+                        feedback = problems_feedback(pge.problems, self._inventory)
                     kwargs["messages"].append({"role": "assistant", "content": raw})
                     kwargs["messages"].append(
                         {
                             "role": "user",
                             "content": (
                                 f"The YAML you produced has validation "
-                                f"errors:\n{pge}\n\nPlease fix them and "
+                                f"errors:\n{feedback}\n\nPlease fix them and "
                                 f"output ONLY the corrected YAML."
                             ),
                         }

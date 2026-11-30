@@ -8448,6 +8448,128 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/mcp-servers/catalog:
+    get:
+      tags:
+      - MCP Servers
+      summary: List Mcp Server Catalog
+      description: "List well-known remote MCP servers that can be added in one click.\n\
+        \nArgs:\n    current_user: The signed-in user.\n\nReturns:\n    Catalog entries\
+        \ with URL, transport, auth type, suggested prefix and\n    starter rules."
+      operationId: list_mcp_server_catalog_api_v1_mcp_servers_catalog_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/CatalogServerRead'
+                type: array
+                title: Response List Mcp Server Catalog Api V1 Mcp Servers Catalog
+                  Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/catalog-entry:
+    get:
+      tags:
+      - MCP Servers
+      summary: Get Mcp Server Catalog Entry
+      description: "Return the catalog entry an account server is recognised as, if\
+        \ any.\n\nArgs:\n    server_id: The account's MCP server id.\n    current_user:\
+        \ The signed-in user.\n    db: Database session.\n\nReturns:\n    The catalog\
+        \ entry, or null for a server the catalog does not know.\n\nRaises:\n    HTTPException:\
+        \ 404 if the server is not the account's."
+      operationId: get_mcp_server_catalog_entry_api_v1_mcp_servers__server_id__catalog_entry_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/CatalogServerRead'
+                - type: 'null'
+                title: Response Get Mcp Server Catalog Entry Api V1 Mcp Servers  Server
+                  Id  Catalog Entry Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/starter-rules:
+    post:
+      tags:
+      - MCP Servers
+      summary: Apply Mcp Server Starter Rules
+      description: "Create the starter rules a user ticked after adding a catalog\
+        \ server.\n\nArgs:\n    server_id: The account's MCP server id.\n    request:\
+        \ Rule ids and an optional approval workflow.\n    current_user: The signed-in\
+        \ user.\n    db: Database session.\n\nReturns:\n    One result per rule: created,\
+        \ already there, or tool missing.\n\nRaises:\n    HTTPException: 404 for an\
+        \ unknown server, 400 for a server without\n        starter rules."
+      operationId: apply_mcp_server_starter_rules_api_v1_mcp_servers__server_id__starter_rules_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StarterRulesRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StarterRulesResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/{server_id}:
     get:
       tags:
@@ -38643,6 +38765,87 @@ components:
         ceiling that silently does not apply, so an unknown key is rejected on
 
         write rather than stored and ignored.'
+    CatalogServerRead:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        description:
+          type: string
+          title: Description
+        url:
+          type: string
+          title: Url
+        transport:
+          type: string
+          title: Transport
+        auth_type:
+          type: string
+          title: Auth Type
+        suggested_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Suggested Prefix
+        prefix_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Prefix Note
+        auth_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Auth Note
+        docs_url:
+          type: string
+          title: Docs Url
+        starter_rules:
+          items:
+            $ref: '#/components/schemas/CatalogStarterRuleRead'
+          type: array
+          title: Starter Rules
+      type: object
+      required:
+      - id
+      - name
+      - description
+      - url
+      - transport
+      - auth_type
+      - docs_url
+      - starter_rules
+      title: CatalogServerRead
+      description: A well-known remote MCP server that can be added in one click.
+    CatalogStarterRuleRead:
+      properties:
+        id:
+          type: string
+          title: Id
+        label:
+          type: string
+          title: Label
+        tool:
+          type: string
+          title: Tool
+        action:
+          type: string
+          title: Action
+        default:
+          type: boolean
+          title: Default
+      type: object
+      required:
+      - id
+      - label
+      - tool
+      - action
+      - default
+      title: CatalogStarterRuleRead
+      description: A starter rule offered as a checkbox after adding a catalog server.
     ChainBreakRead:
       properties:
         kind:
@@ -50545,6 +50748,13 @@ components:
             raw model output to this MCP server. The merge still restores all current
             tools so the diff preview only shows this server's changes. Older clients
             that omit the field fall back to matching the prompt text.
+        scope_tool_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scope Tool Name
+          description: 'With scope_mcp_server_name: the request is about this tool
+            (the name agents see). Only this tool is sent as context.'
       type: object
       required:
       - prompt
@@ -50562,6 +50772,12 @@ components:
           type: array
           title: Warnings
           description: Non-fatal warnings from validation
+        changes:
+          items:
+            $ref: '#/components/schemas/PolicyToolChange'
+          type: array
+          title: Changes
+          description: MCP tools the proposal adds or edits, in plain words
       type: object
       required:
       - yaml
@@ -57960,6 +58176,68 @@ components:
       - count
       title: PolicyNoticeUserSummaryResponse
       description: Hits of one developer inside the window.
+    PolicyRuleChange:
+      properties:
+        expression:
+          type: string
+          title: Expression
+        action:
+          type: string
+          title: Action
+        approval_workflow:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Approval Workflow
+        new:
+          type: boolean
+          title: New
+          description: True when the current policy lacks it
+        summary:
+          type: string
+          title: Summary
+          description: The rule in plain words
+      type: object
+      required:
+      - expression
+      - action
+      - new
+      - summary
+      title: PolicyRuleChange
+      description: One rule of a tool a proposal adds or edits.
+    PolicyToolChange:
+      properties:
+        server:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server
+          description: MCP server name
+        server_label:
+          type: string
+          title: Server Label
+          description: Server name a person reads
+        tool:
+          type: string
+          title: Tool
+          description: Tool name agents see
+        sentences:
+          items:
+            type: string
+          type: array
+          title: Sentences
+          description: What changes, in plain words
+        rules:
+          items:
+            $ref: '#/components/schemas/PolicyRuleChange'
+          type: array
+          title: Rules
+      type: object
+      required:
+      - server_label
+      - tool
+      title: PolicyToolChange
+      description: A tool a proposal adds or edits, in plain words.
     PolicyUpdate:
       properties:
         marketplaces:
@@ -66683,6 +66961,77 @@ components:
       type: object
       title: SpendOutlierSettingsResponse
       description: The account's thresholds; defaults when never configured.
+    StarterRuleResult:
+      properties:
+        id:
+          type: string
+          title: Id
+        label:
+          type: string
+          title: Label
+        tool:
+          type: string
+          title: Tool
+        action:
+          type: string
+          title: Action
+        condition:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Condition
+        status:
+          type: string
+          enum:
+          - created
+          - exists
+          - missing_tool
+          title: Status
+        summary:
+          type: string
+          title: Summary
+      type: object
+      required:
+      - id
+      - label
+      - tool
+      - action
+      - status
+      - summary
+      title: StarterRuleResult
+      description: What applying one starter rule did.
+    StarterRulesRequest:
+      properties:
+        rule_ids:
+          items:
+            type: string
+          type: array
+          minItems: 1
+          title: Rule Ids
+        approval_workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval Workflow Id
+          description: Workflow for approval rules; the default when omitted
+      type: object
+      required:
+      - rule_ids
+      title: StarterRulesRequest
+      description: Starter rules the user ticked.
+    StarterRulesResponse:
+      properties:
+        results:
+          items:
+            $ref: '#/components/schemas/StarterRuleResult'
+          type: array
+          title: Results
+      type: object
+      required:
+      - results
+      title: StarterRulesResponse
+      description: What each requested starter rule did.
     StoredFile:
       properties:
         path:

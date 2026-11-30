@@ -1821,6 +1821,13 @@ class GeneratePolicyRequest(BaseModel):
             "back to matching the prompt text."
         ),
     )
+    scope_tool_name: Optional[str] = Field(
+        None,
+        description=(
+            "With scope_mcp_server_name: the request is about this tool "
+            "(the name agents see). Only this tool is sent as context."
+        ),
+    )
 
 
 class GeneratePolicyFromAuditRequest(BaseModel):
@@ -1841,12 +1848,38 @@ class GeneratePolicyFromAuditRequest(BaseModel):
     )
 
 
+class PolicyRuleChange(BaseModel):
+    """One rule of a tool a proposal adds or edits."""
+
+    expression: str
+    action: str
+    approval_workflow: Optional[str] = None
+    new: bool = Field(..., description="True when the current policy lacks it")
+    summary: str = Field(..., description="The rule in plain words")
+
+
+class PolicyToolChange(BaseModel):
+    """A tool a proposal adds or edits, in plain words."""
+
+    server: Optional[str] = Field(None, description="MCP server name")
+    server_label: str = Field(..., description="Server name a person reads")
+    tool: str = Field(..., description="Tool name agents see")
+    sentences: List[str] = Field(
+        default_factory=list, description="What changes, in plain words"
+    )
+    rules: List[PolicyRuleChange] = Field(default_factory=list)
+
+
 class GeneratePolicyResponse(BaseModel):
     """Response from a policy generation endpoint."""
 
     yaml: str = Field(..., description="Generated policy YAML")
     warnings: List[str] = Field(
         default_factory=list, description="Non-fatal warnings from validation"
+    )
+    changes: List[PolicyToolChange] = Field(
+        default_factory=list,
+        description="MCP tools the proposal adds or edits, in plain words",
     )
 
 
@@ -1887,16 +1920,20 @@ async def generate_policy(
     from preloop.services.policy_generation import (
         PolicyGenerationError,
         PolicyGenerationService,
+        PolicyReferenceError,
     )
+    from preloop.services.policy_references import render_inventory_block
 
     import asyncio
 
     try:
         service = PolicyGenerationService(db, str(account.id))
 
-        # Do all DB reads on the main (async) thread — Sessions
-        # are not thread-safe and must not be shared across threads.
+        # Do all DB reads on the main (async) thread. Sessions are not
+        # thread-safe and must not be shared across threads.
         model = service._resolve_model()
+        inventory = service.inventory()
+        current = service._current_policy()
         context_block = (
             service._build_context_block(
                 request.prompt,
@@ -1905,17 +1942,32 @@ async def generate_policy(
             if request.include_current_config
             else ""
         )
+        # The account's real servers, tools and input schemas are always
+        # sent: the model may only reference those.
+        context_block += render_inventory_block(
+            inventory,
+            scope_server=request.scope_mcp_server_name,
+            scope_tool=request.scope_tool_name,
+        )
 
-        # Only the LLM call (network I/O, CPU-bound tokenization)
-        # runs in a worker thread.
         import json
         from preloop.services.policy.schema import PolicyDocument
 
         schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
         system_prompt = service._build_system_prompt(schema_json, context_block)
+        check = service.reference_checker(inventory, current)
 
+        # Only the LLM call (network I/O) runs in a worker thread.
         yaml_output = await asyncio.to_thread(
-            service._call_llm, model, system_prompt, request.prompt
+            service._call_llm,
+            model,
+            system_prompt,
+            service._scoped_user_message(
+                request.prompt,
+                request.scope_mcp_server_name,
+                request.scope_tool_name,
+            ),
+            check,
         )
         if request.include_current_config:
             yaml_output = service._merge_preserving_unrelated(
@@ -1924,7 +1976,29 @@ async def generate_policy(
                 scope_mcp_server_name=request.scope_mcp_server_name,
             )
         warnings = service._validate_output(yaml_output)
-        result = {"yaml": yaml_output, "warnings": warnings}
+        check(yaml_output)
+        result = {
+            "yaml": yaml_output,
+            "warnings": warnings,
+            "changes": service.describe(yaml_output, inventory, current),
+        }
+    except PolicyReferenceError as exc:
+        logger.warning(
+            "Policy generation named unknown references for account %s: %d",
+            account.id,
+            len(exc.problems),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "unknown_references",
+                "message": (
+                    "The suggestion named tools or arguments your account "
+                    "does not have, so it was not shown."
+                ),
+                "problems": [p.as_dict() for p in exc.problems],
+            },
+        )
     except PolicyGenerationError as exc:
         logger.warning(
             "Policy generation failed for account %s: %s",
@@ -1976,6 +2050,7 @@ async def generate_policy_from_audit(
     from preloop.services.policy_generation import (
         PolicyGenerationError,
         PolicyGenerationService,
+        PolicyReferenceError,
     )
 
     start = None
@@ -2020,18 +2095,42 @@ async def generate_policy_from_audit(
         from preloop.services.policy.schema import PolicyDocument
 
         schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
-        context_block = service._build_context_block()
+        from preloop.services.policy_references import render_inventory_block
+
+        inventory = service.inventory()
+        current = service._current_policy()
+        context_block = service._build_context_block() + render_inventory_block(
+            inventory
+        )
         system_prompt = service._build_audit_system_prompt(schema_json, context_block)
+        check = service.reference_checker(inventory, current)
 
         # Only the LLM call runs in a worker thread.
         yaml_output = await asyncio.to_thread(
-            service._call_llm, model, system_prompt, summary
+            service._call_llm, model, system_prompt, summary, check
         )
         # The audit summary asks to remove nothing, so put back everything
         # configured that the model left out.
         yaml_output = service._merge_preserving_unrelated(yaml_output, "")
         warnings = service._validate_output(yaml_output)
-        result = {"yaml": yaml_output, "warnings": warnings}
+        check(yaml_output)
+        result = {
+            "yaml": yaml_output,
+            "warnings": warnings,
+            "changes": service.describe(yaml_output, inventory, current),
+        }
+    except PolicyReferenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "unknown_references",
+                "message": (
+                    "The suggestion named tools or arguments your account "
+                    "does not have, so it was not shown."
+                ),
+                "problems": [p.as_dict() for p in exc.problems],
+            },
+        )
     except PolicyGenerationError as exc:
         logger.warning(
             "Audit-based policy generation failed for account %s: %s",

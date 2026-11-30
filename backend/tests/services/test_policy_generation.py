@@ -31,6 +31,12 @@ from preloop.services.policy_generation import (
     PolicyGenerationError,
     PolicyGenerationService,
 )
+from preloop.services.mcp_catalog import match_catalog_server
+from preloop.services.policy_references import (
+    InventoryServer,
+    InventoryTool,
+    ToolInventory,
+)
 from preloop.services.policy_simulation import (
     PolicyEvaluationRequest,
     PolicyEvaluationResponse,
@@ -98,9 +104,40 @@ def mock_ai_model():
     return model
 
 
+def _inventory(servers: dict[str, dict[str, dict[str, Any]]]) -> ToolInventory:
+    """Build a tool inventory: server name -> tool name -> input schema."""
+    inventory = ToolInventory()
+    for server_name, tools in servers.items():
+        entry = InventoryServer(
+            name=server_name,
+            url=f"https://{server_name.lower().replace(' ', '-')}.example.com/mcp",
+            tool_prefix=None,
+            catalog=match_catalog_server(None, tools.keys()),
+        )
+        for tool_name, schema in tools.items():
+            entry.tools[tool_name] = InventoryTool(
+                name=tool_name,
+                upstream_name=tool_name,
+                description="",
+                input_schema=schema,
+            )
+        inventory.servers[server_name] = entry
+    return inventory
+
+
+#: The two servers the starter-policy tests below configure.
+STARTER_SERVERS = {
+    "Example MCP Server": {"list_issues": {"type": "object"}},
+    "Other Server": {"other_search": {"type": "object"}},
+}
+
+
 @pytest.fixture
 def service(mock_db):
-    return PolicyGenerationService(mock_db, str(uuid.uuid4()))
+    svc = PolicyGenerationService(mock_db, str(uuid.uuid4()))
+    # A MagicMock session has no MCP servers; tests that need some set them.
+    svc._inventory = ToolInventory()
+    return svc
 
 
 # ---------------------------------------------------------------------------
@@ -298,7 +335,7 @@ class TestPromptDefaultsGuidance:
         unlisted_decision: str,
     ) -> None:
         system_prompt = getattr(service, builder)("{}", "")
-        [example] = [e for e in _yaml_examples(system_prompt) if "condition" in e]
+        [example] = [e for e in _yaml_examples(system_prompt) if "sensitive_data" in e]
         text = _as_policy(example)
         policy, _ = load_policy_from_string(text)
         assert policy is not None and policy.sensitive_data is not None
@@ -334,7 +371,7 @@ class TestPromptDefaultsGuidance:
     ) -> None:
         # A copied example fails on apply instead of scoping the rule to a
         # server that no call comes from.
-        [example] = [e for e in _yaml_examples(system_prompt) if "condition" in e]
+        [example] = [e for e in _yaml_examples(system_prompt) if "sensitive_data" in e]
         policy, _ = load_policy_from_string(_as_policy(example))
         assert policy is not None
         server = MagicMock()
@@ -703,6 +740,7 @@ model_io:
             ToolDefinition,
         )
 
+        service._inventory = _inventory(STARTER_SERVERS)
         current = PolicyDocument(
             version=PolicyVersion.V1_0,
             metadata=PolicyMetadata(name="current"),
@@ -793,6 +831,7 @@ tools:
             ToolDefinition,
         )
 
+        service._inventory = _inventory(STARTER_SERVERS)
         current = PolicyDocument(
             version=PolicyVersion.V1_0,
             metadata=PolicyMetadata(name="current"),
