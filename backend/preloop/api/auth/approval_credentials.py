@@ -2,6 +2,7 @@
 
 import hashlib
 from collections.abc import Callable
+from datetime import UTC
 from typing import Any, TypeVar
 from uuid import UUID
 
@@ -120,6 +121,34 @@ def require_decision_credential(
     key = vars(user).get("_auth_api_key")
     if key is not None:
         require_decision_key_scope(db, key, resource_id=str(approval.id))
+    if (
+        approval.requester_session_digest
+        == models.ApprovalRequest.UNKNOWN_LEGACY_REQUESTER
+    ):
+        # Original sign-in time survives refresh. A paired chat action is bound
+        # to its decision route and could never have raised the request.
+        if key is None and vars(user).get("_auth_bound_channel_action"):
+            return
+        started = (
+            key.created_at.replace(tzinfo=UTC).timestamp()
+            if key is not None
+            else (vars(user).get("_auth_context") or {}).get("auth_time")
+        )
+        if (
+            isinstance(started, (float, int))
+            and started > approval.requested_at.replace(tzinfo=UTC).timestamp()
+        ):
+            return
+        _deny(
+            db,
+            account_id=user.account_id,
+            user_id=user.id,
+            resource_type="approval_request",
+            resource_id=str(approval.id),
+            key_id=key.id if key is not None else None,
+            code="unknown_requester_credential",
+            message="Sign in again or use a decision key issued after this request.",
+        )
     fields = requester_fields(user)
     if not any(
         value and getattr(approval, name, None) == value

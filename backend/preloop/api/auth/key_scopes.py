@@ -231,7 +231,7 @@ def _changes_approval_configuration(request: Request | None) -> bool:
     """Identify account writes that can change approval policy or credentials."""
     if request is None or request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
         return False
-    parts = request.url.path.strip("/").split("/")
+    parts = request.scope["path"].strip("/").split("/")
     if parts[:2] != ["api", "v1"] or len(parts) < 3:
         return False
     resource = parts[2]
@@ -244,8 +244,13 @@ def _changes_approval_configuration(request: Request | None) -> bool:
         "roles",
     }:
         return True
-    if resource == "agents":
-        return len(parts) >= 5 and parts[4] in {"credentials", "governance"}
+    if resource == "agents" and len(parts) >= 5:
+        if parts[3] == "extension-policy":
+            return request.method == "PUT"
+        return parts[3] == "extension-approvals" or parts[4] in {
+            "credentials",
+            "governance",
+        }
     return len(parts) >= 4 and (resource, parts[3]) in {
         ("account", "governance"),
         ("account", "governance-defaults"),

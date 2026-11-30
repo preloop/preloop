@@ -1128,14 +1128,14 @@ async def decide_requests_batch(
             key = vars(current_user).get("_auth_api_key")
             if key is not None:
                 require_decision_key_scope(session, key)
-            own = crud_approval_request.first_requested_with(
+            candidates = crud_approval_request.requiring_credential_check(
                 session,
                 account_id=current_user.account_id,
                 ids=decision.unique_ids,
                 **fields,
             )
-            if own is not None:
-                require_decision_credential(session, current_user, own)
+            for candidate in candidates:
+                require_decision_credential(session, current_user, candidate)
 
         if isinstance(sync_db, Session):
             await run_db_off_loop(lambda: check_batch_requester(sync_db))

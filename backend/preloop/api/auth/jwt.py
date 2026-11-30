@@ -979,6 +979,7 @@ def get_current_user(
 
             enforce_enrollment_session(context, request)
             user._auth_session_digest = session_digest(token, token_data)
+            user._auth_bound_channel_action = channel_action
             user._auth_context = context
             if channel_action:
                 request.state.paired_channel_action = True

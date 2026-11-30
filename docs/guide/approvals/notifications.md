@@ -198,12 +198,28 @@ curl -X POST "$(jq -r .decision.decline_url payload.json)"
 
 A `200` returns the request with its new `status` (`approved` or `declined`). A `400` means it was already decided or expired; a `404` means the id or token is wrong.
 
-For authenticated decisions, sign in and create a separate API key with the explicit
-`decide_approvals` scope. Decisions also require the user's approval permission.
+The decision URL includes its own request-specific credential. A receiver can
+use it directly. If it also supplies a bearer token, both credentials must be
+valid for the decision.
+
+For automated decisions, sign in with `preloop auth login` and create a separate
+key with the explicit `decide_approvals` scope. Set `PRELOOP_URL` to your instance.
+
+```bash
+curl --fail-with-body -X POST "$PRELOOP_URL/api/v1/auth/api-keys" \
+  -H "Authorization: Bearer $(preloop auth token)" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Approval decisions","scopes":["decide_approvals"]}'
+```
+
+Use the returned `key` as `PRELOOP_API_KEY` in the decision call below.
+Keys created with `purpose: "mcp_client"` are limited to MCP scopes.
+Decisions also require the user's approval permission.
 A user signed into the console, mobile app or CLI can decide requests from their
 own agent. For mobile devices paired by QR code before this change, pair again
-from a signed-in session to grant approval decisions. The authenticated routes
-take the same bodies:
+from a signed-in session to grant approval decisions. If an older pending
+request has no recorded requester, sign in again or use a decision key issued
+after the request. The authenticated routes take the same bodies:
 
 ```bash
 curl -X POST "https://preloop.example.com/api/v1/approval-requests/$REQUEST_ID/approve" \

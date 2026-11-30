@@ -7,7 +7,7 @@ URL a system could call to decide.
 """
 
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -311,6 +311,10 @@ def test_token_path_wins_over_a_body_action(
         ("decision", 200),
         ("session", 200),
         ("requesting_session", 403),
+        ("legacy_session", 403),
+        ("legacy_new_login", 200),
+        ("legacy_key", 403),
+        ("legacy_new_key", 200),
     ],
 )
 def test_decision_credential(
@@ -336,6 +340,8 @@ def test_decision_credential(
         scopes={
             "requester": ["decide_approvals"],
             "decision": ["decide_approvals"],
+            "legacy_key": ["decide_approvals"],
+            "legacy_new_key": ["decide_approvals"],
             "mcp": ["mcp:read", "mcp:write"],
         }.get(credential, []),
     )
@@ -347,6 +353,18 @@ def test_decision_credential(
             row.requester_session_digest = hashlib.sha256(token.encode()).hexdigest()
         else:
             row.api_key_id = key.id
+    if credential.startswith("legacy_"):
+        row.requester_session_digest = "unknown-before-upgrade"
+        yesterday = datetime.now(UTC) - timedelta(days=1)
+        if credential in {"legacy_new_login", "legacy_new_key"}:
+            row.requested_at = yesterday - timedelta(days=1)
+        if credential in {"legacy_session", "legacy_new_login"}:
+            token = create_access_token(
+                {"sub": str(test_user.id)},
+                auth_context={"auth_time": int(yesterday.timestamp())},
+            )
+        else:
+            key.created_at = yesterday.replace(tzinfo=None)
     service.get_approval_request.return_value = row
     service.approve_request.side_effect = lambda *a, **k: _row_as(row, "approved")
     service.decline_request.side_effect = lambda *a, **k: _row_as(row, "declined")

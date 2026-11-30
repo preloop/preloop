@@ -3,7 +3,7 @@
 import secrets
 import uuid
 from datetime import datetime
-from typing import Optional, TYPE_CHECKING
+from typing import ClassVar, Optional, TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
@@ -71,6 +71,8 @@ class ApprovalRequest(Base):
     An approval request is created when a tool requiring approval is called.
     The MCP tool execution pauses and waits for approval/decline via webhook link.
     """
+
+    UNKNOWN_LEGACY_REQUESTER: ClassVar[str] = "unknown-before-upgrade"
 
     __tablename__ = "approval_request"
     __table_args__ = (
