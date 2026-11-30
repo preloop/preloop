@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -49,6 +50,12 @@ func promptText(text string) (string, error) {
 	}, text)
 	if strings.TrimSpace(text) == "" {
 		return "", errors.New("prompt is empty after removing control characters")
+	}
+	// Herdr 0.9.5 consumes these global options even after the pane id.
+	flag, _, _ := strings.Cut(text, "=")
+	switch flag {
+	case "--session", "--remote", "--remote-keybindings", "--handoff":
+		return "", errors.New("herdr interprets this prompt as a global option")
 	}
 	return text, nil
 }
@@ -119,7 +126,7 @@ func Prompt(ctx context.Context, configDir string, target PromptTarget, text str
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining = time.Until(deadline)
 	}
-	cmd := exec.CommandContext(ctx, "herdr", "agent", "prompt", "--wait", "--timeout", strconv.FormatInt(max(1, remaining.Milliseconds()), 10), "--", target.PaneID, text)
+	cmd := exec.CommandContext(ctx, "herdr", "agent", "prompt", target.PaneID, text, "--wait", "--timeout", strconv.FormatInt(max(1, remaining.Milliseconds()), 10))
 	cmd.WaitDelay = 250 * time.Millisecond
 	stdout, stderr := &promptOutput{}, &promptOutput{}
 	cmd.Stdout = stdout
@@ -167,6 +174,8 @@ func decodePromptResult(stdout, stderr []byte, runErr error) PromptResult {
 	}
 	if response.Error != nil {
 		switch response.Error.Code {
+		case "server_not_running":
+			return promptResult("server_not_running", "not_sent", "The local herdr server is not running.")
 		case "agent_blocked":
 			return promptResult("agent_blocked", "not_sent", "Herdr refused a terminal dialog. Handle it locally; do not send this prompt as an answer.")
 		case "agent_prompt_stalled":
@@ -176,6 +185,17 @@ func decodePromptResult(stdout, stderr []byte, runErr error) PromptResult {
 		case "pane_not_found", "agent_not_found", "pane_gone":
 			return promptResult("pane_gone", "unknown", "The pane or agent disappeared during submission or waiting. Delivery is uncertain; check the session before retrying.")
 		}
+	}
+	var exitErr *exec.ExitError
+	var pathErr *os.PathError
+	var execErr *exec.Error
+	if errors.As(runErr, &pathErr) || errors.As(runErr, &execErr) {
+		return promptResult("launch_failed", "not_sent", "Herdr could not start. Check the local installation.")
+	}
+	// In 0.9.5 the argument parser exits with 2 before calling send_request.
+	if runErr != nil && (errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2 ||
+		strings.Contains(strings.ToLower(string(stderr)), "usage: herdr agent prompt")) {
+		return promptResult("invalid_arguments", "not_sent", "Herdr rejected the prompt arguments before submission.")
 	}
 	if runErr != nil || response.Result.Type != "agent_prompted" {
 		return promptResult("delivery_unknown", "unknown", "Herdr did not confirm submission. Check the session before retrying.")

@@ -263,9 +263,10 @@ var openCodeDefaultEndpointByProvider = map[string]string{
 }
 
 type managedEnrollmentOptions struct {
-	NoCredentialImport bool
-	Client             *api.Client
-	DryRun             bool
+	AcceptClaudePolicyLoss bool
+	NoCredentialImport     bool
+	Client                 *api.Client
+	DryRun                 bool
 	// AutoApprove skips interactive Y/n confirmations for the high-level
 	// onboarding decision (applies to the "Onboard X?" prompt in interactive
 	// flows). It does NOT control whether live validation runs — see
@@ -640,6 +641,9 @@ func executeManagedEnrollment(agent AgentConfig, opts managedEnrollmentOptions) 
 	if !confirmed {
 		fmt.Fprintln(output, "Aborted without applying onboarding.") //nolint:errcheck
 		return nil
+	}
+	if err := state.confirmOrgRoute(input, output, stdinIsTerminal() && !opts.AutoApprove && !nonInteractiveAutoConfirm()); err != nil {
+		return err
 	}
 	return applyManagedEnrollment(state, input, ui)
 }

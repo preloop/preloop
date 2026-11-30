@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from preloop.api.endpoints import agent_control
 from preloop.models.crud import crud_runtime_session_activity
+from preloop.schemas.agent_control import AgentControlInboundEnvelope
 
 
 def test_command_progress_broadcast_scoped_by_runtime_session() -> None:
@@ -111,7 +112,7 @@ def test_progress_chunks_nudge_embedding_only_after_the_frame_commits() -> None:
         handled = agent_control._process_control_message(
             MagicMock(),
             MagicMock(),
-            SimpleNamespace(payload={}),
+            AgentControlInboundEnvelope(type="event", name="command_progress"),
             MagicMock(),
         )
 

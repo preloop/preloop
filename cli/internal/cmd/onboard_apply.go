@@ -126,6 +126,9 @@ func receiptGatewayValidationLabel(status string) string {
 // server-side change until the enrollment is recorded, a failure removes
 // what this run created and restores local files.
 func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui *enrollmentUI) (retErr error) {
+	if state.needsOrgRouteChoice() {
+		return state.confirmOrgRoute(input, ui.out, false)
+	}
 	client := state.client
 	baseURL := state.baseURL
 	agent := state.agent
@@ -361,6 +364,12 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			plan.ClaudeFableBuiltinDefault = claudeOnboardFableFollowsBuiltinDefault(
 				agent, upstream, pinModelFamilies,
 			)
+			if isClaudeCodeAgent(agent) && !opts.AcceptClaudePolicyLoss {
+				if policy := currentClaudeOrgPolicy(agent, baseURL); policy.remotePolicyPossible() {
+					policy.writeReview(output, baseURL)
+					return fmt.Errorf("Claude organization settings require a new routing review; rerun onboarding")
+				}
+			}
 			plan, err = applyManagedGatewayForAgent(
 				plan,
 				agent,

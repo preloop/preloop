@@ -3869,7 +3869,7 @@ async def list_account_runtime_sessions(
     background_tasks: BackgroundTasks,
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-    query: Optional[str] = Query(None, min_length=1),
+    query: Optional[str] = Query(None, min_length=1, max_length=512),
     session_source_type: Optional[str] = Query(None),
     status: str = Query("all", pattern="^(all|active|ended)$"),
     start_date: Optional[datetime] = Query(None),

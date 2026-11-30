@@ -549,6 +549,10 @@ export class LitApp extends LitElement {
           { path: 'settings/records', component: 'records-view' },
           { path: 'settings/emergency', component: 'emergency-view' },
           {
+            path: 'settings/claude-organization',
+            component: 'claude-organization-view',
+          },
+          {
             path: 'settings/subscriptions',
             component: 'subscriptions-view',
           },

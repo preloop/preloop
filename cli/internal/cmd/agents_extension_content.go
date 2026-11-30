@@ -796,6 +796,9 @@ func sendInventoryReportWithContent(client inventoryReportClient, w io.Writer, r
 	if err := postInventoryReport(client, report, &response); err != nil {
 		return response, contentOutcome{}, err
 	}
+	if response.OrgPolicyOmitted {
+		fmt.Fprintln(w, "Server accepted inventory without Claude organization policy or policy load states. Upgrade the server to see them on the device.")
+	}
 	if response.MCPServersOmitted > 0 {
 		fmt.Fprintf(w, "Server accepted partial extension inventory. It does not support the %d standalone MCP server entries omitted from the report.\n", response.MCPServersOmitted)
 	}

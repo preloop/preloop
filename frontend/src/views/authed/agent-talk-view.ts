@@ -1331,6 +1331,7 @@ export class AgentTalkView extends LitElement {
   private newSessionDirectory = '';
 
   private startNewSession(): void {
+    this.composer?.clearCompletedLegacyStart();
     this.newSessionDirectory =
       this.currentSession?.start_directory || this.currentSession?.cwd || '';
     this.awaitingNewSession = true;
@@ -1512,7 +1513,7 @@ export class AgentTalkView extends LitElement {
           : nothing
       }
       <talk-composer
-        .workingDirectory=${this.newSessionDirectory}
+        .suggestedDirectory=${this.newSessionDirectory}
         .agent=${this.agent}
         .sessionId=${this.sessionId}
         .sessionSubject=${this.currentSession ? normalizeObservedSession(this.currentSession).title : ''}

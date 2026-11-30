@@ -436,3 +436,66 @@ test("releasing an established thread cannot orphan another starting thread", as
     globalThis.fetch = originalFetch;
   }
 });
+
+test("two overlapping resumes run on the same native thread in order", async () => {
+  const { manager, state } = makeManager();
+  try {
+    const turns = ["first", "second"].map(text => manager.sendMessage({
+      text, targetSessionId: "runtime-row", resumeSessionId: "native-thread",
+    }));
+    const replies = await Promise.all(turns);
+    assert.deepEqual(replies.map(turn => turn.session_id), ["native-thread", "native-thread"]);
+    assert.deepEqual(state.runs.map(run => run.input), ["first", "second"]);
+    assert.equal(state.resumes.length, 1);
+    assert.equal(state.starts.length, 0);
+  } finally { manager.stop(); }
+});
+
+test("a timed out Codex run cannot overlap its follow-up during cancellation", async () => {
+  const runs = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const thread = { id: "native-chat", async run(text) {
+    runs.push(text);
+    if (text === "first") await gate;
+    return {finalResponse: "done"};
+  }};
+  const manager = new SessionManager({ ...baseConfig, turn_timeout_ms: 40 }, () => ({
+    startThread: () => thread, resumeThread: () => thread,
+  }));
+  try {
+    await assert.rejects(manager.sendMessage({text: "first"}), /timed out/);
+    const followup = manager.sendMessage({text: "second", targetSessionId: thread.id});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(runs, ["first"]);
+    release();
+    assert.equal((await followup).session_id, thread.id);
+    assert.deepEqual(runs, ["first", "second"]);
+  } finally { release(); manager.stop(); }
+});
+
+for (const [kind, metadata] of [
+  ["Talk", undefined],
+  ["Talk on a shared agent", { gateway: { base_url: "https://gateway.example.com" } }],
+  ["a flow with a ten-minute budget", { source: "flow_execution", timeout_seconds: 600 }],
+  ["an employee turn with a ten-minute budget", { run_limits: { timeout_seconds: 600 } }],
+]) {
+  test(`${kind} can finish after five minutes on the original Codex thread`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const thread = {
+      id: "long-thread",
+      async run(input, { signal }) {
+        t.mock.timers.tick(300_001);
+        assert.equal(signal.aborted, false);
+        return { finalResponse: "done", usage: null };
+      },
+    };
+    const manager = new SessionManager(baseConfig, () => ({ startThread: () => thread }));
+    try {
+      assert.equal((await manager.sendMessage({ text: "run", metadata })).reply_text, "done");
+      assert.deepEqual(manager.ownedSessionIds(), ["long-thread"]);
+    } finally {
+      manager.stop();
+    }
+  });
+}

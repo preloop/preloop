@@ -36,6 +36,7 @@ type codexRolloutLine struct {
 }
 
 type codexSessionMeta struct {
+	Cwd            string          `json:"cwd"`
 	SessionID      string          `json:"session_id"`
 	ID             string          `json:"id"`
 	ForkedFromID   string          `json:"forked_from_id"`
@@ -200,6 +201,9 @@ func recordsFromCodexSessionMeta(
 	}
 	metadata := map[string]interface{}{
 		"codex_line_type": "session_meta",
+	}
+	if meta.Cwd != "" && len(meta.Cwd) <= 1024 {
+		metadata["start_directory"] = meta.Cwd
 	}
 	if meta.Originator != "" {
 		metadata["originator"] = meta.Originator

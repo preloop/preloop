@@ -133,12 +133,15 @@ func TestTranscriptShowsInterruptReadsOnlyTheTail(t *testing.T) {
 
 func TestSubagentHooksUseGatewayChildIdentity(t *testing.T) {
 	for _, event := range []string{"SubagentStart", "SubagentStop"} {
-		raw := []byte(fmt.Sprintf(`{"hook_event_name":%q,"session_id":"conversation","agent_id":"child","agent_type":"reviewer","last_assistant_message":"must not leave device"}`, event))
+		raw := []byte(fmt.Sprintf(`{"hook_event_name":%q,"session_id":"conversation","agent_id":"child","agent_type":"reviewer","cwd":"/work/child","last_assistant_message":"must not leave device"}`, event))
 		req, ok := buildSessionEventRequest("claude_code", raw)
 		if !ok || req.SessionID != "conversation:child" || req.SubagentRole != "reviewer" || req.HookEventName != event {
 			t.Fatalf("incorrect child lifecycle: %+v", req)
 		}
 		body, _ := json.Marshal(req)
+		if strings.Contains(string(body), "/work/child") != (event == "SubagentStart") {
+			t.Fatal("child start directory missing or attached to a stop")
+		}
 		if strings.Contains(string(body), "must not leave device") {
 			t.Fatal("hook content escaped")
 		}

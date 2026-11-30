@@ -68,6 +68,7 @@ from preloop.services.account_realtime import (
 from preloop.sync.services.event_bus import get_nats_client
 from preloop.services.agent_control_dispatch import (
     CONTROL_NEW_SESSION_UNSUPPORTED_KINDS,
+    ENDED_SUBAGENT_REASON,
     SUPPORTED_CONTROL_AGENT_KINDS,
     TERMINAL_COMMAND_DELIVERY_STATES,
     AgentControlDispatchError,
@@ -80,10 +81,12 @@ from preloop.services.agent_control_dispatch import (
     persist_and_deliver_command,
     TERMINAL_SESSION_REASON,
     TERMINAL_SESSION_REASON_CODE,
+    is_ended_subagent,
     native_session_id,
     resolve_session_control_mode,
     session_managed_agent,
     session_reachable_by_control,
+    sidecar_owns_live_session,
 )
 
 logger = logging.getLogger(__name__)
@@ -497,6 +500,7 @@ def _mark_control_verified_from_capabilities(
     if inbound.type != "presence" or inbound.name not in {
         "capabilities",
         "checkout_inventory",
+        "session_mode",
     }:
         return
 
@@ -520,8 +524,27 @@ def _mark_control_verified_from_capabilities(
         agent_id=str(context.managed_agent_id),
         enrollment_type="runtime_plugin_control",
     )
-    if inbound.name == "checkout_inventory":
-        if latest_enrollment is not None:
+    owned = inbound.payload.get("owned_session_ids")
+    ownership = {}
+    if isinstance(owned, list):
+        from preloop.models.crud.managed_agent import normalize_reachable_session_ids
+
+        ids = {
+            value.strip()
+            for value in owned
+            if isinstance(value, str) and 0 < len(value.strip()) <= 255
+        }
+        ownership = {
+            "talk_owned_count": len(ids),
+            "talk_owned_session_ids": normalize_reachable_session_ids(owned),
+        }
+    if inbound.name != "capabilities":
+        changes = (
+            {"talk_checkouts": inbound.payload.get("checkouts", [])}
+            if inbound.name == "checkout_inventory"
+            else ownership
+        )
+        if latest_enrollment is not None and changes:
             previous = latest_enrollment.validation_result or {}
             if previous.get("talk_connection_id") == context.connection_id:
                 crud_managed_agent_enrollment.mark_validated(
@@ -529,10 +552,7 @@ def _mark_control_verified_from_capabilities(
                     account_id=context.account_id,
                     agent_id=context.managed_agent_id,
                     enrollment_id=str(latest_enrollment.id),
-                    validation_result={
-                        **previous,
-                        "talk_checkouts": inbound.payload.get("checkouts", []),
-                    },
+                    validation_result={**previous, **changes},
                     commit=commit,
                 )
         return
@@ -543,6 +563,9 @@ def _mark_control_verified_from_capabilities(
             and isinstance(latest_enrollment.validation_result, dict)
             else {}
         ),
+        "talk_owned_count": None,
+        "talk_owned_session_ids": None,
+        **ownership,
         "talk_connection_id": context.connection_id,
         "talk_capabilities": inbound.payload.get("capabilities", {}),
         "talk_version": inbound.payload.get("version"),
@@ -1753,7 +1776,13 @@ def _process_control_message(
     # that do not carry presence, which leaves the stored list unchanged.
     reachable = inbound.payload.get("reachable_session_ids")
     if not isinstance(reachable, list):
-        reachable = None
+        reachable = (
+            inbound.payload.get("owned_session_ids")
+            if inbound.type == "presence" and inbound.name == "session_mode"
+            else None
+        )
+        if not isinstance(reachable, list):
+            reachable = None
     _touch_presence(
         db,
         connection,
@@ -2060,6 +2089,11 @@ def _resolve_session_mode(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Target runtime session does not belong to this managed agent",
+        )
+    if is_ended_subagent(target_session):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {"code": "session_unavailable", "message": ENDED_SUBAGENT_REASON},
         )
     return "existing", target_session
 
@@ -2396,15 +2430,18 @@ async def _route_managed_agent_prompt(
         cancel_notes_for = target_session.id
     identity = _existing_session_identity(target_session)
     if target_session is None:
-        directories = crud_runtime_session.recent_directories(
-            db,
-            account_id=current_user.account_id,
-            principal_type=agent.session_source_type,
-            principal_id=agent.session_source_id,
-        )
-        identity["working_directory"] = request.working_directory or (
-            directories[0] if directories else None
-        )
+        identity["working_directory"] = request.working_directory
+        if not request.working_directory and agent.session_source_type not in {
+            "claude_code",
+            "codex",
+        }:
+            directories = crud_runtime_session.recent_directories(
+                db,
+                account_id=current_user.account_id,
+                principal_type=agent.session_source_type,
+                principal_id=agent.session_source_id,
+            )
+            identity["working_directory"] = directories[0] if directories else None
     if (
         agent.session_source_type in {"claude_code", "codex"}
         and herdr_target is None
@@ -2417,21 +2454,30 @@ async def _route_managed_agent_prompt(
         )
 
         features = sidecar_features(db, agent)
-        required = ["command_session"]
+        if (
+            target_session is None
+            and not request.working_directory
+            and features["capabilities"].get("start_directory")
+        ):
+            directories = crud_runtime_session.recent_directories(
+                db,
+                account_id=current_user.account_id,
+                principal_type=agent.session_source_type,
+                principal_id=agent.session_source_id,
+            )
+            identity["working_directory"] = next(
+                iter(directories), features.get("default_directory")
+            )
+        if target_session is not None and sidecar_owns_live_session(
+            db, agent, target_session
+        ):
+            if not features["capabilities"].get("start_directory"):
+                identity.pop("working_directory", None)
         if identity.get("working_directory"):
-            required.append("start_directory")
-        if target_session is None and not identity.get("working_directory"):
-            identity["working_directory"] = features.get("default_directory")
-            if not identity["working_directory"]:
-                raise HTTPException(
-                    409,
-                    "Choose a project or working directory before starting a session",
-                )
-            required.append("start_directory")
-        try:
-            require_features(features, required)
-        except TalkCapabilityError as exc:
-            raise HTTPException(409, str(exc)) from exc
+            try:
+                require_features(features, ["start_directory"])
+            except TalkCapabilityError as exc:
+                raise HTTPException(409, str(exc)) from exc
     try:
         if herdr_target is not None:
             if (
@@ -2598,7 +2644,7 @@ async def _route_managed_agent_prompt(
 @router.get("/agents/{agent_id}/control/start-options")
 @require_permission("control_managed_agent")
 def get_agent_start_options(
-    agent_id: str,
+    agent_id: uuid.UUID,
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
@@ -2614,6 +2660,7 @@ def get_agent_start_options(
     from preloop.models.crud.talk_checkouts import observed_checkouts
 
     features = sidecar_features(db, agent)
+    features.pop("owned_session_ids", None)
     checkouts = features.pop("checkouts", []) + observed_checkouts(
         db, account_id=current_user.account_id, agent=agent
     )
@@ -2800,6 +2847,7 @@ def get_runtime_session_control_mode(
         reason_code=decision.reason_code,
         reason=decision.reason,
         delivery=decision.delivery,
+        delivery_preview=decision.preview(session),
         send_path=decision.send_path,
         managed_agent_id=agent.id if agent is not None else None,
         agent_name=agent.display_name if agent is not None else None,

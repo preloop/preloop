@@ -151,14 +151,18 @@ def test_stop_writes_turn_end_once_within_two_seconds(
     assert [e["type"] for e in emitted] == ["runtime_session_turn_ended"]
 
 
-def test_subagent_stop_is_marked(client: Any, db_session: Session, token: str) -> None:
+@pytest.mark.parametrize("child_cwd", [None, "/work/child"])
+def test_subagent_stop_is_marked(
+    client: Any, db_session: Session, token: str, child_cwd: str | None
+) -> None:
     """Native child lifecycle events never finish the parent turn."""
-    parent = _start(client, token)
+    parent = _start(client, token, cwd="/work/example")
     for event in ("SubagentStart", "SubagentStop"):
         response = client.post(
             EVENT_URL,
             json={
                 "session_id": "ext-1:child",
+                "cwd": child_cwd,
                 "hook_event_name": event,
                 "source": "claude_code",
                 "subagent_role": "reviewer",
@@ -174,6 +178,7 @@ def test_subagent_stop_is_marked(client: Any, db_session: Session, token: str) -
     )
     rows = _rows(db_session, child.id, "turn_end")
     assert rows[0].metadata_["subagent"] is True
+    assert child.start_directory == (child_cwd or "/work/example")
     assert child.subagent_role == "reviewer"
     assert child.turn_state == "your_turn"
     assert child.ended_at is None
@@ -308,6 +313,7 @@ def test_request_schemas_carry_no_prompt_field_for_events() -> None:
         "is_error",
         "duration_ms",
         "notification_type",
+        "cwd",
         "interrupted",
         "subagent_role",
     }

@@ -815,6 +815,8 @@ async def test_relinked_identity_releases_old_address(
         f.db.refresh(observer)
         assert observer.status == "cancelled"
     else:
+        # The observer comes due a few seconds after start. Park it so this
+        # input, not a due observer tick, is what releases the address.
         park(f)
         receive(f, text="Continue")
         await drain(f, real_app)
@@ -855,6 +857,9 @@ async def test_conversation_read_failures_are_retried_or_explained(
     conversations.runtime_turn(
         f.db, row, turn=1, answer="Ready", finished=True, error=False
     )
+    # The turn observer becomes due five seconds after start. Park it so this
+    # case reads the follow-up, not an older watch that a slow start leaves due.
+    park(f)
     receipt = receive(f, text="Continue after the read")
     count = delivery.call_count
     error = (

@@ -342,6 +342,9 @@ func (r *plainRenderer) Plan(w io.Writer, plan onboardPlan, sel onboardSelection
 		lead := fmt.Sprintf("  %*d  %s   ", numberWidth, index+1, padRight(truncateColumns(agent.DisplayName, nameWidth), nameWidth))
 		hang := strings.Repeat(" ", utf8.RuneCountInString(lead))
 		writeWrapped(w, lead, hang, agentPlanSummary(agent), width)
+		if agent.state != nil && !sel.Explain {
+			agent.state.writeOrgPolicyReview(w)
+		}
 		for _, line := range agentPlanDetails(agent, width-utf8.RuneCountInString(hang)) {
 			indent := hang
 			// A whole line is moved left when that keeps it on one row;

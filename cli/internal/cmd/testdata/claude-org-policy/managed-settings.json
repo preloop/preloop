@@ -1,0 +1,5 @@
+{
+  "allowManagedHooksOnly": false,
+  "allowManagedMcpServersOnly": true,
+  "allowedMcpServers": [{"serverName": "example"}]
+}

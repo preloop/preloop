@@ -1285,6 +1285,53 @@ describe('Talk native startup recovery', () => {
     el.remove();
   });
 
+  it('keeps a successful legacy start and asks for a session before a follow-up', async () => {
+    localStorage.setItem('accessToken', 'test-token');
+    const fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/start-options'))
+        return Response.json({
+          projects: [],
+          recent_directories: ['/tmp/example'],
+          capabilities: {},
+        });
+      if (url.endsWith('/commands/legacy-command'))
+        return Response.json({ terminal: true, delivery_state: 'finished' });
+      return Response.json({ command_id: 'legacy-command' }, { status: 202 });
+    });
+    const el = await fixture<TalkComposer>(
+      html`<talk-composer
+        .agent=${agent({ agent_kind: 'claude_code' })}
+        .sessionId=${null}
+      ></talk-composer>`
+    );
+    const submit = (text: string): void => {
+      const input = textarea(el);
+      input.value = text;
+      input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+      );
+    };
+    submit('First prompt');
+    await waitUntil(
+      () => el.shadowRoot!.textContent!.includes('Select the session'),
+      'legacy start was not acknowledged',
+      { timeout: 5500 }
+    );
+    expect(el.pendingMessages[0].state).to.equal('sent');
+    expect(el.workingDirectory).to.equal('');
+    submit('Follow-up prompt');
+    await el.updateComplete;
+    expect(
+      fetchStub
+        .getCalls()
+        .filter((call) => String(call.args[0]).endsWith('/control/commands'))
+    ).to.have.length(1);
+    expect(textarea(el).value).to.equal('Follow-up prompt');
+    el.remove();
+  });
+
   it('fails a finished new-session command that never bound a session', async () => {
     localStorage.setItem('accessToken', 'test-token');
     sinon.stub(window, 'fetch').callsFake(async (input) => {

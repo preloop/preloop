@@ -55,12 +55,16 @@ function ownSessionChip(session: ObservedSession) {
 export function terminalSessionChip(session: ObservedSession) {
   const location = terminalLocation(session.raw);
   const own = ownSessionChip(session);
+  if (session.status === 'device')
+    return { label: 'Device', title: 'Device', variant: 'neutral' as const };
   if (!location) return { ...own, title: own.label };
   let state: string = own.label;
   let variant = own.variant;
-  if (own.label !== 'Working' && own.label !== 'Needs approval') {
-    if (paneClosed(location)) state = 'Pane closed';
-    else if (location.state === 'blocked') {
+  if (paneClosed(location)) {
+    state = 'Pane closed';
+    variant = 'neutral';
+  } else if (own.label !== 'Working' && own.label !== 'Needs approval') {
+    if (location.state === 'blocked') {
       state = 'Waiting at a dialog in the terminal';
       variant = 'warning';
     } else if (own.label !== 'Ended') {
@@ -90,9 +94,7 @@ export function terminalSessionChip(session: ObservedSession) {
   };
 }
 
-/** A closed pane ends inferred activity, but never overrides an observed turn. */
+/** A closed pane can no longer run its last reported turn. */
 export function paneClosesActivity(session: ObservedSession | null): boolean {
-  if (!session || !paneClosed(terminalLocation(session.raw))) return false;
-  const chip = ownSessionChip(session);
-  return chip.label !== 'Working' && chip.label !== 'Needs approval';
+  return Boolean(session && paneClosed(terminalLocation(session.raw)));
 }

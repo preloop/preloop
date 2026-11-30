@@ -23,6 +23,7 @@ import {
 } from '../api';
 import type { ManagedAgentModelBindingSyncItem } from '../api';
 import type { AIModel, ManagedAgentSummary } from '../types';
+import type { GuideIntent } from '../utils/guide-steps';
 import './preloop-flow-form';
 import './preloop-agent-deployer';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -83,6 +84,15 @@ export class PreloopDeployWizard extends LitElement {
 
   @property({ type: Boolean, attribute: 'hide-step-title' })
   hideStepTitle = false;
+
+  /**
+   * Offer "Look around first" under the first screen's cards. Only the
+   * Overview's get-started takeover sets it: there the wizard is the whole
+   * page, and a reader who is not ready to connect anything needs a way out
+   * that still says what they came for.
+   */
+  @property({ type: Boolean, attribute: 'show-explore' })
+  showExplore = false;
 
   @state()
   private onboardingPath: OnboardingPath = 'choose';
@@ -218,6 +228,20 @@ export class PreloopDeployWizard extends LitElement {
         this.cancelCliAgentPolling();
       }
     }
+  }
+
+  /**
+   * Say which way the reader chose to start. The host records it; a host
+   * that does not listen (the Agents page) records nothing.
+   */
+  private emitIntent(intent: GuideIntent): void {
+    this.dispatchEvent(
+      new CustomEvent('guide-intent', {
+        bubbles: true,
+        composed: true,
+        detail: { intent },
+      })
+    );
   }
 
   private handleAgentDeployCancel() {
@@ -892,6 +916,7 @@ agent.invoke(
             'Govern Existing Agents',
             'Connect agents you already run, via CLI autodiscovery or by onboarding a custom agent.',
             () => {
+              this.emitIntent('govern');
               this.onboardingPath = 'govern';
               this.requestUpdate();
             }
@@ -907,6 +932,27 @@ agent.invoke(
             }
           )}
         </div>
+        ${
+          this.showExplore
+            ? html`<div class="wizard-actions">
+                <sl-button
+                  class="wizard-explore"
+                  variant="text"
+                  size="small"
+                  @click=${() => {
+                    this.emitIntent('explore');
+                    this.dispatchEvent(
+                      new CustomEvent('deploy-wizard-done', {
+                        bubbles: true,
+                        composed: true,
+                      })
+                    );
+                  }}
+                  >Look around first</sl-button
+                >
+              </div>`
+            : nothing
+        }
       </div>
     `;
   }
@@ -1418,6 +1464,7 @@ agent.invoke(
             'Deploy Persistent Agent',
             'Run a long-lived agent that stays connected and picks up work continuously.',
             () => {
+              this.emitIntent('govern');
               this.deploySubStep = 'agent-host';
               this.requestUpdate();
             }
@@ -1427,6 +1474,7 @@ agent.invoke(
             'Configure Event-Driven Flow',
             'Start an agent when an event fires (issue created, webhook), stop it when the run completes.',
             () => {
+              this.emitIntent('flows');
               this.deploySubStep = 'flow-config';
               this.requestUpdate();
             }

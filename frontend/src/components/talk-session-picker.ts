@@ -100,9 +100,18 @@ export class TalkSessionPicker extends LitElement {
     this.debounce = setTimeout(() => void this.search(), 250);
   }
 
+  private canSelect(session: RuntimeSessionSummary): boolean {
+    const endedChild =
+      (session.ended_at || session.activity_status === 'ended') &&
+      (session.parent_session_id || session.subagent_role);
+    return (
+      !endedChild &&
+      !(this.agentId && session.agent_id && session.agent_id !== this.agentId)
+    );
+  }
+
   private select(session: RuntimeSessionSummary): void {
-    if (this.agentId && session.agent_id && session.agent_id !== this.agentId)
-      return;
+    if (!this.canSelect(session)) return;
     this.dispatchEvent(
       new CustomEvent(TALK_SESSION_SELECT_EVENT, {
         detail: { sessionId: session.id, session },
@@ -198,7 +207,7 @@ export class TalkSessionPicker extends LitElement {
                       <button
                         type="button"
                         class="talk-session-option"
-                        ?disabled=${!!this.agentId && !!session.agentId && session.agentId !== this.agentId}
+                        ?disabled=${!this.canSelect(raw.get(session.id)!)}
                         data-session-id=${session.id}
                         aria-current=${session.id === this.currentSessionId ? 'true' : 'false'}
                         style="display:block;width:100%;text-align:start;background:transparent;color:inherit;border:0;padding:8px;cursor:pointer"

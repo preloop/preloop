@@ -17,6 +17,7 @@ from ..models import (
     AIModel,
     ApiKey,
     GatewaySubject,
+    ClaudeOrgConnection,
     GatewayIdentityProvider,
     AccountSsoConnection,
     AccountSsoPolicy,
@@ -57,6 +58,7 @@ from ..models import (
 )
 from . import restricted_runtime as crud_restricted_runtime
 from . import notification_preferences
+from . import user_guide_preference
 from . import runtime_session_artifact as crud_runtime_session_artifact
 from . import runtime_session_turn_state  # noqa: F401
 from . import tool_approval_condition
@@ -75,6 +77,7 @@ from .ai_model import CRUDAIModel
 from .api_key import CRUDApiKey
 from .gateway_subject import CRUDGatewaySubject
 from .telemetry_ingest import CRUDTelemetryIngest
+from .claude_org_connection import CRUDClaudeOrgConnection
 from .gateway_identity_provider import CRUDGatewayIdentityProvider
 from .enterprise_sso import (
     CRUDAccountSsoConnection,
@@ -295,6 +298,7 @@ crud_api_key = CRUDApiKey(ApiKey)
 crud_gateway_subject = CRUDGatewaySubject(GatewaySubject)
 crud_telemetry_ingest = CRUDTelemetryIngest()
 crud_gateway_identity_provider = CRUDGatewayIdentityProvider(GatewayIdentityProvider)
+crud_claude_org_connection = CRUDClaudeOrgConnection(ClaudeOrgConnection)
 crud_account_sso_connection = CRUDAccountSsoConnection(AccountSsoConnection)
 crud_account_verified_domain = CRUDAccountVerifiedDomain(AccountVerifiedDomain)
 crud_account_sso_policy = CRUDAccountSsoPolicy(AccountSsoPolicy)
@@ -463,6 +467,7 @@ __all__ = [
     "crud_gateway_subject",
     "crud_telemetry_ingest",
     "crud_gateway_identity_provider",
+    "crud_claude_org_connection",
     "crud_account_sso_connection",
     "crud_account_verified_domain",
     "crud_account_sso_policy",
@@ -582,6 +587,7 @@ __all__ = [
     "crud_oauth_token",
     "tool_approval_condition",
     "notification_preferences",
+    "user_guide_preference",
     "CRUDPolicySnapshot",
     "CRUDRuntimeSession",
     "CRUDRuntimeSessionActivity",

@@ -74,13 +74,10 @@ export class TalkStartPicker extends LitElement {
   }
 
   render() {
-    const missing =
-      this.options &&
-      (!this.options.capabilities.start_directory ||
-        !this.options.capabilities.command_session);
+    const missing = this.options && !this.options.capabilities.start_directory;
     return html` <fieldset>
       <legend>Start in</legend>
-      ${missing ? html`<p role="alert">Update the connected sidecar (${this.options?.version || 'version not reported'}) to support working directories and session binding. Run <code>preloop update</code> and <code>npm install -g @preloop-ai/${this.runtime === 'codex' ? 'codex-plugin@0.1.1' : 'claude-plugin@0.1.2'}</code>, then restart the sidecar.</p>` : nothing}
+      ${missing ? html`<p>Leave the directory empty to start in the configured workspace.</p>` : nothing}
       <div class="choices">
         ${
           this.options?.projects.length

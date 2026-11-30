@@ -161,10 +161,10 @@ def test_closure_preserves_turn_state_and_stale_reports(
         db_session, account_id=str(data["runner"].account_id), limit=50
     )
     summaries = {item["id"]: item for item in result["items"]}
-    for index, row in enumerate(data["rows"][:16]):
+    for row in data["rows"][:16]:
         assert row.terminal_location["pane_closed_at"]
         assert row.ended_at is None
-        assert summaries[str(row.id)]["is_active_now"] == (index < 2)
+        assert summaries[str(row.id)]["is_active_now"] is False
     assert not record_herdr_inventory(db_session, data["runner"], data["report"])
     assert data["rows"][2].terminal_location["pane_closed_at"]
 
@@ -184,6 +184,18 @@ def test_invalid_unknown_and_disabled_do_not_invent_closure(
         == "herdr_protocol_unsupported"
     )
     assert all(not row.terminal_location["pane_closed_at"] for row in data["rows"][:16])
+    failed = dict(
+        data["report"],
+        protocol=0,
+        agents=[],
+        status="snapshot_unavailable",
+        prompt_enabled=False,
+    )
+    assert record_herdr_inventory(db_session, data["runner"], failed)
+    stored = data["runner"].harness_inventory["herdr"]
+    assert stored["status"] == "snapshot_unavailable"
+    assert not stored["prompt_enabled"]
+    assert stored["agents"]
     disabled = dict(data["report"], protocol=0, observe_enabled=False, agents=[])
     assert record_herdr_inventory(db_session, data["runner"], disabled)
     assert all(row.terminal_location is None for row in data["rows"])
@@ -227,7 +239,7 @@ def test_ambiguous_panes_and_missing_agents_are_not_closures(
     assert data["rows"][0].terminal_location["pane_closed_at"] is None
 
 
-def test_pending_approvals_override_terminal_closure(
+def test_closed_pane_retains_approval_count(
     db_session: Session, terminal_data: dict[str, Any]
 ) -> None:
     from unittest.mock import MagicMock
@@ -250,7 +262,7 @@ def test_pending_approvals_override_terminal_closure(
     RuntimeSessionExplorerService(db)._attach_pending_approval_counts(
         account=data["runner"], items=[item], session_ids=[item.id]
     )
-    assert item.is_active_now and item.pending_approval_count == 1
+    assert not item.is_active_now and item.pending_approval_count == 1
 
 
 def test_cached_observation_joins_late_session_without_new_freshness(
