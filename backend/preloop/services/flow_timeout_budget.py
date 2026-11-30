@@ -26,7 +26,8 @@ FLOW_TIMEOUT_SECONDS_MAX = 86400
 #: deadline and stops the Job itself, capturing logs and the result artifact;
 #: the Job deadline is only the backstop for when the monitor cannot (worker
 #: gone, API server unreachable), so it leaves room for that teardown. The
-#: execution's runtime token outlives the deadline by the same margin.
+#: execution's runtime token is sized from the same grace; see
+#: ``flow_runtime_token.flow_runtime_token_lifetime`` for the exact rule.
 RUNTIME_DEADLINE_GRACE_SECONDS = 300
 
 
