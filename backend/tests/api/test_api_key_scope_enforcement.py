@@ -408,3 +408,82 @@ def test_read_only_review_runtime_always_denied_rest(
         )
         assert response.status_code == 403, response.text
         assert response.json()["detail"]["code"] == "api_key_scope_denied"
+
+
+@pytest.mark.parametrize("kind,expected", [("session", 201), ("key", 403)])
+def test_issue_decision_key(
+    db_session: Session,
+    test_user: models.User,
+    api_client: TestClient,
+    kind: str,
+    expected: int,
+) -> None:
+    """A user login can issue the approval credential."""
+    token = (
+        create_access_token({"sub": str(test_user.id)})
+        if kind == "session"
+        else _personal_key(db_session, test_user)
+    )
+    response = api_client.post(
+        "/api/v1/auth/api-keys",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"name": "Reviewer", "scopes": ["decide_approvals"]},
+    )
+    assert response.status_code == expected
+
+
+def test_client_setup_key_defaults(
+    test_user: models.User, api_client: TestClient
+) -> None:
+    """The client setup issues a key with the MCP read and write permissions."""
+    token = create_access_token({"sub": str(test_user.id)})
+    response = api_client.post(
+        "/api/v1/auth/api-keys",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"name": "Editor", "purpose": "mcp_client"},
+    )
+    assert response.status_code == 201
+    assert response.json()["scopes"] == ["mcp:read", "mcp:write"]
+
+
+@pytest.mark.parametrize("kind", ["mcp", "agent"])
+@pytest.mark.parametrize("mode", ["enforce", "audit", "off"])
+def test_governance_writes_require_account_credentials(
+    kind: str, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Credential and policy configuration writes always require account authority."""
+    from types import SimpleNamespace
+    from preloop.api.auth.key_scopes import enforce_api_key_route_scope
+
+    monkeypatch.setattr(settings, "api_key_scope_enforcement", mode)
+    key = SimpleNamespace(
+        id=uuid4(),
+        name="Editor",
+        scopes=["mcp:read", "mcp:write"] if kind == "mcp" else [],
+        context_data={"managed_agent_id": str(uuid4())} if kind == "agent" else {},
+    )
+    for method, path in [
+        ("PUT", "/tool-configurations/example/condition"),
+        ("POST", "/approval-workflows"),
+        ("PUT", "/approval-workflows/example"),
+        ("PUT", "/access-rules/example"),
+        ("POST", "/policies/upload"),
+        ("POST", "/approval-bypasses"),
+        ("POST", "/teams/example/members"),
+        ("PUT", "/agents/example/governance"),
+        ("POST", "/agents/example/credentials"),
+        ("PUT", "/auth/api-keys/example/governance"),
+        ("POST", "/auth/api-keys"),
+    ]:
+        request = Request(
+            {
+                "type": "http",
+                "method": method,
+                "path": "/api/v1" + path,
+                "headers": [],
+                "query_string": b"",
+            }
+        )
+        with pytest.raises(HTTPException) as denied:
+            enforce_api_key_route_scope(key, request)
+        assert denied.value.status_code == 403

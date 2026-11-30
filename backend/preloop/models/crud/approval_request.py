@@ -72,6 +72,29 @@ def _escape_like(text: str) -> str:
 class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
     """CRUD operations for ApprovalRequest model."""
 
+    def first_requested_with(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        ids: list[UUID],
+        api_key_id: UUID | None = None,
+        requester_session_digest: str | None = None,
+    ) -> models.ApprovalRequest | None:
+        """Find a request in a batch raised by the deciding credential."""
+        credential = (
+            self.model.api_key_id == api_key_id
+            if api_key_id is not None
+            else self.model.requester_session_digest == requester_session_digest
+        )
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id, self.model.id.in_(ids), credential
+            )
+            .first()
+        )
+
     def detach_loaded_result(
         self, db: Union[Session, AsyncSession], request: ApprovalRequest
     ) -> ApprovalRequest:

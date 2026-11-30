@@ -11,7 +11,12 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_api_key, notification_preferences
+from preloop.api.auth.approval_credentials import DECISION_SCOPE
+from preloop.models.crud import (
+    crud_api_key,
+    crud_registration_token,
+    notification_preferences,
+)
 from preloop.models.db.session import get_db_session
 from preloop.api.auth import get_current_active_user
 from preloop.services.rate_limit import NOTIFICATIONS_TEST_PUSH, enforce_async
@@ -27,7 +32,6 @@ from preloop.schemas.notification_preferences import (
 )
 from preloop.services.push_notifications import (
     generate_registration_token,
-    validate_registration_token,
     check_token_validity,
 )
 from preloop.services.push_notifications.token_validation import (
@@ -178,12 +182,15 @@ def _link_pairing_key_to_device_token(
     """
     api_key = getattr(current_user, "_auth_api_key", None)
     scopes = getattr(api_key, "scopes", None)
-    if api_key is None or scopes != [{"device_token": None}]:
+    if scopes not in (
+        [{"device_token": None}],
+        [DECISION_SCOPE, {"device_token": None}],
+    ):
         return
     crud_api_key.update(
         db,
         db_obj=api_key,
-        obj_in={"scopes": [{"device_token": device_token}]},
+        obj_in={"scopes": [*scopes[:-1], {"device_token": device_token}]},
         commit=False,
     )
 
@@ -312,6 +319,8 @@ async def get_registration_qr_code(
     Returns:
         QR code data with registration token.
     """
+    if vars(current_user).get("_auth_api_key") is not None:
+        raise HTTPException(403, "Sign in to pair a mobile device")
     api_url = os.getenv("PRELOOP_URL", "http://localhost:8000")
 
     qr_data = generate_registration_token(
@@ -319,6 +328,7 @@ async def get_registration_qr_code(
         user_id=current_user.id,
         api_url=api_url,
         expiry_minutes=15,
+        grants_decision_scope=True,
     )
 
     return qr_data
@@ -352,15 +362,16 @@ async def register_device_via_token(
     from preloop.models.crud import crud_user
 
     # Validate token
-    user_id = validate_registration_token(db, token)
+    registration = crud_registration_token.validate_and_consume(db, token=token)
 
-    if not user_id:
+    if registration is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired registration token",
         )
 
     # Get user
+    user_id = registration.user_id
     user = crud_user.get(db, id=user_id)
     if not user:
         raise HTTPException(
@@ -428,6 +439,9 @@ async def register_device_via_token(
     # Create API key with device_token reference for later cleanup
     # Store the device token in scopes metadata so we can delete this key
     # when the device is unregistered
+    scopes: list[str | dict[str, str | None]] = [{"device_token": device_in.token}]
+    if registration.grants_decision_scope:
+        scopes.insert(0, DECISION_SCOPE)
     new_api_key, api_key_value = crud_api_key.issue(
         db,
         key_value=api_key_value,
@@ -435,7 +449,7 @@ async def register_device_via_token(
             "name": device_name,
             # A None device_token marks a pairing key with no push token yet;
             # register-device fills it in so unregistering revokes the key.
-            "scopes": [{"device_token": device_in.token}],
+            "scopes": scopes,
             "account_id": user.account_id,
             "user_id": user_id,
             "expires_at": expires_at,

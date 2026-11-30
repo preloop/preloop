@@ -320,6 +320,10 @@ class PasswordChangeRequest(BaseModel):
 class ApiKeyCreate(BaseModel):
     """Model for API key creation."""
 
+    purpose: Literal["mcp_client"] | None = Field(
+        default=None, description="Use mcp_client to issue an MCP read/write key."
+    )
+
     name: str = Field(..., min_length=1, max_length=100)
     expires_at: Optional[datetime] = None
     scopes: List[str] = Field(default_factory=list)

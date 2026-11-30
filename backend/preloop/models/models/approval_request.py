@@ -178,6 +178,10 @@ class ApprovalRequest(Base):
         comment="API key the requesting caller authenticated with (if known)",
     )
 
+    requester_session_digest: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True
+    )
+
     tool_name: Mapped[str] = mapped_column(
         String(255),
         nullable=False,

@@ -172,6 +172,7 @@ class UserContext:
         credential_type: str = "legacy",
         api_key_scopes: Optional[tuple[Any, ...]] = None,
         codex_tools: str = "default",
+        requester_session_digest: Optional[str] = None,
     ):
         self.user_id = user_id
         self.account_id = account_id
@@ -197,6 +198,7 @@ class UserContext:
         self.credential_type = credential_type
         self.api_key_scopes = api_key_scopes
         self.codex_tools = codex_tools
+        self.requester_session_digest = requester_session_digest
 
 
 class DynamicMCPServer:

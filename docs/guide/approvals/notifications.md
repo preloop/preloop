@@ -198,7 +198,12 @@ curl -X POST "$(jq -r .decision.decline_url payload.json)"
 
 A `200` returns the request with its new `status` (`approved` or `declined`). A `400` means it was already decided or expired; a `404` means the id or token is wrong.
 
-If your service holds a Preloop API key instead, the authenticated routes take the same bodies:
+For authenticated decisions, sign in and create a separate API key with the explicit
+`decide_approvals` scope. Decisions also require the user's approval permission.
+A user signed into the console, mobile app or CLI can decide requests from their
+own agent. For mobile devices paired by QR code before this change, pair again
+from a signed-in session to grant approval decisions. The authenticated routes
+take the same bodies:
 
 ```bash
 curl -X POST "https://preloop.example.com/api/v1/approval-requests/$REQUEST_ID/approve" \
