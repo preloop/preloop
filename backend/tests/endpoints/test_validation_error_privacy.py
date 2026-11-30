@@ -44,6 +44,19 @@ MARKER = "example-credential-validation-marker"
         ),
         (
             "POST",
+            "/api/v1/mcp-servers",
+            {
+                "name": "Example tools",
+                "url": "https://example.com/mcp",
+                "auth_type": "bearer",
+                "auth_config": {
+                    "token": MARKER,
+                    "introspection": {MARKER: True},
+                },
+            },
+        ),
+        (
+            "POST",
             "/api/v1/trackers/test-and-list-orgs",
             {"tracker_type": {}, "api_key": {"token": MARKER}},
         ),

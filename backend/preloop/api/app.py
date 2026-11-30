@@ -1725,7 +1725,12 @@ def create_app() -> FastAPI:
         """Return validation diagnostics without serializing or logging inputs."""
         detail = [
             {
-                "loc": error["loc"],
+                # The last segment for an unknown field is a submitted key.
+                "loc": (
+                    error["loc"][:-1]
+                    if error["type"] == "extra_forbidden"
+                    else error["loc"]
+                ),
                 "type": error["type"],
                 "msg": (
                     "Invalid value for this request type"
