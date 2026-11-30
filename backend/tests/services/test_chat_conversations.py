@@ -853,6 +853,7 @@ async def test_conversation_read_failures_are_retried_or_explained(
 
     f = fixture_db
     row = await start(f, real_app, delivery)
+    park(f)
     conversations.runtime_turn(
         f.db, row, turn=1, answer="Ready", finished=True, error=False
     )
@@ -870,6 +871,7 @@ async def test_conversation_read_failures_are_retried_or_explained(
         patch.setattr(ChatBroker, "request", AsyncMock(side_effect=error))
         assert await process_one(f.db, real_app)
     f.db.refresh(receipt)
+    assert receipt.attempts == 1
     if failure in {401, 403, 404}:
         assert receipt.status == "delivered"
         assert (
