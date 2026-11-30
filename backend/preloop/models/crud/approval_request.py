@@ -659,6 +659,37 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             db.commit()
         return bool(count)
 
+    def approved_for_correlation(
+        self, db: Session, *, account_id: Any, correlation_id: Optional[str]
+    ) -> Optional[UUID]:
+        """Id of an ``approved`` request of this account for one tool call.
+
+        ``require_approval`` returns success whether or not a person
+        decided; an approved row with the call's correlation id is the
+        evidence that one did.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            correlation_id: The tool call's correlation id.
+
+        Returns:
+            The request id, or None when no approved request exists.
+        """
+        if not correlation_id:
+            return None
+        return (
+            db.query(self.model.id)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.status == "approved",
+                self.model.correlation_id == str(correlation_id),
+            )
+            .order_by(self.model.id)
+            .limit(1)
+            .scalar()
+        )
+
 
 # Create instance
 crud_approval_request = CRUDApprovalRequest(ApprovalRequest)

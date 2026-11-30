@@ -17,8 +17,11 @@ from preloop.models.db.session import get_db_session
 from preloop.schemas.overview_pulse import (
     OverviewPulseResponse,
     PulseActivity,
+    PulseCost,
     PulseDelivery,
     PulseGovernance,
+    PulseOutcomeCount,
+    PulseOutcomeValue,
     PulseOutput,
 )
 from preloop.utils.permissions import require_permission
@@ -52,7 +55,9 @@ def read_overview_pulse(
     not counted. An action that failed or was refused counts as an error and
     not as activity. Outputs are pull and merge requests and issues an agent
     opened, merged or updated, and documents or files it published to a
-    session, each object counted once in the window.
+    session, each object counted once in the window, plus the account's
+    own outcome definitions. Each output's cost is its even share of the
+    priced gateway spend of the session or flow run that produced it.
 
     Raises:
         HTTPException: 422 for an empty window or one with too many buckets.
@@ -66,6 +71,9 @@ def read_overview_pulse(
     counts = pulse.activity_buckets(db, account_id=account_id, window=window)
     after_activity = time.perf_counter()
     delivered = pulse.delivery(db, account_id=account_id, window=window)
+    spend = pulse.attributed_spend(
+        db, account_id=account_id, window=window, outputs=delivered.outputs
+    )
     after_delivery = time.perf_counter()
     governance = pulse.governance_counts(db, account_id=account_id, window=window)
     logger.info(
@@ -102,13 +110,61 @@ def read_overview_pulse(
                     agent=output.agent,
                     url=output.url,
                     session_id=output.session_id,
+                    definition_id=output.definition_id,
+                    self_reported=output.self_reported,
                 )
                 for output in delivered.outputs[: pulse.ITEM_LIMIT]
             ],
             truncated=delivered.truncated,
+            outcomes=_outcome_counts(delivered, spend),
+            kind_costs={
+                kind: _cost(spend, [o for o in delivered.outputs if o.kind == kind])
+                for kind in pulse.BUILTIN_KINDS
+            },
+            cost=_cost(spend, delivered.outputs),
         ),
         governance=PulseGovernance(
             policy_blocks=governance.policy_blocks,
             redactions=governance.redactions,
         ),
     )
+
+
+def _cost(spend: pulse.SpendAttribution, outputs: list[pulse.Output]) -> PulseCost:
+    found = spend.cost(outputs)
+    return PulseCost(
+        per_outcome_usd=found.per_outcome_usd,
+        attributed=found.attributed,
+        total=found.total,
+    )
+
+
+def _outcome_counts(
+    delivered: pulse.Delivery, spend: pulse.SpendAttribution
+) -> list[PulseOutcomeCount]:
+    """One item per enabled definition with outputs in the window."""
+    items = []
+    for definition in delivered.definitions:
+        key = str(definition.id)
+        count = delivered.outcome_counts.get(key, 0)
+        if count == 0:
+            continue
+        value = None
+        if definition.value_amount is not None and definition.value_currency:
+            value = PulseOutcomeValue(
+                amount=str(definition.value_amount * count),
+                currency=definition.value_currency,
+            )
+        items.append(
+            PulseOutcomeCount(
+                definition_id=key,
+                name=definition.name,
+                unit_label=definition.unit_label,
+                count=count,
+                value=value,
+                cost=_cost(
+                    spend, [o for o in delivered.outputs if o.definition_id == key]
+                ),
+            )
+        )
+    return items

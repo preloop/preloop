@@ -195,6 +195,41 @@ search hits, an `EmbeddedResource` (text up to `max_bytes`, small binaries up to
 `source` `mcp`). Code: `preloop/services/agent_artifact_read.py`; guide:
 [docs/guide/artifacts.md](../guide/artifacts.md#reading-artifacts-from-an-agent).
 
+### Outcomes and `report_outcome`
+
+An account defines **outcomes**, units of delivered work the Overview counts
+next to pull and merge requests, issues and published files
+(`/api/v1/outcomes/definitions`, at most 50 per account). A definition
+matches one of three things:
+
+- `tool_call`: a succeeded governed MCP call of one tool (and optionally one
+  server), with up to five top-level argument equality filters. Matching runs
+  in `_persist_tool_call_activity` right after the activity row is written,
+  because argument values exist only in memory there; they are compared and
+  never stored. A call a built-in kind already counts is skipped, so
+  nothing counts twice: a work action the Delivery card counts (an opened,
+  merged or updated pull/merge request or issue) or a `deposit_artifact`
+  that stores a document or generated file. Comments, reviews and other
+  deposits (screenshots, recordings, traces) can be outcomes. A definition
+  on a tool whose every call on that server is a built-in output is refused
+  (`already_builtin`).
+- `flow_result`: a finished run of one flow with a listed status and
+  matching top-level `result` keys, next to each
+  `record_execution_finished_safely` call site. Runs whose `result.pr_url`
+  is a pull or merge request are left to the built-in kinds.
+- `reported`: an agent calls `report_outcome(type, reference, summary)`.
+  Default-off; the first reported definition of an account turns it on
+  unless the account already set it. A report is self-reported unless an
+  approved approval request carries the call's correlation id.
+
+Each match is one `outcome_event` row (unique per definition and source, so
+live matching and the 30-day backfill are idempotent). Matching failures are
+logged and never change a tool result, an activity row or a run. Code:
+`preloop/services/outcome_matching.py`; reads in
+`preloop/models/crud/overview_pulse.py`, which also splits each session's or
+run's priced gateway spend evenly over the outputs it produced
+(`attributed_spend`).
+
 ### Issue tools
 
 `get_issue` and `update_issue` carry the issue triage surface. There are no separate

@@ -16,6 +16,10 @@ Every read is scoped to one account and one half-open UTC window
 * Pull requests published by flow runs: ``ix_flow_execution_start_time_id``
   joined to the account's flows.
 * Published session files: ``ix_runtime_session_artifact_account_kind_created``.
+* Account-defined outcomes: ``ix_outcome_event_account_occurred``.
+* Spend behind the outputs: ``ix_api_usage_customer_session_keys``, one
+  grouped read over the window's gateway rows limited to the sessions and
+  runs the outputs name.
 
 Each source read is capped at ``SOURCE_ROW_LIMIT`` rows; a capped read sets
 ``truncated`` so the caller can say the figure is a floor.
@@ -31,16 +35,25 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Optional
 from urllib.parse import urlsplit
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.api_usage import exclude_replay_usage_condition
 from preloop.models.crud.fleet_map import WORK_REF_STATUSES
+from preloop.models.crud.outcome import crud_outcome_definition, crud_outcome_event
 from preloop.services.audit_chain import ACTION_REDACTION_APPLIED
 from preloop.services.fleet_work_refs import work_key, work_url
 
 Granularity = Literal["hour", "day", "month"]
-OutputKind = Literal["pull_request", "merge_request", "issue", "artifact"]
+OutputKind = Literal["pull_request", "merge_request", "issue", "artifact", "outcome"]
+#: The kinds Preloop counts without a definition.
+BUILTIN_KINDS: tuple[OutputKind, ...] = (
+    "pull_request",
+    "merge_request",
+    "issue",
+    "artifact",
+)
 
 #: Most buckets one request may ask for (a year of days, with room).
 MAX_BUCKETS = 400
@@ -275,7 +288,7 @@ def governance_counts(
 
 @dataclass
 class Output:
-    """One agent output: a PR or MR, an issue, or a published file."""
+    """One agent output: a PR or MR, an issue, a published file or an outcome."""
 
     kind: OutputKind
     key: str
@@ -286,6 +299,12 @@ class Output:
     url: Optional[str] = None
     session_id: Optional[str] = None
     sources: list[str] = field(default_factory=list)
+    #: The flow run that produced it, when known: its spend key.
+    execution_id: Optional[str] = None
+    #: The outcome definition met (``kind == "outcome"`` only).
+    definition_id: Optional[str] = None
+    #: An agent reported it and no approval stood behind the report.
+    self_reported: bool = False
 
 
 def _pr_kind(key: str, work_ref: dict[str, Any]) -> OutputKind:
@@ -315,6 +334,7 @@ def _tool_call_outputs(
             a.id,
             a.timestamp,
             a.metadata_["work_ref"].label("work_ref"),
+            a.flow_execution_id,
             s.id.label("session_id"),
             s.title.label("session_title"),
             s.runtime_principal_name.label("agent"),
@@ -365,6 +385,9 @@ def _tool_call_outputs(
                 agent=row.agent,
                 session_id=str(row.session_id),
                 sources=["tool_call"],
+                execution_id=(
+                    str(row.flow_execution_id) if row.flow_execution_id else None
+                ),
             )
             outputs.append(output)
             if action in ("opened", "issue_opened") and caller[1]:
@@ -392,6 +415,9 @@ def _tool_call_outputs(
                 url=work_url(ref),
                 session_id=str(row.session_id),
                 sources=["tool_call"],
+                execution_id=(
+                    str(row.flow_execution_id) if row.flow_execution_id else None
+                ),
             )
         )
     return outputs, len(rows) >= SOURCE_ROW_LIMIT
@@ -430,6 +456,7 @@ def _flow_outputs(
                 agent=row.flow,
                 url=url if url.startswith("https://") else None,
                 sources=["flow_run"],
+                execution_id=str(row.id),
             )
         )
     return outputs, len(rows) >= SOURCE_ROW_LIMIT
@@ -488,6 +515,51 @@ def _artifact_outputs(
     ], len(rows) >= SOURCE_ROW_LIMIT
 
 
+def _outcome_outputs(
+    db: Session, *, account_id: uuid.UUID, window: Window
+) -> tuple[list[Output], bool]:
+    """Events of the account's enabled outcome definitions.
+
+    Tool-call and reported events are audit ``tool_call`` actions, so they
+    stay inside ``call_buckets``; flow-result events are not.
+    """
+    rows = crud_outcome_event.window_rows(
+        db,
+        account_id=account_id,
+        since=window.since_utc,
+        until=window.until_utc,
+        limit=SOURCE_ROW_LIMIT,
+    )
+    outputs = []
+    for row in rows:
+        session_id = str(row.runtime_session_id) if row.runtime_session_id else None
+        outputs.append(
+            Output(
+                kind="outcome",
+                key=f"outcome:{row.definition_id}:{row.object_key}",
+                subject=row.subject,
+                action="reported" if row.matcher_type == "reported" else "delivered",
+                at=row.occurred_at,
+                agent=row.agent_name,
+                url=(
+                    f"/console/runtime-sessions?sessionId={session_id}"
+                    if session_id
+                    else None
+                ),
+                session_id=session_id,
+                sources=(
+                    ["flow_run"] if row.matcher_type == "flow_result" else ["tool_call"]
+                ),
+                execution_id=(
+                    str(row.flow_execution_id) if row.flow_execution_id else None
+                ),
+                definition_id=str(row.definition_id),
+                self_reported=bool(row.self_reported),
+            )
+        )
+    return outputs, len(rows) >= SOURCE_ROW_LIMIT
+
+
 def merge_outputs(outputs: list[Output]) -> list[Output]:
     """One output per object, oldest action first, newest output first.
 
@@ -514,6 +586,7 @@ def merge_outputs(outputs: list[Output]) -> list[Output]:
             current.action = f"{current.action}+{output.action}"
         current.url = current.url or output.url
         current.session_id = current.session_id or output.session_id
+        current.execution_id = current.execution_id or output.execution_id
         if current.agent is None or "flow_run" not in output.sources:
             current.agent = current.agent or output.agent
     return sorted(merged.values(), key=lambda o: naive_utc(o.at), reverse=True)
@@ -530,6 +603,10 @@ class Delivery:
     call_buckets: list[int]
     counts: Counter[str]
     truncated: bool
+    #: Distinct outputs per outcome definition id.
+    outcome_counts: Counter[str] = field(default_factory=Counter)
+    #: The account's enabled definitions, for names, labels and values.
+    definitions: list[Any] = field(default_factory=list)
 
 
 def delivery(db: Session, *, account_id: uuid.UUID, window: Window) -> Delivery:
@@ -546,7 +623,12 @@ def delivery(db: Session, *, account_id: uuid.UUID, window: Window) -> Delivery:
     """
     collected: list[Output] = []
     truncated = False
-    for reader in (_tool_call_outputs, _flow_outputs, _artifact_outputs):
+    for reader in (
+        _tool_call_outputs,
+        _flow_outputs,
+        _artifact_outputs,
+        _outcome_outputs,
+    ):
         items, capped = reader(db, account_id=account_id, window=window)
         collected.extend(items)
         truncated = truncated or capped
@@ -565,7 +647,134 @@ def delivery(db: Session, *, account_id: uuid.UUID, window: Window) -> Delivery:
         call_buckets=call_buckets,
         counts=Counter(output.kind for output in outputs),
         truncated=truncated,
+        outcome_counts=Counter(
+            output.definition_id for output in outputs if output.definition_id
+        ),
+        definitions=crud_outcome_definition.enabled_for_account(db, account_id),
     )
+
+
+@dataclass
+class Cost:
+    """Estimated spend per output for one group of outputs."""
+
+    per_outcome_usd: Optional[float]
+    attributed: int
+    total: int
+
+
+@dataclass
+class SpendAttribution:
+    """Each output's share of the spend traced to its session or flow run."""
+
+    #: Output key -> USD share, for outputs whose spend key is known.
+    shares: dict[str, float]
+
+    def cost(self, outputs: list[Output]) -> Cost:
+        """Average known share over ``outputs``.
+
+        Args:
+            outputs: One group (a kind, a definition, or all).
+
+        Returns:
+            The mean of the known shares (4 places; None with none known),
+            how many outputs had a known share, and how many there were.
+        """
+        known = [self.shares[o.key] for o in outputs if o.key in self.shares]
+        return Cost(
+            per_outcome_usd=round(sum(known) / len(known), 4) if known else None,
+            attributed=len(known),
+            total=len(outputs),
+        )
+
+
+def spend_key(output: Output) -> Optional[str]:
+    """``execution:<id>``, else ``session:<id>``, else None (cost unknown)."""
+    if output.execution_id:
+        return f"execution:{output.execution_id}"
+    if output.session_id:
+        return f"session:{output.session_id}"
+    return None
+
+
+def attributed_spend(
+    db: Session, *, account_id: uuid.UUID, window: Window, outputs: list[Output]
+) -> SpendAttribution:
+    """Split each session's or run's window spend evenly over its outputs.
+
+    Same rule as an execution's cost (``model_gateway`` rows, replay and
+    governance usage excluded). A key is known only when it has at least
+    one row in the window and none of them is unpriced. Spend in another
+    currency than USD stays out.
+
+    Args:
+        db: Request database session.
+        account_id: Selected account.
+        window: Resolved window.
+        outputs: Every distinct output in the window (built-in and defined).
+
+    Returns:
+        The share of each output whose spend key is known.
+    """
+    produced: Counter[str] = Counter()
+    for output in outputs:
+        key = spend_key(output)
+        if key is not None:
+            produced[key] += 1
+    executions = {k.split(":", 1)[1] for k in produced if k.startswith("execution:")}
+    sessions = {k.split(":", 1)[1] for k in produced if k.startswith("session:")}
+    if not executions and not sessions:
+        return SpendAttribution(shares={})
+    u = models.ApiUsage
+    scopes: list[Any] = []
+    if executions:
+        scopes.append(u.flow_execution_id.in_([uuid.UUID(e) for e in executions]))
+    if sessions:
+        scopes.append(
+            and_(
+                u.flow_execution_id.is_(None),
+                u.runtime_session_id.in_([uuid.UUID(s) for s in sessions]),
+            )
+        )
+    rows = db.execute(
+        select(
+            u.flow_execution_id,
+            u.runtime_session_id,
+            func.sum(u.estimated_cost).label("cost"),
+            func.count().label("rows"),
+            func.count().filter(u.estimated_cost.is_(None)).label("unpriced"),
+        )
+        .where(
+            u.account_id == account_id,
+            u.timestamp >= window.since,
+            u.timestamp < window.until,
+            u.action_type == "model_gateway",
+            exclude_replay_usage_condition(),
+            or_(u.currency.is_(None), u.currency == "USD"),
+            or_(*scopes),
+        )
+        .group_by(u.flow_execution_id, u.runtime_session_id)
+    ).all()
+    spend: dict[str, list[float]] = {}
+    for row in rows:
+        if row.flow_execution_id is not None:
+            key = f"execution:{row.flow_execution_id}"
+        else:
+            key = f"session:{row.runtime_session_id}"
+        if key not in produced:
+            continue
+        total = spend.setdefault(key, [0.0, 0.0, 0.0])
+        total[0] += float(row.cost or 0)
+        total[1] += int(row.rows)
+        total[2] += int(row.unpriced)
+    shares: dict[str, float] = {}
+    for output in outputs:
+        key = spend_key(output)
+        found = spend.get(key) if key else None
+        if key is None or found is None or found[1] == 0 or found[2] > 0:
+            continue
+        shares[output.key] = found[0] / produced[key]
+    return SpendAttribution(shares=shares)
 
 
 def aware(value: datetime) -> datetime:
@@ -574,6 +783,8 @@ def aware(value: datetime) -> datetime:
 
 
 __all__ = [
+    "BUILTIN_KINDS",
+    "Cost",
     "ITEM_LIMIT",
     "MAX_BUCKETS",
     "ActivityCounts",
@@ -581,7 +792,9 @@ __all__ = [
     "GovernanceCounts",
     "Output",
     "Window",
+    "SpendAttribution",
     "activity_buckets",
+    "attributed_spend",
     "aware",
     "delivery",
     "governance_counts",

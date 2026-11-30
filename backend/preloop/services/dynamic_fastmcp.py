@@ -3885,17 +3885,14 @@ async def {internal_name}({params_str}):
         arguments_summary = _summarize_arguments(arguments)
         # An unsalted hash of the arguments can be confirmed offline from a
         # guessed value, so a call under a reference-only rule keeps none.
-        arguments_hash = (
-            None
-            if _reference_only_in_scope(
-                user_context.account_id,
-                tool_name=client_tool_name,
-                server_name=server_name,
-                managed_agent_id=getattr(user_context, "managed_agent_id", None),
-                config=storage_config,
-            )
-            else _hash_arguments(arguments)
+        reference_only = _reference_only_in_scope(
+            user_context.account_id,
+            tool_name=client_tool_name,
+            server_name=server_name,
+            managed_agent_id=getattr(user_context, "managed_agent_id", None),
+            config=storage_config,
         )
+        arguments_hash = None if reference_only else _hash_arguments(arguments)
         from datetime import datetime, timedelta, timezone
 
         ended_at = datetime.now(timezone.utc)
@@ -3954,6 +3951,19 @@ async def {internal_name}({params_str}):
             activity_timestamp = (
                 activity.timestamp.isoformat() if activity.timestamp else None
             )
+            if status == TOOL_CALL_STATUS_SUCCEEDED:
+                from preloop.services.outcome_matching import match_tool_call
+
+                # Account-defined outcomes. Arguments are compared here and
+                # never stored; a failure leaves the row and result as is.
+                match_tool_call(
+                    db,
+                    user_context=user_context,
+                    activity=activity,
+                    arguments=arguments,
+                    reference_only=reference_only,
+                    storage_config=storage_config,
+                )
             managed_agent = None
             if (
                 user_context.runtime_principal_type

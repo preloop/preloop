@@ -11168,6 +11168,11 @@ class FlowExecutionOrchestrator:
                 record_execution_finished_safely(self.db, self.execution_log.id)
             except Exception:
                 logger.error("Issue cost rollup needs a rebuild")
+            from preloop.services.outcome_matching import (
+                match_execution_finished_safely,
+            )
+
+            match_execution_finished_safely(self.db, self.execution_log.id)
             try:
                 from preloop.services.security_maintenance_runtime import (
                     maintenance_execution_finished,
