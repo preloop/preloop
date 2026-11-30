@@ -88,6 +88,8 @@ const NAV_PERMISSIONS: Record<string, string[]> = {
   // not use them still saw them.
   '/console/settings/emergency': ['manage_kill_switch'],
   '/console/settings/subscriptions': ['view_cost'],
+  // The API admits account admins only; the page says so to anyone else.
+  '/console/settings/claude-organization': ['manage_account'],
 };
 
 /**
@@ -1470,6 +1472,14 @@ export class ConsoleShell extends LitElement {
                             this._renderNavLink(
                               '/console/settings/subscriptions',
                               html`<span class="nav-row">Subscriptions</span>`
+                            ),
+                            // Deliver Preloop to every seat of a Claude Team
+                            // or Enterprise organization via managed settings.
+                            this._renderNavLink(
+                              '/console/settings/claude-organization',
+                              html`<span class="nav-row"
+                                >Claude organization</span
+                              >`
                             ),
                           ])}
                           ${this._renderNavGroup('People & access', [

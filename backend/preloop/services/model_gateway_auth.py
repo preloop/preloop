@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import logging
 import time
@@ -60,6 +60,12 @@ class ModelGatewayAuthContext:
     # binding key and ``token`` is empty.
     auth_method: str | None = None
     idp_provider_id: Any | None = None
+    # Set only when the bearer was a Claude seat's subscription OAuth token
+    # from a connected Claude organization (``auth_method="claude_seat"``):
+    # the connection, and the seat token the Anthropic passthrough forwards
+    # upstream so the request stays on the seat's own subscription.
+    claude_org_connection_id: Any | None = None
+    seat_oauth_token: str | None = field(default=None, repr=False)
 
     @property
     def account_id(self) -> Any:
@@ -139,6 +145,8 @@ class ModelGatewayAuthContext:
             trusted_upstream=self.trusted_upstream,
             auth_method=self.auth_method,
             idp_provider_id=self.idp_provider_id,
+            claude_org_connection_id=self.claude_org_connection_id,
+            seat_oauth_token=self.seat_oauth_token,
         )
 
 

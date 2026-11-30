@@ -171,6 +171,7 @@ tracked as follow-up work.
 | `flow_runner.token_hash` | One-way hash | `20260817_add_flow_runners` |
 | `flow_state.key` | Not a secret: the name of a flow state value | `20270105_flow_state` |
 | `flow_thread.lease_token` | Not a secret: lease ownership marker | `20260906_flow_feedback` |
+| `claude_org_connection.api_key_id` | Not a secret: foreign key | `20270108_claude_org_connection` |
 | `gateway_identity_provider.api_key_id` | Not a secret: foreign key | `20261010_gateway_idp` |
 | `gateway_identity_provider.max_token_lifetime_seconds` | Not a secret: count, type or timestamp | `20261010_gateway_idp` |
 | `gateway_subject.api_key_id` | Not a secret: foreign key | `20261009_gateway_subject` |
