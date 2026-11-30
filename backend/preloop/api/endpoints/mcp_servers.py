@@ -417,7 +417,7 @@ def get_mcp_server_catalog_entry(
     response_model=StarterRulesResponse,
 )
 @require_permission("create_mcp_servers")
-async def apply_mcp_server_starter_rules(
+def apply_mcp_server_starter_rules(
     server_id: UUID,
     request: StarterRulesRequest,
     current_user: User = Depends(get_current_active_user),
@@ -438,9 +438,9 @@ async def apply_mcp_server_starter_rules(
         HTTPException: 404 for an unknown server, 400 for a server without
             starter rules.
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "create_mcp_servers")
-    )
+    # Sync route: FastAPI runs it in a worker thread, so the blocking
+    # session never sits on the event loop.
+    ensure_permission_in_oss(db, current_user, "create_mcp_servers")
     account_id = str(current_user.account_id)
     server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
     if not server:
