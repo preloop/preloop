@@ -351,7 +351,7 @@ def test_tokenless_pairing_key_is_revoked_on_unregister(
     assert paired.status_code == 200, paired.text
     key_id = paired.json()["api_key_id"]
     pairing_key = db_session.query(ApiKey).filter(ApiKey.id == key_id).one()
-    assert pairing_key.scopes == [{"device_token": None}]
+    assert pairing_key.scopes == ["decide_approvals", {"device_token": None}]
 
     # The app later gets notification permission and registers its token
     # authenticated with the pairing key.
@@ -365,7 +365,7 @@ def test_tokenless_pairing_key_is_revoked_on_unregister(
         del test_user._auth_api_key  # type: ignore[attr-defined]
     assert registered.status_code == 200, registered.text
     db_session.refresh(pairing_key)
-    assert pairing_key.scopes == [{"device_token": IOS_TOKEN}]
+    assert pairing_key.scopes == ["decide_approvals", {"device_token": IOS_TOKEN}]
 
     removed = client.delete(f"/api/v1/notification-preferences/me/device/{IOS_TOKEN}")
     assert removed.status_code == 200, removed.text
@@ -586,3 +586,17 @@ def test_unregister_nonexistent_device(
     # Should return 404 when trying to remove device that doesn't exist
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
+
+
+def test_pairing_requires_login_for_decision_scope(
+    client: TestClient, test_user: User, db_session: Session
+) -> None:
+    """An API key cannot authorize a mobile approval credential."""
+    from preloop.models.crud import crud_api_key
+
+    key, _ = crud_api_key.create_runtime_key(
+        db_session, name="Client", user_id=test_user.id, account_id=test_user.account_id
+    )
+    test_user._auth_api_key = key
+    response = client.get("/api/v1/notification-preferences/me/qr-code")
+    assert response.status_code == 403

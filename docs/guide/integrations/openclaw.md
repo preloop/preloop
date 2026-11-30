@@ -112,7 +112,7 @@ If you would rather wire only the MCP firewall by hand (no gateway, no Agent Con
 }
 ```
 
-Create the API key in the console under **Settings > API Keys**. The CLI-managed path above is strictly better: durable per-agent identity, gateway routing, backups, and validation.
+For manual setup, [create an MCP-scoped key](../getting-started/connect-mcp-client.md#1-get-your-api-key) with `mcp:read` and `mcp:write`. The CLI-managed path above is strictly better: durable per-agent identity, gateway routing, backups, and validation.
 
 ---
 

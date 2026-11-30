@@ -4,7 +4,9 @@ Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this pa
 
 After this page you know exactly what Preloop can and cannot govern for each MCP-capable client the CLI discovers, and how to wire the ones that need manual steps.
 
-Any client that speaks MCP over streamable HTTP can point at Preloop's endpoint with an API key:
+Create a key for this client with the `mcp:read` and `mcp:write` scopes.
+The [client key setup instructions](../getting-started/connect-mcp-client.md#1-get-your-api-key)
+cover both the console and the API. Configure your streamable HTTP client with:
 
 ```text
 URL:    https://YOUR_PRELOOP_URL/mcp/v1

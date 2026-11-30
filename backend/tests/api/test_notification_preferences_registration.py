@@ -100,7 +100,9 @@ class TestRegisterViaTokenKeepsPairingWorking:
         with ExitStack() as stack:
             stack.enter_context(
                 patch.object(
-                    endpoint, "validate_registration_token", return_value=user.id
+                    endpoint.crud_registration_token,
+                    "validate_and_consume",
+                    return_value=MagicMock(user_id=user.id, grants_decision_scope=True),
                 )
             )
             stack.enter_context(

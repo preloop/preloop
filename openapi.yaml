@@ -10333,15 +10333,15 @@ paths:
         \ clearing an inbox picks the rows first and decides once. Doing\nthat as\
         \ N round trips means N approvals racing for the same expiry window\nand N\
         \ chances for the page to lose track of which ones landed, so the\nconsole\
-        \ sends the whole selection here.\n\nThe batch never fails as a whole: each\
-        \ request is decided on its own and\nreported on its own, so an id that expired\
-        \ while the operator was reading\ncosts that row and nothing else.\n\nArgs:\n\
-        \    decision: The ids to decide, the decision, and an optional comment\n\
-        \    request: HTTP request\n    current_user: Current authenticated user\n\
-        \    db: Async session used for the decisions\n    sync_db: Sync session from\
-        \ the RBAC dependency; used to reconcile\n        security-maintenance items\
-        \ after a successful decision\n\nReturns:\n    One result per requested id,\
-        \ in the order they were sent"
+        \ sends the whole selection here.\n\nCredential authorization covers the entire\
+        \ selection before any vote.\nAfter that check, each request is decided individually\
+        \ and\nreported on its own, so an id that expired while the operator was reading\n\
+        costs that row and nothing else.\n\nArgs:\n    decision: The ids to decide,\
+        \ the decision, and an optional comment\n    request: HTTP request\n    current_user:\
+        \ Current authenticated user\n    db: Async session used for the decisions\n\
+        \    sync_db: Sync session from the RBAC dependency; used to reconcile\n \
+        \       security-maintenance items after a successful decision\n\nReturns:\n\
+        \    One result per requested id, in the order they were sent"
       operationId: decide_requests_batch_api_v1_approval_requests_decide_batch_post
       requestBody:
         content:
@@ -34512,6 +34512,13 @@ components:
       description: How many of the current user's API keys are usable.
     ApiKeyCreate:
       properties:
+        purpose:
+          anyOf:
+          - type: string
+            const: mcp_client
+          - type: 'null'
+          title: Purpose
+          description: Use mcp_client to issue an MCP read/write key.
         name:
           type: string
           maxLength: 100

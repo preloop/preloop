@@ -1856,6 +1856,17 @@ def create_api_key(
     Returns:
         The created API key details.
     """
+    from preloop.api.auth.approval_credentials import DECISION_SCOPE
+
+    if key_data.purpose == "mcp_client":
+        key_data = key_data.model_copy(
+            update={"scopes": _normalize_runtime_session_scopes(key_data.scopes)}
+        )
+    if DECISION_SCOPE in key_data.scopes:
+        if vars(current_user).get("_auth_api_key") is not None:
+            raise HTTPException(403, "Sign in to issue an approval decision key")
+        if any(s.startswith("mcp:") or s == "*" for s in key_data.scopes):
+            raise HTTPException(400, "Issue a separate key for approval decisions")
     context_data = _trusted_upstream_key_context(key_data, current_user, db)
     _require_admin_for_telemetry_scope(key_data, current_user, db)
 
