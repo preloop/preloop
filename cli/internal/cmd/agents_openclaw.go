@@ -6784,14 +6784,18 @@ func updateClaudeUserMCPRegistration(agent AgentConfig, baseURL, token string) e
 	if err != nil || (!exists && token == "") {
 		return err
 	}
-	adapter := managedMCPAdapterForAgent(agent)
-	servers, err := adapter.EnsureServerContainer(doc)
-	if err != nil {
-		return err
-	}
 	if token == "" {
+		servers, ok := asObjectMap(doc["mcpServers"])
+		if !ok || servers["preloop"] == nil {
+			return nil
+		}
 		delete(servers, "preloop")
 	} else {
+		adapter := managedMCPAdapterForAgent(agent)
+		servers, err := adapter.EnsureServerContainer(doc)
+		if err != nil {
+			return err
+		}
 		servers["preloop"] = adapter.BuildManagedServer(baseURL, token)
 	}
 	return writeJSONDocument(agent.ConfigPath, doc)
@@ -6803,7 +6807,14 @@ func removeClaudeCodeManagedMCPServer(agent AgentConfig) error {
 	}
 	claudePath, err := exec.LookPath("claude")
 	if err != nil {
-		return updateClaudeUserMCPRegistration(agent, "", "")
+		err := updateClaudeUserMCPRegistration(agent, "", "")
+		var syntaxErr *json.SyntaxError
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+			fmt.Fprintln(os.Stderr, "Warning: Claude Code's user config is invalid. Check its Preloop MCP entry after repairing the file.")
+			return nil
+		}
+		return err
 	}
 	for _, scope := range []string{"local", "project", "user"} {
 		_ = runClaudeMCPCommand(
