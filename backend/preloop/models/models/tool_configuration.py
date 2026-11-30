@@ -141,7 +141,7 @@ class ToolConfiguration(Base):
     approval_requests: Mapped[list["ApprovalRequest"]] = relationship(
         "ApprovalRequest",
         back_populates="tool_configuration",
-        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     access_rules: Mapped[list["ToolAccessRule"]] = relationship(
         "ToolAccessRule",

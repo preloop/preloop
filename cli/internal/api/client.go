@@ -451,6 +451,10 @@ func (c *Client) doWithBodyAndHeaders(
 		}
 	}
 
+	if raw, ok := result.(*[]byte); ok {
+		*raw = responseBody
+		return nil
+	}
 	if result != nil && len(responseBody) > 0 {
 		if err := json.Unmarshal(responseBody, result); err != nil {
 			return fmt.Errorf("failed to decode response: %w", err)

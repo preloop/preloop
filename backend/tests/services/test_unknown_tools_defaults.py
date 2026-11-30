@@ -706,5 +706,5 @@ def test_default_approval_context_has_a_visible_reason() -> None:
         workflow=SimpleNamespace(id=uuid4()),
     )
     assert decision.rule_context["source"] == "unknown_tools_default"
-    assert decision.rule_context["rule_name"] == "Unlisted MCP tool"
+    assert decision.rule_context["rule_name"] == "Unmatched MCP call"
     assert "No access rule matched" in decision.rule_context["explanation"]

@@ -731,8 +731,17 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert outcomes.down_revision == claude_org.revision
     tool_call_index = script.get_revision("20270110_audit_tool_call_ts_idx")
     assert tool_call_index.down_revision == outcomes.revision
+    approval_history = script.get_revision("20270111_keep_approval_history")
+    assert approval_history.down_revision == tool_call_index.revision
     approval_session_digest = script.get_revision("20270111_approval_session_digest")
     assert approval_session_digest.down_revision == tool_call_index.revision
+    joined = script.get_revision("20270112_approval_merge")
+    assert set(joined.down_revision) == {
+        approval_history.revision,
+        approval_session_digest.revision,
+    }
     runtime_attempt = script.get_revision("20270111_flow_runtime_attempt")
     assert runtime_attempt.down_revision == approval_session_digest.revision
-    assert script.get_heads() == [runtime_attempt.revision]
+    final = script.get_revision("20270113_approval_runtime_merge")
+    assert set(final.down_revision) == {joined.revision, runtime_attempt.revision}
+    assert script.get_heads() == [final.revision]

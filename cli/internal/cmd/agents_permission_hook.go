@@ -1275,7 +1275,7 @@ func permissionHookFlowExecutionID() string {
 // resolvePermissionHookCredential locates the per-agent credential file for the
 // given source. When multiple agents of the same source are onboarded the most
 // recently written file wins. For Claude Code, if no per-agent file is found we
-// fall back to the durable token stored in ~/.claude/settings.json.
+// try the user MCP registration, then the registration written by older CLIs.
 func resolvePermissionHookCredential(source string) (permissionHookCredential, error) {
 	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
 		token, baseURL := strings.TrimSpace(os.Getenv("PRELOOP_FLOW_TOKEN")), strings.TrimSpace(os.Getenv("PRELOOP_FLOW_API_URL"))
@@ -1293,16 +1293,22 @@ func resolvePermissionHookCredential(source string) (permissionHookCredential, e
 		return creds[0], nil
 	}
 	if source == permissionSourceClaudeCode {
-		if token, ok := claudeSettingsBearerToken(); ok {
-			baseURL, baseErr := resolveConfiguredAPIURL()
-			if baseErr != nil || strings.TrimSpace(baseURL) == "" {
+		agent := AgentConfig{ConfigPath: filepath.Join(claudeConfigHome(), "settings.json")}
+		doc, err := loadJSONDocument(claudeUserConfigPath(agent))
+		if err == nil {
+			token := manualMCPBearer(doc)
+			endpoint := lookupString(doc, "mcpServers", "preloop", "url")
+			if baseURL, ok := strings.CutSuffix(endpoint, "/mcp/v1"); ok && token != "" && baseURL != "" {
+				return permissionHookCredential{Token: token, BaseURL: baseURL, Source: source}, nil
+			}
+		}
+		// Older enrollments stored the fallback credential only in settings.
+		if token, ok := legacyClaudeSettingsBearerToken(); ok {
+			baseURL, err := resolveConfiguredAPIURL()
+			if err != nil || strings.TrimSpace(baseURL) == "" {
 				baseURL = config.DefaultAPIURL
 			}
-			return permissionHookCredential{
-				BaseURL: baseURL,
-				Token:   token,
-				Source:  source,
-			}, nil
+			return permissionHookCredential{Token: token, BaseURL: baseURL, Source: source}, nil
 		}
 	}
 	return permissionHookCredential{}, fmt.Errorf("no permission hook credential found for source %q", source)
@@ -1363,10 +1369,8 @@ func loadPermissionHookCredentials(source string) ([]permissionHookCredential, e
 	return out, nil
 }
 
-// claudeSettingsBearerToken reads the durable managed token from
-// ~/.claude/settings.json. It looks under servers.preloop.headers.Authorization
-// first (the documented location) and falls back to mcpServers.preloop.
-func claudeSettingsBearerToken() (string, bool) {
+// legacyClaudeSettingsBearerToken reads registrations written by older CLIs.
+func legacyClaudeSettingsBearerToken() (string, bool) {
 	_, err := os.UserHomeDir()
 	if err != nil {
 		return "", false

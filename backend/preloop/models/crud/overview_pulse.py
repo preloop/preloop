@@ -67,11 +67,8 @@ ITEM_LIMIT = 30
 #: The audit action Fleet activity counts: one row per governed tool call,
 #: one row of the Audit page's timeline.
 TOOL_CALL_ACTION = "tool_call"
-#: Tool call statuses that mean the call failed or was refused: what the
-#: audit writes for a governed call (``failed``, ``upstream_error``, and
-#: ``declined`` for a call a policy or an approver refused). Each is an
-#: outcome the Audit page filters by, so its Errors link is the same set.
-ERROR_STATUSES = ("failed", "upstream_error", "declined")
+#: Failures, refusals and expired approvals share the Errors filter in Audit.
+ERROR_STATUSES = ("failed", "upstream_error", "declined", "expired")
 #: The status of a call that ran.
 RAN_STATUSES = ("executed",)
 #: Tools whose successful call hands over an object: a pull or merge request,
@@ -279,7 +276,11 @@ def activity_buckets(
 #: Status of a tool call waiting on an approver.
 HELD_STATUS = "pending_approval"
 #: Approval chain rows that say what became of a held call.
-_APPROVAL_RESULT_ACTIONS = ("approval_tool_executed", "approval_denied")
+_APPROVAL_RESULT_ACTIONS = (
+    "approval_tool_executed",
+    "approval_denied",
+    "approval_expired",
+)
 
 
 def _held_call_outcomes(
@@ -289,9 +290,9 @@ def _held_call_outcomes(
 
     Mirrors the grouped timeline: the chain is the rows sharing the call's
     ``correlation_id``, plus the rows naming an ``approval_id`` created in
-    that chain. The last ``approval_tool_executed`` status is the outcome
+    that chain or referenced directly by the call. The last ``approval_tool_executed`` status is the outcome
     (``executed``, ``failed`` or ``upstream_error``); without one, an
-    ``approval_denied`` makes it ``declined``; otherwise it is still held.
+    refusal or expiry counts as an error.
 
     Args:
         db: Request database session.
@@ -303,8 +304,11 @@ def _held_call_outcomes(
     """
     a = models.AuditLog
     cid = a.details["correlation_id"].astext
+    approval = a.details["approval_id"].astext
     held = db.execute(
-        select(a.timestamp, a.resource_id, cid.label("cid")).where(
+        select(
+            a.timestamp, a.resource_id, cid.label("cid"), approval.label("aid")
+        ).where(
             a.account_id == account_id,
             a.action == TOOL_CALL_ACTION,
             a.status == HELD_STATUS,
@@ -315,7 +319,6 @@ def _held_call_outcomes(
     cids = {row.cid for row in held if row.cid}
     if not cids:
         return [(row.timestamp, None, row.resource_id) for row in held]
-    approval = a.details["approval_id"].astext
     chain = db.execute(
         select(a.action, a.status, a.timestamp, cid.label("cid"), approval.label("aid"))
         .where(
@@ -325,9 +328,13 @@ def _held_call_outcomes(
         )
         .order_by(a.timestamp)
     ).all()
-    by_approval = {
-        r.aid: r.cid for r in chain if r.action == "approval_created" and r.aid
-    }
+    by_approval: dict[str, set[str]] = {}
+    for r in chain:
+        if r.action == "approval_created" and r.aid:
+            by_approval.setdefault(r.aid, set()).add(r.cid)
+    for r in held:
+        if r.aid and r.cid:
+            by_approval.setdefault(r.aid, set()).add(r.cid)
     linked = []
     if by_approval:
         linked = db.execute(
@@ -344,8 +351,7 @@ def _held_call_outcomes(
         if r.action in _APPROVAL_RESULT_ACTIONS:
             results.setdefault(r.cid, []).append((r.timestamp, r.action, r.status))
     for r in linked:
-        key = by_approval.get(r.aid)
-        if key:
+        for key in by_approval[r.aid]:
             results.setdefault(key, []).append((r.timestamp, r.action, r.status))
     outcomes = []
     for row in held:
@@ -357,6 +363,8 @@ def _held_call_outcomes(
             outcome: Optional[str] = executed[-1]
         elif any(action == "approval_denied" for _, action, _ in steps):
             outcome = "declined"
+        elif any(action == "approval_expired" for _, action, _ in steps):
+            outcome = "expired"
         else:
             outcome = None
         outcomes.append((row.timestamp, outcome, row.resource_id))

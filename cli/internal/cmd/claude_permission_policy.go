@@ -141,16 +141,16 @@ func evaluateClaudePermissionPolicy(
 	if strings.EqualFold(effectiveMode, "bypassPermissions") {
 		return "allow"
 	}
-	if matchAnyClaudeRule(policy.Deny, toolName, toolInput) {
+	if matchAnyClaudeRule(policy.Deny, toolName, toolInput, false) {
 		return "deny"
 	}
-	if matchAnyClaudeRule(policy.Ask, toolName, toolInput) {
+	if matchAnyClaudeRule(policy.Ask, toolName, toolInput, false) {
 		return "ask"
 	}
 	if strings.EqualFold(effectiveMode, "acceptEdits") && isClaudeEditTool(toolName) {
 		return "allow"
 	}
-	if matchAnyClaudeRule(policy.Allow, toolName, toolInput) {
+	if matchAnyClaudeRule(policy.Allow, toolName, toolInput, true) {
 		return "allow"
 	}
 	if isClaudeSafeReadTool(toolName) {
@@ -167,9 +167,9 @@ func evaluateClaudePermissionPolicy(
 	return "ask"
 }
 
-func matchAnyClaudeRule(rules []string, toolName string, toolInput map[string]interface{}) bool {
+func matchAnyClaudeRule(rules []string, toolName string, toolInput map[string]interface{}, allow bool) bool {
 	for _, rule := range rules {
-		if matchClaudePermissionRule(rule, toolName, toolInput) {
+		if matchClaudePermissionRule(rule, toolName, toolInput, allow) {
 			return true
 		}
 	}
@@ -179,12 +179,34 @@ func matchAnyClaudeRule(rules []string, toolName string, toolInput map[string]in
 // matchClaudePermissionRule reports whether a single Claude permission rule
 // (e.g. "Bash", "Bash(npm run test:*)", "Read(~/.zshrc)") matches the given
 // tool call. A rule with no "(specifier)" matches every call to that tool.
-func matchClaudePermissionRule(rule, toolName string, toolInput map[string]interface{}) bool {
+func matchClaudePermissionRule(rule, toolName string, toolInput map[string]interface{}, allow bool) bool {
 	ruleTool, specifier, hasSpecifier := splitClaudePermissionRule(rule)
 	if ruleTool == "" {
 		return false
 	}
-	if !strings.EqualFold(ruleTool, strings.TrimSpace(toolName)) {
+	name := strings.TrimSpace(toolName)
+	matches := strings.EqualFold(ruleTool, name)
+	if strings.HasPrefix(ruleTool, "mcp__") {
+		if allow && hasSpecifier {
+			return false
+		}
+		if allow {
+			// An allow glob is confined to the tool segment of a literal server.
+			// Ambiguous short prefixes cannot grant access to a nested server name.
+			boundary := strings.LastIndex(name, "__")
+			if !strings.HasPrefix(name, "mcp__") || boundary < len("mcp__") {
+				return false
+			}
+			server := name[:boundary]
+			matches = ruleTool == server || (strings.HasPrefix(ruleTool, server+"__") &&
+				globMatch(strings.TrimPrefix(ruleTool, server+"__"), name[boundary+2:]))
+		} else {
+			matches = globMatch(ruleTool, name) || strings.HasPrefix(name, ruleTool+"__")
+		}
+	} else if strings.Contains(ruleTool, "*") {
+		matches = !allow && globMatch(ruleTool, name)
+	}
+	if !matches {
 		return false
 	}
 	if !hasSpecifier {
@@ -361,7 +383,7 @@ func isRootedPath(path string) bool {
 // prompting (read/search/list). Explicit deny/ask rules still win above.
 func isClaudeSafeReadTool(toolName string) bool {
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "read", "grep", "glob", "ls", "notebookread", "search", "semanticsearch":
+	case "read", "grep", "glob", "ls", "notebookread", "search", "semanticsearch", "toolsearch":
 		return true
 	default:
 		return false

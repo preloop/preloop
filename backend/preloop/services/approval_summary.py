@@ -220,6 +220,11 @@ async def generate_approval_summary(
     if question:
         return question[:SUMMARY_MAX_CHARS]
 
+    # Numbers with no declared unit must stay attached to their argument name.
+    # This includes nested provider arguments encoded as JSON strings.
+    if any(ch.isnumeric() for ch in json.dumps(args, ensure_ascii=False, default=str)):
+        return fallback_approval_summary(tool_name, args)
+
     try:
         model = await run_db_off_loop(
             lambda: crud_ai_model.get_default_active_model(
@@ -288,5 +293,7 @@ async def generate_approval_summary(
             "caller will use the deterministic fallback",
             tool_name,
         )
+        return None
+    if any(ch.isnumeric() for ch in summary):
         return None
     return summary

@@ -108,8 +108,11 @@ def write_denial(
     reason_code: str,
     user_id: UUID | None = None,
     rule_message: str | None = None,
+    command: str | None = None,
+    principal_name: str | None = None,
+    approval_id: str | None = None,
 ) -> None:
-    """Persist a bounded, redacted counter using only trusted attribution."""
+    """Record a redacted shell call or count a refusal against its principal."""
     message = REASONS[reason_code]
     if reason_code == "permission_denied" and rule_message:
         rule_message = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", rule_message)
@@ -122,6 +125,65 @@ def write_denial(
     target = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", target)
     redacted, _ = redact_text(scrub_secrets(target))
     target = "".join(char for char in (redacted or "unknown") if char.isprintable())
+    if command is not None:
+        from preloop.models.crud import crud_audit_log
+        from preloop.services.sensitive_data.storage import (
+            StorageScope,
+            apply_storage_redaction,
+        )
+
+        command = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", command)
+        safe_command, _ = redact_text(scrub_secrets(command))
+        arguments = apply_storage_redaction(
+            account_id,
+            {"command": safe_command},
+            scope=StorageScope(
+                target="tool.args",
+                tool_name=target,
+                managed_agent_id=str(principal_id)
+                if principal_type == "managed_agent"
+                else None,
+            ),
+        )
+        # Apply account-specific redaction to the complete command before clipping.
+        preview = arguments.get("command") if isinstance(arguments, dict) else None
+        if isinstance(preview, str) and len(preview) > 2000:
+            arguments["command"] = preview[:1999] + "…"
+        approval_link = {}
+        if approval_id:
+            # Native hooks can return before the approval-created audit is delivered.
+            correlation_id = crud_audit_log.get_approval_correlation_id(
+                db, account_id=account_id, approval_id=approval_id
+            )
+            approval_link = {
+                "approval_id": approval_id,
+                "correlation_id": correlation_id or f"native-approval:{approval_id}",
+            }
+        crud_audit_log.log_action(
+            db,
+            account_id=account_id,
+            user_id=user_id,
+            action="tool_call",
+            resource_type="tool",
+            resource_id=target,
+            status={
+                "approval_pending": "pending_approval",
+                "approval_expired": "expired",
+                "approval_denied": "declined",
+            }.get(reason_code, "denied"),
+            details={
+                **approval_link,
+                "tool_name": target,
+                "tool_args": arguments,
+                "rule_matched": message,
+                "policy_decision": "deny",
+                "error_code": reason_code,
+                "runtime_principal_type": principal_type,
+                "runtime_principal_id": str(principal_id),
+                "runtime_principal_name": principal_name,
+            },
+        )
+        return
     record_denial(
         db,
         account_id=account_id,

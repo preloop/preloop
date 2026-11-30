@@ -237,10 +237,36 @@ esac
 # A person at a terminal gets one line per agent: the details are in the
 # review that `preloop agents onboard` opens. Unattended runs keep the full
 # listing they have always printed.
+# The HTTP endpoint stamps the origin into the script before download.
+installer_instance_url=''
+if [ -f "$HOME/.preloop/config.yaml" ] && [ -z "${PRELOOP_URL:-}" ]; then
+  # Read the active profile locally before running any authenticated command.
+  # A reinstall from another host must not redirect existing credentials.
+  PRELOOP_URL=$("$PRELOOP_BIN" accounts current | sed -n 's/^API URL: //p')
+  [ -n "$PRELOOP_URL" ] || exit 1
+fi
+PRELOOP_URL="${PRELOOP_URL:-$installer_instance_url}"
+export PRELOOP_URL
+if [ -n "$PRELOOP_URL" ] && [ ! -e "$HOME/.preloop/config.yaml" ]; then
+  # Validate the whole value, including any embedded newline, before using
+  # it as the single quoted value in the YAML file.
+  case "$PRELOOP_URL" in
+    *[!a-zA-Z0-9._~:/%\[\]-]*) echo "Invalid instance URL." >&2; exit 1 ;;
+  esac
+  if ! printf '%s\n' "$PRELOOP_URL" | LC_ALL=C grep -Eq '^https?://([[:alnum:]._-]+|\[[[:xdigit:]:]+\])(:[0-9]+)?(/[[:alnum:]._~/%-]*)?$'; then
+    echo "Expected an HTTP(S) instance URL without credentials or a query." >&2
+    exit 1
+  fi
+  mkdir -p "$HOME/.preloop"
+  seed=$(mktemp "$HOME/.preloop/.install-config.XXXXXX")
+  printf "api_url: '%s'\n" "$PRELOOP_URL" > "$seed"
+  ln "$seed" "$HOME/.preloop/config.yaml" 2>/dev/null || [ -f "$HOME/.preloop/config.yaml" ]
+  rm -f "$seed"
+fi
 interactive_setup=0
 # A terminal fd alone does not imply this process has a controlling tty.
 # Keep the probe in a subshell because a failed redirect on ':' can exit sh.
-if ! preloop_confirm_set && [ -t 0 ] && ( : < /dev/tty ) 2>/dev/null; then
+if ! preloop_confirm_set && ( : < /dev/tty ) 2>/dev/null; then
   interactive_setup=1
 fi
 discovered_agents=0
@@ -261,10 +287,11 @@ else
   echo "(Continuing - agent discovery is optional.)"
 fi
 
-# A piped installer may have a controlling terminal, but stdin is script
-# content, not consent. Finish after the read-only scan unless opted in.
+# Read answers only from the controlling terminal, never from script bytes.
 if [ "$interactive_setup" = "0" ] && ! preloop_confirm_set; then
-  echo "Onboarding skipped: no interactive terminal; run 'preloop agents onboard' from a terminal after 'preloop login'."
+  echo "Onboarding skipped: no interactive terminal. To continue, run:"
+  echo "  preloop login"
+  echo "  preloop agents onboard"
   exit 0
 fi
 
@@ -395,10 +422,7 @@ if [ -n "$auth_command" ]; then
     echo "Authentication encountered an error or was aborted."
   fi
 else
-  if [ "$target_url" = "$PRELOOP_CLOUD_URL" ]; then
-    echo "Skipped authentication. Run 'preloop login' or 'preloop signup' when you're ready."
-  else
-    echo "Skipped authentication. When you're ready, run:"
-    echo "  preloop login --url ${target_url}"
-  fi
+  echo "Skipped authentication. To continue, run:"
+  echo "  preloop login"
+  echo "  preloop agents onboard"
 fi

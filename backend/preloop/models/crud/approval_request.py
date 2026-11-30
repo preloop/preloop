@@ -797,6 +797,11 @@ async def get_replay_request_async(
     db: AsyncSession, *, request_id: UUID, account_id: str
 ) -> Optional[models.ApprovalRequest]:
     """Lock an account-owned replay with its comment policy eagerly loaded."""
+    from .account_halt import crud_account_halt
+
+    await db.run_sync(
+        lambda session: crud_account_halt.lock_account(session, account_id=account_id)
+    )
     result = await db.execute(
         select(models.ApprovalRequest)
         .where(
@@ -807,3 +812,43 @@ async def get_replay_request_async(
         .with_for_update()
     )
     return result.scalar_one_or_none()
+
+
+async def mark_caller_stopped(
+    db: AsyncSession, request_id: UUID
+) -> Optional[models.ApprovalRequest]:
+    """Record the end of a blocked MCP call independently of the human vote."""
+    request = await get_approval_request_for_update_async(db, request_id)
+    if request is None or request.tool_result is not None:
+        return None
+    request.rule_context = {
+        **(request.rule_context or {}),
+        "caller_stopped_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.commit()
+    await db.refresh(request)
+    return request
+
+
+async def previous_expired_mcp_request(
+    db: AsyncSession, request: models.ApprovalRequest, digest: str
+) -> Optional[UUID]:
+    """Find the last expired call with the same arguments, caller and tool route."""
+    row = models.ApprovalRequest
+    return await db.scalar(
+        select(row.id)
+        .where(
+            row.account_id == request.account_id,
+            row.runtime_session_id == request.runtime_session_id,
+            row.execution_id == request.execution_id,
+            row.managed_agent_id == request.managed_agent_id,
+            row.api_key_id == request.api_key_id,
+            row.tool_configuration_id == request.tool_configuration_id,
+            row.tool_name == request.tool_name,
+            row.server_name == request.server_name,
+            row.status == "expired",
+            row.rule_context["mcp_call_digest"].as_string() == digest,
+        )
+        .order_by(row.requested_at.desc(), row.id.desc())
+        .limit(1)
+    )

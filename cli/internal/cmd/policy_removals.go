@@ -14,7 +14,8 @@ import (
 // A tool entry replaces the tool's whole configuration, so an approval
 // workflow or condition the file does not repeat is removed (#2558).
 type policyRemoval struct {
-	Tool string
+	Configuration bool
+	Tool          string
 	// Workflow is the approval workflow that would be dropped, if any.
 	Workflow string
 	// Condition describes a condition that would be dropped, if any.
@@ -22,6 +23,9 @@ type policyRemoval struct {
 }
 
 func (r policyRemoval) String() string {
+	if r.Configuration {
+		return fmt.Sprintf("REMOVES configuration and rules for tool %s", r.Tool)
+	}
 	if r.Workflow != "" {
 		return fmt.Sprintf("REMOVES approval workflow %q from tool %s", r.Workflow, r.Tool)
 	}

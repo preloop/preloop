@@ -237,7 +237,7 @@ func TestMatchClaudeBashRule(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			input := map[string]interface{}{"command": tc.command}
-			if got := matchClaudePermissionRule(tc.rule, "Bash", input); got != tc.want {
+			if got := matchClaudePermissionRule(tc.rule, "Bash", input, true); got != tc.want {
 				t.Errorf("matchClaudePermissionRule(%q, Bash, %q) = %v, want %v",
 					tc.rule, tc.command, got, tc.want)
 			}
@@ -390,5 +390,21 @@ func TestLoadClaudePermissionPolicyMissingFileIsEmpty(t *testing.T) {
 	}
 	if len(policy.Allow) != 0 || len(policy.Deny) != 0 || len(policy.Ask) != 0 {
 		t.Errorf("expected empty policy, got %+v", policy)
+	}
+}
+
+func TestClaudeToolNameGlobScope(t *testing.T) {
+	for _, rule := range []string{"*", "B*", "mcp__*", "mcp__*__*", "mcp__docs__read(*)"} {
+		if evaluateClaudePermissionPolicy(claudePermissionPolicy{Allow: []string{rule}}, "", "mcp__docs__read", nil) == "allow" {
+			t.Errorf("unscoped allow %s", rule)
+		}
+	}
+	for _, tool := range []string{"mcp__catalog__v2__read", "mcp__catalogue__read"} {
+		if evaluateClaudePermissionPolicy(claudePermissionPolicy{Allow: []string{"mcp__catalog"}}, "", tool, nil) == "allow" {
+			t.Errorf("server allow widened to %s", tool)
+		}
+	}
+	if evaluateClaudePermissionPolicy(claudePermissionPolicy{Deny: []string{"B*"}}, "", "Bash", nil) != "deny" {
+		t.Error("deny glob was ignored")
 	}
 }

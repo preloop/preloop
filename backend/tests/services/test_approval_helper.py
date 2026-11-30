@@ -921,6 +921,7 @@ class TestRequireApprovalEdgeCases:
 class TestRequireApprovalProgressReporting:
     """Test progress reporting via Context."""
 
+    @pytest.mark.parametrize("explicit_context", [True, False])
     async def test_progress_report_on_initial_notification(
         self,
         tool_config,
@@ -928,6 +929,7 @@ class TestRequireApprovalProgressReporting:
         approval_request,
         approval_condition,
         mock_context,
+        explicit_context: bool,
     ):
         """Test that initial progress is reported via Context."""
         mock_db = create_mock_db_session()
@@ -965,6 +967,7 @@ class TestRequireApprovalProgressReporting:
         )
 
         with (
+            patch("fastmcp.server.dependencies.get_context", return_value=mock_context),
             patch(
                 "preloop.models.db.session.get_async_db_session",
                 return_value=mock_db,
@@ -983,12 +986,18 @@ class TestRequireApprovalProgressReporting:
                 tool_source="mcp",
                 account_id="account_123",
                 arguments={},
-                ctx=mock_context,
+                ctx=mock_context if explicit_context else None,
             )
 
         assert approved is True
         # Verify progress was reported at least twice (initial + completion)
         assert mock_context.report_progress.call_count >= 2
+        message = mock_context.report_progress.await_args_list[0].kwargs["message"]
+        assert (
+            message
+            == f"Waiting for approval in Preloop: http://test/console/approval/{approval_request.id}"
+        )
+        mock_context.session.send_progress_notification.assert_not_awaited()
 
     async def test_progress_report_error_handling(
         self,

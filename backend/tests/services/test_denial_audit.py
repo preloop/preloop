@@ -175,3 +175,93 @@ def test_rule_explanations_are_redacted_bounded_and_counted_separately(
     assert message.startswith("Writes outside the workspace are denied.")
     assert "synthetic-secret" not in message
     assert len(message) == 500
+
+
+def test_denied_shell_calls_are_individual_agent_events(
+    db_session: Session, test_user: models.User
+) -> None:
+    principal = uuid4()
+    for command in ("echo first", "echo second"):
+        write_denial(
+            db_session,
+            account_id=test_user.account_id,
+            principal_id=principal,
+            principal_type="managed_agent",
+            user_id=test_user.id,
+            action="agent_permission_denied",
+            target="Bash",
+            reason_code="permission_denied",
+            rule_message="Restricted command",
+            command=command,
+        )
+    rows = db_session.scalars(
+        select(models.AuditLog).where(
+            models.AuditLog.account_id == test_user.account_id,
+            models.AuditLog.action == "tool_call",
+        )
+    ).all()
+    assert {r.details["tool_args"]["command"] for r in rows} == {
+        "echo first",
+        "echo second",
+    }
+    assert all(
+        r.user_id == test_user.id
+        and r.details["runtime_principal_id"] == str(principal)
+        and r.details["rule_matched"] == "Restricted command"
+        for r in rows
+    )
+
+
+@pytest.mark.parametrize(
+    ("reason", "status"),
+    [
+        ("approval_pending", "pending_approval"),
+        ("approval_expired", "expired"),
+        ("approval_denied", "declined"),
+    ],
+)
+def test_shell_approval_outcome(
+    db_session: Session, test_user: models.User, reason: str, status: str
+) -> None:
+    """A refused native hook response may mean parked, expired or declined."""
+    write_denial(
+        db_session,
+        account_id=test_user.account_id,
+        principal_id=uuid4(),
+        principal_type="managed_agent",
+        action="agent_permission_denied",
+        target="Bash",
+        reason_code=reason,
+        command="echo example",
+    )
+    row = db_session.scalars(
+        select(models.AuditLog).where(
+            models.AuditLog.account_id == test_user.account_id,
+            models.AuditLog.action == "tool_call",
+        )
+    ).one()
+    assert row.status == status
+
+
+def test_denied_shell_command_preview_is_bounded(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Keep long redacted script bodies out of the audit row."""
+    write_denial(
+        db_session,
+        account_id=test_user.account_id,
+        principal_id=uuid4(),
+        principal_type="managed_agent",
+        action="agent_permission_denied",
+        target="Bash",
+        reason_code="permission_denied",
+        command="echo " * 1000,
+    )
+    row = db_session.scalars(
+        select(models.AuditLog).where(
+            models.AuditLog.account_id == test_user.account_id,
+            models.AuditLog.action == "tool_call",
+        )
+    ).one()
+    assert len(row.details["tool_args"]["command"]) <= 2000
+    assert row.details["tool_args"]["command"].endswith("…")

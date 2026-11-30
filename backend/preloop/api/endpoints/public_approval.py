@@ -81,6 +81,7 @@ class ApprovalRequestPublic(BaseModel):
     external_url: Optional[str] = None
     external_reference: Optional[str] = None
     external_handoff_state: Optional[str] = None
+    execution_notice: Optional[str] = None
     summary: Optional[str] = None
     status: str
     requested_at: str
@@ -141,6 +142,9 @@ def _to_public_request(
         tool_name=approval_request.tool_name,
         tool_args=redact_dict(tool_args),
         agent_reasoning=approval_request.agent_reasoning,
+        execution_notice=_text_or_none(
+            getattr(approval_request, "execution_notice", None)
+        ),
         summary=_text_or_none(getattr(approval_request, "summary", None)),
         rule_context=_public_rule_context(approval_request),
         is_question=bool(isinstance(tool_args, dict) and tool_args.get("is_question")),

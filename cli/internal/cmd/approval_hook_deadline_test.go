@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/preloop/preloop/cli/internal/config"
 	"github.com/preloop/preloop/cli/internal/testenv"
 )
 
@@ -174,19 +175,31 @@ func TestApprovalHookSystemMessageNamesApprover(t *testing.T) {
 	}
 }
 
-func TestClaudeApprovalHookEntryCarriesStatusMessage(t *testing.T) {
-	home := t.TempDir()
-	testenv.SetHome(t, home)
-	agent := AgentConfig{Name: "Claude Code", ConfigPath: filepath.Join(home, "config.json")}
-	if err := installApprovalHooks(agent, "http://127.0.0.1:1", "agt_synthetic", nil); err != nil {
-		t.Fatal(err)
-	}
-	path, _ := approvalHookConfigPath(permissionSourceClaudeCode)
-	doc := readJSONDoc(t, path)
-	entry := doc["hooks"].(map[string]interface{})["PreToolUse"].([]interface{})[0].(map[string]interface{})
-	inner := entry["hooks"].([]interface{})[0].(map[string]interface{})
-	if inner["statusMessage"] != "Waiting for Preloop approval" {
-		t.Errorf("statusMessage=%v", inner["statusMessage"])
+func TestApprovalHookEntriesCarryConsoleLink(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, baseURL, wantBase string
+		events                          []string
+	}{
+		{"Claude Code", permissionSourceClaudeCode, " https://example.com/ ", "https://example.com", []string{"PreToolUse"}},
+		{"Codex CLI", permissionSourceCodexCLI, "", config.DefaultAPIURL, []string{"PreToolUse", "PermissionRequest"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testenv.SetHome(t, home)
+			agent := AgentConfig{Name: tc.name, ConfigPath: filepath.Join(home, "config.json")}
+			if err := installApprovalHooks(agent, tc.baseURL, "agt_synthetic", nil); err != nil {
+				t.Fatal(err)
+			}
+			path, _ := approvalHookConfigPath(tc.source)
+			doc := readJSONDoc(t, path)
+			for _, event := range tc.events {
+				entry := doc["hooks"].(map[string]interface{})[event].([]interface{})[0].(map[string]interface{})
+				inner := entry["hooks"].([]interface{})[0].(map[string]interface{})
+				if inner["statusMessage"] != "Waiting for approval in Preloop: "+tc.wantBase+"/console/approvals" {
+					t.Errorf("%s statusMessage=%v", event, inner["statusMessage"])
+				}
+			}
+		})
 	}
 }
 

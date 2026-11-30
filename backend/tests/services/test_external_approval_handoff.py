@@ -384,6 +384,7 @@ async def test_async_status_replays_once_and_withholds_comments(
     status_server = initialize_mcp_with_tools()
     tool = await status_server.get_tool("get_approval_status")
     approval = models.ApprovalRequest(
+        tool_configuration_id=uuid4(),
         id=uuid4(),
         account_id=UUID(user_context.account_id),
         status="approved",

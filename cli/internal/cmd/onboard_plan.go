@@ -9,8 +9,10 @@ package cmd
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/api"
@@ -235,6 +237,7 @@ func disclosureShortText(item disclosure) string {
 // once, before the confirmation, and apply reads it instead of resolving
 // the model, the credential or the writability again.
 type enrollmentPlanState struct {
+	controlUnavailable    string
 	orgPolicy             *claudeOrgPolicy
 	client                *api.Client
 	baseURL               string
@@ -275,11 +278,8 @@ func planManagedEnrollment(
 	// Local prerequisites fail before the first prompt, in --dry-run too.
 	var controlUnavailable string
 	if err := preflightLocalAgentPrerequisites(agent, opts); err != nil {
-		if !opts.NoModelRouting {
-			return nil, err
-		}
 		opts.NoAgentControl = true
-		controlUnavailable = "Remote steering and stopping need Node.js 20 or later."
+		controlUnavailable = err.Error()
 	}
 	if shouldPromptForEnrollmentName(opts) {
 		agent, err = prepareAgentForEnrollment(input, output, agent, false)
@@ -499,6 +499,7 @@ func planManagedEnrollment(
 	}
 
 	state := &enrollmentPlanState{
+		controlUnavailable:    controlUnavailable,
 		client:                client,
 		baseURL:               baseURL,
 		agent:                 agent,
@@ -692,9 +693,18 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 		plan.ManualFile = "requested with --manual"
 	}
 	if state.blocked != nil {
-		plan.Blocked = state.blocked.Error()
+		plan.Blocked = onboardingPlanReason(state.blocked)
 	}
 	return plan
+}
+
+// onboardingPlanReason keeps filesystem diagnostics out of the review.
+func onboardingPlanReason(err error) string {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return "the local configuration could not be accessed"
+	}
+	return firstErrorLine(err)
 }
 
 // planOnboarding works out the plan for every agent given. It reads local
@@ -712,7 +722,7 @@ func planOnboarding(
 	for _, agent := range agents {
 		state, err := planManagedEnrollment(client, baseURL, normalizeDiscoveredAgent(agent), opts, input, output)
 		if err != nil {
-			plan.Skipped = append(plan.Skipped, skippedAgent{Name: resolveAgentDisplayName(agent), Reason: firstErrorLine(err)})
+			plan.Skipped = append(plan.Skipped, skippedAgent{Name: resolveAgentDisplayName(agent), Reason: onboardingPlanReason(err)})
 			continue
 		}
 		plan.Agents = append(plan.Agents, describeEnrollmentPlan(state))

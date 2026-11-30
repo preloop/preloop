@@ -333,6 +333,10 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 		return err
 	}
 
+	// The host renders this while the command is still running. Its hook
+	// configuration is static, so link to the signed-in pending list.
+	waitMessage := "Waiting for approval in Preloop: " + approvalHookBaseURL(baseURL) + "/console/approvals"
+
 	switch source {
 	case permissionSourceDevinCLI:
 		for _, event := range []string{"PreToolUse", "PermissionRequest"} {
@@ -348,7 +352,7 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 	case permissionSourceClaudeCode:
 		// statusMessage replaces Claude Code's "running PreToolUse hook"
 		// spinner text while an approval is held.
-		if err := upsertNestedCommandHookWithStatus(configPath, "PreToolUse", "*", command, hostTimeoutSeconds, claudeApprovalHookStatusMessage); err != nil {
+		if err := upsertNestedCommandHookWithStatus(configPath, "PreToolUse", "*", command, hostTimeoutSeconds, waitMessage); err != nil {
 			return err
 		}
 		// Lineage and the spawn-time id handoff (#1045): SessionStart
@@ -390,10 +394,10 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 		}
 		// Independent gates: central rules before execution, then remote
 		// handling of any permission prompt Codex's own policy still requires.
-		if err := upsertNestedCommandHook(configPath, "PreToolUse", "*", command+" --hook-event PreToolUse", hostTimeoutSeconds); err != nil {
+		if err := upsertNestedCommandHookWithStatus(configPath, "PreToolUse", "*", command+" --hook-event PreToolUse", hostTimeoutSeconds, waitMessage); err != nil {
 			return err
 		}
-		if err := upsertNestedCommandHook(configPath, "PermissionRequest", "*", command, hostTimeoutSeconds); err != nil {
+		if err := upsertNestedCommandHookWithStatus(configPath, "PermissionRequest", "*", command, hostTimeoutSeconds, waitMessage); err != nil {
 			return err
 		}
 	case permissionSourceCursor:
@@ -923,6 +927,13 @@ func setPermissionHookCredentialStoreTranscript(agent AgentConfig, storeTranscri
 	return nil
 }
 
+func approvalHookBaseURL(baseURL string) string {
+	if trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/"); trimmed != "" {
+		return trimmed
+	}
+	return config.DefaultAPIURL
+}
+
 func writePermissionHookCredential(
 	agent AgentConfig,
 	source, baseURL, token string,
@@ -937,10 +948,6 @@ func writePermissionHookCredential(
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("failed to create permission hook directory: %w", err)
 	}
-	resolvedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if resolvedBase == "" {
-		resolvedBase = config.DefaultAPIURL
-	}
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = defaultApprovalHookTimeoutSeconds
 	}
@@ -952,7 +959,7 @@ func writePermissionHookCredential(
 	// request — no hook-side widening. Users can flip the flag by hand.
 	safeReadAutoAllow := source == permissionSourceCursor
 	cred := permissionHookCredential{
-		BaseURL:           resolvedBase,
+		BaseURL:           approvalHookBaseURL(baseURL),
 		Token:             token,
 		Source:            source,
 		RuntimePrincipal:  runtimePrincipalIDForAgent(agent),
@@ -991,10 +998,6 @@ func removePermissionHookCredential(agent AgentConfig) error {
 func upsertNestedCommandHook(path, eventKey, matcher, command string, timeoutSeconds int) error {
 	return upsertNestedCommandHookWithStatus(path, eventKey, matcher, command, timeoutSeconds, "")
 }
-
-// claudeApprovalHookStatusMessage is the spinner text Claude Code shows while
-// the approval hook runs.
-const claudeApprovalHookStatusMessage = "Waiting for Preloop approval"
 
 // upsertNestedCommandHookWithStatus is upsertNestedCommandHook with an
 // optional statusMessage, which Claude Code shows while the hook runs.

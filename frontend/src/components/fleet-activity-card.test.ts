@@ -153,10 +153,10 @@ describe('fleetHistoryHref', () => {
     const query = params(
       fleetHistoryHref('errors', window, {
         ...FLEET_DEFINITION,
-        error_statuses: ['failed'],
+        error_statuses: ['failed', 'expired'],
       })
     );
-    expect(query.getAll('outcome')).to.deep.equal(['failed']);
+    expect(query.getAll('outcome')).to.deep.equal(['failed', 'expired']);
   });
 });
 
@@ -189,6 +189,9 @@ describe('matchesFeedFilter', () => {
     });
     expect(matchesFeedFilter(failed, 'errors')).to.equal(true);
     expect(matchesFeedFilter(blocked, 'errors')).to.equal(true);
+    expect(
+      matchesFeedFilter(tool({ foldKey: 'tool:expired:a:read_file' }), 'errors')
+    ).to.equal(true);
     expect(matchesFeedFilter(work, 'errors')).to.equal(false);
     expect(matchesFeedFilter(work, 'work')).to.equal(true);
     expect(matchesFeedFilter(failed, 'work')).to.equal(false);

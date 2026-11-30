@@ -284,6 +284,7 @@ export function feedCategory(event: FeedEvent): FeedCategory {
   if (
     event.tone === 'danger' ||
     event.foldKey?.startsWith('tool:deny:') ||
+    event.foldKey?.startsWith('tool:expired:') ||
     type === 'policy_deny' ||
     type === 'budget_limit_reached' ||
     type === 'approval_denied'
@@ -725,12 +726,28 @@ export function feedEventFromAuditGroup(
       }
       // The audit writes a refused call as ``declined`` and its policy
       // decision as ``deny``; both are the call being blocked.
-      if (normalized === 'deny' || normalized === 'declined') {
+      if (['deny', 'denied', 'declined', 'refused'].includes(normalized)) {
         return {
           ...shape,
           tone: 'warning',
           text: `${who} was blocked from ${tool}`,
           foldKey: `tool:deny:${caller || ''}:${tool}`,
+        };
+      }
+      if (normalized === 'approved' && event.status === 'pending_approval') {
+        return {
+          ...shape,
+          tone: 'neutral',
+          text: `${who} received approval for ${tool}`,
+          foldKey: `tool:approved:${caller || ''}:${tool}`,
+        };
+      }
+      if (['cancelled', 'expired', 'timed_out'].includes(normalized)) {
+        return {
+          ...shape,
+          tone: 'warning',
+          text: `${who}’s call to ${tool} ${humaniseAction(normalized).toLowerCase()}`,
+          foldKey: `tool:${normalized}:${caller || ''}:${tool}`,
         };
       }
       if (TOOL_FAILED_OUTCOMES.has(normalized)) {

@@ -954,10 +954,26 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                 .offset(0)
                 .exists()
             )
+            # Native calls carry the approval id themselves, even when the
+            # lifecycle has no MCP correlation id. Probe the approval index.
+            native_parent = aliased(AuditLog)
+            has_native_parent = (
+                db.query(native_parent.id)
+                .filter(
+                    native_parent.account_id == account_id_str,
+                    native_parent.action == "tool_call",
+                    native_parent.details["correlation_id"].astext.isnot(None),
+                    native_parent.details["approval_id"].astext
+                    == AuditLog.details["approval_id"].astext,
+                )
+                .offset(0)
+                .exists()
+            )
             orphan_condition = and_(
                 AuditLog.action.in_(GROUP_CHILD_ACTIONS),
                 ~has_direct_parent,
                 ~has_approval_parent,
+                ~has_native_parent,
             )
             count_conditions = [
                 AuditLog.action.in_(PRIMARY_ACTIONS),
@@ -1038,11 +1054,15 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
 
         # Step 2: Collect correlation_ids from primary tool_call events
         correlation_ids = set()
+        approval_chains: dict[str, set[str]] = {}
         for event in primary_events:
             if event.action in _GROUP_ANCHOR_ACTIONS and event.details:
                 cid = event.details.get("correlation_id")
                 if cid:
                     correlation_ids.add(cid)
+                    aid = event.details.get("approval_id")
+                    if aid:
+                        approval_chains.setdefault(aid, set()).add(cid)
 
         # Step 3: Fetch sub-events correlated by correlation_id
         sub_events_map: Dict[str, List[_GroupingRow]] = {}
@@ -1083,16 +1103,19 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             # share the same approval_id but lack correlation_id.
             # Collect approval_ids from the direct subs, then fetch any
             # additional approval events that match.
-            approval_id_to_cid: Dict[str, str] = {}
-            seen_sub_ids = {sub.id for sub in direct_subs}
+            direct_members = {
+                (sub.id, sub.details.get("correlation_id"))
+                for sub in direct_subs
+                if sub.details
+            }
             for sub in direct_subs:
                 if sub.action == "approval_created" and sub.details:
                     aid = sub.details.get("approval_id")
                     cid = sub.details.get("correlation_id")
                     if aid and cid:
-                        approval_id_to_cid[aid] = cid
+                        approval_chains.setdefault(aid, set()).add(cid)
 
-            if approval_id_to_cid:
+            if approval_chains:
                 # The same shape as the direct sub-events, for the same
                 # reason: only the approval-id probe in SQL.
                 chained_subs = sorted(
@@ -1102,24 +1125,20 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                             db.query(AuditLog).filter(
                                 AuditLog.account_id == account_id_str,
                                 AuditLog.details["approval_id"].astext.in_(
-                                    list(approval_id_to_cid.keys())
+                                    list(approval_chains)
                                 ),
                             )
                         )
                         if sub.action in GROUP_CHILD_ACTIONS
-                        # approval_created was fetched with the direct subs.
-                        and sub.action != "approval_created"
                     ),
                     key=lambda sub: sub.timestamp,
                 )
 
                 for sub in chained_subs:
-                    if sub.id in seen_sub_ids:
-                        continue
                     aid = sub.details.get("approval_id") if sub.details else None
-                    if aid and aid in approval_id_to_cid:
-                        cid = approval_id_to_cid[aid]
-                        sub_events_map.setdefault(cid, []).append(sub)
+                    for cid in approval_chains.get(aid, ()):
+                        if (sub.id, cid) not in direct_members:
+                            sub_events_map.setdefault(cid, []).append(sub)
 
             # Sort each group's sub-events by timestamp
             for cid in sub_events_map:
@@ -1173,8 +1192,10 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                 # the "allow" that let it run: the decision is still in the
                 # chain (and matched by an "allow" filter), but the row has to
                 # say what happened. Otherwise a failure reads "allow".
-                if event.action == "tool_call" and event.status in (
-                    _FAILED_TOOL_CALL_STATUSES
+                if event.action == "tool_call" and (
+                    event.status in _FAILED_TOOL_CALL_STATUSES
+                    or event.status == "cancelled"
+                    or (outcome == "allow" and event.status in ("denied", "declined"))
                 ):
                     outcome = event.status
 

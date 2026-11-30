@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud import crud_audit_log, crud_account, crud_user
 from preloop.models.crud.audit_log import _narrow_audit_rows
 from preloop.models.models.audit_log import AuditLog
@@ -946,20 +947,23 @@ class TestGroupedStandalonePolicyDecisions:
         assert [g["correlation_id"] for g in groups] == ["c-x"]
         assert groups[0]["outcome"] == "deny"
 
-    def test_failed_call_after_allow_shows_failed(
-        self, db_session: Session, test_account
-    ):
-        # A call the policy allowed and that then failed used to read "allow"
-        # while an outcome=failed filter matched it: the Overview listed
-        # "tool call / update_pull_request / allow" as an exception.
-        self._log(db_session, test_account, "tool_call", "update_pr", "c-f", "failed")
+    @pytest.mark.parametrize(
+        "final_status", ["failed", "denied", "declined", "cancelled"]
+    )
+    def test_unsuccessful_call_after_allow_shows_final_status(
+        self, db_session: Session, test_account: models.Account, final_status: str
+    ) -> None:
+        """Both filters find one call with its actual outcome."""
+        self._log(
+            db_session, test_account, "tool_call", "update_pr", "c-f", final_status
+        )
         self._log(db_session, test_account, "policy_allow", "update_pr", "c-f", "allow")
-        for outcome in ("failed", "allow"):
+        for outcome in (final_status, "allow"):
             groups, _ = crud_audit_log.get_grouped_by_correlation(
                 db_session, account_id=test_account.id, outcome_filter=[outcome]
             )
             assert [g["correlation_id"] for g in groups] == ["c-f"]
-            assert groups[0]["outcome"] == "failed"
+            assert groups[0]["outcome"] == final_status
 
     def test_outcome_match_any_is_an_or(
         self, db_session: Session, test_account, events

@@ -184,6 +184,13 @@ func preflightClaudeAgentControlNode(agent AgentConfig) error {
 	}
 	const rerun = "then rerun `preloop agents onboard \"Claude Code\"`"
 	if found := findAgentControlNodeOffPath(); found != "" {
+		// An installed, current package runs as an absolute JS entry and
+		// does not need an npm installer with a PATH-based node shebang.
+		spec := claudeAgentControlSidecarSpec()
+		current, err := managedRuntimePackage(spec.Command, spec.PackageName)
+		if err == nil && current.version != "" && !newerPlugin(runtimePins[spec.PackageName], current.version) {
+			return nil
+		}
 		return fmt.Errorf("Claude Code Agent Control requires Node.js 20 or newer on PATH. A supported Node.js is installed at %s but is not on PATH. Run `export PATH=\"%s:$PATH\"` in this shell, verify `node --version`, %s", found, filepath.Dir(found), rerun)
 	}
 	repair := "Install Node.js 20 or newer from https://nodejs.org and add its bin directory to PATH"
@@ -380,6 +387,21 @@ func startAgentControlSidecarProcess(spec agentControlSidecarSpec) error {
 	return nil
 }
 
+// Resolve an absolute interpreter for direct JS entry points. npm and env-node
+// launchers still need a working node on PATH.
+func sidecarNodeExecutable(spec agentControlSidecarSpec) (string, error) {
+	if spec.Command != "claude" {
+		return resolveRuntimeExecutable("node")
+	}
+	if node, err := lookupAgentControlNode("node"); err == nil && agentControlNodeSupported(node) {
+		return node, nil
+	}
+	if node := findAgentControlNodeOffPath(); node != "" {
+		return node, nil
+	}
+	return "", fmt.Errorf("live console control needs Node.js 20 or later")
+}
+
 func resolveAgentControlSidecarInvocation(spec agentControlSidecarSpec) (claudeSidecarInvocation, error) {
 	pkg, err := managedRuntimePackage(spec.Command, spec.PackageName)
 	if err != nil {
@@ -392,11 +414,11 @@ func resolveAgentControlSidecarInvocation(spec agentControlSidecarSpec) (claudeS
 		if _, err := os.Stat(pinned); err != nil {
 			return claudeSidecarInvocation{}, fmt.Errorf("service plugin entry missing: run preloop update")
 		}
-		node, err := resolveRuntimeExecutable("node")
+		node, err := sidecarNodeExecutable(spec)
 		return claudeSidecarInvocation{bin: node, args: []string{pinned}}, err
 	}
 	if pkg.version != "" {
-		node, err := resolveRuntimeExecutable("node")
+		node, err := sidecarNodeExecutable(spec)
 		if err != nil {
 			return claudeSidecarInvocation{}, err
 		}
@@ -410,7 +432,7 @@ func resolveAgentControlSidecarInvocation(spec agentControlSidecarSpec) (claudeS
 		return claudeSidecarInvocation{}, err
 	}
 	if found {
-		node, nodeErr := resolveRuntimeExecutable("node")
+		node, nodeErr := sidecarNodeExecutable(spec)
 		if nodeErr != nil {
 			return claudeSidecarInvocation{}, fmt.Errorf(
 				"found the %s sidecar at %s but node was not found on %s",

@@ -939,15 +939,24 @@
                 if (!response.ok) {
                     throw new Error('Failed to load approval request');
                 }
-                approvalData = await response.json();
-                displayApproval();
+                const latest = await response.json();
+                if (approvalData && approvalData.status !== 'pending' && latest.status === 'pending') return;
+                const changed = !approvalData || latest.status !== approvalData.status ||
+                    latest.external_handoff_state !== approvalData.external_handoff_state ||
+                    latest.external_url !== approvalData.external_url;
+                approvalData = latest;
+                if (changed) displayApproval();
+                else document.getElementById('status').textContent = latest.execution_notice || latest.status;
                 clearTimeout(handoffPoll);
-                if (approvalData.status === 'pending' &&
-                    ['waiting', 'notify'].includes(approvalData.external_handoff_state)) {
-                    handoffPoll = setTimeout(loadApproval, 3000);
+                if (approvalData.status === 'pending') {
+                    handoffPoll = setTimeout(loadApproval, 10000);
                 }
             } catch (error) {
-                showError(error.message);
+                if (approvalData?.status === 'pending') {
+                    handoffPoll = setTimeout(loadApproval, 15000);
+                } else if (!approvalData) {
+                    showError(error.message);
+                }
             }
         }
 
@@ -957,7 +966,7 @@
 
             // Set status
             const statusEl = document.getElementById('status');
-            statusEl.textContent = approvalData.status;
+            statusEl.textContent = approvalData.execution_notice || approvalData.status;
             statusEl.className = `status-badge status-${approvalData.status}`;
 
             // Set tool info
@@ -1024,7 +1033,7 @@
                 showResult(
                     approvalData.status === 'approved' ? 'success' : 'warning',
                     `Request ${approvalData.status}`,
-                    resolvedMessages[approvalData.status] || `This approval request has already been ${approvalData.status}.`
+                    approvalData.execution_notice || resolvedMessages[approvalData.status] || `This approval request has already been ${approvalData.status}.`
                 );
             }
         }
@@ -1532,21 +1541,9 @@
                     throw new Error(typeof detail === 'string' ? detail : 'Failed to submit decision');
                 }
 
-                const result = await response.json();
-                showResult(
-                    action === 'approve' ? 'success' : 'warning',
-                    `Request ${action}d`,
-                    `The tool execution has been ${action}d successfully.`
-                );
-                document.getElementById('actions').style.display = 'none';
-                document.getElementById('comment-section').style.display = 'none';
-                document.getElementById('answer-form').style.display = 'none';
-
-                // Update status
-                approvalData.status = result.status;
-                if (Array.isArray(result.history)) {
-                    approvalData.history = result.history;
-                }
+                approvalData = await response.json();
+                if (approvalData.status !== 'pending') clearTimeout(handoffPoll);
+                else showResult('success', 'Vote recorded', 'The request is waiting for additional decisions.');
                 displayApproval();
             } catch (error) {
                 showError(error.message);

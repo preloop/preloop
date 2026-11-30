@@ -2,9 +2,11 @@
 
 import asyncio
 import concurrent.futures
+import hashlib
+import hmac
 import json
-import uuid
 import logging
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List, Set
@@ -635,9 +637,12 @@ class ApprovalService:
             # Prepare update message (redact tool_args for broadcast/display)
             update_data = {
                 "type": f"approval_{event_type}",
+                "execution_notice": approval_request.execution_notice,
                 "approval_request_id": str(approval_request.id),
                 "account_id": str(approval_request.account_id),
-                "tool_configuration_id": str(approval_request.tool_configuration_id),
+                "tool_configuration_id": str(approval_request.tool_configuration_id)
+                if approval_request.tool_configuration_id
+                else None,
                 "approval_workflow_id": str(approval_request.approval_workflow_id),
                 "execution_id": approval_request.execution_id,
                 "tool_name": approval_request.tool_name,
@@ -901,6 +906,35 @@ class ApprovalService:
             expires_at=expires_at,
         )
 
+        if (rule_context or {}).get("mcp_execution"):
+            from preloop.models.crud.approval_request import (
+                previous_expired_mcp_request,
+            )
+
+            from preloop.config import settings
+
+            canonical = json.dumps(
+                [str(account_id), tool_args],
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+            digest = hmac.new(
+                settings.security.secret_key.encode(),
+                b"mcp-approval-call\0" + canonical.encode(),
+                hashlib.sha256,
+            ).hexdigest()
+            rule_context = {**(rule_context or {}), "mcp_call_digest": digest}
+            approval_request.rule_context = rule_context
+            previous = await previous_expired_mcp_request(
+                self.db, approval_request, digest
+            )
+            if previous:
+                rule_context = {
+                    **rule_context,
+                    "previous_expired_request_id": str(previous),
+                }
+                approval_request.rule_context = rule_context
         self.db.add(approval_request)
         if registry_entry_id is not None:
             from preloop.models.crud.tool_registry import attach_approval
@@ -1259,6 +1293,12 @@ class ApprovalService:
                 approval_request.status,
             )
             return approval_request
+        return await self.expire_if_overdue(approval_request)
+
+    async def expire_if_overdue(
+        self, approval_request: ApprovalRequest
+    ) -> Optional[ApprovalRequest]:
+        """Expire a locked pending request unless the account has frozen deadlines."""
         if (
             approval_request.expires_at
             and datetime.utcnow() > approval_request.expires_at
@@ -1282,10 +1322,7 @@ class ApprovalService:
                 approval_request_id=approval_request.id,
                 account_id=approval_request.account_id,
                 event_type="expired",
-                detail=(
-                    "Expired: no response within the approval window "
-                    "(detected on a late decision attempt)"
-                ),
+                detail="Expired: no response within the approval window",
             )
             update = ApprovalRequestUpdate(
                 status="expired", resolved_at=datetime.utcnow()
@@ -4307,7 +4344,7 @@ class ApprovalService:
                             approval_request_id=approval_request.id,
                             account_id=approval_request.account_id,
                             event_type="expired",
-                            detail=("Expired: no response within the approval window"),
+                            detail="Expired: no response within the approval window",
                         )
                         expired_request = await poll_service.update_approval_request(
                             request_id,

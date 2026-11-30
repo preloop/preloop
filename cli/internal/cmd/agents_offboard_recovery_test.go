@@ -432,7 +432,7 @@ func TestExecuteOffboardUnmatchedSubscriptionAgentKeepsLocalPath(t *testing.T) {
 
 func TestExecuteOffboardClaudeApprovalFailureContinues(t *testing.T) {
 	f := newOffboardRecoveryFixture(t, "claude")
-	stubClaudeBinary(t)
+	t.Setenv("PATH", t.TempDir())
 	backup := "{\"model\":\"original\"}\n"
 	if err := os.WriteFile(filepath.Join(f.home, "backup.toml"), []byte(backup), 0600); err != nil {
 		t.Fatal(err)

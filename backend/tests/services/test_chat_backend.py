@@ -22,6 +22,8 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import create_access_token
@@ -115,6 +117,15 @@ def real_app(fixture_db, monkeypatch):
         with Session(fixture_db.engine) as db:
             yield db
 
+    # Approval routes open their async sessions inside the handler. Use the
+    # fixture database there too; pytest gives each async test its own loop.
+    async_engine = create_async_engine(
+        fixture_db.engine.url.set(drivername="postgresql+asyncpg"), poolclass=NullPool
+    )
+    monkeypatch.setattr(
+        "preloop.models.db.session._async_session_factory",
+        async_sessionmaker(async_engine, expire_on_commit=False),
+    )
     app.dependency_overrides[get_db_session] = session_override
     # flows uses the legacy get_db alias, which may be a separate function.
     from preloop.api.endpoints.flows import get_db

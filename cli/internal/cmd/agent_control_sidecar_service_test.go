@@ -86,7 +86,7 @@ func TestSidecarServicePathPutsNodeFirstAndDedupes(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	node := filepath.Join(binDir, "node")
-	if err := os.WriteFile(node, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(node, []byte("#!/bin/sh\necho v22.0.0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)

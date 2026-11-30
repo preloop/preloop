@@ -572,6 +572,8 @@ async def apply_native_access_rules(
         },
         account_id,
         record_denials=False,
+        record_unmatched_allow=record_unapplied_approval_as_allow
+        and (mcp_identity is None or mcp_identity[0] != "preloop"),
         tool_configuration_id=config.id if config is not None else None,
         tool_source=tool_source,
         native_check_tool_source=(
@@ -784,6 +786,16 @@ async def request_agent_permission(
                 return (action, reason, None, False)
             if action == "require_approval":
                 matched_require = (reason, rule_wf_id, rule_ctx)
+
+        if source == "claude_code" and tool_name == "ToolSearch":
+            if matched_require is not None:
+                return (
+                    "deny",
+                    "Policy requires approval for tool discovery",
+                    None,
+                    False,
+                )
+            return ("allow", "Tool discovery", None, False)
 
         # Pre-tool hooks run before the host decides whether it will prompt.
         # Clear only the central veto when no rule matched; the adapter must

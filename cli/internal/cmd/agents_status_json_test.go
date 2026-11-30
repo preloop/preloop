@@ -252,3 +252,14 @@ func assertNoStatusSecretKeys(t *testing.T, value interface{}) {
 		}
 	}
 }
+
+func TestGovernanceOnlyStatusOmitsStaleModel(t *testing.T) {
+	remote := &managedAgentDetailResponse{}
+	remote.Agent.LatestModelAlias = "old-model"
+	remote.Agent.ModelGatewayConfigured = true
+	local := &localEnrollmentState{ModelRoutingDisabled: true}
+	status := safeStatusJSON(AgentConfig{}, local, remote, []aiModelResponse{{Name: "old-model"}}, nil)
+	if len(status.Models) != 0 || status.RemoteState.Agent.LatestModelAlias != "" {
+		t.Fatal("governance-only status included stale model data")
+	}
+}
