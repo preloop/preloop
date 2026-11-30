@@ -315,6 +315,9 @@ def test_token_path_wins_over_a_body_action(
         ("legacy_new_login", 200),
         ("legacy_key", 403),
         ("legacy_new_key", 200),
+        ("system_session", 200),
+        ("old_writer_session", 200),
+        ("old_writer_requesting_key", 403),
     ],
 )
 def test_decision_credential(
@@ -341,6 +344,7 @@ def test_decision_credential(
             "requester": ["decide_approvals"],
             "decision": ["decide_approvals"],
             "legacy_key": ["decide_approvals"],
+            "old_writer_requesting_key": ["decide_approvals"],
             "legacy_new_key": ["decide_approvals"],
             "mcp": ["mcp:read", "mcp:write"],
         }.get(credential, []),
@@ -353,6 +357,14 @@ def test_decision_credential(
             row.requester_session_digest = hashlib.sha256(token.encode()).hexdigest()
         else:
             row.api_key_id = key.id
+    if credential == "system_session":
+        assert row.requester_session_digest is None
+        token = create_access_token({"sub": str(test_user.id)})
+    if credential.startswith("old_writer_"):
+        row.requester_session_digest = models.ApprovalRequest.UNKNOWN_LEGACY_REQUESTER
+        row.api_key_id = key.id
+        if credential == "old_writer_session":
+            token = create_access_token({"sub": str(test_user.id)})
     if credential.startswith("legacy_"):
         row.requester_session_digest = "unknown-before-upgrade"
         yesterday = datetime.now(UTC) - timedelta(days=1)
@@ -401,3 +413,36 @@ def test_decision_credential(
             .one()
         )
         assert audit.user_id == test_user.id
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_legacy_request_from_paired_chat(
+    db_session: Session,
+    test_user: models.User,
+    service: AsyncMock,
+    bound: bool,
+) -> None:
+    """Only a signed chat action for this route qualifies on a legacy request."""
+    row = _pending(db_session, test_user)
+    row.requester_session_digest = models.ApprovalRequest.UNKNOWN_LEGACY_REQUESTER
+    path = f"/api/v1/approval-requests/{row.id}/decide"
+    token = create_access_token(
+        {
+            "sub": str(test_user.id),
+            "purpose": "channel_action",
+            "channel_method": "POST",
+            "channel_path": path if bound else path.replace("/decide", "/approve"),
+        },
+        auth_context={"amr": ["chat"], "auth_account_id": str(test_user.account_id)},
+    )
+    app = FastAPI()
+    app.include_router(approval_requests.router, prefix="/api/v1")
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    service.get_approval_request.return_value = row
+    service.approve_request.side_effect = lambda *a, **k: _row_as(row, "approved")
+    with TestClient(app) as api:
+        response = api.post(
+            path, headers={"Authorization": f"Bearer {token}"}, json={"approved": True}
+        )
+    assert response.status_code == (200 if bound else 401), response.text
+    assert service.approve_request.await_count == int(bound)

@@ -14,6 +14,7 @@ from sqlalchemy import (
     Enum as SQLEnum,
     Index,
     inspect,
+    null,
     text,
     false as sa_false,
 )
@@ -181,7 +182,12 @@ class ApprovalRequest(Base):
     )
 
     requester_session_digest: Mapped[Optional[str]] = mapped_column(
-        String(64), nullable=True
+        # Current writers send the credential or NULL for a system request.
+        # The database default identifies rows written by older versions.
+        String(64).evaluates_none(),
+        nullable=True,
+        default=null(),
+        server_default=UNKNOWN_LEGACY_REQUESTER,
     )
 
     tool_name: Mapped[str] = mapped_column(

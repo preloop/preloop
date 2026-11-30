@@ -21,11 +21,12 @@ def upgrade() -> None:
         ),
     )
     op.add_column(
-        "approval_request", sa.Column("requester_session_digest", sa.String(64))
-    )
-    op.execute(
-        "UPDATE approval_request SET requester_session_digest = 'unknown-before-upgrade' "
-        "WHERE api_key_id IS NULL AND status = 'pending'"
+        "approval_request",
+        sa.Column(
+            "requester_session_digest",
+            sa.String(64),
+            server_default="unknown-before-upgrade",
+        ),
     )
 
 

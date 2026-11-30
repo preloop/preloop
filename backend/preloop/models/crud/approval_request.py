@@ -94,8 +94,11 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 self.model.id.in_(ids),
                 or_(
                     credential,
-                    self.model.requester_session_digest
-                    == self.model.UNKNOWN_LEGACY_REQUESTER,
+                    and_(
+                        self.model.api_key_id.is_(None),
+                        self.model.requester_session_digest
+                        == self.model.UNKNOWN_LEGACY_REQUESTER,
+                    ),
                 ),
             )
             .all()

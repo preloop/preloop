@@ -122,7 +122,8 @@ def require_decision_credential(
     if key is not None:
         require_decision_key_scope(db, key, resource_id=str(approval.id))
     if (
-        approval.requester_session_digest
+        approval.api_key_id is None
+        and approval.requester_session_digest
         == models.ApprovalRequest.UNKNOWN_LEGACY_REQUESTER
     ):
         # Original sign-in time survives refresh. A paired chat action is bound
