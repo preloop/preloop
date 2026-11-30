@@ -299,24 +299,23 @@ describe('Heavy console list defaults at 1440x900', () => {
     await waitUntil(() => !(el as any).loading);
     expect(await measure(el)).to.be.at.most(VIEWPORT.height * MAX_VIEWPORTS);
     const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+    // A server is never split across pages: a long one lists its first
+    // tools and says how many there are, with one click to see the rest.
     expect(
       editor.shadowRoot!.querySelectorAll('tool-list-item').length
-    ).to.equal(10);
-    const pager =
-      editor.shadowRoot!.querySelector<TablePagination>('table-pagination')!;
-    pager.dispatchEvent(
-      new CustomEvent('page-change', { detail: { pageIndex: 19 } })
+    ).to.equal(25);
+    const more = editor.shadowRoot!.querySelector(
+      '[data-testid="show-all-tools"]'
+    )!;
+    expect(more.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'Showing 25 of 200 tools'
     );
+    (more.querySelector('sl-button') as HTMLElement).click();
     await (editor as LitElement).updateComplete;
+    const items = editor.shadowRoot!.querySelectorAll('tool-list-item');
+    expect(items.length).to.equal(200);
     expect(
-      editor.shadowRoot!.querySelectorAll('tool-list-item').length
-    ).to.equal(10);
-    expect(
-      (
-        editor.shadowRoot!.querySelectorAll(
-          'tool-list-item'
-        )[9] as HTMLElement & { tool: { name: string } }
-      ).tool.name
+      (items[199] as HTMLElement & { tool: { name: string } }).tool.name
     ).to.equal('example_tool_199');
   });
   it('keeps Plan comparison available on request', async () => {

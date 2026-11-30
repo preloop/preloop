@@ -56,6 +56,9 @@ interface ToolGroup {
   collapsed: boolean;
 }
 
+/** Tools listed under one server before "Show all". */
+const GROUP_TOOL_LIMIT = 25;
+
 @customElement('tools-editor-component')
 export class ToolsEditorComponent extends LitElement {
   @property({ type: Array }) tools: ToolWithRules[] = [];
@@ -90,6 +93,8 @@ export class ToolsEditorComponent extends LitElement {
   @property({ type: Number }) pageSize = 0;
   /** A search or filter is active: servers with no match are left out. */
   @property({ type: Boolean }) filtered = false;
+  /** Servers whose long tool list the user asked to see in full. */
+  @state() private showAllGroups: Set<string> = new Set();
   @state() private pageIndex = 0;
   private pageCatalogKey = '';
 
@@ -238,6 +243,15 @@ export class ToolsEditorComponent extends LitElement {
     .section-line {
       flex: 1;
     }
+    .show-all {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 1rem;
+      font-size: var(--console-text-meta, 13px);
+      color: var(--console-meta-color, var(--sl-color-neutral-600));
+    }
+
     .tool-list {
       display: flex;
       flex-direction: column;
@@ -713,6 +727,25 @@ export class ToolsEditorComponent extends LitElement {
                           }
                         )
                   }
+                  ${
+                    visibleTools.length < group.tools.length
+                      ? html`<div class="show-all" data-testid="show-all-tools">
+                          Showing ${visibleTools.length} of
+                          ${group.tools.length} tools.
+                          <sl-button
+                            size="small"
+                            variant="text"
+                            @click=${() => {
+                              this.showAllGroups = new Set([
+                                ...this.showAllGroups,
+                                group.id,
+                              ]);
+                            }}
+                            >Show all ${group.tools.length}</sl-button
+                          >
+                        </div>`
+                      : ''
+                  }
                 </div>
               `
             : ''
@@ -738,7 +771,16 @@ export class ToolsEditorComponent extends LitElement {
       this.pageSize > 0
         ? allGroups.slice(start, start + this.pageSize)
         : allGroups
-    ).map((group) => ({ group, visibleTools: group.tools }));
+    ).map((group) => ({
+      group,
+      // A very long server lists its first tools and says how many more
+      // there are, so the page stays short and the count stays honest.
+      visibleTools:
+        this.showAllGroups.has(group.id) ||
+        group.tools.length <= GROUP_TOOL_LIMIT
+          ? group.tools
+          : group.tools.slice(0, GROUP_TOOL_LIMIT),
+    }));
     return html`
       <div class="tool-groups">
         ${

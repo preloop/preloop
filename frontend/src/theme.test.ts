@@ -12,7 +12,7 @@ describe('applyTheme', () => {
     expect(applyTheme('light', root)).to.be.false;
     expect(root.classList.contains('sl-theme-light')).to.be.true;
     expect(root.classList.contains('sl-theme-dark')).to.be.false;
-    expect(root.style.colorScheme).to.equal('light');
+    expect(root.style.colorScheme).to.match(/^(only light|light only)$/);
   });
 
   it('index.html says the console supports light and dark', async () => {

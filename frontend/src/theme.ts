@@ -7,8 +7,9 @@ export const DEFAULT_THEME: Theme = 'system';
  *
  * `color-scheme` tells the browser the page draws its own light and dark
  * themes. Without it Chromium's forced dark mode (and extensions built on
- * it) darkens the page a second time, and dark-on-dark parts such as the
- * logo and field borders disappear.
+ * it) darkens the light theme a second time, and dark-on-dark parts such as
+ * the logo and field borders fade out. A browser that reports dark gets the
+ * console's own dark theme under the default "system" setting.
  *
  * @param theme The stored preference.
  * @param root The element to mark, the document root by default.
@@ -24,6 +25,8 @@ export function applyTheme(
       : theme === 'dark';
   root.classList.toggle('sl-theme-dark', dark);
   root.classList.toggle('sl-theme-light', !dark);
-  root.style.colorScheme = dark ? 'dark' : 'light';
+  // "only light" keeps Chromium's forced dark mode from darkening the light
+  // theme a second time (dark logo and borders on a darkened page).
+  root.style.colorScheme = dark ? 'dark' : 'only light';
   return dark;
 }

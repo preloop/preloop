@@ -96,12 +96,21 @@ preloop agents starter-policy github --apply --dry-run # validate only
 
 ## Web UI Usage
 
-1. Open **Policies** and click **Describe a change**
+1. Open **Policies** and click **Describe a change**. The same box opens,
+   already scoped, from a server (the speech-bubble icon in its header) or
+   from a tool (**Describe a rule** under its rules) on the **Tools** page.
 2. Choose the **From Description** or **From Audit Logs** tab
-3. Enter your prompt, or pick an optional start and end date
-4. Click **Generate**
-5. Review the generated YAML and its diff against the live policy (**Download** saves it as a file)
-6. Click **Save**, review the changes, and click **Apply changes** to activate it
+3. Say what should happen, for example "any refunds on stripe should require
+   human approval", or pick an optional start and end date
+4. Click **Suggest a rule**
+5. Read **What this will do**: each change in one sentence, such as "When any
+   agent calls Stripe stripe_api_write for a refund: ask for approval using
+   Default Approval Workflow.", then the exact rule. The YAML diff is under
+   **YAML changes** (**Download** saves the file)
+6. Click **Save**. The rule applies to the next call
+
+If the model names a server, tool or argument your account does not have,
+nothing is offered to save: the box lists what was not understood.
 
 ---
 
@@ -138,7 +147,44 @@ POST /api/v1/policies/generate-from-audit
 ```json
 {
   "yaml": "version: \"1.0\"\nmetadata:\n  name: ...",
-  "warnings": ["Some optional warnings"]
+  "warnings": ["Some optional warnings"],
+  "changes": [
+    {
+      "server": "stripe",
+      "server_label": "Stripe",
+      "tool": "stripe_api_write",
+      "sentences": [
+        "When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Workflow."
+      ],
+      "rules": [
+        {
+          "expression": "args.stripe_api_operation_id in [\"PostRefunds\", ...]",
+          "action": "require_approval",
+          "approval_workflow": "Default Approval Workflow",
+          "new": true,
+          "summary": "When any agent calls Stripe stripe_api_write for a refund: ..."
+        }
+      ]
+    }
+  ]
+}
+```
+
+`scope_mcp_server_name` and `scope_tool_name` limit the request (and the
+tools sent to the model) to one server or one tool.
+
+A proposal that names an unknown server, tool or argument returns `422`:
+
+```json
+{
+  "detail": {
+    "code": "unknown_references",
+    "message": "The suggestion named tools or arguments your account does not have, so it was not shown.",
+    "problems": [
+      {"kind": "unknown_tool", "server": "stripe", "tool": "create_refund",
+       "message": "There is no tool \"create_refund\" on \"stripe\"."}
+    ]
+  }
 }
 ```
 
@@ -146,10 +192,25 @@ POST /api/v1/policies/generate-from-audit
 
 ## How It Works
 
-1. **Context gathering**: The system collects your account's MCP servers, registered tools, and current policy (optional)
-2. **LLM generation**: Your default AI model generates valid policy YAML matching the Preloop schema
-3. **Validation**: The output is validated against the PolicyDocument schema. Output that fails, including a `defaults` block that `preloop policy apply` would reject, goes back to the model once with the errors. If the second answer fails too, the request returns the errors
-4. **Preview**: You review and optionally edit the YAML before applying
+1. **Context gathering**: The model always gets the account's active MCP
+   servers and every tool agents can call on them: the name agents see,
+   the description and the input schema. With **Keep my current rules in
+   mind** it also gets the current policy.
+2. **Known servers**: For servers in the catalog
+   (`backend/preloop/catalog/mcp_servers.yaml`) the model also gets the
+   argument values that mean common intents. Stripe's MCP server has one
+   generic `stripe_api_write` tool; "refunds" means
+   `stripe_api_operation_id` is one of the refund operation ids from
+   Stripe's public OpenAPI spec. Adding a server's hints is a data change.
+3. **LLM generation**: Your default AI model generates valid policy YAML matching the Preloop schema
+4. **Validation**: The output is validated against the PolicyDocument schema
+   and against the account's tools: a tool entry for an unknown server or
+   tool, or a condition reading an argument the tool's schema does not
+   have, is an error. Output that fails, including a `defaults` block that
+   `preloop policy apply` would reject, goes back to the model once with the
+   errors and the real tool names. If the second answer fails too, the
+   request returns the errors
+5. **Preview**: You read the change in plain words, with the exact rule and the YAML diff, before saving
 
 For audit-log generation:
 1. **Pattern analysis**: Historical tool calls are summarised (frequency, users, outcomes)
