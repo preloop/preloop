@@ -175,7 +175,7 @@ async def get_version_info(
 
     update_status = get_local_update_status()
 
-    public_url = os.getenv("PRELOOP_URL") or str(request.base_url)
+    public_url = os.getenv("PRELOOP_URL", "")
     return VersionInfo(
         server_version=SERVER_VERSION,
         min_client_version=MIN_CLIENT_VERSION,

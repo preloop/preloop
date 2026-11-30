@@ -4,10 +4,14 @@ import os
 import re
 import shutil
 import subprocess
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
+
+from preloop.config import settings
+from preloop.models.crud import crud_audit_log
 
 
 @pytest.mark.parametrize("path", ["cli", "cli.ps1", "oss"])
@@ -71,3 +75,42 @@ def test_explicit_installer_release_redirect(client: TestClient) -> None:
         assert (
             client.get("/install/cli", params={"version": invalid}).status_code == 400
         )
+
+
+@pytest.mark.parametrize("version", ["", "1.0.2"])
+def test_installer_audit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    """Preserve default and pinned download attribution for the optional audit."""
+    account = "00000000-0000-4000-8000-000000000001"
+    monkeypatch.setattr(settings, "installer_audit_account_id", account)
+    record = Mock()
+    monkeypatch.setattr(crud_audit_log, "log_action", record)
+    response = client.get(
+        "/install/cli",
+        params={"source": "docs", "version": version},
+        follow_redirects=False,
+    )
+    assert response.status_code == (302 if version else 200)
+    record.assert_called_once()
+    event = record.call_args.kwargs
+    assert event["account_id"] == account
+    assert event["action"] == "installer_download"
+    assert event["resource_type"] == "installer_script"
+    assert event["resource_id"] == "cli"
+    assert event["details"]["path"] == "/install/cli"
+    assert event["details"]["source"] == "docs"
+    assert event["details"]["requested_version"] == (version or None)
+
+
+def test_installer_survives_audit_failure(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed audit write still delivers the installer."""
+    monkeypatch.setattr(settings, "installer_audit_account_id", "synthetic-account")
+    record = Mock(side_effect=SQLAlchemyError("audit unavailable"))
+    monkeypatch.setattr(crud_audit_log, "log_action", record)
+    response = client.get("/install/cli")
+    record.assert_called_once()
+    assert response.status_code == 200
+    assert response.text.startswith("#!")

@@ -117,6 +117,14 @@ class TestVersionEndpoint:
         assert data["min_version"] == data["min_client_version"]
         assert data["download_url"] == "https://preloop.example.com/install/cli"
 
+    def test_download_url_without_public_origin(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A missing deployment URL keeps the install link relative to the instance."""
+        monkeypatch.delenv("PRELOOP_URL", raising=False)
+        response = client.get("/api/v1/version", headers={"Host": "example.com"})
+        assert response.json()["download_url"] == "/install/cli"
+
     def test_cli_user_agent_logs_cli_activity(
         self, client: TestClient, test_user, monkeypatch
     ):
