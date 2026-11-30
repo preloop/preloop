@@ -69,8 +69,8 @@ def test_credential_validation_does_not_echo_input(
 ) -> None:
     """Exercise validation at the actual HTTP endpoint and logging boundary."""
     app = create_app()
-    app.dependency_overrides[get_current_active_user] = MagicMock
-    app.dependency_overrides[get_db_session] = MagicMock
+    app.dependency_overrides[get_current_active_user] = lambda: MagicMock()
+    app.dependency_overrides[get_db_session] = lambda: MagicMock()
     caplog.set_level(logging.DEBUG)
 
     response = TestClient(app).request(method, path, json=payload)
@@ -97,3 +97,43 @@ def test_token_exchange_validation_keeps_form_fields_private(
     assert MARKER not in response.text
     assert MARKER not in caplog.text
     assert all("input" not in error for error in response.json()["detail"])
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "is_form"),
+    [
+        (
+            "/api/v1/trackers",
+            {"name": "Example tracker", "type": {"token": MARKER}, "api_key": MARKER},
+            False,
+        ),
+        (
+            "/oauth/token",
+            {"grant_type": MARKER, "refresh_token": MARKER},
+            True,
+        ),
+    ],
+)
+def test_manual_credential_validation_does_not_echo_input(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    body: dict,
+    is_form: bool,
+) -> None:
+    """Manual checks have the same privacy contract as schema validation."""
+    app = create_app()
+    app.dependency_overrides[get_current_active_user] = lambda: MagicMock()
+    app.dependency_overrides[get_db_session] = lambda: MagicMock()
+    monkeypatch.setattr(
+        "preloop.api.endpoints.trackers.ensure_permission_in_oss",
+        lambda *args: None,
+    )
+    caplog.set_level(logging.DEBUG)
+
+    client = TestClient(app)
+    response = client.post(path, data=body) if is_form else client.post(path, json=body)
+
+    assert response.status_code == 400
+    assert MARKER not in response.text
+    assert MARKER not in caplog.text

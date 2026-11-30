@@ -188,10 +188,9 @@ async def token_exchange(
     ``device_name`` is optional and only used by the CLI flow: the host name
     shown in ``preloop auth sessions list``.
     """
-    logger.info(
-        f"OAuth token request: grant_type={grant_type}, client_id={client_id!r}, "
-        f"code={'***' if code else '(empty)'}, code_verifier={'***' if code_verifier else '(empty)'}"
-    )
+    if grant_type not in {"authorization_code", "refresh_token"}:
+        return _oauth_error("unsupported_grant_type", "Unsupported grant_type.")
+    logger.info("OAuth token request: grant_type=%s", grant_type)
 
     user_agent = request.headers.get("user-agent") if request is not None else None
     if grant_type == "authorization_code":
@@ -203,18 +202,12 @@ async def token_exchange(
             user_agent=user_agent,
             hostname=device_name or None,
         )
-    elif grant_type == "refresh_token":
-        return await _handle_refresh_token(
-            refresh_token_str=refresh_token,
-            client_id=client_id,
-            user_agent=user_agent,
-            hostname=device_name or None,
-        )
-    else:
-        return _oauth_error(
-            "unsupported_grant_type",
-            f"Unsupported grant_type: {grant_type}",
-        )
+    return await _handle_refresh_token(
+        refresh_token_str=refresh_token,
+        client_id=client_id,
+        user_agent=user_agent,
+        hostname=device_name or None,
+    )
 
 
 async def _handle_authorization_code(
