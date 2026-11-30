@@ -185,7 +185,7 @@ func TestCheckForUpdateThreadsFirstRunIntoPayload(t *testing.T) {
 	t.Setenv(telemetry.DisableTelemetryEnv, "")
 	t.Setenv(telemetry.DisableVersionCheckEnv, "")
 
-	if err := CheckForUpdate(); err != nil {
+	if err := CheckForUpdate(VersionCheckOrigin); err != nil {
 		t.Fatalf("first CheckForUpdate: %v", err)
 	}
 	if len(bodies) != 1 {
@@ -210,7 +210,7 @@ func TestCheckForUpdateThreadsFirstRunIntoPayload(t *testing.T) {
 		t.Fatalf("removing last-check file: %v", err)
 	}
 
-	if err := CheckForUpdate(); err != nil {
+	if err := CheckForUpdate(VersionCheckOrigin); err != nil {
 		t.Fatalf("second CheckForUpdate: %v", err)
 	}
 	if len(bodies) != 2 {
@@ -247,7 +247,7 @@ func TestCheckForUpdateSkipsWhenTelemetryDisabled(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv(telemetry.DisableTelemetryEnv, "true")
 
-	if err := CheckForUpdate(); err != nil {
+	if err := CheckForUpdate(VersionCheckOrigin); err != nil {
 		t.Fatalf("CheckForUpdate must be a silent no-op when disabled: %v", err)
 	}
 	if requests != 0 {
@@ -270,7 +270,7 @@ func TestForceCheckRefusesWhenTelemetryDisabled(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv(telemetry.DisableVersionCheckEnv, "yes")
 
-	_, err := ForceCheck(false, "")
+	_, err := ForceCheck(false, "", VersionCheckOrigin)
 	if err == nil {
 		t.Fatal("ForceCheck must return an error when telemetry is disabled")
 	}
@@ -323,5 +323,41 @@ func TestDefaultCheckReleaseChannels(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUpdateSelectionUsesConnectedInstanceBounds(t *testing.T) {
+	testenv.SetTempHome(t)
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "")
+	t.Setenv("DISABLE_VERSION_CHECK", "")
+	tracker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(VersionInfo{LatestVersion: "9.0.0"})
+	}))
+	defer tracker.Close()
+	old := VersionCheckOrigin
+	VersionCheckOrigin = tracker.URL
+	t.Cleanup(func() { VersionCheckOrigin = old })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(VersionInfo{
+			LatestVersion: "2.0.0", MinClientVersion: "1.1.0-rc.1", MaxClientVersion: "1.1.0-rc.5",
+		})
+	}))
+	defer server.Close()
+	for _, pre := range []bool{false, true} {
+		info, err := ForceCheck(pre, "", server.URL)
+		if err != nil || info.LatestVersion != "" {
+			t.Fatalf("unsafe offer: %+v, %v", info, err)
+		}
+	}
+	if _, err := ForceCheck(false, "2.0.0", server.URL); err == nil {
+		t.Fatal("accepted incompatible pin")
+	}
+}
+
+func TestMatchingUnpublishedBuildIsCompatible(t *testing.T) {
+	info := VersionInfo{MinClientVersion: "1.2.0.dev1", MaxClientVersion: "1.2.0.dev1"}
+	if !info.Accepts("1.2.0.dev1") || info.Accepts("1.2.0") {
+		t.Fatal("unpublished version must match the instance")
 	}
 }

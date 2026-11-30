@@ -32,8 +32,7 @@ Existing runner services are always refreshed and restarted after an update.
 Interactive updates without --yes offer runner setup and discovered agent integration
 installation or reconciliation, including managed hooks and plugins.
 
-The default lookup uses the same check-in as 'preloop version --check'.
---pre and --version query the public release endpoint directly.
+The connected instance supplies the eligible releases for all selection modes.
 PRELOOP_DISABLE_TELEMETRY skips version lookup for all three modes.`,
 	RunE: runUpdate,
 }
@@ -64,7 +63,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "CLI version lookup disabled. Checking locally required runtime plugins.")
 		return reconcileRuntimePackages(cmd)
 	}
-	info, err := version.ForceCheck(pre, pinned)
+	info, err := version.ForceCheck(pre, pinned, FlagURL)
 	if err != nil {
 		return err
 	}

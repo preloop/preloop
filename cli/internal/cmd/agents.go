@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -990,7 +991,7 @@ func init() {
 	agentsOffboardCmd.Flags().Bool("all", false, "offboard all enrolled agents")
 	agentsOffboardCmd.Flags().BoolVar(&offboardServerOnly, "server-only", false, "remove the Preloop side even when the local configuration is read-only and still holds the Preloop block (reported as not offboarded locally)")
 	agentsOffboardCmd.Flags().BoolVar(&offboardNoLoginRestore, "no-login-restore", false, "do not write the live subscription login back to this machine (for read-only or shared credential files; sign in again afterwards)")
-	agentsOffboardCmd.Flags().String("remove-model", offboardCleanupAsk, "whether to remove an eligible AI model from Preloop as part of offboarding: ask, yes, or no")
+	agentsOffboardCmd.Flags().String("remove-model", offboardCleanupAsk, "remove models from Preloop: ask, yes, or no (copied subscription logins are removed by default)")
 	agentsOffboardCmd.Flags().String("remove-mcp-servers", offboardCleanupAsk, "whether to remove eligible MCP servers from Preloop as part of offboarding: ask, yes, or no")
 	agentsRemoveCmd.Flags().BoolP("yes", "y", false, "skip the permanent-delete confirmation prompt")
 	agentsRemoveCmd.Flags().Bool("force", false, "allow deleting an agent that has recorded usage history")
@@ -1013,7 +1014,9 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.StringSlice("agents", nil, "agents to onboard, by id (for example claude-code,codex-cli,cursor); default: every onboardable agent found")
 	flags.String("name", "", "display name for the agent in Preloop (a run over one agent only)")
 	flags.Bool(orgPolicyFlag, false, "explicitly accept losing Claude organization server-managed settings when routing this device through Preloop")
-	flags.Bool("no-model-routing", false, "onboard MCP only: do not route model calls through Preloop and do not read or import a model credential")
+	flags.Bool("no-model-routing", false, "set up tools only, without routing model calls through Preloop")
+	flags.Bool("governance-only", false, "set up tools, approvals and audit without routing model calls through Preloop")
+	flags.Bool("import-mcp", false, "add existing remote MCP servers to your Preloop account")
 	flags.Bool("no-agent-control", false, "do not install the Agent Control file, plugin or sidecar (remote steer and stop)")
 	flags.Bool("report-extensions", true, "after onboarding, report installed plugins, skills, hooks and commands to your Preloop account (also PRELOOP_DISCOVERY_REPORT; see docs/guide/agent-discovery-reporting.md)")
 	flags.Bool("no-report-extensions", false, "do not send the extension report (also PRELOOP_DISCOVERY_REPORT=0)")
@@ -1062,7 +1065,8 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("discover is now read-only; use 'preloop agents onboard <agent>'")
 	}
 
-	discovered, err := discoverAgents(os.Stdout, !asJSON)
+	brief, _ := cmd.Flags().GetBool("brief")
+	discovered, err := discoverAgentsWithAuth(os.Stdout, !asJSON, asJSON || (!brief && (noOnboardPrompt || !stdinIsTerminal())))
 	if err != nil {
 		if asJSON {
 			return fmt.Errorf("discovery failed")
@@ -1117,7 +1121,6 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	brief, _ := cmd.Flags().GetBool("brief")
 	if brief {
 		printBriefDiscovery(os.Stdout, discovered)
 		if noOnboardPrompt {
@@ -1216,11 +1219,13 @@ func promptToOnboardDiscoveredAgentsWithIO(
 	}
 	// The offer at the end of discovery is the same review `agents onboard`
 	// opens: every discovered agent, one confirmation.
+	selection := defaultOnboardSelection()
+	selection.PromptGoal = true
 	run := newOnboardRun(client, baseURL, discovered, managedEnrollmentOptions{
 		AutoApprove:      autoApprove,
 		LiveValidate:     true,
 		SkipLiveValidate: skipLiveValidate,
-	}, defaultOnboardSelection(), bufio.NewReader(input), output)
+	}, selection, bufio.NewReader(input), output)
 	run.gather()
 	if err := run.selectCandidates(nil); err != nil {
 		return err
@@ -1369,6 +1374,10 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	if selection.Approvals != nil {
+		approvals = *selection.Approvals
+	}
+
 	tags := make(map[string]string)
 	for _, kv := range tagsInput {
 		parts := strings.SplitN(kv, "=", 2)
@@ -1379,7 +1388,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	discovered, err := discoverAgents(os.Stdout, true)
+	discovered, err := discoverAgentsWithAuth(os.Stdout, true, false)
 	if err != nil {
 		return err
 	}
@@ -1404,6 +1413,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		Tags:                   tags,
 		Explain:                selection.Explain,
 		NoModelRouting:         !selection.ModelRouting,
+		ImportMCPServers:       selection.ImportMCPServers,
 		NoAgentControl:         !selection.AgentControl,
 		SkipConfirmation:       false,
 		Input:                  input,
@@ -1490,8 +1500,15 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 	selection.Plain, _ = flags.GetBool("plain")
 	selection.Name, _ = flags.GetString("name")
 	selection.Model, _ = flags.GetString("model")
-	if off, _ := flags.GetBool("no-model-routing"); off {
+	selection.ImportMCPServers, _ = flags.GetBool("import-mcp")
+	governanceOnly, _ := flags.GetBool("governance-only")
+	noRouting, _ := flags.GetBool("no-model-routing")
+	selection.PromptGoal = !flags.Changed("no-model-routing") && !governanceOnly && selection.Model == ""
+	if noRouting || governanceOnly {
 		selection.ModelRouting = false
+	}
+	if governanceOnly {
+		selection.Approvals = &governanceOnly
 	}
 	if off, _ := flags.GetBool("no-agent-control"); off {
 		selection.AgentControl = false
@@ -2370,12 +2387,13 @@ func runAgentsRestore(cmd *cobra.Command, args []string) error {
 }
 
 type offboardCleanupCandidate struct {
-	Kind           string
-	Name           string
-	ResourceID     string
-	ReferencedBy   []string
-	RecentlyUsedBy []string
-	FlowReferences []string
+	Kind               string
+	Name               string
+	ResourceID         string
+	ReferencedBy       []string
+	RecentlyUsedBy     []string
+	FlowReferences     []string
+	CopiedSubscription bool
 }
 
 func runAgentsOffboard(cmd *cobra.Command, args []string) error {
@@ -2396,7 +2414,7 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	discovered, err := discoverAgents(io.Discard, false)
+	discovered, err := discoverAgentsWithAuth(io.Discard, false, false)
 	if err != nil {
 		return err
 	}
@@ -2540,6 +2558,15 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		// A console removal must not strand a partially completed local restore.
 		state.OffboardArchived = false
 	}
+	hasModelBinding := false
+	if detail != nil {
+		for _, binding := range detail.Agent.ConfiguredModels {
+			if strings.TrimSpace(binding.AIModelID) != "" {
+				hasModelBinding = true
+				break
+			}
+		}
+	}
 	recovery := subscriptionRestoreNotApplicable
 	partial := func(err error) error {
 		return fmt.Errorf("offboard partially completed; enrollment retry state retained: %w", err)
@@ -2578,7 +2605,9 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	archivedByEarlierRun := state != nil && state.OffboardArchived
 	if state == nil || !state.OffboardArchived {
 		switch {
-		case claudeLoginIsEnvSourced(agent):
+		case !hasModelBinding:
+			// A tools-only setup has no login to restore.
+		case isClaudeCodeAgent(agent) && claudeLoginIsEnvSourced(agent):
 			fmt.Printf("  Subscription login: imported from %s and never rotated by Preloop; nothing to write back.\n", claudeOAuthTokenEnvName)
 		case offboardNoLoginRestore:
 			fmt.Println("  Subscription login: not written back (--no-login-restore). The login Preloop holds is discarded; sign in again with `claude auth login --claudeai` if this agent needs its own login.")
@@ -2758,7 +2787,8 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	} else {
 		printMutatingCommandUndo(os.Stdout, fmt.Sprintf("preloop agents onboard %s", shellQuoteAgentName(resolveAgentDisplayName(agent))))
 	}
-	if recovery == subscriptionRestoreNotApplicable && isClaudeCodeAgent(agent) {
+	if recovery == subscriptionRestoreNotApplicable && !offboardNoLoginRestore &&
+		isClaudeCodeAgent(agent) && detail != nil && detail.Agent.ModelGatewayConfigured {
 		printClaudeCodeOAuthOffboardNote(os.Stdout)
 	}
 
@@ -2998,46 +3028,50 @@ func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSu
 		})
 	}
 
-	if strings.TrimSpace(current.LatestModelAlias) != "" {
-		for _, model := range modelIndex {
-			if gatewayAliasForAIModel(model) != current.LatestModelAlias {
+	for _, model := range modelIndex {
+		owner, _ := model.MetaData["managed_agent_id"].(string)
+		if !model.editableForOnboarding() || strings.TrimSpace(owner) != current.ID {
+			continue
+		}
+		alias := gatewayAliasForAIModel(model)
+		importOwner, _ := model.MetaData["onboarding_subscription_owner"].(string)
+		source, _ := model.MetaData["source_agent"].(string)
+		copiedSubscription := (model.CredentialType == anthropicClaudeCodeOAuthCredentialType ||
+			model.CredentialType == openaiCodexOAuthCredentialType) &&
+			(importOwner == current.ID || (importOwner == "" && source != "account-ai-model"))
+		if !copiedSubscription && (alias == "" || alias != current.LatestModelAlias) {
+			continue
+		}
+		referencedBy := []string{}
+		recentlyUsedBy := []string{}
+		for _, other := range otherAgents {
+			referenced := alias != "" && strings.TrimSpace(other.LatestModelAlias) == alias
+			for _, binding := range other.ConfiguredModels {
+				referenced = referenced || binding.AIModelID == model.ID
+			}
+			if !referenced {
 				continue
 			}
-			// Only a model onboarding created for this agent is ours to
-			// remove. The agent's last used alias can name a model the
-			// account already owned (a request routed to another model),
-			// and deleting that would destroy someone else's credential.
-			if owner, _ := model.MetaData["managed_agent_id"].(string); strings.TrimSpace(owner) != current.ID {
-				continue
+			referencedBy = append(referencedBy, other.DisplayName)
+			if isRecentlyActiveAgent(other) {
+				recentlyUsedBy = append(recentlyUsedBy, other.DisplayName)
 			}
-			referencedBy := []string{}
-			recentlyUsedBy := []string{}
-			for _, other := range otherAgents {
-				if strings.TrimSpace(other.LatestModelAlias) != current.LatestModelAlias {
-					continue
-				}
-				referencedBy = append(referencedBy, other.DisplayName)
-				if isRecentlyActiveAgent(other) {
-					recentlyUsedBy = append(recentlyUsedBy, other.DisplayName)
-				}
-			}
-			flowReferences := []string{}
-			for _, flow := range flows {
-				if strings.TrimSpace(flow.AIModelID) != model.ID {
-					continue
-				}
+		}
+		flowReferences := []string{}
+		for _, flow := range flows {
+			if strings.TrimSpace(flow.AIModelID) == model.ID {
 				flowReferences = append(flowReferences, labelOffboardFlow(flow))
 			}
-			candidates = append(candidates, offboardCleanupCandidate{
-				Kind:           "ai_model",
-				Name:           current.LatestModelAlias,
-				ResourceID:     model.ID,
-				ReferencedBy:   referencedBy,
-				RecentlyUsedBy: recentlyUsedBy,
-				FlowReferences: flowReferences,
-			})
-			break
 		}
+		candidates = append(candidates, offboardCleanupCandidate{
+			Kind:               "ai_model",
+			Name:               firstNonEmptyString(alias, model.Name, model.ID),
+			ResourceID:         model.ID,
+			ReferencedBy:       referencedBy,
+			RecentlyUsedBy:     recentlyUsedBy,
+			FlowReferences:     flowReferences,
+			CopiedSubscription: copiedSubscription,
+		})
 	}
 
 	sort.SliceStable(candidates, func(i, j int) bool {
@@ -3106,11 +3140,15 @@ func promptOffboardCleanup(reader io.Reader, writer io.Writer, autoApprove bool,
 			continue
 		}
 
+		policy := offboardCleanupPolicyForKind(candidate.Kind, modelRemovalPolicy, serverRemovalPolicy)
+		if candidate.CopiedSubscription && policy == offboardCleanupAsk {
+			policy = offboardCleanupYes
+		}
 		confirmed, err := resolveOffboardCleanupConfirmation(
 			bufferedReader,
 			writer,
 			autoApprove,
-			offboardCleanupPolicyForKind(candidate.Kind, modelRemovalPolicy, serverRemovalPolicy),
+			policy,
 			kindLabel,
 			candidate.Name,
 		)
@@ -3123,7 +3161,20 @@ func promptOffboardCleanup(reader io.Reader, writer io.Writer, autoApprove bool,
 
 		var deleteErr error
 		if candidate.Kind == "ai_model" {
-			deleteErr = client.Delete(deletePath, nil)
+			deleteErr = client.Delete(deletePath+"?protect_references=true", nil)
+			if api.IsStatus(deleteErr, http.StatusConflict) {
+				var result *api.APIError
+				if errors.As(deleteErr, &result) {
+					var envelope struct {
+						Detail struct {
+							Message string `json:"message"`
+						} `json:"detail"`
+					}
+					_ = json.Unmarshal([]byte(result.Body), &envelope)
+					fmt.Fprintf(writer, "  Keeping %s %q. %s\n", kindLabel, candidate.Name, firstNonEmptyString(envelope.Detail.Message, "The model is in use.")) //nolint:errcheck
+				}
+				continue
+			}
 		} else {
 			var response map[string]interface{}
 			deleteErr = client.Delete(deletePath, &response)
@@ -3815,6 +3866,20 @@ func summarizeAccessRules(rules []starterPolicyAccessRule) string {
 }
 
 func discoverAgents(w io.Writer, printWarnings bool) ([]AgentConfig, error) {
+	return discoverAgentsWithAuth(w, printWarnings, true)
+}
+
+func discoverAgentsWithAuth(w io.Writer, printWarnings, checkAuth bool) ([]AgentConfig, error) {
+	prepare := func(agent AgentConfig) AgentConfig {
+		agent = normalizeDiscoveredAgent(agent)
+		if checkAuth {
+			agent = withDetectedAuthState(agent)
+		} else {
+			agent.AuthState = string(agentAuthStateUnknown)
+			agent.SupportLevel = string(supportLevelForAgent(agent))
+		}
+		return withDetectedRuntimeState(agent)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("could not determine home directory: %w", err)
@@ -3840,9 +3905,7 @@ func discoverAgents(w io.Writer, printWarnings bool) ([]AgentConfig, error) {
 				MCPServers:      servers,
 				inventoryRoutes: inventoryReadConfigRoutes(spec.Name, fullPath),
 			})
-			discovered[len(discovered)-1] = withDetectedRuntimeState(withDetectedAuthState(
-				normalizeDiscoveredAgent(discovered[len(discovered)-1]),
-			))
+			discovered[len(discovered)-1] = prepare(discovered[len(discovered)-1])
 			discoveredSpec = true
 			break
 		}
@@ -3850,12 +3913,12 @@ func discoverAgents(w io.Writer, printWarnings bool) ([]AgentConfig, error) {
 			continue
 		}
 		if fallbackPath, ok := detectInstalledAgent(home, spec); ok {
-			discovered = append(discovered, withDetectedRuntimeState(withDetectedAuthState(normalizeDiscoveredAgent(AgentConfig{
+			discovered = append(discovered, prepare(AgentConfig{
 				Name:            spec.Name,
 				ConfigPath:      fallbackPath,
 				MCPServers:      map[string]MCPDef{},
 				inventoryRoutes: inventoryReadConfigRoutes(spec.Name, fallbackPath),
-			}))))
+			}))
 		}
 	}
 	return discovered, nil
@@ -4376,7 +4439,11 @@ func stringArgsFromConfigValue(value interface{}) []string {
 }
 
 func buildManagedMCPEnrollmentPlan(agent AgentConfig, baseURL, token string) (managedMCPEnrollmentPlan, error) {
-	if strings.EqualFold(strings.TrimSpace(agent.Name), "openclaw") {
+	return buildMCPEnrollmentPlan(agent, baseURL, token, false)
+}
+
+func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, governanceOnly bool) (managedMCPEnrollmentPlan, error) {
+	if isOpenClawAgent(agent) && !governanceOnly {
 		return buildOpenClawManagedMCPEnrollmentPlan(agent, baseURL, token)
 	}
 
@@ -5413,6 +5480,9 @@ func ensureDiscoveredRemoteServersWithCustody(client *api.Client, agent AgentCon
 	// A reference that disappeared after preview must not become a local import.
 	if noImport {
 		for name, server := range agent.MCPServers {
+			if remoteMCPImportIssue(publicURL, server, true) != "" {
+				continue
+			}
 			request, _, _, ok := buildManagedRemoteServerRequest(name, server)
 			if !ok {
 				continue
@@ -5437,6 +5507,11 @@ func ensureDiscoveredRemoteServersWithCustody(client *api.Client, agent AgentCon
 					name,
 				),
 			)
+			result.Skipped = append(result.Skipped, name)
+			continue
+		}
+		if issue := remoteMCPImportIssue(publicURL, server, true); issue != "" {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Skipped %q: %s.", name, issue))
 			result.Skipped = append(result.Skipped, name)
 			continue
 		}

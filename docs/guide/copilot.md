@@ -172,7 +172,8 @@ differently.
   (`create_flow_runtime_token`,
   `backend/preloop/services/flow_runtime_token.py`: `mcp:read` and
   `mcp:write` scopes, the flow's allowed tools and servers in the token
-  context, a two-hour expiry). The lease carries the token without
+  context, an expiry that follows the flow's timeout budget and is never
+  less than two hours). The lease carries the token without
   persisting it. The runner writes a per-job configuration file in the
   run directory (`.preloop/copilot-mcp-config.json`, mode `0600`),
   points Copilot at it with the managed flag

@@ -30,6 +30,7 @@ from preloop.api.auth.jwt import (
     authenticate_runtime_bearer_token,
 )
 from preloop.config import settings
+from preloop.api.auth.approval_credentials import requester_fields
 from preloop.models import models
 from preloop.models.crud.herdr_command import is_herdr_command
 from preloop.models.crud import (
@@ -2275,6 +2276,7 @@ async def _require_session_start_consent(
         account_id=agent.account_id,
         owner_user_id=agent.owner_user_id,
         requester_user_id=current_user.id,
+        **requester_fields(current_user),
         subject_id=str(agent.id),
         action="agent_session_start",
         request_key=request_key,

@@ -41,6 +41,10 @@ class RegistrationToken(Base):
         comment="The user this token is for",
     )
 
+    grants_decision_scope: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+
     # Expiry and usage tracking
     expires_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, comment="Token expiration time"

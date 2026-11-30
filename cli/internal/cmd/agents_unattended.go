@@ -98,6 +98,9 @@ func runUnattendedEnrollment(cmd *cobra.Command, args []string) error {
 	if FlagToken != "" || FlagProfile != "" || FlagAccount != "" || cfgFile != "" {
 		return errors.New("unattended enrollment accepts only its provisioning token, not account authentication or config overrides")
 	}
+	if err := checkInstanceCompatibility(opts.URL); err != nil {
+		return err
+	}
 	handled, err := runUnattendedAsTarget(opts, cmd.OutOrStdout())
 	if handled || err != nil {
 		return err

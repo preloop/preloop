@@ -13,6 +13,19 @@ interface VersionStatus {
   telemetry_enabled: boolean;
 }
 
+let deniedIdentity: string | null = null;
+
+function versionCheckIdentity(token: string): string {
+  try {
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const { sub } = JSON.parse(atob(payload));
+    if (typeof sub === 'string' && sub) return sub;
+  } catch {
+    // The token itself identifies sessions using an opaque token.
+  }
+  return token;
+}
+
 const DISMISS_KEY = 'updateBannerDismissed';
 
 /**
@@ -74,7 +87,14 @@ export class UpdateBanner extends LitElement {
   };
 
   private async _check() {
-    if (!localStorage.getItem('accessToken')) {
+    const token = localStorage.getItem('accessToken');
+    if (!token) {
+      deniedIdentity = null;
+      this._status = null;
+      return;
+    }
+    const identity = versionCheckIdentity(token);
+    if (deniedIdentity === identity) {
       this._status = null;
       return;
     }
@@ -82,13 +102,20 @@ export class UpdateBanner extends LitElement {
       // The update status is for instance admins only. Asking as anyone else
       // got a 403 on every load, so do not ask.
       const user = await getUserProfile().catch(() => null);
+      const afterProfile = localStorage.getItem('accessToken');
+      if (!afterProfile || versionCheckIdentity(afterProfile) !== identity)
+        return;
       if (!user?.is_superuser) {
         this._status = null;
         return;
       }
       const response = await fetchWithAuth(REST_API_PREFIX + '/version/status');
+      const current = localStorage.getItem('accessToken');
+      if (!current || versionCheckIdentity(current) !== identity) return;
       if (!response.ok) {
-        // Older backends (404) simply get no banner.
+        // Older backends (404) simply get no banner. A 403 is remembered so
+        // the same session does not ask again on every page load.
+        if (response.status === 403) deniedIdentity = identity;
         this._status = null;
         return;
       }

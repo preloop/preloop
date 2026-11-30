@@ -15,6 +15,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from preloop.cra.schemas import SBOM_FORMATS
+from preloop.api.auth.approval_credentials import (
+    requester_fields,
+    require_decision_credential,
+)
 from preloop.models import models
 from preloop.models.crud import crud_security_maintenance
 from preloop.models.crud.security_maintenance import (
@@ -103,9 +107,11 @@ class SecurityMaintenanceService:
         *,
         account_id: UUID,
         now: Callable[[], Any] | None = None,
+        caller: models.User | None = None,
     ) -> None:
         self.db = db
         self.account_id = account_id
+        self.caller = caller
         self._now = now or _utc_now
 
     def _dispatch_claim_stale_seconds(self) -> int:
@@ -927,6 +933,8 @@ class SecurityMaintenanceService:
             self._assert_actor_can_decide(workflow, release, actor_user_id)
             row = self._require_platform_approval(item)
             request_id = row.id
+        if self.caller is not None:
+            require_decision_credential(self.db, self.caller, row)
         service = self._approval_service()
         if approved:
             updated = await service.approve_request(
@@ -1748,6 +1756,7 @@ class SecurityMaintenanceService:
         service = self._approval_service()
         try:
             created = await service.create_approval_request(
+                **(requester_fields(self.caller) if self.caller is not None else {}),
                 account_id=str(self.account_id),
                 tool_configuration_id=tool_id,
                 approval_workflow_id=workflow.id,

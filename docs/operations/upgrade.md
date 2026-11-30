@@ -66,10 +66,11 @@ manual migration step is needed. See [schema migration diagnostics](schema-migra
 
 ## CLI
 
-Re-run the CLI installer to upgrade to the latest release:
+Re-run the installer from your console URL to install a compatible release.
 
 ```bash
-curl -fsSL https://preloop.ai/install/cli | sh
+export PRELOOP_URL=http://localhost:3000  # Set this to your console URL
+curl -fsSL "$PRELOOP_URL/install/cli" | sh
 ```
 
 The CLI checks for updates at most once per day and prints a notice when a

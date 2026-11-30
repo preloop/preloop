@@ -4890,9 +4890,10 @@ export async function getApiKeyCount(): Promise<{ active: number }> {
 
 export async function createApiKey(
   name: string,
-  expires_at: string | null
+  expires_at: string | null,
+  purpose?: 'mcp_client'
 ): Promise<ApiKey> {
-  const body = { name, expires_at };
+  const body = { name, expires_at, purpose };
   const response = await fetchWithAuth(REST_API_PREFIX + '/auth/api-keys', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

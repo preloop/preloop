@@ -130,7 +130,7 @@ func TestNoCredentialImportStopsBeforeAnyMutation(t *testing.T) {
 			defer server.Close()
 			t.Setenv("PRELOOP_URL", server.URL)
 			var out bytes.Buffer
-			err := executeManagedEnrollment(AgentConfig{Name: tc.name, ConfigPath: path, MCPServers: tc.servers}, managedEnrollmentOptions{Client: api.NewClientWithToken(server.URL, "synthetic-token"), NoCredentialImport: true, AutoApprove: true, Approvals: true, Output: &out})
+			err := executeManagedEnrollment(AgentConfig{Name: tc.name, ConfigPath: path, MCPServers: tc.servers}, managedEnrollmentOptions{Client: api.NewClientWithToken(server.URL, "synthetic-token"), NoCredentialImport: true, ImportMCPServers: true, AutoApprove: true, Approvals: true, Output: &out})
 			if err == nil || !strings.Contains(err.Error(), "--no-credential-import") {
 				t.Fatalf("expected pre-apply rejection, got %v", err)
 			}

@@ -66,7 +66,7 @@ func planManagedModelSelection(
 		// The picker may be incomplete: say so where the picker is drawn.
 		listNotes = output
 	}
-	choices := listGatewayModelChoices(client, inferred, listNotes)
+	choices := listGatewayModelChoices(client, agent, inferred, listNotes)
 	selection := managedModelSelection{Choices: choices}
 	preferred := strings.TrimSpace(opts.PreferredModel)
 	if preferred != "" {
@@ -142,6 +142,7 @@ func shouldPromptForManagedModel(opts managedEnrollmentOptions) bool {
 
 func listGatewayModelChoices(
 	client *api.Client,
+	agent AgentConfig,
 	inferred *managedGatewayUpstream,
 	output io.Writer,
 ) []gatewayModelChoice {
@@ -151,7 +152,7 @@ func listGatewayModelChoices(
 		output = io.Discard
 	}
 
-	if inferred != nil {
+	if inferred != nil && gatewayModelFitsAgent(agent, inferred.ProviderName, inferred.CredentialType) {
 		alias := strings.TrimSpace(inferred.ManagedModelAlias)
 		alias = strings.TrimPrefix(alias, "preloop/")
 		if alias != "" {
@@ -188,6 +189,17 @@ func listGatewayModelChoices(
 	}
 	for i := range models {
 		model := models[i]
+		if !gatewayModelFitsAgent(agent, model.ProviderName, model.CredentialType) ||
+			(model.ModelKind != "" && model.ModelKind != "llm") {
+			continue
+		}
+		if model.IsBuiltIn {
+			if alias := gatewayAliasForAIModel(model); lookupValue(model.MetaData, "gateway", "enabled") == true && alias != "" && model.HasAPIKey && !seen[strings.ToLower(alias)] {
+				choices = append(choices, gatewayModelChoice{Alias: alias, Label: model.Name + "  [built-in]", Model: &model})
+				seen[strings.ToLower(alias)] = true
+			}
+			continue
+		}
 		if !model.editableForOnboarding() || managedGatewayAliasConflictsWithIdentity(model) {
 			continue
 		}
@@ -234,6 +246,18 @@ func listGatewayModelChoices(
 		seen[key] = true
 	}
 	return choices
+}
+
+// The gateway translates the public model protocols for API keys. These
+// subscription credentials must still be used by their own agent.
+func gatewayModelFitsAgent(agent AgentConfig, provider, credentialType string) bool {
+	switch {
+	case credentialType == openaiCodexOAuthCredentialType || provider == "openai-codex":
+		return isCodexCLIAgent(agent)
+	case credentialType == anthropicClaudeCodeOAuthCredentialType:
+		return isClaudeCodeAgent(agent) || isClaudeDesktopAgent(agent)
+	}
+	return true
 }
 
 func formatAIModelCredentialLabel(model aiModelResponse) string {
@@ -341,6 +365,14 @@ func applySelectedModelToUpstream(
 	alias := strings.TrimPrefix(strings.TrimSpace(selectedAlias), "preloop/")
 	if alias == "" {
 		return upstream
+	}
+	if selectedModel != nil && selectedModel.IsBuiltIn {
+		return &managedGatewayUpstream{
+			ProviderName:      selectedModel.ProviderName,
+			ModelIdentifier:   selectedModel.ModelIdentifier,
+			ManagedModelAlias: alias,
+			BuiltInModel:      selectedModel,
+		}
 	}
 	// A selected account row owns its provider and endpoint even when it has
 	// no stored credential. Never fill a foreign row with local credentials.

@@ -25,7 +25,7 @@ var versionCmd = &cobra.Command{
 
 		if checkUpdate {
 			fmt.Println()
-			if err := version.CheckForUpdate(); err != nil {
+			if err := version.CheckForUpdate(FlagURL); err != nil {
 				return fmt.Errorf("failed to check for updates: %w", err)
 			}
 		}

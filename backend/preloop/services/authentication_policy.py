@@ -8,7 +8,7 @@ changes the selected account or receives arbitrary token claims.
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
@@ -33,6 +33,7 @@ _METHODS = frozenset(
     }
 )
 _UUID_CLAIMS = (
+    "login_session_id",
     "sso_connection_id",
     "auth_account_id",
     "passkey_only_continuation",
@@ -315,6 +316,7 @@ def new_authentication(
         "nsg": non_sso_generation(user),
         "auth_nsg": non_sso_generation(user),
         "auth_time": int(datetime.now(UTC).timestamp()),
+        "login_session_id": str(uuid4()),
     }
     if connection_id is not None:
         context["sso_connection_id"] = str(connection_id)

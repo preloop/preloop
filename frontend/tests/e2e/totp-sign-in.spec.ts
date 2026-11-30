@@ -13,7 +13,11 @@ import {
   type Response,
   type TestInfo,
 } from '@playwright/test';
-import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import {
+  execFileSync,
+  spawnSync,
+  type SpawnSyncReturns,
+} from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -22,7 +26,6 @@ const root = resolve(import.meta.dirname, '../../..');
 const directory = process.env.PRELOOP_E2E_DIR;
 const python = process.env.PRELOOP_E2E_PYTHON || join(root, '.venv/bin/python');
 const apiOrigin = process.env.PRELOOP_E2E_API_URL || 'http://127.0.0.1:8000';
-const cli = process.env.PRELOOP_E2E_CLI || join(root, 'cli/build/preloop');
 const childEnv = {
   ...process.env,
   PYTHONPATH: join(root, 'backend'),
@@ -335,6 +338,15 @@ function operator(script: string, user: User): void {
 
 /** Complete the real headless CLI OAuth flow in a private scratch HOME. */
 async function cliLogin(page: Page, user: User, secret: string): Promise<void> {
+  // Use the release version compiled into this checkout alongside its API.
+  // A shallow checkout's dev CLI may identify itself only by a Git hash.
+  const cli = process.env.PRELOOP_E2E_CLI || join(directory!, 'preloop');
+  if (!process.env.PRELOOP_E2E_CLI) {
+    execFileSync('go', ['build', '-o', cli, './cmd/preloop'], {
+      cwd: join(root, 'cli'),
+      env: childEnv,
+    });
+  }
   const cliEnv = {
     ...childEnv,
     HOME: join(directory!, 'cli-home'),

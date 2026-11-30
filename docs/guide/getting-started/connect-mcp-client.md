@@ -40,14 +40,21 @@ Discovery can inspect local configurations for **OpenClaw**, **OpenCode**, **Cla
 
 ### 1. Get Your API Key
 
-1. Log in to [preloop.ai](https://preloop.ai)
-2. Go to **Settings > API Keys**
-3. Click **+ Create API Key**
-4. Give it a name (e.g., "Claude Code")
-5. Click **Create** and copy the key
-6. Save it somewhere safe - you won't see it again!
+Open **Settings → API Keys** from the MCP client setup instructions, or visit
+`/console/settings/api-keys?purpose=mcp_client` on your Preloop instance.
+Click **Create API key**, name the key for the client, and copy it when shown.
+This path grants `mcp:read` and `mcp:write`.
 
-<!-- TODO screenshot: `api-key-create.png` -->
+To create the same key through the API, sign in with `preloop auth login` and run:
+
+```bash
+curl --fail-with-body -X POST "$PRELOOP_URL/api/v1/auth/api-keys" \
+  -H "Authorization: Bearer $(preloop auth token)" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"MCP client","purpose":"mcp_client"}'
+```
+
+Use the returned `key` value in the client's bearer header.
 
 ### 2. Choose Your Client
 

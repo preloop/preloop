@@ -199,6 +199,7 @@ async def test_manual_decision_resolves_open_request(
     db_session: Session,
     test_user: models.User,
     registry_environment: models.ApprovalWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """protects=console and approval agree; fails_when=manual denial leaves open grant;
     no_claim=real endpoint/service/DB, notification delivery mocked.
@@ -209,6 +210,27 @@ async def test_manual_decision_resolves_open_request(
     from preloop.models.db.session import SyncApprovalSession
     from preloop.services.policy_evaluator import evaluate_policy_async
 
+    from fastapi import HTTPException
+    from preloop.api.auth.jwt import (
+        create_access_token,
+        get_current_user,
+        get_user_from_token_if_valid_sync,
+    )
+    from preloop.services.authentication_policy import new_authentication
+    from preloop.services.dynamic_fastmcp import create_user_context_from_scope
+    from preloop.services.mcp_http import PreloopBearerAuthBackend
+
+    login = new_authentication(db_session, test_user, method="password")
+    sub = {"sub": str(test_user.id)}
+    token = create_access_token(sub, auth_context=login)
+    user = get_user_from_token_if_valid_sync(token, db_session)
+    _, bearer = PreloopBearerAuthBackend._build_auth_result(token, user)
+    context = create_user_context_from_scope({"user": bearer})
+    assert context is not None and context.requester_session_digest
+    monkeypatch.setattr(
+        "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+        lambda: context,
+    )
     adapter = SyncApprovalSession(db_session)
     await evaluate_policy_async(
         adapter,
@@ -219,6 +241,60 @@ async def test_manual_decision_resolves_open_request(
         server_label="docs",
     )
     [entry] = tool_registry.list_entries(db_session, account_id=test_user.account_id)
+    request = await get_approval_request_async(
+        adapter, request_id=entry.approval_request_id
+    )
+    assert request.requester_session_digest == context.requester_session_digest
+    rotated = create_access_token({**sub, "jti": str(uuid4())}, auth_context=login)
+    assert rotated != token
+    get_current_user(token=rotated, db=db_session)
+    with pytest.raises(HTTPException) as denied:
+        await asyncio.to_thread(
+            decide_registry,
+            entry.id,
+            RegistryDecision(state="denied"),
+            account=test_user.account,
+            current_user=test_user,
+            db=db_session,
+        )
+    assert denied.value.status_code == 403
+    assert request.status == "pending"
+    other_login = new_authentication(db_session, test_user, method="password")
+    get_current_user(
+        token=create_access_token(sub, auth_context=other_login), db=db_session
+    )
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from preloop.api.endpoints.tool_registry import router
+    from preloop.models.crud import crud_api_key
+    from preloop.models.db.session import get_db_session
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    with TestClient(app) as client:
+        for scopes in (["decide_approvals"], [], ["mcp:read", "mcp:write"]):
+            key, secret = crud_api_key.create_runtime_key(
+                db_session,
+                name="Registry review",
+                account_id=test_user.account_id,
+                user_id=test_user.id,
+                scopes=scopes,
+            )
+            if scopes == ["decide_approvals"]:
+                request.requester_session_digest = None
+                request.api_key_id = key.id
+                db_session.commit()
+            response = client.post(
+                f"/api/v1/tools/registry/{entry.id}/decision",
+                headers={"Authorization": f"Bearer {secret}"},
+                json={"state": "denied"},
+            )
+            assert response.status_code == 403
+            assert request.status == "pending"
+    get_current_user(
+        token=create_access_token(sub, auth_context=other_login), db=db_session
+    )
     result = await asyncio.to_thread(
         decide_registry,
         entry.id,

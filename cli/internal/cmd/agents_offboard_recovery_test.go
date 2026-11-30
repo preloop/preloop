@@ -106,7 +106,7 @@ func newOffboardRecoveryFixture(t *testing.T, kinds ...string) *offboardRecovery
 		case r.Method == http.MethodPatch:
 			f.archives++
 			data, _ := os.ReadFile(f.storePath)
-			if !strings.Contains(string(data), "synthetic-rotated-refresh") {
+			if len(detail.Agent.ConfiguredModels) > 0 && !strings.Contains(string(data), "synthetic-rotated-refresh") {
 				t.Error("archived before active login restored")
 			}
 			w.WriteHeader(f.archiveStatus)
@@ -645,5 +645,42 @@ func TestCursorOffboardAfterConsoleRemovalRestoresArchivedLocalState(t *testing.
 	hooks, err := os.ReadFile(filepath.Join(home, ".cursor", "hooks.json"))
 	if err != nil || strings.Contains(string(hooks), "permission-hook") || !strings.Contains(string(hooks), "example-observer") {
 		t.Fatal("offboard must remove only Preloop hooks")
+	}
+}
+
+func TestOffboardRemovesAllCopiedSubscriptionModelsByDefault(t *testing.T) {
+	fixture := newOffboardRecoveryFixture(t, "claude")
+	for _, family := range []string{"sonnet", "haiku"} {
+		fixture.models = append(fixture.models, aiModelResponse{
+			ID: "model-" + family, CredentialType: anthropicClaudeCodeOAuthCredentialType,
+			CredentialsSecretID: "shared-subscription",
+			MetaData: map[string]any{
+				"managed_agent_id": "agent-1",
+				"gateway":          map[string]any{"model_alias": "anthropic/" + family},
+			},
+		})
+	}
+	out := captureStdout(t, func() error {
+		return executeOffboard(fixture.agent, true, offboardCleanupAsk, offboardCleanupNo)
+	})
+	if fixture.deletes != 2 || !strings.Contains(out, "model") {
+		t.Fatalf("expected to remove two subscription model rows, removed %d", fixture.deletes)
+	}
+}
+
+func TestGovernanceOffboardDoesNotLookUpClaudeLogin(t *testing.T) {
+	fixture := newOffboardRecoveryFixture(t, "claude")
+	fixture.models = []aiModelResponse{}
+	// A tools-only setup may still have its own unrelated subscription.
+	mustWriteRecoveryFile(t, fixture.storePath, `{"claudeAiOauth":{"accessToken":"sk-ant-oat01-example-unrelated","expiresAt":1700000000000}}`)
+	readClaudeOffboardKeychain = func() (string, error) {
+		t.Fatal("offboard checked the Keychain")
+		return "", nil
+	}
+	out := captureStdout(t, func() error {
+		return executeOffboard(fixture.agent, true, offboardCleanupAsk, offboardCleanupNo)
+	})
+	if fixture.exports != 0 || strings.Contains(out, "subscription token has expired") {
+		t.Fatal("offboard inspected a login this agent never imported")
 	}
 }

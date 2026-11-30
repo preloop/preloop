@@ -15,6 +15,13 @@ from sqlalchemy.orm import Session
 
 from preloop.services.authentication_policy import require_account_step_up
 from preloop.api.auth import get_current_active_user
+from preloop.api.loop_safety import run_db_off_loop
+from preloop.api.auth.approval_credentials import (
+    decision_endpoint,
+    require_decision_credential,
+    require_decision_key_scope,
+    requester_fields,
+)
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.services.approval_attribution import (
     attach_attribution,
@@ -302,8 +309,6 @@ def _require_approval_permission(permission: str) -> Callable:
 
             @functools.wraps(func)
             async def async_checked(*args: Any, **kwargs: Any) -> Any:
-                from preloop.api.loop_safety import run_db_off_loop
-
                 await run_db_off_loop(lambda: check(args, kwargs))
                 return await func(*args, **kwargs)
 
@@ -779,6 +784,7 @@ def list_approval_requests(
     response_model=ApprovalRequestResponse,
     dependencies=[Depends(require_account_step_up("approval.approve"))],
 )
+@decision_endpoint
 @_require_approval_permission("decide_approvals")
 async def approve_request(
     request_id: uuid.UUID,
@@ -803,7 +809,6 @@ async def approve_request(
     Raises:
         HTTPException: If request not found or unauthorized
     """
-    _ = db  # Injected for @require_permission; not used by handler body.
     decision = _decision_for_path(decision, approving=True)
     # Get base URL from request
     base_url = os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/"))
@@ -821,6 +826,10 @@ async def approve_request(
             raise HTTPException(
                 status_code=403, detail="Not authorized to approve this request"
             )
+
+        await run_db_off_loop(
+            lambda: require_decision_credential(db, current_user, approval_request)
+        )
 
         # Check if already resolved
         if approval_request.status != "pending":
@@ -869,6 +878,7 @@ async def approve_request(
     response_model=ApprovalRequestResponse,
     dependencies=[Depends(require_account_step_up("approval.decline"))],
 )
+@decision_endpoint
 @_require_approval_permission("decide_approvals")
 async def decline_request(
     request_id: uuid.UUID,
@@ -893,7 +903,6 @@ async def decline_request(
     Raises:
         HTTPException: If request not found or unauthorized
     """
-    _ = db  # Injected for @require_permission; not used by handler body.
     decision = _decision_for_path(decision, approving=False)
     # Get base URL from request
     base_url = os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/"))
@@ -911,6 +920,10 @@ async def decline_request(
             raise HTTPException(
                 status_code=403, detail="Not authorized to decline this request"
             )
+
+        await run_db_off_loop(
+            lambda: require_decision_credential(db, current_user, approval_request)
+        )
 
         # Check if already resolved
         if approval_request.status != "pending":
@@ -951,6 +964,7 @@ async def decline_request(
     response_model=ApprovalRequestResponse,
     dependencies=[Depends(require_account_step_up("approval.decide"))],
 )
+@decision_endpoint
 @_require_approval_permission("decide_approvals")
 async def decide_request(
     request_id: uuid.UUID,
@@ -978,7 +992,6 @@ async def decide_request(
     Raises:
         HTTPException: If request not found or unauthorized
     """
-    _ = db  # Injected for @require_permission; not used by handler body.
     if decision.approved is None:
         # /decide is the one route whose path does not name the decision.
         raise HTTPException(
@@ -1004,6 +1017,10 @@ async def decide_request(
             raise HTTPException(
                 status_code=403, detail="Not authorized to decide on this request"
             )
+
+        await run_db_off_loop(
+            lambda: require_decision_credential(db, current_user, approval_request)
+        )
 
         # Check if already resolved
         if approval_request.status != "pending":
@@ -1069,6 +1086,7 @@ async def decide_request(
     # handler decorator: the RBAC check needs a sync Session and must not run
     # on the event loop. See _require_decide_approvals.
 )
+@decision_endpoint
 async def decide_requests_batch(
     decision: ApprovalBatchDecision,
     request: Request,
@@ -1085,7 +1103,8 @@ async def decide_requests_batch(
     and N chances for the page to lose track of which ones landed, so the
     console sends the whole selection here.
 
-    The batch never fails as a whole: each request is decided on its own and
+    Credential authorization covers the entire selection before any vote.
+    After that check, each request is decided individually and
     reported on its own, so an id that expired while the operator was reading
     costs that row and nothing else.
 
@@ -1101,6 +1120,27 @@ async def decide_requests_batch(
         One result per requested id, in the order they were sent
     """
     base_url = os.getenv("PRELOOP_URL", str(request.base_url).rstrip("/"))
+
+    fields = requester_fields(current_user)
+    if any(fields.values()):
+
+        def check_batch_requester(session: Session) -> None:
+            key = vars(current_user).get("_auth_api_key")
+            if key is not None:
+                require_decision_key_scope(session, key)
+            candidates = crud_approval_request.requiring_credential_check(
+                session,
+                account_id=current_user.account_id,
+                ids=decision.unique_ids,
+                **fields,
+            )
+            for candidate in candidates:
+                require_decision_credential(session, current_user, candidate)
+
+        if isinstance(sync_db, Session):
+            await run_db_off_loop(lambda: check_batch_requester(sync_db))
+        else:
+            await db.run_sync(check_batch_requester)
 
     results: list[ApprovalBatchItemResult] = []
     approval_service = ApprovalService(db, base_url)

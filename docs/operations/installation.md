@@ -89,11 +89,18 @@ accepted through `extraEnv`; remove or disable both entries to opt back in.
 
 ## 2. Connect the CLI to your instance
 
+Set `PRELOOP_URL` to the URL you use to open your console. For a local
+installation on port 3000, run the following commands.
+
 ```bash
-curl -fsSL https://preloop.ai/install/cli | sh
-preloop login --url http://localhost:3000
+export PRELOOP_URL=http://localhost:3000
+curl -fsSL "$PRELOOP_URL/install/cli" | sh
+preloop login
 preloop agents discover
 ```
+
+The installer defaults to the version your instance accepts. To select a
+published release explicitly, append `?version=<version>` to the installer URL.
 
 The CLI stores the instance URL in `~/.preloop/config.yaml`, so every later
 command targets your deployment. You can also set it per-command:
@@ -101,8 +108,8 @@ command targets your deployment. You can also set it per-command:
 
 !!! info "Windows"
     The CLI runs natively on Windows (`amd64` and `arm64` binaries ship with
-    every release). Install it from PowerShell with
-    `irm https://preloop.ai/install/cli.ps1 | iex`, see
+    every release). In PowerShell, set `$env:PRELOOP_URL = 'http://localhost:3000'`
+    to your console URL, then run `irm "$env:PRELOOP_URL/install/cli.ps1" | iex`. See
     [Windows CLI install](../windows-cli.md). Do not use the shell installer
     under Git Bash, it silently installs to a directory that is not on the
     Windows `PATH`. See [Windows](windows-wsl2.md) for WSL, manual download,

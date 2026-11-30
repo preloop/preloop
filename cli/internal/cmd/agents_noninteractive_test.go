@@ -59,7 +59,9 @@ func TestDiscoverNoninteractiveNeverOnboards(t *testing.T) {
 				}
 				command := newDiscoverTestCmd(t, flags...)
 				output := captureStdout(t, func() error {
-					rootCmd.PersistentPreRun(agentsDiscoverCmd, nil)
+					if err := rootCmd.PersistentPreRunE(agentsDiscoverCmd, nil); err != nil {
+						return err
+					}
 					return runAgentsDiscover(command, nil)
 				})
 				if !strings.Contains(output, "Onboarding skipped") || !strings.Contains(output, "preloop agents onboard") {
@@ -215,9 +217,8 @@ func TestOnboardBatchPreservesPastedAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One question for the whole run: decline it. The pasted line after it
-	// must not be consumed as an answer to anything.
-	_, _ = writer.WriteString("n\ny\n")
+	// Take the default goal, skip imports, and decline the review.
+	_, _ = writer.WriteString("\n\nn\ny\n")
 	_ = writer.Close()
 	os.Stdin = reader
 	t.Cleanup(func() { os.Stdin = previousStdin; _ = reader.Close() })

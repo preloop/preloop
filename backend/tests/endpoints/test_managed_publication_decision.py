@@ -150,7 +150,11 @@ class TestManagedPublicationDecisionPredicate:
         user.id = uuid.uuid4()
         user.account_id = str(uuid.uuid4())
         user._auth_api_key = SimpleNamespace(
-            context_data={"flow_execution_id": str(uuid.uuid4())}
+            id=uuid.uuid4(),
+            account_id=user.account_id,
+            user_id=user.id,
+            scopes=[],
+            context_data={"flow_execution_id": str(uuid.uuid4())},
         )
         request = MagicMock()
         request.account_id = user.account_id
@@ -178,7 +182,7 @@ class TestManagedPublicationDecisionPredicate:
                     db=MagicMock(),
                 )
         assert exc_info.value.status_code == 403
-        assert exc_info.value.detail == "managed_credential_cannot_decide"
+        assert exc_info.value.detail["code"] == "api_key_scope_denied"
         service.approve_request.assert_not_called()
 
 
@@ -219,7 +223,7 @@ class TestManagedPublicationDecision:
                         db=db,
                     )
             assert exc_info.value.status_code == 403
-            assert exc_info.value.detail == "managed_credential_cannot_decide"
+            assert exc_info.value.detail["code"] == "api_key_scope_denied"
             after = _row_snapshot(db_engine, seed.account_id, request_id)
             assert after.status == "pending"
             assert after.responses == []
@@ -311,8 +315,8 @@ class TestManagedPublicationDecision:
                         current_user=principal,
                         db=db,
                     )
-            assert declined.value.detail == "managed_credential_cannot_decide"
-            assert decided.value.detail == "managed_credential_cannot_decide"
+            assert declined.value.detail["code"] == "api_key_scope_denied"
+            assert decided.value.detail["code"] == "api_key_scope_denied"
             assert _row_snapshot(db_engine, seed.account_id, first).status == "pending"
             assert _row_snapshot(db_engine, seed.account_id, second).status == (
                 "pending"
@@ -322,7 +326,7 @@ class TestManagedPublicationDecision:
         finally:
             _drop(db_engine, seed.account_id)
 
-    async def test_batch_blocks_publication_and_decides_ordinary(self, db_engine):
+    async def test_batch_refuses_managed_credential_before_any_vote(self, db_engine):
         seed = _seed(db_engine)
         candidates = [_candidate(FIRMWARE, SHA_A)]
         try:
@@ -340,8 +344,8 @@ class TestManagedPublicationDecision:
             with Session(db_engine) as db:
                 principal = _principal(db, secret)
                 async with _async_session() as session:
-                    with _publisher_patch():
-                        response = await approval_requests.decide_requests_batch(
+                    with _publisher_patch(), pytest.raises(HTTPException) as denied:
+                        await approval_requests.decide_requests_batch(
                             decision=ApprovalBatchDecision(
                                 ids=[publication_id, ordinary_id],
                                 approved=True,
@@ -352,17 +356,21 @@ class TestManagedPublicationDecision:
                             db=session,
                             sync_db=None,
                         )
-            by_id = {item.id: item for item in response.results}
-            assert by_id[publication_id].ok is False
-            assert by_id[publication_id].error == "managed_credential_cannot_decide"
-            assert by_id[ordinary_id].ok is True
-            assert by_id[ordinary_id].status == "approved"
+            assert denied.value.status_code == 403
             pub = _row_snapshot(db_engine, seed.account_id, publication_id)
             assert pub.status == "pending"
             assert pub.responses == []
             ordinary = _row_snapshot(db_engine, seed.account_id, ordinary_id)
-            assert ordinary.status == "approved"
+            assert ordinary.status == "pending"
             with Session(db_engine) as db:
+                denials = crud.crud_audit_log.get_by_account(
+                    db,
+                    account_id=seed.account_id,
+                    action="approval_decision",
+                    status="denied",
+                    reason_code="api_key_scope_denied",
+                )
+                assert len(denials) == 1
                 with pytest.raises(
                     ProductProvenanceError, match="human platform approval"
                 ):
@@ -414,9 +422,7 @@ class TestManagedPublicationDecision:
                         headers={"Authorization": f"Bearer {secret}"},
                     )
                     assert denied.status_code == 403
-                    assert denied.json()["detail"] == (
-                        "managed_credential_cannot_decide"
-                    )
+                    assert denied.json()["detail"]["code"] == "api_key_scope_denied"
                     pending = _row_snapshot(db_engine, seed.account_id, request_id)
                     assert pending.status == "pending"
                     assert pending.responses == []
@@ -484,7 +490,7 @@ class TestManagedPublicationDecision:
         finally:
             _drop(db_engine, seed.account_id)
 
-    async def test_managed_key_can_still_decide_ordinary_approval(self, db_engine):
+    async def test_managed_key_cannot_decide_ordinary_approval(self, db_engine):
         seed = _seed(db_engine)
         try:
             request_id = uuid.UUID(
@@ -492,16 +498,17 @@ class TestManagedPublicationDecision:
             )
             secret = _mint_flow_secret(db_engine, seed)
             async with _blocked_call(db_engine, secret) as (db, principal):
-                result = await approval_requests.approve_request(
-                    request_id=request_id,
-                    decision=ApprovalDecision(approved=True, comment="ordinary"),
-                    request=_http_request(),
-                    current_user=principal,
-                    db=db,
-                )
-            assert result.status == "approved"
+                with pytest.raises(HTTPException) as denied:
+                    await approval_requests.approve_request(
+                        request_id=request_id,
+                        decision=ApprovalDecision(approved=True, comment="ordinary"),
+                        request=_http_request(),
+                        current_user=principal,
+                        db=db,
+                    )
+            assert denied.value.status_code == 403
             assert _row_snapshot(db_engine, seed.account_id, request_id).status == (
-                "approved"
+                "pending"
             )
         finally:
             _drop(db_engine, seed.account_id)
@@ -548,7 +555,7 @@ class TestManagedPublicationDecision:
                         current_user=principal,
                         db=db,
                     )
-            assert exc_info.value.detail == "managed_credential_cannot_decide"
+            assert exc_info.value.detail["code"] == "api_key_scope_denied"
             assert _row_snapshot(db_engine, seed.account_id, legacy_id).status == (
                 "pending"
             )

@@ -32,6 +32,7 @@ const (
 type APIError struct {
 	StatusCode int
 	Body       string
+	message    string
 	// SuppressLoginHint omits the "run `preloop login`" recovery hint on 401
 	// responses. Set for clients that authenticate with non-session tokens
 	// (e.g. gateway probes using durable agent credentials), where a 401
@@ -41,6 +42,12 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
+	message := e.Body
+	if e.message != "" {
+		message = e.message
+	} else if e.StatusCode == http.StatusUnprocessableEntity {
+		message = serverErrorMessage([]byte(e.Body), e.StatusCode)
+	}
 	if e.StatusCode == http.StatusUnauthorized && !e.SuppressLoginHint {
 		// Sessions started with `preloop login --token` carry no refresh
 		// token, so they expire silently — point at the recovery path
@@ -48,10 +55,63 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf(
 			"API error (status %d): %s\nYour session has expired or is invalid - run `preloop login` to re-authenticate.",
 			e.StatusCode,
-			e.Body,
+			message,
 		)
 	}
-	return fmt.Sprintf("API error (status %d): %s", e.StatusCode, e.Body)
+	return fmt.Sprintf("API error (status %d): %s", e.StatusCode, message)
+}
+
+// serverErrorMessage reads the public message from the API error envelope.
+// Older servers include the submitted input in validation errors.
+func serverErrorMessage(body []byte, status int) string {
+	var envelope struct {
+		Detail           json.RawMessage `json:"detail"`
+		ErrorDescription string          `json:"error_description"`
+	}
+	if json.Unmarshal(body, &envelope) != nil {
+		return http.StatusText(status)
+	}
+	var message string
+	if json.Unmarshal(envelope.Detail, &message) == nil && message != "" {
+		return message
+	}
+	var entries []struct {
+		Message string `json:"msg"`
+	}
+	if json.Unmarshal(envelope.Detail, &entries) == nil {
+		var messages []string
+		for _, entry := range entries {
+			if entry.Message != "" {
+				messages = append(messages, entry.Message)
+			}
+		}
+		if len(messages) > 0 {
+			return strings.Join(messages, "; ")
+		}
+	}
+	var detail struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(envelope.Detail, &detail) == nil && detail.Message != "" {
+		return detail.Message
+	}
+	if envelope.ErrorDescription != "" {
+		return envelope.ErrorDescription
+	}
+	return http.StatusText(status)
+}
+
+func credentialWritePath(method, path string) bool {
+	if method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch {
+		return false
+	}
+	path, _, _ = strings.Cut(path, "?")
+	path = strings.TrimPrefix(path, "/api/v1")
+	switch section, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/"); section {
+	case "ai-models", "mcp-servers", "trackers", "auth", "oauth":
+		return true
+	}
+	return false
 }
 
 // Time is a time.Time that tolerates the timestamp formats the Preloop
@@ -377,6 +437,13 @@ func (c *Client) doWithBodyAndHeaders(
 	}
 
 	if statusCode < 200 || statusCode >= 300 {
+		if credentialWritePath(method, path) {
+			return &APIError{
+				StatusCode:        statusCode,
+				message:           serverErrorMessage(responseBody, statusCode),
+				SuppressLoginHint: c.gatewayProbe,
+			}
+		}
 		return &APIError{
 			StatusCode:        statusCode,
 			Body:              string(responseBody),
@@ -525,7 +592,7 @@ func (c *Client) RefreshAccessToken() error {
 		return fmt.Errorf(
 			"token refresh failed (status %d): %s",
 			statusCode,
-			strings.TrimSpace(string(responseBody)),
+			serverErrorMessage(responseBody, statusCode),
 		)
 	}
 
