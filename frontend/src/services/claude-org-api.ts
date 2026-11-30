@@ -1,0 +1,95 @@
+import { REST_API_PREFIX } from '../api-path';
+import { extractErrorMessage, fetchWithAuth } from '../api';
+
+export interface ClaudeOrgConnection {
+  id: string;
+  name: string;
+  claude_organization_uuid: string;
+  api_key_id: string | null;
+  allowed_email_domains: string[];
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClaudeOrgManagedSettings {
+  managed_settings: Record<string, unknown>;
+  hooks_block: Record<string, unknown>;
+  notes: string[];
+}
+
+export interface ClaudeOrgConnectionCreate {
+  name: string;
+  claude_organization_uuid: string;
+  allowed_email_domains?: string[];
+}
+
+export interface ClaudeOrgConnectionUpdate {
+  name?: string;
+  allowed_email_domains?: string[];
+  enabled?: boolean;
+}
+
+/** A refused request, with the HTTP status so the view can tell 403 apart. */
+export class ClaudeOrgApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ClaudeOrgApiError';
+    this.status = status;
+  }
+}
+
+const BASE = REST_API_PREFIX + '/account/claude-org-connections';
+
+async function request<T>(
+  path: string,
+  method = 'GET',
+  body?: unknown
+): Promise<T> {
+  const response = await fetchWithAuth(BASE + path, {
+    method,
+    cache: 'no-store',
+    ...(body === undefined
+      ? {}
+      : {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+  });
+  if (!response.ok) {
+    let message = 'The request could not be completed.';
+    try {
+      message = extractErrorMessage(await response.json(), message);
+    } catch {
+      // Keep the generic message when the body is not JSON.
+    }
+    throw new ClaudeOrgApiError(message, response.status);
+  }
+  return response.status === 204 ? (undefined as T) : response.json();
+}
+
+const id = encodeURIComponent;
+
+export const claudeOrgApi = {
+  list: (): Promise<ClaudeOrgConnection[]> => request(''),
+  create: (body: ClaudeOrgConnectionCreate): Promise<ClaudeOrgConnection> =>
+    request('', 'POST', body),
+  update: (
+    connectionId: string,
+    body: ClaudeOrgConnectionUpdate
+  ): Promise<ClaudeOrgConnection> =>
+    request(`/${id(connectionId)}`, 'PATCH', body),
+  remove: (connectionId: string): Promise<void> =>
+    request(`/${id(connectionId)}`, 'DELETE'),
+  managedSettings: (connectionId: string): Promise<ClaudeOrgManagedSettings> =>
+    request(`/${id(connectionId)}/managed-settings`),
+};
+
+/** Splits "example.com, Example.org" into ["example.com", "example.org"]. */
+export function parseDomains(value: string): string[] {
+  return value
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+}

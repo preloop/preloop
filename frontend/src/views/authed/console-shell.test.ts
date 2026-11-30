@@ -1228,13 +1228,18 @@ describe('ConsoleShell', () => {
         'a[href^="/console/settings/"]'
       ) ?? []
     ).map((link) => link.getAttribute('href'));
-    const order = ['account', 'plan', 'subscriptions', 'users'].map((page) =>
-      settingsPaths.indexOf(`/console/settings/${page}`)
-    );
+    const order = [
+      'account',
+      'plan',
+      'subscriptions',
+      'claude-organization',
+      'users',
+    ].map((page) => settingsPaths.indexOf(`/console/settings/${page}`));
     expect(order[0]).to.be.greaterThan(-1);
     expect(order[1]).to.equal(order[0] + 1);
     expect(order[2]).to.equal(order[1] + 1);
     expect(order[3]).to.equal(order[2] + 1);
+    expect(order[4]).to.equal(order[3] + 1);
   });
 
   describe('Records placement', () => {

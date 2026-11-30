@@ -3142,11 +3142,7 @@ class OpenAIGatewayService:
         """
         if (ai_model.provider_name or "").strip().lower() != "anthropic":
             return None
-        base_url = (
-            str(ai_model.api_endpoint).rstrip("/")
-            if ai_model.api_endpoint
-            else ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
-        )
+        base_url = self._anthropic_passthrough_base_url(ai_model)
         if base_url.endswith("/v1"):
             base_url = base_url[: -len("/v1")]
         url = f"{base_url}/v1/messages/count_tokens"
@@ -7182,6 +7178,21 @@ class OpenAIGatewayService:
     # governance tool-stripping, attribution, and usage recording keep
     # running exactly as on the litellm path.
     # ------------------------------------------------------------------
+    def _seat_oauth_token(self) -> Optional[str]:
+        """The Claude seat token on this request's auth context, if any."""
+        token = getattr(self.auth_context, "seat_oauth_token", None)
+        return token if isinstance(token, str) and token else None
+
+    def _anthropic_passthrough_base_url(self, ai_model: GatewayModel) -> str:
+        """Upstream base URL for the Anthropic passthrough.
+
+        A seat token is only ever sent to Anthropic itself, never to an
+        ``api_endpoint`` configured on the account's model row.
+        """
+        if self._seat_oauth_token() is None and ai_model.api_endpoint:
+            return str(ai_model.api_endpoint).rstrip("/")
+        return ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
+
     def _anthropic_oauth_passthrough_token(
         self, ai_model: GatewayModel
     ) -> Optional[str]:
@@ -7200,8 +7211,26 @@ class OpenAIGatewayService:
                 could not be refreshed.
         """
         if (ai_model.provider_name or "").strip().lower() != "anthropic":
+            if self._seat_oauth_token() is not None:
+                # Never spend the account's own provider credential on a seat
+                # that authenticated with its Claude subscription.
+                raise ModelGatewayAPIError(
+                    provider="anthropic",
+                    status_code=400,
+                    message=(
+                        "Claude organization seats can only use Anthropic "
+                        "models on this gateway"
+                    ),
+                    error_type="invalid_request_error",
+                )
             return None
         self._last_upstream_credential_type = None
+        seat_token = self._seat_oauth_token()
+        if seat_token is not None:
+            # A connected Claude seat brought its own subscription token: the
+            # request runs on that seat, never on the model's stored key.
+            self._last_upstream_credential_type = "oauth"
+            return seat_token
         if self._owns_db_session:
             ai_model = self._model_for_credentials(ai_model)
         try:
@@ -7440,11 +7469,7 @@ class OpenAIGatewayService:
         self._upstream_is_openrouter = False
         self._record_effective_request_parameters(body)
 
-        base_url = (
-            str(ai_model.api_endpoint).rstrip("/")
-            if ai_model.api_endpoint
-            else ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
-        )
+        base_url = self._anthropic_passthrough_base_url(ai_model)
         url = f"{base_url}/v1/messages"
 
         beta_flags = [ANTHROPIC_OAUTH_BETA_FLAG]

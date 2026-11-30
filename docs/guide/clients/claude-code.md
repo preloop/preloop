@@ -365,6 +365,64 @@ seconds for approval and 30 seconds for the hook to finish.
 
 ---
 
+## Deliver through Claude organization managed settings
+
+A Claude Team or Enterprise organization can route every seat through
+Preloop without onboarding each device. Preloop connects the organization,
+and the Claude admin pastes one JSON block into claude.ai.
+
+1. In the Preloop console, open **Settings > Claude organization**. Enter
+   the Claude organization ID and, optionally, the email domains to accept.
+   You must be an account admin.
+2. Copy the JSON the page shows. It looks like this:
+
+   ```json
+   {
+     "env": {
+       "ANTHROPIC_BASE_URL": "https://preloop.example.com/anthropic",
+       "ANTHROPIC_CUSTOM_HEADERS": "X-Preloop-Claude-Org: <connection id>.<signature>"
+     }
+   }
+   ```
+
+3. In claude.ai, open **Organization settings > Claude Code > Managed
+   settings** and paste it, merging it into any settings already there.
+
+How it works:
+
+- Every seat sends the `X-Preloop-Claude-Org` header from the pasted block.
+  Its value is signed by the Preloop server and names one connection. Only
+  admins of that Claude organization can put it in the org's managed
+  settings, so it is what ties seats to your Preloop account. Requests
+  without a valid header never trigger a lookup. Treat the value like a
+  routing credential; disconnecting and reconnecting retires it.
+- Claude Code sends each seat's own subscription OAuth token to the gateway.
+  The gateway asks Anthropic which account and organization the token
+  belongs to (cached for five minutes, keyed by a digest of the token). It
+  then forwards the request to Anthropic with that same token. Usage stays
+  on the seat's subscription and is attributed to the seat's email, linked
+  to the Preloop member with that email.
+- A base URL set in org managed settings does not stop Claude Code from
+  fetching the organization's managed settings, so the organization's policy
+  keeps applying. A base URL set in user settings does stop the fetch. Do
+  not also onboard these devices with `preloop agents onboard`.
+- A seat whose Claude organization differs from the connected one gets a
+  401 saying so. A seat
+  token is only ever sent to `api.anthropic.com`, and only Anthropic models
+  are served on this route.
+- Claude Code applies the org settings fully in interactive sessions after
+  the user accepts the managed-settings prompt. A device's first `claude -p`
+  run can still go to Anthropic directly.
+
+What it does not cover yet: approval hooks and the Preloop MCP server run on
+the device and authenticate with a Preloop credential there. The page offers
+the hooks as an optional block. Add it only when every seat's device holds a
+Preloop hook credential, because the hook denies tool calls without one. Do
+not add `allowedMcpServers` just for Preloop: it is an allowlist and blocks
+every server it does not name.
+
+---
+
 ## Related
 
 - [CLI quickstart](../quickstart-cli.md): the 60-second install-and-onboard flow

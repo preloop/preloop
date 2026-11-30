@@ -17,6 +17,7 @@ from ..models import (
     AIModel,
     ApiKey,
     GatewaySubject,
+    ClaudeOrgConnection,
     GatewayIdentityProvider,
     AccountSsoConnection,
     AccountSsoPolicy,
@@ -76,6 +77,7 @@ from .ai_model import CRUDAIModel
 from .api_key import CRUDApiKey
 from .gateway_subject import CRUDGatewaySubject
 from .telemetry_ingest import CRUDTelemetryIngest
+from .claude_org_connection import CRUDClaudeOrgConnection
 from .gateway_identity_provider import CRUDGatewayIdentityProvider
 from .enterprise_sso import (
     CRUDAccountSsoConnection,
@@ -296,6 +298,7 @@ crud_api_key = CRUDApiKey(ApiKey)
 crud_gateway_subject = CRUDGatewaySubject(GatewaySubject)
 crud_telemetry_ingest = CRUDTelemetryIngest()
 crud_gateway_identity_provider = CRUDGatewayIdentityProvider(GatewayIdentityProvider)
+crud_claude_org_connection = CRUDClaudeOrgConnection(ClaudeOrgConnection)
 crud_account_sso_connection = CRUDAccountSsoConnection(AccountSsoConnection)
 crud_account_verified_domain = CRUDAccountVerifiedDomain(AccountVerifiedDomain)
 crud_account_sso_policy = CRUDAccountSsoPolicy(AccountSsoPolicy)
@@ -464,6 +467,7 @@ __all__ = [
     "crud_gateway_subject",
     "crud_telemetry_ingest",
     "crud_gateway_identity_provider",
+    "crud_claude_org_connection",
     "crud_account_sso_connection",
     "crud_account_verified_domain",
     "crud_account_sso_policy",
