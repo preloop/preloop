@@ -84,7 +84,7 @@ func previewClaudeSiblingFamilyAliases(upstream *managedGatewayUpstream) []strin
 // through the same key/OAuth bundle, while Bedrock and other providers use
 // per-model identifiers we cannot infer safely.
 func claudeUpstreamSupportsFamilyImport(upstream *managedGatewayUpstream) bool {
-	if upstream == nil {
+	if upstream == nil || upstream.BuiltInModel != nil {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(upstream.ProviderName), "anthropic")
@@ -198,8 +198,11 @@ func ensureClaudeFamilyAIModel(
 	)
 	metaData["managed_by"] = "preloop agents onboard"
 	metaData["source_agent"] = siblingUpstream.SourceAgent
+	if owner, ok := primaryModel.MetaData["onboarding_subscription_owner"].(string); ok {
+		metaData["onboarding_subscription_owner"] = owner
+	}
 
-	if target := findReusableManagedGatewayAIModel(existing, siblingUpstream); target != nil {
+	if target := findReusableManagedGatewayAIModel(existing, siblingUpstream, agent); target != nil {
 		if alias := strings.TrimSpace(gatewayAliasForAIModel(*target)); alias != "" {
 			siblingUpstream.ManagedModelAlias = alias
 		}

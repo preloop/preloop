@@ -97,12 +97,13 @@ preloop agents discover --report --all-users    # elevated, opt-in local-profile
 preloop agents discover --report --no-extension-content   # report without uploading extension text
 preloop agents discover --no-onboard-prompt
 preloop agents discover --brief --no-onboard-prompt   # one line per agent
-preloop agents onboard                   # every agent found: one review, one confirmation
+preloop agents onboard                   # choose tool governance or model spend controls
 preloop agents onboard <agent>           # onboard one agent ("enroll" is an alias)
 preloop agents onboard --agents claude-code,codex-cli   # choose agents by id
 preloop agents onboard --all -y          # everything discovered, no prompts
 preloop agents onboard <agent> --name "Work laptop"     # display name in Preloop
-preloop agents onboard <agent> --no-model-routing       # MCP only, no model credential moved
+preloop agents onboard <agent> --governance-only        # tools and approvals, no model login needed
+preloop agents onboard <agent> --import-mcp             # add existing remote MCP servers to the account
 preloop agents onboard <agent> --no-agent-control       # no remote steer and stop
 preloop agents onboard --no-report-extensions           # do not report installed extensions
 preloop agents onboard --runner          # also install the runner service
@@ -153,48 +154,24 @@ preloop agents onboard --unattended \
 
 ### What onboarding prints
 
-Onboarding gathers everything first and asks once. It works out the plan for
-every agent, shows it as one review, takes one confirmation, then prints one
-line per step and a short receipt:
+Interactive onboarding starts with this choice.
 
 ```text
-$ preloop agents onboard
-Preloop setup on this machine                signed in as jane@example.com
-
-  1  Claude Code   model routing, MCP, Agent Control
-                   model: anthropic/<model> (subscription login)
-
-  ! Preloop will hold and rotate the Claude Code subscription login. Offboard
-    returns it.
-  ! While routed, Claude Code does not fetch organisation-managed settings or
-    claude.ai connectors.
-  ! Extension report: sends the names, versions, content hashes, descriptions
-    and authors of installed plugins, skills, hooks and commands, then their
-    redacted text for review. Off: --no-report-extensions
-
-  Options: approval hooks off, extension report on, runner off
-  c change   e explain everything   n cancel
-Apply to 1 agent? [Y/n/c/e]:
-  ok  Claude Code   agent and key created in Preloop
-  ok  Claude Code   settings.json updated, backup saved
-  ok  Claude Code   Agent Control plugin installed
-  ok  Claude Code   test request through the gateway (1.2 s)
-  ok  machine       extension report sent: 1 agent, 12 extensions
-
-✓ Onboarded Claude Code
-  Gateway validation: passed (route probe; application behavior unverified)
-  Claude Code shows "API Usage Billing"; calls still use your subscription.
-  Status: preloop agents status "Claude Code"
-  Undo:   preloop agents offboard "Claude Code"
-  Report: extension inventory sent. Stop it: --no-report-extensions
-  Again:  preloop agents onboard --agents claude-code
-          (asks once: a subscription login is never moved with --yes)
+What do you want to set up?
+  1. Control what your agents can do (tools, approvals, audit)
+  2. Also track and limit model spend (routes model traffic through Preloop)
+Choose [1/2, default 1]:
 ```
+
+Press Enter for tool governance with native approval hooks where supported.
+Existing remote MCP servers are listed for optional import. The default is to
+import none. Review the changes, then press Enter to apply. If model setup is
+unavailable for an agent, the review explains why and offers to set up its
+tools and approvals.
 
 | Answer | Effect |
 | --- | --- |
-| Enter or `y` | Apply the plan as shown. Nothing else is asked. |
-| `m` | Choose MCP only and review the updated plan. Offered when onboarding looks for a model credential and none of the selected agents has a usable route. |
+| Enter or `y` | Apply the plan as shown. Claude Desktop asks separately before an administrator install. |
 | `n` | Cancel. Prints "Nothing was changed." and exits 0. |
 | `e` | Print everything the review leaves out (the credential custody and plan text of each agent, what the extension report sends), then ask again. |
 | `c` | Change something, one line each with the current value as the default: which agents, model routing, Agent Control, approval hooks, the extension report, the runner, and on request the name and model of each agent. The plan is then shown again. |
@@ -212,25 +189,25 @@ Every choice in the review has a flag:
 | Which agents | `--agents <id,id>`, or one agent's name as the argument, or `--all` | every onboardable agent found |
 | Display name | `--name <text>` (a run over one agent) | inferred |
 | Model | `--model <alias>` | inferred |
-| Model routing | `--no-model-routing` | on where supported |
+| Tool governance only | `--governance-only`, or `--no-model-routing` for MCP only in scripts | first choice in a terminal |
+| Import remote MCP servers | `--import-mcp` | off |
 | Agent Control | `--no-agent-control` | on where supported |
-| Approval hooks | `--approvals`, `--approvals=false` | off; an interactive review of an agent that already has gates keeps them |
+| Approval hooks | `--approvals`, `--approvals=false` | on for interactive tool governance and `--governance-only`. Existing hooks stay on in an interactive re-onboard |
 | Extension report | `--no-report-extensions`, `PRELOOP_DISCOVERY_REPORT=0`; `--no-extension-content` keeps the report and skips the text | on |
 | Runner | `--runner`, `--no-runner`; `--flow-execution-consent ask_me\|always\|never` for whether it asks before running a flow | off unless your organisation requires it; a runner installed from the review asks before each flow run unless a choice is already stored |
 | Full text | `--explain` | off |
 | No cursor control | `--plain`, `PRELOOP_PLAIN=1` | automatic |
 
-`--no-model-routing` onboards MCP only: no model credential is read or
-imported and no AI model is created, so a subscription login stays where it
-is. It does not undo routing on an agent that is already routed; offboard that
-agent first. `--no-agent-control` writes no Agent Control file and installs no
-plugin or sidecar; the enrollment still counts as applied.
+Tool governance leaves the model connection in the agent's own settings.
+To take an existing model connection out of Preloop, offboard the agent first.
+`--no-agent-control` skips remote steering and stopping. Only install a runner
+if you want to run Preloop flows on this machine.
 
 How the command behaves by situation:
 
 | Situation | Review | Confirmation |
 | --- | --- | --- |
-| A terminal | printed | one |
+| A terminal | printed | choose a goal, then approve the plan |
 | `--yes`, or `PRELOOP_CONFIRM=1` | printed | none; every agent, approval hooks off, Agent Control on, no runner, the inferred model, the extension report on |
 | No terminal and no `PRELOOP_CONFIRM` | printed | none: the command exits 1 with the same error as before, followed by the command that would apply the plan |
 | `--dry-run` | the full preview per agent, unchanged | none |
@@ -257,14 +234,12 @@ Output is wrapped to the terminal width, between 60 and 100 columns, and to
 80 columns when the width is unknown. Colour is used only for failures, only
 on a terminal, and never when `NO_COLOR` is set or `TERM` is `dumb`.
 
-### Native approvals are opt-in
+### Native approvals
 
-`preloop agents onboard Cursor` connects MCP and session reporting without
-installing native permission gates. The same explicit opt-in applies to
-Claude Code, Codex CLI and Copilot CLI, including discovery and `--yes`:
-use `--approvals` to install native gates. Re-onboarding without that flag
-removes earlier native gates while retaining session reporting and unrelated
-hooks.
+The tool governance choice installs native approval hooks where supported.
+Use `--approvals` to install them with model spend controls in scripts.
+Use `--approvals=false` to remove Preloop's native approval hooks on re-onboard
+while retaining session reporting and unrelated hooks.
 
 With `--approvals`, recognized read-only native tools (Read, Grep, Glob, LS
 and the harness's dedicated read/list/search equivalents) do not require a

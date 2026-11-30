@@ -6,13 +6,20 @@ the CLI's ``{"reason": ...}`` hit the same 422, and the webhook payload had no
 URL a system could call to decide.
 """
 
-from datetime import UTC, datetime
+import hashlib
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
+from sqlalchemy.orm import Session
 from fastapi.testclient import TestClient
 
-from preloop.models.crud import crud_approval_workflow
+from preloop.api.auth.jwt import create_access_token
+from preloop.api.endpoints import approval_requests, public_approval
+from preloop.models import models
+from preloop.models.db.session import get_db_session
+from preloop.models.crud import crud_api_key, crud_approval_workflow
 from preloop.models.models.approval_request import ApprovalRequest
 from preloop.models.models.tool_configuration import ToolConfiguration
 from preloop.models.schemas.approval_request import ApprovalDecision
@@ -281,3 +288,161 @@ def test_token_path_wins_over_a_body_action(
     assert response.status_code == 200
     token_service.approve_request.assert_not_called()
     token_service.decline_request.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "approve",
+        "decline",
+        "decide",
+        "decide-batch",
+        "link-approve",
+        "link-decline",
+        "link-decide",
+    ],
+)
+@pytest.mark.parametrize(
+    "credential,expected",
+    [
+        ("requester", 403),
+        ("unscoped", 403),
+        ("mcp", 403),
+        ("decision", 200),
+        ("session", 200),
+        ("requesting_session", 403),
+        ("legacy_session", 403),
+        ("legacy_new_login", 200),
+        ("legacy_key", 403),
+        ("legacy_new_key", 200),
+        ("system_session", 200),
+        ("old_writer_session", 200),
+        ("old_writer_requesting_key", 403),
+    ],
+)
+def test_decision_credential(
+    db_session: Session,
+    test_user: models.User,
+    service: AsyncMock,
+    token_service: AsyncMock,
+    route: str,
+    credential: str,
+    expected: int,
+) -> None:
+    """Check the authenticated credential before forwarding a vote."""
+    app = FastAPI()
+    app.include_router(approval_requests.router, prefix="/api/v1")
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    app.include_router(public_approval.router)
+    row = _pending(db_session, test_user)
+    key, token = crud_api_key.create_runtime_key(
+        db_session,
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        name="Decision test",
+        scopes={
+            "requester": ["decide_approvals"],
+            "decision": ["decide_approvals"],
+            "legacy_key": ["decide_approvals"],
+            "old_writer_requesting_key": ["decide_approvals"],
+            "legacy_new_key": ["decide_approvals"],
+            "mcp": ["mcp:read", "mcp:write"],
+        }.get(credential, []),
+    )
+    if credential == "requester":
+        row.api_key_id = key.id
+    if credential in {"session", "requesting_session"}:
+        token = create_access_token({"sub": str(test_user.id)})
+        if credential == "requesting_session":
+            row.requester_session_digest = hashlib.sha256(token.encode()).hexdigest()
+        else:
+            row.api_key_id = key.id
+    if credential == "system_session":
+        assert row.requester_session_digest is None
+        token = create_access_token({"sub": str(test_user.id)})
+    if credential.startswith("old_writer_"):
+        row.requester_session_digest = models.ApprovalRequest.UNKNOWN_LEGACY_REQUESTER
+        row.api_key_id = key.id
+        if credential == "old_writer_session":
+            token = create_access_token({"sub": str(test_user.id)})
+    if credential.startswith("legacy_"):
+        row.requester_session_digest = "unknown-before-upgrade"
+        yesterday = datetime.now(UTC) - timedelta(days=1)
+        if credential in {"legacy_new_login", "legacy_new_key"}:
+            row.requested_at = yesterday - timedelta(days=1)
+        if credential in {"legacy_session", "legacy_new_login"}:
+            token = create_access_token(
+                {"sub": str(test_user.id)},
+                auth_context={"auth_time": int(yesterday.timestamp())},
+            )
+        else:
+            key.created_at = yesterday.replace(tzinfo=None)
+    service.get_approval_request.return_value = row
+    service.approve_request.side_effect = lambda *a, **k: _row_as(row, "approved")
+    service.decline_request.side_effect = lambda *a, **k: _row_as(row, "declined")
+    path = route if route == "decide-batch" else f"{row.id}/{route}"
+    body: dict[str, object] = {"approved": route != "decline"}
+    if route == "decide-batch":
+        body["ids"] = [str(row.id)]
+    url = f"/api/v1/approval-requests/{path}"
+    if route.startswith("link-"):
+        action = route.removeprefix("link-")
+        token_service.approve_request.return_value = _resolved(row, "approved")
+        token_service.decline_request.return_value = _resolved(row, "declined")
+        url = f"/approval/{row.id}/{action}?token={TOKEN}"
+        body = {"action": "approve"} if action == "decide" else {}
+    with TestClient(app) as api:
+        response = api.post(
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            json=body,
+        )
+    assert response.status_code == expected, response.text
+    if expected == 403:
+        service.approve_request.assert_not_awaited()
+        service.decline_request.assert_not_awaited()
+        token_service.approve_request.assert_not_awaited()
+        token_service.decline_request.assert_not_awaited()
+        audit = (
+            db_session.query(models.AuditLog)
+            .filter_by(
+                account_id=test_user.account_id,
+                action="approval_decision",
+                status="denied",
+            )
+            .one()
+        )
+        assert audit.user_id == test_user.id
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_legacy_request_from_paired_chat(
+    db_session: Session,
+    test_user: models.User,
+    service: AsyncMock,
+    bound: bool,
+) -> None:
+    """Only a signed chat action for this route qualifies on a legacy request."""
+    row = _pending(db_session, test_user)
+    row.requester_session_digest = models.ApprovalRequest.UNKNOWN_LEGACY_REQUESTER
+    path = f"/api/v1/approval-requests/{row.id}/decide"
+    token = create_access_token(
+        {
+            "sub": str(test_user.id),
+            "purpose": "channel_action",
+            "channel_method": "POST",
+            "channel_path": path if bound else path.replace("/decide", "/approve"),
+        },
+        auth_context={"amr": ["chat"], "auth_account_id": str(test_user.account_id)},
+    )
+    app = FastAPI()
+    app.include_router(approval_requests.router, prefix="/api/v1")
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    service.get_approval_request.return_value = row
+    service.approve_request.side_effect = lambda *a, **k: _row_as(row, "approved")
+    with TestClient(app) as api:
+        response = api.post(
+            path, headers={"Authorization": f"Bearer {token}"}, json={"approved": True}
+        )
+    assert response.status_code == (200 if bound else 401), response.text
+    assert service.approve_request.await_count == int(bound)

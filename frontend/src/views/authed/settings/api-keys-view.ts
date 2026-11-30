@@ -484,6 +484,13 @@ export class ApiKeysView extends LitElement {
     ];
   }
 
+  private get isClientSetup(): boolean {
+    return (
+      new URLSearchParams(window.location.search).get('purpose') ===
+      'mcp_client'
+    );
+  }
+
   async handleCreateApiKey() {
     if (!this.newKeyName) {
       return;
@@ -513,7 +520,11 @@ export class ApiKeysView extends LitElement {
     }
 
     try {
-      const newKey = await createApiKey(trimmedName, expires_at);
+      const newKey = await createApiKey(
+        trimmedName,
+        expires_at,
+        this.isClientSetup ? 'mcp_client' : undefined
+      );
       this.newlyCreatedKey = newKey;
       this.keyCopyStatus = 'idle';
       this.isCreateModalOpen = false;
@@ -987,7 +998,10 @@ export class ApiKeysView extends LitElement {
         <div class="side-column"></div>
       </div>
 
-      <sl-dialog label="Create API key" .open=${this.isCreateModalOpen}>
+      <sl-dialog
+        label=${this.isClientSetup ? 'Create MCP client key' : 'Create API key'}
+        .open=${this.isCreateModalOpen}
+      >
         ${
           this.createError
             ? html`<sl-alert variant="danger" open style="margin-bottom: 1rem;">

@@ -2,7 +2,7 @@
 
 Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
 
-The fastest way to get value out of Preloop is to install the Preloop CLI on the machine where your AI agents already run. The CLI discovers supported agents (Claude Code, Codex CLI, Gemini CLI, Hermes, OpenClaw, OpenCode, Cursor, Windsurf, ...), creates an account if you don't have one yet, provisions managed credentials/config, and rewrites supported tool and model endpoints through the Preloop MCP Firewall and Preloop Gateway.
+The fastest way to get value out of Preloop is to install the Preloop CLI on the machine where your AI agents already run. The CLI discovers supported agents (Claude Code, Codex CLI, Gemini CLI, Hermes, OpenClaw, OpenCode, Cursor, Windsurf, ...), creates an account if you don't have one yet, and sets up tool governance. If you choose model spend controls, it also connects supported model traffic to the Preloop Gateway.
 
 Agent Control has one extra runtime requirement: for OpenClaw, Hermes, or another long-running agent to receive live operator commands, that agent must load a native Preloop runtime plugin. The CLI writes the `preloop.control` contract and can install or verify the plugin via `preloop agents install-plugin`; the plugin owns the long-lived WebSocket, reconnect/backoff, heartbeat/status events, capability advertisement, command receipt, and command execution.
 
@@ -27,9 +27,7 @@ The installer:
 1. Downloads the `preloop` binary into `/usr/local/bin` if it is writable, otherwise `~/.local/bin` (set `INSTALL_DIR` to choose another directory).
 2. Runs `preloop agents discover --brief --no-onboard-prompt` so you can see your detected agents, one line each, **before** signing up.
 3. Asks one question: sign in (default), sign up, use a self-hosted URL, or not now. Picking sign-up routes the browser to `/register` instead of `/login`.
-4. After authentication completes, runs `preloop agents onboard`, which shows one review of every detected agent and takes one confirmation. Enter applies it; `n` cancels and changes nothing.
-
-From the installer to onboarded agents that is three interactions: the sign-in question, the browser authorization, and the review.
+4. After authentication, runs `preloop agents onboard`. Choose tool governance (the default) or add model spend controls. Press Enter to apply the plan, or enter `n` to cancel.
 
 <figure>
   <video autoplay muted loop playsinline style="width: 100%; border-radius: 8px;">

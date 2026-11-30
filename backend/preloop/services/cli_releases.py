@@ -8,6 +8,8 @@ from time import monotonic
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from preloop.config import MAX_CLIENT_VERSION, MIN_CLIENT_VERSION
+
 logger = logging.getLogger(__name__)
 _RELEASES_URL = "https://api.github.com/repos/preloop/preloop/releases"
 # Release binaries and checksum manifest consumed by cli/internal/version.
@@ -144,7 +146,13 @@ async def cli_release_version(*, pre: bool = False, version: str = "") -> str:
                 logger.warning("CLI release lookup failed: %s", type(exc).__name__)
                 _catalog = ()
                 _expires_at = monotonic() + 60
+    bounds = [_semver_spelling(v) for v in (MIN_CLIENT_VERSION, MAX_CLIENT_VERSION)]
+    if not all(_RELEASE_VERSION.fullmatch(v) for v in bounds):
+        return ""
+    minimum, maximum = map(_version_order, bounds)
     for candidate, default_channel in _catalog:
+        if not minimum <= _version_order(candidate) <= maximum:
+            continue
         if version:
             if version.removeprefix("v") == candidate:
                 return candidate

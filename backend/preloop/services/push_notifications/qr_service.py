@@ -16,6 +16,8 @@ def generate_registration_token(
     user_id: uuid.UUID,
     api_url: str,
     expiry_minutes: int = 15,
+    *,
+    grants_decision_scope: bool = False,
 ) -> Dict[str, Any]:
     """Generate a registration token and QR code data.
 
@@ -24,13 +26,17 @@ def generate_registration_token(
         user_id: User ID for the registration.
         api_url: Base API URL for the mobile app to connect to.
         expiry_minutes: Token expiry time in minutes.
+        grants_decision_scope: Whether the login grants approval decisions.
 
     Returns:
         Dict with token, qr_data, and expiry.
     """
     # Create token in database
     token_obj = crud_registration_token.create_token(
-        db, user_id=user_id, expiry_minutes=expiry_minutes
+        db,
+        user_id=user_id,
+        expiry_minutes=expiry_minutes,
+        grants_decision_scope=grants_decision_scope,
     )
 
     # Build QR code data (URL that mobile app will scan)

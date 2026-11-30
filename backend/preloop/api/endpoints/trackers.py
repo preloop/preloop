@@ -738,7 +738,7 @@ async def register_tracker(
         logger.error(f"Error parsing request data: {type(e).__name__}")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid request format: {str(e)}",
+            detail="Invalid tracker request format.",
         )
 
     # Convert tracker_type string to enum
@@ -747,7 +747,7 @@ async def register_tracker(
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid tracker type: {tracker_type_str}",
+            detail="Invalid tracker type. Select a supported tracker.",
         )
 
     # For Jira, ensure username is present in config

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.auth.approval_credentials import decision_endpoint
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
 from preloop.models.db.session import get_db_session
@@ -50,7 +51,7 @@ def _http_status(exc: Exception) -> int:
 
 
 def _service(db: Session, user: models.User) -> SecurityMaintenanceService:
-    return SecurityMaintenanceService(db, account_id=user.account_id)
+    return SecurityMaintenanceService(db, account_id=user.account_id, caller=user)
 
 
 def _reject_managed_credentials(current_user: models.User) -> None:
@@ -246,6 +247,7 @@ def list_decisions(
 
 
 @router.post("/items/{item_id}/approve")
+@decision_endpoint
 @require_permission("decide_approvals")
 def approve_item(
     item_id: UUID,
@@ -277,6 +279,7 @@ def approve_item(
 
 
 @router.post("/items/{item_id}/deny")
+@decision_endpoint
 @require_permission("decide_approvals")
 def deny_item(
     item_id: UUID,

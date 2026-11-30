@@ -12,13 +12,13 @@ Claude Desktop in third-party mode reads its inference settings from the operati
 preloop agents onboard "Claude Desktop"
 ```
 
-This is the full onboarding for the machine you run it on. It adds the managed MCP bridge for tool governance, then offers to install the **direct route** (below) into the managed configuration of this device:
+The default adds the MCP bridge for tool governance without administrator approval. If you choose model spend controls, the CLI separately asks before installing the **direct route** at the following location.
 
-- macOS: `/Library/Managed Preferences/<user>/com.anthropic.claudefordesktop.plist`, written with `sudo install` (you are asked for your password once).
+- macOS: `/Library/Managed Preferences/<user>/com.anthropic.claudefordesktop.plist`, written with `sudo install` (may ask for the Mac password).
 - Linux: `/etc/claude-desktop/managed-settings.json`, root-owned, mode 0644.
 - Windows: `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Claude`, through an elevated `reg import`.
 
-The preview before the confirmation names the destination. Answer `n` to the routing question to keep an MCP-only enrollment; the configuration is then left in `~/.preloop/agents/claude-desktop/` with the one-line install command. `--yes` installs without asking and uses non-interactive `sudo -n`; when that needs a password the file is staged the same way. A managed configuration that is not this Preloop's (an apps gateway, or another gateway) is never overwritten. `preloop agents offboard "Claude Desktop"` removes the configuration it installed (asking first) and the cached credential.
+Press Enter at the administrator prompt to keep tool governance and stage the model settings for later. On macOS, `--yes` also stages the file. `preloop agents offboard "Claude Desktop"` removes the settings the CLI installed and the cached credential.
 
 The credential helper's cache is pre-seeded with the managed agent's own credential, so Desktop traffic shows up on the **Claude Desktop** agent in the console (sessions, Models & spend, approvals) rather than on an anonymous per-user key. Restart Claude Desktop after onboarding; on macOS, log out and back in if it still shows its own provider, because macOS caches managed preferences.
 

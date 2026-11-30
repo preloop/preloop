@@ -19,6 +19,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
@@ -1102,6 +1103,12 @@ def _register_control_plane_routes(
     setup_mcp_routes(app)
     logger.info("MCP routes configured with DynamicMCPServer")
 
+    # Both editions serve the instance default, including when the optional
+    # download analytics plugin also registers historical installer redirects.
+    from preloop.api.endpoints import installers
+
+    app.include_router(installers.router)
+
     # Register plugin routes
     # This allows plugins (both builtin and proprietary) to add their own endpoints
     # We do this before adding standard routers to ensure plugins can override if needed
@@ -1716,6 +1723,39 @@ def create_app() -> FastAPI:
     from preloop.services.rate_limit import install_rate_limit_handler
 
     install_rate_limit_handler(app)
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        """Return validation diagnostics without serializing or logging inputs."""
+        path = getattr(request.scope.get("route"), "path", request.url.path)
+        section = path.removeprefix("/api/v1/").lstrip("/").partition("/")[0]
+        carries_credentials = section in {
+            "ai-models",
+            "auth",
+            "mcp-servers",
+            "oauth",
+            "trackers",
+        }
+        detail = [
+            {
+                # The last segment for an unknown field is a submitted key.
+                "loc": (
+                    error["loc"][:-1]
+                    if carries_credentials and error["type"] == "extra_forbidden"
+                    else error["loc"]
+                ),
+                "type": error["type"],
+                "msg": (
+                    "Invalid value for this request type"
+                    if error["type"] == "union_tag_invalid"
+                    else error["msg"]
+                ),
+            }
+            for error in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": detail})
 
     from preloop.models.crud.permission import LastOwnerError
 

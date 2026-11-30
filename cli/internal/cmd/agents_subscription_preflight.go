@@ -3,11 +3,8 @@ package cmd
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
 )
-
-const claudeSubscriptionLoginRepair = "Claude subscription login is expired or incomplete. Run `claude auth login --claudeai`, then rerun onboarding."
 
 // preflightClaudeSubscriptionLogin rejects an unusable local import before
 // enrollment mutations. It never refreshes the single-use local grant. An
@@ -34,26 +31,16 @@ func preflightClaudeSubscriptionLogin(agent AgentConfig, opts managedEnrollmentO
 	if token := resolveClaudePrimaryAPIKey(); token != "" && !isClaudeCodeOAuthAccessToken(token) {
 		return nil
 	}
-	_, err = os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	data, readErr := os.ReadFile(filepath.Join(claudeConfigHome(), ".credentials.json"))
-	var credential *claudeOAuthCredential
-	if readErr == nil {
-		credential = parseClaudeOAuthCredentialBlob(string(data), 0)
-		if credential == nil {
-			return errors.New(claudeSubscriptionLoginRepair)
-		}
-	} else {
-		credential, _ = resolveClaudeKeychainOAuthCredential()
-	}
-	if credential == nil {
+	if claudeEnvOAuthToken(document) != "" {
 		return nil
 	}
-	expires := oauthPayloadEpochMillis(credential.ExpiresAtMS)
-	if (expires > 0 && expires <= time.Now().UnixMilli()) || (credential.RefreshToken != "" && expires == 0) {
-		return errors.New(claudeSubscriptionLoginRepair)
+	credential, _ := resolveClaudeOAuthCredential()
+	if credential != nil {
+		if !credential.ready(time.Now().UnixMilli()) {
+			return errors.New(credential.repairAdvice())
+		}
+	} else if _, err := os.Stat(claudeCredentialFilePath()); err == nil {
+		return errors.New("Claude Code's credentials file has no usable login. Open Claude Code, sign in, then rerun.")
 	}
 	return nil
 }

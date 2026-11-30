@@ -229,6 +229,13 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
         object.__setattr__(access_token, "user", current_user)
         if key:
             object.__setattr__(access_token, "api_key", key)
+        else:
+            from preloop.api.auth.approval_credentials import session_digest
+
+            digest = vars(current_user).get("_auth_session_digest") or session_digest(
+                token, None
+            )
+            object.__setattr__(access_token, "session_digest", digest)
 
         # Return authentication credentials and user
         # This will be stored in scope["auth"] and scope["user"]

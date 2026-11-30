@@ -16,6 +16,11 @@ from jwt import PyJWTError
 from sqlalchemy.exc import SQLAlchemyError, TimeoutError as SQLAlchemyPoolTimeout
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.approval_credentials import (
+    is_decision_route,
+    require_decision_key_scope,
+    session_digest,
+)
 from preloop.api.auth.key_scopes import (
     enforce_api_key_route_scope,
     enforce_runtime_api_key_scope,
@@ -24,6 +29,7 @@ from preloop.api.auth.key_scopes import (
 # Configuration
 from preloop.api.traffic_attribution import attribute_api_key, attribute_principal
 from preloop.config import settings
+from preloop.models import models
 from preloop.models.crud import (
     crud_api_key,
     crud_flow_execution,
@@ -157,9 +163,9 @@ def _reject_finished_flow_execution_key(
     The orchestrator revokes these keys when the run ends. This check keeps
     the binding server-side for the case where that revocation was missed
     (worker crash, failed commit): the key dies with its execution rather
-    than with its two hour expiry. Parked executions keep their key, since
-    they resume. An execution that cannot be found is left to the callers'
-    own provenance checks.
+    than with its expiry (sized to the flow's budget). Parked executions
+    keep their key, since they resume. An execution that cannot be found is
+    left to the callers' own provenance checks.
     """
     context_data = (
         api_key.context_data if isinstance(api_key.context_data, dict) else {}
@@ -809,6 +815,33 @@ def _is_bound_channel_action(
     )
 
 
+def _authenticate_rest_key(
+    db: Session, api_key: models.ApiKey, request: Request | None
+) -> User:
+    """Authenticate the key before recording an authorization outcome."""
+    if request is not None and is_decision_route(request):
+        user = _authenticate_with_api_key(db, api_key, allow_managed_agent=True)
+        resource_kind = "approval_request"
+        resource_id = request.path_params.get("request_id")
+        for param, kind in (
+            ("item_id", "security_maintenance_item"),
+            ("entry_id", "tool_registry_entry"),
+        ):
+            if param in request.path_params:
+                resource_kind, resource_id = kind, request.path_params[param]
+        require_decision_key_scope(
+            db,
+            api_key,
+            resource_type=resource_kind,
+            resource_id=str(resource_id) if resource_id is not None else None,
+        )
+    else:
+        user = _authenticate_with_api_key(db, api_key)
+    enforce_api_key_route_scope(api_key, request)
+    _enforce_triage_rest_scope(db, user, request)
+    return user
+
+
 def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db_session),
@@ -849,9 +882,7 @@ def get_current_user(
                 )
 
                 attribute_api_key(request, api_key)
-                user = _authenticate_with_api_key(db, api_key)
-                enforce_api_key_route_scope(api_key, request)
-                _enforce_triage_rest_scope(db, user, request)
+                user = _authenticate_rest_key(db, api_key, request)
 
                 logger.info(
                     f"API key authentication successful for user: {user.username}"
@@ -947,6 +978,8 @@ def get_current_user(
             )
 
             enforce_enrollment_session(context, request)
+            user._auth_session_digest = session_digest(token, token_data)
+            user._auth_bound_channel_action = channel_action
             user._auth_context = context
             if channel_action:
                 request.state.paired_channel_action = True
@@ -991,9 +1024,7 @@ def get_current_user(
                 )
 
                 attribute_api_key(request, api_key)
-                user = _authenticate_with_api_key(db, api_key)
-                enforce_api_key_route_scope(api_key, request)
-                _enforce_triage_rest_scope(db, user, request)
+                user = _authenticate_rest_key(db, api_key, request)
 
                 logger.info(
                     f"API key authentication successful for user: {user.username}"
@@ -1178,6 +1209,8 @@ def get_user_from_token_if_valid_sync(
             )
 
             enforce_enrollment_session(context, None)
+            user.__dict__.pop("_auth_api_key", None)
+            user._auth_session_digest = session_digest(token, token_data)
             user._auth_token_data = token_data
             return user
 

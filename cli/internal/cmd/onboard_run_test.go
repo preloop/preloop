@@ -897,14 +897,63 @@ func TestRunnerStartupFailureInOnboarding(t *testing.T) {
 
 func TestReviewOffersMCPOnlyWithoutCredential(t *testing.T) {
 	agent := AgentConfig{Name: "Claude Code", ConfigPath: filepath.Join(t.TempDir(), "settings.json")}
-	fake := newFakeOnboardRun(t, []AgentConfig{agent}, defaultOnboardSelection(), "m\ny\n", false)
+	fake := newFakeOnboardRun(t, []AgentConfig{agent}, defaultOnboardSelection(), "y\n", false)
 	fake.run.planAgent = func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error) {
 		return &enrollmentPlanState{agent: agent, opts: opts, managedGatewayEnabled: !opts.NoModelRouting}, nil
 	}
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(fake.out.String(), "MCP only") || !fake.appliedOpts[agent.Name].NoModelRouting {
+	if !strings.Contains(fake.out.String(), "Tool governance only.") || !fake.appliedOpts[agent.Name].NoModelRouting {
 		t.Fatal("review did not offer and apply the MCP-only choice")
+	}
+}
+
+func TestInteractiveOnboardingDefaultsToGovernance(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "\n\n", false)
+	fake.run.sel.PromptGoal = true
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	opts := fake.appliedOpts["Claude Code"]
+	if !opts.NoModelRouting || !opts.Approvals {
+		t.Fatal("the default must install tool governance with approval hooks")
+	}
+	output := fake.out.String()
+	if !strings.Contains(output, "Control what your agents can do (tools, approvals, audit)") ||
+		!strings.Contains(output, "Also track and limit model spend (routes model traffic through Preloop)") {
+		t.Fatal("the goal choice is missing")
+	}
+}
+
+func TestInteractiveOnboardingOffersGovernanceWhenModelSetupFails(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "\n", false)
+	plan := fake.run.planAgent
+	fake.run.planAgent = func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error) {
+		if !opts.NoModelRouting {
+			return nil, errors.New("Open Claude Code to refresh its login.")
+		}
+		return plan(agent, opts)
+	}
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	opts := fake.appliedOpts["Claude Code"]
+	if !opts.NoModelRouting || !opts.Approvals ||
+		!strings.Contains(strings.Join(strings.Fields(fake.out.String()), " "), "Open Claude Code to refresh its login.") {
+		t.Fatal("the review must offer governance with the reason model setup failed")
+	}
+}
+
+func TestInteractiveOnboardingMCPImportDefaultsToNone(t *testing.T) {
+	agents := threeAgents()[:1]
+	agents[0].MCPServers = map[string]MCPDef{"example tools": {URL: "https://example.com/mcp"}}
+	fake := newFakeOnboardRun(t, agents, defaultOnboardSelection(), "\n\n", false)
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fake.out.String(), "example tools") ||
+		!strings.Contains(fake.out.String(), "Import these MCP servers into Preloop? [y/N]") {
+		t.Fatal("expected a list of proposed imports and an opt-in")
 	}
 }

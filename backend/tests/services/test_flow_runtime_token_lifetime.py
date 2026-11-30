@@ -9,6 +9,8 @@ actually finishes the execution must retire it.
 """
 
 import asyncio
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -25,8 +27,14 @@ from preloop.models.crud import (
 from preloop.models.models import Account, Flow
 from preloop.models.models.flow_execution import FlowExecution
 from preloop.models.models.user import User
+from preloop.config import settings
 from preloop.models.schemas.flow import FlowCreate
-from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
+from preloop.services.flow_orchestrator import (
+    FLOW_TIMEOUT_SECONDS_MAX,
+    RUNTIME_DEADLINE_GRACE_SECONDS,
+    FlowExecutionOrchestrator,
+)
+from preloop.services.flow_runtime_token import create_flow_runtime_token
 from preloop.services.model_gateway_auth import authenticate_bearer_token
 
 
@@ -393,3 +401,233 @@ class TestRecoveryRetiresCredentials:
         )
         assert session is not None
         assert session.ended_at is not None
+
+
+SIX_HOURS = 21600
+TWO_HOURS = 7200
+
+
+def _running_execution(db_session: Session, flow: Flow) -> FlowExecution:
+    execution = FlowExecution(flow_id=flow.id, status="RUNNING")
+    db_session.add(execution)
+    db_session.commit()
+    db_session.refresh(execution)
+    return execution
+
+
+def _set_flow_timeout(db_session: Session, flow: Flow, seconds: Optional[int]) -> None:
+    flow.timeout_seconds = seconds
+    db_session.add(flow)
+    db_session.commit()
+
+
+def _lifetime_seconds(key, minted_at: datetime) -> float:
+    """Seconds between the mint and the key's (naive UTC) expiry."""
+    return (key.expires_at.replace(tzinfo=timezone.utc) - minted_at).total_seconds()
+
+
+async def _authenticates_after(
+    db_session: Session, token: str, elapsed_seconds: int
+) -> bool:
+    """Whether ``token`` still authenticates once ``elapsed_seconds`` have passed.
+
+    The clock is not moved; the key's expiry is pulled back by the same
+    amount, which is what the passage of time does to its remaining life.
+    """
+    context = await authenticate_bearer_token(token, db_session)
+    assert context is not None, "the token must authenticate right after the mint"
+    key = crud_api_key.get(db_session, id=context.api_key.id)
+    original = key.expires_at
+    key.expires_at = original - timedelta(seconds=elapsed_seconds)
+    db_session.add(key)
+    db_session.commit()
+    try:
+        return await authenticate_bearer_token(token, db_session) is not None
+    finally:
+        key.expires_at = original
+        db_session.add(key)
+        db_session.commit()
+
+
+class TestRuntimeTokenOutlivesFlowBudget:
+    """A run that may spend six hours must not lose its gateway token at two."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "flow_timeout, global_default",
+        [
+            pytest.param(SIX_HOURS, 3600, id="flow-timeout-seconds"),
+            pytest.param(None, SIX_HOURS, id="global-default"),
+        ],
+    )
+    async def test_token_still_authenticates_at_the_budget(
+        self,
+        db_session: Session,
+        token_flow: Flow,
+        trigger_data,
+        flow_timeout: Optional[int],
+        global_default: int,
+    ):
+        _set_flow_timeout(db_session, token_flow, flow_timeout)
+        orchestrator = _new_orchestrator(db_session, token_flow, trigger_data)
+        orchestrator.flow = token_flow
+        orchestrator.execution_log = _running_execution(db_session, token_flow)
+
+        minted_at = datetime.now(timezone.utc)
+        with patch.object(settings, "flow_execution_max_wait_seconds", global_default):
+            assert orchestrator._execution_timeout_budget().seconds == SIX_HOURS
+            token, key_id = orchestrator._create_temporary_api_token()
+
+        assert token is not None
+        key = crud_api_key.get(db_session, id=key_id)
+        assert (
+            _lifetime_seconds(key, minted_at)
+            >= SIX_HOURS + RUNTIME_DEADLINE_GRACE_SECONDS
+        )
+        assert await _authenticates_after(db_session, token, SIX_HOURS)
+        # ... and through the grace the runtime backstop is allowed.
+        assert await _authenticates_after(
+            db_session, token, SIX_HOURS + RUNTIME_DEADLINE_GRACE_SECONDS - 60
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "flow_timeout, global_default",
+        [
+            pytest.param(SIX_HOURS, 3600, id="flow-timeout-seconds"),
+            pytest.param(None, SIX_HOURS, id="global-default"),
+        ],
+    )
+    async def test_private_runner_lease_token_outlives_the_budget(
+        self,
+        db_session: Session,
+        token_flow: Flow,
+        flow_timeout: Optional[int],
+        global_default: int,
+    ):
+        """The token a private runner receives with its lease (hello/heartbeat)."""
+        from preloop.api.endpoints.runners import job_for_runner_replay
+
+        _set_flow_timeout(db_session, token_flow, flow_timeout)
+        execution = _running_execution(db_session, token_flow)
+
+        with patch.object(settings, "flow_execution_max_wait_seconds", global_default):
+            job = job_for_runner_replay(
+                db_session,
+                pending_job={"execution_id": str(execution.id)},
+                mint_token=True,
+            )
+
+        token = job["account_api_token"]
+        assert await _authenticates_after(db_session, token, SIX_HOURS)
+
+    @pytest.mark.asyncio
+    async def test_host_exec_mcp_token_outlives_the_budget(
+        self, db_session: Session, token_flow: Flow
+    ):
+        """The MCP token hydrated into a host-exec lease."""
+        from preloop.services.host_exec_delivery import hydrate_host_exec_job
+
+        token_flow.timeout_seconds = SIX_HOURS
+        token_flow.allowed_mcp_tools = [{"name": "get_pull_request"}]
+        db_session.add(token_flow)
+        db_session.commit()
+        execution = _running_execution(db_session, token_flow)
+
+        hydrated = await hydrate_host_exec_job(
+            db_session,
+            {
+                "execution_id": str(execution.id),
+                "flow_id": str(token_flow.id),
+                "agent_type": "copilot",
+                "prompt": "review",
+                "model_identifier": None,
+                "host_exec_profile": "copilot-seat",
+                "timeout_seconds": SIX_HOURS,
+                "agent_config": {"host_exec_profile": "copilot-seat"},
+                "completion_protocol": "host_exec",
+            },
+        )
+
+        token = hydrated["host_exec_mcp"]["token"]
+        assert await _authenticates_after(db_session, token, SIX_HOURS)
+
+    def test_short_budget_keeps_the_two_hour_floor(
+        self, db_session: Session, token_flow: Flow
+    ):
+        """A ten-minute flow keeps the lifetime every run had before."""
+        _set_flow_timeout(db_session, token_flow, 600)
+        execution = _running_execution(db_session, token_flow)
+
+        minted_at = datetime.now(timezone.utc)
+        _, key_id = create_flow_runtime_token(
+            db_session, flow=token_flow, execution_id=execution.id
+        )
+
+        lifetime = _lifetime_seconds(crud_api_key.get(db_session, id=key_id), minted_at)
+        assert TWO_HOURS <= lifetime <= TWO_HOURS + 60
+
+    def test_lifetime_follows_the_clamped_budget(
+        self, db_session: Session, token_flow: Flow
+    ):
+        """An out-of-range timeout cannot mint a token past the one-day ceiling."""
+        _set_flow_timeout(db_session, token_flow, 10 * FLOW_TIMEOUT_SECONDS_MAX)
+        execution = _running_execution(db_session, token_flow)
+
+        minted_at = datetime.now(timezone.utc)
+        _, key_id = create_flow_runtime_token(
+            db_session, flow=token_flow, execution_id=execution.id
+        )
+
+        lifetime = _lifetime_seconds(crud_api_key.get(db_session, id=key_id), minted_at)
+        ceiling = (
+            FLOW_TIMEOUT_SECONDS_MAX
+            + RUNTIME_DEADLINE_GRACE_SECONDS
+            + settings.flow_confirmation_nudge_timeout_seconds
+            + RUNTIME_DEADLINE_GRACE_SECONDS
+        )
+        assert ceiling <= lifetime <= ceiling + 60
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("nudge_timeout", [300, 1800])
+    async def test_token_covers_a_confirmation_nudge_started_at_the_deadline(
+        self, db_session: Session, token_flow: Flow, trigger_data, nudge_timeout: int
+    ):
+        """The nudge reuses the token and starts when the main run is over.
+
+        Worst case the main agent exits at its deadline, and the nudge then
+        runs for its own timeout plus the runtime grace.
+        """
+        _set_flow_timeout(db_session, token_flow, SIX_HOURS)
+        orchestrator = _new_orchestrator(db_session, token_flow, trigger_data)
+        orchestrator.flow = token_flow
+        orchestrator.execution_log = _running_execution(db_session, token_flow)
+
+        with patch.object(
+            settings, "flow_confirmation_nudge_timeout_seconds", nudge_timeout
+        ):
+            token, _ = orchestrator._create_temporary_api_token()
+
+        nudge_backstop = nudge_timeout + RUNTIME_DEADLINE_GRACE_SECONDS
+        assert await _authenticates_after(db_session, token, SIX_HOURS + nudge_backstop)
+
+    @pytest.mark.asyncio
+    async def test_long_lived_token_is_still_revoked_when_the_run_ends(
+        self, db_session: Session, token_flow: Flow, trigger_data
+    ):
+        """The longer expiry is a ceiling; the end of the run still retires it."""
+        _set_flow_timeout(db_session, token_flow, SIX_HOURS)
+        orchestrator = _new_orchestrator(db_session, token_flow, trigger_data)
+        orchestrator.flow = token_flow
+        execution = _running_execution(db_session, token_flow)
+        orchestrator.execution_log = execution
+        token, key_id = orchestrator._create_temporary_api_token()
+        assert await authenticate_bearer_token(token, db_session) is not None
+
+        execution.status = "SUCCEEDED"
+        db_session.add(execution)
+        db_session.commit()
+        orchestrator._cleanup_temporary_api_token()
+
+        assert crud_api_key.get(db_session, id=key_id).is_active is False
+        assert await authenticate_bearer_token(token, db_session) is None

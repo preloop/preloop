@@ -279,7 +279,7 @@ func performRunnerSetup(req runnerSetupRequest) error {
 		answer, err := promptForTextInput(
 			req.In.(*bufio.Reader),
 			req.Out,
-			"Install a Preloop runner on this machine? [y/N] ",
+			"Install a Preloop runner on this machine? Only needed to run Preloop flows here. [y/N] ",
 		)
 		if err != nil {
 			fmt.Fprintf(

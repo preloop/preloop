@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270111_flow_runtime_attempt"
-down_revision = "20270110_audit_tool_call_ts_idx"
+down_revision = "20270111_approval_session_digest"
 branch_labels = None
 depends_on = None
 

@@ -72,6 +72,38 @@ def _escape_like(text: str) -> str:
 class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
     """CRUD operations for ApprovalRequest model."""
 
+    def requiring_credential_check(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        ids: list[UUID],
+        api_key_id: UUID | None = None,
+        requester_session_digest: str | None = None,
+    ) -> list[models.ApprovalRequest]:
+        """Find same-credential and unattributed legacy requests in a batch."""
+        credential = (
+            self.model.api_key_id == api_key_id
+            if api_key_id is not None
+            else self.model.requester_session_digest == requester_session_digest
+        )
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.id.in_(ids),
+                or_(
+                    credential,
+                    and_(
+                        self.model.api_key_id.is_(None),
+                        self.model.requester_session_digest
+                        == self.model.UNKNOWN_LEGACY_REQUESTER,
+                    ),
+                ),
+            )
+            .all()
+        )
+
     def detach_loaded_result(
         self, db: Union[Session, AsyncSession], request: ApprovalRequest
     ) -> ApprovalRequest:

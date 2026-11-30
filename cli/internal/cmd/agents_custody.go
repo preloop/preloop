@@ -153,7 +153,7 @@ func preferExistingGatewayCustody(client *api.Client, agent AgentConfig, upstrea
 	if err := client.Get(api.RESTPrefix+"/ai-models", &models); err != nil {
 		return upstream
 	}
-	target := findReusableManagedGatewayAIModel(models, upstream)
+	target := findReusableManagedGatewayAIModel(models, upstream, agent)
 	reusable := target != nil && target.HasAPIKey && upstream.APIKey != "" && !isOAuthCredentialType(upstream.CredentialType)
 	if managedAgentKeepsLiveOAuthSecret(agent, target, upstream) {
 		reusable = true

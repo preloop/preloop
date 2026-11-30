@@ -4866,6 +4866,9 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             runtime_principal_name = user.username
 
         user_context = UserContext(
+            requester_session_digest=getattr(
+                auth_user.access_token, "session_digest", None
+            ),
             user_id=str(user.id) if user.id is not None else None,
             account_id=str(user.account_id),
             username=user.username,

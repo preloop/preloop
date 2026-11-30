@@ -23,6 +23,7 @@ from preloop.services.event_webhooks.events import (
     EVENT_FLEET_FINDING,
     EVENT_POLICY_DENIED,
     EVENT_TEST,
+    deterministic_event_id,
 )
 
 
@@ -569,8 +570,8 @@ def test_credential_rejection_episode_emits_one_account_delivery(
 
 
 def test_fleet_finding_filter_receives_every_transition(
-    db_session, account, make_endpoint
-):
+    db_session: Session, account: models.Account, make_endpoint: Callable[..., Any]
+) -> None:
     """An account endpoint filtered to ``fleet.finding`` gets each transition.
 
     The fleet provider emits one event per lifecycle transition keyed on
@@ -600,8 +601,8 @@ def test_fleet_finding_filter_receives_every_transition(
 
     rows = _deliveries(db_session, account.id)
     assert {row.endpoint_id for row in rows} == {wanted.id}
-    assert [row.payload["data"]["state"] for row in rows] == [
-        "open",
-        "resolved",
-        "open",
-    ]
+    assert len(rows) == len(transitions)
+    assert {row.event_id: row.payload["data"]["state"] for row in rows} == {
+        deterministic_event_id(f"fleet:{finding}:{opened_at}:{state}"): state
+        for opened_at, state in transitions
+    }

@@ -118,8 +118,7 @@ Set **Justification requirement** to **Required** so agents must explain why the
 
 ### Create an API Key
 
-1. Open **Settings > API Keys**
-2. Click **Create API key**, name it, and copy the key
+Follow the [client key setup instructions](getting-started/connect-mcp-client.md#1-get-your-api-key) to create a key with `mcp:read` and `mcp:write`. Copy the key when shown.
 
 <figure>
   <video autoplay muted loop playsinline style="width: 100%; border-radius: 8px;">

@@ -131,6 +131,8 @@ def test_script_quotes_alias_and_does_not_use_cli_secrets_in_argv(monkeypatch):
     assert "deploy_alias='x'\"'\"'; echo owned; '\"'\"''" in script
     assert "--token" not in script
     assert 'PRELOOP_TOKEN="$deploy_token"' in script
+    assert f"deploy_version={service.MAX_CLIENT_VERSION}" in script
+    assert 'PRELOOP_VERSION="${PRELOOP_VERSION:-$deploy_version}" sh' in script
     assert "flock -n 9" in script
     assert 'rm -rf "$work"' in script
 

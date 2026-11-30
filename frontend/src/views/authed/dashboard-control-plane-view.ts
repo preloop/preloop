@@ -1333,6 +1333,9 @@ export class DashboardView extends AuthedElement {
         gap: var(--sl-spacing-small);
         min-width: 0;
       }
+      /* Only matches a slot written on one line: template whitespace is a
+         text node, so a multi-line slot that may be empty is rendered
+         conditionally instead (see slot-next). */
       .slot:empty {
         display: none;
       }
@@ -5457,17 +5460,21 @@ export class DashboardView extends AuthedElement {
           </div>
         </div>
         <div class="side-stack">
-          <div
-            class="slot slot-next ${
-              nextSteps?.collapsed.some(
-                (step) => step.kind === 'fix' && isOpenStep(step)
-              )
-                ? 'has-fix'
-                : ''
-            }"
-          >
-            ${this.renderNextStepsCard(nextSteps)}
-          </div>
+          ${
+            nextSteps
+              ? html`<div
+                  class="slot slot-next ${
+                    nextSteps.collapsed.some(
+                      (step) => step.kind === 'fix' && isOpenStep(step)
+                    )
+                      ? 'has-fix'
+                      : ''
+                  }"
+                >
+                  ${this.renderNextStepsCard(nextSteps)}
+                </div>`
+              : nothing
+          }
           <div class="slot slot-usage">${this.renderUsageCard()}</div>
           <div class="slot slot-delivery">${this.renderDelivery()}</div>
           <div class="slot slot-compliance">${this.renderCompliance()}</div>

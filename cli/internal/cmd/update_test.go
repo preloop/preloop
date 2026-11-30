@@ -46,6 +46,7 @@ func withVersionCheckServer(t *testing.T, latest string) {
 	t.Cleanup(server.Close)
 	old := version.VersionCheckOrigin
 	version.VersionCheckOrigin = server.URL
+	setFlagURL(t, server.URL)
 	t.Cleanup(func() { version.VersionCheckOrigin = old })
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "")
@@ -507,12 +508,12 @@ func TestUpdateDiscoversAndOffersMissingAgentIntegrationsEveryTime(t *testing.T)
 		var out bytes.Buffer
 		cmd := &cobra.Command{}
 		cmd.SetOut(&out)
-		// The offer is one review of every agent; decline it.
-		cmd.SetIn(strings.NewReader("n\n"))
+		// Choose the default goal, then decline the review.
+		cmd.SetIn(strings.NewReader("\nn\n"))
 		if err := updateAgentIntegrations(cmd); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out.String(), "Apply to 2 agents? [Y/n/c/e/m]:") || !strings.Contains(out.String(), "Nothing was changed.") {
+		if !strings.Contains(out.String(), "Apply to 2 agents? [Y/n/c/e]:") || !strings.Contains(out.String(), "Nothing was changed.") {
 			t.Fatalf("update %d did not offer the review: %s", i, out.String())
 		}
 		for _, name := range []string{"Codex CLI", "Hermes"} {
@@ -659,6 +660,7 @@ func TestUpdateSelectsOnlyRequestedRelease(t *testing.T) {
 			t.Cleanup(server.Close)
 			oldOrigin := version.VersionCheckOrigin
 			version.VersionCheckOrigin = server.URL
+			setFlagURL(t, server.URL)
 			t.Cleanup(func() { version.VersionCheckOrigin = oldOrigin })
 			t.Setenv("PRELOOP_DISABLE_TELEMETRY", "")
 			t.Setenv("DISABLE_VERSION_CHECK", "")
