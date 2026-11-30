@@ -25,7 +25,7 @@ export interface ComplianceCheck {
   action?: 'open-budget-limits';
 }
 
-interface BudgetPolicyLike {
+export interface BudgetPolicyLike {
   subject_type?: string | null;
   subject_id?: string | null;
   soft_limit_usd?: number | null;

@@ -141,6 +141,7 @@ from .approval_request import (
 from .approval_event import ApprovalEvent
 from .tool_access_rule import ToolAccessRule
 from .notification_preferences import NotificationPreferences
+from .user_guide_preference import UserGuidePreference
 from .registration_token import RegistrationToken
 from .team import Team, TeamMembership
 from .user import User, UserSource
@@ -411,6 +412,7 @@ __all__ = [
     "ApprovalEvent",
     "ToolAccessRule",
     "NotificationPreferences",
+    "UserGuidePreference",
     "RegistrationToken",
     "Team",
     "TeamMembership",

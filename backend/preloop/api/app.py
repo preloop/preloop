@@ -1066,6 +1066,7 @@ def _register_control_plane_routes(
     from preloop.api.endpoints import search as search_router
     from preloop.api.endpoints import delivery_report_policy
     from preloop.api.endpoints import delivery_report_subscription
+    from preloop.api.endpoints import guide as guide_router
     from preloop.api.endpoints import (
         security_maintenance,
         security_screen,
@@ -1306,6 +1307,13 @@ def _register_control_plane_routes(
         tags=["Notification Preferences"],
         # No router-level auth - individual endpoints handle their own auth
         # /register-device and /register-via-token are public (token-based)
+    )
+    # Each user's own onboarding intent and Next steps dismissals.
+    app.include_router(
+        guide_router.router,
+        prefix="/api/v1/guide",
+        tags=["Guide"],
+        dependencies=[Depends(get_current_active_user)],
     )
     # Note: Issue dependencies endpoint is now loaded via plugins/analytics
     app.include_router(

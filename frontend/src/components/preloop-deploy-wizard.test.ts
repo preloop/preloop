@@ -1316,3 +1316,92 @@ describe('PreloopDeployWizard flow step save', () => {
     expect(form.formError).to.contain('Flow name already in use');
   });
 });
+
+describe('PreloopDeployWizard guide intent', () => {
+  let fetchStub: sinon.SinonStub;
+
+  beforeEach(() => {
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response('[]', { status: 200 }));
+  });
+
+  afterEach(() => {
+    fetchStub.restore();
+    fixtureCleanup();
+  });
+
+  function option(el: PreloopDeployWizard, text: string): HTMLElement {
+    return (
+      Array.from(
+        el.shadowRoot!.querySelectorAll('.wizard-option-button')
+      ) as HTMLElement[]
+    ).find((b) => b.textContent?.includes(text))!;
+  }
+
+  async function mount(explore = false): Promise<{
+    el: PreloopDeployWizard;
+    intents: string[];
+    done: () => number;
+  }> {
+    const el = await fixture<PreloopDeployWizard>(
+      explore
+        ? html`<preloop-deploy-wizard
+            .modelsFromHost=${true}
+            show-explore
+          ></preloop-deploy-wizard>`
+        : html`<preloop-deploy-wizard
+            .modelsFromHost=${true}
+          ></preloop-deploy-wizard>`
+    );
+    const intents: string[] = [];
+    let doneCount = 0;
+    el.addEventListener('guide-intent', (e) =>
+      intents.push((e as CustomEvent).detail.intent)
+    );
+    el.addEventListener('deploy-wizard-done', () => (doneCount += 1));
+    return { el, intents, done: () => doneCount };
+  }
+
+  // Protects AC 22: the first choice is what the Overview records. Rejects
+  // a wizard that only changes its own screen and tells the host nothing.
+  it('says govern for "Govern Existing Agents"', async () => {
+    const { el, intents } = await mount();
+    option(el, 'Govern Existing Agents').click();
+    expect(intents).to.deep.equal(['govern']);
+  });
+
+  it('says govern for "Deploy Persistent Agent"', async () => {
+    const { el, intents } = await mount();
+    option(el, 'Deploy New Agents').click();
+    await el.updateComplete;
+    option(el, 'Deploy Persistent Agent').click();
+    expect(intents).to.deep.equal(['govern']);
+  });
+
+  it('says flows for "Configure Event-Driven Flow"', async () => {
+    const { el, intents } = await mount();
+    option(el, 'Deploy New Agents').click();
+    await el.updateComplete;
+    option(el, 'Configure Event-Driven Flow').click();
+    expect(intents).to.deep.equal(['flows']);
+  });
+
+  // "Look around first" records explore and closes the takeover in one click.
+  it('says explore and closes for "Look around first"', async () => {
+    const { el, intents, done } = await mount(true);
+    const button =
+      el.shadowRoot!.querySelector<HTMLElement>('.wizard-explore')!;
+    expect(button.textContent!.trim()).to.equal('Look around first');
+    button.click();
+    expect(intents).to.deep.equal(['explore']);
+    expect(done()).to.equal(1);
+  });
+
+  // Protects AC 22's last case: the Agents page mounts the wizard without
+  // show-explore, so it never offers a way out that records an intent.
+  it('offers no "Look around first" without show-explore', async () => {
+    const { el } = await mount();
+    expect(el.shadowRoot!.querySelector('.wizard-explore')).to.not.exist;
+  });
+});
