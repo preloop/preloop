@@ -7,9 +7,8 @@ WORKDIR /src/cli
 COPY cli/go.mod cli/go.sum ./
 RUN go mod download
 COPY cli/ ./
-RUN CGO_ENABLED=0 go build \
-      -ldflags "-X github.com/preloop/preloop/cli/internal/version.Version=v0.0.0-rig" \
-      -o /out/preloop ./cmd/preloop
+# The compiled-in release version matches the API built from this checkout.
+RUN CGO_ENABLED=0 go build -o /out/preloop ./cmd/preloop
 
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 # npm ci verifies the lockfile integrity hashes. A plain install command

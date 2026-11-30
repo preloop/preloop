@@ -62,7 +62,7 @@ def get_installer(
                 },
             )
         except SQLAlchemyError:
-            logger.exception("Failed to record installer download")
+            logger.error("Failed to record installer download")
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
     if version:
         return RedirectResponse(
