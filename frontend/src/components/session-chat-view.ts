@@ -137,6 +137,8 @@ export interface PendingTalkMessage {
   targetSessionId?: string | null;
   /** Whether the turn asked for a new session, captured with the target. */
   startNewSession?: boolean;
+  /** The sidecar can start sessions but does not advertise command binding. */
+  legacyStart?: 'pending' | 'completed';
   /** Server command id, used to match the turn's echo in the thread. */
   commandId?: string;
 }

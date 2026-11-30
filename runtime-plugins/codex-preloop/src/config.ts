@@ -44,7 +44,7 @@ export type ControlConfig = {
   observer_enabled?: boolean;
   /** Observer poll cadence in milliseconds. Defaults to 5000. */
   observer_poll_ms?: number;
-  /** Per-turn reply timeout in milliseconds. Defaults to 5 minutes. */
+  /** Optional Talk deadline in milliseconds. Also bounds flow execution. */
   turn_timeout_ms?: number;
   /** Optional model passed to `startThread` / `resumeThread`. */
   codex_model?: string;

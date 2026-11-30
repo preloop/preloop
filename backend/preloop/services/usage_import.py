@@ -474,6 +474,12 @@ def sync_runtime_session_for_record(
             session.runtime_principal_id = agent.session_source_id
             session.runtime_principal_name = agent.display_name
 
+    if source == "codex" and record.event_type in {"session_start", "subagent_start"}:
+        directory = _metadata_text(record.metadata, "start_directory", 1024)
+        if directory and not session.start_directory:
+            crud_runtime_session.record_start_directory(
+                db, session=session, cwd=directory
+            )
     description_changed = False
     title = _metadata_text(record.metadata, "session_title", MAX_SESSION_TITLE_CHARS)
     default_title = _metadata_text(

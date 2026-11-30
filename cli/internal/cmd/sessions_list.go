@@ -475,6 +475,12 @@ func sessionLastObserved(row runtimeSessionRow) api.Time {
 // sessionState is live, idle or ended. Live means activity in the last two
 // minutes; idle is open but quieter than that.
 func sessionState(row runtimeSessionRow, now time.Time) string {
+	if loc := row.TerminalLocation; loc != nil && (loc.PaneClosedAt != nil || loc.State == "closed") {
+		return "pane closed"
+	}
+	if row.ActivityStatus == "device" {
+		return "device"
+	}
 	if !row.EndedAt.IsZero() || row.TurnState == "ended" {
 		return "ended"
 	}
@@ -485,9 +491,6 @@ func sessionState(row runtimeSessionRow, now time.Time) string {
 		return "needs approval"
 	}
 	if loc := row.TerminalLocation; loc != nil {
-		if loc.PaneClosedAt != nil {
-			return "pane closed"
-		}
 		switch loc.State {
 		case "blocked":
 			return "waiting at a terminal dialog"

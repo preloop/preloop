@@ -10,6 +10,9 @@ is the ordering they are chosen to produce, not the numbers.
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from sqlalchemy.orm import Session
+from preloop.models import models
+
 from preloop.models.crud import (
     crud_account,
     crud_runtime_session,
@@ -516,3 +519,19 @@ def test_indexed_through_reports_the_newest_indexed_content(db_session, test_use
     )
 
     assert marker == BASE_AT + timedelta(hours=3)
+
+
+def test_id_prefix_precedes_content_mention(
+    db_session: Session, test_user: models.User
+) -> None:
+    """The id match survives a page size of one and needs no captured text."""
+    own = _session(db_session, test_user.account_id, "example-target")
+    other = _session(db_session, test_user.account_id, "example-mention")
+    prefix = str(own.id)[:8]
+    _write(db_session, test_user.account_id, other, f"Review {prefix}")
+    for offset, expected in enumerate([own, other]):
+        rows, total = _search(
+            db_session, test_user.account_id, prefix, limit=1, offset=offset
+        )
+        assert total == 2
+        assert [row.runtime_session_id for row in rows] == [expected.id]

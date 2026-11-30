@@ -34,14 +34,7 @@ type claudeSettingsDocument struct {
 // Code consults on this platform. It is a package variable so tests can point
 // it at a temp file.
 var claudeManagedSettingsPath = func() string {
-	switch runtime.GOOS {
-	case "darwin":
-		return "/Library/Application Support/ClaudeCode/managed-settings.json"
-	case "windows":
-		return `C:\ProgramData\ClaudeCode\managed-settings.json`
-	default:
-		return "/etc/claude-code/managed-settings.json"
-	}
+	return managedConfigTarget(runtime.GOOS)
 }
 
 // claudeSettingsPaths returns every settings file Claude Code merges for the

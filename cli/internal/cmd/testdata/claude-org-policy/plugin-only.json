@@ -1,0 +1,5 @@
+{
+  "disableAllHooks": true,
+  "strictPluginOnlyCustomization": ["mcp","hooks"],
+  "deniedMcpServers": [{"serverUrl":"https://example.com/*"}]
+}

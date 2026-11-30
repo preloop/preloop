@@ -278,3 +278,23 @@ def claude_code_session_lineage(
         session_id=subagent_session_id,
         parent_session_id=normalized_session_id,
     )
+
+
+def harness_resume_id(
+    source_type: str,
+    source_id: str,
+    principal_id: str | None,
+) -> str | None:
+    """Return an independently resumable native id from a session source key."""
+    if source_type not in {"claude_code", "codex"}:
+        return None
+    _, separator, native = source_id.partition(":")
+    if separator:
+        # A Claude agent id distinguishes a child within the parent's conversation.
+        if source_type == "claude_code" and ":" in native:
+            return None
+        return native or None
+    if principal_id and principal_id != source_id:
+        # Imported threads already use the harness id as their source key.
+        return source_id or None
+    return None

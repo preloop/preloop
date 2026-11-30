@@ -57,6 +57,20 @@ func (r *extensionRoot) mcpServers(raw json.RawMessage, scope, project, file str
 			continue
 		}
 		ext := inventoryExtension{Details: r.scan.mcpDetails(server), Kind: "mcp_server", ID: name, SourceKind: "local", Scope: scope, ProjectRefHash: project, Enabled: enabled, ContentHash: extensionHash(canonical), HashStatus: contentHashOK}
+		if p := r.scan.orgPolicy; p != nil {
+			target := MCPDef{Command: command, URL: url}
+			if args, ok := server["args"].([]any); ok {
+				for _, arg := range args {
+					if v, ok := arg.(string); ok {
+						target.Args = append(target.Args, v)
+					}
+				}
+			}
+			p.observeMCP(name, target)
+			if p.excludesLocalMCP(name, target) {
+				ext.LoadState = excludedByOrg
+			}
+		}
 		if r.scan.localDisplay {
 			ext.Local = &extensionLocalDetail{Files: []string{file}}
 		}

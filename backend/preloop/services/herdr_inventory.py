@@ -60,7 +60,7 @@ def record_herdr_inventory(db: Session, runner: models.FlowRunner, raw: Any) -> 
         affected = clear_device_locations(db, runner=runner)
         report["agents"] = []
     elif report["protocol"] != 22 or report.get("status"):
-        report["status"] = "herdr_protocol_unsupported"
+        report["status"] = report.get("status") or "herdr_protocol_unsupported"
         report["agents"] = old.get("agents", []) if old else []
     else:
         report = reconcile(db, runner=runner, report=report, affected=affected)

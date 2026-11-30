@@ -69,6 +69,7 @@ type discoveryReportRequest struct {
 }
 
 type discoveryReportResponse struct {
+	OrgPolicyOmitted     bool `json:"-"`
 	Received             int  `json:"received"`
 	Created              int  `json:"created"`
 	Updated              int  `json:"updated"`

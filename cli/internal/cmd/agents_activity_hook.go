@@ -70,6 +70,7 @@ func init() {
 }
 
 type activityHookInput struct {
+	Cwd              string          `json:"cwd"`
 	AgentID          string          `json:"agent_id"`
 	AgentType        string          `json:"agent_type"`
 	HookEventName    string          `json:"hook_event_name"`
@@ -82,6 +83,7 @@ type activityHookInput struct {
 }
 
 type sessionEventRequest struct {
+	Cwd              string `json:"cwd,omitempty"`
 	SubagentRole     string `json:"subagent_role,omitempty"`
 	SessionID        string `json:"session_id"`
 	HookEventName    string `json:"hook_event_name"`
@@ -115,6 +117,9 @@ func buildSessionEventRequest(source string, raw []byte) (sessionEventRequest, b
 		}
 		// The gateway keys Claude children by parent session id and agent id.
 		req.SessionID = sessionID + ":" + agentID
+		if in.HookEventName == "SubagentStart" && len(in.Cwd) <= 4096 {
+			req.Cwd = in.Cwd
+		}
 		role := strings.TrimSpace(in.AgentType)
 		if len(role) <= 64 && !strings.ContainsAny(role, ":\\") && sessionFileIDPattern.MatchString(role) {
 			req.SubagentRole = role

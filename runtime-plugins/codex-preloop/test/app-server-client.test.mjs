@@ -2,6 +2,7 @@
 // `codex app-server` daemon. No codex binary, no socket.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFile } from "node:fs/promises";
 
 import {
   AppServerDriver,
@@ -105,6 +106,8 @@ test("resume subscribes then turn/start on idle thread", async () => {
   assert.equal(start.params.threadId, TUI);
   assert.deepEqual(start.params.input, [{ type: "text", text: "say hi", text_elements: [] }]);
   assert.ok(daemon.peer.calls.some((c) => c.method === "initialized"));
+  const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(daemon.peer.calls[0].params.clientInfo.version, manifest.version);
   assert.equal(daemon.peer.calls[0].params.capabilities.experimentalApi, true);
 
   daemon.peer.notify("turn/started", { threadId: TUI, turn: { id: "turn-1" } });

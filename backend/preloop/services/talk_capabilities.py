@@ -15,6 +15,11 @@ class TalkCapabilityError(ValueError):
 
 def sidecar_features(db: Session, agent: Any) -> dict[str, Any]:
     """Read generation-bound features from the existing enrollment record."""
+    reachable = getattr(agent, "control_reachable_session_ids", None)
+    mode = getattr(agent, "control_session_mode", None)
+    # A connected local launcher owns no SDK chats. Remote reachability may
+    # include the launcher as well as the owned sessions.
+    owned_count = 0 if mode == "local" or reachable == [] else None
     for kind in ("cli_managed_config", "runtime_plugin_control"):
         enrollment = crud_managed_agent_enrollment.get_latest_for_agent_by_type(
             db,
@@ -31,6 +36,10 @@ def sidecar_features(db: Session, agent: Any) -> dict[str, Any]:
             continue
         return {
             "runtime": agent.session_source_type,
+            "owned_count": validation.get("talk_owned_count")
+            if isinstance(validation.get("talk_owned_count"), int)
+            else owned_count,
+            "owned_session_ids": validation.get("talk_owned_session_ids"),
             "capabilities": validation.get("talk_capabilities", {})
             if isinstance(validation.get("talk_capabilities"), dict)
             else {},
@@ -42,6 +51,7 @@ def sidecar_features(db: Session, agent: Any) -> dict[str, Any]:
         "runtime": getattr(agent, "session_source_type", "claude_code"),
         "capabilities": {},
         "version": None,
+        "owned_count": owned_count,
         "checkouts": [],
     }
 
@@ -58,15 +68,15 @@ def require_features(features: dict[str, Any], required: list[str]) -> None:
         labels.get(name, name) for name in required if not capabilities.get(name)
     ]
     if missing:
-        plugin = (
-            "codex-plugin@0.1.1"
-            if features.get("runtime") == "codex"
-            else "claude-plugin@0.1.2"
+        count = features.get("owned_count")
+        impact = (
+            f"Restarting will stop {count} owned session{'s' if count != 1 else ''}."
+            if count is not None
+            else "Restarting will stop all sessions owned by this sidecar. It has not reported a session count."
         )
         raise TalkCapabilityError(
-            "Update the connected sidecar for "
-            + ", ".join(missing)
-            + f". Run preloop update and npm install -g @preloop-ai/{plugin}, then restart the sidecar."
+            f"The connected sidecar needs an update for {', '.join(missing)}. "
+            f"{impact} Run preloop update."
         )
 
 

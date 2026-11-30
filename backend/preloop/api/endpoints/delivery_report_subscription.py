@@ -24,7 +24,11 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
-from preloop.models.crud import crud_audit_log, crud_delivery_report_policy
+from preloop.models.crud import (
+    crud_audit_log,
+    crud_delivery_report_policy,
+    user_guide_preference,
+)
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
@@ -74,7 +78,9 @@ def _subscription(
     return DeliveryReportSubscription(
         opted_out=str(user.id) in {str(u) for u in policy.opted_out_user_ids},
         is_recipient=any(u.id == user.id for u in recipients),
-        report_enabled=policy.enabled,
+        report_enabled=user_guide_preference.delivery_report_enabled(
+            db, account_id=account.id
+        ),
     )
 
 

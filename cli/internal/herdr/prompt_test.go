@@ -55,6 +55,10 @@ if [ "$1 $2" = "api snapshot" ]; then
  exit
 fi
 printf '%s\000' "$@" >> "$HERDR_TEST_DIR/args"
+if [ "$#" != 7 ] || [ "$1 $2 $3" != "agent prompt pane-00" ] || [ "$5 $6" != "--wait --timeout" ]; then
+ echo 'Usage: herdr agent prompt <TARGET> <TEXT> [OPTIONS]' >&2
+ exit 2
+fi
 if [ -f "$HERDR_TEST_DIR/sleep" ]; then /bin/sleep 5; fi
 /bin/cat "$HERDR_TEST_DIR/response"
 `
@@ -136,7 +140,7 @@ func TestPromptLiteralTextAndReadyStates(t *testing.T) {
 			}
 			got := bytes.Split(bytes.TrimSuffix(b, []byte{0}), []byte{0})
 			clean, _ := promptText(text)
-			if len(got) != 8 || string(got[0]) != "agent" || string(got[1]) != "prompt" || string(got[2]) != "--wait" || string(got[3]) != "--timeout" || string(got[5]) != "--" || string(got[6]) != "pane-00" || string(got[7]) != clean {
+			if len(got) != 7 || string(got[0]) != "agent" || string(got[1]) != "prompt" || string(got[2]) != "pane-00" || string(got[3]) != clean || string(got[4]) != "--wait" || string(got[5]) != "--timeout" {
 				t.Fatalf("arguments %q", got)
 			}
 			if _, e = os.Stat(filepath.Join(d, "injected")); !os.IsNotExist(e) {
@@ -160,6 +164,7 @@ func TestPromptTextValidation(t *testing.T) {
 }
 func TestPromptOutcomes(t *testing.T) {
 	for _, tc := range []struct{ response, code, delivery string }{
+		{`{"error":{"code":"server_not_running"}}`, "server_not_running", "not_sent"},
 		{`{"error":{"code":"agent_blocked"}}`, "agent_blocked", "not_sent"},
 		{`{"error":{"code":"agent_prompt_stalled"}}`, "agent_prompt_stalled", "unknown"},
 		{`{"error":{"code":"timeout"}}`, "timeout", "unknown"},
@@ -205,7 +210,7 @@ func TestParseMismatchedAgentSession(t *testing.T) {
 }
 
 func TestPromptRejectsInvalidTextBeforeInvocation(t *testing.T) {
-	for _, text := range []string{strings.Repeat("x", MaxPromptBytes+1), "\x00\n\t"} {
+	for _, text := range []string{strings.Repeat("x", MaxPromptBytes+1), "--remote=test", "\n--session", "--handoff", "--remote-keybindings=local", "\x00\n\t"} {
 		d, args := fakePromptHerdr(t, promptFixture(t, nil), promptSuccess)
 		r := Prompt(context.Background(), d, testPromptTarget(), text)
 		if r.Code != "invalid_prompt" || r.Delivery != "not_sent" {
@@ -240,5 +245,39 @@ func TestPromptOutputBound(t *testing.T) {
 	var snapshot limitedBuffer
 	if _, e := io.Copy(&snapshot, strings.NewReader(strings.Repeat("x", maxSnapshotBytes+1))); e == nil || len(snapshot.Bytes()) > maxSnapshotBytes {
 		t.Fatal("snapshot bound bypassed")
+	}
+}
+
+func TestPromptParseAndLaunchErrors(t *testing.T) {
+	for _, tc := range []struct {
+		stderr, reason string
+		err            error
+	}{
+		{"error: unexpected argument\nUsage: herdr agent prompt <TARGET> <TEXT> [OPTIONS]", "arguments", errors.New("exit status 2")},
+		{"", "start", &os.PathError{Op: "fork/exec", Path: "herdr", Err: os.ErrPermission}},
+	} {
+		got := decodePromptResult(nil, []byte(tc.stderr), tc.err)
+		if got.Delivery != "not_sent" || !strings.Contains(got.Reason, tc.reason) {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestPromptOptionLikeTextIsOnePositional(t *testing.T) {
+	for _, text := range []string{"--wait now", "--wait", "--timeout=5", "--session foo", "--handoff now"} {
+		t.Run(text, func(t *testing.T) {
+			dir, args := fakePromptHerdr(t, promptFixture(t, nil), promptSuccess)
+			if result := Prompt(context.Background(), dir, testPromptTarget(), text); result.Delivery != "sent" {
+				t.Fatal(result)
+			}
+			data, err := os.ReadFile(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := bytes.Split(bytes.TrimSuffix(data, []byte{0}), []byte{0})
+			if len(got) != 7 || string(got[3]) != text {
+				t.Fatalf("expected literal prompt %q, got %q", text, got)
+			}
+		})
 	}
 }

@@ -1541,6 +1541,7 @@ class AgentSessionEventRequest(BaseModel):
     source: Optional[str] = Field(
         None, max_length=64, description="Agent adapter, e.g. 'claude_code'"
     )
+    cwd: Optional[str] = Field(None, max_length=4096)
     subagent_role: Optional[str] = Field(
         None, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$"
     )
@@ -1626,6 +1627,27 @@ def _record_session_event(
             )
         if session is None:
             return False
+        if (
+            payload.hook_event_name == "SubagentStart"
+            and session.parent_session_id
+            and not session.start_directory
+        ):
+            parent = crud_runtime_session.get_account_session(
+                db,
+                account_id=identity.account_id,
+                runtime_session_id=session.parent_session_id,
+            )
+            if (
+                parent
+                and parent.session_source_type == principal_type
+                and parent.session_source_id
+                == session_source_id_for(principal_id, external.rpartition(":")[0])
+            ):
+                crud_runtime_session.record_start_directory(
+                    db,
+                    session=session,
+                    cwd=payload.cwd or parent.cwd or parent.start_directory,
+                )
         if (
             payload.hook_event_name in {"SubagentStop", "SubagentStart"}
             and session.parent_session_id is None

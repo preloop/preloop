@@ -24,6 +24,7 @@ import {
   inventoryLimitation,
   fleetAccess,
   fleetHref,
+  claudePolicyStatus,
   getDeviceFleet,
   getFleetDevice,
   SOURCE_RULES,
@@ -1582,6 +1583,7 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
           (source) =>
             html`<div class="meta">
               Observed by ${source.observer_name || 'Unknown observer'}
+              ${claudePolicyStatus(source).map((line) => html`<p>${line}</p>`)}
               <details>
                 <summary>Observer ID</summary>
                 <code>${source.source_ref || 'Unavailable'}</code>
