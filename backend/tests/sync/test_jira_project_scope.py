@@ -15,7 +15,15 @@ from preloop.sync.trackers.jira import JiraTracker
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("organization_rule", ["INCLUDE", None, "EXCLUDE"])
+@pytest.mark.parametrize(
+    ("organization_rule", "organization_rule_identifier"),
+    [
+        ("INCLUDE", "jira.example.com"),
+        (None, "jira.example.com"),
+        ("EXCLUDE", "jira.example.com"),
+        ("EXCLUDE", "Jira.Example.Com"),
+    ],
+)
 @pytest.mark.parametrize(
     ("inclusions", "exclusions", "expected"),
     [
@@ -35,6 +43,7 @@ async def test_jira_listing_selection_matches_scanner(
     exclusions: list[str],
     expected: list[str],
     organization_rule: str | None,
+    organization_rule_identifier: str,
 ) -> None:
     tracker = models.Tracker(
         name="Jira",
@@ -84,7 +93,7 @@ async def test_jira_listing_selection_matches_scanner(
                 tracker_id=tracker.id,
                 scope_type="ORGANIZATION",
                 rule_type=organization_rule,
-                identifier=org.identifier,
+                identifier=organization_rule_identifier,
             )
         )
     for rule_type, identifiers in [("INCLUDE", inclusions), ("EXCLUDE", exclusions)]:
@@ -116,7 +125,8 @@ async def test_jira_listing_selection_matches_scanner(
     scanner = TrackerClient(tracker, initialize_client=False)
     scanner.client = adapter
     found = await scanner.scan_projects(db_session, org)
-    expected = expected if organization_rule == "INCLUDE" else []
+    if organization_rule == "EXCLUDE" or (organization_rule is None and not inclusions):
+        expected = []
     assert sorted(project.identifier for project in found) == expected
     assert all(project.organization_id == org.id for project in found)
     # Existing projects are filtered by the same contract as discovery.

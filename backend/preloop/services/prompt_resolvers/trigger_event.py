@@ -9,6 +9,7 @@ from preloop.services.issue_references import (
     format_issue_references,
     references_from_trigger_payload,
 )
+from preloop.sync.event_normalizer import extract_trigger_subject
 
 from .base import PromptResolver, ResolverContext
 
@@ -95,6 +96,41 @@ def _attach_close_reference(attrs: Dict[str, Any], source: str) -> None:
         attrs["close_reference"] = text
     else:
         attrs["close_reference"] = f"#{text}"
+
+
+def _attach_publication_subject(event: Dict[str, Any], payload: Dict[str, Any]) -> None:
+    """Expose the trigger's title and link text to publication templates."""
+    source = str(event.get("source") or "").lower()
+    if source not in {"github", "gitlab", "jira", "bitbucket"}:
+        if _is_jira_issue_payload(source, payload):
+            source = "jira"
+        elif "pullrequest" in payload:
+            source = "bitbucket"
+        elif "object_attributes" in payload:
+            source = "gitlab"
+        elif "issue" in payload or "pull_request" in payload:
+            source = "github"
+        else:
+            return
+    subject = extract_trigger_subject({**event, "source": source}) or {}
+    title, reference = subject.get("title"), subject.get("reference")
+    if not title or not reference:
+        return
+    is_pull_request = (
+        source == "bitbucket"
+        or "pull_request" in payload
+        or payload.get("object_kind") == "merge_request"
+    )
+    link = subject.get("url") or reference
+    payload["subject"] = {
+        "title": title,
+        "reference": reference,
+        "link_text": (
+            f"Related pull request: {link}"
+            if is_pull_request
+            else f"Closes {reference}"
+        ),
+    }
 
 
 def _jira_description_text(description: Any) -> str:
@@ -351,6 +387,8 @@ class TriggerEventResolver(PromptResolver):
         normalized = copy.deepcopy(event_data)
         payload = normalized.get("payload", {})
         source = normalized.get("source", "").lower()
+        if isinstance(payload, dict):
+            _attach_publication_subject(normalized, payload)
 
         # GitLab (and other trackers that already ship object_attributes):
         # keep the native object but alias number/iid and lift Note-hook

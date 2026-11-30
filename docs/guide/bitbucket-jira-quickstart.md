@@ -1,167 +1,206 @@
-# Bitbucket and Jira software factory quickstart
+# Jira and Bitbucket Cloud pilot
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Use Jira Cloud for tickets and Bitbucket Cloud for code. In this pilot,
+Preloop triages a Jira issue, implements it after you label it, opens a
+Bitbucket pull request, and reviews the result. A trusted reviewer's feedback
+can start a repair on the same branch. A person approves and merges.
 
-This checklist connects a Jira project and a Bitbucket Cloud repository so
-that a Jira ticket becomes a Bitbucket pull request through the Automated
-Issue Implementation flow, with the pull request reviewer and the durable
-feedback loop running on the result. Merging stays a human action throughout:
-Preloop never merges or declines a pull request.
+You need a running Preloop instance, a Jira project, a Bitbucket repository
+with a default branch, and an AI model with working credentials for the
+presets. Use a project and repository reserved for the pilot.
 
-The pipeline, end to end:
+## 1. Sign in and check the instance
 
-1. A ticket lands in Jira. The triage preset assesses it and reports
-   readiness.
-2. A ready ticket triggers the implementation preset. The agent clones the
-   bound Bitbucket repository, implements the change, pushes a branch and
-   opens a Bitbucket pull request. The pull request URL is written back onto
-   the Jira issue.
-3. The reviewer preset reviews the pull request, posts inline comments and
-   records approve or request changes. With commit statuses enabled, the
-   verdict also lands as a build status on the head commit.
-4. Review comments and request-changes verdicts from trusted reviewers wake
-   the implementation thread for repair rounds until the pull request is
-   approved. A person merges.
+On a fresh self-hosted installation, sign in with the first user created by
+the installer or create it using the printed setup link. The setup link grants
+instance administrator access to the first owner. Sign in and add a model in
+**Settings > AI Models** before cloning presets.
 
-## 1. Connect the Bitbucket tracker
+- **API.** To claim with the setup token, send `username`, `email`, `password`
+  and `bootstrap_token` to `POST /api/v1/auth/register`. Use an alphanumeric
+  username. For authenticated steps below, send a Preloop API key as
+  `Authorization: Bearer <preloop-api-key>`. Use `POST /api/v1/ai-models`
+  to add a model through the API.
+- **Licence.** On a licensed self-hosted installation, check
+  `GET /api/v1/licence/status` using an administrator's credentials. If an
+  existing self-hosted owner receives 403, the server operator can run
+  `docker compose exec api python scripts/manage_superusers.py promote <username>`
+  from the installation directory. For a native install, run the Python
+  script directly in the server environment.
+- **Email.** If the pilot uses email verification, invitations, or approval
+  mail, configure SMTP and send a test invitation. A provider rejection is
+  shown with the provider's message. For an unverified sender, verify the
+  configured `SMTP_FROM` identity with the provider, then use **Resend invitation**.
+  Through the API, use `POST /api/v1/invitations` and inspect `email_error`.
+  Retry with `POST /api/v1/invitations/{invitation_id}/resend`.
+  [SMTP setup](../operations/installation.md#email-smtp)
 
-Follow [Bitbucket Cloud tracker](bitbucket-tracker.md). Notes that matter for
-this pipeline:
+## 2. Connect Bitbucket Cloud
 
-- On a deployment that advertises `bitbucket_cloud_oauth` (the managed
-  provider is an Enterprise plugin), prefer **Connect Bitbucket**: the
-  connection is authorized in the browser, stores no pasted token, is renewed
-  automatically, and the late push and pull request creation of a long
-  implementation run reacquire a fresh access token from the control plane.
-  The tracker page shows the real token expiry and the connection state;
-  **Reconnect** repairs a revoked grant. Pasted tokens keep working as
-  before and are never converted.
-- With a personal API token (`auth_type: api_token`,
-  `token_kind: api_token`), also enter the Atlassian account email. It is
-  used for the HTTP Basic fallback on the REST API and for pull request
-  creation from the agent container. Git pushes authenticate with the
-  `x-bitbucket-api-token-auth` username and the token; the email is never
-  used as a git username.
-- The token needs the read and write scopes for repositories, pull requests
-  and webhooks listed in the tracker guide. The repository write scope also
-  covers commit build statuses.
-- Let the tracker sync, then confirm the target repository appears as a
-  Preloop project and its webhook is registered.
+In **Trackers**, add Bitbucket and select the pilot repository. Use **Connect
+Bitbucket** when it is offered. Otherwise, add a Bitbucket API token and
+the Atlassian account email. Give the token the repository, pull request,
+and webhook scopes in the tracker guide. Wait for sync and confirm the
+repository and webhook appear in Preloop. [Bitbucket Cloud tracker](bitbucket-tracker.md)
 
-## 2. Connect the Jira tracker
+**API.** Check `GET /api/v1/features`. When `bitbucket_cloud_oauth` is enabled,
+use the browser to grant access. To use a token, send the
+[Bitbucket tracker body](bitbucket-tracker.md#add-the-tracker) to `POST /api/v1/trackers`.
+Save the returned tracker ID.
 
-Add the Jira tracker for the site that hosts the project. Let it sync so the
-Jira project exists as a Preloop project. Jira issue events (created,
-updated, labeled, commented) become flow triggers.
+## 3. Connect Jira Cloud
 
-When the deployment offers **Connect Jira** (feature `jira_cloud_oauth`), use
-it: consent in the browser, pick the site if the account sees several, and
-Preloop renews the token and keeps the dynamic webhook alive (30-day expiry,
-refreshed on every sync). Otherwise expand **Use an API token instead**. See
-[Jira Cloud tracker](jira-tracker.md).
+In **Trackers**, add Jira. Use **Connect Jira** when it is offered and select
+the Jira site if prompted. For API token authentication, enter the Jira site
+URL and the Atlassian account email. Include the pilot project in the tracker's
+scope. A project inclusion also selects its site.
 
-## 3. Bind the Jira project to the Bitbucket repository
+**API.** When `jira_cloud_oauth` is enabled in `GET /api/v1/features`, use the
+browser to grant access. For the token path, send the
+[Jira tracker body](jira-tracker.md#api-token-auth_type-api_token) to
+`POST /api/v1/trackers` with the email in `config.username`. Save the returned
+tracker ID.
 
-A Jira project has no repository of its own. Bind it to the Bitbucket
-repository so issue-triggered flows can clone and publish. The binding is
-described in the Jira project repository binding guide
-(docs/guide/flows/jira-repository-binding.md, issue #957); in short, set
-`settings.repository_bindings` on the Jira project:
+Both trackers sync after creation. To request another sync, use
+`POST /api/v1/trackers/{tracker_id}/sync`. Find each tracker's organization
+with `GET /api/v1/organizations` and list the synced projects with
+`GET /api/v1/projects?organization_id=<organization-id>`. Keep the Preloop
+project IDs for the Jira project and Bitbucket repository. If Jira shows
+**Manual webhook required**, use the URL, secret and events in the tracker
+details to create the webhook in Jira. The same instructions are available
+in `jira_manual_webhook` from `GET /api/v1/trackers/{tracker_id}`.
+
+## 4. Bind the Jira project to the Bitbucket repository
+
+Read `GET /api/v1/projects/{jira_project_id}`, then send
+`PUT /api/v1/projects/{jira_project_id}` with the following body. Include
+the existing keys under `settings`, since this request replaces that object.
+The repository path and tracker ID identify the synced Bitbucket repository.
+[Repository binding guide](flows/jira-repository-binding.md)
 
 ```json
 {
-  "tracker_id": "<bitbucket tracker id>",
-  "repository": "<workspace>/<repo-slug>",
-  "base_branch": "main",
-  "default": true
+  "settings": {
+    "repository_bindings": [
+      {
+        "tracker_id": "<bitbucket_tracker_id>",
+        "repository": "example-workspace/pilot",
+        "base_branch": "main",
+        "default": true
+      }
+    ]
+  }
 }
 ```
 
-The bound tracker must be the Bitbucket tracker and the repository must be
-one it has synced. The Jira token is never attached to the clone or push; the
-git credential always comes from the Bitbucket tracker.
+## 5. Clone the three presets and set their triggers
 
-## 4. Clone the presets
+Open **Flows**, clone the presets, and select the tracker and project for each
+one. Clones start disabled. Set the implementation trigger's **Labels**
+condition to `agent-ready` and leave its git clone enabled with an empty
+repository list so it uses the Jira project binding.
 
-Clone three presets from the catalog and point their triggers at the right
-projects:
+| Preset | Tracker and project | Trigger |
+| --- | --- | --- |
+| Issue Triage Assistant | Jira pilot project | Issue opened and issue updated |
+| Automated Issue Implementation | Jira pilot project | Issue labeled, with `agent-ready` |
+| Pull Request Reviewer | Bitbucket pilot repository | Pull request opened |
 
-- `001-issue-triage-assistant` on the Jira project. It triages new tickets
-  and reports readiness.
-- `011-automated-issue-implementation` on the Jira project. It implements a
-  ready ticket and opens the Bitbucket pull request. Review its
-  `git_clone_config` and confirm git clone is enabled; the repository comes
-  from the binding in step 3, so leave the flow's own `repositories` list
-  empty.
-- `002-pull-request-reviewer` on the Bitbucket repository project, triggered
-  by pull request events. It honors the repository review policy file (step
-  5).
+**API.** List `GET /api/v1/flows/presets` and find slugs
+`issue-triage-assistant`, `automated-issue-implementation` and
+`pull-request-reviewer`. Clone each with
+`POST /api/v1/flows/presets/{preset_id}/clone`. Update each clone with
+`PUT /api/v1/flows/{flow_id}`. Use the tracker UUID for
+`trigger_event_source`, and the synced Preloop project UUID for
+`trigger_project_ids`. For implementation, send:
 
-Do not add the `agent-ready` label to live tickets while wiring things up;
-that label is the implementation intake condition.
+```json
+{
+  "trigger_event_source": "<jira_tracker_id>",
+  "trigger_project_ids": ["<jira_project_id>"],
+  "trigger_event_types": ["issue_labeled"],
+  "trigger_config": {"filter_conditions": {"labels": ["agent-ready"]}}
+}
+```
 
-## 5. Review policy file
+For triage use `["issue_opened", "issue_updated"]` and the same Jira IDs.
+For the reviewer use `["pull_request_opened"]` and the Bitbucket IDs.
+You can add `pull_request_updated` to review new commits on existing pull
+requests. If a legacy flow used `jira` or `bitbucket` as its source,
+`config_warnings` names the IDs you can use.
 
-Add `.preloop/review-policy.md` to the root of the Bitbucket repository. The
-reviewer preset reads it on every run and applies it on top of its generic
-review rules: severity conventions, what blocks approval, what is advisory,
-project-specific expectations. A missing file is fine; the reviewer says so
-and reviews with its defaults.
+## 6. Configure verification, review policy and feedback
 
-## 6. Feedback loop and trusted reviewers
+Before enabling implementation, give it a repository verification profile.
+Keep verification mode set to `gate`. Start with the preset's profile,
+preserve its universal checks, and add path rules and runnable checks for
+your repository. For example, a rule with `path_globs: ["src/**"]` might run
+`python -m pytest -q` on a Python repository with pytest available in the
+runner. Choose the real repository's command and make its dependencies
+available to the verifier. Keep the refusal for paths you have yet to cover,
+or configure a runnable fallback test suite for them. If a run stops at
+`repository-profile-required`, save checks covering its changes and retry it.
+[Verification profile fields and example](flows/automated-issue-implementation.md#the-verification-gate)
 
-In the implementation flow, enable the feedback subscription (see
-[Durable implementation feedback](flows/durable-implementation-feedback.md)).
-For Bitbucket, `trusted_reviewer_ids` entries can be a Bitbucket username, an
-account ID (`digits:uuid`) or a user UUID (with or without braces). Add the
-reviewer's Bitbucket account there so its request-changes verdicts and
-comments wake repair rounds.
+Add `.preloop/review-policy.md` on the Bitbucket repository's default
+branch if you want repository-specific review rules. In the implementation
+flow, enable **Continue implementation after PR review or CI failure** and add
+a Bitbucket username, account ID, or UUID for a reviewer you trust. If CI
+statuses gate the repair loop, set their exact Bitbucket status keys in
+`required_checks`. Bitbucket's option to reset approvals controls what
+happens to approvals on new commits. The pull request author's approval
+cannot satisfy Bitbucket's required approvals. [Durable implementation feedback](flows/durable-implementation-feedback.md)
 
-Bitbucket specifics of the loop:
+**API.** Read the clone with `GET /api/v1/flows/{flow_id}`. Send
+`PUT /api/v1/flows/{flow_id}` with the complete existing `git_clone_config`
+including your changes under `verification.profile`. Send the complete
+`agent_config` with `feedback.enabled: true` and the reviewer identities in
+`feedback.trusted_reviewer_ids`. The update replaces each nested object you
+send. After saving, enable all three flows in the console or send
+`{"is_enabled": true}` to each flow's update endpoint.
 
-- Approve and request changes are participant states on the pull request, not
-  standalone review objects. A push resets approvals only when the repository
-  setting "reset approvals on new commits" is on; decide that setting
-  deliberately.
-- Required checks come from the flow policy (`required_checks`); commit build
-  statuses posted by the reviewer or CI are matched by their status key.
-- Use a dedicated Bitbucket account for the reviewer's token so its verdict
-  is distinguishable from a person's.
+## 7. Run the first code ticket
 
-## 7. First ticket
+1. Create a small Jira issue with acceptance criteria and leave it unlabeled.
+   Open the triage execution and check the assessment and readiness on the
+   Jira issue.
+2. When you're satisfied, add `agent-ready`. On later tickets you can set
+   `agent-ready` at issue creation to start implementation immediately.
+3. Watch the implementation execution. When verification passes, check the
+   Bitbucket pull request and the comment and remote link on the Jira issue.
+4. Check the reviewer verdict, inline comments and any configured build
+   status. From a trusted reviewer's separate account, comment or request
+   changes to confirm a continuation pushes to the same branch.
+5. Approve and merge in Bitbucket.
 
-1. Create a Jira ticket with a small, well-scoped change.
-2. Watch triage run and mark it ready (or mark it ready manually according to
-   your readiness policy).
-3. The implementation flow picks it up, clones the bound repository, pushes a
-   branch and opens the pull request; the Jira issue gets a comment and a
-   remote link with the pull request URL.
-4. The reviewer flow reviews the pull request. Check the verdict, the inline
-   comments and, if enabled, the build status on the head commit.
-5. Reply to a review comment or request changes from a trusted reviewer
-   account and confirm a repair round starts and pushes to the same branch.
-6. Approve and merge by hand.
+**API.** Create the ticket with Jira's `POST /rest/api/3/issue`. Find a valid
+issue type ID with `GET /rest/api/3/issue/createmeta/PILOT/issuetypes`. Include
+the acceptance criteria in the issue description and fill any additional
+fields required by your Jira project.
 
-## Verification checklist
+```json
+{
+  "fields": {
+    "project": {"key": "PILOT"},
+    "issuetype": {"id": "<jira_issue_type_id>"},
+    "summary": "Validate the export format"
+  }
+}
+```
 
-- Bitbucket tracker synced, repository visible as a project, webhook
-  delivered on a test pull request event.
-- Jira tracker synced, ticket events triggering the triage flow.
-- Repository binding resolves: an issue-triggered dry run clones the
-  Bitbucket repository, not nothing and not a wrong repository.
-- Pull request opened by the implementation flow, URL written back to the
-  Jira issue.
-- Reviewer verdict recorded on the pull request; build status present when
-  enabled.
-- A trusted reviewer's request changes wakes a repair round; an untrusted
-  account's comment does not.
+Add the label with `PUT /rest/api/3/issue/{issueKey}` and
+`{"update":{"labels":[{"add":"agent-ready"}]}}`. To start implementation on
+creation, include `"labels": ["agent-ready"]` inside `fields`. In Preloop, check
+`GET /api/v1/flows/executions?flow_id=<flow_id>` and open
+`GET /api/v1/flows/executions/{execution_id}` for the status and error
+details. Both Jira and Bitbucket provider events must reach the instance.
+The console's API endpoints are under `/api/v1`.
 
-## Known limits
+## 8. Optionally connect Claude Code
 
-- Bitbucket Data Center is not supported, Bitbucket Cloud only.
-- OAuth token refresh is not implemented; expiring OAuth tokens need a
-  reconnect. Prefer API tokens or repository access tokens for unattended
-  flows.
-- Isolated publication (downscoped, single-repository credentials) is GitHub
-  App only; Bitbucket publication uses the tracker credential in legacy
-  publication mode.
+Run `preloop login --url https://preloop.example.com` and
+`preloop agents onboard "Claude Code"`. On a fresh installation, onboarding
+creates `~/.claude/settings.json`. To use the API from an IDE without CLI
+onboarding, configure the [MCP endpoint](getting-started/connect-mcp-client.md) with a Preloop API key.
+The `create_pull_request` tool accepts a synced Bitbucket repository URL or
+`workspace/repo`, a title, and the names of two existing remote branches.

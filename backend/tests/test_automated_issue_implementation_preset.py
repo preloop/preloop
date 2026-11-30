@@ -255,21 +255,16 @@ class TestGitCloneConfig:
         assert config["source_branch"] is None
         assert config["target_branch"] is None
 
-    def test_pr_text_references_the_issue(self, preset):
+    def test_pr_text_references_the_issue(self, preset: dict) -> None:
         config = preset["git_clone_config"]
+        assert "{{trigger_event.payload.subject.title}}" in config["pull_request_title"]
         assert (
-            "{{trigger_event.payload.object_attributes.title}}"
-            in config["pull_request_title"]
-        )
-        assert (
-            "Closes {{trigger_event.payload.object_attributes.close_reference}}"
+            "{{trigger_event.payload.subject.reference}}"
             in config["pull_request_description"]
         )
-        # The hash lives in the resolved token for GitHub and GitLab
-        # ("#12") and is absent for a Jira key ("PROJ-12").
         assert (
-            "Closes #{{trigger_event.payload.object_attributes.number}}"
-            not in config["pull_request_description"]
+            "{{trigger_event.payload.subject.link_text}}"
+            in config["pull_request_description"]
         )
 
 
@@ -822,3 +817,28 @@ async def test_git_host_preset_placeholders_unchanged(
 def test_implementation_summary_carries_feedback_marker(prompt: str) -> None:
     """Shared Bitbucket accounts must distinguish their own update comments."""
     assert "<!-- preloop-implementation:summary -->" in prompt
+
+
+def test_pull_request_templates_use_normalized_subject_for_bitbucket(
+    preset: dict,
+) -> None:
+    """A Bitbucket pull request supplies its title and URL on feedback runs."""
+    from copy import deepcopy
+
+    from preloop.agents.container import interpolate_git_config_text
+    from tests.sync.test_event_normalizer_bitbucket import PR_PAYLOAD
+
+    event = {
+        "source": "bitbucket",
+        "type": "pull_request_opened",
+        "payload": deepcopy(PR_PAYLOAD),
+    }
+    config = preset["git_clone_config"]
+    assert "{{trigger_event.payload.subject.title}}" in config["pull_request_title"]
+    assert interpolate_git_config_text(config["pull_request_title"], event) == (
+        "Implements: Add parser"
+    )
+    assert interpolate_git_config_text(config["pull_request_description"], event) == (
+        "Automated implementation for #7\n\n"
+        "Related pull request: https://bitbucket.org/ws/repo/pull-requests/7"
+    )

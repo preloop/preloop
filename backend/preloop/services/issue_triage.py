@@ -414,7 +414,8 @@ async def apply_triage(
                     body,
                     add,
                     remove,
-                    atomic_labels=getattr(provider, "kind", "github") == "gitlab",
+                    atomic_labels=getattr(provider, "kind", "github")
+                    in {"gitlab", "jira"},
                 )
             )
             operation = {"operation": "update_complexity_labels", "state": "requested"}

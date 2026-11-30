@@ -60,7 +60,8 @@ def _deliver(**kwargs: Any) -> InvitationEmailDelivery:
         **kwargs: Arguments for ``send_invitation_email``.
 
     Returns:
-        The delivery outcome; the reason is a fixed, secret-free sentence.
+        The delivery outcome with configuration guidance or a bounded,
+        redacted SMTP data rejection.
     """
     try:
         sent = send_invitation_email(**kwargs)

@@ -125,6 +125,11 @@ server {
         proxy_read_timeout 930s;
     }
 
+    # Backend diagnostic paths are outside the console's API proxy.
+    location ~ ^/(docs|metrics|openapi\.json)(/|$) {
+        return 404;
+    }
+
     # API proxy configuration
     location /api/ {
         # Choose API backend based on MOCK_API environment variable
