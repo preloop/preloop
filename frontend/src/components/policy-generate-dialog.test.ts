@@ -530,7 +530,7 @@ describe('PolicyGenerateDialog', () => {
       "Reading Stripe's tools and current rules"
     );
     expect(progress.textContent).to.contain('Writing the rule');
-    (el as any)._elapsed = 5;
+    (el as any)._elapsed = 2;
     await el.updateComplete;
     expect(progress.querySelector('li.now')!.textContent).to.contain(
       'Writing the rule'

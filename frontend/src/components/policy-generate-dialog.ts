@@ -618,13 +618,13 @@ export class PolicyGenerateDialog extends LitElement {
     `;
   }
 
-  /** Steps of the request, so a 20 to 30 second wait does not look stuck. */
+  /** Steps of the request, so a wait for the model does not look stuck. */
   private _renderProgress() {
-    const where = this.scopeServer || 'your servers';
+    const where = this.scopeServer ? `${this.scopeServer}'s` : 'your';
     const steps = [
-      { after: 0, text: `Reading ${where}'s tools and current rules` },
-      { after: 3, text: 'Writing the rule' },
-      { after: 18, text: 'Checking it against example calls' },
+      { after: 0, text: `Reading ${where} tools and current rules` },
+      { after: 1, text: 'Writing the rule' },
+      { after: 4, text: 'Checking it against example calls' },
     ];
     const current = steps.filter((s) => this._elapsed >= s.after).length - 1;
     return html`
@@ -640,7 +640,7 @@ export class PolicyGenerateDialog extends LitElement {
               </li>`
           )}
         </ol>
-        <span class="elapsed">${this._elapsed} s · usually 20 to 30 s</span>
+        <span class="elapsed">${this._elapsed} s</span>
       </div>
     `;
   }
