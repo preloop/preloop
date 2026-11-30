@@ -21,15 +21,15 @@ Observation is off by default. The runner checks snapshots on its normal
 heartbeat, approximately every 15 seconds, and reports changed observations.
 Protocol 22 is supported. An unknown protocol produces
 `herdr_protocol_unsupported` once and disables observation until a supported
-snapshot is available. A missing herdr executable causes no runner errors or
-log noise.
+snapshot is available. A switch change is reported on the next heartbeat. If
+the executable is missing or the snapshot fails then, the runner reports
+`snapshot_unavailable` and retains the last observed pane locations.
 
 The console session list and session page show one compact place and state chip.
-Use the workspace filter to narrow the session list. Preloop's own active turn
-and pending approval signals take precedence over terminal state. A blocked pane
-with no Preloop approval is waiting at a dialog in the terminal; resolve that
-dialog locally. A closed pane stops appearing live after the next successful
-reconciliation.
+Use the workspace filter to narrow the session list. A confirmed closure shows
+the pane as closed even if its last turn was working. Pending approvals remain
+in the session record. An open blocked pane with no Preloop approval is waiting
+at a dialog in the terminal. Resolve that dialog locally.
 
 To bring a session's pane to the front on this device:
 
@@ -55,9 +55,10 @@ The server cannot enable this switch. Prompt delivery also requires an available
 Talk route, session authorization, and the device's fresh identity and state
 checks. A switch alone does not make a session reachable.
 
-Open a linked session in the console and send a message through Talk. A working
-session receives a note. For an idle session, Talk first uses an available
-sidecar; otherwise it can use the matching herdr pane. Each pane prompt uses the
+Open a linked session in the console and send a message through Talk. When a
+sidecar owns the session, a follow-up is a prompt on that conversation. A
+working terminal session can receive a note. For an idle session, Talk can use
+an eligible herdr pane when a sidecar is unavailable. Each pane prompt uses the
 existing operator command audit with delivery route `herdr_pane`.
 
 Pane prompts must target the same native harness session in a fresh snapshot.

@@ -1218,12 +1218,6 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 >= cutoff,
             )
 
-        if query:
-            from preloop.models.crud.session_discovery import identity_match
-
-            session_query = session_query.filter(
-                identity_match(query, since=prompt_since)
-            )
         use_model_page = (
             workspace_id is None
             and sort == "last_activity"
@@ -1354,6 +1348,19 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             session_query = session_query.filter(self.model.ended_at.is_(None))
         elif status == "ended":
             session_query = session_query.filter(self.model.ended_at.isnot(None))
+
+        if query and not use_model_page:
+            from preloop.models.crud.session_discovery import (
+                identity_match,
+                matching_opening_prompt_ids,
+            )
+
+            prompt_ids = matching_opening_prompt_ids(
+                db, session_query=session_query, query=query, since=prompt_since
+            )
+            session_query = session_query.filter(
+                identity_match(query, prompt_ids=prompt_ids)
+            )
 
         if use_model_page:
             # The probe already stopped at limit + 1. Counting every session
@@ -2706,11 +2713,19 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         last_observed_at = max(observations) if observations else None
 
         terminal = getattr(row, "terminal_location", None) or {}
-        pane_closed = terminal.get("pane_closed_at") and getattr(
-            row, "turn_state", None
-        ) not in ("working", "waiting_for_approval")
+        pane_closed = (
+            terminal.get("pane_closed_at") or terminal.get("state") == "closed"
+        )
         if row.ended_at is not None or pane_closed:
             activity_status = "ended"
+            is_active_now = False
+        elif (
+            row.session_source_type in {"claude_code", "codex"}
+            and ":" not in row.session_source_id
+            and row.runtime_principal_id == row.session_source_id
+            and row.runtime_principal_type == row.session_source_type
+        ):
+            activity_status = "device"
             is_active_now = False
         elif getattr(row, "turn_state", None) in {"your_turn", "ended"}:
             activity_status = "idle"

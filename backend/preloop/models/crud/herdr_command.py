@@ -24,25 +24,36 @@ def eligible_target(
     agent: models.ManagedAgent,
 ) -> dict[str, str] | None:
     """Require an exact enrolled device/session identity and one online runner."""
+    target, _ = assess_target(db, account_id=account_id, session=session, agent=agent)
+    return target
+
+
+def assess_target(
+    db: Session,
+    *,
+    account_id: Any,
+    session: models.RuntimeSession,
+    agent: models.ManagedAgent,
+) -> tuple[dict[str, str] | None, str]:
+    """Require an exact enrolled device/session identity and one online runner."""
     location = getattr(session, "terminal_location", None)
-    if (
-        not isinstance(location, dict)
-        or location.get("multiplexer") != "herdr"
-        or location.get("pane_closed_at")
-        or location.get("state") not in {"idle", "done"}
-    ):
-        return None
+    if not isinstance(location, dict) or location.get("multiplexer") != "herdr":
+        return None, "No herdr pane was recorded for this session."
+    if location.get("pane_closed_at") or location.get("state") == "closed":
+        return None, "The herdr pane has closed."
+    if location.get("state") not in {"idle", "done"}:
+        return None, "The herdr pane is not idle."
     if (
         str(session.account_id) != str(account_id)
         or str(agent.account_id) != str(account_id)
         or agent.lifecycle_state != "active"
     ):
-        return None
+        return None, "The device is not active for this account."
     kind = {"claude_code": "claude_code", "codex": "codex_cli"}.get(
         session.session_source_type
     )
     if kind is None or session.runtime_principal_type != agent.session_source_type:
-        return None
+        return None, "The harness is not supported on this device."
     prefix = agent.session_source_id + ":"
     native = session.session_reference or (
         session.session_source_id[len(prefix) :]
@@ -53,9 +64,9 @@ def eligible_target(
         agent.session_source_id,
         prefix + native,
     }:
-        return None
+        return None, "The pane has no matching native session on this device."
     if getattr(session, "turn_state", None) in {"working", "waiting_for_approval"}:
-        return None
+        return None, "The session still has a turn in progress."
     if (
         db.query(models.ApprovalRequest.id)
         .filter(
@@ -65,7 +76,7 @@ def eligible_target(
         )
         .first()
     ):
-        return None
+        return None, "The session is waiting for approval."
     candidate = (
         db.query(models.DiscoveredAgentCandidate.id)
         .filter(
@@ -77,7 +88,7 @@ def eligible_target(
         .first()
     )
     if candidate is None:
-        return None
+        return None, "The device enrollment does not match the selected agent."
     runners = (
         db.query(models.FlowRunner)
         .filter(
@@ -89,24 +100,35 @@ def eligible_target(
         )
         .all()
     )
-    if len(runners) != 1:
-        return None
+    if not runners:
+        return None, "The device has no online runner."
+    if len(runners) > 1:
+        return None, "Multiple online runners reported this device."
     runner = runners[0]
     report = (runner.harness_inventory or {}).get("herdr") or {}
-    if (
-        report.get("protocol") != 22
-        or report.get("status")
-        or not report.get("observe_enabled")
-        or not report.get("prompt_enabled")
-    ):
-        return None
+    if not report:
+        return None, "The runner has not reported herdr inventory."
+    if not report.get("observe_enabled"):
+        return (
+            None,
+            "Herdr observation is disabled on this device. Run preloop herdr enable --observe.",
+        )
+    if report.get("status") == "snapshot_unavailable":
+        return None, "The runner could not read the local herdr snapshot."
+    if report.get("protocol") != 22 or report.get("status"):
+        return None, "The runner has no supported herdr snapshot."
+    if not report.get("prompt_enabled"):
+        return (
+            None,
+            "Herdr prompting is disabled on this device. Run preloop herdr enable --prompt.",
+        )
     matches = [
         pane
         for pane in report.get("agents", [])
         if pane.get("harness_kind") == kind and pane.get("harness_session_id") == native
     ]
     if len(matches) != 1:
-        return None
+        return None, "The latest runner report has no unique pane for this session."
     pane = matches[0]
     if (
         pane.get("pane_id") != location.get("pane_id")
@@ -114,7 +136,10 @@ def eligible_target(
         or not pane.get("managed")
         or pane.get("state") not in {"idle", "done"}
     ):
-        return None
+        return (
+            None,
+            "The reported pane identity or state changed. Select a current idle pane.",
+        )
     return {
         "runner_id": str(runner.id),
         "device_id": runner.workstation_fingerprint,
@@ -122,7 +147,7 @@ def eligible_target(
         "pane_id": pane["pane_id"],
         "harness_kind": kind,
         "harness_session_id": native,
-    }
+    }, ""
 
 
 def outstanding(

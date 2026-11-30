@@ -14,7 +14,7 @@ import { employeeClientOptionsFor } from "./employee.js";
 import type { ControlConfig } from "./config.js";
 import { resolveSandboxMode } from "./config.js";
 
-/** Upper bound on a single remote turn. Overridable via `turn_timeout_ms`. */
+/** Default execution deadline for a flow without a supplied limit. */
 export const DEFAULT_TURN_TIMEOUT_MS = 5 * 60 * 1000;
 
 export type CodexUsage = {
@@ -84,10 +84,27 @@ export type SendMessageParams = {
   onSessionStarted?: (id: string, cwd?: string) => void;
 };
 
+/** Talk has no implicit deadline. Flows keep their budget and any host cap. */
+function turnTimeoutMs(config: ControlConfig, metadata?: Record<string, unknown>): number {
+  const limits = metadata?.run_limits as Record<string, unknown> | undefined;
+  const seconds = limits?.timeout_seconds ?? limits?.max_duration_seconds ?? metadata?.timeout_seconds;
+  const configured = config.turn_timeout_ms;
+  const hostLimit = typeof configured === "number" && Number.isFinite(configured) && configured > 0
+    ? configured : undefined;
+  if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(seconds * 1000, hostLimit ?? Infinity, 24 * 60 * 60 * 1000);
+  }
+  const isFlow = metadata?.source === "flow_execution" || limits ||
+    config.codex_employee_scoped;
+  return hostLimit ?? (isFlow ? DEFAULT_TURN_TIMEOUT_MS : 0);
+}
+
 type OwnedThread = {
   key: string;
   thread: CodexThread;
   controller?: AbortController;
+  /** The SDK can still be cancelling after the operator's deadline expires. */
+  activeRun?: Promise<void>;
   lastActivity: number;
   cwd?: string;
   registrar: SessionRegistrar;
@@ -247,6 +264,7 @@ export class SessionManager {
   restored = new Map<string, string | null>();
 
   private sessions = new Map<string, OwnedThread>();
+  private opening = new Map<string, Promise<OwnedThread>>();
   private registrar: SessionRegistrar;
   private commandSessions = new Map<string, OwnedThread>();
   private client?: CodexClient;
@@ -288,64 +306,66 @@ export class SessionManager {
     this.sessions.set(session.key, session);
   }
 
+  private async openThread(params: SendMessageParams, resumeId?: string): Promise<OwnedThread> {
+    const gateway = params.metadata?.["gateway"] as Record<string, string> | undefined;
+    const taskConfig = gateway ? {
+      ...this.config, codex_employee_scoped: true,
+      codex_employee_mcp_enabled: params.metadata?.["mcp_enabled"] === true,
+      codex_employee_api_url: gateway.api_url,
+      codex_gateway_api_key: gateway.api_key,
+      codex_gateway_base_url: gateway.base_url, codex_model: gateway.model,
+    } : this.config;
+    const client = gateway ? await ensureSdkClient(this.clientFactory, taskConfig) : await this.clientOrLoad();
+    const cwd = (resumeId && this.restored.get(resumeId)) || params.cwd;
+    const options = threadOptionsFor(taskConfig, cwd);
+    const thread = resumeId
+      ? client.resumeThread(resumeId, options)
+      : client.startThread(options);
+    const session: OwnedThread = {
+      key: thread.id ?? resumeId ?? `pending-${randomUUID()}`,
+      thread,
+      lastActivity: Date.now(),
+      cwd: options.workingDirectory,
+      registrar: taskConfig.codex_employee_scoped
+        ? new SessionRegistrar({control_ws_url: taskConfig.control_ws_url, bearer_token: taskConfig.codex_gateway_api_key}, "codex")
+        : this.registrar,
+    };
+    this.remember(session);
+    await session.registrar.register(thread.id ?? undefined, options.workingDirectory);
+    return session;
+  }
+
   /** Deliver an operator message. Returns reply text plus optional usage. */
   async sendMessage(params: SendMessageParams): Promise<TurnOutcome> {
-    const target = params.targetSessionId;
-    const resume = params.resumeSessionId ?? target;
-    const cwd = (!params.startNewSession && resume && this.restored.get(resume)) || params.cwd;
-    let session: OwnedThread | undefined;
-    if (!params.startNewSession && target) {
-      session = this.find(target);
-    }
-    if (!session && !params.startNewSession && resume && resume !== target) {
-      session = this.find(resume);
-    }
+    const target = params.startNewSession ? undefined : params.targetSessionId;
+    const resume = params.startNewSession ? undefined : params.resumeSessionId ?? target;
+    const pending = resume && this.opening.get(resume);
+    let session = target ? this.find(target) : undefined;
+    if (pending) session = await pending;
+    else if (!session && resume) session = this.find(resume);
     if (!session) {
-      const gateway = params.metadata?.["gateway"] as Record<string, string> | undefined;
-      const taskConfig = gateway ? {
-        ...this.config, codex_employee_scoped: true,
-        codex_employee_mcp_enabled: params.metadata?.["mcp_enabled"] === true,
-        codex_employee_api_url: gateway.api_url,
-        codex_gateway_api_key: gateway.api_key,
-        codex_gateway_base_url: gateway.base_url, codex_model: gateway.model,
-      } : this.config;
-      const client = gateway ? await ensureSdkClient(this.clientFactory, taskConfig) : await this.clientOrLoad();
-      const options = threadOptionsFor(taskConfig, cwd);
-      const resumeId =
-        !params.startNewSession && resume && !this.find(resume)
-          ? resume
-          : undefined;
-      const thread = resumeId
-        ? client.resumeThread(resumeId, options)
-        : client.startThread(options);
-      session = {
-        key: thread.id ?? resumeId ?? `pending-${randomUUID()}`,
-        thread,
-        lastActivity: Date.now(),
-        cwd: options.workingDirectory,
-        registrar: taskConfig.codex_employee_scoped
-          ? new SessionRegistrar({control_ws_url: taskConfig.control_ws_url, bearer_token: taskConfig.codex_gateway_api_key}, "codex")
-          : this.registrar,
-      };
-      this.remember(session);
-      await session.registrar.register(thread.id ?? undefined, options.workingDirectory);
+      const opening = this.openThread(params, resume);
+      if (resume) this.opening.set(resume, opening);
+      try {
+        session = await opening;
+      } finally {
+        if (resume) this.opening.delete(resume);
+      }
     }
-    if (!params.startNewSession && resume) this.restored.delete(resume);
+    if (resume) this.restored.delete(resume);
     if (params.commandId) this.commandSessions.set(params.commandId, session);
     const limits = params.metadata?.["run_limits"] as Record<string, number> | undefined;
     if (limits?.max_history_chars && params.text.length > limits.max_history_chars) {
       throw new Error("Employee prompt exceeds configured context limit");
     }
-    const configuredTimeout = this.config.turn_timeout_ms ?? DEFAULT_TURN_TIMEOUT_MS;
-    const timeoutMs = limits?.timeout_seconds
-      ? Math.min(configuredTimeout, limits.timeout_seconds * 1000)
-      : configuredTimeout;
+    const timeoutMs = turnTimeoutMs(this.config, params.metadata);
     // One run at a time per thread. A second send_message waits instead of
     // replacing session.controller (which would hide the first turn from
     // interrupt) or calling thread.run twice on a live SDK thread.
     params.onDelivery?.("queued");
     const previous = session.tail ?? Promise.resolve();
-    const run = () => {
+    const run = async () => {
+      await session.activeRun;
       params.onDelivery?.("sent");
       return this.runTurn(session, params.text, timeoutMs, params.onSessionStarted);
     };
@@ -374,24 +394,24 @@ export class SessionManager {
     let timedOut = false;
     try {
       const turn = await new Promise<CodexTurn>((resolve, reject) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-          reject(
-            new Error(
-              `Codex turn timed out after ${timeoutMs}ms; ` +
-                "the thread may still be running",
-            ),
-          );
-        }, timeoutMs);
-        session.thread.run(text, { signal: controller.signal, onSessionStarted: async id => {
+        if (timeoutMs > 0) {
+          timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+            reject(
+              new Error(
+                `Codex turn timed out after ${timeoutMs}ms; ` +
+                  "the thread may still be running",
+              ),
+            );
+          }, timeoutMs);
+        }
+        const running = session.thread.run(text, { signal: controller.signal, onSessionStarted: async id => {
           this.remember(session);
           onSessionStarted?.(id, session.cwd);
           await session.registrar.register(id, session.cwd);
-        } }).then(
-          (value) => resolve(value),
-          (error: unknown) => reject(error),
-        );
+        } });
+        session.activeRun = running.then(resolve, reject);
       });
       this.remember(session);
       await session.registrar.register(session.thread.id ?? undefined, session.cwd);

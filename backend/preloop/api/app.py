@@ -17,12 +17,16 @@ from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response
 from sqlalchemy.exc import TimeoutError as SQLAlchemyPoolTimeout
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
@@ -1748,6 +1752,43 @@ def create_app() -> FastAPI:
             headers={"Retry-After": "1"},
         )
 
+    @app.exception_handler(StarletteHTTPException)
+    async def safe_http_exception(
+        request: Request, exc: StarletteHTTPException
+    ) -> Response:
+        """Keep SQL and bound values out of errors wrapped by endpoints."""
+        cause: BaseException | None = exc
+        seen: set[int] = set()
+        while cause is not None and id(cause) not in seen:
+            if isinstance(cause, SQLAlchemyError):
+                if isinstance(exc.detail, str):
+                    # A fixed public message stays, including a 500. Redact when
+                    # the text still carries the driver, statement, or parameters.
+                    private = (
+                        getattr(cause, "statement", None),
+                        str(getattr(cause, "orig", "") or ""),
+                        str(cause),
+                        "[SQL:",
+                        "[parameters:",
+                    )
+                    if not any(part and part in exc.detail for part in private):
+                        seen.add(id(cause))
+                        cause = cause.__cause__ or cause.__context__
+                        continue
+                return JSONResponse(
+                    status_code=exc.status_code,
+                    content={
+                        "detail": "Internal server error"
+                        if exc.status_code >= 500
+                        else "Database request failed"
+                    },
+                    headers=exc.headers,
+                )
+            seen.add(id(cause))
+            cause = cause.__cause__ or cause.__context__
+        return await http_exception_handler(request, exc)
+
+    @app.exception_handler(SQLAlchemyError)
     @app.exception_handler(Exception)
     async def global_exception_handler(
         request: Request | WebSocket, exc: Exception

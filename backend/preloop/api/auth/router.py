@@ -2001,7 +2001,10 @@ async def create_runtime_session_token(
         runtime_principal_type=session_data.session_source_type,
         runtime_principal_id=runtime_principal_id,
         runtime_principal_name=runtime_principal_name,
-        last_activity_at=now,
+        last_activity_at=None
+        if session_data.session_source_type in {"claude_code", "codex"}
+        and runtime_principal_id == session_data.session_source_id
+        else now,
         started_at=now,
         reopen_if_ended=True,
     )

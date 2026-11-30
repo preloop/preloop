@@ -56,7 +56,7 @@ class HerdrInventory(BaseModel):
     observe_enabled: bool
     prompt_enabled: bool = False
     observed_at: datetime
-    status: Literal["herdr_protocol_unsupported"] | None = None
+    status: Literal["herdr_protocol_unsupported", "snapshot_unavailable"] | None = None
     agents: list[HerdrAgent] = Field(max_length=512)
 
     @field_validator("agents")

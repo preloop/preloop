@@ -53,6 +53,14 @@ func TestHerdrPublisherChangesOnly(t *testing.T) {
 	if !ok || len(r.Agents) != 20 || r.PromptEnabled {
 		t.Fatal(m)
 	}
+	if e := herdr.SaveSettings(dir, herdr.Settings{Observe: true, Prompt: true}); e != nil {
+		t.Fatal(e)
+	}
+	m = map[string]any{}
+	p.addToHeartbeat(m)
+	if r, ok := m["herdr_inventory"].(herdr.Report); !ok || !r.PromptEnabled {
+		t.Fatal("switch missed next report", m)
+	}
 	if len(poll()) != 0 {
 		t.Fatal("unchanged report repeated")
 	}
@@ -69,6 +77,14 @@ func TestHerdrPublisherChangesOnly(t *testing.T) {
 	os.WriteFile(snapshotPath, []byte(`{"protocol":22}`), 0600)
 	if len(poll()) != 0 {
 		t.Fatal("invalid snapshot published")
+	}
+	if e := herdr.SaveSettings(dir, herdr.Settings{Observe: true}); e != nil {
+		t.Fatal(e)
+	}
+	m = map[string]any{}
+	p.addToHeartbeat(m)
+	if r, ok := m["herdr_inventory"].(herdr.Report); !ok || r.PromptEnabled || r.Status != "snapshot_unavailable" {
+		t.Fatal("lost prompt switch when snapshot failed", m)
 	}
 	os.WriteFile(snapshotPath, []byte(`{"protocol":99}`), 0600)
 	m = poll()
@@ -126,6 +142,7 @@ func TestHerdrStatePrecedence(t *testing.T) {
 	}
 	closed := "2026-01-01T00:00:00Z"
 	row.TerminalLocation.PaneClosedAt = &closed
+	row.TurnState = "working"
 	if got := sessionState(row, time.Now()); got != "pane closed" {
 		t.Fatal(got)
 	}
@@ -372,4 +389,20 @@ func TestHerdrStatusCachedProtocol(t *testing.T) {
 		}
 	}
 	c.Flags().Set("json", "false")
+}
+
+func TestHerdrSwitchHelp(t *testing.T) {
+	for _, action := range []string{"enable", "disable"} {
+		cmd, _, err := rootCmd.Find([]string{"herdr", action})
+		if err != nil || cmd.Short == "" || !strings.Contains(cmd.Long, "--prompt") {
+			t.Fatal(action, err, cmd.Long)
+		}
+	}
+}
+
+func TestDeviceSessionState(t *testing.T) {
+	row := runtimeSessionRow{SessionSourceType: "codex", SessionSourceID: "example-device", ActivityStatus: "device"}
+	if got := sessionState(row, time.Now()); got != "device" {
+		t.Fatal(got)
+	}
 }

@@ -8,10 +8,10 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 
+OPENING_PROMPT_SEARCH_LIMIT = 500
 
-def opening_prompt(
-    session: Any = models.RuntimeSession, since: datetime | None = None
-) -> Any:
+
+def opening_prompt(candidates: Any, since: datetime | None) -> Any:
     """Select the earliest captured user request without loading its transcript."""
     activity = models.RuntimeSessionActivity
     transcript = (
@@ -24,15 +24,15 @@ def opening_prompt(
             else func.substr(activity.summary, 1, 1000)
         )
         .where(
-            activity.account_id == session.account_id,
-            activity.runtime_session_id == session.id,
+            activity.account_id == candidates.c.account_id,
+            activity.runtime_session_id == candidates.c.id,
             activity.activity_type == "transcript_message",
             activity.metadata_["role"].astext == "user",
             activity.summary.isnot(None),
         )
         .order_by(activity.timestamp, activity.id)
         .limit(1)
-        .correlate(session)
+        .correlate(candidates)
         .scalar_subquery()
     )
 
@@ -47,22 +47,45 @@ def opening_prompt(
             else func.substr(document.content, 1, 1000)
         )
         .where(
-            document.account_id == session.account_id,
-            document.runtime_session_id == session.id,
+            document.account_id == candidates.c.account_id,
+            document.runtime_session_id == candidates.c.id,
             document.role == "user",
             document.chunk_index == 0,
             document.redaction_state.in_(("clear", "redacted")),
         )
         .order_by(document.occurred_at, document.id)
         .limit(1)
-        .correlate(session)
+        .correlate(candidates)
         .scalar_subquery()
     )
     return func.coalesce(transcript, captured)
 
 
+def matching_opening_prompt_ids(
+    db: Session, *, session_query: Any, query: str, since: datetime | None
+) -> list[Any]:
+    """Probe the opening-prompt indexes once for each of the newest eligible rows."""
+    session = models.RuntimeSession
+    candidates = (
+        session_query.with_entities(session.id, session.account_id)
+        .order_by(session.started_at.desc(), session.id.desc())
+        .limit(OPENING_PROMPT_SEARCH_LIMIT)
+        .subquery()
+    )
+    # Use the bounded relation itself for correlation. Using the base table
+    # here would repeat a transcript probe for every session on every sort.
+    prompt = opening_prompt(candidates, since)
+    return list(
+        db.scalars(
+            select(candidates.c.id).where(
+                prompt.icontains(" ".join(query.split()), autoescape=True)
+            )
+        )
+    )
+
+
 def identity_match(
-    query: str, session: Any = models.RuntimeSession, since: datetime | None = None
+    query: str, *, prompt_ids: Sequence[Any], session: Any = models.RuntimeSession
 ) -> Any:
     """Match literal identity text and either session id by prefix."""
     escaped = " ".join(query.strip().split()).replace("\\", "\\\\")
@@ -77,9 +100,9 @@ def identity_match(
                 session.cwd,
                 session.runtime_principal_name,
                 session.session_source_type,
-                opening_prompt(session, since),
             )
         ),
+        session.id.in_(prompt_ids),
         cast(session.id, String).ilike(prefix, escape="\\"),
         session.session_reference.ilike(prefix, escape="\\"),
         session.session_source_id.ilike(prefix, escape="\\"),

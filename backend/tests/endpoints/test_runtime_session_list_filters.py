@@ -445,3 +445,107 @@ def test_session_sort_is_validated_and_applied_before_paging(
     elif sort in {"cost", "requests"}:
         assert response.json()["items"][0]["id"] == max(str(older.id), str(newer.id))
     assert client.get("/api/v1/runtime-sessions?sort=invalid").status_code == 422
+
+
+def test_device_identity_is_not_a_conversation(
+    client: Any,
+    db_session: Session,
+    account_id: Any,
+) -> None:
+    """Authentication timestamps do not establish a live harness session."""
+    device = _session(db_session, account_id, "example-device")
+    device.runtime_principal_id = device.session_source_id
+    device.runtime_principal_type = device.session_source_type
+    db_session.flush()
+    row = client.get("/api/v1/runtime-sessions").json()["items"][0]
+    assert row["activity_status"] == "device"
+    assert not row["is_active_now"]
+
+
+def test_list_query_bounds_opening_prompt_reads(
+    client: Any,
+    db_session: Session,
+    account_id: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Identity matches remain available outside the opening-prompt scan."""
+    from preloop.models.crud import session_discovery
+
+    monkeypatch.setattr(
+        session_discovery, "OPENING_PROMPT_SEARCH_LIMIT", 1, raising=False
+    )
+    older = _session(
+        db_session, account_id, "older-example", started_ago=timedelta(days=1)
+    )
+    recent = _session(db_session, account_id, "recent-example")
+    for row in (older, recent):
+        db_session.add(
+            models.RuntimeSessionActivity(
+                account_id=account_id,
+                runtime_session_id=row.id,
+                activity_type="transcript_message",
+                summary="Example milestone",
+                metadata_={"role": "user"},
+                timestamp=_now(),
+            )
+        )
+    db_session.flush()
+    assert _ids(client.get("/api/v1/runtime-sessions?query=milestone")) == {
+        str(recent.id)
+    }
+    assert _ids(client.get("/api/v1/runtime-sessions?query=older-example")) == {
+        str(older.id)
+    }
+
+
+@pytest.mark.parametrize(
+    "status,detail,expected",
+    [
+        (500, "error", "Internal server error"),
+        (
+            500,
+            "Could not verify the GitHub App installation. Please try again.",
+            "Could not verify the GitHub App installation. Please try again.",
+        ),
+        (
+            409,
+            "User is already a member of this team",
+            "User is already a member of this team",
+        ),
+        (422, "statement", "Database request failed"),
+        (400, "error", "Database request failed"),
+        (409, "driver", "Database request failed"),
+    ],
+)
+def test_database_error_wrapped_in_http_exception_is_generic(
+    client: Any,
+    status: int,
+    detail: str,
+    expected: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Endpoint wrappers must not serialize database statements or parameters."""
+    from fastapi import HTTPException
+    from sqlalchemy.exc import StatementError
+    from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        try:
+            raise StatementError(
+                "failure",
+                "SELECT private_column",
+                {"key": "example"},
+                ValueError("driver failed at private_column"),
+            )
+        except StatementError as exc:
+            body = {
+                "error": str(exc),
+                "statement": exc.statement,
+                "driver": str(exc.orig),
+            }.get(detail, detail)
+            raise HTTPException(status, body) from exc
+
+    monkeypatch.setattr(RuntimeSessionExplorerService, "list_account_sessions", fail)
+    response = client.get("/api/v1/runtime-sessions")
+    assert response.status_code == status
+    assert response.json() == {"detail": expected}

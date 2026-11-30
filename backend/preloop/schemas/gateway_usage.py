@@ -452,13 +452,15 @@ class RuntimeSessionSummary(BaseModel):
     @property
     def harness_session_id(self) -> Optional[str]:
         """Native identity suitable for the harness's resume command."""
-        if self.session_source_type not in {"claude_code", "codex"}:
-            return None
+        from preloop.services.agent_session_headers import harness_resume_id
+
         if self.session_reference == "Agent Control new session":
             return None
-        if ":" not in self.session_source_id:
-            return None
-        return self.session_source_id.split(":", 1)[1]
+        return harness_resume_id(
+            self.session_source_type,
+            self.session_source_id,
+            self.runtime_principal_id,
+        )
 
     @computed_field
     @property

@@ -305,6 +305,7 @@ export class PreloopClaudeSidecar {
             tool_approval: true,
           },
           session_mode: this.currentMode(),
+          owned_session_ids: this.sessions?.ownedSessionIds() ?? [],
           reachable_session_ids: this.reachableSessionIds(),
           queued_count: 0,
           runtime_principal_id: config.runtime_principal_id,
@@ -383,6 +384,12 @@ export class PreloopClaudeSidecar {
     }
     if (command.message_id) {
       this.inFlightMessageIds.add(command.message_id);
+    }
+    if (command.type === "command" && command.message_id) {
+      this.sendOn(socket, {
+        type: "status", name: "command_ack",
+        payload: { command_id: command.message_id },
+      });
     }
     try {
       const result = await this.dispatch(command);
@@ -511,8 +518,10 @@ export class PreloopClaudeSidecar {
       return "interrupted";
     }
 
-    if (this.launcher.mode === "local" && payload.start_new_session !== true) {
-      await this.takeOver(targetSessionId ?? resumeSessionId);
+    const nativeTarget = resumeSessionId ?? targetSessionId;
+    if (this.launcher.mode === "local" && payload.start_new_session !== true &&
+        !(nativeTarget && this.sessions.ownedSessionIds().includes(nativeTarget))) {
+      await this.takeOver(nativeTarget);
     }
 
     const text = payload.text ?? payload.message ?? "";

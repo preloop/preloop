@@ -685,6 +685,15 @@ async def test_durable_managed_agent_credential_respects_agent_lifecycle(
     )
     assert credential_response.status_code == 201
     durable_token = credential_response.json()["token"]
+    device = crud_runtime_session.get_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type="claude_code",
+        session_source_id="workspace-durable-auth",
+    )
+    observed = datetime(2024, 1, 1, tzinfo=UTC)
+    device.last_activity_at = observed
+    db_session.commit()
 
     with patch(
         "preloop.api.auth.jwt.get_db_session",
@@ -697,6 +706,12 @@ async def test_durable_managed_agent_credential_respects_agent_lifecycle(
             is not None
         )
         assert await authenticate_bearer_token(durable_token, db_session) is not None
+
+    from preloop.api.auth.jwt import authenticate_runtime_bearer_token
+
+    authenticate_runtime_bearer_token(db_session, durable_token)
+    db_session.refresh(device)
+    assert device.last_activity_at.replace(tzinfo=UTC) == observed
 
     suspend_response = client.patch(
         f"/api/v1/agents/{agent_id}",
