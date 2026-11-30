@@ -211,6 +211,63 @@ async def test_local_triage_callbacks_use_the_worker_claim_path(
     direct.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_kubernetes_job_retry_requires_current_claim(
+    db_session: Session, flow_for_claim: models.Flow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker that loses its lease during backoff cannot submit another Job."""
+    from kubernetes_asyncio.client.exceptions import ApiException
+
+    from preloop.agents import container
+    from preloop.services import flow_orchestrator
+
+    execution = _create_pending_execution(db_session, flow_for_claim.id)
+    execution_id = execution.id
+    orchestrator = flow_orchestrator.FlowExecutionOrchestrator(
+        db_session, flow_for_claim.id, {}, AsyncMock()
+    )
+    orchestrator.flow = flow_for_claim
+    orchestrator.execution_log = crud_flow_execution.claim_execution(
+        db_session, execution_id=execution_id, worker_id="worker-a"
+    )
+    assert orchestrator.execution_log is not None
+    orchestrator._orchestrator_worker_id = "worker-a"
+    executor = container.ContainerAgentExecutor(
+        "codex", {}, "example/agent:latest", use_kubernetes=True
+    )
+    monkeypatch.setattr(
+        flow_orchestrator,
+        "create_executor_for_execution",
+        MagicMock(return_value=executor),
+    )
+    monkeypatch.setattr(executor, "_init_kubernetes_clients", AsyncMock())
+    batch = AsyncMock()
+    executor._k8s_batch_api = batch
+    batch.create_namespaced_job.side_effect = [ApiException(status=503), None]
+
+    async def transfer_claim(_delay: float) -> None:
+        assert crud_flow_execution.release_claim(
+            db_session, execution_id=execution_id, worker_id="worker-a"
+        )
+        assert crud_flow_execution.claim_execution(
+            db_session, execution_id=execution_id, worker_id="worker-b"
+        )
+
+    monkeypatch.setattr(container, "_sleep_before_job_create_retry", transfer_claim)
+    monkeypatch.setattr(container.settings, "agent_job_create_max_attempts", 2)
+    with pytest.raises(asyncio.CancelledError, match="Execution lease changed"):
+        await orchestrator._start_agent_session(
+            {
+                "agent_type": "codex",
+                "agent_config": {},
+                "execution_id": str(execution_id),
+                "flow_id": str(flow_for_claim.id),
+                "prompt": "hello",
+            }
+        )
+    batch.create_namespaced_job.assert_awaited_once()
+
+
 def test_touch_heartbeat_and_release(db_session: Session, flow_for_claim) -> None:
     execution = _create_pending_execution(db_session, flow_for_claim.id)
     claimed = crud_flow_execution.claim_execution(
