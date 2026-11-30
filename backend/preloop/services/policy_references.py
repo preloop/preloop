@@ -617,6 +617,71 @@ def describe_action(action: str, workflow: Optional[str]) -> str:
     return "let it run without approval"
 
 
+#: What an agent does when it calls a native tool, for rule sentences.
+_NATIVE_VERBS = {
+    "bash": ("runs a shell command", "command"),
+    "shell": ("runs a shell command", "command"),
+    "read": ("reads a file", "file"),
+    "write": ("writes a file", "file"),
+    "edit": ("edits a file", "file"),
+    "multiedit": ("edits a file", "file"),
+    "webfetch": ("fetches a web page", "address"),
+    "websearch": ("searches the web", "search"),
+    "glob": ("lists files", "pattern"),
+    "grep": ("searches files", "search"),
+}
+
+#: ``args.x.contains('v')`` and its string-test siblings.
+_STRING_TEST_RE = re.compile(
+    r"""^args\.[\w.]+\.(contains|startsWith|endsWith|matches)\(\s*(['"])(.*)\2\s*\)$"""
+)
+_STRING_TEST_WORDS = {
+    "contains": "contains",
+    "startsWith": "starts with",
+    "endsWith": "ends with",
+    "matches": "matches the pattern",
+}
+
+
+def _native_phrase(expression: str) -> str:
+    """Plain words for a condition on a native tool's argument."""
+    text = (expression or "").strip()
+    if not text or text.lower() == "true":
+        return ""
+    match = _STRING_TEST_RE.match(text)
+    if match:
+        return f"that {_STRING_TEST_WORDS[match.group(1)]} {match.group(3)}"
+    equals = _EQUALS_RE.match(text)
+    if equals and equals.group(2) == "==":
+        return f"that is {_literal(equals.group(3))}"
+    return "that matches the condition under Exact rule"
+
+
+def describe_native_rule(
+    tool_name: str, condition: Optional[ToolCondition], workflow: Optional[str]
+) -> str:
+    """One sentence for a rule on a tool the agent runs itself.
+
+    Example: ``When an agent runs a shell command that contains
+    api.stripe.com: block it.``
+    """
+    verb, _ = _NATIVE_VERBS.get(
+        tool_name.lower(), (f"uses its {tool_name} tool", "call")
+    )
+    phrase = _native_phrase(condition.expression if condition else "")
+    action = _action(condition) if condition else "require_approval"
+    outcome = {
+        "deny": "block it",
+        "allow": "let it run",
+    }.get(
+        action, f"ask for approval using {workflow or 'the default approval workflow'}"
+    )
+    head = f"When an agent {verb}"
+    if phrase:
+        head = f"{head} {phrase}"
+    return f"{head}: {outcome}."
+
+
 def describe_rule(
     *,
     server_label: str,
@@ -631,6 +696,8 @@ def describe_rule(
     Example: ``When any agent calls Stripe stripe_api_write for a refund:
     ask for approval using Default Approval Workflow.``
     """
+    if is_known_tool_source(server_label) and server_label.lower() != "mcp":
+        return describe_native_rule(tool_name, condition, workflow)
     phrase = describe_condition(
         condition.expression if condition else "", hints, amounts
     )

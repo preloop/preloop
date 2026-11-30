@@ -11,9 +11,10 @@ Nothing here names a vendor in code. Adding a server is a YAML edit.
 from __future__ import annotations
 
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable, List, Literal, Optional
+from typing import Any, Dict, Iterable, List, Literal, Optional
 from urllib.parse import urlparse
 
 import yaml
@@ -39,6 +40,27 @@ class CatalogHint(BaseModel):
     values: Optional[List[Any]] = None
     equals: Optional[Any] = None
     source: Optional[str] = None
+    #: Word stems that name this intent in a request. Each inner list is
+    #: all-of; the hint matches when any inner list does.
+    keywords: List[List[str]] = Field(default_factory=list)
+
+    def mentioned_in(self, text: str) -> bool:
+        """True when ``text`` names this intent by one of its keyword groups."""
+        lowered = text.lower()
+        return any(
+            group
+            and all(
+                re.search(rf"\b{re.escape(stem.lower())}", lowered) for stem in group
+            )
+            for group in self.keywords
+        )
+
+    @property
+    def plural(self) -> str:
+        """The label without its article, made plural: ``refunds``."""
+        words = self.label.split(" ", 1)
+        noun = words[1] if len(words) == 2 and words[0] in ("a", "an") else self.label
+        return noun if noun.endswith("s") else f"{noun}s"
 
     def condition(self) -> str:
         """Return the rule condition for this intent over ``args``.
@@ -70,6 +92,14 @@ class CatalogAmount(BaseModel):
         )
 
 
+class CatalogExample(BaseModel):
+    """A sample call the rule author evaluates every proposal against."""
+
+    label: str
+    tool: str
+    args: Dict[str, Any] = Field(default_factory=dict)
+
+
 class CatalogStarterRule(BaseModel):
     """A rule offered as a checkbox right after the server is added."""
 
@@ -99,6 +129,7 @@ class CatalogServer(BaseModel):
     starter_rules: List[CatalogStarterRule] = Field(default_factory=list)
     hints: List[CatalogHint] = Field(default_factory=list)
     amounts: List[CatalogAmount] = Field(default_factory=list)
+    examples: List[CatalogExample] = Field(default_factory=list)
 
     def hint(self, intent: str) -> Optional[CatalogHint]:
         """Return the hint for ``intent``, if the entry has one."""
@@ -165,6 +196,41 @@ def match_catalog_server(
         if entry.match.tools and set(entry.match.tools) <= names:
             return entry
     return None
+
+
+def amount_phrases(tool_name: str, args: Dict[str, Any]) -> List[tuple[str, str]]:
+    """Money arguments of a call in words, from the catalog's unit knowledge.
+
+    A tool matches a catalog amount by its upstream name, or by an exposed
+    name that ends in ``_<upstream name>`` (a prefixed server).
+
+    Args:
+        tool_name: The tool name the call used.
+        args: The call's arguments.
+
+    Returns:
+        ``(argument path, phrase)`` pairs such as
+        ``("parameters.amount", "amount 80.00 (8000 in Stripe's units)")``.
+    """
+    phrases: List[tuple[str, str]] = []
+    for entry in load_catalog().servers:
+        for amount in entry.amounts:
+            if tool_name != amount.tool and not tool_name.endswith(f"_{amount.tool}"):
+                continue
+            node: Any = args
+            for part in amount.argument.split("."):
+                node = node.get(part) if isinstance(node, dict) else None
+            if isinstance(node, bool) or not isinstance(node, (int, float)):
+                continue
+            main = node / amount.minor_units
+            last = amount.argument.rsplit(".", 1)[-1]
+            phrases.append(
+                (
+                    amount.argument,
+                    f"{last} {main:,.2f} ({node:g} in {amount.units_label})",
+                )
+            )
+    return phrases
 
 
 # ----------------------------------------------------------------------

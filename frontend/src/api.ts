@@ -9540,10 +9540,27 @@ export interface PolicyToolChange {
   rules: PolicyRuleChange[];
 }
 
+/** An example call evaluated against the current and proposed rules. */
+export interface PolicyExampleCheck {
+  label: string;
+  before: string;
+  outcome: string;
+  outcome_text: string;
+  expected: string;
+  ok: boolean;
+}
+
 export interface GeneratedPolicy {
   yaml: string;
   warnings: string[];
   changes?: PolicyToolChange[];
+  /** Example calls run through the evaluator before the preview. */
+  checks?: PolicyExampleCheck[];
+  /** Set when nothing would change: the rules that already do it. */
+  already?: string[] | null;
+  /** True when the server confirmed nothing outside `changes` differs. */
+  unchanged_elsewhere?: boolean;
+  repairs?: string[];
 }
 
 /** Something a generated policy named that the account does not have. */
@@ -9590,9 +9607,11 @@ export async function generatePolicy(options: {
   includeCurrentConfig?: boolean;
   scopeMcpServerName?: string;
   scopeToolName?: string;
+  signal?: AbortSignal;
 }): Promise<GeneratedPolicy> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/policies/generate', {
     method: 'POST',
+    signal: options.signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       prompt: options.prompt,

@@ -289,11 +289,22 @@ def service() -> PolicyGenerationService:
     return svc
 
 
+def scoped(tools_yaml: str) -> str:
+    """The scoped author's answer shape for a ``tools:`` YAML fragment."""
+    rules = []
+    for tool in yaml.safe_load(tools_yaml)["tools"]:
+        for condition in tool.get("conditions") or []:
+            rule = {"tool": tool["name"], **condition}
+            if "source" in tool:
+                rule["source"] = tool["source"]
+            rules.append(rule)
+    return yaml.safe_dump({"rules": rules}, sort_keys=False)
+
+
 def _generate(
     service: PolicyGenerationService, answers: List[str]
 ) -> tuple[Dict[str, Any], MagicMock]:
     model = MagicMock(provider_name="openai", model_identifier="fake", api_key="x")
-    doc = lambda tools: 'version: "1.0"\nmetadata:\n  name: p\n' + WORKFLOWS + tools  # noqa: E731
     with (
         patch.object(service, "_resolve_model", return_value=model),
         patch.object(service, "_current_policy", return_value=current_policy()),
@@ -308,7 +319,7 @@ def _generate(
         ),
         patch("preloop.services.policy_generation.litellm") as fake,
     ):
-        fake.completion.side_effect = [_response(doc(a)) for a in answers]
+        fake.completion.side_effect = [_response(scoped(a)) for a in answers]
         result = service.generate_from_prompt(
             "any refunds on stripe should require human approval"
         )
@@ -323,7 +334,7 @@ class TestGenerateWithFakeModel:
         system = fake.completion.call_args.kwargs["messages"][0]["content"]
         assert "tool `stripe_api_write`" in system
         assert "PostRefunds" in system
-        assert "Never\n  invent a tool name" in system
+        assert "Only use tools and `args.` paths listed" in system
 
     def test_invented_tool_is_retried_with_the_real_names(
         self, service: PolicyGenerationService

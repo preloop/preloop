@@ -50976,6 +50976,34 @@ components:
           type: array
           title: Changes
           description: MCP tools the proposal adds or edits, in plain words
+        checks:
+          items:
+            $ref: '#/components/schemas/PolicyExampleCheck'
+          type: array
+          title: Checks
+          description: Example calls evaluated against the proposed rules with the
+            policy evaluator, before the proposal was returned
+        already:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Already
+          description: 'Set when the proposal changes nothing: the existing rules
+            that already do what was asked, in plain words'
+        unchanged_elsewhere:
+          type: boolean
+          title: Unchanged Elsewhere
+          description: True when a comparison with the current policy confirmed that
+            nothing outside ``changes`` differs
+          default: false
+        repairs:
+          items:
+            type: string
+          type: array
+          title: Repairs
+          description: Unrelated rules the model rewrote that were put back
       type: object
       required:
       - yaml
@@ -57509,7 +57537,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -57526,7 +57553,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -58121,6 +58147,42 @@ components:
       - decision
       title: PolicyEvaluationResponse
       description: Simulation outcome; never dispatches a tool or creates an approval.
+    PolicyExampleCheck:
+      properties:
+        label:
+          type: string
+          title: Label
+          description: The call in plain words
+        before:
+          type: string
+          title: Before
+          description: Action under the current rules
+        outcome:
+          type: string
+          title: Outcome
+          description: Action under the proposed rules
+        outcome_text:
+          type: string
+          title: Outcome Text
+          description: The outcome in plain words
+        expected:
+          type: string
+          title: Expected
+          description: Action the request asks for
+        ok:
+          type: boolean
+          title: Ok
+          description: True when outcome equals expected
+      type: object
+      required:
+      - label
+      - before
+      - outcome
+      - outcome_text
+      - expected
+      - ok
+      title: PolicyExampleCheck
+      description: One example call evaluated against the current and proposed rules.
     PolicyImportResult:
       properties:
         success:
@@ -70318,7 +70380,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

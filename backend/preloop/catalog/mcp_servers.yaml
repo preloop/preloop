@@ -74,12 +74,28 @@ servers:
         argument: parameters.amount
         minor_units: 100
         units_label: Stripe's units
+    examples:
+      # Calls the rule author evaluates every proposal against, so the
+      # preview can show what the rules would do with them.
+      - label: a 5.00 refund
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostRefunds, livemode: false, parameters: {amount: 500}}
+      - label: an 80.00 refund
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostRefunds, livemode: false, parameters: {amount: 8000}}
+      - label: a live-mode write
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostCustomers, livemode: true, parameters: {email: jane@example.com}}
+      - label: a read
+        tool: stripe_api_read
+        args: {stripe_api_operation_id: GetCustomers, livemode: false, parameters: {limit: 3}}
     hints:
       # Operation ids from Stripe's public OpenAPI spec
       # (github.com/stripe/openapi, openapi/spec3.json, API version
       # 2026-09-30). Test helpers are left out.
       - intent: refunds
         label: a refund
+        keywords: [[refund]]
         tool: stripe_api_write
         argument: stripe_api_operation_id
         source: Stripe OpenAPI spec3.json
@@ -97,6 +113,7 @@ servers:
           - PostTerminalReadersReaderRefundPayment   # POST /v1/terminal/readers/{reader}/refund_payment
       - intent: payouts
         label: a payout
+        keywords: [[payout]]
         tool: stripe_api_write
         argument: stripe_api_operation_id
         source: Stripe OpenAPI spec3.json
@@ -107,6 +124,7 @@ servers:
           - PostPayoutsPayoutReverse    # POST /v1/payouts/{payout}/reverse
       - intent: transfers
         label: a transfer
+        keywords: [[transfer]]
         tool: stripe_api_write
         argument: stripe_api_operation_id
         source: Stripe OpenAPI spec3.json
@@ -117,6 +135,7 @@ servers:
           - PostTransfersTransferReversalsId    # POST /v1/transfers/{transfer}/reversals/{id}
       - intent: subscription cancellation
         label: a subscription cancellation
+        keywords: [[cancel, subscription], [unsubscrib]]
         tool: stripe_api_write
         argument: stripe_api_operation_id
         source: Stripe OpenAPI spec3.json
@@ -124,6 +143,7 @@ servers:
           - DeleteSubscriptionsSubscriptionExposedId   # DELETE /v1/subscriptions/{subscription_exposed_id}
       - intent: live_writes
         label: a live-mode write
+        keywords: [[live]]
         tool: stripe_api_write
         argument: livemode
         source: Stripe MCP tool schema (livemode, boolean)

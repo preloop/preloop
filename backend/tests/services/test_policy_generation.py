@@ -859,45 +859,36 @@ tools:
                 ),
             ],
         )
-        llm_yaml = """\
-version: "1.0"
-metadata:
-  name: "Starter"
-mcp_servers:
-  - name: "Example MCP Server"
-    url: "https://example.com/mcp"
-approval_workflows:
-  - name: "review"
-    timeout_seconds: 300
-tools:
-  - name: "Bash"
-    source: "agent"
-    enabled: true
-  - name: "list_issues"
-    source: "Example MCP Server"
-    enabled: true
-    approval_workflow: "review"
-"""
+        answer = (
+            "rules:\n"
+            "  - tool: list_issues\n"
+            "    expression: 'true'\n"
+            "    action: require_approval\n"
+            "    description: Every issue listing needs approval\n"
+        )
         with (
             patch.object(service, "_resolve_model", return_value=mock_ai_model),
-            patch.object(service, "_call_llm", return_value=llm_yaml),
-            patch.object(service, "_build_context_block", return_value="ctx"),
-            patch(
-                "preloop.services.policy_generation.export_current_policy",
-                return_value=current,
-            ),
+            patch.object(service, "_current_policy", return_value=current),
+            patch.object(service, "_complete", return_value=answer) as complete,
         ):
             result = service.generate_from_prompt(
                 "Tighten rules for this server",
                 scope_mcp_server_name="Example MCP Server",
             )
 
+        # Only the scoped server's tools are sent; Bash and the other server
+        # are carried over unchanged by the code, not by the model.
+        system = complete.call_args.args[1][0]["content"]
+        assert "list_issues" in system
+        assert "other_search" not in system
         document = PolicyDocument(**__import__("yaml").safe_load(result["yaml"]))
         tools_by_name = {tool.name: tool for tool in (document.tools or [])}
         assert set(tools_by_name) == {"Bash", "list_issues", "other_search"}
-        assert tools_by_name["Bash"].approval_workflow is None
-        assert tools_by_name["other_search"].approval_workflow is None
-        assert tools_by_name["list_issues"].approval_workflow == "review"
+        assert tools_by_name["Bash"] == current.tools[0]
+        assert tools_by_name["other_search"] == current.tools[2]
+        [rule] = tools_by_name["list_issues"].conditions
+        assert (rule.expression, str(rule.action)) == ("true", "require_approval")
+        assert result["unchanged_elsewhere"] is True
 
     def test_starter_policy_context_block_scopes_to_target_server(self, service):
         from preloop.services.policy.schema import (
@@ -1173,6 +1164,18 @@ PATCH_SERVICE = "preloop.services.policy_generation.PolicyGenerationService"
 
 
 class TestGeneratePolicyEndpoint:
+    @staticmethod
+    def _result() -> dict:
+        return {
+            "yaml": VALID_POLICY_YAML,
+            "warnings": [],
+            "changes": [],
+            "checks": [],
+            "already": None,
+            "unchanged_elsewhere": True,
+            "repairs": [],
+        }
+
     async def test_success(self, mock_account, mock_db, mock_user):
         from preloop.api.endpoints.policies import (
             GeneratePolicyRequest,
@@ -1183,14 +1186,8 @@ class TestGeneratePolicyEndpoint:
 
         with patch(PATCH_SERVICE) as mock_svc:
             instance = mock_svc.return_value
-            instance._resolve_model.return_value = MagicMock()
-            instance._build_context_block.return_value = ""
-            instance._build_system_prompt.return_value = "system"
-            instance._call_llm.return_value = VALID_POLICY_YAML
-            instance._merge_preserving_unrelated.side_effect = (
-                lambda yaml_text, _prompt, **_kwargs: yaml_text
-            )
-            instance._validate_output.return_value = []
+            instance.run_prompt.return_value = {"yaml": VALID_POLICY_YAML}
+            instance.finish_prompt.return_value = self._result()
             result = await generate_policy(
                 request,
                 account=mock_account,
@@ -1200,6 +1197,12 @@ class TestGeneratePolicyEndpoint:
 
         assert result.yaml == VALID_POLICY_YAML
         assert result.warnings == []
+        assert result.unchanged_elsewhere is True
+        plan = instance.plan_prompt.return_value
+        instance.run_prompt.assert_called_once_with(plan)
+        instance.finish_prompt.assert_called_once_with(
+            plan, {"yaml": VALID_POLICY_YAML}
+        )
 
     async def test_forwards_scope_mcp_server_name(
         self, mock_account, mock_db, mock_user
@@ -1216,30 +1219,19 @@ class TestGeneratePolicyEndpoint:
 
         with patch(PATCH_SERVICE) as mock_svc:
             instance = mock_svc.return_value
-            instance._resolve_model.return_value = MagicMock()
-            instance._build_context_block.return_value = ""
-            instance._build_system_prompt.return_value = "system"
-            instance._call_llm.return_value = VALID_POLICY_YAML
-            instance._merge_preserving_unrelated.side_effect = (
-                lambda yaml_text, _prompt, **_kwargs: yaml_text
-            )
-            instance._validate_output.return_value = []
-            result = await generate_policy(
+            instance.finish_prompt.return_value = self._result()
+            await generate_policy(
                 request,
                 account=mock_account,
                 current_user=mock_user,
                 db=mock_db,
             )
 
-        assert result.yaml == VALID_POLICY_YAML
-        instance._build_context_block.assert_called_once_with(
+        instance.plan_prompt.assert_called_once_with(
             request.prompt,
+            include_current_config=True,
             scope_mcp_server_name="Example MCP Server",
-        )
-        instance._merge_preserving_unrelated.assert_called_once_with(
-            VALID_POLICY_YAML,
-            request.prompt,
-            scope_mcp_server_name="Example MCP Server",
+            scope_tool_name=None,
         )
 
     async def test_no_model_returns_400(self, mock_account, mock_db, mock_user):
@@ -1254,7 +1246,7 @@ class TestGeneratePolicyEndpoint:
 
         with patch(PATCH_SERVICE) as mock_svc:
             instance = mock_svc.return_value
-            instance._resolve_model.side_effect = PolicyGenerationError(
+            instance.plan_prompt.side_effect = PolicyGenerationError(
                 "No AI models configured"
             )
             with pytest.raises(HTTPException) as exc_info:

@@ -7,6 +7,7 @@ import {
   generatePolicyFromAudit,
   PolicyReferenceError,
   type PolicyReferenceProblem,
+  type PolicyExampleCheck,
   type PolicyToolChange,
 } from '../api';
 import { showToast } from './confirm-dialog';
@@ -53,6 +54,13 @@ export class PolicyGenerateDialog extends LitElement {
   @state() private _changes: PolicyToolChange[] = [];
   @state() private _problems: PolicyReferenceProblem[] = [];
   @state() private _saving = false;
+  @state() private _checks: PolicyExampleCheck[] = [];
+  @state() private _already: string[] | null = null;
+  @state() private _unchangedElsewhere = false;
+  /** Seconds since the request was sent, for the progress steps. */
+  @state() private _elapsed = 0;
+  private _timer: ReturnType<typeof setInterval> | null = null;
+  private _abort: AbortController | null = null;
 
   static styles = [
     consoleDialogStyles,
@@ -163,6 +171,74 @@ export class PolicyGenerateDialog extends LitElement {
         padding: 2rem;
         gap: 1rem;
         color: var(--sl-color-neutral-600);
+      }
+
+      .progress-steps {
+        margin: 0;
+        padding-left: 1.25rem;
+        font-size: var(--sl-font-size-small);
+        line-height: 1.7;
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+      }
+      .progress-steps li.done {
+        text-decoration: line-through;
+      }
+      .progress-steps li.now {
+        color: var(--sl-color-neutral-900);
+        font-weight: 500;
+      }
+      .elapsed {
+        font-size: var(--sl-font-size-x-small);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+      }
+      .checks {
+        margin-top: 0.75rem;
+      }
+      .checks-title {
+        font-size: var(--sl-font-size-small);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+      }
+      .checks ul {
+        list-style: none;
+        margin: 0.25rem 0 0;
+        padding: 0;
+      }
+      .checks li {
+        display: flex;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.2rem 0;
+        font-size: var(--sl-font-size-small);
+      }
+      .check-outcome {
+        border-radius: var(--sl-border-radius-pill);
+        padding: 0 0.5rem;
+        font-size: var(--sl-font-size-x-small);
+        font-weight: 500;
+      }
+      .check-outcome.allow {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-600) 16%,
+          transparent
+        );
+        color: var(--sl-color-success-800);
+      }
+      .check-outcome.require_approval {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-warning-600) 16%,
+          transparent
+        );
+        color: var(--sl-color-warning-800);
+      }
+      .check-outcome.deny {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-danger-600) 16%,
+          transparent
+        );
+        color: var(--sl-color-danger-800);
       }
 
       .loading-container sl-spinner {
@@ -345,16 +421,7 @@ export class PolicyGenerateDialog extends LitElement {
           </sl-tab-panel>
         </sl-tab-group>
 
-        ${
-          this._loading
-            ? html`
-                <div class="loading-container">
-                  <sl-spinner></sl-spinner>
-                  <span>Writing a rule from your words…</span>
-                </div>
-              `
-            : ''
-        }
+        ${this._loading ? this._renderProgress() : ''}
         ${
           this._error
             ? html`
@@ -425,11 +492,24 @@ export class PolicyGenerateDialog extends LitElement {
             : ''
         }
         ${
+          this._already
+            ? html`
+                <section class="result" data-testid="generate-already">
+                  <h4>This is already the case</h4>
+                  <ul class="plain">
+                    ${this._already.map((s) => html`<li>${s}</li>`)}
+                  </ul>
+                  <p class="unchanged">Nothing to save.</p>
+                </section>
+              `
+            : ''
+        }
+        ${
           this._generatedYaml && !this._unchanged
             ? html`
                 <section class="result" data-testid="generate-result">
                   <h4>What this will do</h4>
-                  ${this._renderPlainWords()}
+                  ${this._renderPlainWords()} ${this._renderChecks()}
                 </section>
                 <sl-details class="yaml-changes">
                   <span slot="summary">Exact rule and YAML</span>
@@ -471,7 +551,9 @@ export class PolicyGenerateDialog extends LitElement {
                   </sl-button>
                 `
               : html`
-                  <sl-button variant="default" @click=${this._handleClose}
+                  <sl-button
+                    variant="default"
+                    @click=${this._loading ? this._cancelGenerate : this._handleClose}
                     >Cancel</sl-button
                   >
                   <sl-button
@@ -505,8 +587,83 @@ export class PolicyGenerateDialog extends LitElement {
       <ul class="plain" data-testid="generate-plain">
         ${sentences.map((sentence) => html`<li>${sentence}</li>`)}
       </ul>
-      <p class="unchanged">Everything else: unchanged.</p>
+      ${
+        this._unchangedElsewhere
+          ? html`<p class="unchanged" data-testid="generate-unchanged">
+              Everything else: unchanged.
+            </p>`
+          : ''
+      }
     `;
+  }
+
+  /** Example calls the server ran through the evaluator before showing this. */
+  private _renderChecks() {
+    if (this._checks.length === 0) return '';
+    return html`
+      <div class="checks" data-testid="generate-checks">
+        <span class="checks-title">Checked against</span>
+        <ul>
+          ${this._checks.map(
+            (check) =>
+              html`<li>
+                <span>${check.label}</span>
+                <span class="check-outcome ${check.outcome}"
+                  >${check.outcome_text}</span
+                >
+              </li>`
+          )}
+        </ul>
+      </div>
+    `;
+  }
+
+  /** Steps of the request, so a 20 to 30 second wait does not look stuck. */
+  private _renderProgress() {
+    const where = this.scopeServer || 'your servers';
+    const steps = [
+      { after: 0, text: `Reading ${where}'s tools and current rules` },
+      { after: 3, text: 'Writing the rule' },
+      { after: 18, text: 'Checking it against example calls' },
+    ];
+    const current = steps.filter((s) => this._elapsed >= s.after).length - 1;
+    return html`
+      <div class="loading-container" data-testid="generate-progress">
+        <sl-spinner></sl-spinner>
+        <ol class="progress-steps">
+          ${steps.map(
+            (step, index) =>
+              html`<li
+                class=${index < current ? 'done' : index === current ? 'now' : ''}
+              >
+                ${step.text}
+              </li>`
+          )}
+        </ol>
+        <span class="elapsed">${this._elapsed} s · usually 20 to 30 s</span>
+      </div>
+    `;
+  }
+
+  private _startProgress() {
+    this._elapsed = 0;
+    this._stopProgress();
+    this._timer = setInterval(() => (this._elapsed += 1), 1000);
+  }
+
+  private _stopProgress() {
+    if (this._timer) clearInterval(this._timer);
+    this._timer = null;
+  }
+
+  private _cancelGenerate() {
+    this._abort?.abort();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this._stopProgress();
+    this._abort?.abort();
   }
 
   /** The exact rules a person can check against the tool's arguments. */
@@ -596,6 +753,11 @@ export class PolicyGenerateDialog extends LitElement {
     this._warnings = [];
     this._changes = [];
     this._problems = [];
+    this._checks = [];
+    this._already = null;
+    this._unchangedElsewhere = false;
+    this._abort = new AbortController();
+    this._startProgress();
 
     try {
       let result;
@@ -610,11 +772,20 @@ export class PolicyGenerateDialog extends LitElement {
           includeCurrentConfig: this._includeContext,
           scopeMcpServerName: this.scopeServer || undefined,
           scopeToolName: this.scopeTool || undefined,
+          signal: this._abort.signal,
         });
       }
 
-      this._generatedYaml = result.yaml;
       this._warnings = result.warnings || [];
+      this._checks = result.checks || [];
+      this._unchangedElsewhere = Boolean(result.unchanged_elsewhere);
+      if (result.already) {
+        // The server compared the proposal with the current rules: nothing
+        // changes, so there is nothing to save.
+        this._already = result.already;
+        return;
+      }
+      this._generatedYaml = result.yaml;
       this._changes = result.changes || [];
       const current = await this._loadCurrentYaml();
       this._unchanged = yamlDocumentsEqual(current, result.yaml);
@@ -625,12 +796,15 @@ export class PolicyGenerateDialog extends LitElement {
         ? ''
         : await this._loadDiffSummary(result.yaml);
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       this._error = err.message || 'Generation failed';
       if (err instanceof PolicyReferenceError) {
         this._problems = err.problems;
       }
     } finally {
       this._loading = false;
+      this._stopProgress();
+      this._abort = null;
     }
   }
 
@@ -693,6 +867,9 @@ export class PolicyGenerateDialog extends LitElement {
 
   private _discard() {
     this._changes = [];
+    this._checks = [];
+    this._already = null;
+    this._unchangedElsewhere = false;
     this._problems = [];
     this._generatedYaml = '';
     this._unifiedDiff = '';
@@ -703,6 +880,7 @@ export class PolicyGenerateDialog extends LitElement {
   }
 
   private _handleClose() {
+    this._abort?.abort();
     this.open = false;
     this._resetGenerateState();
     this.dispatchEvent(new CustomEvent('closed'));
@@ -718,6 +896,9 @@ export class PolicyGenerateDialog extends LitElement {
 
   private _resetGenerateState() {
     this._changes = [];
+    this._checks = [];
+    this._already = null;
+    this._unchangedElsewhere = false;
     this._problems = [];
     this._saving = false;
     this._prompt = '';

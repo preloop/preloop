@@ -316,7 +316,12 @@ describe('PolicyGenerateDialog', () => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.endsWith('/api/v1/policies/generate')) {
         return new Response(
-          JSON.stringify({ yaml: yamlContent, warnings: [], changes }),
+          JSON.stringify({
+            yaml: yamlContent,
+            warnings: [],
+            changes,
+            unchanged_elsewhere: true,
+          }),
           { status: 200 }
         );
       }
@@ -362,6 +367,180 @@ describe('PolicyGenerateDialog', () => {
       root.querySelectorAll('sl-button[variant="primary"]')
     );
     expect(primary.map((b) => b.textContent?.trim())).to.deep.equal(['Save']);
+  });
+
+  function stubResult(body: Record<string, unknown>) {
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/v1/policies/generate')) {
+        return new Response(JSON.stringify(body), { status: 200 });
+      }
+      if (url.endsWith('/api/v1/policies/diff')) {
+        return new Response(JSON.stringify({ summary: '' }), { status: 200 });
+      }
+      return new Response('version: "1.0"\nmetadata:\n  name: current', {
+        status: 200,
+      });
+    });
+  }
+
+  const NARROWED = {
+    yaml: 'version: "1.0"\nmetadata:\n  name: edited',
+    warnings: [],
+    changes: [
+      {
+        server: 'stripe',
+        server_label: 'Stripe',
+        tool: 'stripe_api_write',
+        sentences: [
+          'Changes: refunds up to 50.00 no longer need approval.',
+          "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 (5000 in Stripe's units): ask for approval using Default Approval Workflow.",
+        ],
+        rules: [],
+      },
+    ],
+    checks: [
+      {
+        label: 'a 5.00 refund',
+        before: 'require_approval',
+        outcome: 'allow',
+        outcome_text: 'runs',
+        expected: 'allow',
+        ok: true,
+      },
+      {
+        label: 'an 80.00 refund',
+        before: 'require_approval',
+        outcome: 'require_approval',
+        outcome_text: 'waits for approval',
+        expected: 'require_approval',
+        ok: true,
+      },
+      {
+        label: 'a live-mode write',
+        before: 'require_approval',
+        outcome: 'require_approval',
+        outcome_text: 'waits for approval',
+        expected: 'require_approval',
+        ok: true,
+      },
+      {
+        label: 'a read',
+        before: 'allow',
+        outcome: 'allow',
+        outcome_text: 'runs',
+        expected: 'allow',
+        ok: true,
+      },
+    ],
+    unchanged_elsewhere: true,
+  };
+
+  it('shows the change and the example calls it was checked against', async () => {
+    stubResult(NARROWED);
+    const el = (await fixture(
+      html`<policy-generate-dialog .open=${true}></policy-generate-dialog>`
+    )) as PolicyGenerateDialog;
+    (el as any)._prompt =
+      'refunds over 50 dollars need approval, smaller ones are fine';
+    await (el as any)._generate();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(
+      root.querySelector('[data-testid="generate-plain"]')!.textContent
+    ).to.contain('Changes: refunds up to 50.00 no longer need approval.');
+    const checks = root.querySelector('[data-testid="generate-checks"]')!;
+    expect(checks.textContent).to.contain('Checked against');
+    const rows = Array.from(checks.querySelectorAll('li')).map((li) =>
+      li.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(rows).to.deep.equal([
+      'a 5.00 refund runs',
+      'an 80.00 refund waits for approval',
+      'a live-mode write waits for approval',
+      'a read runs',
+    ]);
+    expect(root.querySelector('[data-testid="generate-unchanged"]')).to.exist;
+  });
+
+  it('says "Everything else: unchanged" only when the server confirmed it', async () => {
+    stubResult({ ...NARROWED, unchanged_elsewhere: false });
+    const el = (await fixture(
+      html`<policy-generate-dialog .open=${true}></policy-generate-dialog>`
+    )) as PolicyGenerateDialog;
+    (el as any)._prompt = 'refunds over 50 dollars need approval';
+    await (el as any)._generate();
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.not.contain(
+      'Everything else: unchanged'
+    );
+  });
+
+  it('offers no Save when the rule already exists', async () => {
+    stubResult({
+      yaml: 'version: "1.0"',
+      warnings: [],
+      changes: [],
+      already: [
+        'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Workflow.',
+      ],
+      unchanged_elsewhere: true,
+    });
+    const el = (await fixture(
+      html`<policy-generate-dialog .open=${true}></policy-generate-dialog>`
+    )) as PolicyGenerateDialog;
+    (el as any)._prompt = 'any refunds on stripe should require human approval';
+    await (el as any)._generate();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const already = root.querySelector('[data-testid="generate-already"]')!;
+    expect(already.textContent).to.contain('This is already the case');
+    expect(already.textContent).to.contain('for a refund');
+    const labels = Array.from(root.querySelectorAll('sl-button')).map((b) =>
+      b.textContent?.trim()
+    );
+    expect(labels).to.not.include('Save');
+    expect(root.textContent).to.not.contain('modification');
+  });
+
+  it('shows the steps while the model works and can be cancelled', async () => {
+    let seenSignal: AbortSignal | undefined;
+    fetchStub.callsFake(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          seenSignal = init?.signal ?? undefined;
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError'))
+          );
+        })
+    );
+    const el = (await fixture(
+      html`<policy-generate-dialog
+        .open=${true}
+        scopeServer="Stripe"
+      ></policy-generate-dialog>`
+    )) as PolicyGenerateDialog;
+    (el as any)._prompt = 'nobody may cancel subscriptions';
+    const pending = (el as any)._generate();
+    await el.updateComplete;
+    const progress = el.shadowRoot!.querySelector(
+      '[data-testid="generate-progress"]'
+    )!;
+    expect(progress.textContent).to.contain(
+      "Reading Stripe's tools and current rules"
+    );
+    expect(progress.textContent).to.contain('Writing the rule');
+    (el as any)._elapsed = 5;
+    await el.updateComplete;
+    expect(progress.querySelector('li.now')!.textContent).to.contain(
+      'Writing the rule'
+    );
+    (el as any)._cancelGenerate();
+    await pending;
+    await el.updateComplete;
+    expect(seenSignal?.aborted).to.be.true;
+    expect((el as any)._loading).to.be.false;
+    expect((el as any)._error).to.equal('');
   });
 
   it('never offers Save for a proposal naming tools the account lacks', async () => {
