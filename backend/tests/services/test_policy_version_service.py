@@ -172,6 +172,24 @@ class TestRollbackAndDiff:
         assert err is None
         assert diff is not None
 
+    def test_rollback_preview_keeps_tools_added_since_snapshot(
+        self, service: PolicyVersionService
+    ) -> None:
+        """Rollback applies a snapshot additively, including when it has no tools."""
+        from preloop.services.policy.schema import ToolDefinition
+
+        snapshot = service.create_snapshot()
+        current = empty_policy()
+        current.tools = [ToolDefinition(name="read_record")]
+        with patch(
+            "preloop.services.policy_version_service.export_current_policy",
+            return_value=current,
+        ):
+            diff, error = service.compute_rollback_diff(snapshot.id)
+        assert error is None
+        assert diff is not None
+        assert not any(change.operation == "remove" for change in diff.changes)
+
     def test_rollback_missing_snapshot(self, service):
         diff, ok, err = service.rollback_to_snapshot(uuid4())
         assert ok is False

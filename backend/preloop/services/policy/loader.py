@@ -518,12 +518,15 @@ def export_policy_to_json(policy: PolicyDocument, indent: int = 2) -> str:
 def compute_policy_diff(
     current: PolicyDocument,
     incoming: PolicyDocument,
+    *,
+    include_tool_removals: bool = True,
 ) -> PolicyDiffResult:
     """Compute the diff between two policy documents.
 
     Args:
         current: The current/existing policy.
         incoming: The incoming/new policy.
+        include_tool_removals: Include configurations removed by explicit pruning.
 
     Returns:
         PolicyDiffResult with list of changes.
@@ -613,7 +616,9 @@ def compute_policy_diff(
     )
 
     # Compare tools
-    diff_named_lists("$.tools", current.tools, incoming.tools)
+    diff_named_lists(
+        "$.tools", current.tools, incoming.tools, replace=include_tool_removals
+    )
     diff_named_lists(
         "$.access_rules",
         current.access_rules,

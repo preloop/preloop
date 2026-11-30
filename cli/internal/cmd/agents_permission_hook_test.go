@@ -1771,3 +1771,22 @@ func TestClaudeDiscoveryAndMCPPermissionRules(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyClaudeHookRegistrationFallback(t *testing.T) {
+	for _, container := range []string{"servers", "mcpServers"} {
+		t.Run(container, func(t *testing.T) {
+			home := testenv.SetTempHome(t)
+			path := filepath.Join(home, ".claude", "settings.json")
+			original := `{"` + container + `":{"preloop":{"headers":{"authorization":"bearer agt_legacy"}}}}`
+			mustWriteRecoveryFile(t, path, original)
+			cred, err := resolvePermissionHookCredential(permissionSourceClaudeCode)
+			if err != nil || cred.Token != "agt_legacy" {
+				t.Fatal("missing legacy hook credential")
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != original {
+				t.Fatal("legacy settings changed")
+			}
+		})
+	}
+}

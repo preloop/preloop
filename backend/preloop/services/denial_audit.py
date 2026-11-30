@@ -144,9 +144,14 @@ def write_denial(
                 else None,
             ),
         )
+        # Apply account-specific redaction to the complete command before clipping.
+        preview = arguments.get("command") if isinstance(arguments, dict) else None
+        if isinstance(preview, str) and len(preview) > 2000:
+            arguments["command"] = preview[:1999] + "…"
         crud_audit_log.log_action(
             db,
             account_id=account_id,
+            user_id=user_id,
             action="tool_call",
             resource_type="tool",
             resource_id=target,

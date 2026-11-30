@@ -245,20 +245,27 @@ def test_merge_sections_never_preview_deletion_of_unlisted_entries(
     current = PolicyDocument.model_validate({**base, section: [definition]})
     for incoming in (base, {**base, section: None}, {**base, section: []}):
         assert not compute_policy_diff(
-            current, PolicyDocument.model_validate(incoming)
+            current,
+            PolicyDocument.model_validate(incoming),
+            include_tool_removals=False,
         ).changes
+    source = ",source=builtin" if section == "tools" else ""
     added = PolicyDocument.model_validate(
         {**base, section: [{**definition, "name": "new"}]}
     )
     assert [
         (item.path, item.operation)
-        for item in compute_policy_diff(current, added).changes
-    ] == [(f"$.{section}[name=new]", "add")]
+        for item in compute_policy_diff(
+            current, added, include_tool_removals=False
+        ).changes
+    ] == [(f"$.{section}[name=new{source}]", "add")]
     changed = PolicyDocument.model_validate({**base, section: [{**definition, **edit}]})
     assert [
         (item.path, item.operation)
-        for item in compute_policy_diff(current, changed).changes
-    ] == [(f"$.{section}[name=existing]", "modify")]
+        for item in compute_policy_diff(
+            current, changed, include_tool_removals=False
+        ).changes
+    ] == [(f"$.{section}[name=existing{source}]", "modify")]
 
 
 @pytest.mark.parametrize("incoming", [{}, {"defaults": None}])

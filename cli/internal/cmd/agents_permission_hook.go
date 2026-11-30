@@ -1275,7 +1275,7 @@ func permissionHookFlowExecutionID() string {
 // resolvePermissionHookCredential locates the per-agent credential file for the
 // given source. When multiple agents of the same source are onboarded the most
 // recently written file wins. For Claude Code, if no per-agent file is found we
-// fall back to the durable token stored in ~/.claude/settings.json.
+// try the user MCP registration, then the registration written by older CLIs.
 func resolvePermissionHookCredential(source string) (permissionHookCredential, error) {
 	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
 		token, baseURL := strings.TrimSpace(os.Getenv("PRELOOP_FLOW_TOKEN")), strings.TrimSpace(os.Getenv("PRELOOP_FLOW_API_URL"))
@@ -1301,6 +1301,14 @@ func resolvePermissionHookCredential(source string) (permissionHookCredential, e
 			if baseURL, ok := strings.CutSuffix(endpoint, "/mcp/v1"); ok && token != "" && baseURL != "" {
 				return permissionHookCredential{Token: token, BaseURL: baseURL, Source: source}, nil
 			}
+		}
+		// Older enrollments stored the fallback credential only in settings.
+		if token, ok := legacyClaudeSettingsBearerToken(); ok {
+			baseURL, err := resolveConfiguredAPIURL()
+			if err != nil || strings.TrimSpace(baseURL) == "" {
+				baseURL = config.DefaultAPIURL
+			}
+			return permissionHookCredential{Token: token, BaseURL: baseURL, Source: source}, nil
 		}
 	}
 	return permissionHookCredential{}, fmt.Errorf("no permission hook credential found for source %q", source)
@@ -1359,4 +1367,47 @@ func loadPermissionHookCredentials(source string) ([]permissionHookCredential, e
 		out = append(out, m.cred)
 	}
 	return out, nil
+}
+
+// legacyClaudeSettingsBearerToken reads registrations written by older CLIs.
+func legacyClaudeSettingsBearerToken() (string, bool) {
+	_, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	doc, err := loadJSONDocument(filepath.Join(claudeConfigHome(), "settings.json"))
+	if err != nil {
+		return "", false
+	}
+	for _, containerKey := range []string{"servers", "mcpServers"} {
+		container, ok := asObjectMap(doc[containerKey])
+		if !ok {
+			continue
+		}
+		server, ok := asObjectMap(container["preloop"])
+		if !ok {
+			continue
+		}
+		headers, ok := asObjectMap(server["headers"])
+		if !ok {
+			continue
+		}
+		for key, value := range headers {
+			if !strings.EqualFold(key, "authorization") {
+				continue
+			}
+			text, ok := value.(string)
+			if !ok {
+				continue
+			}
+			trimmed := strings.TrimSpace(text)
+			if strings.HasPrefix(strings.ToLower(trimmed), "bearer ") {
+				trimmed = strings.TrimSpace(trimmed[7:])
+			}
+			if trimmed != "" {
+				return trimmed, true
+			}
+		}
+	}
+	return "", false
 }

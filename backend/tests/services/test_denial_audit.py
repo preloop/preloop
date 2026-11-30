@@ -205,7 +205,32 @@ def test_denied_shell_calls_are_individual_agent_events(
         "echo second",
     }
     assert all(
-        r.details["runtime_principal_id"] == str(principal)
+        r.user_id == test_user.id
+        and r.details["runtime_principal_id"] == str(principal)
         and r.details["rule_matched"] == "Restricted command"
         for r in rows
     )
+
+
+def test_denied_shell_command_preview_is_bounded(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Keep long redacted script bodies out of the audit row."""
+    write_denial(
+        db_session,
+        account_id=test_user.account_id,
+        principal_id=uuid4(),
+        principal_type="managed_agent",
+        action="agent_permission_denied",
+        target="Bash",
+        reason_code="permission_denied",
+        command="echo " * 1000,
+    )
+    row = db_session.scalars(
+        select(models.AuditLog).where(
+            models.AuditLog.account_id == test_user.account_id,
+            models.AuditLog.action == "tool_call",
+        )
+    ).one()
+    assert len(row.details["tool_args"]["command"]) <= 2000
+    assert row.details["tool_args"]["command"].endswith("…")
