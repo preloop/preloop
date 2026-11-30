@@ -1074,7 +1074,8 @@ defaults:
         for log in logs:
             details = log.details or {}
             tool_name = details.get("tool_name", "unknown")
-            args = details.get("arguments", {})
+            # Tool-call audit rows store the arguments as ``tool_args``.
+            args = details.get("tool_args", details.get("arguments", {}))
 
             if tool_name not in tool_stats:
                 tool_stats[tool_name] = {

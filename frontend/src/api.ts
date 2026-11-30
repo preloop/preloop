@@ -10660,3 +10660,101 @@ export async function getSubscriptions(): Promise<SubscriptionListResponse> {
   }
   return response.json();
 }
+
+// ---------------------------------------------------------------------------
+// Well-known MCP servers, starter rules and rule hints
+// ---------------------------------------------------------------------------
+
+export interface CatalogStarterRule {
+  id: string;
+  label: string;
+  tool: string;
+  action: 'allow' | 'deny' | 'require_approval';
+  default: boolean;
+}
+
+/** A well-known remote MCP server that can be added in one click. */
+export interface CatalogServer {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+  transport: string;
+  auth_type: string;
+  suggested_prefix?: string | null;
+  prefix_note?: string | null;
+  auth_note?: string | null;
+  docs_url: string;
+  starter_rules: CatalogStarterRule[];
+  /** Only on an account server's entry, with the server's tool names. */
+  hints?: import('./utils/rule-words').RuleHint[] | null;
+}
+
+export interface StarterRuleResult {
+  id: string;
+  label: string;
+  tool: string;
+  action: string;
+  condition?: string | null;
+  status: 'created' | 'exists' | 'missing_tool';
+  summary: string;
+}
+
+export async function getMcpServerCatalog(): Promise<CatalogServer[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/mcp-servers/catalog'
+  );
+  if (!response.ok) return [];
+  return response.json();
+}
+
+/** The catalog entry an account server is recognised as, or null. */
+export async function getMcpServerCatalogEntry(
+  serverId: string
+): Promise<CatalogServer | null> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/catalog-entry`,
+    { passive: true }
+  );
+  if (!response.ok) return null;
+  return response.json();
+}
+
+export async function applyStarterRules(
+  serverId: string,
+  ruleIds: string[]
+): Promise<StarterRuleResult[]> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/starter-rules`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rule_ids: ruleIds }),
+    }
+  );
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(
+      extractErrorMessage(errorData, 'The starter rules could not be saved.')
+    );
+  }
+  return (await response.json()).results;
+}
+
+export interface RecentToolCall {
+  arguments: Record<string, unknown>;
+  called_at?: string | null;
+  status?: string | null;
+}
+
+/** Recent distinct calls of a tool, to test a rule against. Empty on 403. */
+export async function getRecentToolCalls(
+  toolName: string
+): Promise<RecentToolCall[]> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/tools/recent-calls?tool_name=${encodeURIComponent(toolName)}`,
+    { passive: true }
+  );
+  if (!response.ok) return [];
+  return response.json();
+}

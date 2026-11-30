@@ -1137,6 +1137,17 @@ class TestLogSummarisation:
         assert "3 total calls" in summary
         assert "Numeric ranges" in summary
 
+    def test_format_log_summary_reads_stored_tool_args(self):
+        """Tool-call audit rows keep arguments under ``tool_args``."""
+        log = MagicMock()
+        log.details = {
+            "tool_name": "stripe_api_write",
+            "tool_args": {"stripe_api_operation_id": "PostRefunds", "livemode": False},
+        }
+        log.status = "success"
+        summary = PolicyGenerationService._format_log_summary([log])
+        assert "PostRefunds" in summary
+
     def test_format_log_summary_empty(self):
         summary = PolicyGenerationService._format_log_summary([])
         assert "0 total calls" in summary

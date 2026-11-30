@@ -554,6 +554,8 @@ export class ToolListItem extends LitElement {
         <governance-rule-set-editor
           .readOnly=${this.readOnly}
           .toolName=${this.tool.name}
+          .serverName=${this.tool.source === 'mcp' ? this.tool.source_name : ''}
+          .serverId=${this.tool.source === 'mcp' ? this.tool.source_id || '' : ''}
           .toolSchema=${this._toolSchema()}
           .rules=${this.accessRules}
           .workflows=${this.policies}

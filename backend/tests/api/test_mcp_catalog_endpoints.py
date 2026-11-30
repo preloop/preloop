@@ -87,8 +87,8 @@ def test_catalog_lists_stripe_with_starter_rules(client: TestClient) -> None:
         "live-writes-need-approval",
         "reads-allowed",
     ]
-    # Hints are server-side data for the rule author, not API surface.
-    assert "hints" not in stripe
+    # Hints are listed per account server (with its prefix), not here.
+    assert stripe["hints"] is None
 
 
 def test_catalog_entry_for_an_account_server(
@@ -97,7 +97,40 @@ def test_catalog_entry_for_an_account_server(
     server = _stripe_server(db_session, test_user)
     response = client.get(f"/api/v1/mcp-servers/{server.id}/catalog-entry")
     assert response.status_code == 200, response.text
-    assert response.json()["id"] == "stripe"
+    entry = response.json()
+    assert entry["id"] == "stripe"
+    refunds = next(h for h in entry["hints"] if h["intent"] == "refunds")
+    assert refunds["tool"] == "stripe_api_write"
+    assert refunds["argument"] == "stripe_api_operation_id"
+    assert "PostRefunds" in refunds["values"]
+    assert refunds["condition"].startswith("args.stripe_api_operation_id in [")
+
+
+def test_recent_calls_offer_distinct_real_arguments(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    for operation in ["PostRefunds", "PostCustomers", "PostRefunds"]:
+        db_session.add(
+            models.AuditLog(
+                account_id=test_user.account_id,
+                user_id=test_user.id,
+                action="tool_call",
+                resource_type="tool",
+                resource_id="stripe_api_write",
+                status="success",
+                details={
+                    "tool_name": "stripe_api_write",
+                    "tool_args": _write(operation),
+                },
+            )
+        )
+    db_session.commit()
+    response = client.get(
+        "/api/v1/tools/recent-calls", params={"tool_name": "stripe_api_write"}
+    )
+    assert response.status_code == 200, response.text
+    operations = [c["arguments"]["stripe_api_operation_id"] for c in response.json()]
+    assert sorted(operations) == ["PostCustomers", "PostRefunds"]
 
 
 def test_starter_rules_gate_refunds_and_live_writes_only(

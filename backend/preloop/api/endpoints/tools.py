@@ -4,6 +4,7 @@ IMPORTANT: BUILTIN_TOOLS metadata must match the tool implementations in
 preloop/services/initialize_mcp.py to ensure consistency between REST API and MCP.
 """
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Optional
@@ -20,6 +21,7 @@ from preloop.api.common import get_account_for_user
 from preloop.models.models.user import User
 from preloop.models.crud import (
     crud_approval_workflow,
+    crud_audit_log,
     crud_managed_agent,
     crud_mcp_server,
     crud_mcp_tool,
@@ -507,6 +509,70 @@ class ToolUsageStatsResponse(BaseModel):
     period_start: datetime
     period_end: datetime
     tools: List[GatewayUsageByTool] = Field(default_factory=list)
+
+
+class RecentToolCall(BaseModel):
+    """One recent call of a tool, to test a rule against."""
+
+    arguments: Dict[str, Any]
+    called_at: Optional[str] = None
+    status: Optional[str] = None
+
+
+@router.get("/tools/recent-calls", response_model=List[RecentToolCall])
+@require_permission("view_audit_logs")
+def list_recent_tool_calls(
+    tool_name: str = Query(..., description="Tool name agents see"),
+    limit: int = Query(5, ge=1, le=20),
+    account: Account = Depends(get_account_for_user),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> List[RecentToolCall]:
+    """Return recent distinct argument sets an agent sent to a tool.
+
+    The rule editor offers these as examples for "Test this rule", so a rule
+    can be checked against real calls before it is saved.
+
+    Args:
+        tool_name: The tool name agents see.
+        limit: How many distinct calls to return.
+        account: Current user's account.
+        current_user: The signed-in user.
+        db: Database session.
+
+    Returns:
+        Newest first, one entry per distinct argument set.
+    """
+    logs = crud_audit_log.get_by_account(
+        db,
+        account_id=account.id,
+        action="tool_call",
+        resource_type="tool",
+        resource_id=tool_name,
+        limit=50,
+    )
+    seen: set[str] = set()
+    calls: List[RecentToolCall] = []
+    for log in logs:
+        details = log.details or {}
+        arguments = details.get("tool_args", details.get("arguments"))
+        if not isinstance(arguments, dict):
+            continue
+        key = json.dumps(arguments, sort_keys=True, default=str)
+        if key in seen:
+            continue
+        seen.add(key)
+        stamp = getattr(log, "timestamp", None) or getattr(log, "created_at", None)
+        calls.append(
+            RecentToolCall(
+                arguments=arguments,
+                called_at=stamp.isoformat() if stamp else None,
+                status=log.status,
+            )
+        )
+        if len(calls) >= limit:
+            break
+    return calls
 
 
 @router.get("/tools/stats", response_model=ToolUsageStatsResponse)

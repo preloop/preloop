@@ -9002,6 +9002,62 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/tools/recent-calls:
+    get:
+      tags:
+      - Tools
+      summary: List Recent Tool Calls
+      description: "Return recent distinct argument sets an agent sent to a tool.\n\
+        \nThe rule editor offers these as examples for \"Test this rule\", so a rule\n\
+        can be checked against real calls before it is saved.\n\nArgs:\n    tool_name:\
+        \ The tool name agents see.\n    limit: How many distinct calls to return.\n\
+        \    account: Current user's account.\n    current_user: The signed-in user.\n\
+        \    db: Database session.\n\nReturns:\n    Newest first, one entry per distinct\
+        \ argument set."
+      operationId: list_recent_tool_calls_api_v1_tools_recent_calls_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tool_name
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Tool name agents see
+          title: Tool Name
+        description: Tool name agents see
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 20
+          minimum: 1
+          default: 5
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RecentToolCall'
+                title: Response List Recent Tool Calls Api V1 Tools Recent Calls Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/tools/stats:
     get:
       tags:
@@ -38765,6 +38821,45 @@ components:
         ceiling that silently does not apply, so an unknown key is rejected on
 
         write rather than stored and ignored.'
+    CatalogHintRead:
+      properties:
+        intent:
+          type: string
+          title: Intent
+        label:
+          type: string
+          title: Label
+        tool:
+          type: string
+          title: Tool
+          description: Tool name agents see on this server
+        argument:
+          type: string
+          title: Argument
+        values:
+          anyOf:
+          - items: {}
+            type: array
+          - type: 'null'
+          title: Values
+        equals:
+          anyOf:
+          - {}
+          - type: 'null'
+          title: Equals
+        condition:
+          type: string
+          title: Condition
+          description: Rule condition for the intent
+      type: object
+      required:
+      - intent
+      - label
+      - tool
+      - argument
+      - condition
+      title: CatalogHintRead
+      description: Argument values on one of the server's tools that mean an intent.
     CatalogServerRead:
       properties:
         id:
@@ -38808,6 +38903,14 @@ components:
             $ref: '#/components/schemas/CatalogStarterRuleRead'
           type: array
           title: Starter Rules
+        hints:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CatalogHintRead'
+            type: array
+          - type: 'null'
+          title: Hints
+          description: Only on an account server's catalog entry
       type: object
       required:
       - id
@@ -59985,6 +60088,27 @@ components:
       title: RebuiltInputsRequest
       description: Authenticated rebuilt SBOM for the published commit. Not an automatic
         rebuild.
+    RecentToolCall:
+      properties:
+        arguments:
+          additionalProperties: true
+          type: object
+          title: Arguments
+        called_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Called At
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+      type: object
+      required:
+      - arguments
+      title: RecentToolCall
+      description: One recent call of a tool, to test a rule against.
     RecordingSync:
       properties:
         artifact_id:

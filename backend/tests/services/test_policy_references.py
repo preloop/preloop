@@ -8,20 +8,13 @@ fake model client (no real provider is called).
 from __future__ import annotations
 
 import json
-import sys
 import uuid
 from pathlib import Path
-from types import ModuleType
 from typing import Any, Dict, List
 from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
-
-if "litellm" not in sys.modules:
-    _stub = ModuleType("litellm")
-    _stub.completion = MagicMock()  # type: ignore[attr-defined]
-    sys.modules["litellm"] = _stub
 
 from preloop.services.mcp_catalog import (
     get_catalog_server,

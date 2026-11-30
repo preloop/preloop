@@ -24,6 +24,9 @@ export interface AccessRuleSummary {
 @customElement('governance-rule-set-editor')
 export class GovernanceRuleSetEditor extends LitElement {
   @property({ type: String }) toolName = '';
+  /** MCP server name and id for an MCP tool; empty for built-in tools. */
+  @property({ type: String }) serverName = '';
+  @property({ type: String }) serverId = '';
   @property({ type: Boolean }) readOnly = false;
   @property({ type: Object }) toolSchema: Record<string, unknown> | null = null;
   @property({ type: Array }) rules: AccessRuleSummary[] = [];
@@ -494,6 +497,8 @@ export class GovernanceRuleSetEditor extends LitElement {
         ?open=${this._showRuleEditor}
         .rule=${this._editingRule}
         .toolName=${this.toolName}
+        .serverName=${this.serverName}
+        .serverId=${this.serverId}
         .workflows=${this.workflows}
         .features=${this.features}
         .toolSchema=${this.toolSchema}

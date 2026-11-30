@@ -255,6 +255,18 @@ class CatalogStarterRuleRead(BaseModel):
     default: bool
 
 
+class CatalogHintRead(BaseModel):
+    """Argument values on one of the server's tools that mean an intent."""
+
+    intent: str
+    label: str
+    tool: str = Field(..., description="Tool name agents see on this server")
+    argument: str
+    values: Optional[List[Any]] = None
+    equals: Optional[Any] = None
+    condition: str = Field(..., description="Rule condition for the intent")
+
+
 class CatalogServerRead(BaseModel):
     """A well-known remote MCP server that can be added in one click."""
 
@@ -269,6 +281,9 @@ class CatalogServerRead(BaseModel):
     auth_note: Optional[str] = None
     docs_url: str
     starter_rules: List[CatalogStarterRuleRead]
+    hints: Optional[List[CatalogHintRead]] = Field(
+        None, description="Only on an account server's catalog entry"
+    )
 
 
 class StarterRulesRequest(BaseModel):
@@ -360,7 +375,20 @@ def get_mcp_server_catalog_entry(
     entry = match_catalog_server(server.url, [t.name for t in server.tools])
     if entry is None:
         return None
-    return _catalog_read(entry)
+    read = _catalog_read(entry)
+    read.hints = [
+        CatalogHintRead(
+            intent=hint.intent,
+            label=hint.label,
+            tool=exposed_tool_name(server.tool_prefix, hint.tool),
+            argument=hint.argument,
+            values=hint.values,
+            equals=hint.equals,
+            condition=hint.condition(),
+        )
+        for hint in entry.hints
+    ]
+    return read
 
 
 @router.post(
