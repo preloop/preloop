@@ -7,6 +7,7 @@ import '@shoelace-style/shoelace/dist/components/tab/tab.js';
 import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
 import '../../../components/weekly-report-settings';
 import '../../../components/delivery-report-policy-settings';
+import '../../../components/outcome-definition-settings';
 import { hasPermission, type UserPermissions } from '../../../permissions';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { parseUTCDate } from '../../../utils/date';
@@ -834,6 +835,7 @@ export class AccountView extends LitElement {
               }
               <weekly-report-settings></weekly-report-settings>
               <delivery-report-policy-settings></delivery-report-policy-settings>
+              <outcome-definition-settings></outcome-definition-settings>
               <runner-policy-settings></runner-policy-settings>
               ${this._renderSessionArtifactUsage()}
               ${

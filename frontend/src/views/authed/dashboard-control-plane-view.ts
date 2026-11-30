@@ -5283,6 +5283,7 @@ export class DashboardView extends AuthedElement {
         ?usersFromHost=${
           !this.profileResolved || !this.featuresResolved || this.fetchesUsers
         }
+        ?canDefineOutcomes=${hasPermission(this.permissions, 'manage_budgets')}
         @open-budget-limits=${() => (this.showBudgetDialog = true)}
       ></fleet-activity-card>
     `;

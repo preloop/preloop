@@ -1579,6 +1579,123 @@ describe('activity-feed', () => {
   });
 });
 
+describe('activity-feed: count this as work', () => {
+  const toolCall = auditGroup('tool_call', {
+    id: 'audit-send-1',
+    resource_id: 'send_email',
+    details: {
+      managed_agent_name: 'Mail agent',
+      mcp_server_name: 'mail',
+      runtime_session_id: 'sess-1',
+    },
+    timestamp: NOW,
+  });
+
+  function stubWithDraft(): { urls: string[]; restore: () => void } {
+    const original = window.fetch;
+    const urls: string[] = [];
+    window.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      urls.push(url);
+      const reply = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      if (url.includes('/audit-logs/grouped')) {
+        return reply({ groups: [toolCall], total: 1, skip: 0, limit: 50 });
+      }
+      if (url.includes('/outcomes/definitions/draft')) {
+        return reply({
+          name: 'Send email',
+          unit_label: 'send_email calls',
+          matcher: {
+            type: 'tool_call',
+            server_name: 'mail',
+            tool_name: 'send_email',
+            argument_filters: {},
+          },
+          dedupe_key: 'call',
+          candidate_arguments: { template: 'invoice' },
+        });
+      }
+      if (url.includes('/projects')) return reply([]);
+      return reply({ users: [] });
+    }) as typeof window.fetch;
+    return { urls, restore: () => (window.fetch = original) };
+  }
+
+  async function openRow(canDefine: boolean): Promise<ActivityFeed> {
+    const el = await fixture<ActivityFeed>(
+      html`<activity-feed .canDefineOutcomes=${canDefine}></activity-feed>`
+    );
+    await waitUntil(() => rowText(el).length === 1, 'one row');
+    el.shadowRoot!.querySelector<HTMLButtonElement>('button.row-text')!.click();
+    await el.updateComplete;
+    return el;
+  }
+
+  beforeEach(() => localStorage.setItem('accessToken', 'test-token'));
+  afterEach(() => localStorage.removeItem('accessToken'));
+
+  it('offers the action only to a viewer who may define outcomes', async () => {
+    // AC 23. Protects the permission gate; rejects a button that would end
+    // in a 403 for a viewer without manage_budgets.
+    const { restore } = stubWithDraft();
+    try {
+      const viewer = await openRow(false);
+      expect(
+        viewer.shadowRoot!.querySelector('[data-testid="count-as-work"]')
+      ).to.equal(null);
+      const admin = await openRow(true);
+      const actions = Array.from(
+        admin.shadowRoot!.querySelectorAll('.row-actions > *')
+      ).map((node) => (node.textContent || '').trim());
+      // Before "Open in audit", as the spec places it.
+      expect(actions.indexOf('Count this as work')).to.be.lessThan(
+        actions.indexOf('Open in audit')
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('asks for the draft of this event and opens the dialog prefilled', async () => {
+    // AC 23. Protects the hand-off: the draft is requested with the row's
+    // audit event id and the dialog shows its tool and server; rejects a
+    // dialog opened empty or on another event.
+    const { urls, restore } = stubWithDraft();
+    try {
+      const el = await openRow(true);
+      el.shadowRoot!.querySelector<HTMLButtonElement>(
+        '[data-testid="count-as-work"]'
+      )!.click();
+      await el.updateComplete;
+      const dialog = el.shadowRoot!.querySelector('outcome-definition-dialog')!;
+      expect(dialog).to.exist;
+      await waitUntil(
+        () =>
+          (dialog.shadowRoot?.querySelector('sl-input[name="tool"]') as any)
+            ?.value === 'send_email',
+        'tool prefilled'
+      );
+      expect(
+        urls.some((url) =>
+          url.includes(
+            '/api/v1/outcomes/definitions/draft?audit_event_id=audit-send-1'
+          )
+        )
+      ).to.equal(true);
+      const server = dialog.shadowRoot!.querySelector(
+        'sl-input[name="server"]'
+      ) as any;
+      expect(server.value).to.equal('mail');
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe('feedCategory', () => {
   const base = {
     id: 'e1',
