@@ -23,6 +23,11 @@ from preloop.tools.builtin_defs import TOOL_NAME_ALIASES
 
 logger = logging.getLogger(__name__)
 
+EXPIRED_APPROVAL_MESSAGE = (
+    "Approval timeout: the request was not approved in time. "
+    "Do not retry the tool call unless the user asks."
+)
+
 #: Audit metadata of the most recent approval request this task created and
 #: saw resolved. ``ask_user`` consumes it to stamp the platform approval id
 #: (and the approver identity captured by the approval workflow) into its
@@ -767,6 +772,7 @@ async def require_approval(
             )
             logger.info("Approval window for %s: %s", tool_name, window.describe())
 
+            waiting_request_id = uuid.uuid4()
             try:
                 # Create approval request and send notification
                 registry_request_id = (rule_context or {}).get(
@@ -785,7 +791,15 @@ async def require_approval(
                     ) != str(account_id):
                         return False, "Registry approval is unavailable"
                 else:
+                    if tool_source == "mcp":
+                        rule_context = {
+                            **(rule_context or {}),
+                            "mcp_execution": "poll"
+                            if getattr(workflow, "async_approval_enabled", False)
+                            else "inline",
+                        }
                     approval_request = await approval_service.create_and_notify(
+                        request_id=waiting_request_id,
                         account_id=account_id,
                         tool_configuration_id=config.id,
                         approval_workflow=workflow,
@@ -816,6 +830,7 @@ async def require_approval(
                 # attribute access after a commit can silently re-begin a
                 # transaction on this session.
                 approval_request_id = approval_request.id
+                waiting_request_id = approval_request_id
                 approval_request_expires_at = approval_request.expires_at
                 resolved_workflow_id = workflow.id
                 from types import SimpleNamespace
@@ -983,7 +998,7 @@ async def require_approval(
                             f"Poll the approval status by calling get_approval_status(request_id='{approval_request_id}') "
                             f"every {poll_interval} seconds for up to {workflow_timeout_seconds} seconds. "
                             f"When the status is 'approved', the response will include the tool execution result. "
-                            f"When the status is 'declined' or 'expired', stop polling and inform the user."
+                            f"When the status is 'declined' or 'expired', stop polling and inform the user. Do not retry the original call unless the user asks."
                         ),
                         "approval_console_url": console_url,
                         "approval_mobile_link": mobile_link,
@@ -1364,7 +1379,7 @@ async def require_approval(
                             _set_last_approval_meta(approval_request_id, "expired")
                             return (
                                 False,
-                                f"Approval timeout: request expired after {timeout_seconds}s",
+                                EXPIRED_APPROVAL_MESSAGE,
                             )
 
                     # Check if escalation timeout expired (after escalation was triggered)
@@ -1394,7 +1409,7 @@ async def require_approval(
                         _set_last_approval_meta(approval_request_id, "expired")
                         return (
                             False,
-                            f"Approval timeout: request expired after {total_timeout}s (including escalation)",
+                            EXPIRED_APPROVAL_MESSAGE,
                         )
 
                     # Send progress update every 10 seconds via Context
@@ -1467,6 +1482,8 @@ async def require_approval(
                     logger.warning(f"Tool {tool_name} execution declined")
                     comment = f": {final_comment}" if final_comment else ""
                     return (False, f"Tool execution declined{comment}")
+                elif final_status == "expired":
+                    return False, EXPIRED_APPROVAL_MESSAGE
                 elif final_status == "cancelled":
                     logger.warning(f"Tool {tool_name} execution cancelled")
                     return (False, "Tool execution cancelled")
@@ -1490,6 +1507,25 @@ async def require_approval(
                     return await approved_result(final_comment or "", fresh=True)
                 return await approved_result(fresh=True)
 
+            except asyncio.CancelledError:
+                if tool_source == "mcp" and not registry_request_id:
+                    import anyio
+                    from preloop.models.crud.approval_request import mark_caller_stopped
+
+                    with anyio.CancelScope(shield=True):
+                        # Release any locks taken before cancellation before the
+                        # independent transaction records the stopped waiter.
+                        await db.rollback()
+                        async with get_async_db_session() as stopped_db:
+                            stopped = await mark_caller_stopped(
+                                stopped_db, waiting_request_id
+                            )
+                            if stopped:
+                                service = ApprovalService(stopped_db, base_url)
+                                await service._broadcast_approval_update(
+                                    stopped, "updated", webhook=False
+                                )
+                raise
             except NoteApprovalLimitError as exc:
                 return False, json.dumps(
                     {

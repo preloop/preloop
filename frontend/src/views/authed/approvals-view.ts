@@ -918,6 +918,7 @@ export class ApprovalsView extends AuthedElement {
         // row explains itself the same way a fetched one does. Null when the
         // approval was raised without rule evaluation.
         rule_context: message.rule_context || null,
+        execution_notice: message.execution_notice,
         status: 'pending',
         requested_at: message.requested_at || new Date().toISOString(),
         resolved_at: null,
@@ -955,6 +956,19 @@ export class ApprovalsView extends AuthedElement {
       this.calculateStats();
     }
 
+    if (message.type === 'approval_updated') {
+      this.approvalRequests = this.approvalRequests.map((r) =>
+        r.id === message.approval_request_id
+          ? {
+              ...r,
+              execution_notice: message.execution_notice,
+              rule_context: message.rule_context ?? r.rule_context,
+            }
+          : r
+      );
+      this.applyFilters();
+    }
+
     // Handle status updates
     if (
       message.type === 'approval_approved' ||
@@ -975,6 +989,7 @@ export class ApprovalsView extends AuthedElement {
           {
             ...this.approvalRequests[index],
             status,
+            execution_notice: message.execution_notice,
             resolved_at: message.resolved_at || new Date().toISOString(),
           },
           ...this.approvalRequests.slice(index + 1),
@@ -2222,6 +2237,11 @@ export class ApprovalsView extends AuthedElement {
                   : ''
               }
             </div>
+            ${
+              request.execution_notice
+                ? html`<p>${request.execution_notice}</p>`
+                : ''
+            }
             ${
               request.summary
                 ? html`

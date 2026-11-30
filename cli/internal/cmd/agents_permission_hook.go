@@ -1293,16 +1293,14 @@ func resolvePermissionHookCredential(source string) (permissionHookCredential, e
 		return creds[0], nil
 	}
 	if source == permissionSourceClaudeCode {
-		if token, ok := claudeSettingsBearerToken(); ok {
-			baseURL, baseErr := resolveConfiguredAPIURL()
-			if baseErr != nil || strings.TrimSpace(baseURL) == "" {
-				baseURL = config.DefaultAPIURL
+		agent := AgentConfig{ConfigPath: filepath.Join(claudeConfigHome(), "settings.json")}
+		doc, err := loadJSONDocument(claudeUserConfigPath(agent))
+		if err == nil {
+			token := manualMCPBearer(doc)
+			endpoint := lookupString(doc, "mcpServers", "preloop", "url")
+			if baseURL, ok := strings.CutSuffix(endpoint, "/mcp/v1"); ok && token != "" && baseURL != "" {
+				return permissionHookCredential{Token: token, BaseURL: baseURL, Source: source}, nil
 			}
-			return permissionHookCredential{
-				BaseURL: baseURL,
-				Token:   token,
-				Source:  source,
-			}, nil
 		}
 	}
 	return permissionHookCredential{}, fmt.Errorf("no permission hook credential found for source %q", source)
@@ -1361,49 +1359,4 @@ func loadPermissionHookCredentials(source string) ([]permissionHookCredential, e
 		out = append(out, m.cred)
 	}
 	return out, nil
-}
-
-// claudeSettingsBearerToken reads the durable managed token from
-// ~/.claude/settings.json. It looks under servers.preloop.headers.Authorization
-// first (the documented location) and falls back to mcpServers.preloop.
-func claudeSettingsBearerToken() (string, bool) {
-	_, err := os.UserHomeDir()
-	if err != nil {
-		return "", false
-	}
-	doc, err := loadJSONDocument(filepath.Join(claudeConfigHome(), "settings.json"))
-	if err != nil {
-		return "", false
-	}
-	for _, containerKey := range []string{"servers", "mcpServers"} {
-		container, ok := asObjectMap(doc[containerKey])
-		if !ok {
-			continue
-		}
-		server, ok := asObjectMap(container["preloop"])
-		if !ok {
-			continue
-		}
-		headers, ok := asObjectMap(server["headers"])
-		if !ok {
-			continue
-		}
-		for key, value := range headers {
-			if !strings.EqualFold(key, "authorization") {
-				continue
-			}
-			text, ok := value.(string)
-			if !ok {
-				continue
-			}
-			trimmed := strings.TrimSpace(text)
-			if strings.HasPrefix(strings.ToLower(trimmed), "bearer ") {
-				trimmed = strings.TrimSpace(trimmed[7:])
-			}
-			if trimmed != "" {
-				return trimmed, true
-			}
-		}
-	}
-	return "", false
 }

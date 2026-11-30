@@ -168,6 +168,17 @@ func resumeManualEnrollment(
 	validationResult = mergeStringMaps(validationResult, defaultManagedLiveValidationResult(agent))
 
 	routesModel := manualPlanRoutesModel(agent, enrollment, plan, state.BaseURL)
+	if isClaudeCodeAgent(agent) && !routesModel && !isClaudeCodeUserMCPConfig(agent) {
+		registration, err := loadJSONDocument(claudeUserConfigPath(agent))
+		token := manualMCPBearer(registration)
+		if err != nil || token == "" {
+			printManualLine(output, "Apply the managed MCP registration in %s, then resume onboarding.", claudeUserConfigPath(agent))
+			return &manualNotAppliedError{Agent: displayName, Problems: 1}
+		}
+		if sha256Hex(token) != state.TokenSHA256 && !containsString(replacements, token) {
+			replacements = append(replacements, token)
+		}
+	}
 	status := "applied"
 	if routesModel && effective != nil && supportsManagedLiveValidation(agent) && !opts.SkipLiveValidate {
 		fmt.Fprint(output, "Sending one real request through the gateway with this configuration...") //nolint:errcheck

@@ -151,6 +151,11 @@ condition a file would remove (`! REMOVES ...`). On a terminal `apply` then
 asks for confirmation; without a terminal it stops without applying unless
 you pass `--yes` (or set `PRELOOP_CONFIRM=1`).
 
+The diff also lists account-wide tool configurations omitted from the file.
+Ordinary apply keeps those configurations. Use `preloop policy apply FILE --prune`
+to delete them and their attached conditions. Existing approval history stays
+available. Agent-specific configurations are outside this operation.
+
 #### Tool Conditions
 
 Each condition evaluates against tool arguments:

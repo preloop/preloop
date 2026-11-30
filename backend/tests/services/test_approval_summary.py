@@ -235,3 +235,17 @@ class TestGenerateApprovalSummary:
         # Verify litellm.completion was called with the resolved key from vault
         call_kwargs = mock_completion.call_args.kwargs
         assert call_kwargs["api_key"] == "sk-resolved-from-vault"
+
+
+async def test_numeric_arguments_keep_their_literal_units() -> None:
+    with patch(
+        "preloop.services.approval_summary.crud_ai_model.get_default_active_model"
+    ) as default_model:
+        summary = await generate_approval_summary(
+            MagicMock(),
+            account_id="account",
+            tool_name="adjust_balance",
+            tool_args={"payment": {"amount": 50}},
+        )
+    assert summary == 'Allow adjust_balance with payment={"amount": 50}?'
+    default_model.assert_not_called()

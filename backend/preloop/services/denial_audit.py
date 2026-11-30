@@ -108,8 +108,10 @@ def write_denial(
     reason_code: str,
     user_id: UUID | None = None,
     rule_message: str | None = None,
+    command: str | None = None,
+    principal_name: str | None = None,
 ) -> None:
-    """Persist a bounded, redacted counter using only trusted attribution."""
+    """Record a redacted shell call or count a refusal against its principal."""
     message = REASONS[reason_code]
     if reason_code == "permission_denied" and rule_message:
         rule_message = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", rule_message)
@@ -122,6 +124,45 @@ def write_denial(
     target = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", target)
     redacted, _ = redact_text(scrub_secrets(target))
     target = "".join(char for char in (redacted or "unknown") if char.isprintable())
+    if command is not None:
+        from preloop.models.crud import crud_audit_log
+        from preloop.services.sensitive_data.storage import (
+            StorageScope,
+            apply_storage_redaction,
+        )
+
+        command = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", command)
+        safe_command, _ = redact_text(scrub_secrets(command))
+        arguments = apply_storage_redaction(
+            account_id,
+            {"command": safe_command},
+            scope=StorageScope(
+                target="tool.args",
+                tool_name=target,
+                managed_agent_id=str(principal_id)
+                if principal_type == "managed_agent"
+                else None,
+            ),
+        )
+        crud_audit_log.log_action(
+            db,
+            account_id=account_id,
+            action="tool_call",
+            resource_type="tool",
+            resource_id=target,
+            status="denied",
+            details={
+                "tool_name": target,
+                "tool_args": arguments,
+                "rule_matched": message,
+                "policy_decision": "deny",
+                "error_code": reason_code,
+                "runtime_principal_type": principal_type,
+                "runtime_principal_id": str(principal_id),
+                "runtime_principal_name": principal_name,
+            },
+        )
+        return
     record_denial(
         db,
         account_id=account_id,

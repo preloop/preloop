@@ -175,3 +175,37 @@ def test_rule_explanations_are_redacted_bounded_and_counted_separately(
     assert message.startswith("Writes outside the workspace are denied.")
     assert "synthetic-secret" not in message
     assert len(message) == 500
+
+
+def test_denied_shell_calls_are_individual_agent_events(
+    db_session: Session, test_user: models.User
+) -> None:
+    principal = uuid4()
+    for command in ("echo first", "echo second"):
+        write_denial(
+            db_session,
+            account_id=test_user.account_id,
+            principal_id=principal,
+            principal_type="managed_agent",
+            user_id=test_user.id,
+            action="agent_permission_denied",
+            target="Bash",
+            reason_code="permission_denied",
+            rule_message="Restricted command",
+            command=command,
+        )
+    rows = db_session.scalars(
+        select(models.AuditLog).where(
+            models.AuditLog.account_id == test_user.account_id,
+            models.AuditLog.action == "tool_call",
+        )
+    ).all()
+    assert {r.details["tool_args"]["command"] for r in rows} == {
+        "echo first",
+        "echo second",
+    }
+    assert all(
+        r.details["runtime_principal_id"] == str(principal)
+        and r.details["rule_matched"] == "Restricted command"
+        for r in rows
+    )

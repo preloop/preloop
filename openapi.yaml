@@ -25398,10 +25398,14 @@ paths:
           title: Include Credentials
       responses:
         '200':
-          description: Successful Response
+          description: Policy file in the requested format (YAML by default)
           content:
+            application/x-yaml:
+              schema:
+                type: string
             application/json:
-              schema: {}
+              schema:
+                type: object
         '422':
           description: Validation Error
           content:
@@ -35289,6 +35293,11 @@ components:
           - type: string
           - type: 'null'
           title: Approval Workflow Id
+        execution_notice:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Execution Notice
         external_reference:
           anyOf:
           - type: string
@@ -37957,6 +37966,11 @@ components:
           description: Accepted for compatibility and ignored. Variable references
             remain literal; 'preloop policy apply' resolves them locally before upload.
           default: true
+        prune:
+          type: boolean
+          title: Prune
+          description: Remove omitted tool configurations and their rules
+          default: false
         skip_missing_servers:
           type: boolean
           title: Skip Missing Servers
@@ -57752,6 +57766,11 @@ components:
           type: integer
           title: Tools Created
           description: Number of tool configs created
+          default: 0
+        tools_removed:
+          type: integer
+          title: Tools Removed
+          description: Number of tool configurations pruned
           default: 0
         tools_updated:
           type: integer

@@ -2,18 +2,12 @@ package cmd
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/preloop/preloop/cli/internal/api"
 	"github.com/preloop/preloop/cli/internal/testenv"
 )
 
@@ -30,76 +24,6 @@ func TestClaudeSubscriptionRecoveryAdvice(t *testing.T) {
 		if syncAt < 0 || reconnectAt <= syncAt || apiAt <= reconnectAt || strings.Contains(advice, "—") {
 			t.Fatal("recovery advice must lead with sync and reconnect, with API billing last")
 		}
-	}
-}
-
-func TestClaudeOnboardPreflightsNodeBeforeMutation(t *testing.T) {
-	for _, name := range []string{"missing", "old"} {
-		t.Run(name, func(t *testing.T) { assertClaudeNodePreflightBeforeMutation(t, name == "old") })
-	}
-}
-
-func assertClaudeNodePreflightBeforeMutation(t *testing.T, oldNode bool) {
-	t.Helper()
-	home := testenv.SetTempHome(t)
-	t.Setenv("PATH", "")
-	if oldNode {
-		skipNoShebangOnWindows(t, "old Node version stub")
-		bin := t.TempDir()
-		writeExecutableForTest(t, filepath.Join(bin, "node"), "#!/bin/sh\nprintf 'v18.20.8\\n'\n")
-		t.Setenv("PATH", bin)
-	}
-	t.Setenv("PRELOOP_CONFIRM", "")
-	previousCandidates := agentControlNodeCandidates
-	agentControlNodeCandidates = func() []string { return nil }
-	t.Cleanup(func() { agentControlNodeCandidates = previousCandidates })
-	agent := AgentConfig{Name: "Claude Code", ConfigPath: filepath.Join(home, ".claude", "settings.json")}
-	original := `{"model":"claude-haiku-4-5"}`
-	mustWriteRecoveryFile(t, agent.ConfigPath, original)
-	mustWriteRecoveryFile(t, filepath.Join(home, ".claude", ".credentials.json"), claudeKeychainBlob(claudeSyncLocalAccess, claudeSyncLocalRefresh, claudeSyncLocalExpires))
-	previousTerminal := stdinIsTerminal
-	stdinIsTerminal = func() bool { return true }
-	t.Cleanup(func() { stdinIsTerminal = previousTerminal })
-	mutations := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			mutations++
-			t.Error("mutation before Node preflight")
-		}
-		_ = json.NewEncoder(w).Encode([]interface{}{})
-	}))
-	defer server.Close()
-	t.Setenv("PRELOOP_URL", server.URL)
-	var out bytes.Buffer
-	var enrollErr error
-	printed := captureStdout(t, func() error {
-		enrollErr = executeManagedEnrollment(agent, managedEnrollmentOptions{
-			Client:         api.NewClientWithToken(server.URL, "synthetic-session"),
-			PreferredModel: "anthropic/claude-haiku-4-5", Input: strings.NewReader("\ny\n"), Output: &out, Approvals: true,
-			// The billing note is part of the full plan text (--explain);
-			// the compact review moves it to the receipt.
-			Explain: true,
-		})
-		return nil
-	})
-	if enrollErr == nil || !strings.Contains(enrollErr.Error(), "node --version") || !strings.Contains(enrollErr.Error(), `preloop agents onboard "Claude Code"`) {
-		t.Fatalf("missing Node repair: %v", enrollErr)
-	}
-	if runtime.GOOS == "darwin" && !strings.Contains(enrollErr.Error(), `export PATH="$(brew --prefix node@22)/bin:$PATH"`) {
-		t.Fatal("missing macOS PATH repair")
-	}
-	if mutations != 0 || strings.Contains(printed+out.String(), "✓ Onboarded") {
-		t.Fatal("incomplete onboarding reported success or mutated remote state")
-	}
-	after, err := os.ReadFile(agent.ConfigPath)
-	if err != nil || string(after) != original {
-		t.Fatal("preflight changed local settings")
-	}
-	if strings.Contains(printed+out.String(), "Apply managed Preloop onboarding") {
-		t.Fatal("Node prerequisite must fail before the confirmation prompt")
-	}
-	if _, err := loadLocalEnrollmentState(agent); err == nil {
-		t.Fatal("preflight created enrollment state")
 	}
 }
 

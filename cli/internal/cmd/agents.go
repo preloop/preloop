@@ -820,22 +820,23 @@ type remoteServerSyncResult struct {
 }
 
 type localEnrollmentState struct {
-	Unattended          bool                   `json:"unattended,omitempty"`
-	AgentName           string                 `json:"agent_name"`
-	DisplayName         string                 `json:"display_name,omitempty"`
-	RuntimePrincipalID  string                 `json:"runtime_principal_id"`
-	IdentitySalt        string                 `json:"identity_salt,omitempty"`
-	EnrollmentID        string                 `json:"enrollment_id,omitempty"`
-	ConfigPath          string                 `json:"config_path"`
-	ConfigExisted       bool                   `json:"config_existed"`
-	BackupPath          string                 `json:"backup_path"`
-	ManagedServerName   string                 `json:"managed_server_name"`
-	ManagedServerURL    string                 `json:"managed_server_url"`
-	ManagedControlWSURL string                 `json:"managed_control_ws_url,omitempty"`
-	AppliedAt           time.Time              `json:"applied_at"`
-	RestoredAt          *time.Time             `json:"restored_at,omitempty"`
-	DiscoveredConfig    map[string]interface{} `json:"discovered_config,omitempty"`
-	ManagedConfig       map[string]interface{} `json:"managed_config,omitempty"`
+	ModelRoutingDisabled bool                   `json:"model_routing_disabled,omitempty"`
+	Unattended           bool                   `json:"unattended,omitempty"`
+	AgentName            string                 `json:"agent_name"`
+	DisplayName          string                 `json:"display_name,omitempty"`
+	RuntimePrincipalID   string                 `json:"runtime_principal_id"`
+	IdentitySalt         string                 `json:"identity_salt,omitempty"`
+	EnrollmentID         string                 `json:"enrollment_id,omitempty"`
+	ConfigPath           string                 `json:"config_path"`
+	ConfigExisted        bool                   `json:"config_existed"`
+	BackupPath           string                 `json:"backup_path"`
+	ManagedServerName    string                 `json:"managed_server_name"`
+	ManagedServerURL     string                 `json:"managed_server_url"`
+	ManagedControlWSURL  string                 `json:"managed_control_ws_url,omitempty"`
+	AppliedAt            time.Time              `json:"applied_at"`
+	RestoredAt           *time.Time             `json:"restored_at,omitempty"`
+	DiscoveredConfig     map[string]interface{} `json:"discovered_config,omitempty"`
+	ManagedConfig        map[string]interface{} `json:"managed_config,omitempty"`
 	// OffboardArchived checkpoints completed recovery/config restore/archive so
 	// cleanup can be retried even after its model credential has been deleted.
 	OffboardArchived bool `json:"offboard_archived,omitempty"`
@@ -1744,7 +1745,7 @@ func runAgentsStatus(cmd *cobra.Command, args []string) error {
 	}
 
 	var agentModels []aiModelResponse
-	if client.IsAuthenticated() {
+	if agentStatusModelRoutingEnabled(localState, detail) {
 		doc, _ := loadAgentConfigDocument(agent)
 		agentModels = resolveAgentModelRows(client, agent, detail, doc)
 	}
@@ -3694,7 +3695,7 @@ func runAgentsStarterPolicy(cmd *cobra.Command, args []string) error {
 		fmt.Println("\nApplying generated policy...")
 	}
 
-	applyResult, err := applyPolicyContent(client, fileName, []byte(result.YAML), dryRun)
+	applyResult, err := applyPolicyContent(client, fileName, []byte(result.YAML), dryRun, false)
 	if err != nil {
 		return fmt.Errorf("failed to apply generated policy: %w", err)
 	}
@@ -4029,6 +4030,10 @@ func enrichDiscoveredAgentWithRemote(agent AgentConfig, remote *managedAgentSumm
 			enrolledBaseURL = baseURL
 		}
 		expected = adapter.ValidateManagedConfig(state.ManagedConfig, enrolledBaseURL)
+		if isClaudeCodeAgent(agent) && state.ManagedServerURL != "" {
+			expected["preloop_server_present"] = true
+			expected["preloop_url_ok"] = true
+		}
 	}
 	failed := failedEnrollmentRouteChecks(agent, expected, validation)
 	if len(failed) > 0 {
@@ -4465,10 +4470,6 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, governance
 			delete(env, "CLAUDE_CODE_SIMPLE")
 		}
 	}
-	container, err := adapter.EnsureServerContainer(managedDoc)
-	if err != nil {
-		return managedMCPEnrollmentPlan{}, err
-	}
 	removedPreloopServers := prunePreloopOwnedMCPServersFromDocument(managedDoc)
 	mcpConfigSkipped := false
 	if isClaudeDesktopAgent(agent) {
@@ -4481,7 +4482,11 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, governance
 			mcpConfigSkipped = true
 		}
 	}
-	if !mcpConfigSkipped {
+	if !mcpConfigSkipped && (!isClaudeCodeAgent(agent) || isClaudeCodeUserMCPConfig(agent)) {
+		container, err := adapter.EnsureServerContainer(managedDoc)
+		if err != nil {
+			return managedMCPEnrollmentPlan{}, err
+		}
 		container["preloop"] = adapter.BuildManagedServer(baseURL, token)
 	}
 	ensureLegacyCodexMCPServer(agent, managedDoc, baseURL, token)
@@ -4533,6 +4538,11 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, governance
 		controlWSURL = managedAgentControlWebSocketURL(baseURL)
 	}
 
+	routes := inventoryRoutesForDocument(managedDoc)
+	if isClaudeCodeAgent(agent) && !isClaudeCodeUserMCPConfig(agent) {
+		// The plan registers this route separately in the user MCP file.
+		routes.Managed++
+	}
 	return managedMCPEnrollmentPlan{
 		Agent:               agent,
 		DiscoveredDocument:  discoveredDoc,
@@ -4542,7 +4552,7 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, governance
 		ManagedServerName:   "preloop",
 		ManagedServerURL:    strings.TrimRight(baseURL, "/") + "/mcp/v1",
 		ManagedControlWSURL: controlWSURL,
-		MCPRoutes:           inventoryRoutesForDocument(managedDoc),
+		MCPRoutes:           routes,
 		MCPConfigSkipped:    mcpConfigSkipped,
 		Notes:               notes,
 	}, nil
@@ -4550,6 +4560,9 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, governance
 
 func refreshManagedPlanSnapshots(plan managedMCPEnrollmentPlan) (managedMCPEnrollmentPlan, error) {
 	plan.MCPRoutes = inventoryRoutesForDocument(plan.ManagedDocument)
+	if isClaudeCodeAgent(plan.Agent) && !isClaudeCodeUserMCPConfig(plan.Agent) {
+		plan.MCPRoutes.Managed++
+	}
 	sanitizedManaged, err := deepCopyMap(plan.ManagedDocument)
 	if err != nil {
 		return managedMCPEnrollmentPlan{}, err
@@ -6833,8 +6846,12 @@ func (a genericManagedMCPAdapter) BuildManagedServer(baseURL, token string) map[
 
 func (a genericManagedMCPAdapter) ValidateManagedConfig(doc map[string]interface{}, baseURL string) map[string]interface{} {
 	container := lookupMCPServerContainer(doc)
-	if isClaudeCodeUserMCPConfig(a.agent) {
-		container, _ = asObjectMap(doc["mcpServers"])
+	if isClaudeCodeAgent(a.agent) {
+		registration := doc
+		if a.agent.ConfigPath != "" && !isClaudeCodeUserMCPConfig(a.agent) {
+			registration, _ = loadJSONDocument(claudeUserConfigPath(a.agent))
+		}
+		container, _ = asObjectMap(registration["mcpServers"])
 	}
 	preloop, ok := container["preloop"].(map[string]interface{})
 	expectedURL := strings.TrimRight(baseURL, "/") + "/mcp/v1"
@@ -6872,7 +6889,7 @@ func (a genericManagedMCPAdapter) ValidateManagedConfig(doc map[string]interface
 		// Devin defaults to Streamable HTTP and takes no transport field.
 		result["transport_ok"] = true
 	}
-	if isCopilotCLIAgent(a.agent) || isClaudeCodeUserMCPConfig(a.agent) {
+	if isCopilotCLIAgent(a.agent) || (isClaudeCodeAgent(a.agent) && a.agent.ConfigPath != "") {
 		result["transport_ok"] = strings.EqualFold(
 			strings.TrimSpace(fmt.Sprint(preloop["type"])),
 			"http",

@@ -798,7 +798,11 @@ class AgentPermissionCheckResponse(BaseModel):
 
 
 def _audit_permission_denial(
-    token: str, tool_name: str, reason_code: str, rule_message: str | None = None
+    token: str,
+    tool_name: str,
+    reason_code: str,
+    rule_message: str | None = None,
+    command: str | None = None,
 ) -> None:
     """Recover stored attribution even when authentication refused the key."""
     from preloop.services.denial_audit import write_denial
@@ -833,9 +837,13 @@ def _audit_permission_denial(
             principal_id=principal_id,
             principal_type=principal_type,
             user_id=key.user_id,
+            principal_name=agent.display_name if agent else None,
             action="agent_permission_denied",
             target=tool_name.replace(token, "[REDACTED]") if token else tool_name,
             reason_code=reason_code,
+            command=command.replace(token, "[REDACTED]")
+            if command and token
+            else command,
             rule_message=rule_message.replace(token, "[REDACTED]")
             if rule_message and token
             else rule_message,
@@ -886,18 +894,30 @@ async def agent_permission_check(
             payload.tool_name,
             code,
             rule_message=result.reason if code == "permission_denied" else None,
+            command=(payload.tool_input or {}).get("command")
+            or (payload.tool_input or {}).get("cmd")
+            if payload.tool_name.lower() in {"bash", "shell", "exec_command"}
+            else None,
         )
     return result
 
 
 async def _audit_permission_denial_safely(
-    token: str, tool_name: str, reason_code: str, rule_message: str | None = None
+    token: str,
+    tool_name: str,
+    reason_code: str,
+    rule_message: str | None = None,
+    command: str | None = None,
 ) -> None:
     """Keep an audit outage from replacing the original permission decision."""
     try:
         await run_db_off_loop(
             lambda: _audit_permission_denial(
-                token, tool_name, reason_code, rule_message=rule_message
+                token,
+                tool_name,
+                reason_code,
+                rule_message=rule_message,
+                command=command if isinstance(command, str) else None,
             )
         )
     except Exception as exc:

@@ -719,7 +719,7 @@ export class ApprovalView extends AuthedElement {
       'approvals',
       (message: any) => this.handleWebSocketMessage(message),
       // Filter to only receive messages for this approval request
-      (message: any) => message.request_id === this.requestId
+      (message: any) => message.approval_request_id === this.requestId
     );
 
     // Track connection state
@@ -740,6 +740,8 @@ export class ApprovalView extends AuthedElement {
       this.approvalRequest = {
         ...this.approvalRequest,
         status: message.status,
+        execution_notice: message.execution_notice,
+        rule_context: message.rule_context ?? this.approvalRequest.rule_context,
         resolved_at: message.resolved_at || this.approvalRequest.resolved_at,
       };
 
@@ -1004,6 +1006,7 @@ export class ApprovalView extends AuthedElement {
         this.approvalRequest = {
           ...this.approvalRequest!,
           status: updated.status,
+          execution_notice: updated.execution_notice,
           resolved_at: updated.resolved_at ?? this.approvalRequest!.resolved_at,
         };
         // An empty array is the default when the decide payload omits
@@ -1670,6 +1673,22 @@ export class ApprovalView extends AuthedElement {
             : ''
         }
         ${
+          request.execution_notice && !isPending
+            ? html`<p role="status">${request.execution_notice}</p>`
+            : ''
+        }
+        ${
+          request.rule_context?.previous_expired_request_id
+            ? html`<p>
+                <a
+                  href=${`/console/approval/${encodeURIComponent(request.rule_context.previous_expired_request_id)}`}
+                >
+                  Previous expired request
+                </a>
+              </p>`
+            : ''
+        }
+        ${
           request.summary && !isQuestion
             ? html`
                 <div class="content-section">
@@ -2195,7 +2214,7 @@ export class ApprovalView extends AuthedElement {
             <code>${request.tool_name}</code> ${this.decisionSummary(request)}
           </div>
           <div class="decision-paused">
-            ${requester} is paused until you decide
+            ${request.execution_notice ?? `${requester} is paused until you decide`}
           </div>
           ${
             countdown

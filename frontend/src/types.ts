@@ -2784,7 +2784,7 @@ export interface ApprovalRequest {
   external_handoff_state?: string | null;
   id: string;
   account_id: string;
-  tool_configuration_id: string;
+  tool_configuration_id: string | null;
   approval_workflow_id: string;
   execution_id: string | null;
   tool_name: string;
@@ -2850,6 +2850,7 @@ export interface ApprovalRequest {
    * `request_approval` builtin). Surfaces must omit the explanation rather
    * than guess at one.
    */
+  execution_notice?: string | null;
   rule_context?: ApprovalRuleContext | null;
 }
 
@@ -2879,6 +2880,9 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  caller_stopped_at?: string;
+  previous_expired_request_id?: string;
+  mcp_execution?: 'inline' | 'poll';
   source: ApprovalRuleContextSource;
   /** The policy action taken. In practice always `'require_approval'`. */
   decision: string;

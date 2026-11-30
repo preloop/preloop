@@ -785,6 +785,16 @@ async def request_agent_permission(
             if action == "require_approval":
                 matched_require = (reason, rule_wf_id, rule_ctx)
 
+        if source == "claude_code" and tool_name == "ToolSearch":
+            if matched_require is not None:
+                return (
+                    "deny",
+                    "Policy requires approval for tool discovery",
+                    None,
+                    False,
+                )
+            return ("allow", "Tool discovery", None, False)
+
         # Pre-tool hooks run before the host decides whether it will prompt.
         # Clear only the central veto when no rule matched; the adapter must
         # leave native permission processing intact. Never infer client allow.

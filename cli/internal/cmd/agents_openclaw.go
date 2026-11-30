@@ -6745,8 +6745,7 @@ func syncClaudeCodeManagedMCPServer(agent AgentConfig, baseURL, token string) er
 	}
 	claudePath, err := exec.LookPath("claude")
 	if err != nil {
-		// Fall back to the settings document when the Claude CLI is unavailable.
-		return nil
+		return updateClaudeUserMCPRegistration(agent, baseURL, token)
 	}
 
 	url := strings.TrimRight(baseURL, "/") + "/mcp/v1"
@@ -6776,13 +6775,35 @@ func syncClaudeCodeManagedMCPServer(agent AgentConfig, baseURL, token string) er
 	return nil
 }
 
+// Update the native user-scoped registration when the Claude binary is absent.
+func updateClaudeUserMCPRegistration(agent AgentConfig, baseURL, token string) error {
+	if !isClaudeCodeUserMCPConfig(agent) {
+		agent.ConfigPath = claudeUserConfigPath(agent)
+	}
+	doc, exists, err := loadJSONDocumentIfExists(agent.ConfigPath)
+	if err != nil || (!exists && token == "") {
+		return err
+	}
+	adapter := managedMCPAdapterForAgent(agent)
+	servers, err := adapter.EnsureServerContainer(doc)
+	if err != nil {
+		return err
+	}
+	if token == "" {
+		delete(servers, "preloop")
+	} else {
+		servers["preloop"] = adapter.BuildManagedServer(baseURL, token)
+	}
+	return writeJSONDocument(agent.ConfigPath, doc)
+}
+
 func removeClaudeCodeManagedMCPServer(agent AgentConfig) error {
 	if !strings.EqualFold(strings.TrimSpace(agent.Name), "claude code") {
 		return nil
 	}
 	claudePath, err := exec.LookPath("claude")
 	if err != nil {
-		return nil
+		return updateClaudeUserMCPRegistration(agent, "", "")
 	}
 	for _, scope := range []string{"local", "project", "user"} {
 		_ = runClaudeMCPCommand(

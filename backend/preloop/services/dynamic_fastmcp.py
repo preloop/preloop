@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 
 import httpx
 import httpx2
+import anyio
 from fastmcp import FastMCP
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
@@ -372,6 +373,9 @@ def _wrapper_tool_error(text: str, *, status: str) -> ToolResult:
     successful ToolResult, so the usage row was recorded as succeeded. Stamp
     the intended outcome here so the finally block can persist refused/failed.
     """
+    if status == TOOL_CALL_STATUS_REFUSED and _is_pending_approval_payload(text):
+        _tool_outcome_var.set(AUDIT_TOOL_CALL_PENDING_APPROVAL)
+        return ToolResult(content=[TextContent(type="text", text=text)])
     _tool_outcome_var.set(status)
     return _tool_error_result(text)
 
@@ -875,6 +879,10 @@ def _audit_tool_call_outcome(
 ) -> tuple[str, Optional[str], Optional[str]]:
     """Return (audit status, error code, short reason) for a governed call."""
     code, reason = error_detail or (None, None)
+    if exec_status == "cancelled":
+        return "cancelled", None, exec_error
+    if wrapper_outcome == AUDIT_TOOL_CALL_PENDING_APPROVAL:
+        return AUDIT_TOOL_CALL_PENDING_APPROVAL, None, None
     if exec_status == "failed":
         return AUDIT_TOOL_CALL_FAILED, code, reason or _short_reason(exec_error)
     full_error_text = _tool_result_error_text(result)
@@ -3289,6 +3297,10 @@ async def {internal_name}({params_str}):
                     result=result,
                     correlation_id=correlation_id,
                 )
+        except asyncio.CancelledError:
+            exec_status = "cancelled"
+            exec_error = "Caller cancelled the tool call"
+            raise
         except Exception as e:
             exec_status = "failed"
             exec_error = str(e)
@@ -3402,7 +3414,13 @@ async def {internal_name}({params_str}):
             # refused. Refused is only the stamped and _refuse paths.
             if user_context is not None:
                 result_error_text = _tool_result_error_text(result)
-                if exec_status == "failed":
+                if exec_status == "cancelled":
+                    activity_status = "cancelled"
+                    activity_summary = exec_error
+                elif wrapper_outcome == AUDIT_TOOL_CALL_PENDING_APPROVAL:
+                    activity_status = AUDIT_TOOL_CALL_PENDING_APPROVAL
+                    activity_summary = "Waiting for approval"
+                elif exec_status == "failed":
                     activity_status = TOOL_CALL_STATUS_FAILED
                     activity_summary = exec_error
                 elif wrapper_outcome in (
@@ -3418,19 +3436,20 @@ async def {internal_name}({params_str}):
                     activity_status = TOOL_CALL_STATUS_SUCCEEDED
                     activity_summary = None
                 try:
-                    await asyncio.to_thread(
-                        self._persist_tool_call_activity,
-                        user_context,
-                        tool_name=name,
-                        client_tool_name=client_tool_name,
-                        status=activity_status,
-                        summary=activity_summary,
-                        arguments=arguments,
-                        correlation_id=correlation_id,
-                        elapsed_ms=elapsed_ms,
-                        storage_config=storage_config,
-                        audit_fields=audit_fields,
-                    )
+                    with anyio.CancelScope(shield=exec_status == "cancelled"):
+                        await asyncio.to_thread(
+                            self._persist_tool_call_activity,
+                            user_context,
+                            tool_name=name,
+                            client_tool_name=client_tool_name,
+                            status=activity_status,
+                            summary=activity_summary,
+                            arguments=arguments,
+                            correlation_id=correlation_id,
+                            elapsed_ms=elapsed_ms,
+                            storage_config=storage_config,
+                            audit_fields=audit_fields,
+                        )
                 except Exception as activity_err:
                     logger.debug(
                         f"Failed to persist runtime session activity: {activity_err}"

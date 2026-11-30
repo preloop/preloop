@@ -2438,3 +2438,34 @@ def test_hook_tool_origin(
     from preloop.services.agent_permission_service import hook_tool_origin
 
     assert hook_tool_origin(tool_name, tool_origin) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required", [False, True])
+async def test_tool_discovery_never_creates_a_human_request(required: bool) -> None:
+    outcome = ("require_approval", "Discovery rule", None, None) if required else None
+    with (
+        patch(
+            "preloop.services.agent_permission_service.get_async_db_session"
+        ) as session,
+        patch(
+            "preloop.models.crud.tool_configuration.get_tool_config_by_name_and_source_async",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "preloop.services.agent_permission_service.apply_native_access_rules",
+            new=AsyncMock(return_value=outcome),
+        ),
+        patch("preloop.services.approval_service.ApprovalService") as service,
+    ):
+        session.return_value.__aenter__.return_value = AsyncMock()
+        decision, _, request_id, _ = await request_agent_permission(
+            **_permission_kwargs(
+                tool_name="ToolSearch",
+                tool_input={"query": "select:example"},
+                client_decision="ask",
+            )
+        )
+    assert decision == ("deny" if required else "allow")
+    assert request_id is None
+    service.assert_not_called()

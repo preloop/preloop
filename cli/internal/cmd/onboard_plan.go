@@ -235,6 +235,7 @@ func disclosureShortText(item disclosure) string {
 // once, before the confirmation, and apply reads it instead of resolving
 // the model, the credential or the writability again.
 type enrollmentPlanState struct {
+	controlUnavailable    string
 	orgPolicy             *claudeOrgPolicy
 	client                *api.Client
 	baseURL               string
@@ -275,11 +276,8 @@ func planManagedEnrollment(
 	// Local prerequisites fail before the first prompt, in --dry-run too.
 	var controlUnavailable string
 	if err := preflightLocalAgentPrerequisites(agent, opts); err != nil {
-		if !opts.NoModelRouting {
-			return nil, err
-		}
 		opts.NoAgentControl = true
-		controlUnavailable = "Remote steering and stopping need Node.js 20 or later."
+		controlUnavailable = err.Error()
 	}
 	if shouldPromptForEnrollmentName(opts) {
 		agent, err = prepareAgentForEnrollment(input, output, agent, false)
@@ -499,6 +497,7 @@ func planManagedEnrollment(
 	}
 
 	state := &enrollmentPlanState{
+		controlUnavailable:    controlUnavailable,
 		client:                client,
 		baseURL:               baseURL,
 		agent:                 agent,

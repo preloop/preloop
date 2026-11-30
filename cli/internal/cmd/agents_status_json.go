@@ -84,6 +84,13 @@ func safeStatusJSON(
 	models []aiModelResponse,
 	desktop map[string]interface{},
 ) statusJSONDocument {
+	remoteState := safeStatusRemoteJSON(remote)
+	if !agentStatusModelRoutingEnabled(local, remote) {
+		models = nil
+		if remoteState != nil {
+			remoteState.Agent.LatestModelAlias = ""
+		}
+	}
 	safeModels := safeStatusModelsJSON(models)
 	if safeModels == nil {
 		safeModels = []statusModelJSON{}
@@ -91,10 +98,17 @@ func safeStatusJSON(
 	return statusJSONDocument{
 		Agent:       safeStatusAgentJSON(agent),
 		LocalState:  safeStatusLocalJSON(local),
-		RemoteState: safeStatusRemoteJSON(remote),
+		RemoteState: remoteState,
 		Models:      safeModels,
 		Desktop:     safeStatusDesktopJSON(desktop),
 	}
+}
+
+func agentStatusModelRoutingEnabled(local *localEnrollmentState, remote *managedAgentDetailResponse) bool {
+	if local != nil && local.ModelRoutingDisabled {
+		return false
+	}
+	return remote != nil && (remote.Agent.ModelGatewayConfigured || len(remote.Agent.ConfiguredModels) > 0)
 }
 
 func safeStatusAgentJSON(agent AgentConfig) discoveryJSON {

@@ -235,8 +235,9 @@ class ApprovalRequestResponse(ApprovalRequestBase):
 
     id: UUID
     account_id: UUID  # Changed from str to UUID for validation, serializer converts to str for JSON
-    tool_configuration_id: UUID
+    tool_configuration_id: Optional[UUID]
     approval_workflow_id: UUID
+    execution_notice: Optional[str] = None
     external_reference: Optional[str] = None
     external_url: Optional[str] = None
     external_result: Optional[Dict[str, Any]] = None

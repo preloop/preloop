@@ -184,6 +184,14 @@ class PolicyDecision(tuple):
         return decision
 
     @property
+    def audit_source(self) -> str:
+        """Describe unmatched decisions without claiming a tool has no rules."""
+        return {
+            "unknown_tools_default": "No access rule matched; applied the account default",
+            "no_configuration": "No access rule matched",
+        }.get(self.source, self.source)
+
+    @property
     def action(self) -> str:
         """'allow', 'deny', or 'require_approval'."""
         return self[0]
@@ -1313,7 +1321,7 @@ def evaluate_policy(
                 tool_args=tool_args,
                 user_id=user_id,
                 execution_id=execution_id,
-                extra_details={"source": decision.source},
+                extra_details={"source": decision.audit_source},
             )
         return decision
 
@@ -2062,7 +2070,10 @@ async def evaluate_policy_async(
                 user_id=user_id,
                 execution_id=execution_id,
                 correlation_id=correlation_id,
-                extra_details={**(extra_details or {}), "source": decision.source},
+                extra_details={
+                    **(extra_details or {}),
+                    "source": decision.audit_source,
+                },
             )
         return decision
 

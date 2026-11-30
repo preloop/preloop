@@ -117,10 +117,10 @@ class ApprovalRequest(Base):
         comment="The account this approval request belongs to",
     )
 
-    tool_configuration_id: Mapped[uuid.UUID] = mapped_column(
+    tool_configuration_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("tool_configuration.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("tool_configuration.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
         comment="Reference to the tool configuration",
     )
@@ -389,7 +389,7 @@ class ApprovalRequest(Base):
     account: Mapped["Account"] = relationship(
         "Account", back_populates="approval_requests"
     )
-    tool_configuration: Mapped["ToolConfiguration"] = relationship(
+    tool_configuration: Mapped[Optional["ToolConfiguration"]] = relationship(
         "ToolConfiguration", back_populates="approval_requests"
     )
     approval_workflow: Mapped["ApprovalWorkflow"] = relationship(
@@ -401,6 +401,22 @@ class ApprovalRequest(Base):
         cascade="all, delete-orphan",
         order_by="ApprovalEvent.timestamp",
     )
+
+    @property
+    def execution_notice(self) -> Optional[str]:
+        """Describe what a human decision can do for this MCP caller."""
+        context = self.rule_context or {}
+        if context.get("caller_stopped_at"):
+            if self.status == "approved":
+                return "Approved, not executed: agent stopped."
+            if self.status == "pending":
+                return "The agent stopped waiting. Approving will not run this call."
+        if context.get("mcp_execution") == "poll":
+            if self.status == "pending":
+                return "The agent must poll for the decision to run this call."
+            if self.status == "approved" and self.tool_result is None:
+                return "Approved. The call has not run. Waiting for the agent to poll."
+        return None
 
     def __repr__(self) -> str:
         """Describe loaded state without lazy reads during exception formatting."""

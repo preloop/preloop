@@ -676,10 +676,10 @@ def test_flow_execution_id_needs_an_execution_scoped_flow_token() -> None:
     )
 
 
-def test_permission_refusals_are_counted_with_safe_reason(
+def test_shell_denials_record_redacted_command_and_runtime_principal(
     client: TestClient, db_session: Session
 ) -> None:
-    """A native retry storm records a reason without storing command arguments."""
+    """Each authenticated shell refusal retains the safe command and agent."""
     from preloop.models import models
 
     token = _issue_opencode_runtime_token(client)
@@ -693,23 +693,23 @@ def test_permission_refusals_are_counted_with_safe_reason(
                 headers={"Authorization": f"Bearer {token}"},
                 json={
                     "tool_name": "Bash",
-                    "tool_input": {"command": "secret synthetic-command"},
+                    "tool_input": {"command": f"example --header 'Bearer {token}'"},
                 },
             )
             assert response.status_code == 200
             assert response.json()["decision"] == "deny"
     rows = (
         db_session.query(models.AuditLog)
-        .filter_by(action="agent_permission_denied")
+        .filter_by(action="tool_call", status="denied", resource_id="Bash")
         .all()
     )
-    assert len(rows) == 1
-    assert rows[0].details["count"] == 7
-    assert rows[0].details["reason_code"] == "tool_blocked"
-    assert rows[0].details["principal_type"] == "managed_agent"
-    assert rows[0].resource_id == "Bash"
-    assert "synthetic-command" not in str(rows[0].details)
-    assert token not in str(rows[0].details)
+    assert len(rows) == 7
+    assert len({row.details["runtime_principal_id"] for row in rows}) == 1
+    for row in rows:
+        assert row.details["error_code"] == "tool_blocked"
+        assert row.details["runtime_principal_type"] == "managed_agent"
+        assert "example --header" in row.details["tool_args"]["command"]
+        assert token not in str(row.details)
 
 
 def test_permission_auth_403_is_audited(

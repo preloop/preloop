@@ -173,7 +173,7 @@ tools:
         assert result.is_valid is True
         assert policy is not None
         assert len(result.warnings) > 0
-        assert "approval_workflow" in result.warnings[0].lower()
+        assert "account default workflow" in result.warnings[0]
 
 
 class TestExportPolicy:

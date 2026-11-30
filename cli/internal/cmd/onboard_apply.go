@@ -161,7 +161,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		manualDecision.BundleDir = resolveManualBundleDir(agent, subOpts, manualDecision.Report, input, output)
 	} else if !opts.NoAgentControl {
 		if err := preflightClaudeAgentControlNode(agent); err != nil {
-			return err
+			opts.NoAgentControl = true
+			subOpts.NoAgentControl = true
+			state.controlUnavailable = err.Error()
 		}
 	}
 
@@ -465,6 +467,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		return err
 	}
 	backupState.PinModelFamilies = pinModelFamilies
+	backupState.ModelRoutingDisabled = opts.NoModelRouting
 	if plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType && plannedUpstream.CredentialSource != "" && backupState.ClaudeOAuthCredentialSource == "" {
 		backupState.ClaudeOAuthCredentialSource = plannedUpstream.CredentialSource
 	}
@@ -660,6 +663,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			return fmt.Errorf("%w; could not save incomplete enrollment: %v", controlErr, err)
 		}
 		return controlErr
+	}
+	if state.controlUnavailable != "" {
+		ui.step(stepControl, stepStatusSkipped, state.controlUnavailable)
 	}
 	if supportsAgentControlChannel(agent) && !opts.NoAgentControl {
 		switch {

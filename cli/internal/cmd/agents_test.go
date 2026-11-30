@@ -1477,6 +1477,9 @@ func TestEnrichDiscoveredAgentMarksManagedConfigDrift(t *testing.T) {
 		t.Fatalf("failed to seed local enrollment state: %v", err)
 	}
 
+	if err := updateClaudeUserMCPRegistration(AgentConfig{Name: "Claude Code", ConfigPath: configPath}, "https://preloop.example", "synthetic-token"); err != nil {
+		t.Fatal(err)
+	}
 	enriched, err := enrichDiscoveredAgent(
 		AgentConfig{Name: "Claude Code", ConfigPath: configPath},
 		nil,
@@ -1522,6 +1525,9 @@ func TestEnrichDiscoveredAgentMarksManagedConfigDrift(t *testing.T) {
 	}
 
 	if err := os.WriteFile(configPath, []byte(strings.Replace(currentConfig, "preloop.example/mcp/v1", "example.com/other", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateClaudeUserMCPRegistration(AgentConfig{Name: "Claude Code", ConfigPath: configPath}, "https://example.com/other", "synthetic-token"); err != nil {
 		t.Fatal(err)
 	}
 	broken, err := enrichDiscoveredAgentWithRemote(AgentConfig{Name: "Claude Code", ConfigPath: configPath}, nil)
@@ -4350,4 +4356,17 @@ func TestOpenClawAdapterValidateManagedConfig(t *testing.T) {
 		t.Fatalf("adding a direct server should not invalidate the managed route: %v", failed)
 	}
 
+}
+
+func TestGovernanceClaudeSettingsOmitMCPToken(t *testing.T) {
+	home := testenv.SetTempHome(t)
+	agent := AgentConfig{Name: "Claude Code", ConfigPath: filepath.Join(home, ".claude", "settings.json")}
+	mustWriteRecoveryFile(t, agent.ConfigPath, `{"servers":{"preloop":{"url":"https://example.com/mcp/v1"}}}`)
+	plan, err := buildMCPEnrollmentPlan(agent, "https://example.com", "synthetic-token", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lookupValue(plan.ManagedDocument, "servers", "preloop") != nil {
+		t.Error("settings contain a duplicate MCP entry")
+	}
 }

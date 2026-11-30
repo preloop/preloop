@@ -79,7 +79,7 @@ _DEFAULT_EXPLANATIONS = {
     ),
     SOURCE_UNKNOWN_TOOLS_DEFAULT: (
         "No access rule matched. The account default requires approval "
-        "for unlisted MCP tools."
+        "for this MCP call."
     ),
     SOURCE_TOOL_DEFAULT_WORKFLOW: (
         "No access rule matched. This tool is configured to require approval "
@@ -91,7 +91,7 @@ _DEFAULT_EXPLANATIONS = {
     ),
     SOURCE_AGENT_PERMISSION_HOOK: (
         "The agent's own permission hook escalated this call for human "
-        "approval. No Preloop access rule was evaluated for it."
+        "approval. No Preloop access rule matched this call."
     ),
     SOURCE_MODEL_IO_RULE: (
         "A model request or response content policy required approval."
@@ -105,7 +105,7 @@ _DEFAULT_EXPLANATIONS = {
 #: Label of last resort when a rule has neither description nor expression.
 _GENERIC_LABELS = {
     SOURCE_TOOL_REGISTRY: "First-seen MCP tool",
-    SOURCE_UNKNOWN_TOOLS_DEFAULT: "Unlisted MCP tool",
+    SOURCE_UNKNOWN_TOOLS_DEFAULT: "Unmatched MCP call",
     SOURCE_TOOL_ACCESS_RULE: "Access rule",
     SOURCE_SUBJECT_SCOPED_RULE: "Scoped governance rule",
     SOURCE_TOOL_DEFAULT_WORKFLOW: "Tool default policy",
