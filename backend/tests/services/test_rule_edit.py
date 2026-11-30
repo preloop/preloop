@@ -194,6 +194,7 @@ class TestFiftyDollarSentence:
             "a 5.00 refund": "allow",
             "an 80.00 refund": "require_approval",
             "a live-mode write": "require_approval",
+            "a 5.00 live-mode refund": "require_approval",
             "a read": "allow",
         }
 
@@ -533,7 +534,38 @@ class TestReviewFindings:
             ToolCondition(expression="true", action="allow"),
             ToolCondition(expression=CANCEL, action="deny"),
         ]
-        with pytest.raises(RuleEditError, match="ahead of the block"):
+        with pytest.raises(RuleEditError, match="ahead of the stricter rule"):
+            check_unrelated_kept(current, broken, scope)
+
+    def test_allow_for_small_refunds_never_skips_the_live_mode_approval(
+        self,
+    ) -> None:
+        """A 5.00 live-mode refund still waits: the allow goes after LIVE."""
+        explicit = answer(
+            [rule(OVER_50), rule(REFUNDS, "allow")],
+            {"a 5.00 refund": "allow", "an 80.00 refund": "require_approval"},
+        )
+        result, _ = generate(FIFTY, [explicit])
+        assert conditions(result, "stripe_api_write") == [
+            (LIVE, "require_approval"),
+            (OVER_50, "require_approval"),
+            (REFUNDS, "allow"),
+        ]
+        assert outcomes(result)["a 5.00 live-mode refund"] == "require_approval"
+
+    def test_difference_check_rejects_a_rule_ahead_of_a_stricter_kept_rule(
+        self,
+    ) -> None:
+        current = starter_policy()
+        scope = edit_scope(FIFTY, current, stripe_inventory())
+        assert scope is not None
+        broken = current.model_copy(deep=True)
+        broken.tools[0].conditions = [  # type: ignore[index]
+            ToolCondition(expression=OVER_50, action="require_approval"),
+            ToolCondition(expression=REFUNDS, action="allow"),
+            ToolCondition(expression=LIVE, action="require_approval"),
+        ]
+        with pytest.raises(RuleEditError, match="stricter rule"):
             check_unrelated_kept(current, broken, scope)
 
     @pytest.mark.parametrize(

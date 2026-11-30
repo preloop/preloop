@@ -86,6 +86,9 @@ servers:
       - label: a live-mode write
         tool: stripe_api_write
         args: {stripe_api_operation_id: PostCustomers, livemode: true, parameters: {email: jane@example.com}}
+      - label: a 5.00 live-mode refund
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostRefunds, livemode: true, parameters: {amount: 500}}
       - label: a read
         tool: stripe_api_read
         args: {stripe_api_operation_id: GetCustomers, livemode: false, parameters: {limit: 3}}

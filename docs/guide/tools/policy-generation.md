@@ -106,7 +106,7 @@ preloop agents starter-policy github --apply --dry-run # validate only
 5. Read **What this will do**: each change in one sentence, such as
    "Changes: refunds up to 50.00 no longer need approval.", and
    **Checked against**: what a 5.00 refund, an 80.00 refund, a live-mode
-   write and a read would do under the proposed rules, evaluated before the
+   write, a 5.00 live-mode refund and a read would do under the proposed rules, evaluated before the
    preview is shown. "Everything else: unchanged." appears only when a
    comparison with the current rules confirmed it. The exact rule and the
    YAML are under **Exact rule and YAML** (**Download** saves the file)
@@ -240,7 +240,8 @@ A proposal that names an unknown server, tool or argument returns `422`:
    the same thing as an unrelated rule is dropped and the unrelated rule
    kept. A new rule that replaces nothing goes where it keeps its meaning
    under first-match-wins: a block first, an approval before the first rule
-   that lets calls run, a rule that lets calls run last.
+   that lets calls run, a rule that lets calls run last. A replacement never
+   goes ahead of a kept rule that is stricter than it.
 4. **Example calls**: The model also says what the catalog's example calls
    should do under its rules. The server evaluates them with the policy
    evaluator; an example the request is not about must come out as before.

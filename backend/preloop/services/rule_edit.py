@@ -67,6 +67,9 @@ OUTCOME_WORDS = {
 
 ToolKey = Tuple[str, str]
 
+#: How strict an action is; a rule may not shadow a stricter kept rule.
+_STRICTNESS = {"allow": 0, "require_approval": 1, "deny": 2}
+
 
 class RuleEditError(Exception):
     """A proposal that cannot be shown as a minimal edit."""
@@ -452,16 +455,18 @@ def assemble(
         removed = [c for i, c in enumerate(old) if i in concerned]
         if concerned:
             position = min(concerned)
-            # First match wins: a new rule that lets calls through or asks
-            # for approval must not get ahead of a block that stays.
-            if any(_action(n) != "deny" for n in new):
-                kept_denies = [
+            # First match wins: a new rule must not get ahead of a kept rule
+            # that is stricter than it (a block, or an approval when the new
+            # rule lets calls run), or it would shadow that rule.
+            if new:
+                weakest = min(_STRICTNESS[_action(n)] for n in new)
+                stricter = [
                     i
                     for i, c in enumerate(old)
-                    if i not in concerned and _action(c) == "deny"
+                    if i not in concerned and _STRICTNESS[_action(c)] > weakest
                 ]
-                if kept_denies:
-                    position = max(position, max(kept_denies) + 1)
+                if stricter:
+                    position = max(position, max(stricter) + 1)
             before = [
                 c for i, c in enumerate(old) if i < position and i not in concerned
             ]
@@ -531,22 +536,19 @@ def check_unrelated_kept(
                 raise RuleEditError(f"The proposal changed {tool.name}.")
             continue
         wanted = [c for i, c in enumerate(tool.conditions or []) if i not in concerned]
-        kept_blocks = [c for c in wanted if _action(c) == "deny"]
-        if kept_blocks:
-            after_rules = list(new_tool.conditions or [])
-            last_block = max(
-                (
-                    index
-                    for index, c in enumerate(after_rules)
-                    if any(_same_rule(c, b) for b in kept_blocks)
-                ),
-                default=-1,
-            )
-            for c in after_rules[: max(last_block, 0)]:
-                if _action(c) != "deny" and not any(_same_rule(c, w) for w in wanted):
+        # Precedence, not only presence: no new rule may come before a kept
+        # rule that is stricter than it.
+        after_rules = list(new_tool.conditions or [])
+        for index, c in enumerate(after_rules):
+            if any(_same_rule(c, w) for w in wanted):
+                continue
+            for later in after_rules[index + 1 :]:
+                if any(_same_rule(later, w) for w in wanted) and (
+                    _STRICTNESS[_action(later)] > _STRICTNESS[_action(c)]
+                ):
                     raise RuleEditError(
-                        f"A new rule on {tool.name} would get ahead of the block "
-                        f"`{kept_blocks[-1].expression}`."
+                        f"A new rule on {tool.name} would get ahead of the "
+                        f"stricter rule `{later.expression}`."
                     )
         position = 0
         remaining = list(new_tool.conditions or [])
