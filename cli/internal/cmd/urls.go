@@ -3,9 +3,11 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/config"
+	"github.com/preloop/preloop/cli/internal/version"
 )
 
 func resolveConfiguredAPIURL() (string, error) {
@@ -26,4 +28,21 @@ const troubleshootingDocsURL = "https://docs.preloop.ai/troubleshooting/"
 // once per command run; it must not be attached to every individual error.
 func printTroubleshootingFooter(w io.Writer) {
 	fmt.Fprintf(w, "Troubleshooting guide: %s\n", troubleshootingDocsURL) //nolint:errcheck
+}
+
+func checkInstanceCompatibility(origin string) error {
+	info, err := version.InstanceInfo(origin)
+	if err != nil {
+		// Offline discovery and older instances without /version still work.
+		return nil
+	}
+	if info.Accepts(version.Version) {
+		return nil
+	}
+	installer := strings.TrimRight(origin, "/") + "/install/cli"
+	command := "curl -fsSL " + shellQuoteArg(installer) + " | sh"
+	if runtime.GOOS == "windows" {
+		command = "irm '" + strings.ReplaceAll(installer+".ps1", "'", "''") + "' | iex"
+	}
+	return fmt.Errorf("CLI %s is outside this instance's supported range (%s to %s), so run %s", version.Version, info.MinClientVersion, info.MaxClientVersion, command)
 }

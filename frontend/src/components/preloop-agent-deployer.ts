@@ -1,3 +1,4 @@
+import { cliInstallCommand } from '../utils/cli-install';
 import { REST_API_PREFIX } from '../api-path';
 import { randomUuid } from '../utils/random-uuid';
 import { getBrandConfig } from '../brand-config';
@@ -232,9 +233,7 @@ export class PreloopAgentDeployer extends LitElement {
   }
 
   private preloopCliInstallCommand(): string {
-    return window.location.hostname === 'preloop.ai'
-      ? 'curl -fsSL https://preloop.ai/install/cli | sh'
-      : `export PRELOOP_URL=${window.location.origin} && curl -fsSL https://preloop.ai/install/cli | sh`;
+    return cliInstallCommand();
   }
 
   private preloopLoginCommand(): string {

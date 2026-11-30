@@ -93,10 +93,30 @@ var VersionCheckURL = defaultVersionCheckOrigin + LegacyVersionPath
 
 // VersionInfo represents the response from the version check endpoint.
 type VersionInfo struct {
-	LatestVersion string `json:"latest_version"`
-	MinVersion    string `json:"min_version"`
-	DownloadURL   string `json:"download_url"`
-	ReleaseNotes  string `json:"release_notes"`
+	MinClientVersion string `json:"min_client_version"`
+	MaxClientVersion string `json:"max_client_version"`
+	LatestVersion    string `json:"latest_version"`
+	MinVersion       string `json:"min_version"`
+	DownloadURL      string `json:"download_url"`
+	ReleaseNotes     string `json:"release_notes"`
+}
+
+// Accepts reports whether the version satisfies the bounds the instance supplies.
+// Older servers may omit either bound.
+func (info VersionInfo) Accepts(candidate string) bool {
+	if info.MinClientVersion != "" && NormalizeVersion(candidate) != NormalizeVersion(info.MinClientVersion) {
+		cmp, ok := CompareVersions(candidate, info.MinClientVersion)
+		if !ok || cmp < 0 {
+			return false
+		}
+	}
+	if info.MaxClientVersion != "" && NormalizeVersion(candidate) != NormalizeVersion(info.MaxClientVersion) {
+		cmp, ok := CompareVersions(candidate, info.MaxClientVersion)
+		if !ok || cmp > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // CheckForUpdate checks for a new version if a day has passed since the last
@@ -107,7 +127,7 @@ type VersionInfo struct {
 // no check-in POST happens at all; update notifications are suppressed as a
 // consequence, since they are derived from the check-in response. Scripted
 // and test runs must leave zero footprint in adoption data.
-func CheckForUpdate() error {
+func CheckForUpdate(urlOverride string) error {
 	if telemetry.Disabled() {
 		return nil
 	}
@@ -137,7 +157,13 @@ func CheckForUpdate() error {
 	}
 
 	if UpdateAvailable(Version, info.LatestVersion) {
-		displayUpdatePrompt(info)
+		offer, err := instanceReleaseInfo(urlOverride, nil)
+		if err != nil {
+			return err
+		}
+		if UpdateAvailable(Version, offer.LatestVersion) {
+			displayUpdatePrompt(offer)
+		}
 	}
 
 	return nil
@@ -303,7 +329,7 @@ func fetchVersionInfo(clientID string, firstRun bool) (*VersionInfo, error) {
 
 	// Older servers don't know the rich endpoint yet.
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-		return fetchReleaseInfo(client, nil)
+		return fetchReleaseInfo(client, VersionCheckOrigin, nil)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("version check returned status %d", resp.StatusCode)
@@ -336,13 +362,15 @@ func decodeReleaseInfo(resp *http.Response, allowPre bool) (*VersionInfo, error)
 }
 
 // fetchReleaseInfo reads the CLI release contract from the public GET endpoint.
-func fetchReleaseInfo(client *http.Client, selection url.Values) (*VersionInfo, error) {
-	req, err := http.NewRequest(http.MethodGet, VersionCheckOrigin+LegacyVersionPath, nil)
+func fetchReleaseInfo(client *http.Client, origin string, selection url.Values) (*VersionInfo, error) {
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(origin, "/")+LegacyVersionPath, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build version check request: %w", err)
 	}
 	req.URL.RawQuery = selection.Encode()
-	SetClientIdentityHeaders(req.Header)
+	if !telemetry.Disabled() {
+		SetClientIdentityHeaders(req.Header)
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -354,13 +382,30 @@ func fetchReleaseInfo(client *http.Client, selection url.Values) (*VersionInfo, 
 		return nil, fmt.Errorf("version check returned status %d", resp.StatusCode)
 	}
 
-	return decodeReleaseInfo(resp, selection.Get("pre") == "true" || selection.Get("version") != "")
+	info, err := decodeReleaseInfo(resp, selection.Get("pre") == "true" || selection.Get("version") != "")
+	if err == nil && !info.Accepts(info.LatestVersion) {
+		info.LatestVersion = ""
+	}
+	return info, err
+}
+
+// InstanceInfo gets the public compatibility contract without a tracker check-in.
+func InstanceInfo(origin string) (*VersionInfo, error) {
+	return fetchReleaseInfo(&http.Client{Timeout: 5 * time.Second}, origin, nil)
+}
+
+func instanceReleaseInfo(urlOverride string, selection url.Values) (*VersionInfo, error) {
+	cfg, err := config.Resolve("", urlOverride)
+	if err != nil {
+		return nil, err
+	}
+	return fetchReleaseInfo(&http.Client{Timeout: 5 * time.Second}, cfg.APIURL, selection)
 }
 
 // ForceCheck forces a version check regardless of the last check time.
 // Even a forced check respects the telemetry opt-out: the check-in POST is
 // the telemetry, so there is no way to check without emitting it.
-func ForceCheck(pre bool, pinned string) (*VersionInfo, error) {
+func ForceCheck(pre bool, pinned, urlOverride string) (*VersionInfo, error) {
 	if telemetry.Disabled() {
 		return nil, fmt.Errorf(
 			"update check skipped: telemetry disabled via %s",
@@ -377,7 +422,7 @@ func ForceCheck(pre bool, pinned string) (*VersionInfo, error) {
 		if pinned != "" {
 			query.Set("version", pinned)
 		}
-		info, err := fetchReleaseInfo(&http.Client{Timeout: 5 * time.Second}, query)
+		info, err := instanceReleaseInfo(urlOverride, query)
 		if err == nil && pinned != "" && NormalizeVersion(info.LatestVersion) != NormalizeVersion(pinned) {
 			return nil, fmt.Errorf("no published CLI release with assets for %q", pinned)
 		}
@@ -391,15 +436,9 @@ func ForceCheck(pre bool, pinned string) (*VersionInfo, error) {
 		clientID = ""
 		firstRun = false
 	}
-	info, err := fetchVersionInfo(clientID, firstRun)
-	if err != nil {
-		return nil, err
+	if _, err := fetchVersionInfo(clientID, firstRun); err == nil {
+		_ = updateLastCheckTime()
 	}
 
-	if err := updateLastCheckTime(); err != nil {
-		// Non-fatal
-		_ = err
-	}
-
-	return info, nil
+	return instanceReleaseInfo(urlOverride, nil)
 }
