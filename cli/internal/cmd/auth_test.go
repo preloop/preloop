@@ -240,6 +240,7 @@ func TestRunAuthStatusPrintsUnderlyingError(t *testing.T) {
 }
 
 func snapshotLoginFlags() func() {
+	originalFlagURL := FlagURL
 	originalLoginToken := loginToken
 	originalLoginHeadless := loginHeadless
 	originalLoginLoopback := loginLoopback
@@ -249,6 +250,7 @@ func snapshotLoginFlags() func() {
 	originalLogoutAll := logoutAll
 
 	return func() {
+		FlagURL = originalFlagURL
 		loginToken = originalLoginToken
 		loginHeadless = originalLoginHeadless
 		loginLoopback = originalLoginLoopback

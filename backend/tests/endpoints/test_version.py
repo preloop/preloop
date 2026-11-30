@@ -109,12 +109,13 @@ class TestVersionEndpoint:
         # databases carry real check rows that flip latest_version).
         monkeypatch.setattr(version_module, "get_local_update_status", lambda: {})
 
+        monkeypatch.setenv("PRELOOP_URL", "https://preloop.example.com")
         response = client.get("/api/v1/version")
         assert response.status_code == 200
         data = response.json()
         assert data["latest_version"] == "1.0.2"
         assert data["min_version"] == data["min_client_version"]
-        assert data["download_url"].startswith("https://")
+        assert data["download_url"] == "https://preloop.example.com/install/cli"
 
     def test_cli_user_agent_logs_cli_activity(
         self, client: TestClient, test_user, monkeypatch
@@ -370,7 +371,10 @@ def legacy_catalog(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(httpx.AsyncClient, "get", get)
     monkeypatch.setattr(cli_releases, "_expires_at", 0)
     monkeypatch.setattr(cli_releases, "_catalog", ())
+    # The instance can be ahead of the newest published compatible CLI.
     monkeypatch.setattr(version, "SERVER_VERSION", "2.0.0-rc.1")
+    monkeypatch.setattr(cli_releases, "MIN_CLIENT_VERSION", "1.1.0-rc.1")
+    monkeypatch.setattr(cli_releases, "MAX_CLIENT_VERSION", "1.1.0-rc.5")
     monkeypatch.setattr(
         version, "cli_release_version", cli_releases.cli_release_version
     )
@@ -409,8 +413,8 @@ def test_legacy_tracker_selects_cli_offer(
     ("query", "expected"),
     [
         ("", "1.1.0-rc.5"),
-        ("?pre=true", "1.2.0b2"),
-        ("?version=v1.2.0b2", "1.2.0b2"),
+        ("?pre=true", "1.1.0-rc.5"),
+        ("?version=v1.2.0b2", ""),
         ("?version=2.0.0-rc.1", ""),
     ],
 )

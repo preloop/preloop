@@ -5,10 +5,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import re
+import sys
 import subprocess
 from pathlib import Path
 
+
+# Release jobs run this standalone, before installing the backend package.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from preloop.installer import RELEASE_VERSION, render_installer  # noqa: E402
 
 CHECKSUMS = "SHA256SUMS"
 
@@ -20,24 +24,12 @@ def stage_installers(source: Path, directory: Path, version: str) -> None:
     Without a pinned default, that script would still install latest stable.
     Explicit PRELOOP_VERSION overrides remain available.
     """
-    if not re.fullmatch(
-        r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version
-    ):
+    if not RELEASE_VERSION.fullmatch(version):
         raise ValueError("Installer version must be semantic versioning")
     for name in ("install-cli.sh", "install-oss.sh", "install-cli.ps1"):
         content = (source / name).read_text(encoding="utf-8")
-        if name.endswith(".sh"):
-            marker = 'PRELOOP_DEFAULT_VERSION="${PRELOOP_DEFAULT_VERSION:-}"'
-            replacement = (
-                'PRELOOP_DEFAULT_VERSION="${PRELOOP_DEFAULT_VERSION:-' + version + '}"'
-            )
-        else:
-            marker = "{ Get-LatestPreloopVersion -Repo $repo } else"
-            replacement = "{ '" + version + "' } else"
-        if content.count(marker) != 1:
-            raise ValueError(f"Expected one version default in {name}")
         (directory / name).write_text(
-            content.replace(marker, replacement), encoding="utf-8"
+            render_installer(name, content, version), encoding="utf-8"
         )
 
 

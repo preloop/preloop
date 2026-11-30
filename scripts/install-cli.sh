@@ -82,7 +82,7 @@ detect_arch() {
 
 resolve_version() {
   if [ -n "$PRELOOP_VERSION" ]; then
-    echo "$PRELOOP_VERSION"
+    echo "${PRELOOP_VERSION#v}"
     return
   fi
 
@@ -170,7 +170,10 @@ trap cleanup EXIT INT TERM
 
 mkdir -p "$BIN_DIR"
 DOWNLOAD_PATH="${TMP_DIR}/preloop${EXT}"
-curl -fsSL "$URL" -o "$DOWNLOAD_PATH"
+if ! curl -fsSL "$URL" -o "$DOWNLOAD_PATH"; then
+  echo "Could not download CLI ${VERSION} for ${OS}/${ARCH}; install a matching local build for an unpublished version." >&2
+  exit 1
+fi
 
 # SHA256SUMS verification is defense in depth. Do not block installation if
 # GitHub's checksum asset is temporarily unavailable or malformed.

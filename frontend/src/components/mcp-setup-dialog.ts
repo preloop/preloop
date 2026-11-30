@@ -1,3 +1,4 @@
+import { cliInstallCommand } from '../utils/cli-install';
 import { LitElement, html, css } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -44,10 +45,7 @@ export class MCPSetupDialog extends LitElement {
               prerequisites: [],
               setup_instructions:
                 'Install the CLI to onboard existing agents or connect them manually.',
-              code:
-                window.location.hostname === 'preloop.ai'
-                  ? 'curl -fsSL https://preloop.ai/install/cli | sh\n\npreloop login\n\npreloop agents discover'
-                  : `curl -fsSL https://preloop.ai/install/cli | sh\n\nexport PRELOOP_URL=${window.location.origin}\npreloop login\n\npreloop agents discover`,
+              code: `${cliInstallCommand()}\n\npreloop login\n\npreloop agents discover`,
             },
           ]}
           defaultTab="cli"

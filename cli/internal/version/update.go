@@ -459,7 +459,7 @@ func downloadReleaseAsset(ctx context.Context, ver, goos, goarch string) ([]byte
 
 func releaseHTTPError(url string, status int, goos, goarch string) error {
 	if status == http.StatusNotFound {
-		return fmt.Errorf("download %s: HTTP 404. Choose a published version with %s and SHA256SUMS at https://github.com/%s/releases, then replace <v> with that version and run:\n  curl -fsSL https://preloop.ai/install/cli | PRELOOP_VERSION=<v> sh", url, ReleaseAssetName(goos, goarch), DefaultReleaseRepo)
+		return fmt.Errorf("download %s: HTTP 404. This release needs %s and SHA256SUMS; use the install command from your connected instance", url, ReleaseAssetName(goos, goarch))
 	}
 	return fmt.Errorf("download %s: HTTP %d", url, status)
 }

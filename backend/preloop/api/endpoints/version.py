@@ -175,13 +175,14 @@ async def get_version_info(
 
     update_status = get_local_update_status()
 
+    public_url = os.getenv("PRELOOP_URL") or str(request.base_url)
     return VersionInfo(
         server_version=SERVER_VERSION,
         min_client_version=MIN_CLIENT_VERSION,
         max_client_version=MAX_CLIENT_VERSION,
         latest_version=await cli_release_version(pre=pre, version=version),
         min_version=MIN_CLIENT_VERSION,
-        download_url="https://preloop.ai/install/cli",
+        download_url=f"{public_url.rstrip('/')}/install/cli",
         update_available=bool(update_status.get("update_available")),
         clients=_client_version_contracts(),
     )

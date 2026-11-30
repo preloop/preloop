@@ -1,3 +1,4 @@
+import { cliInstallCommand } from '../utils/cli-install';
 import type { Edition } from '../api';
 import { LitElement, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
@@ -1002,10 +1003,7 @@ agent.invoke(
   }
 
   private renderCliPathState() {
-    const installCommand =
-      window.location.hostname === 'preloop.ai'
-        ? 'curl -fsSL https://preloop.ai/install/cli | sh'
-        : `export PRELOOP_URL=${window.location.origin} && curl -fsSL https://preloop.ai/install/cli | sh`;
+    const installCommand = cliInstallCommand();
     const loginCommand =
       window.location.hostname === 'preloop.ai'
         ? 'preloop login'

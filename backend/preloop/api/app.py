@@ -1102,6 +1102,12 @@ def _register_control_plane_routes(
     setup_mcp_routes(app)
     logger.info("MCP routes configured with DynamicMCPServer")
 
+    # Both editions serve the instance default, including when the optional
+    # download analytics plugin also registers historical installer redirects.
+    from preloop.api.endpoints import installers
+
+    app.include_router(installers.router)
+
     # Register plugin routes
     # This allows plugins (both builtin and proprietary) to add their own endpoints
     # We do this before adding standard routers to ensure plugins can override if needed
