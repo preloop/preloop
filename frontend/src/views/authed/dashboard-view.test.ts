@@ -2614,6 +2614,40 @@ describe('DashboardView', () => {
       }
     });
 
+    // Protects: with no next steps the first card of each Overview column
+    // starts at the same height. Fails when an empty slot is left in a
+    // stack and takes a flex gap. No claim about spacing below that card.
+    it('lines up Gateway and Usage when there are no next steps', async () => {
+      // The fixture's one open step is skipped, so no card renders.
+      guideResponse!.skipped_steps = { 'grow-second-agent': '1' };
+      await setViewport({ width: 1440, height: 900 });
+      try {
+        const element = await mountLoaded();
+        // The runner loads no Shoelace theme; give the stacks their gap.
+        element.style.setProperty('--sl-spacing-medium', '16px');
+        await settleNextSteps(element);
+        expect(hasNextSteps(element)).to.be.false;
+        const root = element.shadowRoot!;
+        expect(root.querySelector('.slot-next'), 'no empty slot').to.not.exist;
+        const top = (selector: string) =>
+          (root.querySelector(selector) as HTMLElement).getBoundingClientRect()
+            .top;
+        for (const [width, height] of [
+          [1440, 900],
+          [1600, 950],
+        ]) {
+          await setViewport({ width, height });
+          await element.updateComplete;
+          expect(
+            Math.abs(top('.gateway-card') - top('usage-card')),
+            `${width}x${height}`
+          ).to.be.lessThan(1);
+        }
+      } finally {
+        await setViewport({ width: 800, height: 600 });
+      }
+    });
+
     it('reports budget checks as unavailable when the budget read fails', async () => {
       budgetPoliciesFail = true;
       try {
