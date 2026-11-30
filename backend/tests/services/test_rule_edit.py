@@ -635,3 +635,23 @@ class TestReviewFindings:
         )
         with pytest.raises(PolicyGenerationError, match="a live-mode write"):
             generate("refunds need to be blocked", [broad, broad])
+
+
+class TestUnsupportedActions:
+    @pytest.mark.parametrize("action", ["notify", "redact"])
+    def test_an_unsupported_action_is_sent_back_not_a_server_error(
+        self, action: str
+    ) -> None:
+        odd = answer([rule(CANCEL, action)])
+        result, complete = generate(
+            "nobody may cancel subscriptions",
+            [odd, answer([rule(CANCEL, "deny")])],
+        )
+        assert complete.call_count == 2
+        assert (
+            "must be allow, require_approval or deny"
+            in (complete.call_args.args[1][-1]["content"])
+        )
+        assert conditions(result, "stripe_api_write")[0] == (CANCEL, "deny")
+        with pytest.raises(PolicyGenerationError, match="must be allow"):
+            generate("nobody may cancel subscriptions", [odd, odd])

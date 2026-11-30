@@ -284,10 +284,15 @@ def parse_proposal(text: str, scope: EditScope) -> Proposal:
         if not isinstance(item, dict) or not item.get("tool"):
             raise RuleEditError(f"rules[{index}] needs `tool` and `expression`.")
         expression = str(item.get("expression") or "true").strip()
+        action = str(item.get("action", "require_approval"))
+        if action not in _STRICTNESS:
+            raise RuleEditError(
+                f"rules[{index}].action must be allow, require_approval or deny."
+            )
         try:
             condition = ToolCondition(
                 expression=expression,
-                action=item.get("action", "require_approval"),
+                action=action,
                 description=item.get("description"),
             )
         except Exception as exc:
