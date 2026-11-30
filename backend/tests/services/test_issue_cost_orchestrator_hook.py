@@ -3,7 +3,7 @@
 import uuid
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -23,6 +23,10 @@ def _orchestrator() -> Any:
 
 @pytest.fixture
 def quiet_neighbours(monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        "preloop.models.crud.crud_flow_execution.claim_terminal_effects",
+        Mock(side_effect=[True, False]),
+    )
     monkeypatch.setattr(
         "preloop.services.issue_lifecycle_runtime.lifecycle_execution_finished",
         AsyncMock(),
@@ -47,6 +51,7 @@ async def test_terminal_status_records_the_issue_cost_fact(
     )
     orchestrator = _orchestrator()
 
+    await orchestrator._notify_terminal(status="SUCCEEDED")
     await orchestrator._notify_terminal(status="SUCCEEDED")
 
     assert calls == [(orchestrator.db, orchestrator.execution_log.id)]
