@@ -80,8 +80,9 @@ def _failure_reason(error: Exception, stage: str = "") -> str:
         reply = error.smtp_error
         if isinstance(reply, bytes):
             reply = reply.decode("utf-8", errors="replace")
-        if SMTP_PASSWORD:
-            reply = reply.replace(SMTP_PASSWORD, "[redacted]")
+        configured_values = {SMTP_PASSWORD, SMTP_USERNAME, SMTP_FROM} - {""}
+        for value in sorted(configured_values, key=len, reverse=True):
+            reply = reply.replace(value, "[redacted]")
         if detail := " ".join(reply.split())[:500]:
             return detail
     network_failure = isinstance(

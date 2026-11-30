@@ -604,17 +604,29 @@ def test_sso_login_requires_a_configured_connection(
 
 
 @pytest.mark.parametrize(
-    ("flag", "env"),
+    ("flag", "prefix"),
     [
-        ("bitbucket_cloud_oauth", "BITBUCKET_OAUTH_CLIENT_ID"),
-        ("jira_cloud_oauth", "ATLASSIAN_OAUTH_CLIENT_ID"),
+        ("bitbucket_cloud_oauth", "BITBUCKET_OAUTH"),
+        ("jira_cloud_oauth", "ATLASSIAN_OAUTH"),
     ],
 )
-@pytest.mark.parametrize("configured", [False, True])
-def test_atlassian_oauth_advertised_only_with_client_id(
-    monkeypatch: pytest.MonkeyPatch, flag: str, env: str, configured: bool
+@pytest.mark.parametrize(
+    ("client_id", "client_secret", "enabled"),
+    [
+        (" ", "example-client-secret", False),
+        ("example-client-id", " ", False),
+        ("example-client-id", "example-client-secret", True),
+    ],
+)
+def test_atlassian_oauth_advertised_only_with_client_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str,
+    prefix: str,
+    client_id: str,
+    client_secret: str,
+    enabled: bool,
 ) -> None:
-    """The public capability requires configuration as well as a plugin."""
+    """The public capability requires both OAuth credentials and a plugin."""
     from preloop.api.endpoints.features import get_features
 
     manager = MagicMock()
@@ -622,9 +634,10 @@ def test_atlassian_oauth_advertised_only_with_client_id(
         "plugins": [],
         "features": {flag: True},
     }
-    monkeypatch.setenv(env, "example-client-id" if configured else "  ")
+    monkeypatch.setenv(f"{prefix}_CLIENT_ID", client_id)
+    monkeypatch.setenv(f"{prefix}_CLIENT_SECRET", client_secret)
     with patch(
         "preloop.api.endpoints.features.get_plugin_manager", return_value=manager
     ):
         result = get_features(db=MagicMock())
-    assert result["features"][flag] is configured
+    assert result["features"][flag] is enabled

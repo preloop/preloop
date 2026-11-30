@@ -210,3 +210,22 @@ def test_smtp_connection_failures_keep_network_guidance(
     with pytest.raises(EmailError, match="Failed to send email") as caught:
         _send()
     assert "SMTP_HOST" in caught.value.reason
+
+
+def test_smtp_data_reply_redacts_sending_identity(
+    smtp: dict[str, MagicMock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preserve the rejection reason and redact configured SMTP values."""
+    username = "jane"
+    sender = "jane@example.com"
+    monkeypatch.setattr(email, "SMTP_USERNAME", username)
+    monkeypatch.setattr(email, "SMTP_FROM", sender)
+    monkeypatch.setattr(email, "SMTP_PASSWORD", SECRET)
+    _server(smtp["SMTP"]).sendmail.side_effect = smtplib.SMTPDataError(
+        554, f"Sender {sender} is not verified for {username} ({SECRET}).".encode()
+    )
+    with pytest.raises(EmailError) as caught:
+        _send()
+    assert caught.value.reason == (
+        "Sender [redacted] is not verified for [redacted] ([redacted])."
+    )

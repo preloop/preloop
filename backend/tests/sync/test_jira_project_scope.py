@@ -15,7 +15,15 @@ from preloop.sync.trackers.jira import JiraTracker
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("organization_rule", ["INCLUDE", None, "EXCLUDE"])
+@pytest.mark.parametrize(
+    ("organization_rule", "organization_rule_identifier"),
+    [
+        ("INCLUDE", "jira.example.com"),
+        (None, "jira.example.com"),
+        ("EXCLUDE", "jira.example.com"),
+        ("EXCLUDE", "Jira.Example.Com"),
+    ],
+)
 @pytest.mark.parametrize(
     ("inclusions", "exclusions", "expected"),
     [
@@ -35,6 +43,7 @@ async def test_jira_listing_selection_matches_scanner(
     exclusions: list[str],
     expected: list[str],
     organization_rule: str | None,
+    organization_rule_identifier: str,
 ) -> None:
     tracker = models.Tracker(
         name="Jira",
@@ -84,7 +93,7 @@ async def test_jira_listing_selection_matches_scanner(
                 tracker_id=tracker.id,
                 scope_type="ORGANIZATION",
                 rule_type=organization_rule,
-                identifier=org.identifier,
+                identifier=organization_rule_identifier,
             )
         )
     for rule_type, identifiers in [("INCLUDE", inclusions), ("EXCLUDE", exclusions)]:

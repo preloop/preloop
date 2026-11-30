@@ -30,6 +30,7 @@ from preloop.sync.trackers import create_tracker_client
 from preloop.sync.trackers.base import BaseTracker
 from preloop.utils.tracker_scope import (
     jira_scope_site,
+    organization_scope_identifier,
     project_scope_identifiers,
 )
 
@@ -140,27 +141,27 @@ def project_scope_denial(
         scope_rules = crud_tracker_scope_rule.get_by_tracker(
             db, tracker_id=tracker.id, account_id=tracker.account_id
         )
-    org_identifier = organization.identifier
+    org_identifier = organization_scope_identifier(
+        tracker.tracker_type, organization.identifier
+    )
     scope_identifiers = project_scope_identifiers(
         tracker.tracker_type,
         project.identifier,
         jira_key=project.slug if tracker.tracker_type == "jira" else None,
     )
-    org_rules = [rule for rule in scope_rules if rule.scope_type == "ORGANIZATION"]
+    org_rules = {
+        rule.rule_type
+        for rule in scope_rules
+        if rule.scope_type == "ORGANIZATION"
+        and organization_scope_identifier(tracker.tracker_type, rule.identifier)
+        == org_identifier
+    }
     project_rules = [rule for rule in scope_rules if rule.scope_type == "PROJECT"]
     includes = [rule for rule in project_rules if rule.rule_type == "INCLUDE"]
-    if any(
-        rule.rule_type == "EXCLUDE" and rule.identifier == org_identifier
-        for rule in org_rules
-    ):
+    if "EXCLUDE" in org_rules:
         return "Access denied: Organization is explicitly excluded."
-    implied_site = bool(includes) and org_identifier.casefold() == jira_scope_site(
-        tracker
-    )
-    if not implied_site and not any(
-        rule.rule_type == "INCLUDE" and rule.identifier == org_identifier
-        for rule in org_rules
-    ):
+    implied_site = bool(includes) and org_identifier == jira_scope_site(tracker)
+    if not implied_site and "INCLUDE" not in org_rules:
         return "Access denied: Organization is not included in tracker scope."
     if any(
         rule.rule_type == "EXCLUDE" and rule.identifier in scope_identifiers
@@ -546,34 +547,42 @@ def get_accessible_projects(
     )
 
     @cache
-    def tracker_scope(tracker_id: UUID) -> dict[tuple[str, str], set[str]]:
+    def tracker_scope(
+        tracker_id: UUID, tracker_type: str
+    ) -> dict[tuple[str, str], set[str]]:
         """Read and index the scope once per tracker for this request."""
         rules = crud_tracker_scope_rule.get_by_tracker(
             db, tracker_id=str(tracker_id), account_id=current_user.account_id
         )
         indexed: dict[tuple[str, str], set[str]] = {}
         for rule in rules:
-            indexed.setdefault((rule.scope_type, rule.rule_type), set()).add(
-                rule.identifier
+            identifier = (
+                organization_scope_identifier(tracker_type, rule.identifier)
+                if rule.scope_type == "ORGANIZATION"
+                else rule.identifier
             )
+            indexed.setdefault((rule.scope_type, rule.rule_type), set()).add(identifier)
         return indexed
 
     filtered_projects = []
     for project in all_projects:
         organization = project.organization
         tracker = organization.tracker
-        scope = tracker_scope(tracker.id)
+        scope = tracker_scope(tracker.id, tracker.tracker_type)
+        organization_identifier = organization_scope_identifier(
+            tracker.tracker_type, organization.identifier
+        )
         project_includes = scope.get(("PROJECT", "INCLUDE"), set())
         organization_includes = scope.get(("ORGANIZATION", "INCLUDE"), set())
         if tracker.tracker_type == "jira":
-            if organization.identifier in scope.get(("ORGANIZATION", "EXCLUDE"), set()):
+            if organization_identifier in scope.get(("ORGANIZATION", "EXCLUDE"), set()):
                 continue
             implied_site = bool(
                 project_includes
-            ) and organization.identifier.casefold() == jira_scope_site(tracker)
+            ) and organization_identifier == jira_scope_site(tracker)
         else:
             implied_site = False
-        if not implied_site and organization.identifier not in organization_includes:
+        if not implied_site and organization_identifier not in organization_includes:
             continue
         identities = project_scope_identifiers(
             tracker.tracker_type, project.identifier, jira_key=project.slug

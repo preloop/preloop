@@ -5,6 +5,11 @@ from urllib.parse import urlsplit
 from preloop.models import models
 
 
+def organization_scope_identifier(tracker_type: str, identifier: str) -> str:
+    """Normalize Jira site hostnames for scope comparisons."""
+    return identifier.casefold() if tracker_type == "jira" else identifier
+
+
 def project_scope_identifiers(
     tracker_type: str, identifier: str, *, jira_key: str | None = None
 ) -> set[str]:

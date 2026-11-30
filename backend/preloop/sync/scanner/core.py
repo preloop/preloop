@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from preloop.utils.tracker_scope import (
     jira_scope_site,
+    organization_scope_identifier,
     project_scope_identifiers,
 )
 
@@ -300,17 +301,20 @@ class TrackerClient:
         self, identifier: str, rules: List[TrackerScopeRule]
     ) -> bool:
         """A project inclusion also selects the Jira tracker's single site."""
+        site = organization_scope_identifier(self.tracker_type, identifier)
         site_rules = {
             rule.rule_type
             for rule in rules
-            if rule.scope_type == "ORGANIZATION" and rule.identifier == identifier
+            if rule.scope_type == "ORGANIZATION"
+            and organization_scope_identifier(self.tracker_type, rule.identifier)
+            == site
         }
         if self.tracker_type != "jira":
             return "INCLUDE" in site_rules
         return "EXCLUDE" not in site_rules and (
             "INCLUDE" in site_rules
             or (
-                identifier.casefold() == jira_scope_site(self.tracker)
+                site == jira_scope_site(self.tracker)
                 and any(
                     rule.scope_type == "PROJECT" and rule.rule_type == "INCLUDE"
                     for rule in rules

@@ -73,11 +73,14 @@ def get_features(db: Session = Depends(get_db_session)) -> Dict[str, Any]:
 
     # Installed plugins may declare OAuth support before the operator configures
     # an Atlassian app. The console uses these flags to show the consent buttons.
-    for flag, client_id_env in (
-        ("bitbucket_cloud_oauth", "BITBUCKET_OAUTH_CLIENT_ID"),
-        ("jira_cloud_oauth", "ATLASSIAN_OAUTH_CLIENT_ID"),
+    for flag, env_prefix in (
+        ("bitbucket_cloud_oauth", "BITBUCKET_OAUTH"),
+        ("jira_cloud_oauth", "ATLASSIAN_OAUTH"),
     ):
-        if flag in result["features"] and not os.getenv(client_id_env, "").strip():
+        if flag in result["features"] and not all(
+            os.getenv(f"{env_prefix}_{field}", "").strip()
+            for field in ("CLIENT_ID", "CLIENT_SECRET")
+        ):
             result["features"][flag] = False
 
     # Registration state comes from the SAME computed rule /register
