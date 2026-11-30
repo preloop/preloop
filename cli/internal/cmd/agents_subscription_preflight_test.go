@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +25,7 @@ func TestExpiredClaudeSubscriptionStopsBeforeEnrollment(t *testing.T) {
 	writePreflightFixture(t, path, `{}`)
 	writePreflightFixture(t, filepath.Join(home, ".claude", ".credentials.json"), `{"claudeAiOauth":{"accessToken":"sk-ant-oat01-synthetic","refreshToken":"synthetic","expiresAt":1700000000000}}`)
 	state, detail := detectClaudeCodeAuthState()
-	if state == agentAuthStateReady || !strings.Contains(detail, "claude auth login --claudeai") {
+	if state == agentAuthStateReady || !strings.Contains(detail, "Open Claude Code once so it refreshes its login") {
 		t.Fatalf("expired login was blessed: %s, %s", state, detail)
 	}
 	writes := 0
@@ -42,7 +44,7 @@ func TestExpiredClaudeSubscriptionStopsBeforeEnrollment(t *testing.T) {
 	}
 	t.Setenv("PRELOOP_URL", server.URL)
 	err = executeManagedEnrollment(AgentConfig{Name: "Claude Code", ConfigPath: path}, managedEnrollmentOptions{Client: client, AutoApprove: true})
-	if err == nil || !strings.Contains(err.Error(), "claude auth login --claudeai") || writes != 0 {
+	if err == nil || !strings.Contains(err.Error(), "Open Claude Code once so it refreshes its login") || writes != 0 {
 		t.Fatalf("expected local rejection before mutations; writes=%d err=%v", writes, err)
 	}
 	data, err := os.ReadFile(path)
@@ -305,5 +307,70 @@ func TestSubscriptionValidationDistinguishesTerminalAndTransientRefresh(t *testi
 		if strings.Contains(out.String(), "agents reconnect") {
 			t.Fatal(out.String())
 		}
+	}
+}
+
+func TestClaudeSubscriptionStoreSelection(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only macOS uses the Claude Keychain")
+	}
+	for _, tc := range []struct {
+		name           string
+		file, keychain time.Duration
+		want           string
+		refreshNeeded  bool
+	}{
+		{"stale file and valid Keychain", -time.Hour, time.Hour, claudeOAuthSourceKeychain, false},
+		{"valid file and no Keychain", time.Hour, 0, claudeOAuthSourceFile, false},
+		{"both valid, file expires later", 2 * time.Hour, time.Hour, claudeOAuthSourceFile, false},
+		{"both expired with refresh token", -2 * time.Hour, -time.Hour, claudeOAuthSourceKeychain, true},
+		{"neither present", 0, 0, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := setPreflightTestEnv(t)
+			dir := filepath.Join(home, "custom-claude")
+			t.Setenv("CLAUDE_CONFIG_DIR", dir)
+			path := filepath.Join(dir, "settings.json")
+			writePreflightFixture(t, path, `{}`)
+			now := time.Now()
+			blob := func(offset time.Duration) string {
+				if offset == 0 {
+					return ""
+				}
+				return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-synthetic","refreshToken":"synthetic","expiresAt":%d}}`, now.Add(offset).UnixMilli())
+			}
+			if tc.file != 0 {
+				writePreflightFixture(t, filepath.Join(dir, ".credentials.json"), blob(tc.file))
+			}
+			writePreflightFixture(t, filepath.Join(dir, "keychain.json"), blob(tc.keychain))
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			shim := filepath.Join(dir, "security")
+			if err := os.WriteFile(shim, []byte("#!/bin/sh\ncat "+filepath.Join(dir, "keychain.json")+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			credential, _ := resolveClaudeOAuthCredential()
+			if credential == nil && tc.want != "" || credential != nil && credential.Source != tc.want {
+				t.Fatal("the resolver selected the wrong login store")
+			}
+			state, detail := detectClaudeCodeAuthState()
+			err := preflightClaudeSubscriptionLogin(AgentConfig{Name: "Claude Code", ConfigPath: path}, managedEnrollmentOptions{}, nil)
+			switch {
+			case tc.refreshNeeded:
+				instruction := "Open Claude Code once so it refreshes its login, then rerun"
+				if state != agentAuthStateUnknown || !strings.Contains(detail, instruction) ||
+					err == nil || !strings.Contains(err.Error(), instruction) || !strings.Contains(err.Error(), "Keychain") {
+					t.Fatalf("expected refresh guidance for Keychain, got %s, %s, %v", state, detail, err)
+				}
+			case tc.want == "":
+				if state != agentAuthStateNotLoggedIn || err != nil {
+					t.Fatalf("expected no login, got %s, %s, %v", state, detail, err)
+				}
+			default:
+				if state != agentAuthStateReady || err != nil {
+					t.Fatalf("expected usable login, got %s, %s, %v", state, detail, err)
+				}
+			}
+		})
 	}
 }

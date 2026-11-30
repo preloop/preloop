@@ -2568,6 +2568,9 @@ func resolveClaudeAuthToken(document map[string]interface{}) (string, string) {
 	if token, note := resolveClaudeManagedAPIKey(); token != "" {
 		return token, note
 	}
+	if credential, note := resolveClaudeOAuthCredential(); credential != nil {
+		return credential.AccessToken, note
+	}
 	if token, note := resolveClaudeCredentialFileToken(); token != "" {
 		return token, note
 	}
@@ -2726,15 +2729,48 @@ func printClaudeCodeOAuthOffboardNote(writer io.Writer) {
 }
 
 func resolveClaudeOAuthCredential() (*claudeOAuthCredential, string) {
-	if credential, note := resolveClaudeCredentialFileOAuthCredential(); credential != nil {
-		return credential, note
+	file, fileNote := resolveClaudeCredentialFileOAuthCredential()
+	if runtime.GOOS != "darwin" {
+		return file, fileNote
 	}
-	if runtime.GOOS == "darwin" {
-		if credential, note := resolveClaudeKeychainOAuthCredential(); credential != nil {
-			return credential, note
+	keychain, keychainNote := resolveClaudeKeychainOAuthCredential()
+	if keychain == nil {
+		return file, fileNote
+	}
+	if file == nil {
+		return keychain, keychainNote
+	}
+	now := time.Now().UnixMilli()
+	fileReady, keychainReady := file.ready(now), keychain.ready(now)
+	if fileReady != keychainReady {
+		if keychainReady {
+			return keychain, keychainNote
 		}
+		return file, fileNote
 	}
-	return nil, ""
+	if !fileReady && (file.RefreshToken == "") != (keychain.RefreshToken == "") {
+		if keychain.RefreshToken != "" {
+			return keychain, keychainNote
+		}
+		return file, fileNote
+	}
+	if oauthPayloadEpochMillis(keychain.ExpiresAtMS) > oauthPayloadEpochMillis(file.ExpiresAtMS) {
+		return keychain, keychainNote
+	}
+	return file, fileNote
+}
+
+func (c *claudeOAuthCredential) ready(now int64) bool {
+	expires := oauthPayloadEpochMillis(c.ExpiresAtMS)
+	return expires > now || (expires == 0 && c.RefreshToken == "")
+}
+
+func (c *claudeOAuthCredential) repairAdvice() string {
+	store := claudeLoginSourceDescription(c.Source)
+	if c.RefreshToken != "" {
+		return "Open Claude Code once so it refreshes its login, then rerun. Checked " + store + "."
+	}
+	return "Claude's access token expired. Run `claude auth login --claudeai`, then rerun. Checked " + store + "."
 }
 
 func resolveClaudeCredentialFileOAuthCredential() (*claudeOAuthCredential, string) {

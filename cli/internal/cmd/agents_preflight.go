@@ -88,7 +88,7 @@ func defaultCodexKeychainPresenceProbe() bool {
 
 // detectAgentAuthState inspects the agent's on-disk auth artifacts and
 // returns its auth state plus a short human-readable detail. The checks are
-// intentionally cheap (stat/read of small local files, metadata-only keychain
+// intentionally cheap (stat/read of small local files, keychain
 // lookups) so they can run for every agent during discovery.
 //
 // Detection matrix:
@@ -143,18 +143,21 @@ func detectClaudeCodeAuthState() (agentAuthState, string) {
 	if resolveClaudePrimaryAPIKey() != "" {
 		return agentAuthStateReady, "API key configured in ~/.claude.json"
 	}
-	credentialsPath := filepath.Join(claudeConfigHome(), ".credentials.json")
-	if data, readErr := os.ReadFile(credentialsPath); readErr == nil {
-		if credential := parseClaudeOAuthCredentialBlob(string(data), 0); credential != nil {
-			if credential.ExpiresAtMS > 0 && oauthPayloadEpochMillis(credential.ExpiresAtMS) <= time.Now().UnixMilli() {
-				return agentAuthStateNotLoggedIn, claudeSubscriptionLoginRepair
-			}
-			if credential.RefreshToken != "" && credential.ExpiresAtMS == 0 {
-				return agentAuthStateUnknown, "subscription expiry is unknown; " + claudeSubscriptionLoginRepair
-			}
+	if claudeEnvOAuthToken(nil) != "" {
+		return agentAuthStateReady, claudeOAuthTokenEnvName + " is set"
+	}
+	if credential, _ := resolveClaudeOAuthCredential(); credential != nil {
+		if credential.ready(time.Now().UnixMilli()) {
+			return agentAuthStateReady, "login found in " + claudeLoginSourceDescription(credential.Source)
 		}
+		if credential.RefreshToken != "" {
+			return agentAuthStateUnknown, credential.repairAdvice()
+		}
+		return agentAuthStateNotLoggedIn, credential.repairAdvice()
+	}
+	if data, readErr := os.ReadFile(claudeCredentialFilePath()); readErr == nil {
 		if extractClaudeTokenFromCredentialBlob(string(data)) != "" {
-			return agentAuthStateReady, "credential file present (~/.claude/.credentials.json)"
+			return agentAuthStateReady, "credential file present"
 		}
 		return agentAuthStateNotLoggedIn, "credential file exists but holds no usable token"
 	}
