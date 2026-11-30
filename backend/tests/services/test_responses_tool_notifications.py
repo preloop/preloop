@@ -186,12 +186,29 @@ def test_mismatched_call_id_with_pending_sibling_still_400s():
     assert "call_b" in caught.value.message
 
 
-def test_output_for_call_answered_in_previous_turn_still_400s():
+def test_delayed_exec_notification_after_wait_merges_into_exec_result() -> None:
+    messages = _normalize(
+        [
+            _custom_call("cell"),
+            _custom_output("cell", ACK),
+            {**_call("wait"), "name": "wait"},
+            _output("wait", "still running"),
+            _custom_output("cell", RESULT, name="exec"),
+        ]
+    )
+    _assert_tool_pairing(messages)
+    assert [(m["tool_call_id"], m["content"]) for m in _tool_messages(messages)] == [
+        ("cell", f"{ACK}\n{RESULT}"),
+        ("wait", "still running"),
+    ]
+
+
+def test_output_for_non_exec_call_answered_in_previous_turn_still_400s() -> None:
     with pytest.raises(ModelGatewayAPIError) as caught:
         _normalize(
             [
                 _user("go"),
-                _custom_call("call_a"),
+                {**_custom_call("call_a"), "name": "apply_patch"},
                 _custom_output("call_a"),
                 _custom_call("call_b"),
                 _custom_output("call_b"),
