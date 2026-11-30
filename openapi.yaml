@@ -10333,15 +10333,15 @@ paths:
         \ clearing an inbox picks the rows first and decides once. Doing\nthat as\
         \ N round trips means N approvals racing for the same expiry window\nand N\
         \ chances for the page to lose track of which ones landed, so the\nconsole\
-        \ sends the whole selection here.\n\nThe batch never fails as a whole: each\
-        \ request is decided on its own and\nreported on its own, so an id that expired\
-        \ while the operator was reading\ncosts that row and nothing else.\n\nArgs:\n\
-        \    decision: The ids to decide, the decision, and an optional comment\n\
-        \    request: HTTP request\n    current_user: Current authenticated user\n\
-        \    db: Async session used for the decisions\n    sync_db: Sync session from\
-        \ the RBAC dependency; used to reconcile\n        security-maintenance items\
-        \ after a successful decision\n\nReturns:\n    One result per requested id,\
-        \ in the order they were sent"
+        \ sends the whole selection here.\n\nCredential authorization covers the entire\
+        \ selection before any vote.\nAfter that check, each request is decided individually\
+        \ and\nreported on its own, so an id that expired while the operator was reading\n\
+        costs that row and nothing else.\n\nArgs:\n    decision: The ids to decide,\
+        \ the decision, and an optional comment\n    request: HTTP request\n    current_user:\
+        \ Current authenticated user\n    db: Async session used for the decisions\n\
+        \    sync_db: Sync session from the RBAC dependency; used to reconcile\n \
+        \       security-maintenance items after a successful decision\n\nReturns:\n\
+        \    One result per requested id, in the order they were sent"
       operationId: decide_requests_batch_api_v1_approval_requests_decide_batch_post
       requestBody:
         content:
@@ -17176,7 +17176,9 @@ paths:
 
         silently substituting a different model. The audit entry names every
 
-        orphaned flow, enabled or not.'
+        orphaned flow, enabled or not. Protected cleanup also checks disabled
+
+        flows and other agents'' model bindings.'
       operationId: delete_ai_model_api_v1_ai_models__model_id__delete
       security:
       - bearerAuth: []
@@ -17199,6 +17201,15 @@ paths:
           title: Force
         description: Delete even though flows select the model. Those flows are marked
           with missing model selections and named in the audit entry.
+      - name: protect_references
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Keep models still selected by saved flows or other agents.
+          default: false
+          title: Protect References
+        description: Keep models still selected by saved flows or other agents.
       responses:
         '204':
           description: Successful Response
@@ -34512,6 +34523,13 @@ components:
       description: How many of the current user's API keys are usable.
     ApiKeyCreate:
       properties:
+        purpose:
+          anyOf:
+          - type: string
+            const: mcp_client
+          - type: 'null'
+          title: Purpose
+          description: Use mcp_client to issue an MCP read/write key.
         name:
           type: string
           maxLength: 100

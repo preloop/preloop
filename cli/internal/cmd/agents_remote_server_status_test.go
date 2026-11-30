@@ -64,3 +64,31 @@ func TestImportedMCPServerWarningDoesNotWarnForHealthyServer(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedMCPImportSkipsPrivateAddresses(t *testing.T) {
+	imports := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			imports++
+			_, _ = w.Write([]byte(`{"status":"active"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	result, err := ensureDiscoveredRemoteServers(api.NewClientWithToken(server.URL, "example"), AgentConfig{
+		MCPServers: map[string]MCPDef{
+			"loopback":     {URL: "http://127.0.0.1:1234/mcp"},
+			"private":      {URL: "http://10.0.0.2/mcp"},
+			"ipv6":         {URL: "http://[::1]/mcp"},
+			"local-domain": {URL: "http://tools.local/mcp"},
+		},
+	}, "https://preloop.ai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imports != 0 || len(result.Skipped) != 4 {
+		t.Fatalf("created %d private servers and skipped %d", imports, len(result.Skipped))
+	}
+}

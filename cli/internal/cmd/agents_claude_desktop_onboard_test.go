@@ -55,7 +55,7 @@ func TestClaudeDesktopDefaultOnboardInstallsDirectRouteOnMac(t *testing.T) {
 	prefsRoot, calls := stubClaudeDesktopDevice(t, "macos")
 	var out strings.Builder
 
-	result := applyClaudeDesktopModelRoute(strings.NewReader("\n"), &out, "https://preloop.example/", false)
+	result := applyClaudeDesktopModelRoute(strings.NewReader("y\n"), &out, "https://preloop.example/", false)
 
 	if result.Outcome != claudeDesktopRouteInstalled || result.Route != claudeDesktopRouteDirect || !result.Routed() {
 		t.Fatalf("unexpected result: %#v", result)
@@ -220,7 +220,7 @@ func TestClaudeDesktopDefaultOnboardPrivilegeFailureStagesWithHint(t *testing.T)
 	claudeDesktopRunPrivileged = func([]string, bool) error { return os.ErrPermission }
 	var out strings.Builder
 
-	result := applyClaudeDesktopModelRoute(strings.NewReader("\n"), &out, "https://preloop.example", false)
+	result := applyClaudeDesktopModelRoute(strings.NewReader("y\n"), &out, "https://preloop.example", false)
 
 	if result.Outcome != claudeDesktopRouteStaged || result.Routed() || result.Path == "" {
 		t.Fatalf("unexpected result: %#v", result)
@@ -347,5 +347,14 @@ func TestSeedClaudeDesktopGatewayCredentialUsesManagedAgentKey(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "claude-desktop.json")); !os.IsNotExist(err) {
 		t.Fatal("no key id must mean no cache entry")
+	}
+}
+
+func TestClaudeDesktopReturnKeepsToolsOnlyWithoutSudo(t *testing.T) {
+	_, calls := stubClaudeDesktopDevice(t, "macos")
+	var out strings.Builder
+	result := applyClaudeDesktopModelRoute(strings.NewReader("\n"), &out, "https://preloop.example", false)
+	if result.Routed() || len(*calls) != 0 || !strings.Contains(out.String(), "Mac password") {
+		t.Fatal("pressing Enter must keep tools only, and the prompt must explain the password")
 	}
 }

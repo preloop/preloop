@@ -266,7 +266,7 @@ func TestAllUsersInventoryCommandOfflineAndReport(t *testing.T) {
 			combined := out.String() + diagnostics.String()
 			if report {
 				combined += string(rec.report)
-				if !reflect.DeepEqual(rec.paths, []string{discoverySaltPath, discoveryReportPath}) {
+				if !reflect.DeepEqual(rec.paths, []string{"/api/v1/version", discoverySaltPath, discoveryReportPath}) {
 					t.Fatalf("unexpected network surface: %v", rec.paths)
 				}
 				var payload discoveryReportRequest

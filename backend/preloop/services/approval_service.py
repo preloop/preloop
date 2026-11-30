@@ -713,6 +713,7 @@ class ApprovalService:
         desktop_view_id: Optional[uuid.UUID] = None,
         desktop_requester_id: Optional[uuid.UUID] = None,
         registry_entry_id: Optional[uuid.UUID] = None,
+        requester_session_digest: str | None = None,
     ) -> ApprovalRequest:
         """Create a new approval request.
 
@@ -740,6 +741,7 @@ class ApprovalService:
                 ``managed_agent_id`` when the caller only had the id, so no
                 surface has to fall back to a generic "AI agent" label.
             api_key_id: API key the caller authenticated with, when known.
+            requester_session_digest: Verified login credential for a session caller.
             standing_bypass_text: Operator-facing reason for a standing
                 bypass. Defaults to the native-approvals-off wording.
             rule_context: Snapshot of the policy rule that required this
@@ -873,7 +875,12 @@ class ApprovalService:
             and await self.db.get(ApprovalRequest, request_id) is None
         ):
             new_id = request_id
+        from preloop.services.dynamic_fastmcp_http import get_current_user_context
+
+        caller = get_current_user_context()
         approval_request = ApprovalRequest(
+            requester_session_digest=requester_session_digest
+            or getattr(caller, "requester_session_digest", None),
             id=new_id,
             account_id=account_id,
             tool_configuration_id=tool_configuration_id,

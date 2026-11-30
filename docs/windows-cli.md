@@ -10,16 +10,17 @@ Docker Desktop, and the current limits of the native binary.
 
 ## Recommended install (PowerShell)
 
-```powershell
-irm https://preloop.ai/install/cli.ps1 | iex
-```
-
-Pin a version:
+Set `PRELOOP_URL` to the URL you use to open your console. For Preloop Cloud,
+use `https://preloop.ai`. For a self-hosted instance, use its own URL.
 
 ```powershell
-$env:PRELOOP_VERSION = '1.2.3'
-irm https://preloop.ai/install/cli.ps1 | iex
+$env:PRELOOP_URL = 'https://preloop.example.com'
+irm "$env:PRELOOP_URL/install/cli.ps1" | iex
 ```
+
+The installer selects a compatible CLI by default. To pin a published release,
+append `?version=1.2.3` to the installer URL. An explicit `PRELOOP_VERSION`
+takes precedence.
 
 The script verifies the downloaded binary against the release's `SHA256SUMS`,
 installs to `%LOCALAPPDATA%\Preloop\bin\preloop.exe`, and adds that directory to
@@ -32,11 +33,12 @@ not change Microsoft Defender settings. A matching checksum establishes that
 the download matches the release manifest; it is not a malware verdict or a
 publisher signature.
 
-If `https://preloop.ai/install/cli.ps1` is not yet deployed on your control
-plane (enterprise installer plugin), fetch the release asset directly:
+If an older instance lacks the installer route, read its supported version
+and fetch the installer from that release.
 
 ```powershell
-irm https://github.com/preloop/preloop/releases/latest/download/install-cli.ps1 | iex
+$version = (irm "$env:PRELOOP_URL/api/v1/version").max_client_version
+irm "https://github.com/preloop/preloop/releases/download/v$version/install-cli.ps1" | iex
 ```
 
 ## Build from source
@@ -62,11 +64,14 @@ enabled when testing either build.
 
 ## Bash installer / Git Bash
 
+Set the same console URL in your Bash shell.
+
 ```sh
-curl -fsSL https://preloop.ai/install/cli | sh
+export PRELOOP_URL='https://preloop.example.com'
+curl -fsSL "$PRELOOP_URL/install/cli" | sh
 ```
 
-works on Windows when `PROCESSOR_ARCHITECTURE` / `PROCESSOR_ARCHITEW6432`
+The Bash installer works on Windows when `PROCESSOR_ARCHITECTURE` / `PROCESSOR_ARCHITEW6432`
 are set (normal). Prefer the PowerShell installer: 32-bit Git Bash reports
 `uname -m` as `i686` even on 64-bit Windows.
 

@@ -38,6 +38,8 @@ def check_owner_consent(
     details: dict[str, Any],
     execution_id: str | None = None,
     managed_agent_id: UUID | None = None,
+    api_key_id: UUID | None = None,
+    requester_session_digest: str | None = None,
     requester_user_id: UUID | str | None = None,
     describe: Optional[
         Callable[[], tuple[Optional[str], Optional[dict[str, Any]]]]
@@ -60,6 +62,8 @@ def check_owner_consent(
         subject_id=subject_id,
         request_key=request_key,
         details=intent,
+        api_key_id=api_key_id,
+        requester_session_digest=requester_session_digest,
         execution_id=execution_id,
         managed_agent_id=managed_agent_id,
         describe=describe,
@@ -130,6 +134,8 @@ async def require_owner_consent(
     request_key: str,
     details: dict[str, Any],
     managed_agent_id: UUID | None = None,
+    api_key_id: UUID | None = None,
+    requester_session_digest: str | None = None,
 ) -> UUID:
     """Require and consume an owner decision before dispatching a new session."""
     try:
@@ -139,6 +145,8 @@ async def require_owner_consent(
                 account_id=account_id,
                 owner_user_id=owner_user_id,
                 requester_user_id=requester_user_id,
+                api_key_id=api_key_id,
+                requester_session_digest=requester_session_digest,
                 subject_id=subject_id,
                 action=action,
                 request_key=request_key,

@@ -334,7 +334,7 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             ip_address=_audit_ip_address(ip_address),
             user_agent=user_agent,
             details=details,
-            timestamp=datetime.now(timezone.utc),
+            timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
         )
 
         db.add(db_obj)

@@ -127,6 +127,13 @@ from preloop.services.flow_runtime_token import (
     create_flow_runtime_token,
     revoke_flow_runtime_tokens,
 )
+from preloop.services.flow_timeout_budget import (  # noqa: F401 (bounds re-exported)
+    FLOW_TIMEOUT_SECONDS_MAX,
+    FLOW_TIMEOUT_SECONDS_MIN,
+    RUNTIME_DEADLINE_GRACE_SECONDS,
+    confirmation_nudge_timeout_seconds,
+    resolve_flow_timeout_seconds,
+)
 from preloop.services.follow_up_filing import (
     FOLLOW_UP_FILING_RESULT_KEY,
     FilingContext,
@@ -637,21 +644,6 @@ If it did not complete, state that plainly: write /workspace/result.json as {{"s
 {quoted_tail}
 --- END OUTPUT TAIL ---"""
 
-
-# Bounds for a per-flow timeout budget. The floor keeps a typo from making a
-# flow unrunnable (a container needs longer than a few seconds just to pull an
-# image and clone), and the ceiling keeps a runaway run from holding a worker
-# slot and an agent Job for more than a day.
-FLOW_TIMEOUT_SECONDS_MIN = 60
-FLOW_TIMEOUT_SECONDS_MAX = 86400
-
-
-#: Extra seconds a Kubernetes agent Job may live past the execution's
-#: deadline (``activeDeadlineSeconds``). The monitor times the run out at the
-#: deadline and stops the Job itself, capturing logs and the result artifact;
-#: the Job deadline is only the backstop for when the monitor cannot (worker
-#: gone, API server unreachable), so it leaves room for that teardown.
-RUNTIME_DEADLINE_GRACE_SECONDS = 300
 
 #: A retry needs at least this much of the deadline left after its backoff
 #: to be worth starting: less than this cannot cover a container start.
@@ -5466,10 +5458,7 @@ class FlowExecutionOrchestrator:
             # would cut a longer nudge short.
             try:
                 if execution_context.get("confirmation_nudge") is True:
-                    nudge_timeout = max(
-                        30,
-                        int(settings.flow_confirmation_nudge_timeout_seconds),
-                    )
+                    nudge_timeout = confirmation_nudge_timeout_seconds()
                     backstop = nudge_timeout + RUNTIME_DEADLINE_GRACE_SECONDS
                 else:
                     run_deadline = self._execution_deadline(
@@ -8892,7 +8881,7 @@ class FlowExecutionOrchestrator:
             return _finish("skipped_no_execution_context")
 
         max_tokens = max(256, int(settings.flow_confirmation_nudge_max_tokens))
-        timeout_seconds = max(30, int(settings.flow_confirmation_nudge_timeout_seconds))
+        timeout_seconds = confirmation_nudge_timeout_seconds()
         log_lines = prior_log_lines or self.execution_logger.get_agent_output_lines()
 
         nudge_context = dict(context)
@@ -9043,34 +9032,8 @@ class FlowExecutionOrchestrator:
         bad number cannot make a flow unrunnable or let one hold a worker
         slot indefinitely.
         """
-        default_seconds = int(settings.flow_execution_max_wait_seconds)
-        default_seconds = max(
-            FLOW_TIMEOUT_SECONDS_MIN,
-            min(FLOW_TIMEOUT_SECONDS_MAX, default_seconds),
-        )
-        configured = getattr(self.flow, "timeout_seconds", None)
-        if configured is None:
-            return self._budget_after_park(
-                TimeoutBudget(seconds=default_seconds, source="default")
-            )
-        try:
-            seconds = int(configured)
-        except (TypeError, ValueError):
-            logger.warning(
-                f"Flow {getattr(self.flow, 'id', None)} has a non-numeric "
-                f"timeout_seconds ({configured!r}); using the default budget"
-            )
-            return self._budget_after_park(
-                TimeoutBudget(seconds=default_seconds, source="default")
-            )
-        clamped = max(FLOW_TIMEOUT_SECONDS_MIN, min(FLOW_TIMEOUT_SECONDS_MAX, seconds))
-        if clamped != seconds:
-            logger.warning(
-                f"Flow {getattr(self.flow, 'id', None)} timeout_seconds "
-                f"{seconds} is outside [{FLOW_TIMEOUT_SECONDS_MIN}, "
-                f"{FLOW_TIMEOUT_SECONDS_MAX}]; clamped to {clamped}"
-            )
-        return self._budget_after_park(TimeoutBudget(seconds=clamped, source="flow"))
+        seconds, source = resolve_flow_timeout_seconds(self.flow)
+        return self._budget_after_park(TimeoutBudget(seconds=seconds, source=source))
 
     def _execution_deadline(self, budget: TimeoutBudget) -> ExecutionDeadline:
         """The one deadline this execution runs against, created once.

@@ -1,22 +1,7 @@
 package cmd
 
-// Default onboarding of Claude Desktop installs model routing too.
-//
-// Claude Desktop reads its inference settings from the operating system's
-// managed configuration, which is admin-owned (macOS managed preferences, a
-// root-owned file on Linux, machine policy on Windows). `preloop agents
-// onboard "Claude Desktop"` therefore used to stop at the MCP bridge and send
-// the operator to `--model-route direct`, which only prints files for an MDM.
-//
-// On a single device there usually is no MDM, so the default onboarding now
-// does the whole job: it renders the direct-route configuration for this
-// device, asks once, installs it with administrator rights (sudo on macOS and
-// Linux, an elevated `reg import` on Windows), seeds the credential helper
-// with the managed-agent credential so Desktop traffic is attributed to this
-// agent, and records the install path so offboarding removes it again. A
-// managed configuration that belongs to someone else (an apps gateway, or a
-// gateway that is not this Preloop) is never overwritten. Fleet deployment
-// through an MDM keeps using `--model-route`.
+// Claude Desktop requires an administrator-installed file for model traffic.
+// Tool governance can use its regular user configuration.
 
 import (
 	"errors"
@@ -214,9 +199,9 @@ func claudeDesktopRoutePlanNote(preloopURL string) string {
 	}
 	how := "with administrator rights (sudo)"
 	if goos == "windows" {
-		how = "with an elevated `reg import`"
+		how = "with an elevated registry import"
 	}
-	return "Model routing: after confirmation, onboarding offers to install the Claude Desktop managed configuration at " + dest + " " + how + ", so Chat, Cowork and Code model traffic goes through Preloop."
+	return "Claude Desktop needs an install " + how + " to route model traffic. You can stay with tools only."
 }
 
 // applyClaudeDesktopModelRoute installs the direct route on this device as
@@ -266,17 +251,20 @@ func applyClaudeDesktopModelRoute(
 	}
 
 	interactive := !autoApprove && !nonInteractiveAutoConfirm()
-	if interactive {
-		how := "using sudo"
-		if goos == "windows" {
-			how = "with an elevated `reg import`"
+	if interactive || goos == "macos" {
+		confirmed := false
+		if interactive {
+			how := "This needs administrator approval."
+			if goos == "macos" {
+				how = "This may ask for your Mac password."
+			}
+			confirmed, _ = confirmAction(
+				input,
+				output,
+				fmt.Sprintf("Route Claude Desktop model traffic through Preloop? %s The settings file goes to %s. [y/N]: ", how, dest),
+			)
 		}
-		confirmed, err := confirmActionDefaultYes(
-			input,
-			output,
-			fmt.Sprintf("Route Claude Desktop model traffic (Chat, Cowork and Code tabs) through Preloop? This installs the managed configuration at %s %s. (Y/n): ", dest, how),
-		)
-		if err != nil || !confirmed {
+		if !confirmed {
 			stagedPath, stageErr := stageClaudeDesktopRouteArtifact(artifact)
 			notes := []string{"Claude Desktop model routing: skipped at your request; only MCP tool calls reach Preloop."}
 			if stageErr == nil {

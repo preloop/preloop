@@ -33,6 +33,8 @@ from typing import Any, Optional
 
 from fastapi import HTTPException, Request, status
 
+from preloop.api.auth.approval_credentials import DECISION_SCOPE, is_decision_route
+from preloop.api.managed_credentials import is_runtime_key
 from preloop.config import settings
 
 logger = logging.getLogger(__name__)
@@ -109,7 +111,8 @@ def is_single_purpose_api_key(api_key: Any) -> bool:
         True when the key must be refused outside its own routes.
     """
     return (
-        is_device_scoped_api_key(api_key)
+        getattr(api_key, "scopes", None) == [DECISION_SCOPE]
+        or is_device_scoped_api_key(api_key)
         or is_telemetry_ingest_api_key(api_key)
         or is_enrollment_authority(api_key)
     )
@@ -224,6 +227,41 @@ def _mode_denies(api_key: Any, where: str) -> bool:
     return True
 
 
+def _changes_approval_configuration(request: Request | None) -> bool:
+    """Identify account writes that can change approval policy or credentials."""
+    if request is None or request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return False
+    parts = request.scope["path"].strip("/").split("/")
+    if parts[:2] != ["api", "v1"] or len(parts) < 3:
+        return False
+    resource = parts[2]
+    if resource in {
+        "tool-configurations",
+        "access-rules",
+        "approval-workflows",
+        "approval-bypasses",
+        "teams",
+        "roles",
+    }:
+        return True
+    if resource == "agents" and len(parts) >= 5:
+        if parts[3] == "extension-policy":
+            return request.method == "PUT"
+        return parts[3] == "extension-approvals" or parts[4] in {
+            "credentials",
+            "governance",
+        }
+    return len(parts) >= 4 and (resource, parts[3]) in {
+        ("account", "governance"),
+        ("account", "governance-defaults"),
+        ("auth", "api-keys"),
+        ("auth", "runtime-sessions"),
+        ("policies", "upload"),
+        ("policies", "versions"),
+        ("tools", "registry"),
+    }
+
+
 def enforce_api_key_route_scope(api_key: Any, request: Optional[Request]) -> None:
     """Deny an MCP-only key on a REST route its scopes do not cover.
 
@@ -280,12 +318,34 @@ def enforce_api_key_route_scope(api_key: Any, request: Optional[Request]) -> Non
                 "message": "App runtime credential only",
             },
         )
+    if getattr(api_key, "scopes", None) == [DECISION_SCOPE]:
+        if is_decision_route(request) or (
+            request is not None
+            and request.method == "GET"
+            and request.url.path.split("/")[:4]
+            == ["", "api", "v1", "approval-requests"]
+        ):
+            return
+        raise HTTPException(
+            403,
+            detail={"code": API_KEY_SCOPE_DENIED, "message": "Approval decisions only"},
+        )
     if is_device_scoped_api_key(api_key):
         _enforce_device_key_route(api_key, request)
         return
     if is_telemetry_ingest_api_key(api_key):
         _enforce_telemetry_key_route(api_key, request)
         return
+    if (
+        is_mcp_only_api_key(api_key) or is_runtime_key(api_key)
+    ) and _changes_approval_configuration(request):
+        raise HTTPException(
+            403,
+            detail={
+                "code": API_KEY_SCOPE_DENIED,
+                "message": "Runtime credentials cannot change approval configuration.",
+            },
+        )
     if not is_mcp_only_api_key(api_key):
         # Checked before touching the request, so other keys pay nothing.
         return

@@ -57,6 +57,8 @@ def get_or_create(
     details: dict[str, Any],
     execution_id: str | None = None,
     managed_agent_id: UUID | None = None,
+    api_key_id: UUID | None = None,
+    requester_session_digest: str | None = None,
     describe: Optional[
         Callable[[], tuple[Optional[str], Optional[dict[str, Any]]]]
     ] = None,
@@ -154,6 +156,8 @@ def get_or_create(
         tool_configuration_id=config.id,
         approval_workflow_id=workflow.id,
         tool_name="owner_consent",
+        api_key_id=api_key_id,
+        requester_session_digest=requester_session_digest,
         tool_args=details,
         execution_id=execution_id,
         managed_agent_id=managed_agent_id,

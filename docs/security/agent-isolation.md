@@ -212,7 +212,8 @@ rotate or revoke credentials, and it does not modify external-provider state.
 execution, named `Flow Execution <execution id>`:
 
 - scopes `mcp:read` and `mcp:write`;
-- two hour expiry;
+- an expiry that follows the flow's timeout budget (the clamped budget plus
+  a grace and the confirmation round, never less than two hours);
 - `context_data` binding it to the flow, the execution, the runtime
   session, and the flow's allowed MCP servers and tools;
 - owned by the account's primary active user, because MCP tools act on that

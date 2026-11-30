@@ -86,7 +86,7 @@ def _validate_client_and_redirect(client_id: str, redirect_uri: str) -> dict:
     try:
         db_client = crud_oauth_mcp_client.get_by_client_id(db, client_id=client_id)
         if not db_client:
-            logger.warning(f"OAuth consent: unknown client_id={client_id}")
+            logger.warning("OAuth consent: unknown client_id")
             return {"error": "Unknown client_id", "client_name": ""}
 
         client_name = db_client.client_name or "MCP Client"
@@ -94,10 +94,7 @@ def _validate_client_and_redirect(client_id: str, redirect_uri: str) -> dict:
         # Verify redirect_uri is registered for this client
         registered_uris = db_client.redirect_uris or []
         if redirect_uri not in registered_uris:
-            logger.warning(
-                f"OAuth consent: unregistered redirect_uri={redirect_uri} "
-                f"for client_id={client_id}"
-            )
+            logger.warning("OAuth consent: unregistered redirect_uri")
             return {
                 "error": "redirect_uri is not registered for this client",
                 "client_name": client_name,

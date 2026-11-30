@@ -11,7 +11,7 @@ export function getIdeConfigs(): IdeConfig[] {
       logo_path: '/images/logos/claude.svg',
       logo_width: '40',
       prerequisites: [
-        'Preloop API key (create in <a href="/console/settings/api-keys">Settings → API Keys</a>)',
+        'MCP-scoped Preloop API key (create in <a href="/console/settings/api-keys?purpose=mcp_client">Settings → API Keys</a>)',
       ],
       setup_instructions:
         'Export your API key as an environment variable, then add the MCP server. Replace <code>YOUR_API_KEY_HERE</code> with your actual Preloop API key.',
@@ -25,7 +25,7 @@ claude mcp add --transport http preloop ${mcpUrl} --header "Authorization: Beare
       logo_path: '/images/logos/gemini-cli.png',
       logo_width: '40',
       prerequisites: [
-        'Preloop API key (create in <a href="/console/settings/api-keys">Settings → API Keys</a>)',
+        'MCP-scoped Preloop API key (create in <a href="/console/settings/api-keys?purpose=mcp_client">Settings → API Keys</a>)',
       ],
       setup_instructions:
         'Install the MCP server using the Gemini CLI. Replace <code>YOUR_API_KEY_HERE</code> with your actual Preloop API key.',
@@ -39,7 +39,7 @@ gemini mcp add preloop ${mcpUrl} --header "Authorization: Bearer $${envVarName}"
       logo_path: '/images/logos/openai.svg',
       logo_width: '40',
       prerequisites: [
-        'Preloop API key (create in <a href="/console/settings/api-keys">Settings → API Keys</a>)',
+        'MCP-scoped Preloop API key (create in <a href="/console/settings/api-keys?purpose=mcp_client">Settings → API Keys</a>)',
       ],
       setup_instructions: `Codex supports Streamable HTTP MCP servers via <code>url</code>. Use <code>bearer_token_env_var</code> so you don't have to store secrets in the file.<br><br>Add this to your Codex config, then export the API key. Run <code>codex</code> and use <code>/mcp</code> in the TUI to verify the server is connected.`,
       code: `[mcp_servers.preloop]
@@ -55,7 +55,7 @@ export ${envVarName}="YOUR_API_KEY_HERE"`,
       logo_path: '/images/logos/vscode.svg',
       logo_width: '40',
       prerequisites: [
-        'Preloop API key (create in <a href="/console/settings/api-keys">Settings → API Keys</a>)',
+        'MCP-scoped Preloop API key (create in <a href="/console/settings/api-keys?purpose=mcp_client">Settings → API Keys</a>)',
         'Works with Cursor, Devin, VSCode, and Antigravity',
       ],
       setup_instructions:

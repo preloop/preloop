@@ -563,3 +563,20 @@ func TestEnrollmentClientDoesNotFollowRedirectsOrRefresh(t *testing.T) {
 		t.Fatalf("calls=%d refresh=%v persist=%v", calls, client.refreshEnabled, client.persistTokens)
 	}
 }
+
+func TestCredentialWriteErrorPrintsOnlyServerMessage(t *testing.T) {
+	const marker = "example-credential-validation-marker"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"detail":[{"loc":["body"],"type":"value_error","msg":"Open Claude Code to refresh its login.","input":{"credential_payload":{"access":"` + marker + `"}}}]}`))
+	}))
+	defer server.Close()
+
+	client := NewClientWithToken(server.URL, "example")
+	err := client.Post("/api/v1/ai-models", map[string]any{
+		"credential_payload": map[string]string{"access": marker},
+	}, nil)
+	if err == nil || err.Error() != "API error (status 422): Open Claude Code to refresh its login." {
+		t.Fatal("expected only the server validation message")
+	}
+}

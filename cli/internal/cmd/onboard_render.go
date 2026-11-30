@@ -282,7 +282,11 @@ func agentPlanDetails(agent agentPlan, width int) []planDetailLine {
 	var lines []planDetailLine
 	add := func(text string) { lines = append(lines, planDetailLine{text: text}) }
 	if agent.ModelAlias != "" {
-		line := "model: " + agent.ModelAlias
+		model := agent.ModelAlias
+		if agent.state != nil && agent.state.upstream != nil && agent.state.upstream.BuiltInModel != nil {
+			model = agent.state.upstream.BuiltInModel.Name
+		}
+		line := "model: " + model
 		switch {
 		case agent.ModelSource == "":
 			add(line)

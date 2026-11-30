@@ -38,6 +38,8 @@ def release(tag: str, **fields: object) -> dict[str, object]:
 @pytest.fixture(autouse=True)
 def empty_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start each case with a cold catalog."""
+    monkeypatch.setattr(cli_releases, "MIN_CLIENT_VERSION", "0.0.0")
+    monkeypatch.setattr(cli_releases, "MAX_CLIENT_VERSION", "9.0.0")
     monkeypatch.setattr(cli_releases, "_expires_at", 0)
     monkeypatch.setattr(cli_releases, "_catalog", ())
 

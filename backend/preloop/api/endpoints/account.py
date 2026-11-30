@@ -9,6 +9,10 @@ from uuid import UUID
 from typing import Annotated, Any, Literal, Optional
 
 from preloop.services.fleet_findings import evaluate_fleet_findings
+from preloop.schemas.ai_model import (
+    ANTHROPIC_CLAUDE_CODE_OAUTH_TYPE,
+    OPENAI_CODEX_OAUTH_TYPE,
+)
 from preloop.services.built_in_models import (
     built_in_models_enabled,
     is_available_built_in_model,
@@ -563,6 +567,11 @@ def _managed_agent_configured_models_from_cache(
     """Return configured-model bindings using preloaded rows and models."""
     if binding_rows:
         return [_managed_agent_binding_summary(binding) for binding in binding_rows]
+
+    if latest_enrollment:
+        validation = _enrollment_section(latest_enrollment, "validation_result")
+        if validation.get("model_routing_disabled") is True:
+            return []
 
     configured_alias = _managed_agent_configured_model_alias(latest_enrollment)
     configured_model_id = _managed_agent_configured_model_id_from_models(
@@ -2164,6 +2173,20 @@ async def replace_account_managed_agent_model_bindings(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"AI model {binding.ai_model_id} does not belong to the current account",
+            )
+        if ai_model.model_kind != "llm":
+            raise HTTPException(400, "Choose a language model for this agent.")
+        if (
+            ai_model.credential_type == OPENAI_CODEX_OAUTH_TYPE
+            or ai_model.provider_name == "openai-codex"
+        ) and agent.agent_kind != "codex":
+            raise HTTPException(400, "A ChatGPT login can only be used by Codex.")
+        if (
+            ai_model.credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_TYPE
+            and agent.agent_kind not in {"claude_code", "claude_desktop"}
+        ):
+            raise HTTPException(
+                400, "A Claude Code login can only be used by Claude Code or Desktop."
             )
 
     rows = crud_managed_agent_ai_model_binding.replace_for_agent(

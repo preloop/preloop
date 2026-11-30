@@ -51,14 +51,14 @@ container.
 person goes through: it runs `preloop agents onboard` in a pseudo-terminal 80
 columns wide, answers each prompt with its default, and prints the number of
 interactions, the rows printed before the apply decision, the total rows, the
-longest line and the seconds from the first prompt to the gateway probe
-result. It covers an ordinary writable home (the `agent-writable` container)
+longest line and, when model traffic is tested, the seconds from the first
+prompt to the gateway probe result. It covers an ordinary writable home (the `agent-writable` container)
 and `ro-settings`. Given thresholds it exits non-zero when onboarding asks
 more questions or the review grows past them, so it can gate a CI job.
 
 ```bash
 cli/scripts/measure-onboarding.sh
-MAX_INTERACTIONS=writable=1,ro-settings=2 MAX_ROWS_BEFORE=18 cli/scripts/measure-onboarding.sh
+MAX_INTERACTIONS=writable=2,ro-settings=3 cli/scripts/measure-onboarding.sh
 ```
 
 The `writable` container installs the Agent Control plugin from the npm

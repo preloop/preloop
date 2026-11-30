@@ -251,13 +251,13 @@ def validate_credential_payload(
         and expires is not None
         and expires <= int(datetime.now(timezone.utc).timestamp() * 1000)
     ):
-        login = (
-            "claude auth login --claudeai"
-            if credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_TYPE
-            else "codex login"
-        )
+        if payload.get("refresh"):
+            raise ValueError(
+                "Open Claude Code once so it refreshes its login, then rerun."
+            )
         raise ValueError(
-            f"Subscription login has expired. Run `{login}`, then rerun the command."
+            "Claude's access token expired. Run `claude auth login --claudeai`, "
+            "then rerun."
         )
 
 

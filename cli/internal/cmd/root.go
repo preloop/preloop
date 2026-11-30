@@ -48,34 +48,40 @@ Set PRELOOP_DISABLE_TELEMETRY=true to disable all adoption telemetry (the
 daily version check-in and conversion events). Update notifications are
 suppressed too, as they depend on the check-in response.`,
 
-	PersistentPreRun: func(cmd *cobra.Command, args []string) {
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		// Inventory and managed exports skip telemetry and version/cache work,
 		// even when validation rejects conflicting flags. Managed export handles
 		// explicit --register authentication inside its command handler.
 		if isUnattendedEnrollmentCommand(cmd) || isOfflineInventoryCommand(cmd) || isManagedConfigCommand(cmd) || isAllUsersInventoryCommand(cmd) || isOfflineExtensionsCommand(cmd) || isExtensionsAllUsersCommand(cmd) {
 			silenceUsageForRuntimeErrors(cmd)
-			return
+			return nil
+		}
+
+		initializeCommandSelection(cmd)
+		silenceUsageForRuntimeErrors(cmd)
+		switch cmd {
+		case loginCmd, authLoginCmd, signupCmd, authSignupCmd, agentsDiscoverCmd, agentsEnrollCmd:
+			// Unauthenticated JSON discovery is a local inventory.
+			if isSafeDiscoveryJSONCommand(cmd) && authenticatedDiscoveryClient() == nil {
+				break
+			}
+			origin, err := resolveConfiguredAPIURL()
+			if err != nil {
+				return err
+			}
+			if err := checkInstanceCompatibility(origin); err != nil {
+				return err
+			}
 		}
 
 		// Scripted discovery must not write telemetry, update caches or settings.
 		if cmd == agentsDiscoverCmd && !stdinIsTerminal() {
-			config.SetConfigFile(cfgFile)
-			config.Select(FlagProfile, FlagAccount)
-			silenceUsageForRuntimeErrors(cmd)
-			return
+			return nil
 		}
-
-		initializeCommandSelection(cmd)
 
 		// Count top-level command-category usage locally (names only, never
 		// arguments); merged into the daily check-in and reset on success.
 		telemetry.Increment(topLevelCommandName(cmd))
-
-		// Flag parsing and argument validation have already run by the time
-		// this hook fires, so genuine usage mistakes still print the usage
-		// text. From here on any error is a runtime failure and must not
-		// dump the full usage/flags help after the error message.
-		silenceUsageForRuntimeErrors(cmd)
 
 		// Check for updates on each invocation (cached daily). Skip the
 		// daily prompt on `preloop update` itself so the command owns the
@@ -83,13 +89,14 @@ suppressed too, as they depend on the check-in response.`,
 		// (`discover`, `status`, `list`) must also stay prompt-free: the
 		// update box writes to stdout and can block on stdin.
 		if cmd.Name() != "update" && !isPromptFreeJSONCommand(cmd) {
-			if err := version.CheckForUpdate(); err != nil {
+			if err := version.CheckForUpdate(FlagURL); err != nil {
 				// Silently ignore update check errors
 				if verbose {
 					fmt.Fprintf(os.Stderr, "Warning: failed to check for updates: %v\n", err)
 				}
 			}
 		}
+		return nil
 	},
 }
 

@@ -1836,7 +1836,7 @@ func TestHermesReonboardingUsesCurrentModel(t *testing.T) {
 				// The old model is absent: reuse the configured model without recreating it.
 				match := findReusableManagedGatewayAIModel([]aiModelResponse{{
 					ID: "model-new", ProviderName: "openai", ModelIdentifier: "gpt-6.1-sol", HasAPIKey: true,
-				}}, upstream)
+				}}, upstream, agent)
 				if match == nil || match.ID != "model-new" {
 					t.Fatalf("did not reuse current account model: %#v", match)
 				}

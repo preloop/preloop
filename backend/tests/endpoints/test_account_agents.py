@@ -1,10 +1,14 @@
 """Endpoint tests for managed-agent registry surfaces."""
 
-import pytest
-
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
+
+import pytest
+from sqlalchemy.orm import Session
+
+from preloop.models import models
 
 from preloop.api.endpoints.account import (
     _managed_agent_control_fields,
@@ -2842,3 +2846,51 @@ def test_model_bindings_reject_unavailable_built_in_model(
             json=_binding_payload(model.id),
         )
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("agent_kind", "credential_type", "other_app"),
+    [
+        ("claude_code", "oauth_openai_codex", "Codex"),
+        ("codex", "oauth_anthropic_claude_code", "Claude Code"),
+    ],
+)
+def test_model_bindings_reject_another_apps_subscription(
+    client: Any,
+    db_session: Session,
+    test_user: models.User,
+    agent_kind: str,
+    credential_type: str,
+    other_app: str,
+) -> None:
+    """A binding can't make a subscription login usable by another app."""
+    source_id = "example-incompatible-binding"
+    assert (
+        client.post(
+            "/api/v1/auth/runtime-sessions/token",
+            json={"session_source_type": agent_kind, "session_source_id": source_id},
+        ).status_code
+        == 201
+    )
+    agent = crud_managed_agent.get_by_source(
+        db_session,
+        account_id=str(test_user.account_id),
+        session_source_type=agent_kind,
+        session_source_id=source_id,
+    )
+    assert agent is not None
+    model = crud_ai_model.create_with_account(
+        db=db_session,
+        obj_in={
+            "name": "Example subscription",
+            "provider_name": "openai-codex" if other_app == "Codex" else "anthropic",
+            "model_identifier": "example-model",
+            "credential_type": credential_type,
+        },
+        account_id=test_user.account_id,
+    )
+    response = client.put(
+        f"/api/v1/agents/{agent.id}/model-bindings", json=_binding_payload(model.id)
+    )
+    assert response.status_code == 400
+    assert other_app in response.json()["detail"]

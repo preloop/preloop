@@ -549,3 +549,43 @@ func TestClaudeOnboardingCreatesMissingSettings(t *testing.T) {
 		t.Fatal("new settings file has no gateway route")
 	}
 }
+
+func TestClaudeBuiltInPreviewMatchesAppliedFamilyPins(t *testing.T) {
+	f := newClaudeSubscriptionFixture(t)
+	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
+	const alias = "anthropic/claude-sonnet-4-6"
+	f.rig.models = []map[string]interface{}{{
+		"id": "example-built-in", "name": "Claude Sonnet 4.6", "provider_name": "anthropic",
+		"model_identifier": "claude-sonnet-4-6", "is_built_in": true, "has_api_key": true,
+		"meta_data": map[string]interface{}{"gateway": map[string]interface{}{"model_alias": alias, "enabled": true}},
+	}}
+	sel := defaultOnboardSelection()
+	sel.Model = alias
+	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "", true)
+	real.run.base.SkipLiveValidate = true
+
+	plan := real.run.plan()
+	if len(plan.Agents) != 1 || plan.Agents[0].ModelAlias != alias {
+		t.Fatal("expected to preview the selected built-in")
+	}
+	if err := real.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := loadAgentConfigDocument(f.home.agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := plan.Agents[0].state.mcp.ManagedDocument
+	for _, family := range claudeModelFamilies {
+		got := lookupString(applied, "env", family.envKey)
+		want := lookupString(preview, "env", family.envKey)
+		if got != want {
+			t.Errorf("%s differs between review and apply", family.envKey)
+		}
+	}
+	updates := f.rig.sent(http.MethodPut, "/ai-models/example-built-in")
+	creates := f.rig.sent(http.MethodPost, "/ai-models")
+	if len(updates) != 0 || len(creates) != 0 {
+		t.Fatal("binding a built-in wrote to the model catalog")
+	}
+}

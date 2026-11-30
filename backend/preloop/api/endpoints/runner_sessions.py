@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.auth.approval_credentials import requester_fields
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
@@ -1092,6 +1093,7 @@ def _require_start_consent(
                 account_id=runner.account_id,
                 owner_user_id=owner_id,
                 requester_user_id=current_user.id,
+                **requester_fields(current_user),
                 subject_id=str(runner.id),
                 action="runner_session_start",
                 request_key=request_key,
