@@ -8461,8 +8461,9 @@ paths:
       - MCP Servers
       summary: List Mcp Server Catalog
       description: "List well-known remote MCP servers that can be added in one click.\n\
-        \nArgs:\n    current_user: The signed-in user.\n\nReturns:\n    Catalog entries\
-        \ with URL, transport, auth type, suggested prefix and\n    starter rules."
+        \nArgs:\n    current_user: The signed-in user.\n    db: Database session for\
+        \ the permission check.\n\nReturns:\n    Catalog entries with URL, transport,\
+        \ auth type, suggested prefix and\n    starter rules."
       operationId: list_mcp_server_catalog_api_v1_mcp_servers_catalog_get
       responses:
         '200':
@@ -9438,8 +9439,9 @@ paths:
       description: "Post one test message to a Slack incoming webhook.\n\nOnly Slack's\
         \ own webhook host is accepted, so this cannot be pointed at\nanother address.\
         \ Redirects are not followed.\n\nArgs:\n    request: The webhook URL from\
-        \ the approval workflow form.\n    current_user: The signed-in user.\n\nReturns:\n\
-        \    Whether Slack accepted the message, in words for the form."
+        \ the approval workflow form.\n    current_user: The signed-in user.\n   \
+        \ db: Database session for the permission check.\n\nReturns:\n    Whether\
+        \ Slack accepted the message, in words for the form."
       operationId: send_slack_test_message_api_v1_approval_workflows_slack_test_post
       requestBody:
         content:

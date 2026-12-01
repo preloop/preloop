@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from fastapi import HTTPException, status
 
+from preloop.api.permission_dependencies import permission_checked
 from preloop.schemas.ci_principal import CiAction
 from preloop.plugins.base import proprietary_plugins_disabled
 
@@ -188,9 +189,6 @@ def _require_human_permission(permission_name: str):
 
             @functools.wraps(func)
             async def async_wrapper(*args, **kwargs):
-                # Only fail-closed on missing deps when RBAC is actually on —
-                # otherwise endpoints that omit unused ``db`` break under the
-                # test-suite DISABLE_RBAC default.
                 if _rbac_checks_enabled():
                     _ensure_permission_dependencies(**kwargs)
                 return await plugin_wrapped(*args, **kwargs)
@@ -329,7 +327,7 @@ def require_permission(
 
         # Inventory only enables policies on handlers that explicitly opt in.
         wrapped._ci_action = ci_action
-        return wrapped
+        return permission_checked(wrapped)
 
     return decorator
 

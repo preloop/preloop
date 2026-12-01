@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from preloop.services.authentication_policy import require_account_step_up
 from preloop.api.auth import get_current_active_user
+from preloop.api.permission_dependencies import permission_checked
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth.approval_credentials import (
     decision_endpoint,
@@ -315,14 +316,14 @@ def _require_approval_permission(permission: str) -> Callable:
                 await run_db_off_loop(lambda: check(args, kwargs))
                 return await func(*args, **kwargs)
 
-            return async_checked
+            return permission_checked(async_checked)
 
         @functools.wraps(func)
         def sync_checked(*args: Any, **kwargs: Any) -> Any:
             check(args, kwargs)
             return func(*args, **kwargs)
 
-        return sync_checked
+        return permission_checked(sync_checked)
 
     return decorate
 
