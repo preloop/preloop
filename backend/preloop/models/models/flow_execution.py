@@ -512,6 +512,8 @@ class FlowExecution(Base):
     # the same way subjects are. Null on a first publication and on queries
     # that do not request it.
     resume_of: Mapped[Optional[str]] = query_expression()
+    # Parked execution this run continued after approval or child completion.
+    park_resume_of: Mapped[Optional[str]] = query_expression()
 
     # Relationships
     flow = relationship(

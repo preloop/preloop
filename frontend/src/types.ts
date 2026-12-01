@@ -211,6 +211,11 @@ export interface Flow {
   is_enabled?: boolean;
   runner_pool?: string | null;
   execution_stats?: FlowExecutionStats;
+  recent_commit_trigger_skips?: {
+    timestamp: string;
+    commit_sha: string;
+    existing_execution_id: string;
+  }[];
   [key: string]: unknown;
 }
 

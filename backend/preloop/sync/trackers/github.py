@@ -3091,6 +3091,129 @@ class GitHubTracker(BaseTracker):
             )
             return {}
 
+    async def get_review_summary_history(
+        self, pr_number: int, marker: str
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+        """Read this reviewer's marked PR summary and GitHub's body revisions.
+
+        Args:
+            pr_number: Pull request number in this client's repository.
+            marker: Full-line identifier for a reviewer summary.
+
+        Returns:
+            The canonical summary and newest-first revisions, if found.
+
+        Raises:
+            TrackerError: The provider read failed or the summary changed.
+        """
+        owner = self.connection_details["owner"]
+        repo = self.connection_details["repo"]
+        comments = await self._make_request(
+            f"/repos/{owner}/{repo}/issues/{pr_number}/comments", max_pages=3
+        )
+        marked = [
+            comment
+            for comment in comments
+            if marker in (comment.get("body") or "").splitlines()
+        ]
+        if not marked:
+            return None
+
+        if self.auth_type in {"github_app", "oauth_app"}:
+            from preloop.config import settings
+
+            app_slug = (
+                self.connection_details.get("app_slug") or settings.github_app.slug
+            )
+            reviewer = f"{app_slug or 'preloop'}[bot]"
+        else:
+            reviewer = (await self._request("GET", "/user")).get("login")
+        summary = next(
+            (
+                comment
+                for comment in marked
+                if reviewer
+                and (comment.get("user") or {}).get("login", "").casefold()
+                == reviewer.casefold()
+            ),
+            None,
+        )
+        if summary is None:
+            return None
+        if not any(tick in summary["body"] for tick in ("- [x]", "- [X]")):
+            return summary, []
+
+        # GitHub returns the body at each revision, newest first. The most
+        # recent body must agree with the REST snapshot used to select it.
+        cursor = None
+        edits: list[dict[str, Any]] = []
+        while True:
+            result = await self._request(
+                "POST",
+                "/graphql",
+                data={
+                    "query": """
+                    query ReviewSummaryHistory($id: ID!, $cursor: String) {
+                      node(id: $id) {
+                        ... on IssueComment {
+                          body
+                          userContentEdits(first: 30, after: $cursor) {
+                            pageInfo { hasNextPage endCursor }
+                            nodes {
+                              diff
+                              editedAt
+                              deletedAt
+                              editor { __typename login ... on Node { id } }
+                            }
+                          }
+                        }
+                      }
+                    }
+                """,
+                    "variables": {"id": summary["node_id"], "cursor": cursor},
+                },
+            )
+            node = (result.get("data") or {}).get("node") or {}
+            if result.get("errors") or node.get("body") != summary["body"]:
+                raise TrackerResponseError("Review summary edit history unavailable")
+            history = node.get("userContentEdits") or {}
+            edits.extend(history.get("nodes") or [])
+            page = history.get("pageInfo") or {}
+            if not page.get("hasNextPage"):
+                return summary, edits
+            next_cursor = page.get("endCursor")
+            if not next_cursor or next_cursor == cursor:
+                raise TrackerResponseError(
+                    "Review summary edit history could not be paged"
+                )
+            cursor = next_cursor
+
+    async def collaborator_has_write_access(self, login: str, actor_id: str) -> bool:
+        """Check the revision author's current permission on this repository.
+
+        Args:
+            login: GitHub login from the edit history.
+            actor_id: GraphQL node ID of that editor.
+
+        Returns:
+            Whether the same account has write access or higher.
+
+        Raises:
+            TrackerError: GitHub did not provide the collaborator permission.
+        """
+        owner = self.connection_details["owner"]
+        repo = self.connection_details["repo"]
+        from urllib.parse import quote
+
+        permission = await self._request(
+            "GET",
+            f"/repos/{owner}/{repo}/collaborators/{quote(login, safe='')}/permission",
+        )
+        return bool(
+            (permission.get("user") or {}).get("node_id") == actor_id
+            and permission.get("permission") in {"write", "maintain", "admin"}
+        )
+
     @async_retry()
     async def get_pull_request_comments(
         self,

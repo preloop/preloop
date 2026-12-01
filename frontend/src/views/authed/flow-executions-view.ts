@@ -99,6 +99,7 @@ interface FlowExecution {
   flow_id: string;
   flow_name?: string;
   status: string;
+  queued_reason?: string | null;
   start_time: string;
   end_time?: string;
   tool_calls_count?: number;
@@ -114,6 +115,7 @@ interface FlowExecution {
    * Distinct from parent_execution_id (delegation tree).
    */
   resume_of?: string | null;
+  park_resume_of?: string | null;
   /**
    * Summed tokens and cost for the publishing execution plus every repair
    * that points at it. Absent when the row is not part of a multi-turn chain.
@@ -551,6 +553,7 @@ export class FlowExecutionsView extends AuthedElement {
       name?: string;
       agent_type?: string;
       ai_model_name?: string | null;
+      ci_only?: boolean;
     }
   >();
 
@@ -799,6 +802,7 @@ export class FlowExecutionsView extends AuthedElement {
             name: flow.name,
             agent_type: flow.agent_type,
             ai_model_name: flow.ai_model_name,
+            ci_only: flow.ci_only,
           },
         ])
       );
@@ -1320,6 +1324,7 @@ export class FlowExecutionsView extends AuthedElement {
   private getRowActions(execution: FlowExecution): ResourceAction[] {
     return actionsFor('flow-execution', execution, {
       includeOpen: true,
+      readOnlyReview: this.flowMap.get(execution.flow_id)?.ci_only,
       // From the list, the run's own transcript is the conversation, one page
       // closer than the sessions list.
       sessionHref: () => `${this.executionUrl(execution)}?tab=transcript`,
@@ -1355,6 +1360,7 @@ export class FlowExecutionsView extends AuthedElement {
   private async retryExecution(execution: FlowExecution): Promise<void> {
     const flow = this.flowMap.get(execution.flow_id);
     const confirmed = await confirmRetryExecution({
+      status: execution.status,
       flow_name: flow?.name || execution.flow_name,
       agent_type: flow?.agent_type,
       model_name: flow?.ai_model_name,
@@ -1730,7 +1736,11 @@ export class FlowExecutionsView extends AuthedElement {
           class="chip ${variant === 'danger' ? 'solid' : ''}"
           pill
           variant=${variant}
-          title=${waitingTitle || nothing}
+          title=${
+            exec.queued_reason === 'account_concurrency_cap'
+              ? 'Queued because the account has reached its running execution limit.'
+              : waitingTitle || nothing
+          }
           data-testid=${
             exec.status === 'WAITING_FOR_HUMAN' ? 'waiting-chip' : nothing
           }

@@ -232,6 +232,8 @@ export class ResourceActions extends LitElement {
       <sl-menu-item
         class=${classes}
         data-action=${action.id}
+        title=${action.tooltip || nothing}
+        aria-description=${action.tooltip || nothing}
         ?disabled=${action.disabled}
         @click=${() => {
           if (action.href) {

@@ -89,6 +89,19 @@ On GitHub-hosted runners the installer writes to `~/.local/bin`, which is
 not on PATH. In a single step, export it as above. Across steps, append
 that directory to `$GITHUB_PATH` in the install step.
 
+## Review the same GitHub pull request head again
+
+In this repository's **Preloop flow trigger** workflow, choose **Run workflow**
+and enter the pull request number. The workflow reads the current head and
+waits for its **CI Fast** check to pass. You can also add `preloop-review` to an
+open pull request from the same repository when automatic reviews are enabled.
+If the label is already present, remove it and add it again.
+
+Both requests start a full review even if the bot already reviewed that head.
+The PR must be open and the `preloop-skip-review` label must be absent. Labeling
+a fork PR still follows the fork opt-in and completed-review checks. Manual
+dispatch continues to support a single fork PR review.
+
 ## Cancelled CI jobs stop the execution
 
 When the job is cancelled (a newer push, a closed pull request, or the

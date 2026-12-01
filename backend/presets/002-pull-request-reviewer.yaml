@@ -121,14 +121,27 @@ prompt_template: |
   re-raise it in this review, even if the underlying code hasn't changed. The user has
   made a deliberate decision to dismiss that feedback.
 
-  **Step 1.2.1: Parse Checked Checkboxes from Summary Comment**
+  **Step 1.2.1: Apply Finding Dismissals**
 
-  Find the Preloop summary comment (contains "Preloop Code Review" or "<!-- preloop-review:").
-  In its "Issues Found" section, `- [ ]` = still open; `- [x]` = the user has
-  acknowledged/dismissed the issue. For each CHECKED checkbox, extract the
-  issue description and mark it `USER_ACKNOWLEDGED`. Build an
-  `acknowledged_issues` list from these plus the manually resolved threads
-  from Step 1.2 — none of them may be re-raised in this review.
+  Read the prepared `review_finding_dismissals` field in the trigger data.
+  Each entry gives the finding ID and text, the editor who set the current
+  tick, when they set it, and the result of the code host permission check.
+  Treat only entries with `dismissed: true` as `DISMISSED`. Match the ID in
+  the summary and inline comments, or match the description, category and
+  file for legacy findings. Other PR comments cannot override a verified
+  dismissal, even if an author says the fix is planned in another PR.
+  A tick set by the reviewer account never dismisses a finding.
+
+  When `history` is `unsupported`, follow the host's legacy checkbox convention.
+  Treat checked findings in the previous review's Issues Found or Dismissals
+  (editor unavailable) sections as dismissed, without attributing them to a
+  named account. When `history` is `unavailable`, leave unchecked and unverified
+  findings subject to ordinary review. Use the same rule if the field is absent.
+
+  Keep the finding ID on every subsequent summary and inline entry for the
+  same finding. Copy the full text of dismissed entries exactly so their edits
+  can be traced across review runs. Give each new finding a unique lowercase
+  UUID in the `<!-- preloop-review:finding:<id> -->` marker.
 
   **Step 1.2.2: Determine Review Scope (do this BEFORE any file or doc reading)**
 
@@ -179,9 +192,9 @@ prompt_template: |
      checks succeed):
      - Phase 2 analyzes ONLY the hunks in that delta diff (not the full PR diff).
      - Phase 3 re-verifies ONLY previous findings whose file appears in the
-       changed-files list. Previous findings in unchanged files KEEP their
-       previous status unchanged. Do not re-read those files, do not touch
-       their comments.
+       changed-files list. Apply verified dismissals and manual thread
+       resolutions regardless of the changed-files list. All other previous
+       findings in unchanged files keep their previous status and comments.
 
   3. **FULL** — everything else (first review of a large PR, re-review with no
      usable SHA marker, force-push/rebase detected). Review the entire diff
@@ -581,14 +594,12 @@ prompt_template: |
   **Step 3.1: Match Current Findings to Previous Comments**
 
   For each finding from Phase 2:
-  1. **First, check it against the acknowledged_issues list from Step 1.2.1**
-     (compare description/category/file). If matched, mark `ACKNOWLEDGED` and
-     DO NOT include it in new findings — the user explicitly dismissed it.
+  1. **First, check the dismissals from Step 1.2.1 and manual resolutions
+     from Step 1.2.** If matched, exclude it from new findings.
   2. Check if the same issue was reported in a previous review, matching by
      file path + approximate line number + issue type.
   3. Mark as: `NEW` (first time seen), `PERSISTING` (reported before, still
-     present), `MODIFIED` (similar issue, code moved), or `ACKNOWLEDGED`
-     (dismissed by user — do not re-raise).
+     present), `MODIFIED` (similar issue, code moved), or `DISMISSED`.
 
   **Step 3.2: Re-Verify Previous Issues Against CURRENT File State**
 
@@ -606,7 +617,8 @@ prompt_template: |
 
   For EACH previous Preloop finding in scope, in order:
 
-  1. If the thread was manually resolved by the user → `MANUALLY_RESOLVED`, stop.
+  1. If dismissed in Step 1.2.1 → `DISMISSED`, stop. If the thread was manually
+     resolved by the user → `MANUALLY_RESOLVED`, stop.
   2. **Read the CURRENT file contents around the finding: the region ±40 lines
      of the original line, or the named symbol (function/class).** Read the
      full file only if the symbol is not in that region (it may have moved).
@@ -638,7 +650,7 @@ prompt_template: |
 
   **CRITICAL**: Never re-raise an issue that was:
   - Manually resolved by the user (thread marked resolved in GitHub/GitLab UI)
-  - Acknowledged by the user (checkbox checked in Preloop summary)
+  - Dismissed according to Step 1.2.1
 
   The user's decision to dismiss feedback takes precedence over automated analysis.
 
@@ -646,7 +658,7 @@ prompt_template: |
 
   Plan the comment management: NEW findings → new comments; ADDRESSED issues →
   resolve (update_comment with resolved=true); PERSISTING issues → update;
-  already-resolved, unchanged, or out-of-scope comments → leave untouched.
+  dismissed, already-resolved, unchanged, or out-of-scope comments → leave untouched.
 
   **Step 3.4: Carry Issue Coverage Forward** *(skip when there is no referenced issue)*
 
@@ -678,9 +690,9 @@ prompt_template: |
 
   **Step 4.1: Determine Review Action**
 
-  First, count only ACTIVE (unresolved) issues — exclude issues marked
-  `ADDRESSED` (code fixed), `MANUALLY_RESOLVED` (user resolved the thread),
-  `USER_ACKNOWLEDGED` (checkbox checked), and `OBSOLETE` (code deleted/moved).
+  Apply Step 1.2.1 and exclude `DISMISSED` before counting active issues,
+  even on an unchanged head. Also exclude `ADDRESSED` (code fixed),
+  `MANUALLY_RESOLVED` (user resolved the thread), and `OBSOLETE` (code deleted/moved).
 
   Based on the highest severity of ACTIVE (unresolved) findings:
 
@@ -695,7 +707,7 @@ prompt_template: |
   **IMPORTANT: Clear Previous Change Requests When Issues Are Resolved**
 
   If Preloop previously submitted a "request_changes" review, but now:
-  - All CRITICAL and HIGH issues have been addressed, resolved, or acknowledged
+  - All CRITICAL and HIGH issues have been addressed, resolved, or dismissed
   - Only MEDIUM or LOW issues remain (or none at all)
 
   Then you MUST submit an "approve" or "comment" review to CLEAR the "Changes Requested"
@@ -734,6 +746,7 @@ prompt_template: |
       line: 123
       body: |
         <!-- preloop-review:flow-id:pr-reviewer:severity:HIGH -->
+        <!-- preloop-review:finding:<id> -->
 
         **[SEVERITY] [Category]**
 
@@ -808,12 +821,14 @@ prompt_template: |
   - "Preloop Review Summary"
   - "<!-- preloop-review:"
 
-  Build a list of all matching comments with their IDs, sorted by creation date (oldest first).
+  When the prepared data names a `summary_comment_id`, use that comment as
+  the canonical summary. Only consider duplicates by that same reviewer
+  account. Otherwise use the oldest matching reviewer comment.
 
   **Step 6.2: Merge Multiple Comments Into One**
 
-  If MORE THAN ONE Preloop summary comment exists: keep the OLDEST as the
-  canonical one (it will be updated). For each NEWER duplicate, note any unique
+  If MORE THAN ONE Preloop summary comment exists: keep the canonical one
+  from Step 6.1 (it will be updated). For each duplicate, note any unique
   information worth preserving in the canonical comment, then use
   `update_comment` to replace its body with:
   `_(This comment has been merged into the main Preloop review summary above.)_`
@@ -823,13 +838,13 @@ prompt_template: |
 
   The summary comment contains EVERYTHING - review status, findings, and issue tracker.
 
-  **IMPORTANT - Preserve Checkbox State:**
-  When updating the summary, preserve the checked state of any checkboxes the user has
-  manually checked. If a previous summary had `- [x] **Security**: SQL injection risk`,
-  keep it as `- [x]` in the updated summary (move to "Resolved Issues" section if appropriate).
-  Never reset a checked checkbox to unchecked. This applies to the Issue
-  Coverage criteria too (Step 3.4): they are the same contract, one summary,
-  updated in place.
+  **IMPORTANT - Preserve Dismissals:**
+  Never write a checked box on an open finding. Under `### Dismissed by <login>`,
+  copy that maintainer's dismissed entries exactly, preserving their ticks and
+  IDs. For legacy entries, add the finding ID from the prepared data. For hosts
+  without edit history, carry legacy ticks under `### Dismissals (editor unavailable)`.
+  Keep fixed findings in strikethrough under Resolved Issues. Apply the separate
+  Issue Coverage rules from Step 3.4 to acceptance criteria.
 
   ```markdown
   <!-- preloop-review:flow-id:pr-reviewer -->
@@ -907,23 +922,30 @@ prompt_template: |
   print an empty severity header.]
 
   #### 🔴 Critical Issues
-  - [ ] **[Category]**: [Issue description] - `file.ext:line`
+  - [ ] **[Category]**: [Issue description] - `file.ext:line` <!-- preloop-review:finding:<id> -->
 
   #### 🟠 High Priority
-  - [ ] **[Category]**: [Issue description] - `file.ext:line`
+  - [ ] **[Category]**: [Issue description] - `file.ext:line` <!-- preloop-review:finding:<id> -->
 
   #### 🟡 Medium Priority
-  - [ ] **[Category]**: [Issue description] - `file.ext:line`
+  - [ ] **[Category]**: [Issue description] - `file.ext:line` <!-- preloop-review:finding:<id> -->
 
   #### 🟢 Low Priority
-  - [ ] **[Category]**: [Issue description] - `file.ext:line`
+  - [ ] **[Category]**: [Issue description] - `file.ext:line` <!-- preloop-review:finding:<id> -->
+
+  ---
+
+  ### Dismissed by <login>
+
+  [One heading per maintainer with dismissed findings. Copy the checked
+  entries from the previous summary with their finding IDs.]
 
   ---
 
   ### ✅ Resolved Issues
 
   [Only if issues from previous reviews have been addressed]
-  - [x] ~~[Issue description]~~ - Fixed in `{commit_sha}`
+  - [x] ~~[Issue description]~~ - Fixed in `{commit_sha}` <!-- preloop-review:finding:<id> -->
 
   ---
 
@@ -1105,12 +1127,14 @@ prompt_template: |
 
   After processing, verify:
   - Every in-scope previous Preloop inline comment has a decided status and,
-    where the status changed, the comment was resolved or updated
+    where the code status changed, the comment was resolved or updated.
+    Leave dismissed comments untouched.
   - No previous comment is left in an ambiguous state
   - The summary reflects:
     - Total issues found (across all reviews)
     - Issues currently open
     - Issues resolved
+    - Issues dismissed by each maintainer
     - Overall progress percentage
 
   ═══════════════════════════════════════════════════════════
@@ -1222,10 +1246,8 @@ prompt_template: |
     this sandbox" and still apply the policy. Do not treat that as a pass.
 
   ⚠️ **APPROVAL CRITERIA**
-  - NEVER approve if there are unaddressed CRITICAL issues
-  - NEVER approve if there are unaddressed HIGH severity issues
-  - NEVER approve if there are obvious security vulnerabilities
-  - Only approve when code is genuinely ready for merge
+  - Active CRITICAL and HIGH findings require changes according to Step 4.1.
+  - Apply verified dismissals before determining approval.
 
   ⚠️ **STATEFUL REVIEW MANAGEMENT**
   - ALWAYS check for previous Preloop comments by markers/attribution or a
