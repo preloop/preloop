@@ -103,11 +103,13 @@ describe('rule words', () => {
             tool: 'stripe_api_write',
             argument: 'parameters.amount',
             minor_units: 100,
-            units_label: "Stripe's units",
+            units_label: 'cents',
           },
         ]
       )
-    ).to.equal("when the amount is over 50.00 (5000 in Stripe's units)");
+    ).to.equal(
+      "when the amount is over 50.00 in the payment's currency (5000 cents)"
+    );
   });
 
   it('reads any other condition as words', () => {

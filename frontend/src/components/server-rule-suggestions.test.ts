@@ -25,7 +25,7 @@ const SUGGESTIONS = {
   rules: [REFUND],
   checks: [
     {
-      label: 'an 80.00 refund',
+      label: 'an $80.00 refund',
       tool: 'create_refund',
       matches: [{ rule: 'refund', action: 'require_approval' }],
       expected: 'require_approval',
@@ -154,7 +154,7 @@ describe('ServerRuleSuggestions', () => {
       Array.from(
         root.querySelectorAll('[data-testid="suggestions-checks"] li')
       ).map(text);
-    expect(outcomes()[0]).to.contain('an 80.00 refund');
+    expect(outcomes()[0]).to.contain('an $80.00 refund');
     expect(outcomes()[0]).to.contain('runs');
     // What the unticked suggestion would do is still said.
     expect(outcomes()[0]).to.contain('if ticked: waits for approval');

@@ -210,7 +210,7 @@ def amount_phrases(tool_name: str, args: Dict[str, Any]) -> List[tuple[str, str]
 
     Returns:
         ``(argument path, phrase)`` pairs such as
-        ``("parameters.amount", "amount 80.00 (8000 in Stripe's units)")``.
+        ``("parameters.amount", "amount 80.00 (sent as 8000 cents)")``.
     """
     phrases: List[tuple[str, str]] = []
     for entry in load_catalog().servers:
