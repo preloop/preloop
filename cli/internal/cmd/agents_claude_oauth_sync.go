@@ -1,7 +1,6 @@
 package cmd
 
-// Push access tokens renewed by Claude Code. Enrollments made by older
-// versions can still recover a server rotation that predates local ownership.
+// Reconcile the native login with the copy used by the Preloop gateway.
 
 import (
 	"errors"
@@ -23,6 +22,7 @@ const (
 	claudeOAuthSyncAttemptTimeout   = codexOAuthSyncAttemptTimeout
 	claudeOAuthSyncRetryAfter       = codexOAuthSyncRetryAfter
 	claudeOAuthServerCheckInterval  = codexOAuthServerCheckInterval
+	claudeOAuthRenewalWindow        = 10 * time.Minute
 	claudeOAuthSourceKeychain       = codexOAuthSourceKeychain
 	claudeOAuthSourceFile           = codexOAuthSourceFile
 	claudeOAuthSyncDirectionPush    = codexOAuthDirectionPush
@@ -342,18 +342,28 @@ func reconcileClaudeOAuthBundle(
 	best := newestClaudeOAuthMarker(markers)
 	serverNewer := best != nil && claudeServerMarkerNewer(*best, state, bundle.Credential.ExpiresAtMS)
 	conflict := serverNewer && bundle.Newer
-	pull := serverNewer && (!bundle.Newer || best.Expires > bundle.Credential.ExpiresAtMS)
+	pull := best != nil && best.Expires > bundle.Credential.ExpiresAtMS &&
+		(best.HasRefreshToken == nil || *best.HasRefreshToken)
+	renew := best != nil && best.HasRefreshToken != nil &&
+		best.Expires == bundle.Credential.ExpiresAtMS &&
+		best.Expires <= time.Now().Add(claudeOAuthRenewalWindow).UnixMilli()
 
 	switch {
-	case pull:
-		outcome, err := pullClaudeOAuthBundle(client, state, bundle, *best, groups, ids)
+	case pull || renew:
+		outcome, err := pullClaudeOAuthBundle(client, state, bundle, *best, groups, ids, renew)
 		if err != nil {
 			return recordClaudeOAuthSyncFailure(state, err)
 		}
 		outcome.Conflict = conflict
 		return outcome, nil
-	case pushWanted:
-		outcome, err := pushClaudeOAuthGroups(client, state, bundle, groups)
+	case pushWanted && (best == nil || best.Expires <= bundle.Credential.ExpiresAtMS):
+		payload := bundle.Credential.gatewayPayload()
+		if len(markers) > 0 && markers[0].HasRefreshToken != nil {
+			// A gateway that knows this marker can rotate the shared grant
+			// and deliver the result back to this store.
+			payload = bundle.Credential.Payload()
+		}
+		outcome, err := pushClaudeOAuthGroups(client, state, bundle, groups, payload)
 		outcome.Conflict = conflict && err == nil
 		return outcome, err
 	default:
@@ -380,11 +390,22 @@ func pullClaudeOAuthBundle(
 	marker codexOAuthServerMarker,
 	groups []codexOAuthSyncGroup,
 	ids []string,
+	renew bool,
 ) (claudeOAuthSyncOutcome, error) {
 	modelID := strings.TrimSpace(marker.ModelID)
 	var exported exportedModelCredential
-	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(modelID) + "/credentials/export?purpose=sync"
-	if err := client.Post(path, nil, &exported); err != nil {
+	purpose := "sync"
+	var body any
+	if renew {
+		purpose = "renew"
+		if *marker.HasRefreshToken {
+			body = bundle.Credential.gatewayPayload()
+		} else {
+			body = bundle.Credential.Payload()
+		}
+	}
+	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(modelID) + "/credentials/export?purpose=" + purpose
+	if err := client.Post(path, body, &exported); err != nil {
 		return claudeOAuthSyncOutcome{}, fmt.Errorf("claude code oauth sync: credential export failed for model %s", modelID)
 	}
 	if strings.TrimSpace(exported.CredentialType) != anthropicClaudeCodeOAuthCredentialType ||
@@ -399,6 +420,25 @@ func pullClaudeOAuthBundle(
 		exported.Expires = marker.Expires
 	}
 	exported.Expires = oauthPayloadEpochMillis(exported.Expires)
+	if exported.Expires <= bundle.Credential.ExpiresAtMS {
+		state.ClaudeOAuthServerCheckedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if claudeEnrollmentStateStillPresent(state) {
+			_ = saveLocalEnrollmentState(state)
+		}
+		return claudeOAuthSyncOutcome{Unchanged: true}, nil
+	}
+	// A native Claude process can update the store while the export is in
+	// flight. Keep a login that appeared after we decided to pull.
+	current, err := evaluateClaudeOAuthLocalBundle(state, true)
+	if err != nil {
+		return claudeOAuthSyncOutcome{}, err
+	}
+	if current.KeychainUnavailable != bundle.KeychainUnavailable || current.Source != bundle.Source ||
+		current.Credential == nil || current.Credential.AccessToken != bundle.Credential.AccessToken ||
+		current.Credential.RefreshToken != bundle.Credential.RefreshToken ||
+		!claudeEnrollmentStateStillPresent(state) {
+		return claudeOAuthSyncOutcome{Unchanged: true}, nil
+	}
 	destination, err := writeClaudeSubscriptionCredentialForSync(exported, bundle.Source)
 	if err != nil {
 		return claudeOAuthSyncOutcome{}, errors.New("claude code oauth sync: could not write the local login; credential stores may be unavailable")
@@ -430,15 +470,23 @@ func pushClaudeOAuthGroups(
 	state *localEnrollmentState,
 	bundle claudeOAuthLocalBundle,
 	groups []codexOAuthSyncGroup,
+	payload map[string]interface{},
 ) (claudeOAuthSyncOutcome, error) {
 	updated, err := pushSubscriptionOAuthBundle(
 		client,
 		groups,
 		anthropicClaudeCodeOAuthCredentialType,
-		bundle.Credential.gatewayPayload(),
+		payload,
 	)
 	if err != nil {
-		outcome, failErr := recordClaudeOAuthSyncFailure(state, fmt.Errorf("claude code oauth sync: %w", err))
+		// The API response can echo request fields. Keep its body out of hook
+		// logs, especially when the update carried a refresh token.
+		message := "claude code oauth sync: could not update the stored login"
+		var apiErr *api.APIError
+		if errors.As(err, &apiErr) {
+			message = fmt.Sprintf("%s (HTTP %d)", message, apiErr.StatusCode)
+		}
+		outcome, failErr := recordClaudeOAuthSyncFailure(state, errors.New(message))
 		outcome.Direction = claudeOAuthSyncDirectionPush
 		outcome.Updated = updated
 		return outcome, failErr

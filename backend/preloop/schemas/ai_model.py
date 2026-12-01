@@ -8,6 +8,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     field_serializer,
     field_validator,
     model_validator,
@@ -165,7 +166,8 @@ CREDENTIAL_PAYLOAD_DESCRIPTION = (
     "integer in epoch milliseconds. For 'oauth_anthropic_claude_code' send "
     "{access} plus optional refresh (non-empty string) and expires (epoch "
     "milliseconds). Set refresh_owner to gateway only for a separately issued "
-    "grant held exclusively by the gateway. Other Claude logins renew locally. "
+    "grant held exclusively by the gateway. A copied refresh grant can be "
+    "renewed by the gateway and synced back to Claude Code. "
     "The key names from the tools' own auth files "
     "(access_token, refresh_token, expires_at) are rejected. This is the "
     "same shape POST /ai-models/{model_id}/credentials/export returns."
@@ -734,6 +736,9 @@ class AIModelCredentialMarkerResponse(BaseModel):
     gateway_owned: bool = Field(
         False, description="A dedicated grant renewed exclusively by the gateway."
     )
+    has_refresh_token: bool = Field(
+        False, description="The stored bundle includes a refresh token."
+    )
     expires: Optional[int] = Field(
         None,
         description=(
@@ -758,6 +763,14 @@ class AIModelCredentialMarkerResponse(BaseModel):
             "for Codex), so the CLI never pulls another account's login"
         ),
     )
+
+
+class ClaudeSubscriptionSyncBundle(BaseModel):
+    """Local credential snapshot passed by the Claude Code renewal hook."""
+
+    access: SecretStr = Field(min_length=1)
+    expires: int = Field(ge=_MIN_EPOCH_MILLIS, le=_MAX_EPOCH_MILLIS)
+    refresh: SecretStr | None = Field(default=None, min_length=1)
 
 
 class AvailableModelsRequest(BaseModel):

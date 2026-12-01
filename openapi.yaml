@@ -18476,7 +18476,9 @@ paths:
 
         They must upgrade before exporting. A dedicated gateway grant is delivered
 
-        only by hand-back. Claude access tokens are renewed by their owner.'
+        only by hand-back. With purpose=renew, a hook can ask Preloop to refresh
+
+        a copied Claude login within its renewal window and pull the result.'
       operationId: export_ai_model_credentials_api_v1_ai_models__model_id__credentials_export_post
       security:
       - bearerAuth: []
@@ -18493,10 +18495,20 @@ paths:
         required: false
         schema:
           anyOf:
-          - const: sync
+          - enum:
+            - sync
+            - renew
             type: string
           - type: 'null'
           title: Purpose
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/ClaudeSubscriptionSyncBundle'
+              - type: 'null'
+              title: Local Bundle
       responses:
         '200':
           description: Successful Response
@@ -31931,9 +31943,10 @@ components:
             For ''oauth_anthropic_claude_code'' send {access} plus optional refresh
             (non-empty string) and expires (epoch milliseconds). Set refresh_owner
             to gateway only for a separately issued grant held exclusively by the
-            gateway. Other Claude logins renew locally. The key names from the tools''
-            own auth files (access_token, refresh_token, expires_at) are rejected.
-            This is the same shape POST /ai-models/{model_id}/credentials/export returns.'
+            gateway. A copied refresh grant can be renewed by the gateway and synced
+            back to Claude Code. The key names from the tools'' own auth files (access_token,
+            refresh_token, expires_at) are rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
+            returns.'
         credentials_backend_type:
           anyOf:
           - type: string
@@ -32048,6 +32061,11 @@ components:
           type: boolean
           title: Gateway Owned
           description: A dedicated grant renewed exclusively by the gateway.
+          default: false
+        has_refresh_token:
+          type: boolean
+          title: Has Refresh Token
+          description: The stored bundle includes a refresh token.
           default: false
         expires:
           anyOf:
@@ -32939,9 +32957,10 @@ components:
             For ''oauth_anthropic_claude_code'' send {access} plus optional refresh
             (non-empty string) and expires (epoch milliseconds). Set refresh_owner
             to gateway only for a separately issued grant held exclusively by the
-            gateway. Other Claude logins renew locally. The key names from the tools''
-            own auth files (access_token, refresh_token, expires_at) are rejected.
-            This is the same shape POST /ai-models/{model_id}/credentials/export returns.'
+            gateway. A copied refresh grant can be renewed by the gateway and synced
+            back to Claude Code. The key names from the tools'' own auth files (access_token,
+            refresh_token, expires_at) are rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
+            returns.'
         credentials_backend_type:
           anyOf:
           - type: string
@@ -40977,6 +40996,33 @@ components:
       title: ClaudeOrgPolicy
       description: Local file evidence. Only known key names and restriction IDs cross
         devices.
+    ClaudeSubscriptionSyncBundle:
+      properties:
+        access:
+          type: string
+          minLength: 1
+          format: password
+          title: Access
+          writeOnly: true
+        expires:
+          type: integer
+          maximum: 100000000000000.0
+          minimum: 1000000000000.0
+          title: Expires
+        refresh:
+          anyOf:
+          - type: string
+            minLength: 1
+            format: password
+            writeOnly: true
+          - type: 'null'
+          title: Refresh
+      type: object
+      required:
+      - access
+      - expires
+      title: ClaudeSubscriptionSyncBundle
+      description: Local credential snapshot passed by the Claude Code renewal hook.
     CliSessionResponse:
       properties:
         id:

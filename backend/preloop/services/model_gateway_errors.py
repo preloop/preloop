@@ -9,6 +9,8 @@ from typing import Any, Literal, Optional
 
 from preloop.utils.secret_scrubbing import scrub_secrets
 
+CLAUDE_SUBSCRIPTION_RECONNECT_ERROR = "claude_subscription_reconnect_required"
+
 GatewayProvider = Literal["openai", "anthropic", "gemini"]
 ErrorOrigin = Literal["upstream", "gateway"]
 
@@ -445,9 +447,11 @@ class ModelGatewayAPIError(Exception):
         if self.terminal:
             headers["X-Preloop-Retry-Terminal"] = "true"
         headers.update(getattr(self, "extra_response_headers", None) or {})
-        if self.error_class == "upstream_policy_refusal":
-            # A provider retry hint cannot turn a deterministic refusal into
-            # a request the client should replay.
+        if self.error_class in {
+            "upstream_policy_refusal",
+            CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,
+        }:
+            # A provider retry hint cannot override a terminal refusal.
             headers = {
                 key: value
                 for key, value in headers.items()

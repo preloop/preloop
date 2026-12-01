@@ -33,13 +33,17 @@ type claudeSyncFixture struct {
 	agent    AgentConfig
 	server   *httptest.Server
 
-	mu           sync.Mutex
-	requests     []string
-	puts         []map[string]interface{}
-	marker       map[string]interface{}
-	listStatus   int
-	exportsTaken int
-	splitSecrets bool
+	mu            sync.Mutex
+	requests      []string
+	puts          []map[string]interface{}
+	marker        map[string]interface{}
+	listStatus    int
+	exportsTaken  int
+	exportPurpose string
+	renewalBody   map[string]any
+	beforeExport  func()
+	rejectPush    bool
+	splitSecrets  bool
 }
 
 func newClaudeSyncFixture(t *testing.T) *claudeSyncFixture {
@@ -175,6 +179,14 @@ func (f *claudeSyncFixture) handle(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(f.marker)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/credentials/export"):
 		f.exportsTaken++
+		f.exportPurpose = r.URL.Query().Get("purpose")
+		if f.exportPurpose == "renew" {
+			_ = json.NewDecoder(r.Body).Decode(&f.renewalBody)
+			f.marker["expires"] = claudeSyncServerExpires
+		}
+		if f.beforeExport != nil {
+			f.beforeExport()
+		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"credential_type": anthropicClaudeCodeOAuthCredentialType,
 			"access":          claudeSyncServerAccess,
@@ -186,9 +198,93 @@ func (f *claudeSyncFixture) handle(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		body["_path"] = r.URL.Path
 		f.puts = append(f.puts, body)
+		if f.rejectPush {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"detail": body["credential_payload"]})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(aiModelResponse{ID: strings.TrimPrefix(r.URL.Path, "/api/v1/ai-models/")})
 	default:
 		http.Error(w, "unexpected", http.StatusNotFound)
+	}
+}
+
+func TestClaudeOAuthHookRenewsAndPullsBeforeExpiry(t *testing.T) {
+	for _, hasRefresh := range []bool{false, true} {
+		f := newClaudeSyncFixture(t)
+		expires := time.Now().Add(8 * time.Minute).UnixMilli()
+		if !hasRefresh {
+			expires = time.Now().Add(-time.Minute).UnixMilli()
+		}
+		f.writeLocal(claudeSyncLocalAccess, claudeSyncLocalRefresh, expires)
+		f.stampSynced(expires)
+		f.marker["expires"] = expires
+		f.marker["has_refresh_token"] = hasRefresh
+		previousLog := logClaudeOAuthSyncFailure
+		logClaudeOAuthSyncFailure = func(error) { t.Error("renewal logged a failure") }
+		t.Cleanup(func() { logClaudeOAuthSyncFailure = previousLog })
+
+		out := captureStdout(t, func() error { maybeSyncClaudeOAuthFromHook(); return nil })
+
+		if out != "" || f.exportPurpose != "renew" || f.exportsTaken != 1 || len(f.puts) != 0 {
+			t.Fatal("hook did not renew and pull once without printing output")
+		}
+		if !hasRefresh && f.renewalBody["refresh"] != claudeSyncLocalRefresh {
+			t.Fatal("hook did not supply the missing refresh token")
+		}
+		if hasRefresh && f.renewalBody["refresh"] != nil {
+			t.Fatal("hook sent a token that was already stored")
+		}
+		bundle, err := evaluateClaudeOAuthLocalBundle(f.state(), true)
+		if err != nil || bundle.Credential == nil || bundle.Credential.RefreshToken != claudeSyncServerRefresh {
+			t.Fatal("hook did not save the rotated pair in the active store")
+		}
+	}
+}
+
+func TestClaudeOAuthHookPushesNewerLocalPairWithoutLoggingTokens(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	f.stampSynced(claudeSyncLocalExpires - 1000)
+	f.marker["expires"] = claudeSyncLocalExpires - 1000
+	f.marker["has_refresh_token"] = true
+	f.rejectPush = true
+	var logged error
+	previousLog := logClaudeOAuthSyncFailure
+	logClaudeOAuthSyncFailure = func(err error) { logged = err }
+	t.Cleanup(func() { logClaudeOAuthSyncFailure = previousLog })
+
+	out := captureStdout(t, func() error { maybeSyncClaudeOAuthFromHook(); return nil })
+
+	if out != "" || logged == nil || !strings.Contains(logged.Error(), "HTTP 400") {
+		t.Fatal("hook did not report the failed push safely")
+	}
+	if strings.Contains(logged.Error(), claudeSyncLocalAccess) ||
+		strings.Contains(logged.Error(), claudeSyncLocalRefresh) {
+		t.Fatal("hook logged credential material from the API error")
+	}
+	if len(f.puts) != 1 {
+		t.Fatal("hook did not push the newer local pair")
+	}
+	payload, _ := f.puts[0]["credential_payload"].(map[string]any)
+	if payload["access"] != claudeSyncLocalAccess || payload["refresh"] != claudeSyncLocalRefresh {
+		t.Fatal("push omitted the newer local pair")
+	}
+}
+
+func TestClaudeOAuthHookKeepsLocalLoginChangedDuringExport(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	f.stampSynced(claudeSyncLocalExpires)
+	f.marker["expires"] = claudeSyncServerExpires
+	f.marker["has_refresh_token"] = true
+	f.beforeExport = func() {
+		f.writeLocal(claudeSyncLocalAccess, "synthetic-native-refresh", claudeSyncServerExpires+1000)
+	}
+
+	maybeSyncClaudeOAuthFromHook()
+
+	bundle, err := evaluateClaudeOAuthLocalBundle(f.state(), true)
+	if err != nil || bundle.Credential == nil || bundle.Credential.ExpiresAtMS != claudeSyncServerExpires+1000 {
+		t.Fatal("pull overwrote a local login created while the request was in flight")
 	}
 }
 

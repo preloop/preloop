@@ -110,6 +110,7 @@ type codexOAuthSyncGroup struct {
 // bundle. It carries no token material.
 type codexOAuthServerMarker struct {
 	GatewayOwned      bool   `json:"gateway_owned"`
+	HasRefreshToken   *bool  `json:"has_refresh_token"`
 	ModelID           string `json:"-"`
 	CredentialType    string `json:"credential_type"`
 	Expires           int64  `json:"expires"`

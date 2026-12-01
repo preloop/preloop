@@ -262,22 +262,13 @@ def test_consumed_history_is_bounded_and_does_not_store_tokens(
     )
 
 
-@pytest.mark.parametrize(
-    "provider,agent,login",
-    [
-        ("anthropic", "Claude Code", "claude auth login --claudeai"),
-        ("openai", "Codex CLI", "codex login"),
-    ],
-)
-def test_terminal_error_names_credential_only_recovery(
-    provider: str, agent: str, login: str
-) -> None:
+def test_codex_terminal_error_names_credential_only_recovery() -> None:
     error = CredentialRefreshError(
-        "synthetic", provider=provider, code="invalid_grant", status_code=400
+        "synthetic", provider="openai", code="invalid_grant", status_code=400
     )
     message = error.recovery_message()
-    assert login in message
-    assert f'reconnect "{agent}" --from-local' in message
+    assert "codex login" in message
+    assert 'reconnect "Codex CLI" --from-local' in message
     assert "enrollment is preserved" in message
     assert "onboarding" not in message
 
@@ -326,17 +317,13 @@ def test_token_fingerprint_is_bound_to_instance_secret(
     assert first != SecretService._refresh_token_fingerprint("synthetic-provider-token")
 
 
-@pytest.mark.parametrize(
-    "provider,agent",
-    [("anthropic", "Claude Code"), ("openai", "Codex CLI")],
-)
-def test_terminal_error_names_sync_credentials_first(provider: str, agent: str) -> None:
+def test_codex_terminal_error_names_sync_credentials_first() -> None:
     """A lineage rotated by the local login is recovered by a sync, not a login."""
     error = CredentialRefreshError(
-        "synthetic", provider=provider, code="refresh_token_reused", status_code=401
+        "synthetic", provider="openai", code="refresh_token_reused", status_code=401
     )
     message = error.recovery_message()
-    sync = f'preloop agents sync-credentials "{agent}"'
+    sync = 'preloop agents sync-credentials "Codex CLI"'
     assert sync in message
     assert message.index(sync) < message.index("--from-local")
 
@@ -367,4 +354,15 @@ def test_gateway_refreshes_ten_minutes_ahead_of_expiry(
     monkeypatch.setattr(module, "datetime", FrozenDatetime)
     expires = int(now.timestamp() * 1000) + seconds_left * 1000
     service = SecretService()
-    assert getattr(service, method)({"expires": expires}) is expected
+    assert (
+        getattr(service, method)({"expires": expires, "refresh_owner": "gateway"})
+        is expected
+    )
+    if method == "_anthropic_claude_code_refresh_required":
+        assert not service._anthropic_claude_code_refresh_required({"expires": expires})
+        assert (
+            service._anthropic_claude_code_refresh_required(
+                {"expires": expires}, proactive=True
+            )
+            is expected
+        )
