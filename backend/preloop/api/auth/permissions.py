@@ -11,6 +11,7 @@ from typing import Callable, List
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from preloop.api.permission_dependencies import permission_checked
 from preloop.models.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -136,7 +137,7 @@ def require_permission(permission_name: str):
             # Permission check passed, call the original function
             return await func(*args, **kwargs)
 
-        return wrapper
+        return permission_checked(wrapper)
 
     return decorator
 
@@ -184,7 +185,7 @@ def require_any_permission(*permission_names: str):
                 detail=f"Insufficient permissions. Required one of: {', '.join(permission_names)}",
             )
 
-        return wrapper
+        return permission_checked(wrapper)
 
     return decorator
 
@@ -236,6 +237,6 @@ def require_all_permissions(*permission_names: str):
 
             return await func(*args, **kwargs)
 
-        return wrapper
+        return permission_checked(wrapper)
 
     return decorator

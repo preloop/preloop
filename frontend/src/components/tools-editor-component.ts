@@ -970,18 +970,15 @@ export class ToolsEditorComponent extends LitElement {
                       ></sl-icon-button>
                     </sl-tooltip>
                     <sl-tooltip
-                      content=${
-                        this.hasDefaultAIModel
-                          ? 'Suggest starter policy'
-                          : 'Set a default AI model to suggest a starter policy'
-                      }
+                      content="Suggest rules for this server, checked against example calls"
                     >
                       <sl-icon-button
                         name="magic"
-                        label="Suggest starter policy"
+                        label="Suggest rules"
+                        data-testid="suggest-server-rules"
                         @click=${() =>
                           this.dispatchEvent(
-                            new CustomEvent('suggest-starter-policy', {
+                            new CustomEvent('suggest-rules', {
                               detail: group.server.id,
                             })
                           )}

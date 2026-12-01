@@ -1,0 +1,294 @@
+import { html, fixture, expect, waitUntil, oneEvent } from '@open-wc/testing';
+import sinon from 'sinon';
+
+import './server-rule-suggestions';
+import type { ServerRuleSuggestions } from './server-rule-suggestions';
+
+const REFUND = {
+  id: 'refund',
+  tool: 'create_refund',
+  expression: 'args.amount > 5000',
+  action: 'require_approval',
+  description: 'large refunds',
+  ticked: false,
+  sentence:
+    'When any agent calls billing create_refund when amount is over 5000: ask for approval using Default Approval Workflow.',
+};
+
+const SUGGESTIONS = {
+  server_id: 'srv-1',
+  server_label: 'billing',
+  has_tools: true,
+  origin: 'model',
+  origin_line:
+    "Suggested by Example Model from this server's tools; checked against example calls",
+  rules: [REFUND],
+  checks: [
+    {
+      label: 'an 80.00 refund',
+      tool: 'create_refund',
+      matches: [{ rule: 'refund', action: 'require_approval' }],
+      expected: 'require_approval',
+    },
+    { label: 'a read', tool: 'list_invoices', matches: [], expected: 'allow' },
+  ],
+  reads_line: 'Reads run without approval: list_invoices',
+  otherwise_line:
+    'Everything else: allowed. Calls no rule above covers run without approval.',
+  workflow: 'Default Approval Workflow',
+  message: null,
+};
+
+const REVISED = {
+  ...SUGGESTIONS,
+  origin: 'revision',
+  origin_line:
+    'Revised by Example Model from your words; checked against example calls',
+  rules: [
+    {
+      ...REFUND,
+      id: 'refund-small',
+      expression: 'args.amount > 1000',
+      ticked: true,
+      sentence:
+        'When any agent calls billing create_refund when amount is over 1000: ask for approval using Default Approval Workflow.',
+    },
+  ],
+  checks: [
+    {
+      label: 'a 20.00 refund',
+      tool: 'create_refund',
+      matches: [{ rule: 'refund-small', action: 'require_approval' }],
+      expected: 'require_approval',
+    },
+  ],
+};
+
+describe('ServerRuleSuggestions', () => {
+  let fetchStub: sinon.SinonStub;
+  let requests: { url: string; body: any }[];
+  let answers: any[];
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-access-token');
+    requests = [];
+    answers = [SUGGESTIONS];
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        requests.push({ url, body });
+        if (url.endsWith('/rule-suggestions/save')) {
+          return new Response(
+            JSON.stringify({
+              results: body.rules.map((r: any) => ({
+                ...r,
+                status: 'created',
+                summary: `Saved ${r.tool}`,
+              })),
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/rule-suggestions')) {
+          return new Response(JSON.stringify(answers.shift() ?? SUGGESTIONS), {
+            status: 200,
+          });
+        }
+        return new Response('{}', { status: 404 });
+      });
+  });
+
+  afterEach(() => {
+    fetchStub.restore();
+    localStorage.clear();
+  });
+
+  async function mount(): Promise<ServerRuleSuggestions> {
+    const el = await fixture<ServerRuleSuggestions>(
+      html`<server-rule-suggestions
+        server-id="srv-1"
+        server-name="billing"
+      ></server-rule-suggestions>`
+    );
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('[data-testid="rule-suggestions"]'),
+      'suggestions never shown'
+    );
+    return el;
+  }
+
+  const text = (el: Element) => (el.textContent || '').replace(/\s+/g, ' ');
+
+  it('says each rule in plain words, what is not covered, and where it comes from', async () => {
+    const el = await mount();
+    const root = el.shadowRoot!;
+    expect(text(root.querySelector('h3')!)).to.contain(
+      'Suggested rules for billing'
+    );
+    expect(
+      text(root.querySelector('[data-testid="suggestions-origin"]')!)
+    ).to.contain('Suggested by Example Model');
+    const box = root.querySelector('sl-checkbox') as any;
+    expect(text(box)).to.contain(
+      'When any agent calls billing create_refund when amount is over 5000'
+    );
+    expect(box.checked).to.equal(false);
+    const covers = text(
+      root.querySelector('[data-testid="suggestions-covers"]')!
+    );
+    expect(covers).to.contain('Reads run without approval');
+    expect(covers).to.contain('Everything else: allowed');
+    const details = root.querySelector(
+      '[data-testid="suggestions-yaml"]'
+    ) as any;
+    expect(details.getAttribute('summary')).to.equal('Exact rules and YAML');
+    expect(details.open).to.not.equal(true);
+  });
+
+  it('re-evaluates the checks for the ticked rules', async () => {
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const outcomes = () =>
+      Array.from(
+        root.querySelectorAll('[data-testid="suggestions-checks"] li')
+      ).map(text);
+    expect(outcomes()[0]).to.contain('an 80.00 refund');
+    expect(outcomes()[0]).to.contain('runs');
+    // What the unticked suggestion would do is still said.
+    expect(outcomes()[0]).to.contain('if ticked: waits for approval');
+
+    const box = root.querySelector('sl-checkbox') as any;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(outcomes()[0]).to.contain('waits for approval');
+    expect(outcomes()[0]).not.to.contain('if ticked');
+    expect(outcomes()[1]).to.contain('a read');
+    expect(outcomes()[1]).to.contain('runs');
+    expect(text(root.querySelector('pre')!)).to.contain('args.amount > 5000');
+  });
+
+  it('revises the draft in plain words and re-renders sentences and checks', async () => {
+    answers = [SUGGESTIONS, REVISED];
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const area = root.querySelector('sl-textarea') as any;
+    expect(area.getAttribute('placeholder')).to.contain(
+      'only refunds over 50 dollars need approval'
+    );
+    area.value = 'refunds over 10 dollars need approval';
+    area.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    (
+      root.querySelector('[data-testid="suggestions-revise"]') as HTMLElement
+    ).click();
+    await waitUntil(
+      () => text(root).includes('over 1000'),
+      'revision never shown'
+    );
+    const revision = requests.filter((r) =>
+      r.url.endsWith('/rule-suggestions')
+    )[1].body;
+    expect(revision.instruction).to.equal(
+      'refunds over 10 dollars need approval'
+    );
+    expect(revision.draft[0].expression).to.equal('args.amount > 5000');
+    expect(text(root)).to.contain('Revised by Example Model');
+    expect(text(root)).to.contain('a 20.00 refund');
+    expect(text(root)).not.to.contain('over 5000');
+  });
+
+  it('keeps the draft and says so when a revision fails', async () => {
+    answers = [
+      SUGGESTIONS,
+      {
+        ...SUGGESTIONS,
+        origin: 'none',
+        rules: [],
+        message: 'That change could not be made. Try saying it another way.',
+      },
+    ];
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const area = root.querySelector('sl-textarea') as any;
+    area.value = 'only on Tuesdays';
+    area.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    (
+      root.querySelector('[data-testid="suggestions-revise"]') as HTMLElement
+    ).click();
+    await waitUntil(
+      () => root.querySelector('[data-testid="suggestions-revision-note"]'),
+      'no note'
+    );
+    expect(text(root)).to.contain('could not be made');
+    expect(text(root)).to.contain('over 5000');
+  });
+
+  it('saves only the ticked rules with one action', async () => {
+    answers = [SUGGESTIONS, REVISED];
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const save = () =>
+      root.querySelector('[data-testid="suggestions-save"]') as HTMLElement;
+    expect(text(save())).to.contain('Continue without rules');
+
+    const box = root.querySelector('sl-checkbox') as any;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(text(save())).to.contain('Add rule');
+
+    const done = oneEvent(el, 'suggestions-done');
+    save().click();
+    const event = await done;
+    const call = requests.find((r) => r.url.endsWith('/save'))!;
+    expect(call.body.rules).to.deep.equal([
+      {
+        tool: 'create_refund',
+        expression: 'args.amount > 5000',
+        action: 'require_approval',
+        description: 'large refunds',
+      },
+    ]);
+    expect(event.detail.results[0].status).to.equal('created');
+  });
+
+  it('moves on without saving when everything is unticked', async () => {
+    const el = await mount();
+    const done = oneEvent(el, 'suggestions-done');
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="suggestions-save"]'
+      ) as HTMLElement
+    ).click();
+    const event = await done;
+    expect(event.detail.results).to.deep.equal([]);
+    expect(requests.some((r) => r.url.endsWith('/save'))).to.equal(false);
+  });
+
+  it('shows no block and reports why when nothing is suggested', async () => {
+    answers = [
+      {
+        ...SUGGESTIONS,
+        origin: 'none',
+        rules: [],
+        message: 'No suggestions. You can describe a rule at any time.',
+      },
+    ];
+    const el = await fixture<ServerRuleSuggestions>(
+      html`<server-rule-suggestions
+        server-id="srv-1"
+      ></server-rule-suggestions>`
+    );
+    const loaded = await oneEvent(el, 'suggestions-loaded');
+    await el.updateComplete;
+    expect(loaded.detail.offered).to.equal(false);
+    expect(loaded.detail.message).to.contain('No suggestions');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="rule-suggestions"]')
+    ).to.equal(null);
+  });
+});

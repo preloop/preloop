@@ -139,6 +139,7 @@ async def test_reply_opens_dm_instead_of_using_public_input_channel(
         "bot-user",
         "https://chat.example.com",
     )
+    receipt: dict[str, str] = {}
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         await send_private_reply(
             config,
@@ -146,11 +147,13 @@ async def test_reply_opens_dm_instead_of_using_public_input_channel(
             "Private inventory",
             delivery_id="delivery-1",
             client=client,
+            receipt=receipt,
         )
     assert "recipient-1" in json.dumps(requests[0])
     assert "private-dm" in json.dumps(requests[1])
     if provider == "discord":
         assert requests[1][1]["allowed_mentions"] == {"parse": []}
+        assert receipt == {"channel_id": "private-dm"}
     if provider == "slack":
         assert requests[1][1]["mrkdwn"] is False
 
@@ -292,3 +295,44 @@ async def test_slack_flow_reply_uses_original_thread() -> None:
             },
         )
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "method", "path"),
+    [
+        ("mattermost", "PUT", "/posts/message-1/patch"),
+        ("discord", "PATCH", "/channels/private-dm/messages/message-1"),
+        ("teams", "PUT", "/v3/conversations/private-dm/activities/message-1"),
+    ],
+)
+async def test_edit_existing_private_message(
+    provider: str, method: str, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Terminal status replaces the original address using the platform edit API."""
+    from unittest.mock import AsyncMock
+    from preloop.services.chat_providers import edit_private_reply
+
+    config = ChatProviderConfig(provider, "workspace", "", "sample")
+    address = {
+        "channel_id": "private-dm",
+        "conversation_id": "private-dm",
+        "service_url": "https://smba.trafficmanager.net/teams/",
+    }
+    text = "Preloop approval closed."
+    if provider == "teams":
+        request = AsyncMock(return_value=(200, {}, {}))
+        monkeypatch.setattr(
+            "preloop.services.teams_auth.bot_token", AsyncMock(return_value="sample")
+        )
+        monkeypatch.setattr("preloop.services.teams_auth.request_json", request)
+    else:
+        request = AsyncMock()
+        monkeypatch.setattr("preloop.services.chat_setup.provider_request", request)
+    await edit_private_reply(config, address, "message-1", text)
+    args = request.await_args
+    assert args.args[1] == method and args.args[2].endswith(path)
+    body = args.kwargs.get("payload") or args.kwargs["json"]
+    assert text in body.values()
+    if provider == "discord":
+        assert body["allowed_mentions"] == {"parse": []}

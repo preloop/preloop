@@ -654,6 +654,29 @@ class CRUDChat:
             )
         return not users
 
+    def approval_identities(
+        self,
+        db: Session,
+        account_id: uuid.UUID,
+        user_ids: set[uuid.UUID] | None,
+    ) -> list[tuple[models.ChatIdentity, models.ChatConnection]]:
+        """Find linked private delivery addresses in active account connections."""
+        query = (
+            db.query(models.ChatIdentity, models.ChatConnection)
+            .join(
+                models.ChatConnection,
+                models.ChatConnection.id == models.ChatIdentity.connection_id,
+            )
+            .filter(
+                models.ChatConnection.account_id == account_id,
+                models.ChatIdentity.account_id == account_id,
+                models.ChatConnection.enabled.is_(True),
+            )
+        )
+        if user_ids is not None:
+            query = query.filter(models.ChatIdentity.user_id.in_(user_ids))
+        return query.all()
+
     def linked_users(
         self, db: Session, connection: models.ChatConnection
     ) -> set[uuid.UUID]:
@@ -757,7 +780,13 @@ class CRUDChat:
         if not connection.enabled or account is None or user is None:
             raise ValueError("Identity is unavailable")
         proof.consumed_at = now
-        return self._link_identity(db, connection, user, external_user_id)
+        return self._link_identity(
+            db,
+            connection,
+            user,
+            external_user_id,
+            approval_notifications=proof.approval_notifications,
+        )
 
     def _link_identity(
         self,
@@ -765,6 +794,8 @@ class CRUDChat:
         connection: models.ChatConnection,
         user: models.User,
         external_user_id: str,
+        *,
+        approval_notifications: bool = False,
     ) -> models.ChatIdentity:
         """Commit both proofs and the unique identity together."""
         existing = self.identity(db, connection.id, external_user_id=external_user_id)
@@ -781,6 +812,8 @@ class CRUDChat:
             user_id=user.id,
             external_user_id=external_user_id,
         )
+        if approval_notifications:
+            identity.approval_notifications = True
         db.add(identity)
         try:
             db.commit()
@@ -797,8 +830,12 @@ class CRUDChat:
         event_id: str,
         external_user_id: str,
         payload: dict[str, Any],
+        user_id: uuid.UUID | None = None,
+        next_attempt_at: datetime | None = None,
     ) -> models.ChatWork:
         row = models.ChatWork(
+            user_id=user_id,
+            next_attempt_at=next_attempt_at or datetime.utcnow(),
             account_id=connection.account_id,
             connection_id=connection.id,
             event_id=event_id,
