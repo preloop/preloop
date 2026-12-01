@@ -945,8 +945,8 @@ func TestSpendFallbackKeepsOtherAgentsOnSpend(t *testing.T) {
 	}
 }
 
-func TestReviewKeepsSpendFallbackWhenReselectingSpend(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "y\ne\n\n1\nn\ny\n", false)
+func TestReviewKeepsSpendFallbackOnEnter(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "y\ne\n\n\nn\ny\n", false)
 	basePlan := fake.run.planAgent
 	fake.run.planAgent = func(a AgentConfig, o managedEnrollmentOptions) (*enrollmentPlanState, error) {
 		state, err := basePlan(a, o)
@@ -966,7 +966,7 @@ func TestReviewKeepsExplicitApprovalRemovalAtSameLevel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fake := newFakeOnboardRun(t, threeAgents()[:1], sel, "e\n\n1\nn\ny\n", false)
+	fake := newFakeOnboardRun(t, threeAgents()[:1], sel, "e\n\n\nn\ny\n", false)
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}

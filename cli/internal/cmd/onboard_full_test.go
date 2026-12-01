@@ -44,3 +44,48 @@ func TestUnnamedOnboardingStartsWithEmptySelection(t *testing.T) {
 		t.Fatal("unnamed enrollment must start with an empty selection")
 	}
 }
+
+func TestDiscoverYesRequiresExplicitOnboardTargets(t *testing.T) {
+	setupDiscoveryHome(t)
+	setStdinTerminal(t, true)
+	cmd := newDiscoverTestCmd(t, "--yes")
+	err := runAgentsDiscover(cmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "preloop agents onboard --all --yes") || !strings.Contains(err.Error(), "preloop agents onboard <agent>") {
+		t.Fatalf("discover --yes should explain both explicit target choices; got %v", err)
+	}
+}
+
+func TestSpendEditorCanSelectFull(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "1\n", false)
+	if err := fake.run.chooseGoal(); err != nil {
+		t.Fatal(err)
+	}
+	sel := fake.run.sel
+	if !sel.Full || !sel.AgentControl || !sel.ReportExtensions || !sel.ImportMCPServers {
+		t.Fatal("choosing option 1 from spend must select full setup")
+	}
+}
+
+func TestFullReplayPreservesApprovalChoicePerAgent(t *testing.T) {
+	agents := threeAgents()[:2]
+	fake := newFakeOnboardRun(t, agents, defaultOnboardSelection(), "", false)
+	path, err := approvalHookConfigPath(permissionSourceClaudeCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWriteRecoveryFile(t, path, `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"preloop `+permissionHookCommandMarker+` claude-code"}]}]}}`)
+	commands, _ := fake.run.againCommands(fake.run.plan())
+	if len(commands) != 2 {
+		t.Fatalf("mixed hook settings require separate commands, got %v", commands)
+	}
+	for _, command := range commands {
+		args := strings.Fields(strings.TrimPrefix(command, "preloop agents onboard "))
+		repeat, ids, err := onboardSelectionFromFlags(selectionFlagsCommand(t, args...), nil)
+		if err != nil || len(ids) != 1 {
+			t.Fatalf("invalid repeat command: %s (%v)", command, err)
+		}
+		if !repeat.Full || (repeat.Approvals != nil && *repeat.Approvals) != (ids[0] == "claude-code") {
+			t.Errorf("repeat changed the agent's hook setting: %s", command)
+		}
+	}
+}

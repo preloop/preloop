@@ -568,10 +568,8 @@ func agentCountLabel(count int) string {
 	return fmt.Sprintf("%d agents", count)
 }
 
-// againCommands are the commands that repeat the run without questions:
-// one for the whole selection, or one per agent when names or models were
-// chosen per agent in the review (a single command cannot carry those).
-// asksOnce is true when a subscription login moves, which --yes never does.
+// againCommands reproduces each agent's reviewed model and hook choices.
+// An unattended full run needs an explicit --approvals to retain existing gates.
 func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnce bool) {
 	if len(r.sel.withoutModel) > 0 {
 		// A single invocation cannot express different levels for different agents.
@@ -592,6 +590,30 @@ func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnc
 		more, asks := sub.againCommands(fallback)
 		return append(commands, more...), asksOnce || asks
 	}
+	if r.sel.Full && r.sel.Approvals == nil {
+		withGates, withoutGates := plan, plan
+		withGates.Agents, withoutGates.Agents = nil, nil
+		for _, agent := range plan.Agents {
+			if agent.capabilityState(capabilityApprovals) == capabilityStateOn {
+				withGates.Agents = append(withGates.Agents, agent)
+			} else {
+				withoutGates.Agents = append(withoutGates.Agents, agent)
+			}
+		}
+		if len(withGates.Agents) > 0 {
+			keep := *r
+			enabled := true
+			keep.sel.Approvals = &enabled
+			commands, asksOnce = keep.repeatCommand(withGates)
+			more, asks := r.repeatCommand(withoutGates)
+			return append(commands, more...), asksOnce || asks
+		}
+	}
+	return r.repeatCommand(plan)
+}
+
+// repeatCommand formats a single group with the same model and hook choices.
+func (r *onboardRun) repeatCommand(plan onboardPlan) (commands []string, asksOnce bool) {
 	options := []string{"--level " + r.sel.level()}
 	if r.sel.Full && !r.sel.ModelRouting {
 		options = append(options, "--no-model-routing")
@@ -670,13 +692,13 @@ func (r *onboardRun) chooseGoal() error {
 	fmt.Fprintln(r.output, "  1. Full onboarding. Connect tools, route supported models for budgets, enable console control and report extensions.")
 	fmt.Fprintln(r.output, "  2. Tools and approval hooks. Check MCP and built-in tools such as shell and file edits.")
 	fmt.Fprintln(r.output, "  3. MCP tools only. Apply console rules and audit to tools called through Preloop.")
+	current := map[string]string{"full": "default 1", "native": "default 2", "tools": "default 3", "spend": "Enter keeps spend"}[r.sel.level()]
 	for {
-		current := map[string]string{"full": "1", "spend": "1", "native": "2", "tools": "3"}[r.sel.level()]
-		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Choose [1/2/3, default %s]: ", current))
+		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Choose [1/2/3, %s]: ", current))
 		if err != nil {
 			return err
 		}
-		if answer == "" || answer == current {
+		if answer == "" {
 			return nil
 		}
 		if r.sel.setLevel(map[string]string{"1": "full", "2": "native", "3": "tools"}[answer]) {

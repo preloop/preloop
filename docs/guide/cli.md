@@ -192,6 +192,8 @@ backups, offboarding and the full setup path.
 
 Offboarding removes each model created by the enrollment and deletes credentials when their last reference is removed. Use `--remove-model no` to keep models. Models shared with another agent or flow are identified and kept.
 
+Use `preloop agents onboard <agent> --yes` to confirm setup for an explicit target. The interactive discovery command opens an empty picker. The old `discover --yes` shortcut directs you to `onboard`.
+
 With closed or piped stdin, name the agents or pass `--all`, and set `PRELOOP_CONFIRM=1` for unattended acceptance.
 A subscription transfer still requires a person to confirm the review. Choosing
 a lower level on an already configured agent adds the requested settings.

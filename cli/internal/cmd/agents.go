@@ -344,7 +344,8 @@ policy. See docs/guide/clients/vscode-copilot.md.
 
 With non-terminal or closed stdin, onboarding is always skipped, including
 with --yes or PRELOOP_CONFIRM. Run preloop agents onboard from a terminal
-to onboard interactively.
+to onboard interactively. For unattended setup, name the agent or explicitly
+select all runnable agents with preloop agents onboard --all --yes.
 
 When the post-scan onboarding prompts run, an error onboarding one agent does
 not stop the remaining agents; a per-agent summary (onboarded / partial /
@@ -958,7 +959,7 @@ func init() {
 	agentsDiscoverCmd.Flags().Bool("inventory", false, "output offline known-app inventory JSON (no auth, network, prompts, or writes)")
 	agentsDiscoverCmd.Flags().Bool("no-onboard-prompt", false, "do not prompt to onboard discovered agents")
 	agentsDiscoverCmd.Flags().Bool("brief", false, "print one line per agent instead of the full listing")
-	agentsDiscoverCmd.Flags().BoolP("yes", "y", false, "auto-approve interactive onboarding prompts")
+	agentsDiscoverCmd.Flags().BoolP("yes", "y", false, "deprecated: use agents onboard <agent> --yes or agents onboard --all --yes")
 	agentsDiscoverCmd.Flags().BoolP("force", "f", false, "alias for --yes")
 	agentsDiscoverCmd.Flags().Bool("skip-live-validate", false, "do not run a direct gateway route/accounting probe after onboarding")
 	agentsDiscoverCmd.Flags().String("device-ref", "", "opaque administrative device reference to hash for opt-in discovery reporting")
@@ -1069,7 +1070,6 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 	asJSON, _ := cmd.Flags().GetBool("json")
 	addServers, _ := cmd.Flags().GetBool("add")
 	noOnboardPrompt, _ := cmd.Flags().GetBool("no-onboard-prompt")
-	autoApprove, _ := cmd.Flags().GetBool("yes")
 	skipLiveValidate, _ := cmd.Flags().GetBool("skip-live-validate")
 	report, _ := cmd.Flags().GetBool("report")
 	deviceRef, _ := cmd.Flags().GetString("device-ref")
@@ -1081,6 +1081,9 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("discover is now read-only; use 'preloop agents onboard <agent>'")
 	}
 
+	if !asJSON && !noOnboardPrompt && stdinIsTerminal() && isAutoApprove(cmd) {
+		return errors.New("choose which agents to set up: use 'preloop agents onboard <agent> --yes' or 'preloop agents onboard --all --yes'")
+	}
 	brief, _ := cmd.Flags().GetBool("brief")
 	discovered, err := discoverAgentsWithAuth(os.Stdout, !asJSON, asJSON || (!brief && (noOnboardPrompt || !stdinIsTerminal())))
 	if err != nil {
@@ -1142,7 +1145,7 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		if noOnboardPrompt {
 			return nil
 		}
-		return promptToOnboardDiscoveredAgents(discovered, autoApprove, skipLiveValidate)
+		return promptToOnboardDiscoveredAgents(discovered, skipLiveValidate)
 	}
 
 	fmt.Printf("Found %d AI agent(s):\n\n", len(discovered))
@@ -1207,19 +1210,18 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	return promptToOnboardDiscoveredAgents(discovered, autoApprove, skipLiveValidate)
+	return promptToOnboardDiscoveredAgents(discovered, skipLiveValidate)
 }
 
 func promptToOnboardDiscoveredAgents(
 	discovered []AgentConfig,
-	autoApprove bool,
 	skipLiveValidate bool,
 ) error {
-	return promptToOnboardDiscoveredAgentsWithIO(discovered, autoApprove, skipLiveValidate, os.Stdin, os.Stdout)
+	return promptToOnboardDiscoveredAgentsWithIO(discovered, skipLiveValidate, os.Stdin, os.Stdout)
 }
 
 func promptToOnboardDiscoveredAgentsWithIO(
-	discovered []AgentConfig, autoApprove, skipLiveValidate bool, input io.Reader, output io.Writer,
+	discovered []AgentConfig, skipLiveValidate bool, input io.Reader, output io.Writer,
 ) error {
 	client, err := api.NewClient(FlagToken, FlagURL)
 	if err != nil {
@@ -1234,11 +1236,10 @@ func promptToOnboardDiscoveredAgentsWithIO(
 		return err
 	}
 	// The offer at the end of discovery is the same review `agents onboard`
-	// opens: every discovered agent, one confirmation.
+	// opens: choose the agents, then confirm the reviewed setup.
 	selection := defaultOnboardSelection()
 	selection.PromptGoal = true
 	run := newOnboardRun(client, baseURL, discovered, managedEnrollmentOptions{
-		AutoApprove:      autoApprove,
 		LiveValidate:     true,
 		SkipLiveValidate: skipLiveValidate,
 	}, selection, bufio.NewReader(input), output)
