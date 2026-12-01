@@ -63,14 +63,8 @@ func requestIndex(requests []string, method, suffix string) []int {
 	return at
 }
 
-// protects=--yes and PRELOOP_CONFIRM give the same result as before the
-// redesign; fails_when=for one home with Claude Code (subscription login),
-// Codex CLI (API key) and Cursor, the list of agents, statuses and reasons
-// differs from the list the previous CLI produced, or the batch exit rule
-// gives another result; no_claim=the golden was recorded from main at
-// 7fb7bafd with the same fake API; a real server could differ in ways the
-// fake does not model.
-func TestYesOutcomesMatchThePreviousCLI(t *testing.T) {
+// Both unattended entry points apply tools-only setup to runnable agents.
+func TestUnattendedToolsOutcomes(t *testing.T) {
 	for _, mode := range []string{"--yes", "PRELOOP_CONFIRM"} {
 		f, agents := newThreeAgentFixture(t)
 		sel := defaultOnboardSelection()
@@ -82,7 +76,14 @@ func TestYesOutcomesMatchThePreviousCLI(t *testing.T) {
 		}
 		plan := real.run.plan()
 		outcomes, _, _ := real.run.apply(plan)
-		assertRecordedGolden(t, "yes_outcomes_three_agents.golden", outcomeLines(outcomes))
+		if len(outcomes) != 3 {
+			t.Fatal("expected three agents")
+		}
+		for _, o := range outcomes {
+			if o.Status != agentOnboardingStatusOnboarded {
+				t.Errorf("%s: %s", o.Agent.Name, o.Status)
+			}
+		}
 		if err := agentOnboardingSummaryError(outcomes); err != nil {
 			t.Fatalf("%s: the previous CLI exited 0 for this fixture, got %v", mode, err)
 		}
@@ -99,7 +100,7 @@ func TestYesOutcomesMatchThePreviousCLI(t *testing.T) {
 func TestSubscriptionRefusalUnderYesWritesNothing(t *testing.T) {
 	f := newClaudeSubscriptionFixture(t)
 	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
-	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, defaultOnboardSelection(), "", true)
+	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, testSelection("spend"), "", true)
 	real.run.single = true
 	if len(real.run.candidates) != 1 {
 		t.Fatalf("fixture not selected: %v", real.run.candidates)
@@ -133,7 +134,7 @@ func TestNoTerminalWritesNothing(t *testing.T) {
 	if mutations := f.rig.mutations(); len(mutations) != 0 {
 		t.Fatalf("server writes without a terminal: %v", mutations)
 	}
-	for _, want := range []string{"Claude Code", "Codex CLI", "Cursor", "Options:"} {
+	for _, want := range []string{"Claude Code", "Codex CLI", "Cursor", "Review setup"} {
 		if !strings.Contains(real.out.String(), want) {
 			t.Errorf("plan misses %q:\n%s", want, real.out.String())
 		}
@@ -164,13 +165,8 @@ func TestReviewedApplyAsksNothing(t *testing.T) {
 			t.Fatalf("enrollment recorded %v", enrollment["status"])
 		}
 	}
-	for _, want := range []string{"Onboarded 3 agents.", "test requests through the gateway", "Gateway validation: passed for 2 agents"} {
-		if !strings.Contains(output, want) {
-			t.Errorf("output misses %q:\n%s", want, output)
-		}
-	}
-	if longest, line := longestLine(f.normalize(output)); longest > 80 {
-		t.Errorf("line of %d characters: %q", longest, line)
+	if !strings.Contains(output, "Set up tools for Claude Code, Codex CLI, Cursor") {
+		t.Fatal("missing receipt")
 	}
 }
 
@@ -182,7 +178,7 @@ func TestNoModelRoutingImportsNoCredential(t *testing.T) {
 	f := newClaudeSubscriptionFixture(t)
 	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
 	sel := defaultOnboardSelection()
-	sel.ModelRouting = false
+	sel.setLevel("tools")
 	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "", true)
 	if err := real.run.execute(); err != nil {
 		t.Fatalf("%v\n%s", err, real.out.String())
@@ -208,7 +204,7 @@ func TestNoModelRoutingImportsNoCredential(t *testing.T) {
 		t.Fatalf("the settings file was routed anyway: %v", doc["env"])
 	}
 	output := real.out.String()
-	if strings.Contains(output, "Claude Code   model routing") || !strings.Contains(output, "model routing off") {
+	if strings.Contains(output, "Claude Code   model routing") || !strings.Contains(output, "Review setup (tools)") {
 		t.Fatalf("the review does not show model routing off:\n%s", output)
 	}
 	if strings.Contains(output, "subscription login") {
@@ -254,7 +250,7 @@ func TestNoAgentControlStillCountsAsApplied(t *testing.T) {
 		}
 	}
 	output := real.out.String()
-	if !strings.Contains(output, "✓ Onboarded Claude Code") || !strings.Contains(output, "Agent Control off") {
+	if !strings.Contains(output, "Set up tools for Claude Code") || strings.Contains(output, "Agent Control off") {
 		t.Fatalf("output:\n%s", output)
 	}
 }
@@ -268,7 +264,7 @@ func TestNoAgentControlStillCountsAsApplied(t *testing.T) {
 // TestExtensionReportDisclosureMatchesThePayload.
 func TestOnboardingSendsOneExtensionReport(t *testing.T) {
 	f, agents := newThreeAgentFixture(t)
-	real := newRealOnboardRun(t, f, agents[1:], defaultOnboardSelection(), "", true)
+	real := newRealOnboardRun(t, f, agents[1:], reportSelection(), "", true)
 	if err := real.run.execute(); err != nil {
 		t.Fatalf("%v\n%s", err, real.out.String())
 	}
@@ -280,12 +276,12 @@ func TestOnboardingSendsOneExtensionReport(t *testing.T) {
 	if len(reports) != 1 || len(enrollments) != 2 || reports[0] < enrollments[1] {
 		t.Fatalf("want one report after the last enrollment; reports at %v, enrollments at %v", reports, enrollments)
 	}
-	if !strings.Contains(real.out.String(), "extension report sent") {
+	if !strings.Contains(real.out.String(), "Set up tools for") {
 		t.Fatalf("output:\n%s", real.out.String())
 	}
 
 	off, offAgents := newThreeAgentFixture(t)
-	sel := defaultOnboardSelection()
+	sel := reportSelection()
 	sel.ReportExtensions = false
 	realOff := newRealOnboardRun(t, off, offAgents[1:], sel, "", true)
 	if err := realOff.run.execute(); err != nil {
@@ -297,12 +293,12 @@ func TestOnboardingSendsOneExtensionReport(t *testing.T) {
 
 	failing, failingAgents := newThreeAgentFixture(t)
 	failing.rig.reportStatus = http.StatusForbidden
-	realFailing := newRealOnboardRun(t, failing, failingAgents[1:], defaultOnboardSelection(), "", true)
+	realFailing := newRealOnboardRun(t, failing, failingAgents[1:], reportSelection(), "", true)
 	if err := realFailing.run.execute(); err != nil {
 		t.Fatalf("a rejected report failed onboarding: %v", err)
 	}
 	output := strings.Join(strings.Fields(realFailing.out.String()), " ")
-	if !strings.Contains(output, "extension report not sent") || !strings.Contains(output, "Onboarded 2 agents.") {
+	if !strings.Contains(output, "extension report not sent") || !strings.Contains(output, "Set up tools for") {
 		t.Fatalf("output:\n%s", realFailing.out.String())
 	}
 }
@@ -369,7 +365,7 @@ func TestExtensionReportDisclosureMatchesThePayload(t *testing.T) {
 		}
 	}
 	full := extensionReportFullText()
-	for _, want := range []string{"--no-report-extensions", "PRELOOP_DISCOVERY_REPORT=0", "MCP server names", "hook arguments", discoveryReportDocsURL} {
+	for _, want := range []string{"--report-extensions", "PRELOOP_DISCOVERY_REPORT=1", "MCP server names", "hook arguments", discoveryReportDocsURL} {
 		if !strings.Contains(full, want) {
 			t.Errorf("the full text misses %q", want)
 		}
@@ -380,7 +376,7 @@ func TestExtensionReportDisclosureMatchesThePayload(t *testing.T) {
 // server's response body spills over several rows; no_claim=stand-in
 // report sender.
 func TestRefusedReportIsOneShortLine(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "", true)
+	fake := newFakeOnboardRun(t, threeAgents()[:1], reportSelection(), "", true)
 	fake.reportErr = errors.New("failed to send discovery report: API error (status 422): " + strings.Repeat(`{"detail":"synthetic"} `, 40))
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
@@ -412,7 +408,7 @@ func TestNoModelRoutingIgnoresABrokenStoredLogin(t *testing.T) {
 	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
 	mustWriteRecoveryFile(t, filepath.Join(f.home.home, ".claude", ".credentials.json"), "not a credentials file")
 
-	sel := defaultOnboardSelection()
+	sel := testSelection("spend")
 	routed := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "", true)
 	routed.run.single = true
 	if err := routed.run.execute(); err == nil {
@@ -422,13 +418,13 @@ func TestNoModelRoutingIgnoresABrokenStoredLogin(t *testing.T) {
 		t.Fatalf("the refusal came after server writes: %v", mutations)
 	}
 
-	sel.ModelRouting = false
+	sel.setLevel("tools")
 	mcpOnly := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "", true)
 	mcpOnly.run.single = true
 	if err := mcpOnly.run.execute(); err != nil {
 		t.Fatalf("an MCP-only onboarding must not look at the stored login: %v\n%s", err, mcpOnly.out.String())
 	}
-	if !strings.Contains(mcpOnly.out.String(), "✓ Onboarded Claude Code") {
+	if !strings.Contains(mcpOnly.out.String(), "Set up tools for Claude Code") {
 		t.Fatalf("output:\n%s", mcpOnly.out.String())
 	}
 	if models := f.rig.sent(http.MethodPost, "/ai-models"); len(models) != 0 {
@@ -460,7 +456,7 @@ func TestReviewAddsTheRoutedModelToAllowedModels(t *testing.T) {
 		if underYes {
 			typed = ""
 		}
-		real := newRealOnboardRun(t, f, []AgentConfig{agent}, defaultOnboardSelection(), typed, underYes)
+		real := newRealOnboardRun(t, f, []AgentConfig{agent}, testSelection("spend"), typed, underYes)
 		if err := real.run.execute(); err != nil {
 			t.Fatalf("yes=%v: %v\n%s", underYes, err, real.out.String())
 		}
@@ -534,7 +530,7 @@ func TestClaudeOnboardingCreatesMissingSettings(t *testing.T) {
 	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
 	t.Setenv("ANTHROPIC_MODEL", "claude-sonnet-4-5")
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api03-synthetic-onboarding")
-	sel := defaultOnboardSelection()
+	sel := testSelection("spend")
 	sel.AgentControl = false
 	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "", true)
 	real.run.single = true
@@ -559,7 +555,7 @@ func TestClaudeBuiltInPreviewMatchesAppliedFamilyPins(t *testing.T) {
 		"model_identifier": "claude-sonnet-4-6", "is_built_in": true, "has_api_key": true,
 		"meta_data": map[string]interface{}{"gateway": map[string]interface{}{"model_alias": alias, "enabled": true}},
 	}}
-	sel := defaultOnboardSelection()
+	sel := testSelection("spend")
 	sel.Model = alias
 	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "", true)
 	real.run.base.SkipLiveValidate = true

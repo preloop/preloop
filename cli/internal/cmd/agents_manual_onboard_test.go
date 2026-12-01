@@ -979,7 +979,7 @@ func TestRollbackSnapshotCoversSeparateHookFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	restore := snapshotLocalFilesForRollback(agent)
+	restore := snapshotLocalFilesForRollback(agent, managedEnrollmentOptions{})
 	mustWriteRecoveryFile(t, hooks, "{\"hooks\": {\"preToolUse\": [{\"command\": \"preloop agents permission-hook\"}]}}\n")
 	mustWriteRecoveryFile(t, credential, "{\"token\": \"synthetic\"}\n")
 	if err := restore(); err != nil {

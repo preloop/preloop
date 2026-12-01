@@ -32,7 +32,7 @@ case "$*" in
       echo 'Not authenticated'
     fi ;;
   'login --no-runner'|'signup --no-runner') echo 'Successfully authenticated!' ;;
-  'agents onboard') echo 'Apply to 1 agent? [Y/n/c/e]: (fixture)' ;;
+  'agents onboard') echo 'Set up 1 agent? [Y/n/e]: (fixture)'; exit "${FIXTURE_ONBOARD_STATUS:-0}" ;;
   *) echo "unexpected call: $*"; exit 9 ;;
 esac
 CLI
@@ -146,3 +146,9 @@ agents onboard'
 [ "$(calls)" = "$expected" ] || fail "a signed-in machine did not go straight to the review"
 grep -q '^\[prompts answered: 0\]$' "$TEST_ROOT/output" || fail "a signed-in machine was asked an installer question"
 echo "PASS a signed-in machine goes straight to the review"
+
+# Preserve the CLI's exit status when a piped install enters onboarding.
+status=0
+FIXTURE_SIGNED_IN=1 FIXTURE_ONBOARD_STATUS=3 python3 "$TEST_ROOT/drive.py" "$TEST_ROOT" > "$TEST_ROOT/output" 2>&1 || status=$?
+[ "$status" = 3 ] || fail "installer lost the onboarding exit status"
+echo "PASS the installer returns the onboarding exit status"

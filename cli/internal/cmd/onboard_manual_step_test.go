@@ -45,7 +45,9 @@ func TestManualStepIsOneBlockByDefault(t *testing.T) {
 	skipIfRootOrWindows(t)
 	f := newReadOnlySettingsFixture(t)
 	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
-	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, defaultOnboardSelection(), "\nlater\n", false)
+	sel := testSelection("spend")
+	sel.AgentControl = true
+	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "\nlater\n", false)
 	real.run.single = true
 	seenBeforeFirstWrite := ""
 	f.rig.onMutation = func(string) {
@@ -58,7 +60,7 @@ func TestManualStepIsOneBlockByDefault(t *testing.T) {
 	if !errors.As(err, &exit) || exit.code != manualApplyExitCode {
 		t.Fatalf("want exit status %d while the step waits, got %v\n%s", manualApplyExitCode, err, real.out.String())
 	}
-	if !strings.Contains(seenBeforeFirstWrite, "manual step: settings.json is not writable here") {
+	if !strings.Contains(seenBeforeFirstWrite, "manual change required") {
 		t.Fatalf("the review must say \"manual step\" before anything is created in Preloop; printed by then:\n%s", seenBeforeFirstWrite)
 	}
 	output := f.normalize(real.out.String())
@@ -275,7 +277,7 @@ func TestManualStepsComeLastAndDecideTheExitStatus(t *testing.T) {
 		t.Fatalf("want exit status %d, got %v\n%s", manualApplyExitCode, err, fake.out.String())
 	}
 	output := fake.out.String()
-	cursorApplied := strings.Index(output, "ok  Cursor")
+	cursorApplied := strings.Index(output, "Set up 3 agents?")
 	first := strings.Index(output, "Manual step 1 of 2: Claude Code")
 	second := strings.Index(output, "Manual step 2 of 2: Codex CLI")
 	if cursorApplied < 0 || first < cursorApplied || second < first {
@@ -284,7 +286,7 @@ func TestManualStepsComeLastAndDecideTheExitStatus(t *testing.T) {
 	if strings.Count(output, "Press Enter when the changes are in place, or type later:") != 1 {
 		t.Fatalf("want one wait for both steps:\n%s", output)
 	}
-	if !strings.Contains(output, "waiting") || !strings.Contains(output, "Onboarded 1 of 3 agents.") {
+	if !strings.Contains(output, "later") || !strings.Contains(output, "Set up tools for Cursor.") {
 		t.Fatalf("the summary does not show the waiting agents:\n%s", output)
 	}
 

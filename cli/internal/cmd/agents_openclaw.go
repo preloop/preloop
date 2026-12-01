@@ -263,6 +263,7 @@ var openCodeDefaultEndpointByProvider = map[string]string{
 }
 
 type managedEnrollmentOptions struct {
+	Level                  string
 	AcceptClaudePolicyLoss bool
 	NoCredentialImport     bool
 	Client                 *api.Client
@@ -1242,7 +1243,9 @@ func resolveManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstream, 
 	return resolveManagedGatewayUpstreamWithHints(agent, managedGatewayResolutionHints{})
 }
 
-func resolveManagedGatewayUpstreamWithHints(
+var resolveManagedGatewayUpstreamWithHints = readManagedGatewayUpstream
+
+func readManagedGatewayUpstream(
 	agent AgentConfig,
 	hints managedGatewayResolutionHints,
 ) (*managedGatewayUpstream, error) {
@@ -3534,6 +3537,9 @@ func buildOpenClawManagedMCPEnrollmentPlan(
 	baseURL string,
 	token string,
 ) (managedMCPEnrollmentPlan, error) {
+	return buildOpenClawPlan(agent, baseURL, token, true)
+}
+func buildOpenClawPlan(agent AgentConfig, baseURL, token string, control bool) (managedMCPEnrollmentPlan, error) {
 	parsed, err := parseOpenClawConfig(agent.ConfigPath)
 	if err != nil {
 		return managedMCPEnrollmentPlan{}, fmt.Errorf(
@@ -3552,12 +3558,16 @@ func buildOpenClawManagedMCPEnrollmentPlan(
 	mcp["servers"] = map[string]interface{}{
 		"preloop": openClawManagedMCPAdapter{}.BuildManagedServer(baseURL, token),
 	}
-	applyAgentControlConfigToDocument(
-		agent,
-		managedDoc,
-		buildManagedAgentControlConfig(agent, baseURL, token, nil, nil, nil),
-	)
+	controlURL := ""
+	if control {
+		controlURL = managedAgentControlWebSocketURL(baseURL)
+		applyAgentControlConfigToDocument(
+			agent,
+			managedDoc,
+			buildManagedAgentControlConfig(agent, baseURL, token, nil, nil, nil),
+		)
 
+	}
 	managedModelRef := ""
 	providerModels, gatewayURL, gatewayAPI, providerNotes := selectOpenClawManagedProviderModels(parsed, baseURL)
 	notes := append([]string{}, parsed.Notes...)
@@ -3618,7 +3628,7 @@ func buildOpenClawManagedMCPEnrollmentPlan(
 		ManagedServerName:   "preloop",
 		ManagedServerURL:    managedServerURL,
 		MCPRoutes:           inventoryRoutesForDocument(managedDoc),
-		ManagedControlWSURL: managedAgentControlWebSocketURL(baseURL),
+		ManagedControlWSURL: controlURL,
 		ManagedModelAlias:   managedModelAlias,
 		ManagedProviderName: openClawManagedProviderID,
 		Notes:               notes,
@@ -3750,6 +3760,7 @@ func applyManagedAgentControlConfig(
 		// The plugin reads preloop.control from OpenCode's user config
 		// (opencode.json), not from the legacy config.json that carries the
 		// MCP entry, so the block goes there.
+		control["remote_control_enabled"] = true
 		if err := writeOpenCodePreloopControl(control); err != nil {
 			return plan, err
 		}

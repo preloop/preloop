@@ -820,6 +820,10 @@ type remoteServerSyncResult struct {
 }
 
 type localEnrollmentState struct {
+	Level                string                 `json:"level,omitempty"`
+	ControlEnabled       bool                   `json:"control_enabled,omitempty"`
+	ImportedServers      []string               `json:"imported_servers,omitempty"`
+	MCPBackupPath        string                 `json:"mcp_backup_path,omitempty"`
 	ModelRoutingDisabled bool                   `json:"model_routing_disabled,omitempty"`
 	Unattended           bool                   `json:"unattended,omitempty"`
 	AgentName            string                 `json:"agent_name"`
@@ -931,7 +935,8 @@ func init() {
 	agentsCmd.AddCommand(agentsStatusCmd)
 	agentsCmd.AddCommand(agentsListCmd)
 	agentsCmd.AddCommand(agentsValidateCmd)
-	agentsCmd.AddCommand(agentsInstallPluginCmd)
+	agentsCmd.AddCommand(agentsInstallPluginCmd, agentsControlCmd)
+	agentsControlCmd.AddCommand(agentsControlEnableCmd)
 	agentsCmd.AddCommand(agentsRestoreCmd)
 	agentsCmd.AddCommand(agentsOffboardCmd)
 	agentsCmd.AddCommand(agentsRemoveCmd)
@@ -989,6 +994,7 @@ func init() {
 	agentsRestoreCmd.Flags().BoolP("force", "f", false, "alias for --yes")
 	agentsOffboardCmd.Flags().BoolP("yes", "y", false, "skip offboarding and cleanup confirmations")
 	agentsOffboardCmd.Flags().BoolP("force", "f", false, "alias for --yes")
+	agentsOffboardCmd.Flags().StringSlice("agents", nil, "offboard only the named agents")
 	agentsOffboardCmd.Flags().Bool("all", false, "offboard all enrolled agents")
 	agentsOffboardCmd.Flags().BoolVar(&offboardServerOnly, "server-only", false, "remove the Preloop side even when the local configuration is read-only and still holds the Preloop block (reported as not offboarded locally)")
 	agentsOffboardCmd.Flags().BoolVar(&offboardNoLoginRestore, "no-login-restore", false, "do not write the live subscription login back to this machine (for read-only or shared credential files; sign in again afterwards)")
@@ -1009,17 +1015,19 @@ func init() {
 // onboarding run does: one for every choice the review offers.
 func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
-	flags.Bool("approvals", false, "install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
-	flags.String("model", "", "managed model alias to use for gateway routing (skips the interactive model picker)")
+	flags.String("level", "tools", "setup level: tools (MCP only), native (also built-in tools), spend (also model spend)")
+	flags.Bool("agent-control", false, "also enable prompts from the console (Claude Code requires Node.js 20+)")
+	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
+	flags.String("model", "", "choose a model and use --level spend")
 	flags.Bool("explain", false, "print the full credential custody and plan text before the confirmation, and the detailed result after it")
 	flags.StringSlice("agents", nil, "agents to onboard, by id (for example claude-code,codex-cli,cursor); default: every onboardable agent found")
 	flags.String("name", "", "display name for the agent in Preloop (a run over one agent only)")
 	flags.Bool(orgPolicyFlag, false, "explicitly accept losing Claude organization server-managed settings when routing this device through Preloop")
-	flags.Bool("no-model-routing", false, "set up tools only, without routing model calls through Preloop")
-	flags.Bool("governance-only", false, "set up tools, approvals and audit without routing model calls through Preloop")
+	flags.Bool("no-model-routing", false, "alias for --level tools (native with --approvals)")
+	flags.Bool("governance-only", false, "alias for --level native")
 	flags.Bool("import-mcp", false, "add existing remote MCP servers to your Preloop account")
 	flags.Bool("no-agent-control", false, "do not install the Agent Control file, plugin or sidecar (remote steer and stop)")
-	flags.Bool("report-extensions", true, "after onboarding, report installed plugins, skills, hooks and commands to your Preloop account (also PRELOOP_DISCOVERY_REPORT; see docs/guide/agent-discovery-reporting.md)")
+	flags.Bool("report-extensions", false, "after onboarding, report installed plugins, skills, hooks and commands to your Preloop account (also PRELOOP_DISCOVERY_REPORT; see docs/guide/agent-discovery-reporting.md)")
 	flags.Bool("no-report-extensions", false, "do not send the extension report (also PRELOOP_DISCOVERY_REPORT=0)")
 	flags.BoolVar(&discoveryNoExtensionContent, "no-extension-content", false, "with the extension report: do not upload the redacted text of extensions for review")
 	flags.Bool("runner", false, "also install the Preloop runner service on this machine")
@@ -1235,11 +1243,6 @@ func promptToOnboardDiscoveredAgentsWithIO(
 		fmt.Fprintln(output, "No agents discovered.")
 		return nil
 	}
-	if len(run.candidates) == 0 {
-		printRuntimeMissingOnboardingSkips(output, run.configOnly)
-		printAgentOnboardingSummary(output, appendServerOnlyDeviceAgents(client, discovered, completeDiscoveryOutcomes(discovered, nil)))
-		return nil
-	}
 	fmt.Fprintln(output) //nolint:errcheck
 	return run.execute()
 }
@@ -1362,7 +1365,6 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	liveValidate, _ := cmd.Flags().GetBool("live-validate")
 	skipLiveValidate, _ := cmd.Flags().GetBool("skip-live-validate")
 	tagsInput, _ := cmd.Flags().GetStringSlice("tags")
-	runAll, _ := cmd.Flags().GetBool("all")
 	approvals, _ := cmd.Flags().GetBool("approvals")
 	noUsageHooks, _ := cmd.Flags().GetBool("no-usage-hooks")
 	noSidecar, _ := cmd.Flags().GetBool("no-sidecar")
@@ -1389,7 +1391,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	discovered, err := discoverAgentsWithAuth(os.Stdout, true, false)
+	discovered, err := discoverAgentsWithAuth(os.Stdout, selection.Explain, false)
 	if err != nil {
 		return err
 	}
@@ -1442,7 +1444,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 		for _, candidate := range run.candidates {
-			agentOpts := opts
+			agentOpts := run.optionsFor(candidate)
 			if len(run.candidates) == 1 && strings.TrimSpace(selection.Name) != "" {
 				candidate.DisplayName = strings.TrimSpace(selection.Name)
 				agentOpts.AgentPrepared = true
@@ -1460,26 +1462,12 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	run := newOnboardRun(client, baseURL, discovered, opts, selection, input, os.Stdout)
-	run.runAll = runAll
 	run.gather()
 	if err := run.selectCandidates(namedAgents); err != nil {
 		return err
 	}
 	if len(run.candidates) > 0 && !client.IsAuthenticated() {
 		return fmt.Errorf("not authenticated - run 'preloop login' first")
-	}
-	if len(run.candidates) == 0 {
-		for _, agent := range run.configOnly {
-			printRuntimeMissingOnboardingSkips(os.Stdout, []AgentConfig{agent})
-		}
-		if runAll {
-			if err := ensureAgentControlOnboarding(client, discovered, opts); err != nil {
-				return err
-			}
-		}
-		fmt.Println("No onboardable agents found.")
-		printAgentOnboardingSummary(os.Stdout, appendServerOnlyDeviceAgents(client, discovered, completeDiscoveryOutcomes(discovered, nil)))
-		return nil
 	}
 	for _, candidate := range run.candidates {
 		if run.single {
@@ -1498,25 +1486,41 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 	selection := defaultOnboardSelection()
 	flags := cmd.Flags()
 	selection.Explain, _ = flags.GetBool("explain")
+	selection.Explain = selection.Explain || verbose
 	selection.Plain, _ = flags.GetBool("plain")
 	selection.Name, _ = flags.GetString("name")
 	selection.Model, _ = flags.GetString("model")
 	selection.ImportMCPServers, _ = flags.GetBool("import-mcp")
 	governanceOnly, _ := flags.GetBool("governance-only")
 	noRouting, _ := flags.GetBool("no-model-routing")
-	selection.PromptGoal = !flags.Changed("no-model-routing") && !governanceOnly && selection.Model == ""
-	if noRouting || governanceOnly {
-		selection.ModelRouting = false
+	level, _ := flags.GetString("level")
+	approvals, _ := flags.GetBool("approvals")
+	explicit := flags.Changed("level")
+	if !explicit {
+		level = "tools"
+		switch {
+		case selection.Model != "" || flags.Changed("no-model-routing") && !noRouting:
+			level = "spend"
+		case governanceOnly || approvals:
+			level = "native"
+		}
 	}
-	if governanceOnly {
-		selection.Approvals = &governanceOnly
+	if !selection.setLevel(level) {
+		return selection, nil, fmt.Errorf("--level must be tools, native or spend")
 	}
-	if off, _ := flags.GetBool("no-agent-control"); off {
-		selection.AgentControl = false
+	if (noRouting || governanceOnly) && selection.ModelRouting || selection.Model != "" && !selection.ModelRouting || (approvals || governanceOnly) && level == "tools" {
+		return selection, nil, errors.New("setup flags request incompatible levels")
 	}
 	if flags.Changed("approvals") {
-		approvals, _ := flags.GetBool("approvals")
+		if explicit && approvals != *selection.Approvals {
+			return selection, nil, errors.New("--approvals conflicts with --level")
+		}
 		selection.Approvals = &approvals
+	}
+	selection.PromptGoal = !explicit && !flags.Changed("no-model-routing") && !governanceOnly && !flags.Changed("approvals") && selection.Model == ""
+	selection.AgentControl, _ = flags.GetBool("agent-control")
+	if off, _ := flags.GetBool("no-agent-control"); off && selection.AgentControl {
+		return selection, nil, errors.New("choose only one control flag")
 	}
 	report, _ := flags.GetBool("report-extensions")
 	noReport, _ := flags.GetBool("no-report-extensions")
@@ -1553,44 +1557,6 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 		cleaned = []string{strings.Join(args, " ")}
 	}
 	return selection, cleaned, nil
-}
-
-func ensureAgentControlOnboarding(
-	client *api.Client,
-	agents []AgentConfig,
-	opts managedEnrollmentOptions,
-) error {
-	if client == nil || !client.IsAuthenticated() {
-		return nil
-	}
-	seen := map[string]bool{}
-	for _, agent := range agents {
-		agent = normalizeDiscoveredAgent(agent)
-		if !supportsAgentControlChannel(agent) {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(agent.Name)) + "\x00" + filepath.Clean(agent.ConfigPath)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		if !agentControlNeedsOnboardingRefresh(agent) {
-			continue
-		}
-		fmt.Fprintf(
-			opts.Output,
-			"Refreshing Agent Control config for %s...\n",
-			resolveAgentDisplayName(agent),
-		) //nolint:errcheck
-		agentOpts := opts
-		agentOpts.AutoApprove = true
-		agentOpts.SkipConfirmation = true
-		agentOpts.DeferLiveValidate = false
-		if err := ignoreLauncherSkipped(executeManagedEnrollment(agent, agentOpts)); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func agentControlNeedsOnboardingRefresh(agent AgentConfig) bool {
@@ -2421,6 +2387,21 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 	}
 
 	discovered = appendRetiredEnrolledAgents(discovered)
+	if names, _ := cmd.Flags().GetStringSlice("agents"); len(names) > 0 {
+		if len(args) > 0 || runAll {
+			return errors.New("--agents cannot be combined with an agent argument or --all")
+		}
+		var selected []AgentConfig
+		for _, name := range names {
+			a, err := findDiscoveredAgent(discovered, name)
+			if err != nil {
+				return err
+			}
+			selected = append(selected, a)
+		}
+		discovered = selected
+		runAll = true
+	}
 
 	if len(args) == 0 {
 		client, err := api.NewClient(FlagToken, FlagURL)
@@ -2530,7 +2511,9 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 
 	if !autoApprove {
 		var msg string
-		if backupPath != "" {
+		if state != nil && state.Level != "" {
+			msg = fmt.Sprintf("Undo %s setup for %s? (y/N): ", state.Level, agent.Name)
+		} else if backupPath != "" {
 			msg = fmt.Sprintf(
 				"Offboard %s and restore %s from %s? (y/N): ",
 				resolveAgentDisplayName(agent),
@@ -2577,36 +2560,40 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	// keeps working until they have removed the Preloop block. A restored
 	// backup may intentionally contain a pre-existing Preloop route.
 	baseURL := strings.TrimRight(client.BaseURL(), "/")
-	localPlan := planLocalOffboard(agent, state, baseURL)
+	configAgent := agent
+	if state != nil && state.Level == "tools" && state.MCPBackupPath != "" && isClaudeCodeAgent(agent) {
+		configAgent.ConfigPath = claudeMCPPath(agent)
+	}
+	localPlan := planLocalOffboard(configAgent, state, baseURL)
 	configReadOnly := !localPlan.Probe.Writable
-	local := localOffboardOutcome{Clean: true, Line: fmt.Sprintf("Restored config: %s", agent.ConfigPath)}
+	local := localOffboardOutcome{Clean: true, Line: fmt.Sprintf("Restored config: %s", configAgent.ConfigPath)}
 	var localLeftovers []string
 	// Also on a retry after --server-only: the Preloop side is gone by then,
 	// but the file is offboarded only once it no longer points at Preloop.
 	if localPlan.needsManualRemoval() {
 		if offboardServerOnly {
-			fmt.Print(renderManualRemoval(resolveAgentDisplayName(agent), agent, localPlan, "", detectTermCaps(os.Stdout, false).Width))
+			fmt.Print(renderManualRemoval(resolveAgentDisplayName(agent), configAgent, localPlan, "", detectTermCaps(os.Stdout, false).Width))
 			local = localOffboardOutcome{Line: fmt.Sprintf(
 				"This machine: NOT changed. %s still holds the Preloop block (%s). Remove it as printed above; its key no longer works.",
-				agent.ConfigPath, firstNonEmptyString(localPlan.Probe.Reason, localPlan.ReadProblem),
+				configAgent.ConfigPath, firstNonEmptyString(localPlan.Probe.Reason, localPlan.ReadProblem),
 			)}
 		} else {
-			if err := runManualOffboardRemoval(agent, state, baseURL, localPlan, autoApprove, os.Stdin, os.Stdout); err != nil {
+			if err := runManualOffboardRemoval(configAgent, state, baseURL, localPlan, autoApprove, os.Stdin, os.Stdout); err != nil {
 				var pending *manualOffboardPendingError
 				if errors.As(err, &pending) {
 					return &exitCodeError{code: manualApplyExitCode, message: pending.Error()}
 				}
 				return err
 			}
-			local.Line = fmt.Sprintf("This machine: you removed the Preloop block from %s (checked).", agent.ConfigPath)
+			local.Line = fmt.Sprintf("This machine: you removed the Preloop block from %s (checked).", configAgent.ConfigPath)
 		}
 	} else if configReadOnly {
-		local.Line = fmt.Sprintf("This machine: %s holds no Preloop configuration; nothing to change.", agent.ConfigPath)
+		local.Line = fmt.Sprintf("This machine: %s holds no Preloop configuration; nothing to change.", configAgent.ConfigPath)
 	}
 	archivedByEarlierRun := state != nil && state.OffboardArchived
 	if state == nil || !state.OffboardArchived {
 		switch {
-		case !hasModelBinding:
+		case !hasModelBinding || state != nil && state.ModelRoutingDisabled:
 			// A tools-only setup has no login to restore.
 		case isClaudeCodeAgent(agent) && claudeLoginIsEnvSourced(agent):
 			fmt.Printf("  Subscription login: imported from %s and never rotated by Preloop; nothing to write back.\n", claudeOAuthTokenEnvName)
@@ -2626,10 +2613,12 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		// managed settings (and therefore the key) are still readable. A
 		// malformed or read-only user config must not strand offboarding
 		// after credentials were recovered.
-		if err := removeClaudeAPIKeyApproval(agent); err != nil {
-			fmt.Printf("  Warning: could not remove the gateway key approval from Claude Code's user config: %v\n", err)
+		if state == nil || !state.ModelRoutingDisabled {
+			if err := removeClaudeAPIKeyApproval(agent); err != nil {
+				fmt.Printf("  Warning: could not remove the gateway key approval from Claude Code's user config: %v\n", err)
+			}
 		}
-		if isClaudeDesktopAgent(agent) {
+		if isClaudeDesktopAgent(agent) && (state == nil || !state.ModelRoutingDisabled) {
 			// The default onboarding installed Desktop's model route into the
 			// OS managed configuration; take it out again, or Desktop keeps
 			// asking the credential helper for a key after the agent is gone.
@@ -2643,7 +2632,9 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		case configReadOnly:
 			// The file was handled above (removed by the user, or reported
 			// as still present). Side registrations are removed best effort.
-			_ = removeClaudeCodeManagedMCPServer(agent)
+			if state == nil || state.MCPBackupPath == "" {
+				_ = removeClaudeCodeManagedMCPServer(agent)
+			}
 		case state != nil:
 			if _, err := restoreAgentFromBackupWithRuntimeCleanup(agent, state, !isClaudeCodeAgent(agent)); err != nil {
 				return partial(err)
@@ -2705,7 +2696,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	}
 	// Revoke Claude's remote access before reporting local ownership conflicts.
 	// This also runs without a config backup and on archived cleanup retries.
-	if isClaudeCodeAgent(agent) {
+	if isClaudeCodeAgent(agent) && (state == nil || state.Level == "" || state.ControlEnabled) {
 		if err := removeManagedAgentRuntimeArtifacts(agent); err != nil {
 			controlProbe := probeWriteTarget(configWriteTarget{Path: claudeControlConfigPath(), Role: writeRoleControl})
 			if controlProbe.Writable {
@@ -2723,7 +2714,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 			detail.Agent.ID,
 			detail.Agent.ID,
 		)
-		candidates, err := collectOffboardCleanupCandidates(client, detail.Agent)
+		candidates, err := cleanupCandidatesForSetup(client, detail.Agent, state)
 		if err != nil {
 			return partial(err)
 		}
@@ -2742,7 +2733,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 
 	// An exact restored baseline is success even if it used Preloop before
 	// this enrollment. Otherwise a remaining managed block is incomplete.
-	if final := planLocalOffboard(agent, nil, baseURL); final.Readable && final.StillManaged && local.Clean {
+	if final := planLocalOffboard(configAgent, state, baseURL); final.Readable && final.StillManaged && local.Clean {
 		if restoredAgentBackupMatches(agent, state) {
 			local.Line = fmt.Sprintf("Restored config: %s (original bytes, including pre-existing Preloop configuration; that route has not been validated).", agent.ConfigPath)
 		} else {
@@ -2818,7 +2809,13 @@ func restoreAgentFromBackupWithRuntimeCleanup(agent AgentConfig, state *localEnr
 		return time.Time{}, fmt.Errorf("failed to read backup: %w", err)
 	}
 	shouldRestoreFile := state.ConfigExisted || len(bytes.TrimSpace(backupBytes)) > 0
-	if !shouldRestoreFile {
+	if state.Level == "tools" && isClaudeCodeAgent(agent) && state.MCPBackupPath != "" {
+		// Only the user MCP registration changed. Preserve live settings.
+	} else if state.Level == "tools" && !state.ControlEnabled {
+		if err := restoreToolsConfig(agent, state, backupBytes); err != nil {
+			return time.Time{}, err
+		}
+	} else if !shouldRestoreFile {
 		if err := os.Remove(agent.ConfigPath); err != nil && !os.IsNotExist(err) {
 			return time.Time{}, fmt.Errorf("failed to remove synthesized config: %w", err)
 		}
@@ -2827,16 +2824,22 @@ func restoreAgentFromBackupWithRuntimeCleanup(agent AgentConfig, state *localEnr
 			return time.Time{}, fmt.Errorf("failed to restore config: %w", err)
 		}
 	}
-	if cleanupRuntime {
+	if cleanupRuntime && (state.Level == "" || state.ControlEnabled || !state.ModelRoutingDisabled) {
 		if err := removeManagedAgentRuntimeArtifacts(agent); err != nil {
 			return time.Time{}, err
 		}
 	}
-	if err := removeClaudeCodeManagedMCPServer(agent); err != nil {
+	if state.MCPBackupPath != "" {
+		if err := restoreClaudeMCPEntry(agent, state); err != nil {
+			return time.Time{}, err
+		}
+	} else if err := removeClaudeCodeManagedMCPServer(agent); err != nil {
 		return time.Time{}, err
 	}
-	if err := removeApprovalHooks(agent, nil); err != nil {
-		return time.Time{}, err
+	if state.Level != "tools" {
+		if err := removeApprovalHooks(agent, nil); err != nil {
+			return time.Time{}, err
+		}
 	}
 	now := time.Now().UTC()
 	state.RestoredAt = &now
@@ -3307,83 +3310,7 @@ func resolveAgentDisplayName(agent AgentConfig) string {
 	if strings.TrimSpace(agent.DisplayName) != "" {
 		return strings.TrimSpace(agent.DisplayName)
 	}
-	if inferred := inferAgentDisplayName(agent); inferred != "" {
-		return inferred
-	}
-	return defaultAgentDisplayName(agent)
-}
-
-func defaultAgentDisplayName(agent AgentConfig) string {
-	configBase := strings.TrimSuffix(
-		filepath.Base(filepath.Clean(agent.ConfigPath)),
-		filepath.Ext(filepath.Base(filepath.Clean(agent.ConfigPath))),
-	)
-	configBase = strings.TrimSpace(configBase)
-	typeSlug := slugifyAgentName(agent.Name)
-	baseSlug := slugifyAgentName(configBase)
-	switch {
-	case configBase == "", configBase == ".", strings.EqualFold(configBase, "config"), strings.EqualFold(configBase, "settings"), strings.EqualFold(configBase, "openclaw"), strings.EqualFold(configBase, "mcp_config"), strings.EqualFold(configBase, "mcp-config"), strings.EqualFold(configBase, "mcp"):
-		return strings.TrimSpace(agent.Name)
-	case strings.Contains(typeSlug, baseSlug), strings.Contains(baseSlug, typeSlug):
-		return strings.TrimSpace(agent.Name)
-	default:
-		return fmt.Sprintf("%s %s", strings.TrimSpace(agent.Name), configBase)
-	}
-}
-
-func inferAgentDisplayName(agent AgentConfig) string {
-	for _, candidate := range identityCandidatePaths(agent) {
-		name, err := parseAgentIdentityFile(candidate)
-		if err == nil && strings.TrimSpace(name) != "" {
-			return strings.TrimSpace(name)
-		}
-	}
-	return ""
-}
-
-func identityCandidatePaths(agent AgentConfig) []string {
-	cleanConfig := filepath.Clean(agent.ConfigPath)
-	configDir := filepath.Dir(cleanConfig)
-	home, _ := os.UserHomeDir()
-
-	candidates := []string{
-		filepath.Join(configDir, "IDENTITY.md"),
-		filepath.Join(configDir, "identity.md"),
-		filepath.Join(configDir, "workspace", "IDENTITY.md"),
-		filepath.Join(configDir, "workspace", "identity.md"),
-	}
-
-	parentDir := filepath.Dir(configDir)
-	if parentDir != configDir && parentDir != "" && parentDir != "." && parentDir != home {
-		candidates = append(
-			candidates,
-			filepath.Join(parentDir, "IDENTITY.md"),
-			filepath.Join(parentDir, "identity.md"),
-			filepath.Join(parentDir, "workspace", "IDENTITY.md"),
-			filepath.Join(parentDir, "workspace", "identity.md"),
-		)
-	}
-	return candidates
-}
-
-func parseAgentIdentityFile(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-
-	lines := strings.Split(string(data), "\n")
-
-	// Only an explicitly labelled identity field identifies an agent.
-	for _, line := range lines {
-		field := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
-		field = strings.ReplaceAll(field, "**", "")
-		key, value, ok := strings.Cut(field, ":")
-		if ok && strings.EqualFold(strings.TrimSpace(key), "name") && strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value), nil
-		}
-	}
-	return "", fmt.Errorf("identity file %s did not contain a usable name", path)
+	return strings.TrimSpace(agent.Name)
 }
 
 func normalizeDiscoveredAgent(agent AgentConfig) AgentConfig {
@@ -4404,12 +4331,12 @@ func stringArgsFromConfigValue(value interface{}) []string {
 }
 
 func buildManagedMCPEnrollmentPlan(agent AgentConfig, baseURL, token string) (managedMCPEnrollmentPlan, error) {
-	return buildMCPEnrollmentPlan(agent, baseURL, token, false)
+	return buildMCPEnrollmentPlan(agent, baseURL, token, managedEnrollmentOptions{})
 }
 
-func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, governanceOnly bool) (managedMCPEnrollmentPlan, error) {
-	if isOpenClawAgent(agent) && !governanceOnly {
-		return buildOpenClawManagedMCPEnrollmentPlan(agent, baseURL, token)
+func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, opts managedEnrollmentOptions) (managedMCPEnrollmentPlan, error) {
+	if isOpenClawAgent(agent) && !opts.NoModelRouting {
+		return buildOpenClawPlan(agent, baseURL, token, !opts.NoAgentControl)
 	}
 
 	adapter := managedMCPAdapterForAgent(agent)
@@ -4424,13 +4351,16 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, governance
 	if err != nil {
 		return managedMCPEnrollmentPlan{}, err
 	}
-	if isClaudeCodeAgent(agent) {
+	if isClaudeCodeAgent(agent) && !opts.NoModelRouting {
 		if env, ok := asObjectMap(managedDoc["env"]); ok {
 			// Repair older enrollments even when model routing is skipped.
 			delete(env, "CLAUDE_CODE_SIMPLE")
 		}
 	}
-	removedPreloopServers := prunePreloopOwnedMCPServersFromDocument(managedDoc)
+	var removedPreloopServers []string
+	if !opts.NoModelRouting || opts.Level == "" {
+		removedPreloopServers = prunePreloopOwnedMCPServersFromDocument(managedDoc)
+	}
 	mcpConfigSkipped := false
 	if isClaudeDesktopAgent(agent) {
 		if runtimeErr := resolveClaudeDesktopBridgeRuntime(); runtimeErr != nil {
@@ -4449,8 +4379,10 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, governance
 		}
 		container["preloop"] = adapter.BuildManagedServer(baseURL, token)
 	}
-	ensureLegacyCodexMCPServer(agent, managedDoc, baseURL, token)
-	if supportsAgentControlChannel(agent) {
+	if !opts.NoModelRouting {
+		ensureLegacyCodexMCPServer(agent, managedDoc, baseURL, token)
+	}
+	if !opts.NoAgentControl && supportsAgentControlChannel(agent) {
 		applyAgentControlConfigToDocument(
 			agent,
 			managedDoc,
@@ -4494,7 +4426,7 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, governance
 	}
 
 	controlWSURL := ""
-	if supportsAgentControlChannel(agent) {
+	if !opts.NoAgentControl && supportsAgentControlChannel(agent) {
 		controlWSURL = managedAgentControlWebSocketURL(baseURL)
 	}
 
@@ -6353,6 +6285,10 @@ func createLocalEnrollmentBackup(agent AgentConfig, configExisted bool, original
 					discoveredConfig = plan.SanitizedDiscovered
 				}
 				return &localEnrollmentState{
+					Level:                       previousOnboardingLevel(existingState),
+					ControlEnabled:              existingState.ControlEnabled || (existingState.Level == "" && existingState.ManagedControlWSURL != ""),
+					ImportedServers:             existingState.ImportedServers,
+					MCPBackupPath:               existingState.MCPBackupPath,
 					AgentName:                   agent.Name,
 					DisplayName:                 resolveAgentDisplayName(agent),
 					RuntimePrincipalID:          runtimePrincipalIDForAgent(agent),

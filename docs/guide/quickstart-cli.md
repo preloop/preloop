@@ -2,9 +2,13 @@
 
 Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
 
-The fastest way to get value out of Preloop is to install the Preloop CLI on the machine where your AI agents already run. The CLI discovers supported agents (Claude Code, Codex CLI, Gemini CLI, Hermes, OpenClaw, OpenCode, Cursor, Windsurf, ...), creates an account if you don't have one yet, and sets up tool governance. If you choose model spend controls, it also connects supported model traffic to the Preloop Gateway.
+Run the installer on the machine where your agents run. After sign-in, choose how much to set up.
 
-Agent Control has one extra runtime requirement: for OpenClaw, Hermes, or another long-running agent to receive live operator commands, that agent must load a native Preloop runtime plugin. The CLI writes the `preloop.control` contract and can install or verify the plugin via `preloop agents install-plugin`; the plugin owns the long-lived WebSocket, reconnect/backoff, heartbeat/status events, capability advertisement, command receipt, and command execution.
+1. **Tools through Preloop** (`tools`, default) adds an MCP server. Configure servers and rules in **Console → Tools** for approvals and audit.
+2. **Also built-in tools** (`native`) checks shell commands and file edits. By default, unmatched reads and client-allowed calls proceed, client denials stand and other calls ask for approval.
+3. **Also model spend** (`spend`) connects model calls for costs, budgets and model rules. Only this level reads a model login.
+
+For MCP access without installing Preloop, open **Tools → Connect an agent** in the console, choose your agent, create a tool-scoped key and run its command.
 
 !!! tip "60 second flow"
     1. Run the install command.
@@ -27,7 +31,7 @@ The installer:
 1. Downloads the `preloop` binary into `/usr/local/bin` if it is writable, otherwise `~/.local/bin` (set `INSTALL_DIR` to choose another directory).
 2. Runs `preloop agents discover --brief --no-onboard-prompt` so you can see your detected agents, one line each, **before** signing up.
 3. Asks one question: sign in (default), sign up, use a self-hosted URL, or not now. Picking sign-up routes the browser to `/register` instead of `/login`.
-4. After authentication, runs `preloop agents onboard`. Choose tool governance (the default) or add model spend controls. Press Enter to apply the plan, or enter `n` to cancel.
+4. After authentication, runs `preloop agents onboard`. Choose a level. Review the agents, then press Enter to set them up, `e` to edit or `n` to cancel.
 
 <figure>
   <video autoplay muted loop playsinline style="width: 100%; border-radius: 8px;">
@@ -40,7 +44,7 @@ The installer:
     Set `PRELOOP_CONFIRM=1` (truthy values: `1`, `y`, `yes`, `true`, `on`) to auto-approve every interactive prompt, both in the install script itself and in the CLI subcommands it invokes. This is the recommended way to bake Preloop into your provisioning scripts, devcontainers, or CI runners.
 
     ```bash
-    PRELOOP_CONFIRM=1 curl -fsSL https://preloop.ai/install/cli | sh
+    curl -fsSL https://preloop.ai/install/cli | PRELOOP_CONFIRM=1 sh
     ```
 
 !!! tip "Agent in a container, or a read-only configuration file?"
@@ -85,7 +89,7 @@ Each agent shows its **onboarding state**:
 
 An agent can also carry an **unverified** note ("Live check throttled, unverified" or "Upstream refused, unverified"): enrollment succeeded, but the direct gateway route/accounting probe was throttled or refused upstream. Retry it with `preloop agents validate <name> --live`. The probe does not launch the application; even a successful probe leaves application behavior unverified.
 
-Batch onboarding continues past individual failures and ends with a per-agent summary table (`onboarded` / `partial` / `failed` plus a Reason). The command exits 0 when at least one agent onboarded fully or partially, see [CLI Reference](cli.md#the-onboarding-summary-table) for the exact semantics.
+Batch onboarding continues past individual failures. Use `--verbose` for the detailed per-agent results.
 
 You can also start onboarding from **Onboard existing agent** at the top right of the page. The dialog shows the same CLI commands with copy buttons for users who want to step through manually.
 
@@ -104,7 +108,7 @@ preloop auth logout            # Forget local credentials
 preloop agents discover        # Detect local agents, then offer the onboarding review
 preloop agents discover --yes  # Onboard everything found, no prompts
 preloop agents onboard <name>  # Explicitly onboard a known agent
-preloop agents install-plugin <name>  # Install Agent Control runtime plugin (OpenClaw/Hermes)
+preloop agents control enable <name> # Send prompts to a connected agent from the console
 preloop agents validate <name> # Verify MCP, gateway, and Agent Control readiness
 
 preloop policy list            # List policy versions, newest first
@@ -113,11 +117,7 @@ preloop policy apply <file>    # Apply a policy
 preloop approvals pending      # List approvals waiting on you
 ```
 
-!!! note "What `discover` actually does"
-    `preloop agents discover` reads each supported runtime's config (e.g. `~/.codex/config.toml`, `~/.claude/settings.json`, OpenClaw policies, Gemini CLI MCP servers, etc.), proposes any missing additions, and (once you confirm) rewrites supported entries to point at `https://preloop.ai/mcp/v1` (firewall) and the Preloop model gateway. It also writes Agent Control credentials/config for runtimes that support that contract. Original config is backed up next to it so you can roll back at any time.
-
-!!! warning "Agent Control requires the runtime plugin"
-    CLI onboarding alone cannot keep an agent online or execute operator commands. Run `preloop agents install-plugin <name>` (or install `@preloop-ai/openclaw-plugin` / `preloop-hermes-plugin` from the runtime marketplace), then restart the agent. Without the plugin loaded, MCP and gateway onboarding may be active, but the agent will not appear as a live Agent Control target and mobile/watch/web commands cannot reach the running session.
+To undo setup, run the offboard command in the receipt. Run `preloop runner setup` if you also want to execute flows on this machine.
 
 ---
 

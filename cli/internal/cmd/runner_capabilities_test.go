@@ -14,7 +14,7 @@ import (
 func TestCopilotMissingConfigCanBeOnboarded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".copilot", "mcp-config.json")
 	agent := AgentConfig{Name: copilotCLIAgentName, ConfigPath: path}
-	if name := defaultAgentDisplayName(agent); name != "Copilot CLI" {
+	if name := resolveAgentDisplayName(agent); name != "Copilot CLI" {
 		t.Fatalf("name: %q", name)
 	}
 	plan, err := buildManagedMCPEnrollmentPlan(agent, "https://example.com", "example-token")

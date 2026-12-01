@@ -38,15 +38,10 @@ curl -fsSL https://preloop.ai/install/cli | sh
 # Windows, native (PowerShell): irm https://preloop.ai/install/cli.ps1 | iex
 # Details: docs/windows-cli.md
 
-# 2. Connect it to a control plane
-preloop signup                                # Preloop Cloud (fastest), or
-preloop login --url http://localhost:3000    # your self-hosted instance
-
-# 3. Bring local agents under governance
-preloop agents discover
+# The installer continues into sign-in and agent setup in your terminal.
 ```
 
-`preloop agents discover` finds local agent configs and reports what each adapter supports. `preloop agents onboard` starts with tool governance. Calls through the Preloop MCP entry reach the **MCP Firewall**. Choose model spend controls to send supported model traffic through the **Gateway**. To talk to a running agent, install the runtime plugin with `preloop agents install-plugin` (or `preloop claude` for Claude Code). Full walkthrough: [onboard local agents](https://docs.preloop.ai/quickstart-cli/). When an agent's configuration is read-only (a container or sandbox), onboarding prints the exact change to apply and verifies it afterwards: see [sandboxed and containerised agents](docs/guide/clients/sandboxed-agents.md). For a rejected Claude subscription login, see [subscription recovery](docs/guide/clients/subscription-recovery.md).
+Choose **Tools through Preloop** to add the MCP gateway. Choose **Also built-in tools** for shell and file approvals, or **Also model spend** to add model rules and budgets. The CLI backs up settings and prints an undo command. You can also connect an MCP client directly from **Tools → Connect an agent**. [Onboard local agents](docs/guide/quickstart-cli.md)
 
 <p align="center">
   <img alt="Preloop onboarding local agents into the control plane" src="frontend/public/assets/screenshots/quickstart/dark/agents-onboarding.webp" style="width: 100%; max-width: 1135px; border-radius: 12px;" />
@@ -54,7 +49,7 @@ preloop agents discover
 
 ## Watch it work
 
-Tool governance setup enables native approval hooks where supported. In scripts, use `--governance-only` for tools and approvals or `--approvals` to enable hooks with model spend controls. Recognized reads run without a human unless a rule requires one. See [native approvals](docs/guide/cli.md#native-approvals).
+For scripts, use `preloop agents onboard --level tools`, or select `native` or `spend`. The native and spend levels check supported built-in tools. [Native approvals](docs/guide/cli.md#native-approvals)
 
 Onboarding, the MCP firewall, human approvals, and cutting session cost. Recorded against a real stack, no slideware.
 

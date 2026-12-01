@@ -269,7 +269,9 @@ describe('PreloopDeployWizard custom agent path', () => {
     cliCard!.click();
     await el.updateComplete;
     expect((el as any).onboardingPath).to.equal('cli');
-    expect(el.shadowRoot?.textContent).to.contain('preloop agents discover');
+    expect(el.shadowRoot?.textContent).to.contain(
+      'preloop agents onboard --level tools'
+    );
   });
 
   it('routes from the govern sub-choice into the custom path', async () => {
@@ -297,7 +299,9 @@ describe('PreloopDeployWizard custom agent path', () => {
     )) as PreloopDeployWizard;
     await cliEl.updateComplete;
     expect((cliEl as any).onboardingPath).to.equal('cli');
-    expect(cliEl.shadowRoot?.textContent).to.contain('preloop agents discover');
+    expect(cliEl.shadowRoot?.textContent).to.contain(
+      'preloop agents onboard --level tools'
+    );
 
     const customEl = (await fixture(
       html`<preloop-deploy-wizard

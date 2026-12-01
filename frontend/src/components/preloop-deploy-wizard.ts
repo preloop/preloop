@@ -1004,17 +1004,11 @@ agent.invoke(
 
   private renderCliPathState() {
     const installCommand = cliInstallCommand();
-    const loginCommand =
-      window.location.hostname === 'preloop.ai'
-        ? 'preloop login'
-        : `export PRELOOP_URL=${window.location.origin} && preloop login`;
-
     return html`
       <div class="wizard-shell">
         ${this.renderStepHeader(
           'Install the CLI and discover agents',
-          `Run these three commands on the machine where your agents live. It
-           takes about two minutes.`
+          `Run the installer on the machine where your agents live. It opens sign-in and lets you choose what to set up.`
         )}
 
         <div class="command-steps">
@@ -1023,20 +1017,13 @@ agent.invoke(
             installCommand,
             1
           )}
-          ${this.renderCommandStep('Authenticate the CLI session', loginCommand, 2)}
-          ${this.renderCommandStep(
-            'Discover and onboard local agents',
-            'preloop agents discover',
-            3
-          )}
           ${this.renderCliConnStatus()}
         </div>
 
         <p class="wizard-copy">
-          The CLI lists what it finds (Claude Code, Cursor, Codex CLI, OpenClaw,
-          Gemini CLI and more) and asks before onboarding each one. Onboarded
-          agents appear on the Agents page; their first model call shows up
-          under Sessions.
+          Choose tools for MCP access, native to also check built-in tools, or
+          spend to include model costs and budgets. With an existing CLI, run
+          <code>preloop agents onboard --level tools</code>.
         </p>
 
         ${this.renderActions(!this.hideBack)}

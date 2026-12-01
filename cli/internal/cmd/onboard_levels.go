@@ -1,0 +1,314 @@
+package cmd
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+
+	"github.com/preloop/preloop/cli/internal/api"
+)
+
+func (r *onboardRun) showReview(plan onboardPlan) {
+	fmt.Fprintf(r.output, "Review setup (%s)\n", r.sel.level())
+	for _, agent := range plan.Agents {
+		if agent.Blocked != "" {
+			continue
+		}
+		fmt.Fprintf(r.output, "  [x] %s", agent.DisplayName)
+		if agent.Reonboard {
+			fmt.Fprint(r.output, " (already onboarded)")
+		}
+		if agent.Manual {
+			fmt.Fprint(r.output, " (manual change required)")
+		}
+		fmt.Fprintln(r.output)
+		if agent.state != nil && agent.state.mcp.ManagedModelAlias != "" {
+			agent.state.writeOrgPolicyReview(r.output)
+			if agent.state.opts.AddAllowedModel {
+				fmt.Fprintf(r.output, "      adds %s to this agent's allowed models\n", agent.ModelAlias)
+			}
+		}
+		for _, d := range agent.Disclosures {
+			switch d.ID {
+			case disclosureSubscriptionCustody:
+				fmt.Fprintln(r.output, "      Preloop will store and refresh this subscription login.")
+			case disclosureManagedSettingsLoss:
+				fmt.Fprintln(r.output, "      Claude's organization settings and claude.ai connectors will be unavailable.")
+			}
+		}
+	}
+	for _, agent := range plan.Agents {
+		if agent.Blocked != "" {
+			reason := "Setup requires attention before continuing"
+			if agent.state != nil && agent.state.blocked != nil {
+				if r.autoApprove && strings.Contains(agent.Blocked, "unattended subscription OAuth transfer") {
+					reason = "Subscription transfer needs interactive approval"
+				}
+			}
+			r.skippedLine(agent.Agent.Name, reason)
+		}
+	}
+	if r.sel.AgentControl {
+		fmt.Fprintln(r.output, "  Also enable prompts from the console.")
+	}
+	if r.reportEnabled() {
+		fmt.Fprintln(r.output, "  Send the extension report for console review.")
+	}
+	if rs := r.runnerState(); rs == capabilityStateOn || rs == capabilityStateLocked {
+		fmt.Fprintln(r.output, "  Install the runner to run flows on this machine.")
+	}
+	for _, agent := range r.candidates {
+		if r.sel.excluded[onboardAgentID(agent)] {
+			r.skippedLine(agent.Name, "Left out of this setup")
+		}
+	}
+	for _, agent := range plan.Skipped {
+		r.skippedLine(agent.Name, agent.Reason)
+	}
+	if r.interactive() {
+		fmt.Fprintln(r.output, "  e edit agents, level or extension report   ? explain")
+	}
+}
+
+func (r *onboardRun) skippedLine(name, reason string) {
+	line := fmt.Sprintf("  [ ] %s — %s", name, reason)
+	if r.caps.Colour {
+		line = "\x1b[2m" + line + "\x1b[0m"
+	}
+	fmt.Fprintln(r.output, line)
+}
+
+func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []agentReceipt) {
+	var names, ids []string
+	var control, undoName string
+	for _, outcome := range outcomes {
+		if outcome.Status != agentOnboardingStatusOnboarded && outcome.Status != agentOnboardingStatusPartial {
+			continue
+		}
+		label := resolveAgentDisplayName(outcome.Agent)
+		if outcome.Status == agentOnboardingStatusPartial {
+			label += " (partial: " + compactSummaryReason(outcome) + ")"
+		}
+		if undoName == "" {
+			undoName = outcome.Agent.Name
+		}
+		names = append(names, label)
+		ids = append(ids, onboardAgentID(outcome.Agent))
+		if control == "" && supportsAgentControlChannel(outcome.Agent) {
+			control = shellQuoteAgentName(outcome.Agent.Name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	fmt.Fprintf(r.output, "Set up %s for %s.\n", r.sel.level(), strings.Join(names, ", "))
+	if len(receipts) > 0 && receipts[0].BackupPath != "" {
+		path := filepath.Dir(receipts[0].BackupPath)
+		if len(names) > 1 {
+			path = filepath.Dir(path)
+		}
+		if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(path, home+string(os.PathSeparator)) {
+			path = "~" + strings.TrimPrefix(path, home)
+		}
+		fmt.Fprintln(r.output, "Backup:", path)
+	}
+	undo := shellQuoteAgentName(undoName)
+	if len(names) > 1 {
+		undo = "--agents " + strings.Join(ids, ",")
+	}
+	fmt.Fprintln(r.output, "Undo: preloop agents offboard", undo)
+	base := strings.TrimRight(r.baseURL, "/")
+	if r.sel.ModelRouting {
+		fmt.Fprintln(r.output, "See model spend:", base+"/console/cost/spend")
+	} else {
+		fmt.Fprintln(r.output, "Add your first server:", base+"/console/tools")
+	}
+	if control != "" && !r.sel.AgentControl {
+		fmt.Fprintln(r.output, "Send prompts from the console? preloop agents control enable", control)
+	}
+	if r.runnerState() == capabilityStateOff {
+		fmt.Fprintln(r.output, "Run flows here: preloop runner setup")
+	}
+}
+
+// Some runtimes expose native tools or MCP only through a control plugin.
+// Offer the levels their local configuration can implement independently.
+func (r *onboardRun) unavailableReason(agent AgentConfig) string {
+	if isExtensionHarness(agent) && !r.sel.AgentControl {
+		return "This runtime requires a plugin"
+	}
+	if isClaudeDesktopAgent(agent) && resolveClaudeDesktopBridgeRuntime() != nil {
+		return "Node needed for MCP bridge"
+	}
+	if r.sel.level() != "tools" && !isApprovalHookSupportedAgent(agent) {
+		return "Built-in tool hooks unavailable here"
+	}
+	if r.sel.ModelRouting && supportLevelForAgent(agent) != agentSupportLevelFull {
+		return "Model spend unavailable for agent"
+	}
+	return ""
+}
+
+func previousOnboardingLevel(state *localEnrollmentState) string {
+	if state.Level != "" {
+		return state.Level
+	}
+	if !state.ModelRoutingDisabled {
+		return "spend"
+	}
+	return "native"
+}
+
+func claudeMCPPath(agent AgentConfig) string {
+	if isClaudeCodeUserMCPConfig(agent) {
+		return agent.ConfigPath
+	}
+	return claudeUserConfigPath(agent)
+}
+
+// Preserve just the replaced entry. The user file also holds unrelated
+// settings which Claude can change between setup and undo.
+func backupClaudeMCPEntry(agent AgentConfig, state *localEnrollmentState) error {
+	if state.MCPBackupPath != "" {
+		return nil
+	}
+	doc, exists, err := loadJSONDocumentIfExists(claudeMCPPath(agent))
+	if err != nil {
+		return err
+	}
+	servers, _ := asObjectMap(doc["mcpServers"])
+	backup := map[string]interface{}{"file_existed": exists, "container_existed": servers != nil}
+	if entry, ok := servers["preloop"]; ok {
+		backup["entry"] = entry
+	}
+	path := filepath.Join(filepath.Dir(state.BackupPath), "claude-mcp-backup.json")
+	if err := writeJSONDocument(path, backup); err != nil {
+		return err
+	}
+	state.MCPBackupPath = path
+	return nil
+}
+
+func restoreClaudeMCPEntry(agent AgentConfig, state *localEnrollmentState) error {
+	backup, err := loadJSONDocument(state.MCPBackupPath)
+	if err != nil {
+		return err
+	}
+	path := claudeMCPPath(agent)
+	doc, _, err := loadJSONDocumentIfExists(path)
+	if err != nil {
+		return err
+	}
+	if entry, ok := backup["entry"]; ok {
+		ensureObjectPath(doc, "mcpServers")["preloop"] = entry
+	} else if servers, ok := asObjectMap(doc["mcpServers"]); ok {
+		delete(servers, "preloop")
+		if len(servers) == 0 && backup["container_existed"] != true {
+			delete(doc, "mcpServers")
+		}
+	} else {
+		return nil
+	}
+	if len(doc) == 0 && backup["file_existed"] != true {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return writeJSONDocument(path, doc)
+}
+
+// Retain ownership across an upgrade or a repeat setup so undo still restores
+// the original baseline and only offers resources created by this installation.
+func recordSetupLevel(state *localEnrollmentState, opts managedEnrollmentOptions, added []string) {
+	if state.Level != "spend" && (state.Level != "native" || opts.Level != "tools") {
+		state.Level = opts.Level
+	}
+	state.ControlEnabled = state.ControlEnabled || !opts.NoAgentControl
+	state.ModelRoutingDisabled = opts.NoModelRouting && state.Level != "spend"
+	for _, name := range added {
+		if !containsString(state.ImportedServers, name) {
+			state.ImportedServers = append(state.ImportedServers, name)
+		}
+	}
+}
+
+func cleanupCandidatesForSetup(client *api.Client, agent managedAgentSummary, state *localEnrollmentState) ([]offboardCleanupCandidate, error) {
+	if state == nil || state.Level == "" {
+		return collectOffboardCleanupCandidates(client, agent)
+	}
+	agent.ManagedMCPServers = state.ImportedServers
+	if state.ModelRoutingDisabled && len(state.ImportedServers) == 0 {
+		return nil, nil
+	}
+	candidates, err := collectOffboardCleanupCandidates(client, agent)
+	if err != nil {
+		return nil, err
+	}
+	if state.ModelRoutingDisabled {
+		servers := candidates[:0]
+		for _, candidate := range candidates {
+			if candidate.Kind == "mcp_server" {
+				servers = append(servers, candidate)
+			}
+		}
+		return servers, nil
+	}
+	return candidates, nil
+}
+
+// Restore the user's original bytes when possible. If another setting changed
+// since setup, restore only the preloop entry in the live document.
+func restoreToolsConfig(agent AgentConfig, state *localEnrollmentState, original []byte) error {
+	before := map[string]interface{}{}
+	if len(original) > 0 {
+		backed := agent
+		backed.ConfigPath = state.BackupPath
+		var err error
+		before, err = loadAgentConfigDocument(backed)
+		if err != nil {
+			return err
+		}
+	}
+	live, err := loadAgentConfigDocument(agent)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	servers := lookupMCPServerContainer(live)
+	if _, ok := servers["preloop"]; !ok {
+		return nil
+	}
+	if old, ok := lookupMCPServerContainer(before)["preloop"]; ok {
+		servers["preloop"] = old
+	} else {
+		delete(servers, "preloop")
+	}
+	// Strip only containers introduced for our now-removed entry.
+	for _, key := range []string{"mcp", "mcp_servers", "mcpServers", "servers"} {
+		container, ok := asObjectMap(live[key])
+		if !ok {
+			continue
+		}
+		previous, _ := asObjectMap(before[key])
+		if key == "mcp" {
+			if nested, ok := asObjectMap(container["servers"]); ok && len(nested) == 0 && previous["servers"] == nil {
+				delete(container, "servers")
+			}
+		}
+		if len(container) == 0 && previous == nil {
+			delete(live, key)
+		}
+	}
+	if reflect.DeepEqual(before, live) {
+		if !state.ConfigExisted {
+			return os.Remove(agent.ConfigPath)
+		}
+		return os.WriteFile(agent.ConfigPath, original, 0600)
+	}
+	return writeAgentConfigDocument(agent, live)
+}

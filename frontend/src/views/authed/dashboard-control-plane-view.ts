@@ -4714,7 +4714,7 @@ export class DashboardView extends AuthedElement {
 
   /** Nothing is connected yet: one line and the command that changes that. */
   private renderConnectFirstAgent() {
-    const command = 'preloop agents onboard';
+    const command = 'preloop agents onboard --level tools';
     return html`
       <div class="connect-first">
         <span>Connect your first agent</span>

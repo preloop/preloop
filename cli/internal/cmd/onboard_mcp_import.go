@@ -2,40 +2,11 @@ package cmd
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/url"
 	"strings"
 	"time"
 )
-
-func (r *onboardRun) chooseMCPImports() error {
-	offered := false
-	for _, agent := range r.selected() {
-		agent = prepareAgentForRemoteServerSync(agent, r.baseURL)
-		for _, name := range sortedServerNames(agent.MCPServers) {
-			server := agent.MCPServers[name]
-			if isPreloopOwnedMCPServer(name, server) || remoteMCPImportURL(server) == "" {
-				continue
-			}
-			if issue := remoteMCPImportIssue(r.baseURL, server, false); issue != "" {
-				fmt.Fprintf(r.output, "  %s: %s (skipped, %s)\n", resolveAgentDisplayName(agent), name, issue) //nolint:errcheck
-				continue
-			}
-			if !offered {
-				fmt.Fprintln(r.output, "MCP servers you can add to your Preloop account:") //nolint:errcheck
-				offered = true
-			}
-			fmt.Fprintf(r.output, "  %s: %s\n", resolveAgentDisplayName(agent), name) //nolint:errcheck
-		}
-	}
-	if !offered {
-		return nil
-	}
-	confirmed, err := (&plainReviewer{run: r}).askYesNo("Import these MCP servers into Preloop?", false)
-	r.sel.ImportMCPServers = confirmed
-	return err
-}
 
 func mcpServersForImport(agent AgentConfig, baseURL string, importServers bool) map[string]MCPDef {
 	if !importServers {

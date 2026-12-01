@@ -218,13 +218,13 @@ func TestOnboardBatchPreservesPastedAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Take the default goal, skip imports, and decline the review.
-	_, _ = writer.WriteString("\n\nn\ny\n")
+	_, _ = writer.WriteString("\nn\ny\n")
 	_ = writer.Close()
 	os.Stdin = reader
 	t.Cleanup(func() { os.Stdin = previousStdin; _ = reader.Close() })
 	before := inventorySnapshot(t, home)
 	output := captureStdout(t, func() error { return runAgentsEnroll(&cobra.Command{}, nil) })
-	if !strings.Contains(output, "Apply to 1 agent? [Y/n/c/e]:") || !strings.Contains(output, "Nothing was changed.") {
+	if !strings.Contains(output, "Set up 1 agent? [Y/n/e]:") || !strings.Contains(output, "Nothing was changed.") {
 		t.Fatalf("lost the pasted answer to the review: %s", output)
 	}
 	if !reflect.DeepEqual(before, inventorySnapshot(t, home)) {

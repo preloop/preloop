@@ -4890,7 +4890,12 @@ export async function createApiKey(
   expires_at: string | null,
   purpose?: 'mcp_client'
 ): Promise<ApiKey> {
-  const body = { name, expires_at, purpose };
+  const body = {
+    name,
+    expires_at,
+    purpose,
+    scopes: purpose === 'mcp_client' ? ['mcp:read', 'mcp:write'] : undefined,
+  };
   const response = await fetchWithAuth(REST_API_PREFIX + '/auth/api-keys', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

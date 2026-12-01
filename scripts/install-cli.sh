@@ -345,7 +345,7 @@ existing_login_identity() {
 onboard_discovered() {
   if [ "$discovered_agents" = "1" ]; then
     echo ""
-    run_setup_command agents onboard || true
+    run_setup_command agents onboard
   fi
 }
 
@@ -414,8 +414,7 @@ case "$auth_choice" in
 esac
 
 if [ -n "$auth_command" ]; then
-  # The runner is one of the rows of the review, so sign-in does not ask
-  # about it separately.
+  # The level review follows sign-in on the controlling terminal.
   if run_setup_command "$auth_command" --no-runner; then
     onboard_discovered
   else

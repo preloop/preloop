@@ -83,7 +83,7 @@ type onboardSelection struct {
 	// an interactive review of an agent that has gates, what is installed.
 	Approvals *bool
 	// ReportExtensions sends the extension report after the agents are set
-	// up. On unless --no-report-extensions or PRELOOP_DISCOVERY_REPORT=0.
+	// up. Off unless the user opts in.
 	ReportExtensions bool
 	// Runner is nil when not chosen: off unless account policy requires it.
 	Runner *bool
@@ -98,18 +98,14 @@ type onboardSelection struct {
 	Plain bool
 
 	// Per-agent choices made in the review, keyed by the agent's id.
-	names    map[string]string
-	models   map[string]string
 	excluded map[string]bool
 }
 
 // defaultOnboardSelection is what a run does when nothing was chosen.
 func defaultOnboardSelection() onboardSelection {
-	return onboardSelection{
-		ModelRouting:     true,
-		AgentControl:     true,
-		ReportExtensions: reportExtensionsDefault(false, false),
-	}
+	sel := onboardSelection{ReportExtensions: reportExtensionsDefault(false, false)}
+	sel.setLevel("tools")
+	return sel
 }
 
 // agentPlan is the plan for one agent, in the terms the review shows.
@@ -278,6 +274,9 @@ func planManagedEnrollment(
 	// Local prerequisites fail before the first prompt, in --dry-run too.
 	var controlUnavailable string
 	if err := preflightLocalAgentPrerequisites(agent, opts); err != nil {
+		if opts.Level != "" {
+			return nil, err
+		}
 		opts.NoAgentControl = true
 		controlUnavailable = err.Error()
 	}
@@ -365,7 +364,7 @@ func planManagedEnrollment(
 		agent,
 		baseURL,
 		"<token created at apply time>",
-		opts.NoModelRouting,
+		opts,
 	)
 	if err != nil {
 		return nil, err
@@ -638,7 +637,7 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 	}
 
 	credentialInHand := state.upstream != nil && state.upstream.CanRouteThroughGateway()
-	if !credentialInHand && !(isClaudeCodeAgent(agent) && state.gatewayHints.SelectedAIModel != nil) &&
+	if !state.opts.NoModelRouting && !credentialInHand && !(isClaudeCodeAgent(agent) && state.gatewayHints.SelectedAIModel != nil) &&
 		resolvedAgentAuthState(agent) == agentAuthStateNotLoggedIn {
 		// The configuration is written either way; the probe cannot pass
 		// until the agent itself is signed in. Not said when a credential
