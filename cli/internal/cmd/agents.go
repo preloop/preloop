@@ -899,6 +899,8 @@ type localEnrollmentState struct {
 	ClaudeOAuthServerCheckedAt string `json:"claude_oauth_server_checked_at,omitempty"`
 	// ClaudeOAuthSyncLastAttempt is when a sync last failed (1 min back-off).
 	ClaudeOAuthSyncLastAttempt string `json:"claude_oauth_sync_last_attempt,omitempty"`
+	// ClaudeOAuthRenewalFailure is a redacted diagnostic from the latest worker.
+	ClaudeOAuthRenewalFailure string `json:"claude_oauth_renewal_failure,omitempty"`
 	// ClaudeOAuthSyncModelIDs caches one model id per distinct Claude Code
 	// OAuth secret for this enrollment.
 	ClaudeOAuthSyncModelIDs []string `json:"claude_oauth_sync_model_ids,omitempty"`

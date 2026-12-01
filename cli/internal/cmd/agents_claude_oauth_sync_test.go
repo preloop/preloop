@@ -44,6 +44,7 @@ type claudeSyncFixture struct {
 	renewalBody   map[string]any
 	beforeExport  func()
 	dropRenewal   bool
+	rejectRenewal bool
 	rejectPush    bool
 	splitSecrets  bool
 }
@@ -188,7 +189,9 @@ func (f *claudeSyncFixture) handle(w http.ResponseWriter, r *http.Request) {
 		f.exportPurpose = r.URL.Query().Get("purpose")
 		if f.exportPurpose == "renew" {
 			_ = json.NewDecoder(r.Body).Decode(&f.renewalBody)
-			f.marker["expires"] = claudeSyncServerExpires
+			if !f.rejectRenewal {
+				f.marker["expires"] = claudeSyncServerExpires
+			}
 		}
 		if f.beforeExport != nil {
 			f.beforeExport()
@@ -196,6 +199,13 @@ func (f *claudeSyncFixture) handle(w http.ResponseWriter, r *http.Request) {
 		if f.exportPurpose == "renew" && f.dropRenewal {
 			// The fake gateway has already stored the rotated marker.
 			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if f.exportPurpose == "renew" && f.rejectRenewal {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"detail": "The subscription authorization is no longer valid. " + claudeSyncLocalRefresh,
+			})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -363,6 +373,44 @@ func TestClaudeOAuthHookPullsOnNextCheckAfterLostRenewalResponse(t *testing.T) {
 
 	if f.exportPurpose != "sync" || f.exportsTaken != 2 || f.state().ClaudeOAuthSyncedLocalExpiresMS != claudeSyncServerExpires {
 		t.Fatal("the next hook did not pull the already rotated pair")
+	}
+}
+
+func TestClaudeOAuthHookLogsWorkerFailureOnce(t *testing.T) {
+	for _, finishedDuringHook := range []bool{false, true} {
+		f := newClaudeSyncFixture(t)
+		expires := time.Now().Add(8 * time.Minute).UnixMilli()
+		f.writeLocal(claudeSyncLocalAccess, claudeSyncLocalRefresh, expires)
+		f.stampSynced(expires)
+		f.marker["expires"] = expires
+		f.marker["has_refresh_token"] = true
+		f.rejectRenewal = true
+		var messages []string
+		previousWorker, previousLog := startClaudeOAuthRenewalWorker, logClaudeOAuthSyncFailure
+		startClaudeOAuthRenewalWorker = func() error {
+			if err := runClaudeOAuthRenewalWorker(); !errors.Is(err, errClaudeOAuthReconnect) {
+				t.Error("worker did not classify the rejection")
+			}
+			if finishedDuringHook {
+				return errClaudeOAuthRenewalWorker
+			}
+			return nil
+		}
+		logClaudeOAuthSyncFailure = func(err error) { messages = append(messages, err.Error()) }
+		t.Cleanup(func() {
+			startClaudeOAuthRenewalWorker, logClaudeOAuthSyncFailure = previousWorker, previousLog
+		})
+
+		maybeSyncClaudeOAuthFromHook()
+		if (len(messages) == 1) != finishedDuringHook {
+			t.Fatal("worker failure was reported at the wrong time")
+		}
+		maybeSyncClaudeOAuthFromHook()
+		maybeSyncClaudeOAuthFromHook()
+		if len(messages) != 1 || !strings.Contains(messages[0], `preloop agents reconnect "Claude Code"`) ||
+			strings.Contains(messages[0], claudeSyncLocalRefresh) {
+			t.Fatal("worker failure should report recovery once without credential material")
+		}
 	}
 }
 
