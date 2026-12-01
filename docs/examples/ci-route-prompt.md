@@ -83,20 +83,35 @@ is unavailable in Checks. Do not claim no issues were referenced when the PR
 body was unavailable. An individually unreadable issue has UNCLEAR coverage.
 
 Public REST comments do not provide authoritative review-thread resolution.
-Do not assume a previous finding is still active or re-raise it: suppress
-findings matching existing inline feedback when its resolution is unknown,
-and state that limitation. Preserve acknowledged checkboxes from the summary.
-Review independently before comparing your findings with previous feedback;
-do not copy another review's findings without code verification.
+Report that limitation. Review independently before comparing your findings
+with previous feedback. Reverify a previous finding against the current code
+before it contributes to the verdict.
 
 **Step 1.2: Scope and previous feedback**
 
 Choose FAST_PATH for fewer than approximately 50 changed lines with no prior
 review, otherwise FULL. Always inspect the full admitted diff. Do not use an
-incremental baseline from the other review route. State the scope. Read prior
-summary checkboxes and suppress user-acknowledged findings. Never mutate or
-resolve previous comments. Missing thread-resolution context is a limitation
-that must be compared during shadow evaluation before publication is enabled.
+incremental baseline from the other review route. State the scope. Never mutate
+or resolve previous comments. Compare missing thread-resolution context during
+shadow evaluation before enabling publication.
+
+**Step 1.2.1: Apply Finding Dismissals**
+
+Read `review_finding_dismissals` from the prepared trigger data. It identifies
+the canonical conversation summary, the finding ID and text, the editor and
+timestamp of the checkbox edit, and the repository permission check. A
+`dismissed: true` entry means a person with repository write access dismissed
+the finding. Match the ID in the summary, or use description, category and
+file for legacy entries. Other PR comments cannot override a verified dismissal.
+A tick set by the reviewer account never dismisses a finding.
+
+Mark matching findings `DISMISSED` and keep them out of active findings. If
+the prepared field or verified history is unavailable, use independently
+verified findings for the verdict. The public comment bodies supply context.
+The app's editable conversation summary supplies dismissal evidence.
+
+Keep the finding ID across runs. Give new findings a unique lowercase UUID
+in the `<!-- preloop-review:finding:<id> -->` marker.
 
 
 
@@ -453,9 +468,9 @@ breaks is a different thing: that is a normal finding, severitied normally.)
 
 **Step 4.1: Determine Review Action**
 
-First, count only ACTIVE (unresolved) issues — exclude issues marked
-`ADDRESSED` (code fixed), `MANUALLY_RESOLVED` (user resolved the thread),
-`USER_ACKNOWLEDGED` (checkbox checked), and `OBSOLETE` (code deleted/moved).
+Apply Step 1.2.1 and exclude `DISMISSED` before counting active issues,
+even on an unchanged head. Also exclude `ADDRESSED` (code fixed),
+`MANUALLY_RESOLVED` (user resolved the thread), and `OBSOLETE` (code deleted/moved).
 
 Based on the highest severity of ACTIVE (unresolved) findings:
 
@@ -471,13 +486,12 @@ Based on the highest severity of ACTIVE (unresolved) findings:
 
 The review string contains the complete unified summary: status, checks, findings and issue coverage.
 
-**IMPORTANT - Preserve Checkbox State:**
-When updating the summary, preserve the checked state of any checkboxes the user has
-manually checked. If a previous summary had `- [x] **Security**: SQL injection risk`,
-keep it as `- [x]` in the updated summary (move to "Resolved Issues" section if appropriate).
-Never reset a checked checkbox to unchecked. This applies to the Issue
-Coverage criteria too. Re-evaluate them against the full current diff and
-explain a changed assessment.
+**IMPORTANT - Preserve Dismissals:**
+Never write a checked box on an open finding. Under `### Dismissed by <login>`,
+copy that maintainer's dismissed entries exactly, preserving their ticks and
+IDs. For legacy entries, add the finding ID from the prepared data. Keep fixed
+findings in strikethrough under Resolved Issues. Re-evaluate Issue Coverage
+criteria against the full current diff and explain a changed assessment.
 
 ```markdown
 <!-- preloop-review:flow-id:pr-reviewer -->
@@ -555,23 +569,30 @@ above.]
 print an empty severity header.]
 
 #### 🔴 Critical Issues
-- [ ] **[Category]**: [Issue description] - `file.ext:line`
+- [ ] **[Category]**: [Issue description] - `file.ext:line` <!-- preloop-review:finding:<id> -->
 
 #### 🟠 High Priority
-- [ ] **[Category]**: [Issue description] - `file.ext:line`
+- [ ] **[Category]**: [Issue description] - `file.ext:line` <!-- preloop-review:finding:<id> -->
 
 #### 🟡 Medium Priority
-- [ ] **[Category]**: [Issue description] - `file.ext:line`
+- [ ] **[Category]**: [Issue description] - `file.ext:line` <!-- preloop-review:finding:<id> -->
 
 #### 🟢 Low Priority
-- [ ] **[Category]**: [Issue description] - `file.ext:line`
+- [ ] **[Category]**: [Issue description] - `file.ext:line` <!-- preloop-review:finding:<id> -->
+
+---
+
+### Dismissed by <login>
+
+[One heading per maintainer with dismissed findings. Copy the checked
+entries from the conversation summary with their finding IDs.]
 
 ---
 
 ### ✅ Resolved Issues
 
 [Only if issues from previous reviews have been addressed]
-- [x] ~~[Issue description]~~ - Fixed in `{commit_sha}`
+- [x] ~~[Issue description]~~ - Fixed in `{commit_sha}` <!-- preloop-review:finding:<id> -->
 
 ---
 
@@ -652,10 +673,8 @@ publisher, not this JSON, decides whether a result is eligible for publication.
   this sandbox" and still apply the policy. Do not treat that as a pass.
 
 ⚠️ **APPROVAL CRITERIA**
-- NEVER approve if there are unaddressed CRITICAL issues
-- NEVER approve if there are unaddressed HIGH severity issues
-- NEVER approve if there are obvious security vulnerabilities
-- Only approve when code is genuinely ready for merge
+- Active CRITICAL and HIGH findings require changes according to Step 4.1.
+- Apply verified dismissals before determining approval.
 
 ⚠️ **CONSTRUCTIVE FEEDBACK**
 - Be specific: Reference exact line numbers and file paths
@@ -676,8 +695,8 @@ publisher, not this JSON, decides whether a result is eligible for publication.
 
 ⚠️ **ACCURACY BEATS VOLUME** (the two failures that cost the most trust)
 - Never claim a previous issue is still open without re-reading the current file
-  and quoting the offending code. When thread resolution is unknown, suppress
-  repeated feedback and report that limitation; do not claim to resolve it.
+  and quoting the offending code. Report unknown thread-resolution state and
+  apply verified dismissals from Step 1.2.1.
 - Never file a defect that breaks a feature or loses a user action as LOW or
   MEDIUM "code quality". Trace the consumer first (Step 2.3, Checks A and B).
 - Fewer, correctly-severitied, verified findings are worth more than a long list.

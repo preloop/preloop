@@ -1246,10 +1246,8 @@ prompt_template: |
     this sandbox" and still apply the policy. Do not treat that as a pass.
 
   ⚠️ **APPROVAL CRITERIA**
-  - NEVER approve if there are unaddressed CRITICAL issues
-  - NEVER approve if there are unaddressed HIGH severity issues
-  - NEVER approve if there are obvious security vulnerabilities
-  - Only approve when code is genuinely ready for merge
+  - Active CRITICAL and HIGH findings require changes according to Step 4.1.
+  - Apply verified dismissals before determining approval.
 
   ⚠️ **STATEFUL REVIEW MANAGEMENT**
   - ALWAYS check for previous Preloop comments by markers/attribution or a
