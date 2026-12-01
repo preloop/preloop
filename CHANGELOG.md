@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Approving or declining a request now needs a credential other than the one
+  that made the request, and an API key used to decide needs the approval
+  scope. A signed-in user can still approve requests from their own agent.
+- Subscription logins are handled more carefully across onboarding,
+  offboarding and removal. The agent keeps the login it refreshes with, the
+  gateway gets only what it needs to forward requests, and an agent or model
+  that holds a subscription login cannot be removed until the login has been
+  handed back.
 - `cross-spawn` resolves to 7.1.2 anywhere a lockfile still had 7.0.6
   (frontend, Claude and harness plugins, the Pi and DeepSeek agent installs,
   and the DeepSeek interactive fixture). 7.0.x is GHSA-ghv9-86vm-4v8m: on
@@ -16,9 +24,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool-evidence tests no longer embed a Google API key shape for a URL query
   redaction case. The scrubber's own sample key is built at runtime so the
   test file is not a raw key.
+- Enrollment configuration snapshots no longer store or return env-style
+  secrets such as `ANTHROPIC_API_KEY`. They are redacted on write and on read.
 
 ### Changed
 
+- `preloop agents onboard` offers full onboarding when you press Enter:
+  MCP tools, eligible remote servers, model spend and console control, and the
+  extension report. The other choices are tools with built-in approval hooks,
+  or MCP tools only. Scripts use `--level full`, `--level native` or
+  `--level tools`. New approval hooks start off, as in rc.5. The console can
+  also connect an MCP client directly with a key scoped to tools.
+- The instance installer (`/install/cli`, `/install/cli.ps1`, `/install/oss`)
+  installs the CLI version the instance accepts by default, not GitHub's
+  latest stable release. Setup commands in the console point at the current
+  instance, and the CLI checks the instance's version range before login,
+  discovery or onboarding and prints the matching install command when it is
+  out of range.
+- CLI update checks offer the newest published release that has binaries for
+  every platform, release candidates included. Alpha and beta releases need
+  `preloop update --pre` or an explicit `--version`. Older clients see the
+  same offer.
+- `preloop update` also repairs installed runtime plugins when the CLI is
+  current, and restarts the Claude and Codex sidecars only after active turns
+  finish, resuming their sessions.
+- Onboarding respects Claude organization managed settings. It shows the
+  administrator's route and asks separately before routing models locally,
+  which would make Claude Code skip the organization policy. Unattended runs
+  need `--accept-claude-policy-loss` for that. MCP-only onboarding keeps the
+  organization route.
+- The Tools page lists tools by server, with your own servers first, ranked
+  search, filter chips, a sort control and filters kept in the URL. Enabled
+  counts in the summary and on each server now agree.
+- The policy assistant (**Policies > Describe a change**) only proposes rules
+  on tools, servers and arguments that exist in the account, using each
+  server's real tools and input schemas. It knows the Stripe operation ids
+  for refunds, payouts, transfers and cancellations, and changes only the
+  rules it was asked about.
+- Settings > Compliance is a place to set policy: unapproved extensions
+  (Record, Warn or Block), the rule that discovered agents must be onboarded,
+  the runner requirement and budget limits, each from one row.
+- The Overview shows Fleet activity (activity, delivered work, errors and
+  denials), Delivery (outputs with links to the pull requests, issues and
+  files) and Compliance next to Gateway, Inventory and Usage. The cards load
+  sooner, and Delivery compares with the previous period.
+- Next steps on the Overview is a ranked list based on what you chose to do
+  first in the setup wizard, with skips kept on the server. A skipped fix
+  comes back when its count changes.
+- Onboarding Claude Desktop asks before it installs the device's model
+  settings, which needs administrator rights.
+- A pending approval no longer returns a denial just because no mobile or
+  chat destination is set up. The Claude Code hook waits for the decision in
+  Console > Approvals up to its deadline; a decline or expiry still blocks the
+  call and says that the tool did not run.
+- Pending and parked MCP calls return a normal result with polling
+  instructions, and the approval page shows whether a decision can still lead
+  to the call running. A late approval of a call the agent stopped waiting for
+  is recorded and the call is not run.
+- Request notifications show the question and its choices in the console
+  bell, and form questions open the request page.
+- Discovery reports which configuration changed and which route checks
+  failed. Changes outside the Preloop route show as drift without asking you
+  to onboard again.
 - Console journey pass after a recorded first-run review. The approval page
   leads with a plain ask from the catalog ("Allow a refund on Stripe: amount
   90.00 (sent as 9000 cents), ..."), folds who can decide and the exact rule
@@ -61,6 +128,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Slack approvals and agent chat. Connect Slack under Settings > Chat
+  connections, send a human approval workflow to a channel or a direct
+  message, and approve or decline (with an optional reason) from the message.
+  Self-hosted installations get a generated app manifest; see the Slack guide.
+- Personal approval messages in Slack, Mattermost, Discord and Teams. Turn
+  them on under Settings > Notifications; the message is updated when the
+  request is decided or expires, including from the console.
+- Unapproved extensions can be blocked, not only recorded. With **Deliver to
+  devices** on, devices write a Claude Code managed-settings file that blocks
+  unapproved extensions and MCP servers, and **Deny calls to unapproved
+  extensions** denies those calls at runtime for every agent with the Preloop
+  hook. The Extensions view shows on how many devices enforcement is in place.
+  `preloop agents enforcement sync` applies it on demand.
+- An account switch under Console > Agents > Extensions turns extension
+  inventory collection off. Onboarding now previews the local inventory,
+  including how many extensions would upload redacted text, before you
+  confirm.
+- Outcomes: an account can define its own units of delivered work (for
+  example a published post or a closed ticket) from a tool call, a flow
+  result or a reported event. The Overview Delivery card counts them next to
+  pull requests and issues and shows an estimated cost per output where spend
+  can be traced. **Count this as work** on an activity row starts one.
+- Finished flow executions can run again: **Run again** on a successful run,
+  **Retry run** on others, or `preloop flow retry`. The new run replays the
+  stored trigger and links to the original. The `preloop-review` label or a
+  manual workflow dispatch asks for a full review of a pull request's current
+  head.
+- `GET /api/v1/projects/{project_id}/reviewer-week` reports a week of
+  reviewer coverage for one GitHub project: which heads were eligible, which
+  got a review, and how long it took. The Delivery Report can offer it as a
+  dated JSON download.
+- Issue Triage Assistant runs on Jira Cloud, Jira labels can start the
+  implementation flow, and the Bitbucket Cloud pull request tool is available
+  over MCP. The quickstart sets up the repository verification profile before
+  the first ticket.
 - A Claude Team or Enterprise organization can route every seat through the
   Anthropic gateway by pasting one `env.ANTHROPIC_BASE_URL` block into its
   claude.ai managed settings, with no per-device onboarding. Account admins
@@ -148,6 +250,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A flow execution starts one agent even when the message broker delivers it
+  twice during a slow image pull. Finished Docker containers are removed after
+  their output is saved; failed ones are kept for 24 hours.
+- A run whose `result.json` reports success with no change ends successful
+  instead of failed with a stray log line, and a push the forge refused (for
+  example a change to `.github/workflows/` without permission) is explained
+  in the execution.
+- Codex runs through a custom gateway alias get the model's real context
+  window instead of the 272k fallback.
+- Codex sessions no longer fail with HTTP 400 when a delayed command
+  notification arrives after another tool call, including on resume.
+- Claude Code subscription sync on macOS reads Keychain logins stored as
+  hex-encoded JSON.
+- Claude Code permission checks recognise server-wide MCP permissions and
+  tool patterns, and governance-only onboarding no longer syncs model
+  credentials.
+- Talk delivers follow-ups to the right session, and the herdr runner uses the
+  0.9.5 prompt syntax. Session search ranks matching session ids first.
+- The MCP server catalog and the Slack test no longer return HTTP 500 with
+  role-based access control on.
+- Onboarding and offboarding inside containers no longer guess at ambiguous
+  host paths, and an unattended install finishes without a sign-in prompt
+  when no terminal is attached.
+- Self-hosted setup grants instance administrator access on a valid setup
+  claim, SMTP rejections are reported accurately, and unconfigured Atlassian
+  sign-in is hidden.
 - A flow execution's runtime token (model gateway and MCP) now stays valid for
   the flow's timeout budget plus a grace and the confirmation round that may
   follow, and never less than the two hours it had before. It used to expire after a fixed two hours, so a run
@@ -249,11 +377,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stale, and gives the command that imports the live one. With
   `--skip-live-validate` and a subscription login, onboarding reports
   "Configured" with the login not verified instead of "Onboarded".
-
-### Security
-
-- Enrollment configuration snapshots no longer store or return env-style
-  secrets such as `ANTHROPIC_API_KEY`. They are redacted on write and on read.
 
 ## [1.1.0-rc.3] - 2026-11-26
 
