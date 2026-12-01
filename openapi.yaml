@@ -56901,6 +56901,12 @@ components:
           type: integer
           title: Ai Models
           default: 0
+        retained_subscription_models:
+          items:
+            type: string
+          type: array
+          title: Retained Subscription Models
+          description: Models retained with their agent for subscription hand-back.
         agent:
           type: string
           enum:

@@ -854,6 +854,11 @@ class OnboardingCleanupRemoved(BaseModel):
 
     credentials: int = 0
     ai_models: int = 0
+    retained_subscription_models: List[str] = Field(
+        default_factory=list,
+        exclude_if=lambda ids: not ids,
+        description="Models retained with their agent for subscription hand-back.",
+    )
     agent: Literal["deleted", "decommissioned", "kept"] = "kept"
 
 

@@ -567,6 +567,52 @@ def test_cancel_is_refused_unless_pending(
 # --- rollback ---------------------------------------------------------------
 
 
+@pytest.mark.parametrize("via", ["rollback", "cancel"])
+def test_cleanup_keeps_subscription_handback_available(
+    client: TestClient, db_session: Session, test_user: models.User, via: str
+) -> None:
+    """An incomplete setup can revoke its agent key and still return the login."""
+    from tests.services.test_subscription_owner_flow_use import _subscription_model
+
+    agent = _make_agent(db_session, test_user.account_id, test_user.id)
+    model = _subscription_model(db_session, test_user.account_id, agent)
+    model.meta_data = {**model.meta_data, "managed_agent_id": str(agent.id)}
+    db_session.commit()
+    base = f"/api/v1/agents/{agent.id}"
+    resources = _resources(
+        agent_created=True,
+        credential_ids=[_credential(client, agent.id)],
+        ai_model_ids=[str(model.id)],
+    )
+    if via == "rollback":
+        result = client.post(
+            base + "/onboarding-rollback", json={"created_resources": resources}
+        )
+    else:
+        enrollment = _pending(client, agent.id, resources=resources)
+        result = client.post(base + f"/enrollments/{enrollment['id']}/cancel")
+    assert result.status_code == 200
+    assert result.json()["removed"] == {
+        "credentials": 1,
+        "ai_models": 0,
+        "agent": "kept",
+        "retained_subscription_models": [str(model.id)],
+    }
+    secret_id = model.credentials_secret_id
+    path = f"/api/v1/ai-models/{model.id}/credentials/"
+    params = {"agent_id": str(agent.id)}
+    delivery = client.post(
+        path + "prepare-hand-back", params=params, json={"delivery_key": "ab" * 32}
+    )
+    assert delivery.status_code == 200
+    assert (
+        client.post(
+            path + "hand-back", params=params, json={"secret_id": str(secret_id)}
+        ).status_code
+        == 200
+    )
+
+
 def test_rollback_cleans_up_without_an_enrollment(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

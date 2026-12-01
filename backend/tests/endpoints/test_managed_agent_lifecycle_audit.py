@@ -29,7 +29,7 @@ async def test_removal_records_actor_and_revocation_before_commit(
     )
     db = MagicMock()
     monkeypatch.setattr(
-        endpoints.crud_ai_model, "agent_has_subscription_login", lambda *a, **k: False
+        endpoints.crud_ai_model, "agent_subscription_model_ids", lambda *a, **k: False
     )
     monkeypatch.setattr(
         endpoints.crud_managed_agent, "get_for_account", lambda *a, **k: agent
@@ -104,7 +104,7 @@ async def test_removal_audit_failure_does_not_commit_deletion(
     )
     db = MagicMock()
     monkeypatch.setattr(
-        endpoints.crud_ai_model, "agent_has_subscription_login", lambda *a, **k: False
+        endpoints.crud_ai_model, "agent_subscription_model_ids", lambda *a, **k: False
     )
     monkeypatch.setattr(
         endpoints.crud_managed_agent, "get_for_account", lambda *a, **k: agent

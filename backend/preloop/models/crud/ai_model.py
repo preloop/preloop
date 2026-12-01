@@ -1160,15 +1160,15 @@ class CRUDAIModel(CRUDBase[AIModel]):
             self._delete_unreferenced_credential_secret(db, previous_secret_id)
         db.commit()
 
-    def agent_has_subscription_login(
+    def agent_subscription_model_ids(
         self, db: Session, *, account_id: uuid.UUID, agent_id: uuid.UUID
-    ) -> bool:
+    ) -> list[uuid.UUID]:
         """Find bound and legacy imported subscriptions before removing an agent."""
         binding = models.ManagedAgentAIModelBinding
         bound = db.query(binding.ai_model_id).filter(
             binding.account_id == account_id, binding.managed_agent_id == agent_id
         )
-        return (
+        rows = (
             db.query(self.model.id)
             .join(self.model.credentials_secret)
             .filter(
@@ -1183,9 +1183,10 @@ class CRUDAIModel(CRUDBase[AIModel]):
                     == str(agent_id),
                 ),
             )
-            .first()
-            is not None
+            .order_by(self.model.id)
+            .all()
         )
+        return [model_id for (model_id,) in rows]
 
     def remove_subscription_family(
         self,

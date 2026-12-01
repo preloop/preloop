@@ -3457,7 +3457,7 @@ async def delete_account_managed_agent(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
 
-    if crud_ai_model.agent_has_subscription_login(
+    if crud_ai_model.agent_subscription_model_ids(
         db, account_id=account.id, agent_id=agent.id
     ):
         raise HTTPException(

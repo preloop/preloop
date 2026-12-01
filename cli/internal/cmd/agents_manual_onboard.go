@@ -108,14 +108,6 @@ func (r *onboardingRollback) created() onboardingCreatedResources {
 	return created
 }
 
-type onboardingRollbackResponse struct {
-	Removed struct {
-		Credentials int    `json:"credentials"`
-		AIModels    int    `json:"ai_models"`
-		Agent       string `json:"agent"`
-	} `json:"removed"`
-}
-
 // run removes what this onboarding created and reports, separately, what
 // happened on the server and what happened locally.
 func (r *onboardingRollback) run(output io.Writer, cause error) {
@@ -141,7 +133,7 @@ func (r *onboardingRollback) run(output io.Writer, cause error) {
 	if cause != nil {
 		reason = firstErrorLine(cause)
 	}
-	var response onboardingRollbackResponse
+	var response onboardingCleanupResponse
 	err := r.client.Post(
 		api.RESTPrefix+"/agents/"+r.agentID+"/onboarding-rollback",
 		map[string]interface{}{"created_resources": created.payload(), "reason": sanitizeValidationErrorMessage(reason)},
@@ -156,6 +148,10 @@ func (r *onboardingRollback) run(output io.Writer, cause error) {
 	agentOutcome := response.Removed.Agent
 	if agentOutcome == "" {
 		agentOutcome = "kept"
+	}
+	if response.reportRetainedSubscriptions(output) {
+		printManualLine(output, "  Server cleanup: removed %d agent key(s) and %d model(s); agent %s.", response.Removed.Credentials, response.Removed.AIModels, agentOutcome)
+		return
 	}
 	printManualLine(
 		output,

@@ -561,18 +561,27 @@ func resolveManualResumeState(token string, args []string) (*manualResumeState, 
 	return nil, fmt.Errorf("several manual setups are waiting (%s); name one: preloop agents onboard --resume <agent>", strings.Join(names, ", "))
 }
 
-type cancelEnrollmentResponse struct {
+type onboardingCleanupResponse struct {
 	Removed struct {
-		Credentials int    `json:"credentials"`
-		AIModels    int    `json:"ai_models"`
-		Agent       string `json:"agent"`
+		Credentials                int      `json:"credentials"`
+		AIModels                   int      `json:"ai_models"`
+		RetainedSubscriptionModels []string `json:"retained_subscription_models"`
+		Agent                      string   `json:"agent"`
 	} `json:"removed"`
+}
+
+func (r onboardingCleanupResponse) reportRetainedSubscriptions(output io.Writer) bool {
+	if len(r.Removed.RetainedSubscriptionModels) == 0 {
+		return false
+	}
+	printManualLine(output, "  Subscription models kept for hand-back: %s. Run preloop agents offboard on the enrolled machine.", strings.Join(r.Removed.RetainedSubscriptionModels, ", "))
+	return true
 }
 
 // cancelManualEnrollment removes a pending setup and what it created.
 func cancelManualEnrollment(client *api.Client, state *manualResumeState, output io.Writer) error {
 	displayName := firstNonEmptyString(state.DisplayName, state.AgentName)
-	var response cancelEnrollmentResponse
+	var response onboardingCleanupResponse
 	err := client.Post(
 		api.RESTPrefix+"/agents/"+state.AgentID+"/enrollments/"+state.EnrollmentID+"/cancel",
 		map[string]interface{}{},
@@ -591,6 +600,7 @@ func cancelManualEnrollment(client *api.Client, state *manualResumeState, output
 	printManualLine(output, "Cancelled the pending setup for %s.", displayName)
 	printManualLine(output, "  Preloop: removed %d agent key(s) and %d model(s) it created; agent %s.",
 		response.Removed.Credentials, response.Removed.AIModels, agentOutcome)
+	response.reportRetainedSubscriptions(output)
 	cleanLocalAfterAbandonedSetup(state, output)
 	if state.BundleDir != "" {
 		printManualLine(output, "  Delete the saved instructions: %s", state.BundleDir)
