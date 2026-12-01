@@ -347,21 +347,19 @@ def app_fixture_tests(sources: dict[str, str]) -> set[str]:
     """
     builds: set[str] = set()
     needs: dict[str, set[str]] = {}
-    trees: dict[str, ast.AST] = {}
     for path, source in sources.items():
-        try:
-            trees[path] = ast.parse(source)
-        except (SyntaxError, ValueError):
-            continue
-    for path, tree in trees.items():
         if not path.endswith("conftest.py"):
             continue
-        for node in _functions(tree):
-            name = _fixture_name(node)
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            continue
+        for fixture in _functions(tree):
+            name = _fixture_name(fixture)
             if name is None:
                 continue
-            needs.setdefault(name, set()).update(_parameters(node))
-            if _calls(node) & APP_BUILDERS:
+            needs.setdefault(name, set()).update(_parameters(fixture))
+            if _calls(fixture) & APP_BUILDERS:
                 builds.add(name)
     changed = True
     while changed:
@@ -369,19 +367,27 @@ def app_fixture_tests(sources: dict[str, str]) -> set[str]:
         changed = not grown <= builds
         builds |= grown
     selected: set[str] = set()
-    for path, tree in trees.items():
+    for path, source in sources.items():
         if path.endswith("conftest.py"):
             continue
-        requested: set[str] = set()
-        for node in _functions(tree):
-            requested |= _parameters(node)
-        for call in ast.walk(tree):
-            if isinstance(call, ast.Call) and ast.unparse(call.func).endswith(
-                "usefixtures"
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+                _parameters(node) & builds
             ):
-                requested |= {
-                    str(arg.value) for arg in call.args if isinstance(arg, ast.Constant)
-                }
-        if requested & builds:
-            selected.add(path)
+                selected.add(path)
+                break
+            if (
+                isinstance(node, ast.Call)
+                and any(
+                    isinstance(arg, ast.Constant) and str(arg.value) in builds
+                    for arg in node.args
+                )
+                and ast.unparse(node.func).endswith("usefixtures")
+            ):
+                selected.add(path)
+                break
     return selected
