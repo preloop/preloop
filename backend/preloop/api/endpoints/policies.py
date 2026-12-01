@@ -1884,6 +1884,17 @@ class PolicyToolChange(BaseModel):
     rules: List[PolicyRuleChange] = Field(default_factory=list)
 
 
+class PolicyExampleCheck(BaseModel):
+    """One example call evaluated against the current and proposed rules."""
+
+    label: str = Field(..., description="The call in plain words")
+    before: str = Field(..., description="Action under the current rules")
+    outcome: str = Field(..., description="Action under the proposed rules")
+    outcome_text: str = Field(..., description="The outcome in plain words")
+    expected: str = Field(..., description="Action the request asks for")
+    ok: bool = Field(..., description="True when outcome equals expected")
+
+
 class GeneratePolicyResponse(BaseModel):
     """Response from a policy generation endpoint."""
 
@@ -1894,6 +1905,31 @@ class GeneratePolicyResponse(BaseModel):
     changes: List[PolicyToolChange] = Field(
         default_factory=list,
         description="MCP tools the proposal adds or edits, in plain words",
+    )
+    checks: List[PolicyExampleCheck] = Field(
+        default_factory=list,
+        description=(
+            "Example calls evaluated against the proposed rules with the "
+            "policy evaluator, before the proposal was returned"
+        ),
+    )
+    already: Optional[List[str]] = Field(
+        None,
+        description=(
+            "Set when the proposal changes nothing: the existing rules that "
+            "already do what was asked, in plain words"
+        ),
+    )
+    unchanged_elsewhere: bool = Field(
+        False,
+        description=(
+            "True when a comparison with the current policy confirmed that "
+            "nothing outside ``changes`` differs"
+        ),
+    )
+    repairs: List[str] = Field(
+        default_factory=list,
+        description="Unrelated rules the model rewrote that were put back",
     )
 
 
@@ -1937,67 +1973,21 @@ async def generate_policy(
         PolicyNotExpressibleError,
         PolicyReferenceError,
     )
-    from preloop.services.policy_references import render_inventory_block
 
     import asyncio
 
     try:
         service = PolicyGenerationService(db, str(account.id))
-
-        # Do all DB reads on the main (async) thread. Sessions are not
-        # thread-safe and must not be shared across threads.
-        model = service._resolve_model()
-        inventory = service.inventory()
-        current = service._current_policy()
-        context_block = (
-            service._build_context_block(
-                request.prompt,
-                scope_mcp_server_name=request.scope_mcp_server_name,
-            )
-            if request.include_current_config
-            else ""
+        # Database reads stay on the request's thread (sessions are not
+        # thread-safe); only the model call runs in a worker thread.
+        plan = service.plan_prompt(
+            request.prompt,
+            include_current_config=request.include_current_config,
+            scope_mcp_server_name=request.scope_mcp_server_name,
+            scope_tool_name=request.scope_tool_name,
         )
-        # The account's real servers, tools and input schemas are always
-        # sent: the model may only reference those.
-        context_block += render_inventory_block(
-            inventory,
-            scope_server=request.scope_mcp_server_name,
-            scope_tool=request.scope_tool_name,
-        )
-
-        import json
-        from preloop.services.policy.schema import PolicyDocument
-
-        schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
-        system_prompt = service._build_system_prompt(schema_json, context_block)
-        check = service.reference_checker(inventory, current)
-
-        # Only the LLM call (network I/O) runs in a worker thread.
-        yaml_output = await asyncio.to_thread(
-            service._call_llm,
-            model,
-            system_prompt,
-            service._scoped_user_message(
-                request.prompt,
-                request.scope_mcp_server_name,
-                request.scope_tool_name,
-            ),
-            check,
-        )
-        if request.include_current_config:
-            yaml_output = service._merge_preserving_unrelated(
-                yaml_output,
-                request.prompt,
-                scope_mcp_server_name=request.scope_mcp_server_name,
-            )
-        warnings = service._validate_output(yaml_output)
-        check(yaml_output)
-        warnings += service.argument_warnings(yaml_output, inventory, current)
-        result = {
-            "yaml": yaml_output,
-            "warnings": warnings,
-            "changes": service.describe(yaml_output, inventory, current),
-        }
+        answer = await asyncio.to_thread(service.run_prompt, plan)
+        result = service.finish_prompt(plan, answer)
     except PolicyReferenceError as exc:
         logger.warning(
             "Policy generation named unknown references for account %s: %d",
