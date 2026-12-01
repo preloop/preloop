@@ -1,9 +1,11 @@
 """Import-graph backend test selection, shard sizing and main-push diffs."""
 
+import ast
 import json
 from pathlib import Path
 import subprocess
 import sys
+from weakref import WeakSet
 
 import pytest
 
@@ -412,6 +414,40 @@ def test_app_fixture_tests_follow_fixture_dependencies() -> None:
         "backend/tests/test_named.py",
         "backend/tests/test_marked.py",
     }
+
+
+def test_fixture_scan_finds_normalised_markers_before_conftest() -> None:
+    """Python normalises identifiers before pytest sees the fixture marker."""
+    sources = {
+        "backend/tests/test_marked.py": "pytestmark = pytest.mark.ｕsefixtures('app')",
+        "backend/tests/test_plain.py": "pytestmark = unrelated('app')",
+        "backend/tests/conftest.py": CONFTEST,
+    }
+    assert graph_mod.app_fixture_tests(sources) == {"backend/tests/test_marked.py"}
+
+
+def test_fixture_scan_does_not_keep_the_whole_suite_in_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the previous module can still be live when parsing the next."""
+    live: WeakSet[ast.Module] = WeakSet()
+    peak = 0
+    parse = ast.parse
+
+    def track(source: str) -> ast.Module:
+        nonlocal peak
+        tree = parse(source)
+        live.add(tree)
+        peak = max(peak, len(live))
+        return tree
+
+    sources = {f"tests/test_{index}.py": "def test_x(app): pass" for index in range(5)}
+    sources["tests/conftest.py"] = CONFTEST
+    with monkeypatch.context() as patch:
+        patch.setattr(graph_mod.ast, "parse", track)
+        selected = graph_mod.app_fixture_tests(sources)
+    assert len(selected) == 5
+    assert peak <= 2
 
 
 def test_api_change_selects_tests_that_reach_it_over_http() -> None:
