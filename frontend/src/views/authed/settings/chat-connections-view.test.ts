@@ -358,7 +358,9 @@ describe('Chat connections', () => {
     const el = await view();
     const button = Array.from(
       el.shadowRoot!.querySelectorAll('sl-button')
-    ).find((b) => b.textContent!.includes('Add Ask Preloop'));
+    ).find((b) =>
+      b.textContent!.replace(/\s+/g, ' ').includes('Add Ask Preloop')
+    );
     expect(button?.textContent).to.contain('as default');
     (button as HTMLElement).click();
     await waitUntil(() => savedDefault === 'created');
