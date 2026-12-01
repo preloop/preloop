@@ -66,6 +66,23 @@ def test_commercial_team_policy_authorizes_advanced_forms():
     assert configuration_capabilities(None, "account")["advanced_approvals"] is True
 
 
+def test_plan_without_price_overrides_reports_no_custom_prices():
+    def authorizer(db, account, feature):
+        if feature == "price_overrides":
+            raise HTTPException(
+                status_code=402,
+                detail={"code": "upgrade_required", "feature": feature},
+            )
+
+    register_configuration_authorizer(authorizer)
+    try:
+        assert (
+            configuration_capabilities(None, "account")["custom_model_prices"] is False
+        )
+    finally:
+        register_configuration_authorizer(None)
+
+
 @pytest.mark.parametrize(
     "workflow",
     [

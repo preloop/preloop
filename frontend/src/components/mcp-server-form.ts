@@ -11,6 +11,17 @@ import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import './capability-extension';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import '@shoelace-style/shoelace/dist/components/details/details.js';
+import { savePendingStarterRules } from '../utils/pending-starter-rules';
+
+/**
+ * The tool names agents will see for a prefix, as the server stores it: the
+ * separator is added for the user, so trailing underscores are dropped.
+ */
+export function normalizeToolPrefix(prefix: string): string {
+  return prefix.trim().replace(/_+$/, '');
+}
 
 @customElement('mcp-server-form')
 export class MCPServerForm extends LitElement {
@@ -55,6 +66,12 @@ export class MCPServerForm extends LitElement {
   @state() private oauthScope = '';
   @state() private oauthConnecting = false;
 
+  /** Well-known servers that can be added in one click. */
+  @state() private _catalog: api.CatalogServer[] = [];
+  @state() private _catalogEntry: api.CatalogServer | null = null;
+  /** Starter rules the user keeps ticked for the chosen catalog server. */
+  @state() private _starterRuleIds: string[] = [];
+
   static styles = [
     consoleDialogStyles,
     css`
@@ -75,6 +92,50 @@ export class MCPServerForm extends LitElement {
         margin-bottom: 1rem;
         font-size: 0.875rem;
       }
+      .catalog {
+        margin-bottom: 1rem;
+      }
+      .catalog-title {
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        margin: 0 0 0.5rem;
+      }
+      .catalog-choices {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+      .catalog-note {
+        font-size: var(--console-text-body, 14px);
+        margin: 0.75rem 0 0;
+      }
+      .catalog-connect {
+        font-size: var(--console-text-body, 14px);
+        margin: 0 0 1rem;
+      }
+      sl-details.advanced {
+        margin-bottom: 1rem;
+      }
+      .catalog-note a {
+        color: var(--console-link-color, var(--sl-color-primary-600));
+      }
+      .starter-rules {
+        border: none;
+        padding: 0;
+        margin: 0 0 1rem;
+      }
+      .starter-rules legend {
+        font-size: var(--sl-input-label-font-size-medium);
+        margin-bottom: 0.5rem;
+        padding: 0;
+      }
+      .starter-rules sl-checkbox {
+        display: block;
+        margin-bottom: 0.25rem;
+      }
+      .prefix-preview code {
+        font-family: var(--sl-font-mono);
+      }
       .help-text {
         font-size: 0.875rem;
         color: var(--sl-color-neutral-600);
@@ -89,6 +150,14 @@ export class MCPServerForm extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    if (!this.server) {
+      void this._api
+        .getMcpServerCatalog()
+        .then(
+          (catalog) => (this._catalog = Array.isArray(catalog) ? catalog : [])
+        )
+        .catch(() => (this._catalog = []));
+    }
     if (this.server) {
       this.serverName = this.server.name;
       this.serverUrl = this.server.url;
@@ -120,143 +189,14 @@ export class MCPServerForm extends LitElement {
         ?open=${this.opened}
         @sl-request-close=${() => this.closeModal()}
       >
-        <sl-input
-          label="Server Name"
-          name="name"
-          .value=${this.serverName}
-          @sl-input=${(e: any) => (this.serverName = e.target.value)}
-          required
-          placeholder="e.g., My MCP Server"
-        ></sl-input>
-
-        <sl-input
-          label="Server URL"
-          name="url"
-          .value=${this.serverUrl}
-          @sl-input=${(e: any) => (this.serverUrl = e.target.value)}
-          required
-          placeholder="e.g., http://localhost:8001"
-        ></sl-input>
-        <div class="help-text">
-          The base URL of your MCP server. Servers that use the Streamable HTTP
-          transport are supported.
-        </div>
-
+        ${this._renderCatalog()}
         ${
-          this.server?.warnings?.length
-            ? html`<div
-                class="warnings"
-                role="note"
-                data-testid="mcp-server-warnings"
-              >
-                <strong>Tool name collisions</strong>
-                ${this.server.warnings.map(
-                  (warning: string) => html`<div>${warning}</div>`
-                )}
-              </div>`
-            : ''
-        }
-
-        <sl-input
-          label="Tool prefix (optional)"
-          name="tool_prefix"
-          .value=${this.toolPrefix}
-          @sl-input=${(e: any) => (this.toolPrefix = e.target.value)}
-          placeholder="e.g., crm"
-          maxlength="32"
-        ></sl-input>
-        <div class="help-text">
-          When set, this server's tools are exposed to agents as prefix_tool.
-          Use it only when another server exposes the same tool names. Lowercase
-          letters, digits and underscores, at most 32 characters. Changing it
-          renames the tools agents see.
-        </div>
-
-        <sl-select
-          label="Authentication Type"
-          name="auth_type"
-          .value=${this.authType}
-          @sl-change=${(e: any) => (this.authType = e.target.value)}
-        >
-          <sl-option value="none">None</sl-option>
-          <sl-option value="bearer">Bearer Token</sl-option>
-          <sl-option value="oauth">OAuth 2.0</sl-option>
-        </sl-select>
-
-        ${
-          this.authType === 'bearer'
-            ? html`
-                <sl-input
-                  label="Bearer Token"
-                  name="bearer_token"
-                  type="password"
-                  .value=${this.bearerToken}
-                  @sl-input=${(e: any) => (this.bearerToken = e.target.value)}
-                  placeholder="Enter your bearer token"
-                  password-toggle
-                ></sl-input>
-                <div class="help-text">
-                  Enter the bearer token required to authenticate with this MCP
-                  server
-                </div>
-              `
-            : ''
-        }
-        ${
-          this.authType === 'oauth'
-            ? html`
-                <div class="help-text">
-                  OAuth credentials will be obtained automatically via the MCP
-                  standard discovery flow. After saving, click "Connect OAuth
-                  Account" to authorize.
-                </div>
-                <sl-input
-                  label="Client ID (optional)"
-                  .value=${this.oauthClientId}
-                  @sl-input=${(e: any) => (this.oauthClientId = e.target.value)}
-                  help-text="Leave empty to use public client registration when supported."
-                ></sl-input>
-                <sl-input
-                  label="Client secret (optional)"
-                  type="password"
-                  .value=${this.oauthClientSecret}
-                  @sl-input=${(e: any) => (this.oauthClientSecret = e.target.value)}
-                  help-text="Leave empty to keep a saved secret. Public clients do not need one."
-                ></sl-input>
-                <sl-input
-                  label="Authorization server issuer (optional)"
-                  .value=${this.oauthIssuer}
-                  @sl-input=${(e: any) => (this.oauthIssuer = e.target.value)}
-                  help-text="Required when the MCP server advertises several authorization servers."
-                ></sl-input>
-                <sl-input
-                  label="Scopes (optional)"
-                  .value=${this.oauthScope}
-                  @sl-input=${(e: any) => (this.oauthScope = e.target.value)}
-                ></sl-input>
-                <p role="status">
-                  ${this.oauthConnecting ? 'Connecting…' : ({ disconnected: 'Disconnected', connecting: 'Connecting…', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[this.server?.connection_state || 'disconnected']}
-                </p>
-                ${
-                  this.server
-                    ? html`
-                        <sl-button
-                          variant="primary"
-                          outline
-                          ?disabled=${this.oauthConnecting}
-                          @click=${() => this.handleSave(true)}
-                        >
-                          <sl-icon
-                            slot="prefix"
-                            name="box-arrow-up-right"
-                          ></sl-icon>
-                          Connect OAuth Account
-                        </sl-button>
-                      `
-                    : ''
-                }
-              `
-            : ''
+          this._catalogEntry && !this.server
+            ? html`${this._renderCatalogConnect()} ${this._renderStarterRules()}
+                <sl-details class="advanced" summary="Advanced">
+                  ${this._renderFields()}
+                </sl-details>`
+            : html`${this._renderFields()} ${this._renderStarterRules()}`
         }
         ${
           this.errorMessage
@@ -296,6 +236,278 @@ export class MCPServerForm extends LitElement {
     `;
   }
 
+  /** Name, URL, prefix and authentication: the whole form. */
+  private _renderFields() {
+    return html`
+      <sl-input
+        label="Server Name"
+        name="name"
+        .value=${this.serverName}
+        @sl-input=${(e: any) => (this.serverName = e.target.value)}
+        required
+        placeholder="e.g., My MCP Server"
+      ></sl-input>
+
+      <sl-input
+        label="Server URL"
+        name="url"
+        .value=${this.serverUrl}
+        @sl-input=${(e: any) => (this.serverUrl = e.target.value)}
+        required
+        placeholder="e.g., http://localhost:8001"
+      ></sl-input>
+      <div class="help-text">
+        The base URL of your MCP server. Servers that use the Streamable HTTP
+        transport are supported.
+      </div>
+
+      ${
+        this.server?.warnings?.length
+          ? html`<div
+              class="warnings"
+              role="note"
+              data-testid="mcp-server-warnings"
+            >
+              <strong>Tool name collisions</strong>
+              ${this.server.warnings.map(
+                (warning: string) => html`<div>${warning}</div>`
+              )}
+            </div>`
+          : ''
+      }
+
+      <sl-input
+        label="Tool prefix (optional)"
+        name="tool_prefix"
+        .value=${this.toolPrefix}
+        @sl-input=${(e: any) => (this.toolPrefix = e.target.value)}
+        placeholder="e.g., crm"
+        maxlength="32"
+      ></sl-input>
+      <div class="help-text prefix-preview" data-testid="prefix-preview">
+        ${this._prefixPreview()}
+      </div>
+
+      <sl-select
+        label="Authentication Type"
+        name="auth_type"
+        .value=${this.authType}
+        @sl-change=${(e: any) => (this.authType = e.target.value)}
+      >
+        <sl-option value="none">None</sl-option>
+        <sl-option value="bearer">Bearer Token</sl-option>
+        <sl-option value="oauth">OAuth 2.0</sl-option>
+      </sl-select>
+
+      ${
+        this.authType === 'bearer'
+          ? html`
+              <sl-input
+                label="Bearer Token"
+                name="bearer_token"
+                type="password"
+                .value=${this.bearerToken}
+                @sl-input=${(e: any) => (this.bearerToken = e.target.value)}
+                placeholder="Enter your bearer token"
+                password-toggle
+              ></sl-input>
+              <div class="help-text">
+                Enter the bearer token required to authenticate with this MCP
+                server
+              </div>
+            `
+          : ''
+      }
+      ${
+        this.authType === 'oauth'
+          ? html`
+              <div class="help-text">
+                OAuth credentials will be obtained automatically via the MCP
+                standard discovery flow. After saving, click "Connect OAuth
+                Account" to authorize.
+              </div>
+              <sl-input
+                label="Client ID (optional)"
+                .value=${this.oauthClientId}
+                @sl-input=${(e: any) => (this.oauthClientId = e.target.value)}
+                help-text="Leave empty to use public client registration when supported."
+              ></sl-input>
+              <sl-input
+                label="Client secret (optional)"
+                type="password"
+                .value=${this.oauthClientSecret}
+                @sl-input=${(e: any) => (this.oauthClientSecret = e.target.value)}
+                help-text="Leave empty to keep a saved secret. Public clients do not need one."
+              ></sl-input>
+              <sl-input
+                label="Authorization server issuer (optional)"
+                .value=${this.oauthIssuer}
+                @sl-input=${(e: any) => (this.oauthIssuer = e.target.value)}
+                help-text="Required when the MCP server advertises several authorization servers."
+              ></sl-input>
+              <sl-input
+                label="Scopes (optional)"
+                .value=${this.oauthScope}
+                @sl-input=${(e: any) => (this.oauthScope = e.target.value)}
+              ></sl-input>
+              ${
+                this.server
+                  ? html`<p role="status">
+                      ${this.oauthConnecting ? 'Connecting…' : ({ disconnected: 'Disconnected', connecting: 'Connecting…', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[this.server?.connection_state || 'disconnected']}
+                    </p>`
+                  : ''
+              }
+              ${
+                this.server
+                  ? html`
+                      <sl-button
+                        variant="primary"
+                        outline
+                        ?disabled=${this.oauthConnecting}
+                        @click=${() => this.handleSave(true)}
+                      >
+                        <sl-icon
+                          slot="prefix"
+                          name="box-arrow-up-right"
+                        ></sl-icon>
+                        Connect OAuth Account
+                      </sl-button>
+                    `
+                  : ''
+              }
+            `
+          : ''
+      }
+    `;
+  }
+
+  /** How to connect a catalog server: sign in, or paste a token. */
+  private _renderCatalogConnect() {
+    const entry = this._catalogEntry!;
+    if (entry.auth_type === 'bearer') {
+      return html`<sl-input
+        label="Token"
+        name="bearer_token"
+        type="password"
+        password-toggle
+        .value=${this.bearerToken}
+        @sl-input=${(e: any) => (this.bearerToken = e.target.value)}
+        help-text=${entry.auth_note || 'Paste the access token for this server.'}
+      ></sl-input>`;
+    }
+    if (entry.auth_type === 'oauth') {
+      return html`<p class="catalog-connect" data-testid="catalog-connect">
+        After you click Add, you sign in to ${entry.name} on its own page.
+      </p>`;
+    }
+    return '';
+  }
+
+  /** A row of well-known servers; picking one fills in the form. */
+  private _renderCatalog() {
+    if (this.server || this._catalog.length === 0) return '';
+    const entry = this._catalogEntry;
+    return html`
+      <div class="catalog" data-testid="mcp-catalog">
+        <p class="catalog-title">Popular servers, or enter your own below</p>
+        <div class="catalog-choices">
+          ${this._catalog.map(
+            (item) =>
+              html`<sl-button
+                size="small"
+                pill
+                variant=${entry?.id === item.id ? 'primary' : 'default'}
+                data-catalog-id=${item.id}
+                @click=${() => this._pickCatalog(item)}
+                >${item.name}</sl-button
+              >`
+          )}
+        </div>
+        ${
+          entry
+            ? html`<p class="catalog-note">
+                ${entry.description}
+                <a href=${entry.docs_url} target="_blank" rel="noopener"
+                  >${entry.name}'s setup page</a
+                >
+              </p>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  private _pickCatalog(entry: api.CatalogServer) {
+    this._catalogEntry = entry;
+    this.serverName = entry.id;
+    this.serverUrl = entry.url;
+    this.transport = entry.transport;
+    this.authType = entry.auth_type;
+    this.toolPrefix = entry.suggested_prefix || '';
+    this._starterRuleIds = entry.starter_rules
+      .filter((rule) => rule.default)
+      .map((rule) => rule.id);
+    this.errorMessage = '';
+  }
+
+  /** What the prefix does to tool names, live, with an example. */
+  private _prefixPreview() {
+    const typed = this.toolPrefix.trim();
+    const prefix = normalizeToolPrefix(typed);
+    const example =
+      this._catalogEntry?.starter_rules[0]?.tool ||
+      this.server?.tools?.[0]?.name ||
+      'search';
+    if (!prefix) {
+      return html`Agents see the server's own tool names, such as
+        <code>${example}</code>. Set a prefix only when another server has tools
+        with the same names. ${this._catalogEntry?.prefix_note || ''}`;
+    }
+    return html`Agents will see <code>${prefix}_${example}</code>.
+      ${
+        typed !== prefix
+          ? html`The underscore between the prefix and the tool name is added
+            for you.`
+          : ''
+      }
+      ${
+        example.startsWith(`${prefix}_`)
+          ? html`This server's tool names already start with
+              <code>${prefix}_</code>; you may not need a prefix.`
+          : ''
+      }
+      Changing it later renames the tools agents see.`;
+  }
+
+  /** Starter rules of the chosen catalog server, as checkboxes. */
+  private _renderStarterRules() {
+    const entry = this._catalogEntry;
+    if (this.server || !entry || entry.starter_rules.length === 0) return '';
+    return html`
+      <fieldset class="starter-rules" data-testid="starter-rules">
+        <legend>Rules to start with</legend>
+        ${entry.starter_rules.map(
+          (rule) =>
+            html`<sl-checkbox
+              value=${rule.id}
+              ?checked=${this._starterRuleIds.includes(rule.id)}
+              @sl-change=${(e: any) => {
+                const on = e.target.checked;
+                this._starterRuleIds = on
+                  ? [...new Set([...this._starterRuleIds, rule.id])]
+                  : this._starterRuleIds.filter((id) => id !== rule.id);
+              }}
+              >${rule.label}</sl-checkbox
+            >`
+        )}
+        <div class="help-text">
+          Approvals go to your default approval workflow. You can change any
+          rule later on the Tools page.
+        </div>
+      </fieldset>
+    `;
+  }
+
   async handleSave(connect = false) {
     const connectRequested = connect === true;
     this.isLoading = true;
@@ -321,7 +533,7 @@ export class MCPServerForm extends LitElement {
       return;
     }
 
-    const prefix = this.toolPrefix.trim();
+    const prefix = normalizeToolPrefix(this.toolPrefix);
     if (prefix && !/^[a-z0-9_]{1,32}$/.test(prefix)) {
       this.errorMessage =
         'Tool prefix must be lowercase letters, digits and underscores, at most 32 characters';
@@ -391,14 +603,40 @@ export class MCPServerForm extends LitElement {
         );
       } else {
         const newServer = await this._api.createMCPServer(serverData);
-        // For new OAuth servers, redirect immediately (keep modal open)
+        const starterRuleIds = this._catalogEntry ? this._starterRuleIds : [];
+        // For new OAuth servers, redirect immediately (keep modal open). The
+        // tools are known only after sign-in, so ticked rules wait for it.
         if (this.authType === 'oauth') {
+          if (this._catalogEntry) {
+            savePendingStarterRules(newServer.id, starterRuleIds);
+          }
           this._startOAuthFlow(newServer.id);
           return;
         }
+        let starterRules: api.StarterRuleResult[] | null = null;
+        let starterError: string | null = null;
+        if (starterRuleIds.length) {
+          try {
+            starterRules = await this._api.applyStarterRules(
+              newServer.id,
+              starterRuleIds
+            );
+          } catch (error: any) {
+            // The server is added; keep the ticked rules so the Tools page
+            // can say what failed and try them again.
+            savePendingStarterRules(newServer.id, starterRuleIds);
+            starterError =
+              error?.message || 'The starter rules could not be saved.';
+          }
+        }
         this.dispatchEvent(
           new CustomEvent('server-added', {
-            detail: { server: newServer },
+            detail: {
+              server: newServer,
+              catalogId: this._catalogEntry?.id || null,
+              starterRules,
+              starterError,
+            },
           })
         );
       }

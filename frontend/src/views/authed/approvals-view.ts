@@ -1,3 +1,4 @@
+import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
 import { hasExternalDecision } from '../../actions/approval-actions';
 import { REST_API_PREFIX } from '../../api-path';
@@ -496,6 +497,13 @@ export class ApprovalsView extends AuthedElement {
         font-size: var(--sl-font-size-small);
       }
 
+      .tested-args {
+        gap: var(--sl-spacing-small);
+      }
+      .tested-name {
+        color: var(--console-meta-color);
+        margin-right: var(--sl-spacing-2x-small);
+      }
       .approval-meta {
         display: flex;
         gap: var(--sl-spacing-medium);
@@ -1745,6 +1753,29 @@ export class ApprovalsView extends AuthedElement {
     }
   }
 
+  /** The argument values the matched rule tested, e.g. the operation id. */
+  private _renderTestedArguments(request: any) {
+    const pairs = testedArguments(
+      request.rule_context?.expression,
+      request.tool_args
+    );
+    if (pairs.length === 0) return '';
+    return html`<div
+      class="approval-meta tested-args"
+      data-testid="tested-args"
+    >
+      ${pairs.map(
+        ([path, value]) =>
+          html`<span
+            ><span class="tested-name">${path}</span>
+            <code
+              >${value.length > 80 ? `${value.slice(0, 80)}…` : value}</code
+            ></span
+          >`
+      )}
+    </div>`;
+  }
+
   render() {
     if (this.loading) {
       return html`
@@ -2205,13 +2236,10 @@ export class ApprovalsView extends AuthedElement {
                     >`
                   : request.summary
                     ? html`<span
-                        style="font-weight: 500; max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+                        class="request-title"
+                        style="font-weight: 500; max-width: 640px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;"
                         title=${request.summary}
-                        >${
-                          request.summary.length > 120
-                            ? `${request.summary.substring(0, 120)}…`
-                            : request.summary
-                        }</span
+                        >${request.summary}</span
                       >`
                     : html`<code>${request.tool_name}</code>`
               }
@@ -2267,6 +2295,7 @@ export class ApprovalsView extends AuthedElement {
               class="row-attribution"
               .source=${request}
             ></attribution-line>
+            ${this._renderTestedArguments(request)}
             ${
               request.rule_context
                 ? html`

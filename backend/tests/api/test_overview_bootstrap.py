@@ -9,7 +9,11 @@ import pytest
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from preloop.api.auth.jwt import get_current_active_user
-from preloop.api.endpoints.overview import overview_reads, router
+from preloop.api.endpoints.overview import (
+    overview_reads,
+    price_overrides_readable,
+    router,
+)
 
 PARAMS = {
     "start_date": "2026-10-01T00:00:00.000Z",
@@ -33,6 +37,7 @@ async def test_overview_keeps_tenant_role_and_partial_failures() -> None:
         return token.removeprefix("Bearer ")
 
     app.dependency_overrides[get_current_active_user] = identity
+    app.dependency_overrides[price_overrides_readable] = lambda: True
     app.include_router(router, prefix="/api/v1")
 
     @app.get("/api/v1/{path:path}")
@@ -166,6 +171,47 @@ async def test_pending_limit_returns_unavailable_without_dispatch() -> None:
     lines = [json.loads(line) async for line in response.body_iterator]
     assert lines[1]["status"] == 503
     assert app.state.overview_pending_reads == 64
+
+
+def test_plan_without_custom_prices_does_not_read_them() -> None:
+    """A Free account got a 402 for this read on every Overview refresh."""
+    args = (
+        PARAMS["start_date"],
+        PARAMS["prior_start"],
+        PARAMS["prior_end"],
+        datetime(2026, 10, 28, 1, tzinfo=timezone.utc),
+    )
+    with_prices = overview_reads(*args)
+    without = overview_reads(*args, price_overrides=False)
+    assert any("pricing-overrides" in path for path in with_prices)
+    assert not any("pricing-overrides" in path for path in without)
+    assert len(without) == len(with_prices) - 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("superuser", "listed"), [(False, False), (True, True)])
+async def test_shell_reads_update_status_only_for_instance_admins(
+    superuser: bool, listed: bool
+) -> None:
+    """Other users got a 403 for the update status on every refresh."""
+    from types import SimpleNamespace
+
+    app = FastAPI()
+    app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(
+        is_superuser=superuser
+    )
+    app.include_router(router, prefix="/api/v1")
+
+    @app.get("/api/v1/{path:path}")
+    async def read(path: str) -> dict[str, str]:
+        return {"path": path}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://local"
+    ) as client:
+        response = await client.get("/api/v1/overview/shell")
+    manifest = json.loads(response.text.splitlines()[0])["paths"]
+    assert ("/api/v1/version/status" in manifest) is listed
 
 
 def test_gateway_refresh_manifest_keeps_only_its_four_reads() -> None:

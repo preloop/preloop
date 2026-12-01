@@ -27,10 +27,17 @@ def authorize_advanced_configuration(
 
 
 def configuration_capabilities(db: Session, account_id: str) -> dict[str, bool]:
+    """What the account's plan lets it configure, as true/false flags.
+
+    ``custom_model_prices`` tells the console whether reading price
+    overrides is worth a request: on a plan without them the read answers
+    402 on every refresh.
+    """
     result = {"basic_budgets": True, "single_user_approvals": True}
     for name, capability in (
         ("advanced_budget_administration", "rbac"),
         ("advanced_approvals", "team_approvals"),
+        ("custom_model_prices", "price_overrides"),
     ):
         try:
             authorize_advanced_configuration(db, account_id, capability)

@@ -972,20 +972,16 @@ describe('PoliciesView', () => {
     dialog._prompt = 'rename the policy';
     await dialog._generate();
     await dialog.updateComplete;
-    dialog._applyPolicy();
-    await waitUntil(
-      () => (element as any)._showDiffDialog === true,
-      'Save did not open the diff dialog'
-    );
-    expect(previewed).to.be.true;
-    expect(uploaded).to.be.false;
-    expect((element as any)._showGenerateDialog).to.be.true;
-
-    await (element as any).applyPolicyFile();
-    await waitUntil(() => uploaded, 'Confirm did not apply');
+    await dialog._applyPolicy();
+    await waitUntil(() => uploaded, 'Save did not apply');
+    // One Save: the plain-words summary is the review, no second diff.
+    expect((element as any)._showDiffDialog).to.be.false;
     expect(uploaded).to.be.true;
     expect(uploadBeforeDiff).to.be.false;
-    expect((element as any)._showGenerateDialog).to.be.false;
+    await waitUntil(
+      () => (element as any)._showGenerateDialog === false,
+      'dialog stayed open'
+    );
   });
 
   it('saves the Sensitive data tab through the policy diff and upload path', async () => {

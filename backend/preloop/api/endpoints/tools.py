@@ -4,11 +4,15 @@ IMPORTANT: BUILTIN_TOOLS metadata must match the tool implementations in
 preloop/services/initialize_mcp.py to ensure consistency between REST API and MCP.
 """
 
+import json
 import logging
+import re
+from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Optional
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
@@ -20,6 +24,7 @@ from preloop.api.common import get_account_for_user
 from preloop.models.models.user import User
 from preloop.models.crud import (
     crud_approval_workflow,
+    crud_audit_log,
     crud_managed_agent,
     crud_mcp_server,
     crud_mcp_tool,
@@ -513,6 +518,70 @@ class ToolUsageStatsResponse(BaseModel):
     period_start: datetime
     period_end: datetime
     tools: List[GatewayUsageByTool] = Field(default_factory=list)
+
+
+class RecentToolCall(BaseModel):
+    """One recent call of a tool, to test a rule against."""
+
+    arguments: Dict[str, Any]
+    called_at: Optional[str] = None
+    status: Optional[str] = None
+
+
+@router.get("/tools/recent-calls", response_model=List[RecentToolCall])
+@require_permission("view_audit_logs")
+def list_recent_tool_calls(
+    tool_name: str = Query(..., description="Tool name agents see"),
+    limit: int = Query(5, ge=1, le=20),
+    account: Account = Depends(get_account_for_user),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> List[RecentToolCall]:
+    """Return recent distinct argument sets an agent sent to a tool.
+
+    The rule editor offers these as examples for "Test this rule", so a rule
+    can be checked against real calls before it is saved.
+
+    Args:
+        tool_name: The tool name agents see.
+        limit: How many distinct calls to return.
+        account: Current user's account.
+        current_user: The signed-in user.
+        db: Database session.
+
+    Returns:
+        Newest first, one entry per distinct argument set.
+    """
+    logs = crud_audit_log.get_by_account(
+        db,
+        account_id=account.id,
+        action="tool_call",
+        resource_type="tool",
+        resource_id=tool_name,
+        limit=50,
+    )
+    seen: set[str] = set()
+    calls: List[RecentToolCall] = []
+    for log in logs:
+        details = log.details or {}
+        arguments = details.get("tool_args", details.get("arguments"))
+        if not isinstance(arguments, dict):
+            continue
+        key = json.dumps(arguments, sort_keys=True, default=str)
+        if key in seen:
+            continue
+        seen.add(key)
+        stamp = getattr(log, "timestamp", None) or getattr(log, "created_at", None)
+        calls.append(
+            RecentToolCall(
+                arguments=arguments,
+                called_at=stamp.isoformat() if stamp else None,
+                status=log.status,
+            )
+        )
+        if len(calls) >= limit:
+            break
+    return calls
 
 
 @router.get("/tools/stats", response_model=ToolUsageStatsResponse)
@@ -1360,6 +1429,106 @@ async def delete_tool_configuration(
 
 
 # Approval workflow endpoints
+
+
+#: Slack incoming webhook URLs. The test message only ever goes to Slack.
+SLACK_WEBHOOK_PATH_PREFIXES = ("/services/", "/workflows/", "/triggers/")
+SLACK_WEBHOOK_ORIGIN = "https://hooks.slack.com"
+_SLACK_PATH_RE = re.compile(r"^/(services|workflows|triggers)/[A-Za-z0-9_/-]{1,200}$")
+
+
+def _slack_webhook_path(url: str) -> str:
+    """The path of a Slack webhook URL; raises ValueError for anything else."""
+    path = urlparse(url.strip()).path
+    if not _SLACK_PATH_RE.fullmatch(path):
+        raise ValueError("not a Slack webhook path")
+    return path
+
+
+class SlackTestRequest(BaseModel):
+    """An incoming webhook URL to send one test message to."""
+
+    webhook_url: str = Field(..., max_length=2048)
+
+
+class SlackTestResponse(BaseModel):
+    """Whether Slack accepted the test message."""
+
+    ok: bool
+    message: str
+
+
+def _is_slack_webhook_url(url: str) -> bool:
+    """True for ``https://hooks.slack.com/services/...`` and Slack's siblings."""
+    parsed = urlparse(url.strip())
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == "hooks.slack.com"
+        and parsed.port in (None, 443)
+        and not parsed.username
+        and parsed.path.startswith(SLACK_WEBHOOK_PATH_PREFIXES)
+        and not parsed.query
+        and bool(_SLACK_PATH_RE.fullmatch(parsed.path))
+    )
+
+
+@router.post("/approval-workflows/slack-test", response_model=SlackTestResponse)
+@require_permission("manage_approval_workflows")
+async def send_slack_test_message(
+    request: SlackTestRequest,
+    current_user: User = Depends(get_current_active_user),
+) -> SlackTestResponse:
+    """Post one test message to a Slack incoming webhook.
+
+    Only Slack's own webhook host is accepted, so this cannot be pointed at
+    another address. Redirects are not followed.
+
+    Args:
+        request: The webhook URL from the approval workflow form.
+        current_user: The signed-in user.
+
+    Returns:
+        Whether Slack accepted the message, in words for the form.
+    """
+    if not _is_slack_webhook_url(request.webhook_url):
+        return SlackTestResponse(
+            ok=False,
+            message=(
+                "That is not a Slack incoming webhook URL. It starts with "
+                "https://hooks.slack.com/services/."
+            ),
+        )
+    payload = {
+        "text": (
+            "Preloop test message. Approval requests from this workflow will "
+            "appear in this channel with a Review button."
+        )
+    }
+    try:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+            # Rebuilt from the fixed host so only the validated path comes
+            # from the request.
+            response = await client.post(
+                SLACK_WEBHOOK_ORIGIN + _slack_webhook_path(request.webhook_url),
+                json=payload,
+            )
+    except httpx.HTTPError:
+        return SlackTestResponse(
+            ok=False, message="Slack could not be reached. Try again."
+        )
+    if response.status_code == 200:
+        return SlackTestResponse(
+            ok=True, message="Sent. Check the channel you picked in Slack."
+        )
+    reason = response.text.strip()[:80] if response.text else ""
+    return SlackTestResponse(
+        ok=False,
+        message=(
+            f"Slack did not accept it ({response.status_code}"
+            f"{': ' + reason if reason else ''}). Copy the URL again from "
+            "your Slack app's Incoming Webhooks page."
+        ),
+    )
 
 
 @router.get("/approval-workflows", response_model=List[ApprovalWorkflowResponse])

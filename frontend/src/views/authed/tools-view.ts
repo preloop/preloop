@@ -32,6 +32,12 @@ import {
 } from '../../api';
 import type { AccountGovernanceDefaults } from '../../types';
 import '../../components/mcp-server-form';
+import '../../components/policy-generate-dialog';
+import {
+  clearPendingStarterRules,
+  pendingStarterRules,
+} from '../../utils/pending-starter-rules';
+import { applyStarterRules, type StarterRuleResult } from '../../api';
 import '../../components/tools-editor-component';
 import '../../components/mcp-setup-dialog';
 import '../../components/approval-workflow-dialog';
@@ -141,6 +147,11 @@ interface StarterPolicyDiff {
 export class ToolsView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private tools: ToolWithRules[] = [];
+  /** "Describe a rule" opened from a server or a tool. */
+  @state() private _describeScope: {
+    serverName: string;
+    toolName?: string;
+  } | null = null;
   @state() private mcpServers: MCPServer[] = [];
   @state() private approvalPolicies: ApprovalWorkflow[] = [];
   @state() private loading = true;
@@ -792,6 +803,15 @@ export class ToolsView extends LitElement {
         this.loading = false;
         this.refreshing = false;
         this.toolsContextLoading = false;
+      }
+      if (generation === this.toolsLoadGeneration) {
+        const applied = await this._applyPendingStarterRules();
+        if (applied.size) {
+          // The server got its catalog rules; reload so they show, and do
+          // not ask the AI for a second set.
+          starterPolicyRequest = null;
+          void this.loadData();
+        }
       }
       if (starterPolicyRequest) {
         void this._openStarterPolicySuggestion(starterPolicyRequest.serverId, {
@@ -1547,10 +1567,87 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
 
   // ─── MCP Server handlers ────────────────────────────
 
+  /** A search or any MCP filter is set. */
+  private _mcpFiltersActive(): boolean {
+    const { query, statuses, servers, rules, workflows } = this.filters;
+    return Boolean(
+      query?.trim() ||
+      statuses.length ||
+      servers.length ||
+      rules.length ||
+      workflows.length
+    );
+  }
+
   private async _handleServerAdded(e: CustomEvent) {
     this.isAddingMCPServer = false;
-    this._queueStarterPolicySuggestion(e.detail?.server?.id || null);
+    // A catalog server comes with its own starter rules; the AI suggestion
+    // is for servers the catalog does not know.
+    if (!e.detail?.catalogId) {
+      this._queueStarterPolicySuggestion(e.detail?.server?.id || null);
+    }
+    if (e.detail?.starterRules) {
+      this._reportStarterRules(e.detail.starterRules);
+    }
+    if (e.detail?.starterError) {
+      showToast(
+        `The server was added, but its starter rules were not saved: ${e.detail.starterError} They will be tried again when you reload the Tools page.`,
+        'warning'
+      );
+    }
     await this.loadData();
+  }
+
+  /** Say what the starter rules did, one sentence per rule. */
+  private _reportStarterRules(results: StarterRuleResult[]) {
+    const saved = results.filter((r) => r.status !== 'missing_tool');
+    const missing = results.filter((r) => r.status === 'missing_tool');
+    if (saved.length) {
+      showToast(
+        `Starter rules created: ${saved.map((r) => r.summary).join(' ')}`,
+        'success'
+      );
+    }
+    if (missing.length) {
+      showToast(
+        `Not saved, the server does not have these tools yet: ${missing
+          .map((r) => r.tool)
+          .join(', ')}. Refresh its tools and add them from Describe a rule.`,
+        'warning'
+      );
+    }
+  }
+
+  /**
+   * Apply starter rules ticked before an OAuth sign-in, once the server is
+   * connected and its tools are known.
+   *
+   * @returns Server ids whose rules were applied.
+   */
+  private async _applyPendingStarterRules(): Promise<Set<string>> {
+    const applied = new Set<string>();
+    for (const [serverId, ruleIds] of Object.entries(pendingStarterRules())) {
+      const server = this.mcpServers.find((s) => s.id === serverId);
+      if (!server) continue;
+      if (
+        server.auth_type === 'oauth' &&
+        server.connection_state !== 'connected'
+      ) {
+        continue;
+      }
+      try {
+        this._reportStarterRules(await applyStarterRules(serverId, ruleIds));
+        // Only forget the ticked rules once they are saved.
+        clearPendingStarterRules(serverId);
+        applied.add(serverId);
+      } catch (err: any) {
+        showToast(
+          err.message || 'The starter rules could not be saved.',
+          'danger'
+        );
+      }
+    }
+    return applied;
   }
 
   private async _handleServerUpdated() {
@@ -2418,6 +2515,7 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
     return html`
       <tools-editor-component
         .pageSize=${10}
+        ?filtered=${this._mcpFiltersActive()}
         ?inert=${this.toolsContextLoading || this.toolsSchemasLoading}
         @toggle-expand=${() => this.loadToolSchemas()}
         family="mcp"
@@ -2437,6 +2535,10 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
         @connect-oauth=${(e: CustomEvent) => this._handleConnectOAuth(e.detail)}
         @disconnect-oauth=${(e: CustomEvent) => this._handleDisconnectOAuth(e.detail)}
         @scan-server=${(e: CustomEvent) => this._handleScanMCPServer(e.detail)}
+        @describe-rule=${(e: CustomEvent) => {
+          e.stopPropagation();
+          this._describeScope = e.detail;
+        }}
         @suggest-starter-policy=${(e: CustomEvent) =>
           this._openStarterPolicySuggestion(e.detail, {
             manual: true,
@@ -2642,6 +2744,16 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
       this._getStarterPolicyDiffChanges('remove');
 
     return html`
+      <policy-generate-dialog
+        .open=${this._describeScope !== null}
+        scopeServer=${this._describeScope?.serverName || ''}
+        scopeTool=${this._describeScope?.toolName || ''}
+        @policy-saved=${() => {
+          this._describeScope = null;
+          void this.loadData();
+        }}
+        @closed=${() => (this._describeScope = null)}
+      ></policy-generate-dialog>
       <view-header
         headerText="Tools"
         description="Tools your agents can call and the rules that govern them."

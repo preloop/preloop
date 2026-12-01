@@ -1,10 +1,43 @@
 import { LitElement, html } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { evaluatePolicy, type PolicyEvaluationResult } from '../api';
+import {
+  evaluatePolicy,
+  type PolicyEvaluationResult,
+  type RecentToolCall,
+} from '../api';
 import { ruleActionLabel } from '../utils/rule-actions';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
+
+/**
+ * A short name for a recent call: the value of the argument the rule tests
+ * first, then other short text values.
+ */
+export function recentCallLabel(call: RecentToolCall, focusField = ''): string {
+  const read = (path: string): unknown =>
+    path
+      .split('.')
+      .reduce<any>(
+        (node, key) =>
+          node && typeof node === 'object' ? node[key] : undefined,
+        call.arguments
+      );
+  const short = (v: unknown): v is string | number =>
+    (typeof v === 'string' || typeof v === 'number') &&
+    String(v).length > 0 &&
+    String(v).length <= 40;
+  const words: string[] = [];
+  const focused = focusField ? read(focusField) : undefined;
+  if (short(focused) || typeof focused === 'boolean')
+    words.push(String(focused));
+  for (const value of Object.values(call.arguments)) {
+    if (words.length >= 2) break;
+    if (short(value) && !words.includes(String(value)))
+      words.push(String(value));
+  }
+  return words.length ? words.join(', ') : 'call';
+}
 
 /** Draft testing shared by the tool rule dialog and YAML editor. */
 @customElement('policy-simulator')
@@ -17,6 +50,10 @@ export class PolicySimulator extends LitElement {
   /** The stored rule the draft edits, so the test puts it in that place. */
   @property({ attribute: false }) draftRuleId: string | undefined;
   @property({ attribute: false }) toolSchema: Record<string, any> | null = null;
+  /** Recent real calls of the tool, offered as examples to test against. */
+  @property({ attribute: false }) recentCalls: RecentToolCall[] = [];
+  /** The argument the draft rule tests, named first in recent-call labels. */
+  @property() focusField = '';
   @state() private _args = '{}';
   @state() private _modelText = '';
   @state() private _grant = '';
@@ -159,25 +196,48 @@ export class PolicySimulator extends LitElement {
               ></sl-textarea>`
           : ''
       }
+      ${
+        this.recentCalls.length
+          ? html`<div class="suggestions" data-testid="recent-calls">
+              <span class="hint">Try a recent call:</span>
+              ${this.recentCalls.map(
+                (call) =>
+                  html`<button
+                    type="button"
+                    class="suggestion"
+                    @click=${() => {
+                      this._args = JSON.stringify(call.arguments, null, 2);
+                      this._result = null;
+                    }}
+                  >
+                    ${recentCallLabel(call, this.focusField)}
+                  </button>`
+              )}
+            </div>`
+          : ''
+      }
       <sl-textarea
-        label="Sample arguments (JSON)"
+        label="Example call (arguments as JSON)"
         .value=${this._args}
         @sl-input=${(e: any) => {
           this._args = e.target.value;
         }}
       ></sl-textarea>
-      <sl-textarea
-        label="Synthetic grant JSON (optional)"
-        help-text='For grant rules, try {"active":true,"scope":["read"]}. Use synthetic values; introspection is never called.'
-        .value=${this._grant}
-        @sl-input=${(e: any) => {
-          this._grant = e.target.value;
-        }}
-      ></sl-textarea>
-      <p>
-        For path rules, also try /etc/../etc and //etc. Conditions use the
-        arguments as supplied; paths are not normalized.
-      </p>
+      <details class="more-options">
+        <summary>More options</summary>
+        <sl-textarea
+          label="Synthetic grant JSON (optional)"
+          help-text='For grant rules, try {"active":true,"scope":["read"]}. Use synthetic values; introspection is never called.'
+          .value=${this._grant}
+          @sl-input=${(e: any) => {
+            this._grant = e.target.value;
+          }}
+        ></sl-textarea>
+        <p>
+          For path rules, also try /etc/../etc and //etc. Conditions use the
+          arguments as supplied; paths are not normalized.
+        </p>
+      </details>
       <sl-button
         ?loading=${this._busy}
         ?disabled=${!this.toolName || this._busy}

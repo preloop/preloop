@@ -1554,16 +1554,12 @@ export class PoliciesView extends LitElement {
     }
   }
 
-  private async applyGeneratedYaml(event: CustomEvent) {
-    const yaml = event.detail?.yaml;
-    if (!yaml) {
-      return;
-    }
-    const file = new File([yaml], 'generated.yaml', {
-      type: 'application/x-yaml',
-    });
-    await this.previewPolicyFile(file);
-  }
+  /** The generate dialog saved its proposal itself; show the new state. */
+  private _onGeneratedSaved = async () => {
+    this._showGenerateDialog = false;
+    this._yamlDirty = false;
+    await this.loadData();
+  };
 
   private async toggleModelIOEnabled(rule: ModelIORule) {
     try {
@@ -4419,7 +4415,7 @@ defaults:
                   <policy-generate-dialog
                     .open=${this._showGenerateDialog}
                     .currentYaml=${this._currentExportYaml}
-                    @policy-apply=${this.applyGeneratedYaml}
+                    @policy-saved=${this._onGeneratedSaved}
                     @closed=${() => (this._showGenerateDialog = false)}
                   ></policy-generate-dialog>
                 `

@@ -2191,6 +2191,9 @@ export async function getModelPriceOverrides(options?: {
   if (options?.modelAlias) params.set('model_alias', options.modelAlias);
   if (options?.activeOnly) params.set('active_only', 'true');
   const query = params.toString();
+  // Nobody asked for a passive read: on a plan without custom prices it
+  // would only answer 402, on every refresh.
+  if (options?.passive && !(await customModelPricesReadable())) return [];
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/billing/cost/pricing-overrides${query ? `?${query}` : ''}`,
     { passive: options?.passive === true }
@@ -9519,11 +9522,75 @@ export async function completeGitHubInstallation(
 }
 
 // Policy Generation API
+/** One rule of a tool a generated policy adds or edits. */
+export interface PolicyRuleChange {
+  expression: string;
+  action: 'allow' | 'deny' | 'require_approval' | string;
+  approval_workflow?: string | null;
+  new: boolean;
+  summary: string;
+}
+
+/** A tool a generated policy adds or edits, described in plain words. */
+export interface PolicyToolChange {
+  server?: string | null;
+  server_label: string;
+  tool: string;
+  sentences: string[];
+  rules: PolicyRuleChange[];
+}
+
+export interface GeneratedPolicy {
+  yaml: string;
+  warnings: string[];
+  changes?: PolicyToolChange[];
+}
+
+/** Something a generated policy named that the account does not have. */
+export interface PolicyReferenceProblem {
+  kind: 'unknown_server' | 'unknown_tool' | 'unknown_argument' | string;
+  message: string;
+  server?: string | null;
+  tool?: string | null;
+  argument?: string | null;
+}
+
+/**
+ * The AI rule author proposed a tool, server or argument the account does
+ * not have. The proposal is never shown as something to save.
+ */
+export class PolicyReferenceError extends Error {
+  problems: PolicyReferenceProblem[];
+
+  constructor(message: string, problems: PolicyReferenceProblem[]) {
+    super(message);
+    this.name = 'PolicyReferenceError';
+    this.problems = problems;
+  }
+}
+
+async function generatedPolicyOrThrow(
+  response: Response,
+  fallback: string
+): Promise<GeneratedPolicy> {
+  if (response.ok) return response.json();
+  const errorData = await response.json().catch(() => ({}));
+  const detail = errorData?.detail;
+  if (detail && detail.code === 'unknown_references') {
+    throw new PolicyReferenceError(
+      detail.message || fallback,
+      Array.isArray(detail.problems) ? detail.problems : []
+    );
+  }
+  throw new Error(extractErrorMessage(errorData, fallback));
+}
+
 export async function generatePolicy(options: {
   prompt: string;
   includeCurrentConfig?: boolean;
   scopeMcpServerName?: string;
-}): Promise<{ yaml: string; warnings: string[] }> {
+  scopeToolName?: string;
+}): Promise<GeneratedPolicy> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/policies/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -9533,21 +9600,18 @@ export async function generatePolicy(options: {
       ...(options.scopeMcpServerName
         ? { scope_mcp_server_name: options.scopeMcpServerName }
         : {}),
+      ...(options.scopeMcpServerName && options.scopeToolName
+        ? { scope_tool_name: options.scopeToolName }
+        : {}),
     }),
   });
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to generate policy')
-    );
-  }
-  return response.json();
+  return generatedPolicyOrThrow(response, 'Failed to generate policy');
 }
 
 export async function generatePolicyFromAudit(options?: {
   startDate?: string;
   endDate?: string;
-}): Promise<{ yaml: string; warnings: string[] }> {
+}): Promise<GeneratedPolicy> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/policies/generate-from-audit',
     {
@@ -9559,16 +9623,10 @@ export async function generatePolicyFromAudit(options?: {
       }),
     }
   );
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(
-        errorData,
-        'Failed to generate policy from audit logs'
-      )
-    );
-  }
-  return response.json();
+  return generatedPolicyOrThrow(
+    response,
+    'Failed to generate policy from audit logs'
+  );
 }
 
 export interface BudgetPolicy {
@@ -9964,6 +10022,31 @@ export interface ConfigurationCapabilities {
   single_user_approvals: boolean;
   advanced_budget_administration: boolean;
   advanced_approvals: boolean;
+  /** The plan has custom model prices (price overrides). */
+  custom_model_prices?: boolean;
+}
+
+let customPricesCheck: {
+  token: string | null;
+  value: Promise<boolean>;
+} | null = null;
+
+/**
+ * Whether the account's plan has custom model prices, asked once per
+ * sign-in. When the check itself fails the answer is yes, which keeps the
+ * old behaviour (the passive read then handles its own 402).
+ */
+export function customModelPricesReadable(): Promise<boolean> {
+  const token = localStorage.getItem('accessToken');
+  if (!customPricesCheck || customPricesCheck.token !== token) {
+    customPricesCheck = {
+      token,
+      value: getConfigurationCapabilities()
+        .then((caps) => caps.custom_model_prices !== false)
+        .catch(() => true),
+    };
+  }
+  return customPricesCheck.value;
 }
 
 export async function getConfigurationCapabilities(): Promise<ConfigurationCapabilities> {
@@ -10603,6 +10686,123 @@ export async function getSubscriptions(): Promise<SubscriptionListResponse> {
   );
   if (!response.ok) {
     throw new Error('Failed to load subscriptions');
+  }
+  return response.json();
+}
+
+// ---------------------------------------------------------------------------
+// Well-known MCP servers, starter rules and rule hints
+// ---------------------------------------------------------------------------
+
+export interface CatalogStarterRule {
+  id: string;
+  label: string;
+  tool: string;
+  action: 'allow' | 'deny' | 'require_approval';
+  default: boolean;
+}
+
+/** A well-known remote MCP server that can be added in one click. */
+export interface CatalogServer {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+  transport: string;
+  auth_type: string;
+  suggested_prefix?: string | null;
+  prefix_note?: string | null;
+  auth_note?: string | null;
+  docs_url: string;
+  starter_rules: CatalogStarterRule[];
+  /** Only on an account server's entry, with the server's tool names. */
+  hints?: import('./utils/rule-words').RuleHint[] | null;
+  amounts?: import('./utils/rule-words').RuleAmount[] | null;
+}
+
+export interface StarterRuleResult {
+  id: string;
+  label: string;
+  tool: string;
+  action: string;
+  condition?: string | null;
+  status: 'created' | 'exists' | 'missing_tool';
+  summary: string;
+}
+
+export async function getMcpServerCatalog(): Promise<CatalogServer[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/mcp-servers/catalog'
+  );
+  if (!response.ok) return [];
+  return response.json();
+}
+
+/** The catalog entry an account server is recognised as, or null. */
+export async function getMcpServerCatalogEntry(
+  serverId: string
+): Promise<CatalogServer | null> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/catalog-entry`,
+    { passive: true }
+  );
+  if (!response.ok) return null;
+  return response.json();
+}
+
+export async function applyStarterRules(
+  serverId: string,
+  ruleIds: string[]
+): Promise<StarterRuleResult[]> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/starter-rules`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rule_ids: ruleIds }),
+    }
+  );
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(
+      extractErrorMessage(errorData, 'The starter rules could not be saved.')
+    );
+  }
+  return (await response.json()).results;
+}
+
+export interface RecentToolCall {
+  arguments: Record<string, unknown>;
+  called_at?: string | null;
+  status?: string | null;
+}
+
+/** Recent distinct calls of a tool, to test a rule against. Empty on 403. */
+export async function getRecentToolCalls(
+  toolName: string
+): Promise<RecentToolCall[]> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/tools/recent-calls?tool_name=${encodeURIComponent(toolName)}`,
+    { passive: true }
+  );
+  if (!response.ok) return [];
+  return response.json();
+}
+
+/** Post one test message to a Slack incoming webhook. */
+export async function sendSlackTestMessage(
+  webhookUrl: string
+): Promise<{ ok: boolean; message: string }> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/approval-workflows/slack-test',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ webhook_url: webhookUrl }),
+    }
+  );
+  if (!response.ok) {
+    return { ok: false, message: 'The test message could not be sent.' };
   }
   return response.json();
 }
