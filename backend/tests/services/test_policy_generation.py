@@ -13,9 +13,12 @@ import pytest
 import yaml
 from pytest_mock import MockerFixture
 
-# litellm is not installed in the test environment — provide a stub so
-# the policy_generation module can be imported.
-if "litellm" not in sys.modules:
+# Stub litellm only where it is not installed. Replacing an installed
+# litellm in sys.modules breaks every later import of it in the same session
+# (for example the app's runner model proxy importing ``ModelResponse``).
+try:
+    import litellm  # noqa: F401
+except ImportError:
     _stub = ModuleType("litellm")
     _stub.completion = MagicMock()  # type: ignore[attr-defined]
     sys.modules["litellm"] = _stub
