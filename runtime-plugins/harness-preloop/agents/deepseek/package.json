@@ -3,7 +3,7 @@
   "private": true,
   "description": "Pinned DeepSeek Harness CLI for the harness image. Installed with npm ci.",
   "dependencies": {
-    "@deepseek-ai/dsh": "0.1.5-rc.2"
+    "@deepseek-ai/dsh": "0.1.5-rc.3"
   },
   "overrides": {
     "cross-spawn": "^7.1.0"
