@@ -49,6 +49,38 @@ function Update-GitHubHostedDefenderSignature {
   }
 }
 
+function Wait-DefenderProtectionActive {
+  <#
+  .SYNOPSIS
+    Poll until Defender reports every protection switch on, within a bound.
+  .DESCRIPTION
+    Set-MpPreference returns before the engine applies the change, so real-time
+    protection can still read as off a second later. The poll only waits; it
+    never decides. Assert-DefenderCoverage runs afterwards and still fails
+    closed if a switch stays off past the bound.
+  #>
+  param(
+    [ValidateRange(1, 120)][int]$MaxPolls = 30,
+    [ValidateRange(1, 10)][int]$IntervalSeconds = 2
+  )
+  $switches = @('AMServiceEnabled', 'AntivirusEnabled', 'RealTimeProtectionEnabled', 'BehaviorMonitorEnabled', 'IoavProtectionEnabled', 'OnAccessProtectionEnabled')
+  for ($poll = 1; $poll -le $MaxPolls; $poll++) {
+    $status = Get-MpComputerStatus -ErrorAction Stop
+    $off = @($switches | Where-Object { $status.$_ -ne $true })
+    if ($off.Count -eq 0) {
+      if ($poll -gt 1) { Write-Host "Defender protection active after $poll status checks." }
+      return
+    }
+    # Record why it is still off, so a runner that never recovers can be diagnosed.
+    $details = foreach ($name in @('AMRunningMode', 'IsTamperProtected', 'AMProductVersion')) {
+      $property = $status.PSObject.Properties[$name]
+      if ($property) { "$name=$($property.Value)" }
+    }
+    Write-Host "Waiting for Defender ($poll/$MaxPolls): $($off -join ', ') off; $($details -join ', ')"
+    if ($poll -lt $MaxPolls) { Start-Sleep -Seconds $IntervalSeconds }
+  }
+}
+
 function Initialize-GitHubHostedDefender {
   if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:OS -ne 'Windows_NT') {
     throw 'Protection setup is restricted to disposable GitHub-hosted Windows runners.'
@@ -76,6 +108,9 @@ function Initialize-GitHubHostedDefender {
   Write-Host "Defender path exclusions: $(@((Get-MpPreference -ErrorAction Stop).ExclusionPath | Where-Object { $_ }) -join ', ')"
   Enable-WindowsDefenderEventLog
   Update-GitHubHostedDefenderSignature
+  # When signatures are already current the update returns in well under a
+  # second, and an immediate check can see real-time protection still off.
+  Wait-DefenderProtectionActive
   Assert-DefenderCoverage | Format-List AMRunningMode, AMEngineVersion, AMProductVersion, AntivirusSignatureVersion, RealTimeProtectionEnabled
 }
 

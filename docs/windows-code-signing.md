@@ -147,14 +147,17 @@ unless the finalized Windows AMD64 and ARM64 artifacts pass validation. It
 first runs `prepare-windows-defender.ps1` on its disposable GitHub-hosted runner
 to enable protections and remove the hosted build image's inherited exclusions
 before downloading release executables. Setup refuses other environments and
-fails if policy prevents enabling protection. The separate required Windows
+fails if policy prevents enabling protection. Defender applies the change
+asynchronously, so setup polls its status for up to 60 seconds before the
+coverage check. The separate required Windows
 security test workflow exercises this setup and the actual scanner on PRs.
 
 Validation updates Defender intelligence, requires active antivirus, real-time, behavior,
 cloud and download protection with no exclusions other than the runner-agent
 one below, and scans both executables.
-It runs `version`, `--help`, and `agents discover --no-onboard-prompt` on AMD64 with telemetry
-disabled, then observes the unchanged files for ten minutes. A threat event or
+It runs `version`, `--help`, and `agents discover --inventory` (offline discovery,
+which must print JSON and does not depend on the server's version) on AMD64 with
+telemetry disabled, then observes the unchanged files for ten minutes. A threat event or
 remediation that references the artifact directory, a `preloop-windows-*.exe`
 file, or a process started from one (or that names no path at all), loss of
 real-time protection, a missing or changed file, a failed command, or
