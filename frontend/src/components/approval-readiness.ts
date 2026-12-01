@@ -93,7 +93,17 @@ export class ApprovalReadiness extends LitElement {
       const response = await fetchWithAuth(`${REST_API_PREFIX}${path}`);
       if (!response.ok) throw new Error('Readiness unavailable');
       const data = await response.json();
-      if (generation === this.generation) this.data = data;
+      if (generation === this.generation) {
+        this.data = data;
+        // A host that folds this block away opens it when something is wrong.
+        this.dispatchEvent(
+          new CustomEvent('readiness-loaded', {
+            detail: { issues: (data?.issues ?? []).length },
+            bubbles: true,
+            composed: true,
+          })
+        );
+      }
     } catch {
       if (generation === this.generation) this.failed = true;
     }

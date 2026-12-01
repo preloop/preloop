@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Console journey pass after a recorded first-run review. The approval page
+  leads with a plain ask from the catalog ("Allow a refund on Stripe: amount
+  90.00 (sent as 9000 cents), ..."), folds who can decide and the exact rule
+  into disclosures (opened when readiness finds a problem), moves legal hold
+  out of the title, and no longer offers "Always allow <tool>" when the rule
+  that asked checks the call's arguments. Next steps and the onboarding
+  wizard lead to **Connect a tool** (`/console/tools?add_server=1` opens Add
+  MCP server). Describe a rule says where approvals go, with **Add Slack**,
+  and lists the example calls a request is about first; Stripe gains payout,
+  cancellation and $50.00 boundary examples. The audit timeline shows
+  durations as `1m 42s` and who decided an approval and after how long.
+  Rule pills read "1 rule: deny" or the rule's own description; the
+  approvals summary says "1 of 1 decisions by a person approved".
+
 - The flow summary's windowed `runs` count no longer includes executions a
   pre-check skipped; they are counted in `skipped_count`.
 - The Anthropic gateway router (`/anthropic/v1`) answers a model allowlist

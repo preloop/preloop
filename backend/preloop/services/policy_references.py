@@ -570,7 +570,7 @@ def describe_condition(
             main = float(raw) / amount.minor_units
             return (
                 f"when the amount is {_ORDER_WORDS[operator]} {main:,.2f} "
-                f"({raw} in {amount.units_label})"
+                f"in the payment's currency ({raw} {amount.units_label})"
             )
     in_list = _IN_LIST_RE.match(text)
     if in_list:

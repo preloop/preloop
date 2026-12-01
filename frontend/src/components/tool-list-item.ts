@@ -470,6 +470,14 @@ export class ToolListItem extends LitElement {
       if (count === 0) return '';
       const meta = ruleActionMeta(action);
       const rulesWord = count === 1 ? 'rule' : 'rules';
+      // One rule with its own words names what it does ("refunds require
+      // human approval"); otherwise the pill counts rules, grammatically.
+      const only = this.accessRules.filter(
+        (r) => r.is_enabled && r.action === action
+      );
+      const named = count === 1 ? only[0]?.description?.trim() : '';
+      const words =
+        named || `${count} ${rulesWord}: ${meta.label.toLowerCase()}`;
       return html`<span
         class="rule-count ${meta.variant}"
         data-action=${action}
@@ -479,7 +487,7 @@ export class ToolListItem extends LitElement {
           style="font-size: 0.8em;"
           aria-hidden="true"
         ></sl-icon>
-        ${count} ${meta.label.toLowerCase()}</span
+        ${words}</span
       >`;
     })}`;
   }

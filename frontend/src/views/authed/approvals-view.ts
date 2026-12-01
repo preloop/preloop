@@ -2060,9 +2060,15 @@ export class ApprovalsView extends AuthedElement {
       );
     }
     if (stats.approved + stats.declined > 0) {
+      // The rate is over human decisions only; say so, so that "100%"
+      // next to two timeouts is not read as every request going through.
+      const decided = stats.approved + stats.declined;
       facts.push(
-        html`<strong>${Math.round(stats.approvalRate)}%</strong> approved by a
-          person`
+        html`<span
+          title="Share of the requests a person decided that were approved. Timeouts and auto-approvals are not decisions."
+          ><strong>${count(stats.approved)} of ${count(decided)}</strong>
+          ${decided === 1 ? 'decision' : 'decisions'} by a person approved</span
+        >`
       );
     }
     if (avg) {

@@ -105,12 +105,18 @@ preloop agents starter-policy github --apply --dry-run # validate only
 4. Click **Suggest a rule**
 5. Read **What this will do**: each change in one sentence, such as
    "Changes: refunds up to 50.00 no longer need approval.", and
-   **Checked against**: what a 5.00 refund, an 80.00 refund, a live-mode
-   write, a 5.00 live-mode refund and a read would do under the proposed rules, evaluated before the
-   preview is shown. "Everything else: unchanged." appears only when a
-   comparison with the current rules confirmed it. The exact rule and the
-   YAML are under **Exact rule and YAML** (**Download** saves the file)
-6. Click **Save**. The rule applies to the next call
+   **Checked against**: what example calls (for Stripe: refunds of $5.00,
+   $50.00 and $80.00, a live-mode write, a live-mode refund, a payout, a
+   subscription cancellation and a read) would do under the proposed rules,
+   evaluated before the preview is shown. The calls the request is about
+   are listed first. "Everything else: unchanged." appears only when a
+   comparison with the current rules confirmed it. When the rule asks for
+   approval, one line says where requests go ("Approvals go to Default
+   Approval Workflow: the console and email.") with **Add Slack** when the
+   workflow does not post to Slack. The exact rule and the YAML are under
+   **Exact rule and YAML** (**Download** saves the file)
+6. Click **Save**. The rule applies to the next call, and the confirmation
+   repeats where approvals go
 
 While the model works the box shows its steps ("Reading Stripe's tools and
 current rules", "Writing the rule", "Checking it against example calls");
@@ -165,7 +171,7 @@ POST /api/v1/policies/generate-from-audit
       "tool": "stripe_api_write",
       "sentences": [
         "Changes: refunds up to 50.00 no longer need approval.",
-        "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 (5000 in Stripe's units): ask for approval using Default Approval Workflow."
+        "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 in the payment's currency (5000 cents): ask for approval using Default Approval Workflow."
       ],
       "rules": [
         {
@@ -179,7 +185,7 @@ POST /api/v1/policies/generate-from-audit
     }
   ],
   "checks": [
-    {"label": "a 5.00 refund", "before": "require_approval", "outcome": "allow",
+    {"label": "a $5.00 refund", "before": "require_approval", "outcome": "allow",
      "outcome_text": "runs", "expected": "allow", "ok": true}
   ],
   "already": null,
@@ -220,8 +226,8 @@ A proposal that names an unknown server, tool or argument returns `422`:
 
 1. **Context gathering**: The model always gets the account's active MCP
    servers and every tool agents can call on them: the name agents see,
-   the description and the input schema. With **Keep my current rules in
-   mind** it also gets the current policy.
+   the description and the input schema. With **Draft with my current
+   rules in view** it also gets the current policy.
 2. **Known servers**: For servers in the catalog
    (`backend/preloop/catalog/mcp_servers.yaml`) the model also gets the
    argument values that mean common intents. Stripe's MCP server has one

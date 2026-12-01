@@ -227,10 +227,39 @@ def amount_phrases(tool_name: str, args: Dict[str, Any]) -> List[tuple[str, str]
             phrases.append(
                 (
                     amount.argument,
-                    f"{last} {main:,.2f} ({node:g} in {amount.units_label})",
+                    f"{last} {main:,.2f} (sent as {node:g} {amount.units_label})",
                 )
             )
     return phrases
+
+
+def action_phrase(
+    tool_name: str, args: Dict[str, Any]
+) -> Optional[tuple[str, str, str]]:
+    """Name what a call does, from the catalog's intent hints.
+
+    One generic tool can carry many operations (``stripe_api_write`` with
+    ``stripe_api_operation_id=PostRefunds``). When an argument holds one of
+    a hint's listed values, the hint's label says what the call is.
+
+    Args:
+        tool_name: The tool name the call used.
+        args: The call's arguments.
+
+    Returns:
+        ``(argument, label, server name)`` such as
+        ``("stripe_api_operation_id", "a refund", "Stripe")``, or ``None``.
+    """
+    for entry in load_catalog().servers:
+        for hint in entry.hints:
+            if not hint.values:
+                continue
+            if tool_name != hint.tool and not tool_name.endswith(f"_{hint.tool}"):
+                continue
+            value = args.get(hint.argument) if isinstance(args, dict) else None
+            if isinstance(value, str) and value in {str(v) for v in hint.values}:
+                return hint.argument, hint.label, entry.name
+    return None
 
 
 # ----------------------------------------------------------------------

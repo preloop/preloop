@@ -1204,7 +1204,7 @@ describe('ApprovalsView', () => {
       // The separators are their own spans, spaced by the flex gap, so the
       // text node reading is the facts joined by the middle dot.
       expect((strip.textContent || '').replace(/\s+/g, ' ').trim()).to.equal(
-        '3 requests·1 waiting·1 approved·1 denied·0 timed out·50% approved by a person·avg response 2m'
+        '3 requests·1 waiting·1 approved·1 denied·0 timed out·1 of 2 decisions by a person approved·avg response 2m'
       );
     });
 

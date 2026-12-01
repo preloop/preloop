@@ -78,6 +78,12 @@ export class ApprovalRuleContextBlock extends LitElement {
       color: var(--sl-color-neutral-900);
     }
 
+    .rule-details > summary {
+      cursor: pointer;
+      color: var(--console-meta-color, var(--sl-color-neutral-600));
+      font-size: var(--console-text-meta, 13px);
+      margin-top: var(--sl-spacing-2x-small);
+    }
     .rule-expression {
       font-family: var(--sl-font-mono);
       font-size: 0.8125rem;
@@ -224,40 +230,14 @@ export class ApprovalRuleContextBlock extends LitElement {
             : nothing
         }
         ${
-          this.hasExpression
-            ? html`<div class="rule-expression">${context.expression}</div>`
-            : nothing
-        }
-        ${
+          this.hasExpression ||
           referenced.length > 0 ||
           alsoMatched.length > 0 ||
           context.priority !== undefined
-            ? html`
-                <div class="rule-meta">
-                  ${
-                    context.priority !== undefined
-                      ? html`<sl-tag size="small" variant="neutral"
-                          >Priority ${context.priority}</sl-tag
-                        >`
-                      : nothing
-                  }
-                  ${referenced.map(
-                    (name) =>
-                      html`<sl-tag size="small" variant="primary"
-                        >Checks ${name}</sl-tag
-                      >`
-                  )}
-                  ${
-                    alsoMatched.length > 0
-                      ? html`<sl-tag size="small" variant="warning"
-                          >${alsoMatched.length} lower-priority
-                          ${alsoMatched.length === 1 ? 'rule' : 'rules'} also
-                          matched</sl-tag
-                        >`
-                      : nothing
-                  }
-                </div>
-              `
+            ? html`<details class="rule-details">
+                <summary>Exact rule</summary>
+                ${this.renderRuleDetails(context, referenced, alsoMatched)}
+              </details>`
             : nothing
         }
         ${
@@ -272,6 +252,56 @@ export class ApprovalRuleContextBlock extends LitElement {
               : nothing
         }
       </div>
+    `;
+  }
+
+  /**
+   * The condition and its evaluation facts. The rule's name above says
+   * what it is for; this is what a person opens to check the exact match.
+   */
+  private renderRuleDetails(
+    context: ApprovalRuleContext,
+    referenced: string[],
+    alsoMatched: string[]
+  ) {
+    return html`
+      ${
+        this.hasExpression
+          ? html`<div class="rule-expression">${context.expression}</div>`
+          : nothing
+      }
+      ${
+        referenced.length > 0 ||
+        alsoMatched.length > 0 ||
+        context.priority !== undefined
+          ? html`
+              <div class="rule-meta">
+                ${
+                  context.priority !== undefined
+                    ? html`<sl-tag size="small" variant="neutral"
+                        >Priority ${context.priority}</sl-tag
+                      >`
+                    : nothing
+                }
+                ${referenced.map(
+                  (name) =>
+                    html`<sl-tag size="small" variant="primary"
+                      >Checks ${name}</sl-tag
+                    >`
+                )}
+                ${
+                  alsoMatched.length > 0
+                    ? html`<sl-tag size="small" variant="warning"
+                        >${alsoMatched.length} lower-priority
+                        ${alsoMatched.length === 1 ? 'rule' : 'rules'} also
+                        matched</sl-tag
+                      >`
+                    : nothing
+                }
+              </div>
+            `
+          : nothing
+      }
     `;
   }
 }

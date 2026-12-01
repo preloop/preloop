@@ -394,14 +394,14 @@ describe('PolicyGenerateDialog', () => {
         tool: 'stripe_api_write',
         sentences: [
           'Changes: refunds up to 50.00 no longer need approval.',
-          "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 (5000 in Stripe's units): ask for approval using Default Approval Workflow.",
+          "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 in the payment's currency (5000 cents): ask for approval using Default Approval Workflow.",
         ],
         rules: [],
       },
     ],
     checks: [
       {
-        label: 'a 5.00 refund',
+        label: 'a $5.00 refund',
         before: 'require_approval',
         outcome: 'allow',
         outcome_text: 'runs',
@@ -409,7 +409,7 @@ describe('PolicyGenerateDialog', () => {
         ok: true,
       },
       {
-        label: 'an 80.00 refund',
+        label: 'an $80.00 refund',
         before: 'require_approval',
         outcome: 'require_approval',
         outcome_text: 'waits for approval',
@@ -455,12 +455,79 @@ describe('PolicyGenerateDialog', () => {
       li.textContent!.replace(/\s+/g, ' ').trim()
     );
     expect(rows).to.deep.equal([
-      'a 5.00 refund runs',
-      'an 80.00 refund waits for approval',
+      'a $5.00 refund runs',
+      'an $80.00 refund waits for approval',
       'a live-mode write waits for approval',
       'a read runs',
     ]);
     expect(root.querySelector('[data-testid="generate-unchanged"]')).to.exist;
+  });
+
+  it('says who approves a new approval rule and offers to add Slack', async () => {
+    stubResult({
+      ...NARROWED,
+      changes: [
+        {
+          ...NARROWED.changes[0],
+          rules: [
+            {
+              expression: 'args.parameters.amount > 5000',
+              action: 'require_approval',
+              approval_workflow: 'Default Approval Workflow',
+              new: true,
+              summary: '',
+            },
+          ],
+        },
+      ],
+    });
+    const el = (await fixture(
+      html`<policy-generate-dialog
+        .open=${true}
+        scopeServer="Stripe"
+        .workflows=${[
+          {
+            id: 'wf-1',
+            name: 'Default Approval Workflow',
+            approval_type: 'standard',
+            is_default: true,
+            notification_channels: ['email'],
+          },
+        ]}
+      ></policy-generate-dialog>`
+    )) as PolicyGenerateDialog;
+    (el as any)._prompt = 'refunds over 50 dollars need approval';
+    await (el as any)._generate();
+    await el.updateComplete;
+    const line = el.shadowRoot!.querySelector(
+      '[data-testid="generate-destination"]'
+    )!;
+    expect(line.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'Approvals go to Default Approval Workflow: the console and email.'
+    );
+    const link = line.querySelector('a')!;
+    expect(link.textContent!.trim()).to.equal('Add Slack');
+    expect(link.getAttribute('href')).to.equal(
+      '/console/tools?edit_workflow=wf-1'
+    );
+    expect(
+      el.shadowRoot!.querySelector('sl-switch')!.textContent!.trim()
+    ).to.equal('Draft with my current Stripe rules in view');
+  });
+
+  it('names no destination when the draft asks for no approval', async () => {
+    stubResult(NARROWED);
+    const el = (await fixture(
+      html`<policy-generate-dialog
+        .open=${true}
+        .workflows=${[{ id: 'wf-1', name: 'Default', is_default: true }]}
+      ></policy-generate-dialog>`
+    )) as PolicyGenerateDialog;
+    (el as any)._prompt = 'reads are fine';
+    await (el as any)._generate();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="generate-destination"]'))
+      .to.not.exist;
   });
 
   it('says "Everything else: unchanged" only when the server confirmed it', async () => {

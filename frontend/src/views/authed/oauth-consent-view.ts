@@ -211,8 +211,8 @@ export class OAuthConsentView extends LitElement {
             isCli
               ? html`<p>
                   Copy the one-time code, then paste it at
-                  <strong>Authorization code:</strong> in the terminal where you
-                  ran <code>preloop login</code>.
+                  <strong>Authorization code:</strong> in the terminal that is
+                  waiting for it.
                 </p>`
               : html`<p>
                   Copy the one-time code and paste it into the application that
@@ -285,7 +285,8 @@ export class OAuthConsentView extends LitElement {
         ${
           this.clientId === 'cli'
             ? html`<p>
-                Only approve if you started <code>preloop login</code>.
+                Only approve if you just started a sign-in from the Preloop CLI
+                or its installer.
                 ${
                   this.redirectUri === 'urn:ietf:wg:oauth:2.0:oob'
                     ? html`Next, copy the one-time code shown here and paste it

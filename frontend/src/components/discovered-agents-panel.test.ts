@@ -66,7 +66,7 @@ describe('discovered-agents-panel', () => {
     expect(root.textContent).to.not.contain('Showing the first');
     const rows = root.querySelectorAll('tbody tr');
     expect(rows.length).to.equal(2);
-    expect(rows[0].textContent).to.contain('cursor');
+    expect(rows[0].textContent).to.contain('Cursor');
     expect(rows[0].querySelector('code')?.textContent?.trim()).to.equal(
       'abcdef01'
     );
@@ -75,6 +75,13 @@ describe('discovered-agents-panel', () => {
       'preloop agents onboard claude_code'
     );
     expect(rows[0].querySelector('sl-button.mark-ignored')).to.exist;
+  });
+
+  it('names each kind by its product, with the raw kind in the title', async () => {
+    const el = await mount([candidate({ agent_kind: 'claude_desktop' })]);
+    const cell = el.shadowRoot!.querySelector('tbody td')!;
+    expect(cell.textContent!.trim()).to.equal('Claude Desktop');
+    expect(cell.getAttribute('title')).to.equal('claude_desktop');
   });
 
   it('badges only candidates first seen in the last seven days and not onboarded', async () => {
@@ -94,7 +101,10 @@ describe('discovered-agents-panel', () => {
     const badges = el.shadowRoot!.querySelectorAll('.new-discovery');
     expect(badges.length).to.equal(1);
     expect(badges[0].textContent).to.contain('New this week');
-    expect(badges[0].getAttribute('variant')).to.equal('warning');
+    // A recent discovery is a fact, not an alarm: a neutral soft chip, so
+    // seven rows do not read as seven warnings (DESIGN.md, Chips).
+    expect(badges[0].getAttribute('variant')).to.equal('neutral');
+    expect(badges[0].classList.contains('chip')).to.equal(true);
     expect(badges[0].hasAttribute('pill')).to.equal(true);
     expect(el.shadowRoot!.textContent).to.contain('First seen');
   });

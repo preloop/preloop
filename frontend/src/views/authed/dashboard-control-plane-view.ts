@@ -965,6 +965,12 @@ export class DashboardView extends AuthedElement {
         min-width: 0;
         text-decoration: none;
       }
+      /* One chip has the strip to itself: let it say the whole reason
+         ("Configured MCP route needs inv..." read as an alarm with no
+         instruction) and truncate only when the strip runs out. */
+      .attention-chip-link:only-child {
+        max-width: 100%;
+      }
       .attention-chip-link sl-badge {
         max-width: 100%;
         min-width: 0;
@@ -2121,6 +2127,8 @@ export class DashboardView extends AuthedElement {
       this.onboardingResolved &&
       !this.fetchingBudget &&
       !this.fetchingTools &&
+      // "Connect a tool" reads the server list from the slower second pass.
+      !this.fetchingMCPAndTools &&
       !this.unansweredInputs.has('budget') &&
       !this.unansweredInputs.has('tools') &&
       this.featuresResolved &&
@@ -4260,6 +4268,9 @@ export class DashboardView extends AuthedElement {
       budgetPolicies: this.budgetPolicies,
       hasToolPolicy: this.hasToolPolicy,
       hasToolApproval: this.hasToolApproval,
+      hasMcpServer: this.fetchingMCPAndTools
+        ? undefined
+        : this.mcpServers.length > 0,
       userManagementEnabled: this.userManagementEnabled,
       enabledUsersCount: this.enabledUsersCount,
       discoveredNotOnboarded: this.discoveredNotOnboarded,

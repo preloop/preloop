@@ -3,7 +3,9 @@ import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
 import '@shoelace-style/shoelace/dist/components/tab/tab.js';
 import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
 import { tableScrollStyles } from '../styles/table-scroll';
-import { LitElement, css, html, nothing } from 'lit';
+import consoleStyles from '../styles/console-styles.css?inline';
+import { agentKindLabel } from '../utils/agent-kinds';
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -81,6 +83,7 @@ export class DiscoveredAgentsPanel extends LitElement {
   @state() private busyId: string | null = null;
 
   static styles = [
+    unsafeCSS(consoleStyles),
     tableScrollStyles,
     css`
       :host {
@@ -226,7 +229,9 @@ export class DiscoveredAgentsPanel extends LitElement {
               ${this.candidates.map(
                 (candidate) => html`
                   <tr data-candidate-id=${candidate.id}>
-                    <td>${candidate.agent_kind}</td>
+                    <td title=${candidate.agent_kind}>
+                      ${agentKindLabel(candidate.agent_kind)}
+                    </td>
                     <td>
                       <code title=${candidate.workstation_fingerprint}
                         >${shortWorkstation(candidate.workstation_fingerprint)}</code
@@ -239,7 +244,7 @@ export class DiscoveredAgentsPanel extends LitElement {
                         title=${candidate.first_seen_at}
                         >${formatRelativeTime(candidate.first_seen_at)}</time
                       >
-                      ${isNewDiscovery(candidate) ? html`<sl-badge class="new-discovery" variant="warning" pill>New this week</sl-badge>` : nothing}
+                      ${isNewDiscovery(candidate) ? html`<sl-badge class="chip new-discovery" variant="neutral" pill>New this week</sl-badge>` : nothing}
                     </td>
                     <td>${formatRelativeTime(candidate.last_seen_at)}</td>
                     <td>

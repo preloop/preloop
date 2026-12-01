@@ -128,7 +128,7 @@ def outcomes(result: Dict[str, Any]) -> Dict[str, str]:
 
 GOOD_FIFTY = answer(
     [rule(OVER_50, description="Refunds over 50.00 need approval")],
-    {"a 5.00 refund": "allow", "an 80.00 refund": "require_approval"},
+    {"a $5.00 refund": "allow", "an $80.00 refund": "require_approval"},
 )
 
 
@@ -169,7 +169,7 @@ class TestScope:
         )[0]
         assert "Refunds need approval" in concerned
         assert "livemode" not in concerned
-        assert "a 5.00 refund" in system
+        assert "a $5.00 refund" in system
 
 
 # ---------------------------------------------------------------------------
@@ -191,12 +191,23 @@ class TestFiftyDollarSentence:
         assert result["unchanged_elsewhere"] is True
         assert result["already"] is None
         assert outcomes(result) == {
-            "a 5.00 refund": "allow",
-            "an 80.00 refund": "require_approval",
+            "a $5.00 refund": "allow",
+            "a $50.00 refund": "allow",
+            "an $80.00 refund": "require_approval",
             "a live-mode write": "require_approval",
-            "a 5.00 live-mode refund": "require_approval",
+            "a $5.00 live-mode refund": "require_approval",
+            "a $100.00 payout": "allow",
+            "a subscription cancellation": "allow",
             "a read": "allow",
         }
+
+    def test_checks_list_the_calls_the_request_is_about_first(self) -> None:
+        """A refund rule is shown refunds before the calls it leaves alone."""
+        result, _ = generate(FIFTY, [GOOD_FIFTY])
+        labels = [check["label"] for check in result["checks"]]
+        refunds = [label for label in labels if "refund" in label]
+        assert labels[: len(refunds)] == refunds
+        assert labels.index("a read") > labels.index("an $80.00 refund")
 
     def test_live_mode_rule_survives_an_answer_that_leaves_it_out(self) -> None:
         """8 of 8 real runs dropped it; the model is never asked for it now."""
@@ -213,18 +224,18 @@ class TestFiftyDollarSentence:
         """3 of 5 real runs did this: small refunds still waited."""
         both = answer(
             [rule(REFUNDS), rule(OVER_50)],
-            {"a 5.00 refund": "allow", "an 80.00 refund": "require_approval"},
+            {"a $5.00 refund": "allow", "an $80.00 refund": "require_approval"},
         )
         result, complete = generate(FIFTY, [both, GOOD_FIFTY])
         assert complete.call_count == 2
         feedback = complete.call_args.args[1][-1]["content"]
-        assert '"a 5.00 refund" would require_approval, not allow' in feedback
-        assert outcomes(result)["a 5.00 refund"] == "allow"
+        assert '"a $5.00 refund" would require_approval, not allow' in feedback
+        assert outcomes(result)["a $5.00 refund"] == "allow"
 
     def test_keeping_the_old_rule_twice_is_never_shown(self) -> None:
         both = answer(
             [rule(REFUNDS), rule(OVER_50)],
-            {"a 5.00 refund": "allow", "an 80.00 refund": "require_approval"},
+            {"a $5.00 refund": "allow", "an $80.00 refund": "require_approval"},
         )
         with pytest.raises(PolicyGenerationError, match="did not hold up"):
             generate(FIFTY, [both, both])
@@ -232,7 +243,7 @@ class TestFiftyDollarSentence:
     def test_rewriting_the_live_mode_rule_is_repaired(self) -> None:
         rewritten = answer(
             [rule(OVER_50), rule(LIVE, "allow")],
-            {"a 5.00 refund": "allow", "an 80.00 refund": "require_approval"},
+            {"a $5.00 refund": "allow", "an $80.00 refund": "require_approval"},
         )
         result, _ = generate(FIFTY, [rewritten])
         assert conditions(result, "stripe_api_write") == [
@@ -245,7 +256,7 @@ class TestFiftyDollarSentence:
     def test_repeating_an_unrelated_rule_does_not_duplicate_it(self) -> None:
         repeated = answer(
             [rule(OVER_50), rule(LIVE)],
-            {"a 5.00 refund": "allow", "an 80.00 refund": "require_approval"},
+            {"a $5.00 refund": "allow", "an $80.00 refund": "require_approval"},
         )
         result, _ = generate(FIFTY, [repeated])
         assert (
@@ -257,16 +268,16 @@ class TestFiftyDollarSentence:
     def test_allow_rule_for_small_refunds_keeps_the_meaning(self) -> None:
         explicit = answer(
             [rule(OVER_50), rule(REFUNDS, "allow")],
-            {"a 5.00 refund": "allow", "an 80.00 refund": "require_approval"},
+            {"a $5.00 refund": "allow", "an $80.00 refund": "require_approval"},
         )
         result, _ = generate(FIFTY, [explicit])
-        assert outcomes(result)["an 80.00 refund"] == "require_approval"
-        assert outcomes(result)["a 5.00 refund"] == "allow"
+        assert outcomes(result)["an $80.00 refund"] == "require_approval"
+        assert outcomes(result)["a $5.00 refund"] == "allow"
 
     def test_too_broad_rule_that_changes_an_unrelated_call_is_rejected(
         self,
     ) -> None:
-        broad = answer([rule("true", "deny")], {"a 5.00 refund": "deny"})
+        broad = answer([rule("true", "deny")], {"a $5.00 refund": "deny"})
         with pytest.raises(PolicyGenerationError, match="a live-mode write"):
             generate("refunds need to be blocked", [broad, broad])
 
@@ -279,7 +290,7 @@ class TestSequence:
         current = PolicyDocument(**yaml.safe_load(first["yaml"]))
         result, _ = generate(
             "any refunds on stripe should require human approval",
-            [answer([rule(REFUNDS)], {"a 5.00 refund": "require_approval"})],
+            [answer([rule(REFUNDS)], {"a $5.00 refund": "require_approval"})],
             current,
         )
         [change] = result["changes"]
@@ -288,7 +299,7 @@ class TestSequence:
             "covers every amount."
         )
         assert (LIVE, "require_approval") in conditions(result, "stripe_api_write")
-        assert outcomes(result)["a 5.00 refund"] == "require_approval"
+        assert outcomes(result)["a $5.00 refund"] == "require_approval"
 
     def test_asking_for_a_rule_that_exists_offers_nothing_to_save(self) -> None:
         result, _ = generate(
@@ -330,8 +341,8 @@ class TestSequence:
                         },
                     ],
                     {
-                        "a 5.00 refund": "require_approval",
-                        "an 80.00 refund": "require_approval",
+                        "a $5.00 refund": "require_approval",
+                        "an $80.00 refund": "require_approval",
                         "a live-mode write": "require_approval",
                         "a read": "allow",
                     },
@@ -455,18 +466,35 @@ class TestWords:
                 "parameters": {"amount": 8000, "payment_intent": "pi_example"},
             },
         )
-        assert ask.startswith(
-            "Allow stripe_api_write with amount 80.00 (8000 in Stripe's units)"
+        # The operation is named in words, not as an operation id.
+        assert ask == (
+            "Allow a refund on Stripe: amount 80.00 (sent as 8000 cents), "
+            "payment_intent=pi_example?"
         )
-        assert '"amount"' not in ask
-        assert "pi_example" in ask
+
+    def test_approval_ask_without_a_known_operation_keeps_the_tool_name(
+        self,
+    ) -> None:
+        from preloop.services.approval_summary import fallback_approval_summary
+
+        ask = fallback_approval_summary(
+            "stripe_api_write",
+            {
+                "stripe_api_operation_id": "PostCustomers",
+                "parameters": {"amount": 8000},
+            },
+        )
+        assert ask.startswith(
+            "Allow stripe_api_write with amount 80.00 (sent as 8000 cents)"
+        )
+        assert "stripe_api_operation_id=PostCustomers" in ask
 
     def test_amounts_on_a_prefixed_tool(self) -> None:
         from preloop.services.mcp_catalog import amount_phrases
 
         assert amount_phrases(
             "pay_stripe_api_write", {"parameters": {"amount": 500}}
-        ) == [("parameters.amount", "amount 5.00 (500 in Stripe's units)")]
+        ) == [("parameters.amount", "amount 5.00 (sent as 500 cents)")]
         assert amount_phrases("stripe_api_write", {"parameters": {}}) == []
         assert amount_phrases("other_tool", {"parameters": {"amount": 1}}) == []
 
@@ -543,7 +571,7 @@ class TestReviewFindings:
         """A 5.00 live-mode refund still waits: the allow goes after LIVE."""
         explicit = answer(
             [rule(OVER_50), rule(REFUNDS, "allow")],
-            {"a 5.00 refund": "allow", "an 80.00 refund": "require_approval"},
+            {"a $5.00 refund": "allow", "an $80.00 refund": "require_approval"},
         )
         result, _ = generate(FIFTY, [explicit])
         assert conditions(result, "stripe_api_write") == [
@@ -551,7 +579,7 @@ class TestReviewFindings:
             (OVER_50, "require_approval"),
             (REFUNDS, "allow"),
         ]
-        assert outcomes(result)["a 5.00 live-mode refund"] == "require_approval"
+        assert outcomes(result)["a $5.00 live-mode refund"] == "require_approval"
 
     def test_difference_check_rejects_a_rule_ahead_of_a_stricter_kept_rule(
         self,
@@ -618,7 +646,7 @@ class TestReviewFindings:
                 rule(OVER_50),
                 {"tool": "stripe_api_read", "expression": "true", "action": "deny"},
             ],
-            {"a 5.00 refund": "allow", "an 80.00 refund": "require_approval"},
+            {"a $5.00 refund": "allow", "an $80.00 refund": "require_approval"},
         )
         result, complete = generate(FIFTY, [stray, GOOD_FIFTY])
         assert complete.call_count == 2
@@ -631,7 +659,7 @@ class TestReviewFindings:
         """Declaring the changed outcome does not let a too-broad rule pass."""
         broad = answer(
             [rule("true", "deny")],
-            {"a 5.00 refund": "deny", "a live-mode write": "deny", "a read": "allow"},
+            {"a $5.00 refund": "deny", "a live-mode write": "deny", "a read": "allow"},
         )
         with pytest.raises(PolicyGenerationError, match="a live-mode write"):
             generate("refunds need to be blocked", [broad, broad])

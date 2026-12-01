@@ -639,6 +639,9 @@ class ExampleCheck:
     before: str
     after: str
     expected: str
+    #: The request is about this call (it names the call's intent), so the
+    #: preview lists it before the calls kept only to show nothing else moved.
+    about: bool = False
 
     @property
     def ok(self) -> bool:
@@ -735,8 +738,12 @@ def run_examples(
                 expected=(
                     expected.get(example.label, default) if about_request else before
                 ),
+                about=about_request,
             )
         )
+    # Calls the request is about first, so a rule that blocks cancellations
+    # is shown a cancellation before the refunds it leaves alone.
+    checks.sort(key=lambda check: not check.about)
     return checks
 
 
