@@ -55,6 +55,7 @@ from preloop.services.rule_edit import (
     parse_proposal,
     render_scope_block,
     run_examples,
+    same_rule,
     tool_key,
 )
 from preloop.services.policy_references import (
@@ -568,7 +569,11 @@ class PolicyGenerationService:
                 if server is None:
                     continue
                 added = [
-                    c for c in tool.conditions or [] if c not in existing.get(key, [])
+                    condition
+                    for condition in tool.conditions or []
+                    if not any(
+                        same_rule(condition, old) for old in existing.get(key, [])
+                    )
                 ]
                 try:
                     check_amount_omissions(server, tool.name, added)

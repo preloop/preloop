@@ -181,6 +181,27 @@ class TestScope:
 
 
 class TestFiftyDollarSentence:
+    @pytest.mark.parametrize(
+        ("operator", "boundary"), [("<", "allow"), ("<=", "require_approval")]
+    )
+    def test_given_amount_below_threshold_can_exclude_full_refunds(
+        self, operator: str, boundary: str
+    ) -> None:
+        expression = (
+            f"{REFUNDS} && (has(args.parameters) && has(args.parameters.amount) "
+            f"&& args.parameters.amount {operator} 5000)"
+        )
+        limit = "under" if operator == "<" else "of at most"
+        result, complete = generate(
+            f"refunds {limit} 50 dollars need approval", [answer([rule(expression)])]
+        )
+        assert complete.call_count == 1
+        by_example = outcomes(result)
+        assert by_example["refund with no amount (full refund)"] == "allow"
+        assert by_example["a $5.00 refund"] == "require_approval"
+        assert by_example["a $50.00 refund"] == boundary
+        assert by_example["an $80.00 refund"] == "allow"
+
     def test_missing_amount_waits_even_when_the_model_omits_the_example(self) -> None:
         unsafe = answer([rule(f"{REFUNDS} && args.parameters.amount > 5000")])
         guarded = answer([rule(OVER_50)])

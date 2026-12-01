@@ -161,8 +161,8 @@ server's **Suggest rules** action):
   draft. One **Add rules** action saves the ticked rules. The exact rules
   and YAML stay folded away.
 - When a catalog amount can be omitted to act on the full amount, a generated
-  approval threshold covers that call too. For example, a refund with no
-  amount waits for approval under a Stripe refund threshold.
+  rule that requires approval above a threshold covers that call too. For
+  example, a rule for Stripe refunds over $50 also covers refunds with no amount.
 
 `POST /api/v1/mcp-servers/{id}/rule-suggestions` returns the checked
 suggestions (with `instruction` and `draft` it revises a draft), and

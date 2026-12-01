@@ -328,7 +328,8 @@ def _action(condition: ToolCondition) -> str:
     return str(getattr(condition.action, "value", condition.action))
 
 
-def _same_rule(a: ToolCondition, b: ToolCondition) -> bool:
+def same_rule(a: ToolCondition, b: ToolCondition) -> bool:
+    """Compare the expression and action independently of rule metadata."""
     return " ".join(a.expression.split()) == " ".join(b.expression.split()) and (
         _action(a) == _action(b)
     )
@@ -439,20 +440,20 @@ def assemble(
         for rule in rules:
             clash = next((k for k in kept if _same_test(k, rule.condition)), None)
             if clash is not None:
-                if not _same_rule(clash, rule.condition):
+                if not same_rule(clash, rule.condition):
                     result.repairs.append(
                         f"Kept the rule on {key[1]} for `{clash.expression}` "
                         "unchanged: the request is not about it."
                     )
                 continue
-            if any(_same_rule(n, rule.condition) for n in new):
+            if any(same_rule(n, rule.condition) for n in new):
                 continue
             # A concerned rule the answer repeats stays exactly as it was.
             original = next(
                 (
                     c
                     for i, c in enumerate(old)
-                    if i in concerned and _same_rule(c, rule.condition)
+                    if i in concerned and same_rule(c, rule.condition)
                 ),
                 None,
             )
@@ -486,10 +487,10 @@ def assemble(
             for condition in new:
                 _insert_new(final, condition)
         result.removed[key] = [
-            c for c in removed if not any(_same_rule(c, n) for n in new)
+            c for c in removed if not any(same_rule(c, n) for n in new)
         ]
         result.added[key] = [
-            n for n in new if not any(_same_rule(n, c) for c in removed)
+            n for n in new if not any(same_rule(n, c) for c in removed)
         ]
         if tool is None:
             if not new:
@@ -547,10 +548,10 @@ def check_unrelated_kept(
         # rule that is stricter than it.
         after_rules = list(new_tool.conditions or [])
         for index, c in enumerate(after_rules):
-            if any(_same_rule(c, w) for w in wanted):
+            if any(same_rule(c, w) for w in wanted):
                 continue
             for later in after_rules[index + 1 :]:
-                if any(_same_rule(later, w) for w in wanted) and (
+                if any(same_rule(later, w) for w in wanted) and (
                     _STRICTNESS[_action(later)] > _STRICTNESS[_action(c)]
                 ):
                     raise RuleEditError(
@@ -560,7 +561,7 @@ def check_unrelated_kept(
         position = 0
         remaining = list(new_tool.conditions or [])
         for condition in wanted:
-            while position < len(remaining) and not _same_rule(
+            while position < len(remaining) and not same_rule(
                 remaining[position], condition
             ):
                 position += 1
@@ -665,7 +666,7 @@ class ExampleCheck:
 def check_amount_omissions(
     server: InventoryServer, tool: str, conditions: Sequence[ToolCondition]
 ) -> None:
-    """Require a generated threshold to match a full-amount call it covers.
+    """Require a generated lower bound to cover a qualifying full-amount call.
 
     The catalog identifies operations where omission means the full amount.
     Test each such call with a value that satisfies the comparison and again
@@ -683,7 +684,7 @@ def check_amount_omissions(
         if not examples:
             continue
         comparison = re.compile(
-            rf"\bargs\.{re.escape(amount.argument)}\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)\b"
+            rf"\bargs\.{re.escape(amount.argument)}\s*(?:>=|>)\s*(-?\d+(?:\.\d+)?)\b"
         )
         for condition in conditions:
             expression = condition.expression
@@ -692,15 +693,14 @@ def check_amount_omissions(
                 continue
             kind = _detect_condition_type(expression)
             for example in examples:
-                for operator, literal in comparisons:
+                for literal in comparisons:
                     value = float(literal) if "." in literal else int(literal)
-                    value += 1 if operator.startswith(">") else -1
                     priced = copy.deepcopy(example.args)
                     target = priced
                     *parents, field = amount.argument.split(".")
                     for parent in parents:
                         target = target.setdefault(parent, {})
-                    target[field] = value
+                    target[field] = value + 1
                     try:
                         covered = _evaluate_rule_condition(expression, kind, priced, {})
                     except ValueError:
@@ -978,7 +978,7 @@ def describe_edit(result: EditResult, inventory: ToolInventory) -> List[Dict[str
                 "approval_workflow": workflow
                 if _action(c) == "require_approval"
                 else None,
-                "new": any(_same_rule(c, a) for a in added),
+                "new": any(same_rule(c, a) for a in added),
                 "summary": sentence(c),
             }
             for c in (tool.conditions or [] if tool else [])

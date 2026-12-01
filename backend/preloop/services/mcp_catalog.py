@@ -100,12 +100,16 @@ class CatalogAmount(BaseModel):
             f"`{comparison}`."
         )
         if self.omission_examples:
-            guard = " || ".join([*self.missing_tests(), comparison])
+            missing = self.missing_tests()
+            guard = " || ".join([*missing, comparison])
+            present = " && ".join(test.removeprefix("!") for test in missing)
             cases = ", ".join(self.omission_examples)
             line += (
                 f" Omitting this amount means the full amount in these cases: {cases}. "
-                "For a threshold requiring approval, gate those calls too. "
-                f"Keep the operation filter and use `({guard})` for the amount test."
+                "For an over or at-least threshold, gate those calls too. "
+                f"Keep the operation filter and use `({guard})` for the amount test. "
+                "For an under or at-most threshold, check that the amount is present "
+                f"with `{present}` before comparing."
             )
         return line
 
