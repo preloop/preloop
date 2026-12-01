@@ -58,7 +58,7 @@ repos:
     hooks:
     -   id: check-release-version
         name: Check release metadata against VERSION
-        entry: python3 scripts/check_release_version.py
+        entry: python scripts/release.py --check-versions
         language: system
         pass_filenames: false
         always_run: true

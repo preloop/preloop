@@ -15,8 +15,6 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from check_release_version import check_release_version
-
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -402,6 +400,74 @@ def select_release_remote(explicit: str | None) -> str:
         ):
             return remote
     raise SystemExit("Release remote must point to github.com/preloop/preloop")
+
+
+JSON_FIELDS = {
+    "codemeta.json": [("version",)],
+    "frontend/package.json": [("version",)],
+    "frontend/package-lock.json": [("version",), ("packages", "", "version")],
+    "server.json": [("version",)],
+}
+TEXT_FIELDS = {
+    "CITATION.cff": {"version": r'^version: "([^"]+)"$'},
+    "cli/internal/version/check.go": {"Version": r'^\tVersion = "([^"]+)"$'},
+    "helm/preloop/Chart.yaml": {
+        "version": r"^version: (\S+)$",
+        "appVersion": r'^appVersion: "([^"]+)"$',
+    },
+    "openapi.yaml": {"info.version": r"^info:\n(?:^  .*\n)*?^  version: (\S+)$"},
+}
+
+
+def check_release_version(root: Path, *, expected: str | None = None) -> None:
+    """Check all release copies and identify any fields that differ.
+
+    Args:
+        root: Repository root containing VERSION and release metadata.
+        expected: Optional version requested by the release script.
+
+    Raises:
+        SystemExit: If VERSION or any release metadata is missing or inconsistent.
+    """
+    try:
+        version = read_text(root / "VERSION").strip()
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"VERSION: {error}") from error
+    if not version or (expected is not None and version != expected):
+        raise SystemExit(
+            f"VERSION: expected {expected or 'a version'}, found {version!r}"
+        )
+
+    errors = []
+    for filename, fields in JSON_FIELDS.items():
+        try:
+            data = json.loads(read_text(root / filename))
+        except (OSError, ValueError) as error:
+            errors.append(f"{filename}: {error}")
+            continue
+        for field in fields:
+            value = data
+            try:
+                for key in field:
+                    value = value[key]
+            except (KeyError, TypeError):
+                value = None
+            if value != version:
+                errors.append(f"{filename} {field!r}: found {value!r}")
+
+    for filename, fields in TEXT_FIELDS.items():
+        try:
+            content = read_text(root / filename)
+        except (OSError, ValueError) as error:
+            errors.append(f"{filename}: {error}")
+            continue
+        for field, pattern in fields.items():
+            values = re.findall(pattern, content, re.MULTILINE)
+            if values != [version]:
+                errors.append(f"{filename} {field}: found {values or 'no value'}")
+
+    if errors:
+        raise SystemExit(f"Expected VERSION {version} in:\n" + "\n".join(errors))
 
 
 def ensure_version_metadata(plan: ReleasePlan) -> None:
@@ -1056,6 +1122,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Tag the clean merged origin/main commit without edits",
     )
+    parser.add_argument(
+        "--check-versions",
+        action="store_true",
+        help="Check committed release metadata against VERSION and exit",
+    )
     return parser.parse_args()
 
 
@@ -1076,6 +1147,9 @@ def main() -> int:
     """Run the release preparation workflow."""
     global RELEASE_REMOTE
     args = parse_args()
+    if args.check_versions:
+        check_release_version(ROOT_DIR)
+        return 0
     RELEASE_REMOTE = select_release_remote(args.remote)
     version = resolve_version(args.version)
     plan = ReleasePlan(version=version, release_date=args.release_date)

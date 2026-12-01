@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import shutil
 import sys
 from pathlib import Path
@@ -9,10 +10,13 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
-
-import release as release_script  # noqa: E402
-from check_release_version import JSON_FIELDS, TEXT_FIELDS  # noqa: E402
+SPEC = importlib.util.spec_from_file_location(
+    "release_script", REPO_ROOT / "scripts" / "release.py"
+)
+assert SPEC is not None and SPEC.loader is not None
+release_script = importlib.util.module_from_spec(SPEC)
+sys.modules["release_script"] = release_script
+SPEC.loader.exec_module(release_script)
 
 # The v0.16.0 create-release job passed the changelog through the environment
 # and published from an inline body. Inlined so CI does not need that tag.
@@ -335,7 +339,12 @@ def test_release_remote_prefers_github_over_gitlab_origin(monkeypatch) -> None:
 @pytest.fixture
 def release_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Prepare a copy of the metadata for release and drift tests."""
-    for filename in ("VERSION", "README.md", *JSON_FIELDS, *TEXT_FIELDS):
+    for filename in (
+        "VERSION",
+        "README.md",
+        *release_script.JSON_FIELDS,
+        *release_script.TEXT_FIELDS,
+    ):
         destination = tmp_path / filename
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / filename, destination)
@@ -383,6 +392,14 @@ def test_release_prepare_updates_every_checked_copy(
     (release_tree / ".github/workflows/release.yml").write_text(_workflow_text())
     assert release_script.main() == 0
     assert (release_tree / "VERSION").read_text().strip() == "9.0.0-rc.7"
+
+
+def test_check_versions_runs_without_release_remote(
+    release_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pre-commit entry point works in any checkout."""
+    monkeypatch.setattr(sys, "argv", ["release.py", "--check-versions"])
+    assert release_script.main() == 0
 
 
 def test_release_remote_rejects_any_mismatched_push_url(monkeypatch) -> None:
@@ -455,21 +472,10 @@ def test_prepare_dirty_checkout_explains_recovery(monkeypatch) -> None:
         )
 
 
-def test_monitor_dispatch_never_prepares_files(monkeypatch) -> None:
+def test_monitor_dispatch_never_prepares_files(monkeypatch: pytest.MonkeyPatch) -> None:
     """Monitoring an existing tag must not edit the checkout."""
-    from types import SimpleNamespace
-
     monitored = []
-    monkeypatch.setattr(
-        release_script,
-        "parse_args",
-        lambda: SimpleNamespace(
-            remote=None,
-            version="1.2.3",
-            release_date="today",
-            monitor_release=True,
-        ),
-    )
+    monkeypatch.setattr(sys, "argv", ["release.py", "1.2.3", "--monitor-release"])
     monkeypatch.setattr(release_script, "select_release_remote", lambda value: "origin")
     monkeypatch.setattr(release_script, "monitor_release_workflow", monitored.append)
     monkeypatch.setattr(release_script, "prepare_release_branch", lambda plan: 1 / 0)
@@ -477,24 +483,11 @@ def test_monitor_dispatch_never_prepares_files(monkeypatch) -> None:
     assert monitored[0].version == "1.2.3"
 
 
-def test_legacy_tag_flags_rejected_before_preparation(monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    import pytest
-
-    monkeypatch.setattr(
-        release_script,
-        "parse_args",
-        lambda: SimpleNamespace(
-            remote=None,
-            version="1.2.3",
-            release_date="today",
-            monitor_release=False,
-            finalize=False,
-            tag=True,
-            push_tag=True,
-        ),
-    )
+def test_legacy_tag_flags_rejected_before_preparation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Preparation rejects obsolete tag and push flags."""
+    monkeypatch.setattr(sys, "argv", ["release.py", "1.2.3", "--tag", "--push-tag"])
     monkeypatch.setattr(release_script, "select_release_remote", lambda value: "origin")
     monkeypatch.setattr(release_script, "prepare_release_branch", lambda plan: 1 / 0)
     with pytest.raises(SystemExit, match="Tagging requires --finalize"):

@@ -21,7 +21,7 @@ changelog, runs pre-commit, commits and opens a PR. Without `--open-pr`, the
 script leaves preparation local. Review the changelog and run release validation.
 Supply the release number once. The helper writes it to `VERSION` and updates
 the committed copies. Python packages build their version from that file.
-Run `python3 scripts/check_release_version.py` to verify the committed copies,
+Run `./scripts/release.sh --check-versions` to verify the committed copies,
 as pre-commit and CI do.
 Merge the PR through the normal protected-branch process after checks and review
 pass. Preparation never creates or pushes a tag.
