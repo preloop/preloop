@@ -20,6 +20,7 @@ import type { AccessRuleSummary } from './governance-rule-set-editor';
 import type { GatewayUsageByTool } from '../types';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { ruleActionMeta } from '../utils/rule-actions';
+import { highlightParts } from '../utils/tools-organisation';
 
 @customElement('tool-list-item')
 export class ToolListItem extends LitElement {
@@ -33,6 +34,10 @@ export class ToolListItem extends LitElement {
   @property({ type: String }) mode: 'global' | 'scoped' = 'global';
   @property({ type: Boolean }) rulesInherited = false;
   @property({ type: Object }) usageStat: GatewayUsageByTool | null = null;
+  /** Search text to mark in the name and description. */
+  @property({ type: String }) highlight = '';
+  /** Why a search shows this row when its name does not match. */
+  @property({ type: String }) matchNote = '';
   /**
    * Account default for native tool calls ("Ask a human before running").
    * `true` / `false` once the defaults have loaded; `null` while unread or
@@ -42,6 +47,12 @@ export class ToolListItem extends LitElement {
   @property({ attribute: false }) accountAsksByDefault: boolean | null = null;
 
   @state() private _showJustificationDialog = false;
+  /**
+   * The settings menu mounts on first use. An sl-dropdown in every row made
+   * rendering a long tool list grow with the square of its length (1,000
+   * rows: 2.5 s with it, 0.16 s without).
+   */
+  @state() private _menuMounted = false;
   @state() private _justificationMode: string = 'disabled';
 
   static styles = [
@@ -128,6 +139,19 @@ export class ToolListItem extends LitElement {
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      mark {
+        background: var(--sl-color-warning-200);
+        color: inherit;
+        border-radius: 2px;
+      }
+
+      .match-note {
+        font-size: var(--sl-font-size-x-small);
+        font-style: italic;
+        color: var(--console-meta-color);
         white-space: nowrap;
       }
 
@@ -294,6 +318,13 @@ export class ToolListItem extends LitElement {
     return { deny, approval, allow, total: rules.length };
   }
 
+  private _marked(text: string) {
+    if (!this.highlight) return text;
+    return highlightParts(text, this.highlight).map((part) =>
+      part.match ? html`<mark>${part.text}</mark>` : part.text
+    );
+  }
+
   private _toggleExpanded() {
     this.dispatchEvent(
       new CustomEvent('toggle-expand', {
@@ -451,6 +482,23 @@ export class ToolListItem extends LitElement {
         ${count} ${meta.label.toLowerCase()}</span
       >`;
     })}`;
+  }
+
+  private async _mountMenu(e: Event) {
+    e.stopPropagation();
+    this._menuMounted = true;
+    await this.updateComplete;
+    const dropdown = this.renderRoot.querySelector('sl-dropdown') as
+      | (HTMLElement & {
+          show(): Promise<void>;
+          updateComplete?: Promise<unknown>;
+        })
+      | null;
+    await dropdown?.updateComplete;
+    await dropdown?.show();
+    (
+      this.renderRoot.querySelector('sl-menu-item') as HTMLElement | null
+    )?.focus();
   }
 
   private _openJustificationDialog() {
@@ -618,7 +666,7 @@ export class ToolListItem extends LitElement {
             ></sl-icon>
           </button>
 
-          <span class="tool-name">${this.tool.name}</span>
+          <span class="tool-name">${this._marked(this.tool.name)}</span>
 
           <div class="tool-badges">
             ${
@@ -690,7 +738,16 @@ export class ToolListItem extends LitElement {
             }
           </div>
 
-          <span class="tool-description">${this.tool.description}</span>
+          ${
+            this.matchNote
+              ? html`<span class="match-note" data-testid="match-note"
+                  >${this.matchNote}</span
+                >`
+              : ''
+          }
+          <span class="tool-description"
+            >${this._marked(this.tool.description || '')}</span
+          >
 
           <div class="rule-summary">
             ${
@@ -739,22 +796,35 @@ export class ToolListItem extends LitElement {
                     class="tool-menu"
                     @click=${(e: Event) => e.stopPropagation()}
                   >
-                    <sl-dropdown>
-                      <sl-icon-button
-                        slot="trigger"
-                        name="three-dots-vertical"
-                        label="Tool settings"
-                        style="font-size: 1.2rem;"
-                      ></sl-icon-button>
-                      <sl-menu>
-                        <sl-menu-item
-                          @click=${() => this._openJustificationDialog()}
-                        >
-                          <sl-icon slot="prefix" name="shield-shaded"></sl-icon>
-                          Justification settings
-                        </sl-menu-item>
-                      </sl-menu>
-                    </sl-dropdown>
+                    ${
+                      this._menuMounted
+                        ? html`<sl-dropdown>
+                            <sl-icon-button
+                              slot="trigger"
+                              name="three-dots-vertical"
+                              label="Tool settings"
+                              style="font-size: 1.2rem;"
+                            ></sl-icon-button>
+                            <sl-menu>
+                              <sl-menu-item
+                                @click=${() => this._openJustificationDialog()}
+                              >
+                                <sl-icon
+                                  slot="prefix"
+                                  name="shield-shaded"
+                                ></sl-icon>
+                                Justification settings
+                              </sl-menu-item>
+                            </sl-menu>
+                          </sl-dropdown>`
+                        : html`<sl-icon-button
+                            name="three-dots-vertical"
+                            label="Tool settings"
+                            aria-haspopup="menu"
+                            style="font-size: 1.2rem;"
+                            @click=${this._mountMenu}
+                          ></sl-icon-button>`
+                    }
                   </div>
                 `
           }
@@ -763,9 +833,20 @@ export class ToolListItem extends LitElement {
         ${this.expanded ? this._renderExpandedContent() : ''}
       </div>
 
+      ${this._showJustificationDialog ? this._renderJustificationDialog() : ''}
+    `;
+  }
+
+  /**
+   * Rendered only while open: a closed dialog, radio group and their
+   * shadow roots in every row made a long tool list render in time that
+   * grew with the square of its length.
+   */
+  private _renderJustificationDialog() {
+    return html`
       <sl-dialog
         label="Justification Settings"
-        ?open=${this._showJustificationDialog}
+        open
         @sl-after-hide=${() => {
           this._showJustificationDialog = false;
         }}

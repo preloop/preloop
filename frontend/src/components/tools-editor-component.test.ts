@@ -564,9 +564,11 @@ describe('ToolsEditorComponent bounded pages', () => {
     const groups = Array.from(root.querySelectorAll('.tool-group'));
     expect(groups.length).to.equal(2);
     for (const group of groups) {
-      expect(group.querySelector('.section-meta')!.textContent).to.contain(
-        '8/8'
-      );
+      expect(
+        group
+          .querySelector('[data-testid="group-count"]')!
+          .textContent!.replace(/\s+/g, ' ')
+      ).to.contain('8 of 8 enabled');
       expect(group.querySelectorAll('tool-list-item').length).to.equal(8);
     }
     const pager = root.querySelector('table-pagination') as HTMLElement & {
@@ -668,5 +670,306 @@ describe('ToolsEditorComponent bounded pages', () => {
       expect(group.querySelectorAll('tool-list-item').length).to.equal(20);
     }
     expect(root.textContent).to.contain('Codex CLI');
+  });
+});
+
+describe('ToolsEditorComponent – organisation', () => {
+  beforeEach(() => sessionStorage.clear());
+
+  const t = (
+    name: string,
+    source: string,
+    sourceId: string | null,
+    extra: Partial<ToolWithRules> = {}
+  ) =>
+    makeTool({
+      name,
+      source,
+      source_id: sourceId,
+      is_enabled: false,
+      ...extra,
+    });
+  const own = {
+    id: 'own',
+    name: 'payments',
+    url: 'https://mcp.payments.test',
+    created_at: '2026-11-30',
+  };
+  const ruled = {
+    access_rules: [
+      { id: 'r1', action: 'deny', is_enabled: true },
+      { id: 'r2', action: 'require_approval', is_enabled: true },
+    ] as any,
+  };
+  const tools = [
+    t('zeta', 'mcp', 'own', { is_enabled: true }),
+    t('alpha', 'mcp', 'own'),
+    t('mu', 'mcp', 'own', ruled),
+    t('beta', 'mcp', 'own', { is_enabled: true }),
+    t('ask_user', 'builtin', null, { is_enabled: true }),
+    t('get_issue', 'builtin', null, { is_enabled: true, is_supported: false }),
+    t('create_issue', 'builtin', null, { is_supported: false }),
+  ];
+  const rowNames = (group: Element) =>
+    Array.from(group.querySelectorAll('tool-list-item')).map(
+      (row: any) => row.tool.name
+    );
+  const groupFor = (el: ToolsEditorComponent, title: string) =>
+    Array.from(el.shadowRoot!.querySelectorAll('.tool-group')).find(
+      (g) => g.querySelector('.section-title')!.textContent!.trim() === title
+    )!;
+
+  it('collapses Built-in when the account has another server', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        .tools=${tools}
+        .mcpServers=${[own]}
+      ></tools-editor-component>
+    `);
+    expect(groupTitles(el)).to.deep.equal(['payments', 'Built-in']);
+    expect(groupFor(el, 'Built-in').querySelector('.tool-list')).not.to.exist;
+    expect(groupFor(el, 'payments').querySelector('.tool-list')).to.exist;
+  });
+
+  it('opens Built-in when it is the only server', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        .tools=${tools.filter((x) => x.source === 'builtin')}
+      ></tools-editor-component>
+    `);
+    expect(groupFor(el, 'Built-in').querySelector('.tool-list')).to.exist;
+  });
+
+  it('labels where each server came from and sums its rules', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        .tools=${tools}
+        .mcpServers=${[own]}
+      ></tools-editor-component>
+    `);
+    const header = groupFor(el, 'payments').querySelector('.section-header')!;
+    expect(header.textContent).to.contain('Added by you');
+    expect(header.textContent).to.contain('1 deny');
+    expect(header.textContent).to.contain('1 require approval');
+    expect(groupFor(el, 'Built-in').textContent).to.contain('Built in');
+  });
+
+  it('counts only available enabled tools, as "N of M enabled"', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        .tools=${tools}
+        .mcpServers=${[own]}
+      ></tools-editor-component>
+    `);
+    const meta = (title: string) =>
+      groupFor(el, title)
+        .querySelector('[data-testid="group-count"]')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+    expect(meta('payments')).to.equal('2 of 4 enabled');
+    expect(meta('Built-in')).to.equal('1 of 3 enabled · 2 unavailable');
+  });
+
+  it('orders rules first, then enabled, then the rest, by name', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        .tools=${tools}
+        .mcpServers=${[own]}
+      ></tools-editor-component>
+    `);
+    expect(rowNames(groupFor(el, 'payments'))).to.deep.equal([
+      'mu',
+      'beta',
+      'zeta',
+      'alpha',
+    ]);
+    el.sort = 'name';
+    await el.updateComplete;
+    expect(rowNames(groupFor(el, 'payments'))).to.deep.equal([
+      'alpha',
+      'beta',
+      'mu',
+      'zeta',
+    ]);
+  });
+
+  it('folds unavailable built-in tools under one line', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        .tools=${tools.filter((x) => x.source === 'builtin')}
+      ></tools-editor-component>
+    `);
+    const group = groupFor(el, 'Built-in');
+    expect(rowNames(group)).to.deep.equal(['ask_user']);
+    const fold = group.querySelector('[data-testid="unavailable-fold"]')!;
+    expect(fold.textContent).to.contain('2 not available on this instance');
+    (fold.querySelector('sl-button') as HTMLElement).click();
+    await el.updateComplete;
+    expect(rowNames(groupFor(el, 'Built-in'))).to.have.length(3);
+  });
+
+  it('shows unavailable tools when the status filter asks for them', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        filtered
+        .tools=${tools.filter((x) => x.is_supported === false)}
+      ></tools-editor-component>
+    `);
+    expect(rowNames(groupFor(el, 'Built-in'))).to.have.length(2);
+  });
+
+  it('opens matching sections, marks description-only matches, highlights', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        filtered
+        query="issue"
+        .tools=${[
+          t('get_issue', 'builtin', null),
+          t('ask_user', 'builtin', null, {
+            description: 'Not an issue tracker',
+          }),
+        ]}
+        .mcpServers=${[own]}
+      ></tools-editor-component>
+    `);
+    const group = groupFor(el, 'Built-in');
+    expect(group.querySelector('.tool-list')).to.exist;
+    const rows = Array.from(group.querySelectorAll('tool-list-item')) as any[];
+    expect(rows.map((r) => r.tool.name)).to.deep.equal([
+      'get_issue',
+      'ask_user',
+    ]);
+    expect(rows[0].matchNote).to.equal('');
+    expect(rows[1].matchNote).to.equal('mentioned in description');
+    await rows[0].updateComplete;
+    expect(
+      rows[0].shadowRoot.querySelector('.tool-name mark').textContent
+    ).to.equal('issue');
+  });
+
+  it('reports open and closed sections so the page can keep them', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        .tools=${tools}
+        .mcpServers=${[own]}
+        .openSections=${['builtin']}
+      ></tools-editor-component>
+    `);
+    expect(groupFor(el, 'Built-in').querySelector('.tool-list')).to.exist;
+    const changes: any[] = [];
+    el.addEventListener('sections-change', (e: Event) =>
+      changes.push((e as CustomEvent).detail)
+    );
+    (
+      groupFor(el, 'payments').querySelector('.section-toggle') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    expect(changes.at(-1)).to.deep.equal({
+      open: ['builtin'],
+      closed: ['own'],
+    });
+    expect(groupFor(el, 'payments').querySelector('.tool-list')).not.to.exist;
+  });
+
+  it('moves between rows with the arrow keys', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        .tools=${tools}
+        .mcpServers=${[own]}
+      ></tools-editor-component>
+    `);
+    const rows = Array.from(
+      groupFor(el, 'payments').querySelectorAll('tool-list-item')
+    ) as any[];
+    await rows[0].updateComplete;
+    const first = rows[0].shadowRoot.querySelector('.expand-toggle');
+    first.focus();
+    first.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        bubbles: true,
+        composed: true,
+      })
+    );
+    expect(rows[1].shadowRoot.activeElement).to.equal(
+      rows[1].shadowRoot.querySelector('.expand-toggle')
+    );
+  });
+
+  describe('imported servers that cannot be reached', () => {
+    const agents = [
+      {
+        display_name: 'Laptop agent',
+        managed_mcp_servers: ['local-db', 'docs-template'],
+      },
+    ];
+    const imported = [
+      {
+        id: 'i1',
+        name: 'local-db',
+        url: 'http://localhost:7000/mcp',
+        created_at: '2026-11-29',
+      },
+      {
+        id: 'i2',
+        name: 'docs-template',
+        url: 'https://your-server.example/mcp',
+        created_at: '2026-11-28',
+      },
+    ];
+
+    it('groups them under the agent after own servers', async () => {
+      const el = await fixture<ToolsEditorComponent>(html`
+        <tools-editor-component
+          .tools=${tools}
+          .mcpServers=${[...imported, own]}
+          .agents=${agents}
+        ></tools-editor-component>
+      `);
+      expect(groupTitles(el)).to.deep.equal([
+        'payments',
+        'Imported from Laptop agent',
+        'Built-in',
+      ]);
+      const group = groupFor(el, 'Imported from Laptop agent');
+      expect(group.textContent).to.contain('2 unreachable servers');
+    });
+
+    it('removes them all after one confirm that lists them', async () => {
+      resetConfirmDialogForTests();
+      try {
+        const el = await fixture<ToolsEditorComponent>(html`
+          <tools-editor-component
+            .tools=${tools}
+            .mcpServers=${[...imported, own]}
+            .agents=${agents}
+          ></tools-editor-component>
+        `);
+        const removed: string[][] = [];
+        el.addEventListener('delete-servers', (e: Event) =>
+          removed.push((e as CustomEvent).detail)
+        );
+        const button = el.shadowRoot!.querySelector(
+          '[data-testid="remove-unreachable"]'
+        ) as HTMLElement;
+        button.click();
+        await waitUntil(() => !!document.querySelector('confirm-dialog'));
+        const dialog = document.querySelector('confirm-dialog')!;
+        await (dialog as any).updateComplete;
+        const asked = dialog.shadowRoot?.textContent ?? '';
+        expect(asked).to.contain('local-db');
+        expect(asked).to.contain('docs-template');
+        expect(removed).to.deep.equal([]);
+        (
+          dialog.shadowRoot?.querySelector(
+            '[data-testid="confirm-dialog-confirm"]'
+          ) as HTMLElement
+        ).click();
+        await waitUntil(() => removed.length === 1);
+        expect(removed[0]).to.deep.equal(['i1', 'i2']);
+      } finally {
+        resetConfirmDialogForTests();
+      }
+    });
   });
 });

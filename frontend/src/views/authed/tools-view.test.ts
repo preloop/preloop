@@ -692,7 +692,7 @@ describe('ToolsView (approvals + conditions)', () => {
     const summary = el.shadowRoot?.querySelector('.summary-strip');
     const stripText = summary?.textContent?.replace(/\s+/g, ' ') || '';
     expect(stripText).to.contain('2 tools');
-    expect(stripText).to.contain('1 enabled');
+    expect(stripText).to.contain('1 of 2 enabled');
     expect(stripText).to.contain('1 unavailable');
     expect(stripText).to.not.contain('toolss');
     expect(stripText).to.not.contain('Total tools');
@@ -1617,6 +1617,135 @@ describe('ToolsView – tabs and toolbar', () => {
     expect((el as any).filters.statuses).to.deep.equal([]);
     expect(toolsCount!.getAttribute('aria-pressed')).to.equal('true');
     expect(enabled!.getAttribute('aria-pressed')).to.equal('false');
+  });
+
+  it('labels the enabled count against the total and skips unavailable tools', async () => {
+    tools = [
+      makeTool({ name: 'on_a' }),
+      makeTool({ name: 'off_b', is_enabled: false }),
+      makeTool({ name: 'gone_c', is_supported: false }),
+    ];
+    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
+    await waitUntil(
+      () => (el as any).tools?.length === 3,
+      'Tools did not load'
+    );
+    await el.updateComplete;
+    const strip = el
+      .shadowRoot!.querySelector('.summary-strip')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(strip).to.contain('1 of 3 enabled');
+    const editor = el.shadowRoot!.querySelector(
+      'tools-editor-component'
+    ) as LitElement;
+    await editor.updateComplete;
+    expect(
+      editor
+        .shadowRoot!.querySelector('[data-testid="group-count"]')!
+        .textContent!.replace(/\s+/g, ' ')
+    ).to.contain('1 of 3 enabled');
+  });
+
+  it('search matches names, server names and descriptions', async () => {
+    tools = [
+      makeTool({
+        name: 'stripe_api_read',
+        description: 'see stripe_api_write',
+      }),
+      makeTool({ name: 'stripe_api_write', description: 'Write' }),
+      makeTool({ name: 'unrelated', description: 'Nothing' }),
+    ];
+    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
+    await waitUntil(
+      () => (el as any).tools?.length === 3,
+      'Tools did not load'
+    );
+    (el as any)._setFilterValues({ query: 'api_write' });
+    const names = (q: string) => {
+      (el as any)._setFilterValues({ query: q });
+      return ((el as any)._getFilteredTools() as { name: string }[])
+        .map((tool) => tool.name)
+        .sort();
+    };
+    expect(names('api_write')).to.deep.equal([
+      'stripe_api_read',
+      'stripe_api_write',
+    ]);
+    // Typing the section name lists that section's tools.
+    expect(names('built-in')).to.have.lengthOf(3);
+    expect(names('zzz')).to.deep.equal([]);
+  });
+
+  it('shows active filters as chips that remove one or all', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}?mcp_q=alpha&mcp_status=enabled&mcp_rule=with_rules`
+    );
+    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
+    await waitUntil(() => !(el as any).loading, 'Still loading');
+    await el.updateComplete;
+    const chips = () =>
+      Array.from(
+        el.shadowRoot!.querySelectorAll('[data-testid="filter-chip"]')
+      ).map((chip) => chip.textContent!.trim());
+    expect(chips()).to.deep.equal([
+      'Search: "alpha"',
+      'Status: Enabled',
+      'Rules: With rules',
+    ]);
+    el.shadowRoot!.querySelectorAll(
+      '[data-testid="filter-chip"]'
+    )[1].dispatchEvent(new CustomEvent('sl-remove'));
+    await el.updateComplete;
+    expect(chips()).to.deep.equal(['Search: "alpha"', 'Rules: With rules']);
+    expect(window.location.search).not.to.contain('mcp_status');
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="clear-all-filters"]'
+      ) as HTMLElement
+    ).click();
+    await el.updateComplete;
+    expect(chips()).to.deep.equal([]);
+    expect(window.location.search).not.to.contain('mcp_q');
+  });
+
+  it('keeps sort and open sections in the URL across a reload', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}?mcp_sort=name&mcp_open=builtin`
+    );
+    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
+    await waitUntil(() => !(el as any).loading, 'Still loading');
+    await el.updateComplete;
+    const editor = el.shadowRoot!.querySelector(
+      'tools-editor-component'
+    ) as any;
+    expect(editor.sort).to.equal('name');
+    expect(editor.openSections).to.deep.equal(['builtin']);
+    editor.dispatchEvent(
+      new CustomEvent('sections-change', {
+        detail: { open: [], closed: ['builtin'] },
+      })
+    );
+    await el.updateComplete;
+    expect(window.location.search).to.contain('mcp_closed=builtin');
+    expect(window.location.search).to.contain('mcp_sort=name');
+    expect(window.location.search).not.to.contain('mcp_open');
+  });
+
+  it('focuses the search box on "/"', async () => {
+    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
+    await waitUntil(() => !(el as any).loading, 'Still loading');
+    await el.updateComplete;
+    const toolbar = el.shadowRoot!.querySelector('list-toolbar') as LitElement;
+    await toolbar.updateComplete;
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: '/', bubbles: true, composed: true })
+    );
+    const input = toolbar.shadowRoot!.querySelector('sl-input')!;
+    expect(toolbar.shadowRoot!.activeElement).to.equal(input);
   });
 
   function makeNativeTool(
