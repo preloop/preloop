@@ -56,6 +56,9 @@ interface ToolGroup {
   collapsed: boolean;
 }
 
+/** Tools listed under one server before "Show all". */
+const GROUP_TOOL_LIMIT = 25;
+
 @customElement('tools-editor-component')
 export class ToolsEditorComponent extends LitElement {
   @property({ type: Array }) tools: ToolWithRules[] = [];
@@ -82,8 +85,16 @@ export class ToolsEditorComponent extends LitElement {
   @property({ type: Object }) toolStats: Record<string, GatewayUsageByTool> =
     {};
 
-  /** Maximum tool rows or empty server headers per page; zero is unpaged. */
+  /**
+   * Maximum servers (groups) per page; zero is unpaged. A page never splits
+   * a server: its header says how many tools it has, and all of them are
+   * on the same page.
+   */
   @property({ type: Number }) pageSize = 0;
+  /** A search or filter is active: servers with no match are left out. */
+  @property({ type: Boolean }) filtered = false;
+  /** Servers whose long tool list the user asked to see in full. */
+  @state() private showAllGroups: Set<string> = new Set();
   @state() private pageIndex = 0;
   private pageCatalogKey = '';
 
@@ -232,6 +243,15 @@ export class ToolsEditorComponent extends LitElement {
     .section-line {
       flex: 1;
     }
+    .show-all {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 1rem;
+      font-size: var(--console-text-meta, 13px);
+      color: var(--console-meta-color, var(--sl-color-neutral-600));
+    }
+
     .tool-list {
       display: flex;
       flex-direction: column;
@@ -261,10 +281,15 @@ export class ToolsEditorComponent extends LitElement {
     const groups: ToolGroup[] = [];
     const tools = this.tools.filter((t) => t.source !== 'agent');
 
-    for (const server of this.mcpServers) {
+    // Newest server first, so the one just added is where the user looks.
+    const servers = [...this.mcpServers].sort((a, b) =>
+      (b.created_at || '').localeCompare(a.created_at || '')
+    );
+    for (const server of servers) {
       const serverTools = tools.filter(
         (t) => t.source === 'mcp' && t.source_id === server.id
       );
+      if (this.filtered && serverTools.length === 0) continue;
       groups.push({
         id: server.id,
         name: server.name,
@@ -572,6 +597,27 @@ export class ToolsEditorComponent extends LitElement {
                           )}
                       ></sl-icon-button>
                     </sl-tooltip>
+                    <sl-button
+                      size="small"
+                      variant="text"
+                      data-testid="describe-server-rule"
+                      title=${
+                        this.hasDefaultAIModel
+                          ? 'Describe a rule for this server in your own words'
+                          : 'Set a default AI model to describe rules in your own words'
+                      }
+                      @click=${() =>
+                        this.dispatchEvent(
+                          new CustomEvent('describe-rule', {
+                            detail: { serverName: group.server!.name },
+                            bubbles: true,
+                            composed: true,
+                          })
+                        )}
+                    >
+                      <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
+                      Describe a rule
+                    </sl-button>
                     <sl-tooltip content="Edit server">
                       <sl-icon-button
                         name="pencil"
@@ -681,6 +727,25 @@ export class ToolsEditorComponent extends LitElement {
                           }
                         )
                   }
+                  ${
+                    visibleTools.length < group.tools.length
+                      ? html`<div class="show-all" data-testid="show-all-tools">
+                          Showing ${visibleTools.length} of
+                          ${group.tools.length} tools.
+                          <sl-button
+                            size="small"
+                            variant="text"
+                            @click=${() => {
+                              this.showAllGroups = new Set([
+                                ...this.showAllGroups,
+                                group.id,
+                              ]);
+                            }}
+                            >Show all ${group.tools.length}</sl-button
+                          >
+                        </div>`
+                      : ''
+                  }
                 </div>
               `
             : ''
@@ -691,9 +756,9 @@ export class ToolsEditorComponent extends LitElement {
 
   render() {
     const allGroups = this._getToolGroups();
-    const rowCount = (group: ToolGroup): number =>
-      group.collapsed ? 1 : Math.max(1, group.tools.length);
-    const total = allGroups.reduce((n, group) => n + rowCount(group), 0);
+    // Page by server: a group is one row of the pager however many tools it
+    // has, so a server's tools are never split across pages.
+    const total = allGroups.length;
     const pageIndex =
       this.pageSize > 0
         ? Math.min(
@@ -702,27 +767,20 @@ export class ToolsEditorComponent extends LitElement {
           )
         : 0;
     const start = pageIndex * this.pageSize;
-    let offset = 0;
-    const groups = allGroups
-      .map((group) => {
-        const groupStart = offset;
-        offset += rowCount(group);
-        const visibleTools =
-          this.pageSize > 0
-            ? group.tools.slice(
-                Math.max(0, start - groupStart),
-                Math.max(0, start + this.pageSize - groupStart)
-              )
-            : group.tools;
-        return {
-          group,
-          visibleTools,
-          visible:
-            this.pageSize <= 0 ||
-            (offset > start && groupStart < start + this.pageSize),
-        };
-      })
-      .filter((item) => item.visible);
+    const groups = (
+      this.pageSize > 0
+        ? allGroups.slice(start, start + this.pageSize)
+        : allGroups
+    ).map((group) => ({
+      group,
+      // A very long server lists its first tools and says how many more
+      // there are, so the page stays short and the count stays honest.
+      visibleTools:
+        this.showAllGroups.has(group.id) ||
+        group.tools.length <= GROUP_TOOL_LIMIT
+          ? group.tools
+          : group.tools.slice(0, GROUP_TOOL_LIMIT),
+    }));
     return html`
       <div class="tool-groups">
         ${
@@ -748,7 +806,7 @@ export class ToolsEditorComponent extends LitElement {
       ${
         this.pageSize > 0
           ? html`<table-pagination
-              noun="tools and groups"
+              noun="servers"
               .pageSize=${this.pageSize}
               .pageSizes=${[this.pageSize]}
               .pageIndex=${pageIndex}

@@ -7,6 +7,7 @@ import {
   getAIModels,
   createApprovalWorkflow,
   updateApprovalWorkflow,
+  sendSlackTestMessage,
 } from '../api';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
@@ -121,6 +122,9 @@ export class ApprovalWorkflowDialog extends LitElement {
 
   // Webhook fields
   @state() private _webhookUrl = '';
+  @state() private _slackTesting = false;
+  @state() private _slackTestResult: { ok: boolean; message: string } | null =
+    null;
 
   static styles = [
     consoleDialogStyles,
@@ -131,6 +135,50 @@ export class ApprovalWorkflowDialog extends LitElement {
 
       sl-dialog::part(panel) {
         max-width: 650px;
+      }
+
+      .slack-steps {
+        margin: 0 0 0.75rem;
+        padding-left: 1.25rem;
+        font-size: var(--console-text-body, 14px);
+        line-height: 1.5;
+      }
+
+      .slack-steps li + li {
+        margin-top: 0.25rem;
+      }
+
+      .slack-steps a,
+      .slack-guide a {
+        color: var(--console-link-color, var(--sl-color-primary-600));
+      }
+
+      .slack-steps code {
+        font-family: var(--sl-font-mono);
+        font-size: 0.8125rem;
+      }
+
+      .slack-guide {
+        margin: 0 0 1rem;
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+      }
+
+      .slack-test {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+        margin-top: 0.5rem;
+        font-size: var(--console-text-meta, 13px);
+      }
+
+      .slack-test .test-ok {
+        color: var(--sl-color-success-800);
+      }
+
+      .slack-test .test-failed {
+        color: var(--sl-color-danger-800);
       }
 
       .form-field {
@@ -665,6 +713,56 @@ DENY if:
     `;
   }
 
+  /** The four steps on Slack's side, so nobody has to guess the URL. */
+  private _renderSlackSteps() {
+    return html`
+      <ol class="slack-steps" data-testid="slack-steps">
+        <li>
+          Open
+          <a
+            href="https://api.slack.com/messaging/webhooks"
+            target="_blank"
+            rel="noopener"
+            >Slack's incoming webhooks page</a
+          >
+          and click <strong>Create New App</strong>, then pick your workspace.
+        </li>
+        <li>
+          In the app, open <strong>Incoming Webhooks</strong> and turn on
+          <strong>Activate Incoming Webhooks</strong>.
+        </li>
+        <li>
+          Click <strong>Add New Webhook to Workspace</strong>, pick the channel
+          for approval requests and click <strong>Allow</strong>.
+        </li>
+        <li>
+          Copy the webhook URL (it starts with
+          <code>https://hooks.slack.com/services/</code>) and paste it below.
+        </li>
+      </ol>
+      <p class="slack-guide">
+        Each request arrives with a <strong>Review</strong> button that opens it
+        in Preloop to approve or decline.
+        <a
+          href="https://docs.preloop.ai/guide/approvals/slack"
+          target="_blank"
+          rel="noopener"
+          >Slack approvals guide</a
+        >
+      </p>
+    `;
+  }
+
+  private async _sendSlackTest() {
+    this._slackTesting = true;
+    this._slackTestResult = null;
+    try {
+      this._slackTestResult = await sendSlackTestMessage(this._webhookUrl);
+    } finally {
+      this._slackTesting = false;
+    }
+  }
+
   private _renderChannelFields() {
     const typeName =
       this._approvalType === 'teams'
@@ -680,6 +778,7 @@ DENY if:
           ${typeName} Settings
         </div>
 
+        ${this._approvalType === 'slack' ? this._renderSlackSteps() : ''}
         <div class="form-field">
           <label class="form-label required">Incoming Webhook URL</label>
           <sl-input
@@ -699,6 +798,29 @@ DENY if:
             Approval requests will be posted to this ${typeName} incoming
             webhook.
           </small>
+          ${
+            this._approvalType === 'slack'
+              ? html`<div class="slack-test">
+                  <sl-button
+                    size="small"
+                    data-testid="slack-test"
+                    ?loading=${this._slackTesting}
+                    ?disabled=${!this._webhookUrl.trim()}
+                    @click=${this._sendSlackTest}
+                    >Send test message</sl-button
+                  >
+                  ${
+                    this._slackTestResult
+                      ? html`<span
+                          role="status"
+                          class=${this._slackTestResult.ok ? 'test-ok' : 'test-failed'}
+                          >${this._slackTestResult.message}</span
+                        >`
+                      : ''
+                  }
+                </div>`
+              : ''
+          }
         </div>
 
         <div class="form-field">

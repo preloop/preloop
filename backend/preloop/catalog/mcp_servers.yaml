@@ -1,0 +1,198 @@
+# Well-known remote MCP servers a user can add in one click.
+#
+# This file is data, not code. Each entry is read by
+# preloop.services.mcp_catalog and drives three things:
+#
+# 1. The "Add MCP server" form: name, URL, transport, auth type and the
+#    suggested tool prefix.
+# 2. Starter rules offered as checkboxes after the server is added.
+# 3. Hints for the AI rule author: for servers that expose one generic tool
+#    for many operations, which argument values mean a common intent.
+#
+# Endpoints are copied from each vendor's own documentation (see `docs_url`).
+# Leave a server out when its endpoint cannot be verified there.
+#
+# `match` recognises a server the account already has: by URL host, or by the
+# set of tool names it advertises (all listed names must be present).
+#
+# Starter rule fields:
+#   id           stable id, used by the API
+#   label        checkbox text a user reads
+#   tool         upstream tool name (the server prefix is added on apply)
+#   action       allow | deny | require_approval
+#   condition    simple or CEL condition over `args`, omitted for "every call"
+#   default      pre-ticked in the form
+#
+# Hint fields:
+#   intent       short words a person would type ("refunds")
+#   label        plain words for the rule summary ("a refund")
+#   tool         upstream tool name
+#   argument     dotted path inside the tool arguments
+#   values       argument values that mean this intent (for `in` conditions)
+#   equals       a single value instead of `values`
+#   source       where the values come from
+#
+# Amount fields (`amounts`): an argument holding money in the smallest
+# currency unit. `minor_units` is how many make one main unit (100 for
+# cents); `units_label` names them in sentences.
+
+servers:
+  - id: stripe
+    name: Stripe
+    description: Payments, customers, refunds and payouts.
+    url: https://mcp.stripe.com
+    transport: http-streaming
+    auth_type: oauth
+    suggested_prefix: null
+    prefix_note: Stripe tool names already start with stripe_, so no prefix is needed.
+    docs_url: https://docs.stripe.com/mcp
+    match:
+      hosts: [mcp.stripe.com]
+      tools: [stripe_api_write, stripe_api_read]
+    starter_rules:
+      - id: refunds-need-approval
+        label: Refunds need approval
+        tool: stripe_api_write
+        action: require_approval
+        hint: refunds
+        default: true
+      - id: live-writes-need-approval
+        label: Any live-mode write needs approval
+        tool: stripe_api_write
+        action: require_approval
+        hint: live_writes
+        default: true
+      - id: reads-allowed
+        label: Reads run without approval
+        tool: stripe_api_read
+        action: allow
+        default: true
+    amounts:
+      # Stripe amounts are integers in the smallest currency unit
+      # (docs.stripe.com/currencies#zero-decimal); 5000 is 50.00 USD.
+      - tool: stripe_api_write
+        argument: parameters.amount
+        minor_units: 100
+        units_label: Stripe's units
+    examples:
+      # Calls the rule author evaluates every proposal against, so the
+      # preview can show what the rules would do with them.
+      - label: a 5.00 refund
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostRefunds, livemode: false, parameters: {amount: 500}}
+      - label: an 80.00 refund
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostRefunds, livemode: false, parameters: {amount: 8000}}
+      - label: a live-mode write
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostCustomers, livemode: true, parameters: {email: jane@example.com}}
+      - label: a 5.00 live-mode refund
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostRefunds, livemode: true, parameters: {amount: 500}}
+      - label: a read
+        tool: stripe_api_read
+        args: {stripe_api_operation_id: GetCustomers, livemode: false, parameters: {limit: 3}}
+    hints:
+      # Operation ids from Stripe's public OpenAPI spec
+      # (github.com/stripe/openapi, openapi/spec3.json, API version
+      # 2026-09-30). Test helpers are left out.
+      - intent: refunds
+        label: a refund
+        keywords: [[refund]]
+        tool: stripe_api_write
+        argument: stripe_api_operation_id
+        source: Stripe OpenAPI spec3.json
+        values:
+          - PostRefunds                              # POST /v1/refunds
+          - PostRefundsRefund                        # POST /v1/refunds/{refund}
+          - PostRefundsRefundCancel                  # POST /v1/refunds/{refund}/cancel
+          - PostChargesChargeRefund                  # POST /v1/charges/{charge}/refund
+          - PostChargesChargeRefunds                 # POST /v1/charges/{charge}/refunds
+          - PostChargesChargeRefundsRefund           # POST /v1/charges/{charge}/refunds/{refund}
+          - PostApplicationFeesIdRefund              # POST /v1/application_fees/{id}/refund
+          - PostApplicationFeesIdRefunds             # POST /v1/application_fees/{id}/refunds
+          - PostApplicationFeesFeeRefundsId          # POST /v1/application_fees/{fee}/refunds/{id}
+          - PostTerminalRefunds                      # POST /v1/terminal/refunds
+          - PostTerminalReadersReaderRefundPayment   # POST /v1/terminal/readers/{reader}/refund_payment
+      - intent: payouts
+        label: a payout
+        keywords: [[payout]]
+        tool: stripe_api_write
+        argument: stripe_api_operation_id
+        source: Stripe OpenAPI spec3.json
+        values:
+          - PostPayouts                 # POST /v1/payouts
+          - PostPayoutsPayout           # POST /v1/payouts/{payout}
+          - PostPayoutsPayoutCancel     # POST /v1/payouts/{payout}/cancel
+          - PostPayoutsPayoutReverse    # POST /v1/payouts/{payout}/reverse
+      - intent: transfers
+        label: a transfer
+        keywords: [[transfer]]
+        tool: stripe_api_write
+        argument: stripe_api_operation_id
+        source: Stripe OpenAPI spec3.json
+        values:
+          - PostTransfers                       # POST /v1/transfers
+          - PostTransfersTransfer               # POST /v1/transfers/{transfer}
+          - PostTransfersIdReversals            # POST /v1/transfers/{id}/reversals
+          - PostTransfersTransferReversalsId    # POST /v1/transfers/{transfer}/reversals/{id}
+      - intent: subscription cancellation
+        label: a subscription cancellation
+        keywords: [[cancel, subscription], [unsubscrib]]
+        tool: stripe_api_write
+        argument: stripe_api_operation_id
+        source: Stripe OpenAPI spec3.json
+        values:
+          - DeleteSubscriptionsSubscriptionExposedId   # DELETE /v1/subscriptions/{subscription_exposed_id}
+      - intent: live_writes
+        label: a live-mode write
+        keywords: [[live]]
+        tool: stripe_api_write
+        argument: livemode
+        source: Stripe MCP tool schema (livemode, boolean)
+        equals: true
+
+  - id: linear
+    name: Linear
+    description: Issues, projects and comments.
+    url: https://mcp.linear.app/mcp
+    transport: http-streaming
+    auth_type: oauth
+    suggested_prefix: linear
+    docs_url: https://linear.app/docs/mcp
+    match:
+      hosts: [mcp.linear.app]
+
+  - id: notion
+    name: Notion
+    description: Pages, databases and search.
+    url: https://mcp.notion.com/mcp
+    transport: http-streaming
+    auth_type: oauth
+    suggested_prefix: notion
+    docs_url: https://developers.notion.com/docs/get-started-with-mcp
+    match:
+      hosts: [mcp.notion.com]
+
+  - id: sentry
+    name: Sentry
+    description: Errors, issues and releases.
+    url: https://mcp.sentry.dev/mcp
+    transport: http-streaming
+    auth_type: oauth
+    suggested_prefix: sentry
+    docs_url: https://docs.sentry.io/product/sentry-mcp/
+    match:
+      hosts: [mcp.sentry.dev]
+
+  - id: github
+    name: GitHub
+    description: Repositories, issues and pull requests.
+    url: https://api.githubcopilot.com/mcp/
+    transport: http-streaming
+    auth_type: bearer
+    suggested_prefix: github
+    auth_note: Paste a GitHub personal access token.
+    docs_url: https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server
+    match:
+      hosts: [api.githubcopilot.com]

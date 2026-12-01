@@ -5,7 +5,7 @@ from preloop.schemas.resource_share import SharedResourceRead
 import logging
 import os
 import secrets
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from uuid import UUID
 
 from anyio import from_thread
@@ -19,6 +19,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -47,6 +48,13 @@ from preloop.models.schemas.mcp_server import (
     merge_auth_config,
 )
 from preloop.models.schemas.mcp_tool import MCPToolResponse
+from preloop.services.mcp_catalog import (
+    CatalogServer,
+    StarterRuleResult,
+    apply_starter_rules,
+    load_catalog,
+    match_catalog_server,
+)
 from preloop.plugins.account_hooks import VISIBLE_MCP_SERVER, filter_viewable
 from preloop.services.mcp_tool_discovery import (
     get_cached_tools_for_server,
@@ -235,6 +243,233 @@ async def create_mcp_server(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error creating MCP server: {str(e)}",
         )
+
+
+class CatalogStarterRuleRead(BaseModel):
+    """A starter rule offered as a checkbox after adding a catalog server."""
+
+    id: str
+    label: str
+    tool: str
+    action: str
+    default: bool
+
+
+class CatalogHintRead(BaseModel):
+    """Argument values on one of the server's tools that mean an intent."""
+
+    intent: str
+    label: str
+    tool: str = Field(..., description="Tool name agents see on this server")
+    argument: str
+    values: Optional[List[Any]] = None
+    equals: Optional[Any] = None
+    condition: str = Field(..., description="Rule condition for the intent")
+
+
+class CatalogAmountRead(BaseModel):
+    """A money argument in the smallest currency unit."""
+
+    tool: str = Field(..., description="Tool name agents see on this server")
+    argument: str
+    minor_units: int
+    units_label: str
+
+
+class CatalogServerRead(BaseModel):
+    """A well-known remote MCP server that can be added in one click."""
+
+    id: str
+    name: str
+    description: str
+    url: str
+    transport: str
+    auth_type: str
+    suggested_prefix: Optional[str] = None
+    prefix_note: Optional[str] = None
+    auth_note: Optional[str] = None
+    docs_url: str
+    starter_rules: List[CatalogStarterRuleRead]
+    hints: Optional[List[CatalogHintRead]] = Field(
+        None, description="Only on an account server's catalog entry"
+    )
+    amounts: Optional[List[CatalogAmountRead]] = Field(
+        None, description="Only on an account server's catalog entry"
+    )
+
+
+class StarterRulesRequest(BaseModel):
+    """Starter rules the user ticked."""
+
+    rule_ids: List[str] = Field(..., min_length=1)
+    approval_workflow_id: Optional[UUID] = Field(
+        None, description="Workflow for approval rules; the default when omitted"
+    )
+
+
+class StarterRulesResponse(BaseModel):
+    """What each requested starter rule did."""
+
+    results: List[StarterRuleResult]
+
+
+def _catalog_read(entry: CatalogServer) -> CatalogServerRead:
+    """API shape of a catalog entry (hints stay server-side)."""
+    return CatalogServerRead(
+        **entry.model_dump(
+            include={
+                "id",
+                "name",
+                "description",
+                "url",
+                "transport",
+                "auth_type",
+                "suggested_prefix",
+                "prefix_note",
+                "auth_note",
+                "docs_url",
+            }
+        ),
+        starter_rules=[
+            CatalogStarterRuleRead(
+                **rule.model_dump(include={"id", "label", "tool", "action", "default"})
+            )
+            for rule in entry.starter_rules
+        ],
+    )
+
+
+@router.get("/mcp-servers/catalog", response_model=List[CatalogServerRead])
+@require_permission("view_mcp_servers")
+def list_mcp_server_catalog(
+    current_user: User = Depends(get_current_active_user),
+) -> List[CatalogServerRead]:
+    """List well-known remote MCP servers that can be added in one click.
+
+    Args:
+        current_user: The signed-in user.
+
+    Returns:
+        Catalog entries with URL, transport, auth type, suggested prefix and
+        starter rules.
+    """
+    return [_catalog_read(entry) for entry in load_catalog().servers]
+
+
+@router.get(
+    "/mcp-servers/{server_id}/catalog-entry",
+    response_model=Optional[CatalogServerRead],
+)
+@require_permission("view_mcp_servers")
+def get_mcp_server_catalog_entry(
+    server_id: UUID,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> Optional[CatalogServerRead]:
+    """Return the catalog entry an account server is recognised as, if any.
+
+    Args:
+        server_id: The account's MCP server id.
+        current_user: The signed-in user.
+        db: Database session.
+
+    Returns:
+        The catalog entry, or null for a server the catalog does not know.
+
+    Raises:
+        HTTPException: 404 if the server is not the account's.
+    """
+    server = crud_mcp_server.get(
+        db, id=server_id, account_id=str(current_user.account_id)
+    )
+    if not server:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+    entry = match_catalog_server(server.url, [t.name for t in server.tools])
+    if entry is None:
+        return None
+    read = _catalog_read(entry)
+    read.hints = [
+        CatalogHintRead(
+            intent=hint.intent,
+            label=hint.label,
+            tool=exposed_tool_name(server.tool_prefix, hint.tool),
+            argument=hint.argument,
+            values=hint.values,
+            equals=hint.equals,
+            condition=hint.condition(),
+        )
+        for hint in entry.hints
+    ]
+    read.amounts = [
+        CatalogAmountRead(
+            tool=exposed_tool_name(server.tool_prefix, amount.tool),
+            argument=amount.argument,
+            minor_units=amount.minor_units,
+            units_label=amount.units_label,
+        )
+        for amount in entry.amounts
+    ]
+    return read
+
+
+@router.post(
+    "/mcp-servers/{server_id}/starter-rules",
+    response_model=StarterRulesResponse,
+)
+@require_permission("create_mcp_servers")
+def apply_mcp_server_starter_rules(
+    server_id: UUID,
+    request: StarterRulesRequest,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> StarterRulesResponse:
+    """Create the starter rules a user ticked after adding a catalog server.
+
+    Args:
+        server_id: The account's MCP server id.
+        request: Rule ids and an optional approval workflow.
+        current_user: The signed-in user.
+        db: Database session.
+
+    Returns:
+        One result per rule: created, already there, or tool missing.
+
+    Raises:
+        HTTPException: 404 for an unknown server, 400 for a server without
+            starter rules.
+    """
+    # Sync route: FastAPI runs it in a worker thread, so the blocking
+    # session never sits on the event loop.
+    ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    account_id = str(current_user.account_id)
+    server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
+    if not server:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+    try:
+        results = apply_starter_rules(
+            db,
+            account_id=account_id,
+            server=server,
+            rule_ids=request.rule_ids,
+            approval_workflow_id=str(request.approval_workflow_id)
+            if request.approval_workflow_id
+            else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    created = [r for r in results if r.status == "created"]
+    if created:
+        log_config_change(
+            db,
+            user=current_user,
+            config_type="tool_rule",
+            action="created",
+            new_value={
+                "server": server.name,
+                "starter_rules": [r.id for r in created],
+            },
+        )
+    return StarterRulesResponse(results=results)
 
 
 @router.get("/mcp-servers", response_model=List[SharedResourceRead | MCPServerResponse])

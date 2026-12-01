@@ -20,6 +20,14 @@ import '@shoelace-style/shoelace/dist/components/tag/tag.js';
  * the field existed legitimately have none, and inventing an explanation for
  * them would be worse than showing none.
  */
+
+/**
+ * A stored rule's database id. It means nothing to an approver, so it is not
+ * shown; a model I/O rule id is a name the author chose and is shown.
+ */
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 @customElement('approval-rule-context-block')
 export class ApprovalRuleContextBlock extends LitElement {
   /** The snapshot taken when the approval was created. */
@@ -162,15 +170,11 @@ export class ApprovalRuleContextBlock extends LitElement {
     const title = [context.expression, detectorHint]
       .filter(Boolean)
       .join(' · ');
-    const showRuleId =
-      Boolean(context.rule_id) && context.rule_id !== context.rule_name;
     return html`
       <span class="compact" title=${title}>
         <sl-icon name="funnel"></sl-icon>
         <span
-          >${context.rule_name}${
-            showRuleId ? ` (${context.rule_id})` : ''
-          }${detectorHint ? ` · ${detectorHint}` : ''}</span
+          >${context.rule_name}${detectorHint ? ` · ${detectorHint}` : ''}</span
         >
       </span>
     `;
@@ -199,7 +203,7 @@ export class ApprovalRuleContextBlock extends LitElement {
 
         <div class="rule-name">${context.rule_name}</div>
         ${
-          context.rule_id
+          context.rule_id && !UUID_RE.test(context.rule_id)
             ? html`<div class="rule-explanation">
                 Rule id: ${context.rule_id}
               </div>`

@@ -365,7 +365,7 @@ describe('Policies page repro', () => {
     await gen.updateComplete;
     const generate = Array.from(
       gen.shadowRoot!.querySelectorAll('sl-button')
-    ).find((b) => b.textContent?.includes('Generate')) as HTMLElement;
+    ).find((b) => b.textContent?.includes('Suggest a rule')) as HTMLElement;
     generate.click();
     await waitUntil(() => Boolean((gen as any)._generatedYaml), 'no yaml');
     await gen.updateComplete;

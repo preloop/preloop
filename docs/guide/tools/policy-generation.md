@@ -96,12 +96,31 @@ preloop agents starter-policy github --apply --dry-run # validate only
 
 ## Web UI Usage
 
-1. Open **Policies** and click **Describe a change**
+1. Open **Policies** and click **Describe a change**. The same box opens,
+   already scoped, from a server (the speech-bubble icon in its header) or
+   from a tool (**Describe a rule** under its rules) on the **Tools** page.
 2. Choose the **From Description** or **From Audit Logs** tab
-3. Enter your prompt, or pick an optional start and end date
-4. Click **Generate**
-5. Review the generated YAML and its diff against the live policy (**Download** saves it as a file)
-6. Click **Save**, review the changes, and click **Apply changes** to activate it
+3. Say what should happen, for example "any refunds on stripe should require
+   human approval", or pick an optional start and end date
+4. Click **Suggest a rule**
+5. Read **What this will do**: each change in one sentence, such as
+   "Changes: refunds up to 50.00 no longer need approval.", and
+   **Checked against**: what a 5.00 refund, an 80.00 refund, a live-mode
+   write, a 5.00 live-mode refund and a read would do under the proposed rules, evaluated before the
+   preview is shown. "Everything else: unchanged." appears only when a
+   comparison with the current rules confirmed it. The exact rule and the
+   YAML are under **Exact rule and YAML** (**Download** saves the file)
+6. Click **Save**. The rule applies to the next call
+
+While the model works the box shows its steps ("Reading Stripe's tools and
+current rules", "Writing the rule", "Checking it against example calls");
+**Cancel** stops the request.
+
+When the rules already do what was asked, the box says "This is already the
+case" with the existing rule in plain words and offers nothing to save.
+
+If the model names a server, tool or argument your account does not have,
+nothing is offered to save: the box lists what was not understood.
 
 ---
 
@@ -138,7 +157,60 @@ POST /api/v1/policies/generate-from-audit
 ```json
 {
   "yaml": "version: \"1.0\"\nmetadata:\n  name: ...",
-  "warnings": ["Some optional warnings"]
+  "warnings": [],
+  "changes": [
+    {
+      "server": "stripe",
+      "server_label": "Stripe",
+      "tool": "stripe_api_write",
+      "sentences": [
+        "Changes: refunds up to 50.00 no longer need approval.",
+        "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 (5000 in Stripe's units): ask for approval using Default Approval Workflow."
+      ],
+      "rules": [
+        {
+          "expression": "args.stripe_api_operation_id in [\"PostRefunds\", ...] && args.parameters.amount > 5000",
+          "action": "require_approval",
+          "approval_workflow": "Default Approval Workflow",
+          "new": true,
+          "summary": "When any agent calls Stripe stripe_api_write for a refund when ..."
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {"label": "a 5.00 refund", "before": "require_approval", "outcome": "allow",
+     "outcome_text": "runs", "expected": "allow", "ok": true}
+  ],
+  "already": null,
+  "unchanged_elsewhere": true,
+  "repairs": []
+}
+```
+
+- `checks`: the server's example calls (from the catalog), evaluated with
+  the policy evaluator against the current and the proposed rules.
+- `already`: set instead of `changes` when the proposal changes nothing,
+  with the existing rules in plain words.
+- `unchanged_elsewhere`: true only when a comparison with the current
+  policy confirmed that nothing outside `changes` differs.
+- `repairs`: unrelated rules the model rewrote that were put back.
+
+`scope_mcp_server_name` and `scope_tool_name` limit the request (and the
+tools sent to the model) to one server or one tool.
+
+A proposal that names an unknown server, tool or argument returns `422`:
+
+```json
+{
+  "detail": {
+    "code": "unknown_references",
+    "message": "The suggestion named tools or arguments your account does not have, so it was not shown.",
+    "problems": [
+      {"kind": "unknown_tool", "server": "stripe", "tool": "create_refund",
+       "message": "There is no tool \"create_refund\" on \"stripe\"."}
+    ]
+  }
 }
 ```
 
@@ -146,10 +218,47 @@ POST /api/v1/policies/generate-from-audit
 
 ## How It Works
 
-1. **Context gathering**: The system collects your account's MCP servers, registered tools, and current policy (optional)
-2. **LLM generation**: Your default AI model generates valid policy YAML matching the Preloop schema
-3. **Validation**: The output is validated against the PolicyDocument schema. Output that fails, including a `defaults` block that `preloop policy apply` would reject, goes back to the model once with the errors. If the second answer fails too, the request returns the errors
-4. **Preview**: You review and optionally edit the YAML before applying
+1. **Context gathering**: The model always gets the account's active MCP
+   servers and every tool agents can call on them: the name agents see,
+   the description and the input schema. With **Keep my current rules in
+   mind** it also gets the current policy.
+2. **Known servers**: For servers in the catalog
+   (`backend/preloop/catalog/mcp_servers.yaml`) the model also gets the
+   argument values that mean common intents. Stripe's MCP server has one
+   generic `stripe_api_write` tool; "refunds" means
+   `stripe_api_operation_id` is one of the refund operation ids from
+   Stripe's public OpenAPI spec. Adding a server's hints is a data change.
+3. **Minimal edits**: A request about an MCP server the account has is an
+   edit of the current rules, not a new document. The server decides in code
+   which existing rules the request concerns: same server and tool, and an
+   overlapping condition (the catalog intent the request names, such as the
+   refund operation ids). A request that names no known intent ("ask me
+   before they change anything") concerns every rule on that server's tools.
+   The model gets those rules and writes only their replacement; every other
+   rule is carried over unchanged and in place by the server, which then
+   checks the result against the current policy. A proposed rule that tests
+   the same thing as an unrelated rule is dropped and the unrelated rule
+   kept. A new rule that replaces nothing goes where it keeps its meaning
+   under first-match-wins: a block first, an approval before the first rule
+   that lets calls run, a rule that lets calls run last. A replacement never
+   goes ahead of a kept rule that is stricter than it.
+4. **Example calls**: The model also says what the catalog's example calls
+   should do under its rules. The server evaluates them with the policy
+   evaluator; an example the request is not about must come out as before.
+   A mismatch goes back to the model once; a second mismatch is not shown.
+5. **Validation**: The output is validated against the PolicyDocument schema
+   and against the account's tools: a tool entry for an unknown server or
+   tool, or a condition reading an argument the tool's schema does not
+   have, is an error. Output that fails goes back to the model once with the
+   errors and the real tool names. If the second answer fails too, the
+   request returns the errors
+6. **Preview**: You read the change in plain words, the example calls and,
+   folded away, the exact rule and the YAML, before saving
+
+Requests that are not about an MCP server (model I/O rules, sensitive data,
+defaults, native tools) and the server-wide starter policy still ask the
+model for a whole document; anything it leaves out is restored before the
+preview.
 
 For audit-log generation:
 1. **Pattern analysis**: Historical tool calls are summarised (frequency, users, outcomes)

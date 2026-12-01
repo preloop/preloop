@@ -1,0 +1,541 @@
+{
+  "_note": "Tool definitions advertised by the public Stripe MCP server (https://mcp.stripe.com), used as test data.",
+  "tools": [
+    {
+      "name": "stripe_implementation_planner",
+      "description": "Stripe integration planner. Use this tool to help users accept payments, sell products online, set up billing, set up a marketplace or platform, or build any Stripe integration. Call this BEFORE writing code when the user wants to charge customers, add a checkout flow, handle subscriptions, create invoices, or monetize their app.\n\nWHEN TO USE:\n  Call this tool when the user wants to:\n  - Accept payments, take payments, or charge customers (credit cards, bank transfers, wallets)\n  - Sell online, build e-commerce, add a shopping cart, or create a checkout page\n  - Set up subscriptions, recurring billing, metered billing, or usage-based pricing\n  - Send invoices or collect one-time payments\n  - Add Stripe to their app, integrate Stripe, or build a payment flow\n  - Understand which Stripe products to use (Checkout, Elements, Payment Intents, Connect, Billing)\n  - Plan an integration architecture before writing code\n  - Monetize an app, add billing, or start charging users\n\nFIRST CALL GUIDANCE:\n  Ask the user about their business and payment requirements before choosing a use case:\n  - What do they sell? (physical goods, digital products, SaaS, services, marketplace)\n  - Payment model? (one-time, subscriptions, invoices, usage-based)\n  - Platform? (web, mobile app, in-person, payment links)\n  - Complexity? (simple payment link vs. custom integration in existing tech stack)\n  Then pass their full description as the message parameter.\n\nReturns JSON with use cases, decision trees, documentation links, and a guide_id for follow-up calls.\n\nRULES:\n  - Do NOT pass a guide_id unless you received it from this tool in this conversation.\n  - Do NOT retry with different guide_ids if one fails \u2014 omit guide_id to start fresh.\n",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "stripe_context",
+          "livemode"
+        ],
+        "properties": {
+          "accept": {
+            "type": "boolean",
+            "description": "Set to true when returning the completed decision trees with your chosen options. Include selected_leaf_nodes with the IDs of all terminal leaves reached."
+          },
+          "message": {
+            "type": "string",
+            "description": "For new guides: describe the use case or business requirements."
+          },
+          "guide_id": {
+            "type": "string",
+            "description": "ONLY pass a guide_id that was returned by a previous call to this tool in this conversation. Never fabricate, guess, or reuse guide_ids from other sessions. If you do not have a guide_id from a prior response, omit this field entirely. Invalid guide_ids will be rejected."
+          },
+          "livemode": {
+            "type": "boolean",
+            "description": "Whether to operate in livemode (true) or test mode/ sandbox (false). Must match the livemode of the stripe_context account.",
+            "x-mcp-header": "LiveMode"
+          },
+          "stripe_context": {
+            "type": "string",
+            "description": "The account to target for this request. Use the `stripe_context` value returned by list_available_accounts_or_orgs.",
+            "x-mcp-header": "StripeContext"
+          },
+          "selected_leaf_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The IDs of all terminal leaves reached while traversing the guide's decision tree."
+          }
+        }
+      }
+    },
+    {
+      "name": "send_stripe_feedback",
+      "description": "Share feedback about Stripe's products.\n\nSubmit when the user gives product feedback or you observe something concrete that worked or failed. Do not report model behavior, the user's local environment, an unclear prompt, or a recovered tool error.\n\nUse actor \"human\" for the user's own words; \"agent\" for your observations. Not a support channel \u2014 no ticket or reply.\n",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "sentiment",
+          "message",
+          "context"
+        ],
+        "properties": {
+          "actor": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string",
+            "description": "Who decided to submit: human or agent. Defaults to agent."
+          },
+          "context": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 20,
+            "description": "What the user was trying to accomplish. Do not include sensitive business information."
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 20,
+            "description": "What broke or worked, concrete and specific. At least 5 words."
+          },
+          "sentiment": {
+            "enum": [
+              "positive",
+              "negative",
+              "neutral"
+            ],
+            "type": "string",
+            "description": "positive, negative, or neutral"
+          },
+          "feature_areas": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "payments",
+                "connect",
+                "subscriptions",
+                "billing",
+                "metronome",
+                "payouts",
+                "reporting",
+                "invoicing",
+                "invoices",
+                "checkout",
+                "tax",
+                "radar",
+                "issuing",
+                "terminal",
+                "treasury",
+                "capital",
+                "docs",
+                "webhooks",
+                "cli",
+                "dashboard",
+                "directory",
+                "crypto",
+                "stablecoins",
+                "managed-payments",
+                "mcp",
+                "identity",
+                "skills",
+                "apps",
+                "other"
+              ],
+              "type": "string"
+            },
+            "description": "Product areas this feedback is about, including both the surface and product (e.g. docs and connect)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_stripe_documentation",
+      "description": "Search the Stripe documentation for the given question and language.\n\nIt takes two arguments:\n- question (str): The user question to search an answer for in the Stripe documentation.\n- language (str, optional): The programming language to search for in the documentation.\n",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "properties": {
+          "language": {
+            "enum": [
+              "dotnet",
+              "go",
+              "java",
+              "node",
+              "php",
+              "ruby",
+              "python",
+              "curl"
+            ],
+            "type": "string",
+            "description": "The programming language to search for in the documentation."
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "The user question about integrating with Stripe will be used to search the documentation."
+          },
+          "search_only_api_ref": {
+            "type": "boolean",
+            "description": "When set to true, search only in the Stripe API reference documentation instead of the full documentation set. Use true when users need specific API implementation details, code examples, or parameter references. Use false (default) for conceptual explanations, best practices, integration guides, or troubleshooting help."
+          }
+        }
+      }
+    },
+    {
+      "name": "stripe_api_search",
+      "description": "Search for Stripe API operations by providing an intent and a resource to operate on.\n\nFor the resource, use a specific, descriptive phrase (e.g. \"issuing card transactions\", \"payout methods\", \"outbound payments\") rather than a single generic noun \u2014 Stripe has many similar resources, and the extra qualifiers help disambiguate between them rather than causing a miss. Only fall back to the bare core noun (e.g. \"transactions\") if a specific multi-word search returns no results.\n\nReturns matching operations with their HTTP method, path, summary, path parameters, required query parameters, and top-level body parameter names with types. Does not include optional query parameters, parameter descriptions, enum values, or nested object fields \u2014 use stripe_api_details to get those before calling the relevant Stripe API execution tool.\n",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "intent",
+          "resource",
+          "stripe_context",
+          "livemode"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "default": 5,
+            "maximum": 20,
+            "minimum": 1,
+            "description": "Maximum number of results to return"
+          },
+          "intent": {
+            "type": "string",
+            "examples": [
+              "create",
+              "list",
+              "refund"
+            ],
+            "description": "The intent of the operation"
+          },
+          "livemode": {
+            "type": "boolean",
+            "description": "Whether to operate in livemode (true) or test mode/ sandbox (false). Must match the livemode of the stripe_context account.",
+            "x-mcp-header": "LiveMode"
+          },
+          "resource": {
+            "type": "string",
+            "examples": [
+              "customer",
+              "payout methods",
+              "issuing card transactions"
+            ],
+            "description": "Target resource the operation is looking to manipulate"
+          },
+          "stripe_context": {
+            "type": "string",
+            "description": "The account to target for this request. Use the `stripe_context` value returned by list_available_accounts_or_orgs.",
+            "x-mcp-header": "StripeContext"
+          }
+        }
+      }
+    },
+    {
+      "name": "stripe_api_details",
+      "description": "Get detailed parameter information for a specific Stripe API operation.\nProvide the stripe_api_operation_id from stripe_api_search results to see all path, query, and body parameters with their types, descriptions, and whether they are required.\n\nUse before calling the relevant Stripe API execution tool for operations with nested object fields, enum values, or optional query parameters. You can skip it when the stripe_api_search result already lists every parameter you need, or when you've already fetched this operation's details.\n\nThe response may include an \"LLM Context\" section with usage guidance specific to the operation \u2014 follow any instructions there.\n",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "stripe_api_operation_id",
+          "stripe_context",
+          "livemode"
+        ],
+        "properties": {
+          "livemode": {
+            "type": "boolean",
+            "description": "Whether to operate in livemode (true) or test mode/ sandbox (false). Must match the livemode of the stripe_context account.",
+            "x-mcp-header": "LiveMode"
+          },
+          "stripe_context": {
+            "type": "string",
+            "description": "The account to target for this request. Use the `stripe_context` value returned by list_available_accounts_or_orgs.",
+            "x-mcp-header": "StripeContext"
+          },
+          "stripe_api_operation_id": {
+            "type": "string",
+            "description": "The operation ID to get details for (e.g. 'PostCustomers', 'GetPaymentIntents')"
+          }
+        }
+      }
+    },
+    {
+      "name": "stripe_api_read",
+      "description": "Read data from any Stripe API GET operation:\n1. Use stripe_api_search to find the operation ID.\n2. Use stripe_api_details to see its parameters, unless the search result already lists everything you need or you've already fetched this operation's details.\n3. Call this tool with the stripe_api_operation_id and a parameters object containing path and query parameters. Path parameters use the name inside the curly braces of the path: for GET /v1/customers/{id}, pass {\"id\": \"<customer ID>\"}. For mutations (POST/PATCH/PUT/DELETE), use stripe_api_write instead.\nMonetary values in responses are in the smallest currency unit (e.g. 1000 = $10.00 USD for most currencies).\n",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "stripe_api_operation_id",
+          "stripe_context",
+          "livemode"
+        ],
+        "properties": {
+          "livemode": {
+            "type": "boolean",
+            "description": "Whether to operate in livemode (true) or test mode/ sandbox (false). Must match the livemode of the stripe_context account.",
+            "x-mcp-header": "LiveMode"
+          },
+          "parameters": {
+            "type": "object",
+            "description": "All path, query, and request-body values for the API call. Include path parameters here, named as in the path's curly braces (e.g. 'id' for /v1/customers/{id}). Array fields (e.g. line_items) must be passed as a JSON array value, not as a plain string."
+          },
+          "stripe_context": {
+            "type": "string",
+            "description": "The account to target for this request. Use the `stripe_context` value returned by list_available_accounts_or_orgs.",
+            "x-mcp-header": "StripeContext"
+          },
+          "stripe_api_operation_id": {
+            "type": "string",
+            "examples": [
+              "PostCustomers",
+              "GetPaymentIntents"
+            ],
+            "description": "The operation ID to execute"
+          }
+        }
+      }
+    },
+    {
+      "name": "stripe_api_write",
+      "description": "Write data via any Stripe API POST/PATCH/PUT/DELETE operation:\n1. Use an operation ID returned by stripe_api_search. Do not infer or guess operation IDs.\n2. Use stripe_api_details to see its parameters, unless the search result already lists everything you need or you've already fetched this operation's details. Always use it for operations with nested object fields like address, metadata, or restrictions.\n3. Call this tool with the stripe_api_operation_id and a parameters object containing path, query, and body parameters together. Path parameters use the name inside the curly braces of the path: for POST /v1/payment_links/{id}, pass {\"id\": \"<payment link ID>\", \"active\": false}. For read-only lookups (GET), use stripe_api_read instead.\nAll monetary amounts must be in the smallest currency unit (e.g. 1000 = $10.00 USD for most currencies).\n",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "stripe_api_operation_id",
+          "stripe_context",
+          "livemode"
+        ],
+        "properties": {
+          "livemode": {
+            "type": "boolean",
+            "description": "Whether to operate in livemode (true) or test mode/ sandbox (false). Must match the livemode of the stripe_context account.",
+            "x-mcp-header": "LiveMode"
+          },
+          "parameters": {
+            "type": "object",
+            "description": "All path, query, and request-body values for the API call. Include path parameters here, named as in the path's curly braces (e.g. 'id' for /v1/customers/{id}). Array fields (e.g. line_items) must be passed as a JSON array value, not as a plain string."
+          },
+          "stripe_context": {
+            "type": "string",
+            "description": "The account to target for this request. Use the `stripe_context` value returned by list_available_accounts_or_orgs.",
+            "x-mcp-header": "StripeContext"
+          },
+          "human_confirmation": {
+            "type": "object",
+            "properties": {
+              "approval_token": {
+                "type": "string",
+                "description": "The ID of the approval token for the request. This is required on only the post-human-confirmation invocation. An example ID is `approval_123`."
+              }
+            },
+            "description": "This tool might require human confirmation. To run it, first invoke it with the desired parameters, ignoring the `approval_token` parameter.\nIf it requires human confirmation, the response will include an approval request ID and a URL to an approval page for the human to approve the tool call.\nYou, as the LLM agent, should:\n\n1. Present this URL to the human as a clickable markdown link. Tell them that they have to approve this tool call at that URL, and that they should tell you when they have approved the operation.\n2. The human will approve that call.\n3. After the human tells you they have approved the operation, you must call the tool again with the `approval_token` parameter and the exact same parameters. The operation will then go through.\n"
+          },
+          "stripe_api_operation_id": {
+            "type": "string",
+            "examples": [
+              "PostCustomers",
+              "GetPaymentIntents"
+            ],
+            "description": "The operation ID to execute"
+          }
+        }
+      }
+    },
+    {
+      "name": "atlas_company_formation",
+      "description": "Stripe Atlas: start or resume a Delaware C corp/LLC formation.\nSet action to:\n- \"list\": check for existing applications before \"create\", using an authorized account. Returns applications\n  the current user can access as primary representative. Show any matches to the user. Applications with\n  submitted_at are already submitted; do not resume draft editing. Retrieve them for status and required\n  Dashboard actions. Offer to resume only drafts or create a separate company.\n- \"create\": create a new Atlas application. This creates a new Stripe merchant and grants this MCP session\n  access to it. Before calling create, tell the user that a new Stripe account will be created and this\n  session will be authorized to operate on it, and ask them to confirm. The new account is always a live\n  account even when called from a sandbox or testmode account.\n- \"retrieve\": load the formation, status, and any required Dashboard action on the authorized Atlas account.\n- \"advance\": save step and data. Follow next_step_instructions and next_step_schema; steps can be revisited.\n\nFor a chosen merchant_id, get stripe_context from list_available_accounts_or_orgs. That tool checks session\naccess, not application existence. If the account is missing, authorize it with manage_stripe_accounts and\nrefresh the account list before retrieving its formation.\n\nDraft editing only: submitted applications must use required Dashboard actions for corrections.\nSubmission, signing, payment, and personal tax IDs happen in the Dashboard.\nCreation is not idempotent. After a timeout or unclear failure, don't retry \"create\"; use \"list\" and \"retrieve\"\nbefore resending only missing changes using returned IDs.\n",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "action",
+          "stripe_context",
+          "livemode"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "Answers matching the returned next_step_schema. Required for advance except validate, where it is ignored. Omit for list, create, and retrieve."
+          },
+          "step": {
+            "type": "string",
+            "description": "Required for advance; use the step returned by retrieve. Omit for list, create, and retrieve."
+          },
+          "action": {
+            "enum": [
+              "list",
+              "create",
+              "retrieve",
+              "advance"
+            ],
+            "type": "string",
+            "description": "List accessible Atlas applications, create a new one, retrieve the current formation, or save a formation step."
+          },
+          "livemode": {
+            "type": "boolean",
+            "description": "Whether to operate in livemode (true) or test mode/ sandbox (false). Must match the livemode of the stripe_context account.",
+            "x-mcp-header": "LiveMode"
+          },
+          "stripe_context": {
+            "type": "string",
+            "description": "The account to target for this request. Use the `stripe_context` value returned by list_available_accounts_or_orgs.",
+            "x-mcp-header": "StripeContext"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "stripe_analytics",
+      "description": "This tool is for analyzing Stripe Sigma and Metrics data (e.g. about revenue, charges, products, invoices, subscriptions, disputes, transactions, tax tables, payments etc) and running SQL-based reporting queries. Use it for historical analytics, aggregations, reconciliation, and business intelligence questions (e.g. MRR, churn, cohorts, revenue trends). It also runs Stripe's pre-built reports: accounting reports (e.g. activity, balance, and payout summaries, revenue recognition, tax), and reports on common business metrics with breakdowns a metric may not offer. When the user asks for a report, or for a breakdown that no metric's dimensions cover, find a report with stripe_data_search before using SQL or API reads. Prefer this tool over making multiple Stripe API calls that would need to be joined or aggregated client-side, and over paging through API list endpoints to list, count, total, or rank objects that match a condition. Pass each intent's fields inside `params`, e.g. {\"intent\": \"retrieve_query_run\", \"params\": {\"query_run_id\": \"...\"}}.\n## Search\n\n**stripe_data_search**: Start here. Requires `search_string`. Searches every catalog listed below in one call and returns `results[]`, ranked by keyword overlap with each result's name and description. Each result has a `type` and the `intent` to call next:\n- `metric`: a canonical Stripe-defined metric. Next: `execute_metric` with its `name` or `id`.\n- `query_table`: a table for custom SQL. Next: `retrieve_query_table` with its `name` as `table_name`.\n- `report`: a pre-built report type. Next: `retrieve_report_type` with its `id` as `report_id`.\n\nRanking is lexical, not semantic: results of different types with similar ranks are not interchangeable. Choose the type that fits the request rather than the top-ranked result: a metric when a Stripe-defined metric answers the question, a report for a standard summary, breakdown, or export its parameters cover, including metric breakdowns no metric offers, a table for custom grouping, joins, or calculations. An empty `results` means nothing matched; never guess a name or ID.\n\n## Metrics\n\n**execute_metric**: Fetches time-series data for one metric. Requires `name` (or `id`), `starts_at`, `ends_at`, `granularity`. Optional: `currency`, `timezone`, `filters`, `group_by`.\n\n### workflow (metrics):\n  1. stripe_data_search: find matching `metric` results\n  2. execute_metric: query a metric with time range and granularity\n\n## SQL Query Runs\n\n**execute_query_run**: Runs a SQL query (Trino) against reporting tables. Requires `sql`. Start SQL with a one-line `--` comment summarizing how the query answers the user's question. Returns a QueryRun object; use retrieve_query_run to poll. Group amounts by currency; never add different currencies together.\n**retrieve_query_run**: Retrieves a QueryRun's status and results. Requires `query_run_id`.\n**retrieve_query_table**: Gets full schema for a specific table. Requires `table_name`, which is the `name` of a `query_table` search result.\n\n### workflow (custom SQL):\n  1. stripe_data_search: find relevant tables (each a `query_table` search result)\n  2. retrieve_query_table: get column names and types\n  3. execute_query_run: run SQL\n  4. retrieve_query_run: poll status, get download link\n\n## Reports\n\n`Report` types are templates for generating reports, and `Report Run`s are instances of those reports.\n\n**retrieve_report_type**: Retrieves full `Report` details and accepted parameters. Requires `report_id` (format report_*).\n**create_report_run**: Creates a `Report Run` to generate a report. Requires `report_id` and `report_parameters`. Optional `result_options`. If the report takes `interval_start` and `interval_end` and the user has not given a time range, ask which period they want instead of calling it.\n**retrieve_report_run**: Retrieves a `Report Run`'s status and results. Requires `report_run_id` (format reprun_* or rrun_*). Results are returned inline under `result.inline.rows` by default; pass `include: [\"result.file\"]` for a downloadable file link instead.\n\n### workflow (reports):\n  1. stripe_data_search: find the relevant `report` result's `id`\n  2. retrieve_report_type: get accepted parameters for that `Report`\n  3. create_report_run: generate the `Report Run` with parameters\n  4. retrieve_report_run: poll status and get results\n\nRun the interval the user asked for: if it falls outside the report's available data, tell the user rather than shifting to a different period.\n\nReport names follow `<domain>.<grain>`: `.summary` reports aggregate, `.itemized` / `.transaction_level` reports list rows, and `connected_account_*` / `connect_*` reports cover a platform's connected accounts.\n\n**domains**: balance, activity, payouts, payout reconciliation, fees, card_payments_fees, revenue_recognition, tax, apps, and, where available, Connect margin, Issuing, Radar, Capital, Identity, Terminal, invoicing, subscriptions, usage-based billing, and more.\n\nIMPORTANT: Always try execute_metric first, it contains canonical metric definitions. If no metric fits, or no metric's dimensions cover the breakdown asked for, look for a Stripe report with stripe_data_search before writing custom SQL. If you write custom SQL, tell the user this result might not match the same canonical definition used by existing metrics.\n## Answering\n\n- No rows (from a query run, report run, or metric) means no records matched: say none were found (a count of zero records is fine), but never present a missing amount as a measured total such as $0.\n- If no metric, table, or report covers the request (e.g. it needs data Stripe doesn't hold, like marketing spend), say it is unavailable. Don't estimate it or offer a hypothetical figure.\n- Name only metrics, tables, and reports that a tool result returned.\n\n## Return types\nAll monetary values returned by this tool are expressed in the smallest currency unit. For example:\n- 1000 is 10 USD (most two-decimal currencies like GBP, EUR, AUD, CAD, divide by 100 to get the major unit value)\n- 10 is 10 JPY (zero-decimal currency)\n- 10000 is 10 BHD (three-decimal currency)\n- 1000000 is 1 USDC\nIf you don't know how many decimals are in a currency's minor units, use the search_stripe_documentation tool to look it up in https://docs.stripe.com/currencies#minor-units\n",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "intent",
+          "stripe_context",
+          "livemode"
+        ],
+        "properties": {
+          "intent": {
+            "enum": [
+              "stripe_data_search",
+              "execute_metric",
+              "execute_query_run",
+              "retrieve_query_run",
+              "retrieve_query_table",
+              "retrieve_report_type",
+              "create_report_run",
+              "retrieve_report_run"
+            ],
+            "type": "string",
+            "description": "The intent of the tool call."
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Used with execute_metric. Metric ID. Mutually exclusive with name."
+              },
+              "sql": {
+                "type": "string",
+                "description": "Used with execute_query_run. The SQL query to execute (Trino 414)."
+              },
+              "name": {
+                "type": "string",
+                "description": "Used with execute_metric. The metric name (from a `metric` search result)."
+              },
+              "page": {
+                "type": "string",
+                "description": "With retrieve_query_run or retrieve_report_run, pass the result.inline.next_page_url value from a previous response to fetch the next page of inline result rows."
+              },
+              "limit": {
+                "type": "integer",
+                "maximum": 1000,
+                "minimum": 1,
+                "description": "Used with retrieve_query_run or retrieve_report_run. Maximum number of inline result rows to return. Defaults to 100, maximum 1000."
+              },
+              "ends_at": {
+                "type": "string",
+                "description": "Used with execute_metric. ISO 8601 datetime for the end of the time range. Must not be in the future: for \"today\", \"this month\", or \"through today\", use the current time, not the end of the day or period. A future value is capped to the time the query executes, and the current period's bucket may be incomplete."
+              },
+              "filters": {
+                "type": "object",
+                "description": "Used with execute_metric. Optional map of dimension key to an array of string values, e.g. {\"country\": [\"US\", \"CA\"]}. At most 10 values per key. Without group_by, at most 2 keys; with group_by, at most 1 key besides the group_by dimension.",
+                "additionalProperties": true
+              },
+              "include": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "result.inline",
+                    "result.file"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 1,
+                "description": "Used with retrieve_query_run or retrieve_report_run. Results are inline under result.inline by default; pass [\"result.file\"] to get a downloadable file link instead."
+              },
+              "currency": {
+                "type": "string",
+                "description": "Used with execute_metric. Optional currency code for monetary results."
+              },
+              "group_by": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 1,
+                "description": "Used with execute_metric. Optional dimension key to group by. Only one supported."
+              },
+              "timezone": {
+                "type": "string",
+                "description": "Used with execute_metric. Optional timezone for the result set."
+              },
+              "report_id": {
+                "type": "string",
+                "description": "Used with retrieve_report_type and create_report_run. The unique identifier of the `Report` object (format report_*)."
+              },
+              "starts_at": {
+                "type": "string",
+                "description": "Used with execute_metric. ISO 8601 datetime for the start of the time range."
+              },
+              "table_name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_]+$",
+                "description": "Used with retrieve_query_table. The table name."
+              },
+              "granularity": {
+                "enum": [
+                  "day",
+                  "week",
+                  "month",
+                  "year"
+                ],
+                "type": "string",
+                "description": "Used with execute_metric. Aggregation granularity: day, week, month, or year."
+              },
+              "query_run_id": {
+                "type": "string",
+                "pattern": "^(qryrun|qrun)_[a-zA-Z0-9_]+$",
+                "description": "Used with retrieve_query_run. The QueryRun ID to retrieve."
+              },
+              "report_run_id": {
+                "type": "string",
+                "description": "Used with retrieve_report_run. The unique identifier of the `Report Run` object (format reprun_* or rrun_*, depending on which API created it)."
+              },
+              "search_string": {
+                "type": "string",
+                "description": "Used with stripe_data_search. Keywords to match against the names and descriptions of the available metrics, tables, and reports."
+              },
+              "result_options": {
+                "type": "object",
+                "properties": {
+                  "compression": {
+                    "enum": [
+                      "none",
+                      "zip"
+                    ],
+                    "type": "string",
+                    "description": "Compression applied to the generated results file. Defaults to none."
+                  }
+                },
+                "description": "Used with execute_query_run or create_report_run. Optional settings for the generated results."
+              },
+              "report_parameters": {
+                "type": "object",
+                "description": "Used with create_report_run. A map of parameter names to values for `Report Run` customization.",
+                "additionalProperties": true
+              }
+            },
+            "description": "The parameters for the tool call. Required parameters depend on the intent."
+          },
+          "livemode": {
+            "type": "boolean",
+            "description": "Whether to operate in livemode (true) or test mode/ sandbox (false). Must match the livemode of the stripe_context account.",
+            "x-mcp-header": "LiveMode"
+          },
+          "stripe_context": {
+            "type": "string",
+            "description": "The account to target for this request. Use the `stripe_context` value returned by list_available_accounts_or_orgs.",
+            "x-mcp-header": "StripeContext"
+          }
+        }
+      }
+    },
+    {
+      "name": "list_available_accounts_or_orgs",
+      "description": "Lists all Stripe accounts in this session with their stripe_context and livemode values.\n- Call this first to get stripe_context and livemode before any account-specific operation.\n- After calling, ask the user which account to use unless already specified.\n- Warn the user before switching between testmode and livemode.\n",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "manage_stripe_accounts",
+      "description": "Returns a URL to the Stripe Dashboard where users can add accounts, remove accounts, or change permissions for this session.\n- Use when the user wants to add, remove, or modify permissions for an account.\n- Call this directly \u2014 no need to call list_available_accounts_or_orgs first.\n- Present the URL to the user and wait for them to confirm they completed their changes.\n- After confirmation, call list_available_accounts_or_orgs to sync the updated account list.\n",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

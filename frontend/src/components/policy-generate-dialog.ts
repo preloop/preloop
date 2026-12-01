@@ -1,7 +1,16 @@
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { fetchWithAuth, generatePolicy, generatePolicyFromAudit } from '../api';
+import {
+  fetchWithAuth,
+  generatePolicy,
+  generatePolicyFromAudit,
+  PolicyReferenceError,
+  type PolicyReferenceProblem,
+  type PolicyExampleCheck,
+  type PolicyToolChange,
+} from '../api';
+import { showToast } from './confirm-dialog';
 import {
   unifiedYamlDiff,
   yamlDocumentsEqual,
@@ -25,6 +34,10 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 export class PolicyGenerateDialog extends LitElement {
   @property({ type: Boolean }) open = false;
   @property({ type: String }) currentYaml = '';
+  /** MCP server the request starts from (a server's "Describe a rule"). */
+  @property({ type: String }) scopeServer = '';
+  /** Tool the request starts from, the name agents see. Needs scopeServer. */
+  @property({ type: String }) scopeTool = '';
 
   @state() private _prompt = '';
   @state() private _includeContext = true;
@@ -38,6 +51,16 @@ export class PolicyGenerateDialog extends LitElement {
   @state() private _activeTab = 'prompt';
   @state() private _startDate = '';
   @state() private _endDate = '';
+  @state() private _changes: PolicyToolChange[] = [];
+  @state() private _problems: PolicyReferenceProblem[] = [];
+  @state() private _saving = false;
+  @state() private _checks: PolicyExampleCheck[] = [];
+  @state() private _already: string[] | null = null;
+  @state() private _unchangedElsewhere = false;
+  /** Seconds since the request was sent, for the progress steps. */
+  @state() private _elapsed = 0;
+  private _timer: ReturnType<typeof setInterval> | null = null;
+  private _abort: AbortController | null = null;
 
   static styles = [
     consoleDialogStyles,
@@ -150,6 +173,74 @@ export class PolicyGenerateDialog extends LitElement {
         color: var(--sl-color-neutral-600);
       }
 
+      .progress-steps {
+        margin: 0;
+        padding-left: 1.25rem;
+        font-size: var(--sl-font-size-small);
+        line-height: 1.7;
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+      }
+      .progress-steps li.done {
+        text-decoration: line-through;
+      }
+      .progress-steps li.now {
+        color: var(--sl-color-neutral-900);
+        font-weight: 500;
+      }
+      .elapsed {
+        font-size: var(--sl-font-size-x-small);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+      }
+      .checks {
+        margin-top: 0.75rem;
+      }
+      .checks-title {
+        font-size: var(--sl-font-size-small);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+      }
+      .checks ul {
+        list-style: none;
+        margin: 0.25rem 0 0;
+        padding: 0;
+      }
+      .checks li {
+        display: flex;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.2rem 0;
+        font-size: var(--sl-font-size-small);
+      }
+      .check-outcome {
+        border-radius: var(--sl-border-radius-pill);
+        padding: 0 0.5rem;
+        font-size: var(--sl-font-size-x-small);
+        font-weight: 500;
+      }
+      .check-outcome.allow {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-600) 16%,
+          transparent
+        );
+        color: var(--sl-color-success-800);
+      }
+      .check-outcome.require_approval {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-warning-600) 16%,
+          transparent
+        );
+        color: var(--sl-color-warning-800);
+      }
+      .check-outcome.deny {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-danger-600) 16%,
+          transparent
+        );
+        color: var(--sl-color-danger-800);
+      }
+
       .loading-container sl-spinner {
         font-size: 2rem;
         --track-width: 3px;
@@ -164,22 +255,105 @@ export class PolicyGenerateDialog extends LitElement {
         gap: 0.75rem;
         justify-content: flex-end;
       }
+
+      .scope-line {
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        margin: 0 0 0.75rem;
+      }
+
+      .scope-line code,
+      .plain code,
+      .rule-line code {
+        font-family: var(--sl-font-mono);
+        font-size: 0.8125rem;
+      }
+
+      .result {
+        margin-top: 1rem;
+      }
+
+      .result h4 {
+        margin: 0 0 0.5rem;
+        font-size: var(--console-text-card-title, 15px);
+        font-weight: 600;
+        color: var(--sl-color-neutral-900);
+      }
+
+      .plain {
+        margin: 0;
+        padding-left: 1.25rem;
+        font-size: var(--console-text-body, 14px);
+        line-height: 1.5;
+        color: var(--sl-color-neutral-900);
+      }
+
+      .plain li + li {
+        margin-top: 0.25rem;
+      }
+
+      .unchanged {
+        margin: 0.5rem 0 0;
+        font-size: var(--console-text-body, 14px);
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+      }
+
+      .rule-lines {
+        margin: 1rem 0 0;
+        padding: 0;
+        list-style: none;
+        border-top: 1px solid
+          var(--console-hairline, var(--sl-color-neutral-200));
+      }
+
+      .rule-line {
+        padding: 0.5rem 0;
+        border-bottom: 1px solid
+          var(--console-hairline, var(--sl-color-neutral-200));
+        font-size: var(--console-text-meta, 13px);
+        color: var(--sl-color-neutral-800);
+        overflow-wrap: anywhere;
+      }
+
+      .rule-line .label {
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        margin-right: 0.25rem;
+      }
+
+      .problems {
+        margin: 0.5rem 0 0;
+        padding-left: 1.25rem;
+      }
+
+      sl-details.yaml-changes {
+        margin-top: 1rem;
+      }
     `,
   ];
 
   render() {
     return html`
       <sl-dialog
-        label="Describe a change"
+        label=${this.scopeServer ? 'Describe a rule' : 'Describe a change'}
         ?open=${this.open}
         @sl-request-close=${this._handleClose}
         @sl-after-hide=${this._handleAfterHide}
       >
         <p class="description">
-          Describe the policy you want, or the edits to the current policy. The
-          account default model proposes YAML. Review the diff, then Save.
-          Nothing is applied until you Save.
+          Say what should happen in your own words, for example "refunds on
+          Stripe need approval". You will see what the rule does before anything
+          is saved.
         </p>
+        ${
+          this.scopeServer
+            ? html`<p class="scope-line" data-testid="generate-scope">
+                For
+                ${
+                  this.scopeTool ? html`<code>${this.scopeTool}</code> on ` : ''
+                }<code>${this.scopeServer}</code>
+              </p>`
+            : ''
+        }
 
         <sl-tab-group @sl-tab-show=${this._handleTabChange}>
           <sl-tab
@@ -200,9 +374,9 @@ export class PolicyGenerateDialog extends LitElement {
           <sl-tab-panel name="prompt">
             <div class="form-group">
               <sl-textarea
-                label="Describe your policy"
-                placeholder="e.g. Require approval for any payment over $500. Deny all file deletion tools. Allow read-only tools without approval."
-                rows="5"
+                label="What should happen?"
+                placeholder="e.g. Refunds on Stripe need approval. Block deleting files. Reads run without approval."
+                rows="4"
                 .value=${this._prompt}
                 @sl-input=${(e: Event) =>
                   (this._prompt = (e.target as HTMLTextAreaElement).value)}
@@ -216,7 +390,7 @@ export class PolicyGenerateDialog extends LitElement {
                   (this._includeContext = (e.target as any).checked)}
                 ?disabled=${this._loading}
               >
-                Include current config as context
+                Keep my current rules in mind
               </sl-switch>
             </div>
           </sl-tab-panel>
@@ -247,22 +421,32 @@ export class PolicyGenerateDialog extends LitElement {
           </sl-tab-panel>
         </sl-tab-group>
 
-        ${
-          this._loading
-            ? html`
-                <div class="loading-container">
-                  <sl-spinner></sl-spinner>
-                  <span>Generating policy…</span>
-                </div>
-              `
-            : ''
-        }
+        ${this._loading ? this._renderProgress() : ''}
         ${
           this._error
             ? html`
-                <sl-alert variant="danger" open>
+                <sl-alert variant="danger" open data-testid="generate-error">
                   <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
                   ${this._error}
+                  ${
+                    this._problems.length
+                      ? html`<ul
+                            class="problems"
+                            data-testid="generate-problems"
+                          >
+                            ${this._problems.map((p) => html`<li>${p.message}</li>`)}
+                          </ul>
+                          <div>
+                            ${
+                              this._problems.every(
+                                (p) => p.kind === 'not_expressible'
+                              )
+                                ? 'A rule can only check what a call sends: the tool and its arguments.'
+                                : 'Try again and name the server and what the call does, for example "refunds on Stripe need approval".'
+                            }
+                          </div>`
+                      : ''
+                  }
                   ${
                     this._isMissingModelError
                       ? html`
@@ -308,32 +492,42 @@ export class PolicyGenerateDialog extends LitElement {
             : ''
         }
         ${
+          this._already
+            ? html`
+                <section class="result" data-testid="generate-already">
+                  <h4>This is already the case</h4>
+                  <ul class="plain">
+                    ${this._already.map((s) => html`<li>${s}</li>`)}
+                  </ul>
+                  <p class="unchanged">Nothing to save.</p>
+                </section>
+              `
+            : ''
+        }
+        ${
           this._generatedYaml && !this._unchanged
             ? html`
-                <div class="yaml-header">
-                  <h4>YAML diff vs current policy</h4>
-                  <div class="yaml-actions">
-                    <sl-copy-button
-                      .value=${this._generatedYaml}
-                    ></sl-copy-button>
-                    <sl-button size="small" @click=${this._downloadYaml}>
-                      <sl-icon slot="prefix" name="download"></sl-icon>
-                      Download
-                    </sl-button>
+                <section class="result" data-testid="generate-result">
+                  <h4>What this will do</h4>
+                  ${this._renderPlainWords()} ${this._renderChecks()}
+                </section>
+                <sl-details class="yaml-changes">
+                  <span slot="summary">Exact rule and YAML</span>
+                  ${this._renderExactRules()}
+                  <div class="yaml-header">
+                    <span class="scope-line">${this._diffSummary}</span>
+                    <div class="yaml-actions">
+                      <sl-copy-button
+                        .value=${this._generatedYaml}
+                      ></sl-copy-button>
+                      <sl-button size="small" @click=${this._downloadYaml}>
+                        <sl-icon slot="prefix" name="download"></sl-icon>
+                        Download
+                      </sl-button>
+                    </div>
                   </div>
-                </div>
-                ${
-                  this._diffSummary
-                    ? html`<p class="description">${this._diffSummary}</p>`
-                    : ''
-                }
-                <div class="yaml-diff">
-                  <pre>${this._unifiedDiff}</pre>
-                </div>
-                <sl-details>
-                  <span slot="summary">Full generated YAML</span>
-                  <div class="yaml-preview">
-                    <pre>${this._generatedYaml}</pre>
+                  <div class="yaml-diff">
+                    <pre>${this._unifiedDiff}</pre>
                   </div>
                 </sl-details>
               `
@@ -351,13 +545,15 @@ export class PolicyGenerateDialog extends LitElement {
                     variant="primary"
                     @click=${this._applyPolicy}
                     ?disabled=${this._unchanged}
-                    ?loading=${this._loading}
+                    ?loading=${this._loading || this._saving}
                   >
                     Save
                   </sl-button>
                 `
               : html`
-                  <sl-button variant="default" @click=${this._handleClose}
+                  <sl-button
+                    variant="default"
+                    @click=${this._loading ? this._cancelGenerate : this._handleClose}
                     >Cancel</sl-button
                   >
                   <sl-button
@@ -369,12 +565,139 @@ export class PolicyGenerateDialog extends LitElement {
                     }
                   >
                     <sl-icon slot="prefix" name="magic"></sl-icon>
-                    Generate
+                    Suggest a rule
                   </sl-button>
                 `
           }
         </div>
       </sl-dialog>
+    `;
+  }
+
+  /** The proposal in plain words, then "Everything else: unchanged." */
+  private _renderPlainWords() {
+    const sentences = this._changes.flatMap((change) => change.sentences);
+    if (sentences.length === 0) {
+      return html`<p class="unchanged" data-testid="generate-plain">
+        ${this._diffSummary || 'Changes to your policy settings.'} Open Exact
+        rule and YAML for the details.
+      </p>`;
+    }
+    return html`
+      <ul class="plain" data-testid="generate-plain">
+        ${sentences.map((sentence) => html`<li>${sentence}</li>`)}
+      </ul>
+      ${
+        this._unchangedElsewhere
+          ? html`<p class="unchanged" data-testid="generate-unchanged">
+              Everything else: unchanged.
+            </p>`
+          : ''
+      }
+    `;
+  }
+
+  /** Example calls the server ran through the evaluator before showing this. */
+  private _renderChecks() {
+    if (this._checks.length === 0) return '';
+    return html`
+      <div class="checks" data-testid="generate-checks">
+        <span class="checks-title">Checked against</span>
+        <ul>
+          ${this._checks.map(
+            (check) =>
+              html`<li>
+                <span>${check.label}</span>
+                <span class="check-outcome ${check.outcome}"
+                  >${check.outcome_text}</span
+                >
+              </li>`
+          )}
+        </ul>
+      </div>
+    `;
+  }
+
+  /** Steps of the request, so a wait for the model does not look stuck. */
+  private _renderProgress() {
+    const where = this.scopeServer ? `${this.scopeServer}'s` : 'your';
+    const steps = [
+      { after: 0, text: `Reading ${where} tools and current rules` },
+      { after: 1, text: 'Writing the rule' },
+      { after: 4, text: 'Checking it against example calls' },
+    ];
+    const current = steps.filter((s) => this._elapsed >= s.after).length - 1;
+    return html`
+      <div class="loading-container" data-testid="generate-progress">
+        <sl-spinner></sl-spinner>
+        <ol class="progress-steps">
+          ${steps.map(
+            (step, index) =>
+              html`<li
+                class=${index < current ? 'done' : index === current ? 'now' : ''}
+              >
+                ${step.text}
+              </li>`
+          )}
+        </ol>
+        <span class="elapsed">${this._elapsed} s</span>
+      </div>
+    `;
+  }
+
+  private _startProgress() {
+    this._elapsed = 0;
+    this._stopProgress();
+    this._timer = setInterval(() => (this._elapsed += 1), 1000);
+  }
+
+  private _stopProgress() {
+    if (this._timer) clearInterval(this._timer);
+    this._timer = null;
+  }
+
+  private _cancelGenerate() {
+    this._abort?.abort();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this._stopProgress();
+    this._abort?.abort();
+  }
+
+  /** The exact rules a person can check against the tool's arguments. */
+  private _renderExactRules() {
+    const rules = this._changes.flatMap((change) =>
+      change.rules.filter((rule) => rule.new).map((rule) => ({ change, rule }))
+    );
+    if (rules.length === 0) return '';
+    const actionLabel: Record<string, string> = {
+      require_approval: 'Ask for approval',
+      deny: 'Block',
+      allow: 'Allow',
+    };
+    return html`
+      <ul class="rule-lines" data-testid="generate-rules">
+        ${rules.map(
+          ({ change, rule }) =>
+            html`<li class="rule-line">
+              <div>
+                <span class="label">Tool</span><code>${change.tool}</code>
+                <span class="label">on</span>${change.server_label}
+              </div>
+              <div>
+                <span class="label">When</span><code>${rule.expression}</code>
+              </div>
+              <div>
+                <span class="label">Then</span
+                >${actionLabel[rule.action] || rule.action}${
+                  rule.approval_workflow ? ` (${rule.approval_workflow})` : ''
+                }
+              </div>
+            </li>`
+        )}
+      </ul>
     `;
   }
 
@@ -428,6 +751,13 @@ export class PolicyGenerateDialog extends LitElement {
     this._unchanged = false;
     this._diffSummary = '';
     this._warnings = [];
+    this._changes = [];
+    this._problems = [];
+    this._checks = [];
+    this._already = null;
+    this._unchangedElsewhere = false;
+    this._abort = new AbortController();
+    this._startProgress();
 
     try {
       let result;
@@ -435,16 +765,29 @@ export class PolicyGenerateDialog extends LitElement {
         result = await generatePolicyFromAudit({
           startDate: this._startDate || undefined,
           endDate: this._endDate || undefined,
+          signal: this._abort.signal,
         });
       } else {
         result = await generatePolicy({
           prompt: this._prompt,
           includeCurrentConfig: this._includeContext,
+          scopeMcpServerName: this.scopeServer || undefined,
+          scopeToolName: this.scopeTool || undefined,
+          signal: this._abort.signal,
         });
       }
 
-      this._generatedYaml = result.yaml;
       this._warnings = result.warnings || [];
+      this._checks = result.checks || [];
+      this._unchangedElsewhere = Boolean(result.unchanged_elsewhere);
+      if (result.already) {
+        // The server compared the proposal with the current rules: nothing
+        // changes, so there is nothing to save.
+        this._already = result.already;
+        return;
+      }
+      this._generatedYaml = result.yaml;
+      this._changes = result.changes || [];
       const current = await this._loadCurrentYaml();
       this._unchanged = yamlDocumentsEqual(current, result.yaml);
       this._unifiedDiff = this._unchanged
@@ -454,9 +797,15 @@ export class PolicyGenerateDialog extends LitElement {
         ? ''
         : await this._loadDiffSummary(result.yaml);
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       this._error = err.message || 'Generation failed';
+      if (err instanceof PolicyReferenceError) {
+        this._problems = err.problems;
+      }
     } finally {
       this._loading = false;
+      this._stopProgress();
+      this._abort = null;
     }
   }
 
@@ -472,17 +821,57 @@ export class PolicyGenerateDialog extends LitElement {
     URL.revokeObjectURL(url);
   }
 
-  private _applyPolicy() {
-    this.dispatchEvent(
-      new CustomEvent('policy-apply', {
-        detail: { yaml: this._generatedYaml },
-        bubbles: true,
-        composed: true,
-      })
-    );
+  /**
+   * Save applies the proposal in one step and tells the page to reload.
+   * The plain-words summary above is the review; there is no second diff.
+   */
+  private async _applyPolicy() {
+    if (!this._generatedYaml || this._saving) return;
+    this._saving = true;
+    this._error = '';
+    try {
+      const formData = new FormData();
+      formData.append(
+        'file',
+        new File([this._generatedYaml], 'generated.yaml', {
+          type: 'application/x-yaml',
+        })
+      );
+      const response = await fetchWithAuth(
+        REST_API_PREFIX + '/policies/upload',
+        { method: 'POST', body: formData }
+      );
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const detail = data?.detail;
+        throw new Error(
+          (typeof detail === 'string' ? detail : detail?.message) ||
+            'The rule could not be saved.'
+        );
+      }
+      const yaml = this._generatedYaml;
+      showToast('Rule saved. It applies to the next call.', 'success');
+      this.dispatchEvent(
+        new CustomEvent('policy-saved', {
+          detail: { yaml },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      this._handleClose();
+    } catch (err: any) {
+      this._error = err.message || 'The rule could not be saved.';
+    } finally {
+      this._saving = false;
+    }
   }
 
   private _discard() {
+    this._changes = [];
+    this._checks = [];
+    this._already = null;
+    this._unchangedElsewhere = false;
+    this._problems = [];
     this._generatedYaml = '';
     this._unifiedDiff = '';
     this._unchanged = false;
@@ -492,6 +881,7 @@ export class PolicyGenerateDialog extends LitElement {
   }
 
   private _handleClose() {
+    this._abort?.abort();
     this.open = false;
     this._resetGenerateState();
     this.dispatchEvent(new CustomEvent('closed'));
@@ -506,6 +896,12 @@ export class PolicyGenerateDialog extends LitElement {
   }
 
   private _resetGenerateState() {
+    this._changes = [];
+    this._checks = [];
+    this._already = null;
+    this._unchangedElsewhere = false;
+    this._problems = [];
+    this._saving = false;
     this._prompt = '';
     this._generatedYaml = '';
     this._unifiedDiff = '';

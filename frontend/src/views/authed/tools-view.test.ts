@@ -1,4 +1,8 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import {
+  pendingStarterRules,
+  savePendingStarterRules,
+} from '../../utils/pending-starter-rules';
 import type { LitElement } from 'lit';
 import sinon from 'sinon';
 
@@ -217,6 +221,82 @@ describe('ToolsView (approvals + conditions)', () => {
     localStorage.clear();
     window.history.replaceState({}, '', window.location.pathname);
     invalidateApiCaches();
+  });
+
+  const starterResult = (
+    id: string,
+    status: 'created' | 'exists' | 'missing_tool'
+  ) => ({
+    id,
+    label: `Label ${id}`,
+    tool: 'stripe_api_write',
+    action: 'require_approval',
+    status,
+    summary: `Sentence for ${id}.`,
+  });
+
+  it('keeps the starter-rule notice until dismissed and holds back missing rules', async () => {
+    sessionStorage.clear();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const done = (el as any)._reportStarterRules('srv-1', [
+      starterResult('refunds', 'created'),
+      starterResult('live', 'missing_tool'),
+    ]);
+    await el.updateComplete;
+    expect(done).to.equal(false);
+    const notice = el.shadowRoot!.querySelector(
+      '[data-testid="starter-notice"]'
+    )!;
+    expect(notice.textContent).to.contain('Starter rules created.');
+    expect(notice.textContent).to.contain('Sentence for refunds.');
+    expect(notice.textContent).to.contain('Waiting for the server');
+    expect(notice.textContent).to.contain('Label live');
+    expect(pendingStarterRules()).to.deep.equal({ 'srv-1': ['live'] });
+
+    notice.dispatchEvent(new CustomEvent('sl-after-hide'));
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="starter-notice"]')
+    ).to.equal(null);
+  });
+
+  it('forgets pending starter rules once all are saved', async () => {
+    sessionStorage.clear();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    savePendingStarterRules('srv-2', ['refunds']);
+    const done = (el as any)._reportStarterRules('srv-2', [
+      starterResult('refunds', 'created'),
+    ]);
+    expect(done).to.equal(true);
+    expect(pendingStarterRules()).to.deep.equal({});
+  });
+
+  it('waits quietly when no pending starter rule can be saved yet', async () => {
+    sessionStorage.clear();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    savePendingStarterRules('srv-3', ['refunds']);
+    (el as any).mcpServers = [
+      { id: 'srv-3', auth_type: 'bearer', connection_state: 'connected' },
+    ];
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/starter-rules')) {
+        return new Response(
+          JSON.stringify({
+            results: [starterResult('refunds', 'missing_tool')],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+    const applied = await (el as any)._applyPendingStarterRules();
+    await el.updateComplete;
+    expect(applied.size).to.equal(0);
+    expect(pendingStarterRules()).to.deep.equal({ 'srv-3': ['refunds'] });
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="starter-notice"]')
+    ).to.equal(null);
   });
 
   it('opens the workflow editor from an approval readiness fix link', async () => {

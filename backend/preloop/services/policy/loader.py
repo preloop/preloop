@@ -2038,7 +2038,9 @@ def export_current_policy(
         if config.access_rules:
             sorted_rules = sorted(config.access_rules, key=lambda r: r.priority)
             for rule in sorted_rules:
-                if rule.is_enabled and rule.condition_expression:
+                # A rule without a condition matches every call. Export it
+                # as ``true`` so applying the export does not delete it.
+                if rule.is_enabled:
                     # Map action string to ConditionAction enum
                     action_map = {
                         "allow": ConditionAction.ALLOW,
@@ -2051,7 +2053,7 @@ def export_current_policy(
                     conditions.append(
                         _export_item(
                             ToolCondition,
-                            expression=rule.condition_expression,
+                            expression=rule.condition_expression or "true",
                             action=action,
                             description=rule.description,
                         )

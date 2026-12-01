@@ -1,7 +1,7 @@
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { fetchWithAuth } from '../api';
+import { fetchWithAuth, getUserProfile } from '../api';
 
 interface VersionStatus {
   version: string;
@@ -99,10 +99,22 @@ export class UpdateBanner extends LitElement {
       return;
     }
     try {
+      // The update status is for instance admins only. Asking as anyone else
+      // got a 403 on every load, so do not ask.
+      const user = await getUserProfile().catch(() => null);
+      const afterProfile = localStorage.getItem('accessToken');
+      if (!afterProfile || versionCheckIdentity(afterProfile) !== identity)
+        return;
+      if (!user?.is_superuser) {
+        this._status = null;
+        return;
+      }
       const response = await fetchWithAuth(REST_API_PREFIX + '/version/status');
       const current = localStorage.getItem('accessToken');
       if (!current || versionCheckIdentity(current) !== identity) return;
       if (!response.ok) {
+        // Older backends (404) simply get no banner. A 403 is remembered so
+        // the same session does not ask again on every page load.
         if (response.status === 403) deniedIdentity = identity;
         this._status = null;
         return;
@@ -135,7 +147,7 @@ export class UpdateBanner extends LitElement {
     return html`
       <div class="banner" role="status">
         <span>
-          Preloop ${status.latest_version} is available — you are running
+          Preloop ${status.latest_version} is available. You are running
           ${status.version}.
         </span>
         <a href=${url} target="_blank" rel="noopener">View upgrade guide</a>

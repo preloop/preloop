@@ -24,6 +24,9 @@ export interface AccessRuleSummary {
 @customElement('governance-rule-set-editor')
 export class GovernanceRuleSetEditor extends LitElement {
   @property({ type: String }) toolName = '';
+  /** MCP server name and id for an MCP tool; empty for built-in tools. */
+  @property({ type: String }) serverName = '';
+  @property({ type: String }) serverId = '';
   @property({ type: Boolean }) readOnly = false;
   @property({ type: Object }) toolSchema: Record<string, unknown> | null = null;
   @property({ type: Array }) rules: AccessRuleSummary[] = [];
@@ -488,12 +491,37 @@ export class GovernanceRuleSetEditor extends LitElement {
           <sl-icon slot="prefix" name="plus-lg"></sl-icon>
           ${this.addButtonLabel}
         </sl-button>
+        ${
+          this.serverName && !this.readOnly
+            ? html`<sl-button
+                size="small"
+                variant="text"
+                data-testid="describe-tool-rule"
+                @click=${() =>
+                  this.dispatchEvent(
+                    new CustomEvent('describe-rule', {
+                      detail: {
+                        serverName: this.serverName,
+                        toolName: this.toolName,
+                      },
+                      bubbles: true,
+                      composed: true,
+                    })
+                  )}
+              >
+                <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
+                Describe a rule
+              </sl-button>`
+            : ''
+        }
       </div>
 
       <tool-rule-editor
         ?open=${this._showRuleEditor}
         .rule=${this._editingRule}
         .toolName=${this.toolName}
+        .serverName=${this.serverName}
+        .serverId=${this.serverId}
         .workflows=${this.workflows}
         .features=${this.features}
         .toolSchema=${this.toolSchema}

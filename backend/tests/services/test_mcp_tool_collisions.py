@@ -336,6 +336,19 @@ def test_invalid_prefixes_are_rejected(prefix):
         collisions.validate_tool_prefix(prefix)
 
 
+@pytest.mark.parametrize(
+    ("typed", "stored"), [("stripe_", "stripe"), ("pay__", "pay"), ("___", None)]
+)
+def test_trailing_separator_is_dropped(typed, stored):
+    """The separator is added for the user, so "stripe_" never doubles it."""
+    assert collisions.validate_tool_prefix(typed) == stored
+    assert MCPServerCreate(name="n", url="http://u", tool_prefix=typed).tool_prefix == (
+        stored
+    )
+    if stored:
+        assert collisions.exposed_tool_name(stored, "refund") == f"{stored}_refund"
+
+
 def test_empty_prefix_clears():
     assert MCPServerUpdate(tool_prefix="").tool_prefix is None
     assert MCPServerUpdate(tool_prefix=None).tool_prefix is None
