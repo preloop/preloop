@@ -6,6 +6,7 @@
     "clawhub": "0.23.3"
   },
   "overrides": {
+    "tar": "8.0.4",
     "undici": "7.30.1"
   }
 }
