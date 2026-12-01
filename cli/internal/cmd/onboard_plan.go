@@ -73,7 +73,8 @@ type onboardSelection struct {
 	// Model is the managed model alias for every agent (--model).
 	Model string
 	// ModelRouting is false under --no-model-routing: MCP only.
-	ModelRouting bool
+	ModelRouting       bool
+	AllowModelFallback bool
 	// PromptGoal asks what to set up before checking any model login.
 	PromptGoal       bool
 	ImportMCPServers bool

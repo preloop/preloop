@@ -950,3 +950,63 @@ func TestSpendFallbackKeepsOtherAgentsOnSpend(t *testing.T) {
 		t.Fatal("receipt did not identify each agent's actual level")
 	}
 }
+
+func TestReviewKeepsSpendFallbackWhenReselectingSpend(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "e\n\n\ny\nn\ne\n\n3\nn\ny\n", false)
+	basePlan := fake.run.planAgent
+	fake.run.planAgent = func(a AgentConfig, o managedEnrollmentOptions) (*enrollmentPlanState, error) {
+		state, err := basePlan(a, o)
+		state.mcp.ManagedModelAlias = ""
+		return state, err
+	}
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	if fake.appliedOpts["Claude Code"].Level != "native" {
+		t.Fatal("re-selecting spend cleared the accepted fallback")
+	}
+}
+
+func TestReviewKeepsExplicitApprovalRemovalAtSameLevel(t *testing.T) {
+	sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, "--level", "spend", "--approvals=false"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeOnboardRun(t, threeAgents()[:1], sel, "e\n\n3\nn\ny\n", false)
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	opts := fake.appliedOpts["Claude Code"]
+	if opts.Approvals || !opts.RemoveApprovals || opts.NoModelRouting {
+		t.Fatal("re-selecting spend cleared explicit hook removal")
+	}
+}
+
+func TestUnattendedOptInToModelFallback(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, "--level", "spend", "--allow-model-fallback"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agents := threeAgents()[:2]
+		if named {
+			agents = agents[:1]
+		}
+		fake := newFakeOnboardRun(t, agents, sel, "", true)
+		basePlan := fake.run.planAgent
+		fake.run.single = named
+		fake.run.namedSelection = named
+		fake.run.planAgent = func(a AgentConfig, o managedEnrollmentOptions) (*enrollmentPlanState, error) {
+			if a.Name == "Claude Code" && !o.NoModelRouting {
+				return nil, modelLoginError{errors.New("unusable model login")}
+			}
+			return basePlan(a, o)
+		}
+		if err := fake.run.execute(); err != nil {
+			t.Fatal(err)
+		}
+		if fake.appliedOpts["Claude Code"].Level != "native" || !named && fake.appliedOpts["Codex CLI"].Level != "spend" {
+			t.Fatal("unexpected levels in unattended setup")
+		}
+	}
+}

@@ -390,6 +390,21 @@ func extensionReportFullText() string {
 	return strings.Join(lines, "\n")
 }
 
+func (r *onboardRun) modelLoginUnavailable(agent AgentConfig, opts managedEnrollmentOptions, state *enrollmentPlanState, err error) bool {
+	if err != nil {
+		var loginErr modelLoginError
+		return errors.As(err, &loginErr)
+	}
+	if state.blocked != nil {
+		return false
+	}
+	if state.mcp.ManagedModelAlias == "" {
+		return true
+	}
+	return !r.namedSelection && opts.PreferredModel == "" && resolvedAgentAuthState(agent) != agentAuthStateReady &&
+		(state.upstream == nil || state.upstream.BuiltInModel != nil || !state.upstream.CanRouteThroughGateway())
+}
+
 // plan works out the plan for every selected agent and the run-level rows.
 // It reads local files and the server and writes nothing.
 func (r *onboardRun) plan() onboardPlan {
@@ -421,10 +436,15 @@ func (r *onboardRun) plan() onboardPlan {
 		}
 		state, err := r.planAgent(agent, opts)
 
-		var loginErr modelLoginError
-		if errors.As(err, &loginErr) {
-			plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: "Model login unavailable for setup", fallbackID: onboardAgentID(agent), loginErr: loginErr})
-			continue
+		if !opts.NoModelRouting && r.modelLoginUnavailable(agent, opts, state, err) {
+			id := onboardAgentID(agent)
+			if !r.sel.AllowModelFallback {
+				plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: "Model login unavailable for setup", fallbackID: id, loginErr: err})
+				continue
+			}
+			r.sel.includeWithoutModel(id)
+			agent.AuthState = string(agentAuthStateUnknown)
+			state, err = r.planAgent(agent, r.optionsFor(agent))
 		}
 		if err != nil {
 			plan.Agents = append(plan.Agents, agentPlan{
@@ -433,12 +453,6 @@ func (r *onboardRun) plan() onboardPlan {
 				Blocked:     onboardingPlanReason(err),
 				planErr:     err,
 			})
-			continue
-		}
-		if !opts.NoModelRouting && state.blocked == nil && (state.mcp.ManagedModelAlias == "" ||
-			!r.namedSelection && opts.PreferredModel == "" && resolvedAgentAuthState(agent) != agentAuthStateReady &&
-				(state.upstream == nil || state.upstream.BuiltInModel != nil || !state.upstream.CanRouteThroughGateway())) {
-			plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: "Model login unavailable for setup", fallbackID: onboardAgentID(agent)})
 			continue
 		}
 		described := describeEnrollmentPlan(state)
@@ -661,12 +675,22 @@ func (s *onboardSelection) setLevel(level string) bool {
 	if level != "tools" && level != "native" && level != "spend" {
 		return false
 	}
+	if s.Approvals != nil && level == s.level() {
+		return true
+	}
 	approvals := level != "tools"
 	s.Approvals = &approvals
 	s.withoutModel = nil
 	s.RemoveApprovals = false
 	s.ModelRouting = level == "spend"
 	return true
+}
+
+func (s *onboardSelection) includeWithoutModel(id string) {
+	if s.withoutModel == nil {
+		s.withoutModel = map[string]bool{}
+	}
+	s.withoutModel[id] = true
 }
 
 func (s onboardSelection) level() string {
@@ -1303,10 +1327,14 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 		}
 	}
 
+	previousLevel := r.sel.level()
 	if err := r.chooseGoal(); err != nil {
 		return err
 	}
 	if r.sel.ModelRouting {
+		if r.sel.level() != previousLevel {
+			plan = r.plan()
+		}
 		for _, skipped := range plan.Skipped {
 			if skipped.fallbackID == "" || r.sel.excluded[skipped.fallbackID] {
 				continue
@@ -1316,10 +1344,7 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 				return err
 			}
 			if use {
-				if r.sel.withoutModel == nil {
-					r.sel.withoutModel = map[string]bool{}
-				}
-				r.sel.withoutModel[skipped.fallbackID] = true
+				r.sel.includeWithoutModel(skipped.fallbackID)
 			}
 		}
 	}

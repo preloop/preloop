@@ -1020,6 +1020,7 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 	flags.Bool("all", false, "onboard all runnable agents; with --agent-control also refresh previously connected agents with outdated console control")
 	flags.String("level", "tools", "setup level: tools (MCP only), native (also built-in tools), spend (also model spend)")
+	flags.Bool("allow-model-fallback", false, "with --level spend, set up agents without model spend when their model login is unavailable")
 	flags.Bool("agent-control", false, "also enable prompts from the console (Claude Code requires Node.js 20+)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
 	flags.String("model", "", "choose a model and use --level spend")
@@ -1436,15 +1437,33 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		return errors.New(noTerminalOnboardingError)
 	}
 
+	baseURL, err := resolveConfiguredAPIURL()
+	if err != nil {
+		return err
+	}
 	if dryRun {
 		// A dry run prints the full preview for each agent and changes nothing.
-		run := newOnboardRun(client, "", discovered, opts, selection, input, os.Stdout)
+		run := newOnboardRun(client, baseURL, discovered, opts, selection, input, os.Stdout)
 		run.gather()
 		if err := run.selectCandidates(namedAgents); err != nil {
 			return err
 		}
 		if len(run.candidates) == 0 {
 			fmt.Println("No onboardable agents found.")
+			return nil
+		}
+		if selection.AllowModelFallback {
+			if !client.IsAuthenticated() {
+				return errors.New("not authenticated - run 'preloop login' first")
+			}
+			plan := run.plan()
+			run.show(plan, false)
+			for _, agent := range plan.Agents {
+				if agent.Blocked != "" {
+					return errors.New(agent.Blocked)
+				}
+			}
+			fmt.Fprintln(run.output, "Dry run only: no local files or Preloop account state were changed.")
 			return nil
 		}
 		for _, candidate := range run.candidates {
@@ -1461,10 +1480,6 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	baseURL, err := resolveConfiguredAPIURL()
-	if err != nil {
-		return err
-	}
 	run := newOnboardRun(client, baseURL, discovered, opts, selection, input, os.Stdout)
 	run.gather()
 	if err := run.selectCandidates(namedAgents); err != nil {
@@ -1521,6 +1536,10 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 		}
 		selection.Approvals = &approvals
 		selection.RemoveApprovals = !approvals
+	}
+	selection.AllowModelFallback, _ = flags.GetBool("allow-model-fallback")
+	if selection.AllowModelFallback && !selection.ModelRouting {
+		return selection, nil, errors.New("--allow-model-fallback requires spend setup")
 	}
 	selection.PromptGoal = !explicit && !flags.Changed("no-model-routing") && !governanceOnly && !flags.Changed("approvals") && selection.Model == ""
 	selection.AgentControl, _ = flags.GetBool("agent-control")

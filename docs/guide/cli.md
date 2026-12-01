@@ -163,7 +163,9 @@ preloop agents onboard --unattended \
 At a terminal, choose a level and review the selected agents. Press Enter to
 confirm, `n` to cancel, `e` to edit the selection or level, or `?` for details.
 If an agent has no usable model login, the spend review leaves it unchecked.
-Use `e` to include that agent without model spend. Other agents keep their level.
+Use `e` to include that agent without model spend. In a script, pass
+`--level spend --allow-model-fallback` to accept that choice for each agent
+whose login is unavailable. Agents with usable model logins keep spend setup.
 The receipt includes the backup location and the command to undo setup.
 After `tools` or `native`, add your first MCP server in **Console → Tools**.
 For `spend`, open **Cost → Spend**.
