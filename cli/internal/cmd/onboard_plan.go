@@ -113,7 +113,7 @@ type onboardSelection struct {
 
 // defaultOnboardSelection is what a run does when nothing was chosen.
 func defaultOnboardSelection() onboardSelection {
-	var sel onboardSelection
+	sel := onboardSelection{ReportExtensions: reportExtensionsDefault()}
 	sel.setLevel("full")
 	return sel
 }

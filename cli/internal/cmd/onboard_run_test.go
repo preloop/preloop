@@ -102,6 +102,7 @@ func newFakeOnboardRun(t *testing.T, agents []AgentConfig, sel onboardSelection,
 func testSelection(level string) onboardSelection {
 	s := defaultOnboardSelection()
 	s.setLevel(level)
+	s.ReportExtensions = false
 	return s
 }
 
@@ -463,7 +464,8 @@ func TestExtensionReportFollowsItsSwitchAndNeverFailsTheRun(t *testing.T) {
 func TestReportExtensionsDefault(t *testing.T) {
 	for value, want := range map[string]bool{"": true, "1": true, "true": true, "0": false, "no": false, "OFF": false, "maybe": true} {
 		t.Setenv(discoveryReportEnv, value)
-		if got := reportExtensionsDefault(); got != want {
+		// Interactive discover hands off to onboarding with these defaults.
+		if got := defaultOnboardSelection().ReportExtensions; got != want {
 			t.Errorf("%s=%q: got %t, want %t", discoveryReportEnv, value, got, want)
 		}
 	}

@@ -1570,7 +1570,10 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 	if flags.Changed("report-extensions") && noReport && report {
 		return selection, nil, errors.New("--report-extensions and --no-report-extensions cannot be combined")
 	}
-	selection.ReportExtensions = report && !noReport && (flags.Changed("report-extensions") || reportExtensionsDefault())
+	if flags.Changed("report-extensions") {
+		selection.ReportExtensions = report
+	}
+	selection.ReportExtensions = selection.ReportExtensions && !noReport
 	runner, _ := flags.GetBool("runner")
 	noRunner, _ := flags.GetBool("no-runner")
 	if runner && noRunner {
