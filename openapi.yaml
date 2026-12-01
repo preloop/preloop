@@ -56486,8 +56486,8 @@ components:
         stagger_email:
           type: boolean
           title: Stagger Email
-          description: When True and push is enabled, delay approval email until the
-            request is still pending after one minute
+          description: When approval push is available, delay approval email and personal
+            chat until the request is still pending after one minute
           default: true
         notify_when_needed:
           type: boolean
@@ -56551,8 +56551,8 @@ components:
           - type: boolean
           - type: 'null'
           title: Stagger Email
-          description: Delay approval email when push is also enabled and the request
-            is still pending
+          description: Delay approval email and personal chat when push is available
+            and the request is still pending
         notify_when_needed:
           anyOf:
           - type: boolean

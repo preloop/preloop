@@ -66,8 +66,10 @@ normally. No agent or tool is waiting on the answer.
 Open **Settings → Notifications** and turn on the connection you want under
 **Channels**. Each enabled account connection has a switch. If you have not
 paired this identity yet, follow the private linking instruction beside the
-switch, then select **Check link status**. Members paired before the preference
-was introduced keep their previous private delivery.
+switch, then select **Check link status**. Existing pairings start with this switch on after
+upgrade. An eligible member therefore receives a DM even when a workflow also
+posts to a shared Slack channel. New pairings start with the switch off unless
+created from this preference.
 
 Your bot sends a private message for requests you can decide, including the
 default workflow. **Quiet duplicate alerts** gives mobile push a one-minute

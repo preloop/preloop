@@ -214,3 +214,45 @@ def test_disabled_and_foreign_connections_cannot_opt_in(
                 connection_id, chat.ApprovalPreference(enabled=True), f.db, f.user
             )
         assert error.value.status_code == expected
+
+
+def test_upgraded_slack_pairing_also_receives_workflow_channel_request(
+    fixture_db: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An upgraded pairing receives its own prompt alongside the shared post."""
+    f = fixture_db
+    request = default_request(f)
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+    )
+    prefs = notification_preferences.create(
+        f.db,
+        f.user.id,
+        enable_mobile_push=True,
+        mobile_device_tokens=[{"token": "sample", "platform": "ios"}],
+    )
+    prefs.notify_when_needed = False
+    f.db.commit()
+    monkeypatch.setattr(
+        chat_worker, "get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    assert (
+        chat_worker.enqueue_approval_notifications(
+            f.account.id,
+            request.id,
+            [f.user.id],
+            destination={
+                "connection_id": str(f.connection.id),
+                "channel_id": "CEXAMPLE",
+            },
+            push_delivered=True,
+        )
+        == 2
+    )
+    rows = crud_chat.work.get_multi(f.db, account_id=str(f.account.id))
+    assert {row.event_id for row in rows} == {
+        f"approval:{request.id}:channel",
+        f"approval:{request.id}:{f.user.id}",
+    }
+    # Other members may have received push. This member disabled approval push.
+    assert all(row.next_attempt_at <= datetime.utcnow() for row in rows)

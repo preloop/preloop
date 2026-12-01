@@ -1,4 +1,4 @@
-"""Preserve private delivery for existing pairings and opt in new members."""
+"""Enable personal approval delivery for existing pairings on upgrade."""
 
 import sqlalchemy as sa
 from alembic import op

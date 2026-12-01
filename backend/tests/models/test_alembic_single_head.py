@@ -746,4 +746,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert set(final.down_revision) == {joined.revision, runtime_attempt.revision}
     slack = script.get_revision("20270114_slack_app_workspace")
     assert slack.down_revision == final.revision
-    assert script.get_heads() == [slack.revision]
+    personal = script.get_revision("20270115_chat_approval_prefs")
+    assert personal.down_revision == slack.revision
+    assert script.get_heads() == [personal.revision]

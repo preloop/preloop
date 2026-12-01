@@ -682,6 +682,7 @@ def enqueue_approval_notifications(
                     prefs
                     and prefs.stagger_email
                     and prefs.enable_mobile_push
+                    and prefs.notify_when_needed
                     and prefs.get_device_tokens()
                 ):
                     due += timedelta(seconds=APPROVAL_EMAIL_STAGGER_SECONDS)
