@@ -19,6 +19,10 @@ a private GitLab mirror is never used for the public release.
 This fetches main, creates `release/v0.17.1`, updates version metadata and the
 changelog, runs pre-commit, commits and opens a PR. Without `--open-pr`, the
 script leaves preparation local. Review the changelog and run release validation.
+Supply the release number once. The helper writes it to `VERSION` and updates
+the committed copies. Python packages build their version from that file.
+Run `python3 scripts/check_release_version.py` to verify the committed copies,
+as pre-commit and CI do.
 Merge the PR through the normal protected-branch process after checks and review
 pass. Preparation never creates or pushes a tag.
 
@@ -32,8 +36,9 @@ git switch --detach MERGE_COMMIT_SHA
 ```
 
 Finalization makes no file changes. It requires a clean checkout, checks that
-the chosen commit is reachable from the fetched release remote main branch and that all shipped version metadata
-matches, and checks the signed-release workflow. It refuses to replace an
+the chosen commit is reachable from the fetched release remote main branch and
+that all shipped version metadata matches, and checks the signed-release
+workflow. It refuses to replace an
 existing tag pointing elsewhere. Omitting `--target-commit` requires the current
 fetched main tip. Omitting `--push-tag` creates only a local annotated tag.
 A retry accepts an existing tag only when it points to the same commit.

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "preloop"
-version = "1.1.0-rc.6"
+dynamic = ["version"]
 description = "Preloop - Control plane & safety layer for your agentic AI workforce"
 readme = "README.md"
 authors = [{name = "Dimitris Moraitis", email = "dimitris@preloop.ai"}, {name = "Yannis Chatzikonstantinou", email = "yannis@preloop.ai"}]
@@ -121,6 +121,9 @@ Issues = "https://github.com/preloop/preloop/issues"
 [tool.setuptools.packages.find]
 where = ["backend"]
 include = ["preloop", "preloop.*"]
+
+[tool.setuptools.dynamic]
+version = {file = ["VERSION"]}
 
 # Vendored API documentation bundles served by the /static mount. Without this
 # a non-editable wheel would drop preloop/static/** and the docs pages would

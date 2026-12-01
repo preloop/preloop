@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import importlib.util
+import shutil
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location(
-    "release_script", REPO_ROOT / "scripts" / "release.py"
-)
-assert SPEC is not None and SPEC.loader is not None
-release_script = importlib.util.module_from_spec(SPEC)
-sys.modules["release_script"] = release_script
-SPEC.loader.exec_module(release_script)
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import release as release_script  # noqa: E402
+from check_release_version import JSON_FIELDS, TEXT_FIELDS  # noqa: E402
 
 # The v0.16.0 create-release job passed the changelog through the environment
 # and published from an inline body. Inlined so CI does not need that tag.
@@ -333,24 +332,57 @@ def test_release_remote_prefers_github_over_gitlab_origin(monkeypatch) -> None:
         release_script.select_release_remote("origin")
 
 
-def test_release_metadata_checks_all_versions(monkeypatch) -> None:
-    """A correct VERSION alone cannot conceal a stale packaged version."""
-    import pytest
+@pytest.fixture
+def release_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Prepare a copy of the metadata for release and drift tests."""
+    for filename in ("VERSION", "README.md", *JSON_FIELDS, *TEXT_FIELDS):
+        destination = tmp_path / filename
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / filename, destination)
+    monkeypatch.setattr(release_script, "ROOT_DIR", tmp_path)
+    return tmp_path
 
-    version = (REPO_ROOT / "VERSION").read_text().strip()
+
+@pytest.mark.parametrize(
+    ("filename", "field"),
+    [
+        ("frontend/package.json", "version"),
+        ("frontend/package-lock.json", "packages"),
+        ("helm/preloop/Chart.yaml", "appVersion"),
+        ("openapi.yaml", "info.version"),
+    ],
+)
+def test_release_metadata_names_drift(
+    release_tree: Path, filename: str, field: str
+) -> None:
+    """Name stale release metadata, including secondary fields."""
+    version = (release_tree / "VERSION").read_text().strip()
     plan = release_script.ReleasePlan(version, "2026-10-21")
     release_script.ensure_version_metadata(plan)
-    original = release_script.read_text
-
-    def read(path):
-        value = original(path)
-        if path.name == "package.json":
-            value = value.replace(f'"version": "{version}"', '"version": "0.0.0"')
-        return value
-
-    monkeypatch.setattr(release_script, "read_text", read)
-    with pytest.raises(SystemExit, match="frontend/package.json"):
+    path = release_tree / filename
+    before, after = path.read_text().rsplit(version, maxsplit=1)
+    path.write_text(f"{before}9.0.0{after}")
+    with pytest.raises(SystemExit) as error:
         release_script.ensure_version_metadata(plan)
+    assert filename in str(error.value)
+    assert field in str(error.value)
+
+
+def test_release_prepare_updates_every_checked_copy(
+    release_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run release preparation without switching branches or writing tags."""
+    monkeypatch.setattr(
+        release_script, "select_release_remote", lambda remote: "origin"
+    )
+    monkeypatch.setattr(release_script, "prepare_release_branch", lambda plan: None)
+    monkeypatch.setattr(
+        sys, "argv", ["release.py", "9.0.0-rc.7", "--yes", "--skip-changelog"]
+    )
+    (release_tree / ".github/workflows").mkdir(parents=True)
+    (release_tree / ".github/workflows/release.yml").write_text(_workflow_text())
+    assert release_script.main() == 0
+    assert (release_tree / "VERSION").read_text().strip() == "9.0.0-rc.7"
 
 
 def test_release_remote_rejects_any_mismatched_push_url(monkeypatch) -> None:

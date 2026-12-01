@@ -56,6 +56,15 @@ repos:
 
 -   repo: local
     hooks:
+    -   id: check-release-version
+        name: Check release metadata against VERSION
+        entry: python3 scripts/check_release_version.py
+        language: system
+        pass_filenames: false
+        always_run: true
+
+-   repo: local
+    hooks:
     -   id: gateway-provider-registry
         name: Check backend gateway provider registry snapshot
         entry: python cli/scripts/check_gateway_provider_registry.py

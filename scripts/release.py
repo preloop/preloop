@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from check_release_version import check_release_version
+
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -65,20 +67,6 @@ def update_version_file(plan: ReleasePlan) -> Path:
     """Update the canonical VERSION file."""
     path = ROOT_DIR / "VERSION"
     write_text(path, f"{plan.version}\n")
-    return path
-
-
-def update_pyproject(plan: ReleasePlan) -> Path:
-    """Update the Python package version."""
-    path = ROOT_DIR / "pyproject.toml"
-    text = read_text(path)
-    updated = replace_once(
-        text,
-        r'^version = "[^"]+"$',
-        f'version = "{plan.version}"',
-        path,
-    )
-    write_text(path, updated)
     return path
 
 
@@ -418,45 +406,7 @@ def select_release_remote(explicit: str | None) -> str:
 
 def ensure_version_metadata(plan: ReleasePlan) -> None:
     """Check every shipped version before allowing a tag."""
-    checks = {
-        "VERSION": read_text(ROOT_DIR / "VERSION").strip(),
-        "pyproject.toml": re.search(
-            r'^version = "([^\"]+)"$', read_text(ROOT_DIR / "pyproject.toml"), re.M
-        ).group(1),
-        "openapi.yaml": re.search(
-            r"^  version: (.+)$", read_text(ROOT_DIR / "openapi.yaml"), re.M
-        ).group(1),
-        "cli/internal/version/check.go": re.search(
-            r'^\tVersion = "([^\"]+)"$',
-            read_text(ROOT_DIR / "cli/internal/version/check.go"),
-            re.M,
-        ).group(1),
-    }
-    package = json.loads(read_text(ROOT_DIR / "frontend/package.json"))
-    lock = json.loads(read_text(ROOT_DIR / "frontend/package-lock.json"))
-    checks.update(
-        {
-            "frontend/package.json": package["version"],
-            "frontend/package-lock.json": lock["version"],
-            "frontend lock root": lock["packages"][""]["version"],
-        }
-    )
-    chart = read_text(ROOT_DIR / "helm/preloop/Chart.yaml")
-    checks["chart version"] = re.search(r"^version: (.+)$", chart, re.M).group(1)
-    checks["chart appVersion"] = re.search(
-        r'^appVersion: "([^\"]+)"$', chart, re.M
-    ).group(1)
-    checks["server.json"] = json.loads(read_text(ROOT_DIR / "server.json"))["version"]
-    checks["codemeta.json"] = json.loads(read_text(ROOT_DIR / "codemeta.json"))[
-        "version"
-    ]
-    citation = re.search(
-        r'^version: "([^\"]+)"$', read_text(ROOT_DIR / "CITATION.cff"), re.M
-    )
-    checks["CITATION.cff"] = citation.group(1) if citation else ""
-    wrong = [name for name, value in checks.items() if value != plan.version]
-    if wrong:
-        raise SystemExit("Release version mismatch: " + ", ".join(wrong))
+    check_release_version(ROOT_DIR, expected=plan.version)
 
 
 def ensure_clean_checkout() -> None:
@@ -1148,7 +1098,6 @@ def main() -> int:
     prepare_release_branch(plan)
     updated_paths = [
         update_version_file(plan),
-        update_pyproject(plan),
         update_openapi_spec(plan),
         update_frontend_package(plan),
         update_frontend_lockfile(plan),
@@ -1159,6 +1108,7 @@ def main() -> int:
         *update_citation_metadata(plan),
     ]
 
+    ensure_version_metadata(plan)
     if not args.skip_changelog:
         updated_paths.append(
             update_changelog(plan, generate_ai=args.generate_changelog_ai)
