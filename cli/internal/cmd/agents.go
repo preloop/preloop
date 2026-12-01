@@ -145,9 +145,11 @@ var agentSpecs = []agentSpec{
 		Parser:              parseGenericMCP,
 	},
 	{
-		Name:        "Gemini CLI",
-		ConfigPaths: []string{".gemini/settings.json"},
-		Parser:      parseGeminiConfig,
+		Name:                "Gemini CLI",
+		ConfigPaths:         []string{".gemini/settings.json"},
+		DetectionCommands:   []string{"gemini"},
+		BootstrapConfigPath: ".gemini/settings.json",
+		Parser:              parseGeminiConfig,
 	},
 	{
 		Name:                "OpenCode",
@@ -157,9 +159,11 @@ var agentSpecs = []agentSpec{
 		Parser:              parseGenericMCP,
 	},
 	{
-		Name:        "Codex CLI",
-		ConfigPaths: []string{".codex/config.toml", ".codex/config.json"},
-		Parser:      parseCodexConfig,
+		Name:                "Codex CLI",
+		ConfigPaths:         []string{".codex/config.toml", ".codex/config.json"},
+		DetectionCommands:   []string{"codex"},
+		BootstrapConfigPath: ".codex/config.toml",
+		Parser:              parseCodexConfig,
 	},
 	{
 		Name: "OpenClaw",
@@ -6560,6 +6564,9 @@ func isClaudeCodeUserMCPConfig(agent AgentConfig) bool {
 }
 
 func (a genericManagedMCPAdapter) EnsureServerContainer(doc map[string]interface{}) (map[string]interface{}, error) {
+	if a.agent.Name == "VSCode / Copilot" {
+		return ensureObjectPath(doc, "servers"), nil
+	}
 	if isClaudeCodeUserMCPConfig(a.agent) {
 		// Native user-scoped MCP registration belongs only in mcpServers.
 		if servers, ok := asObjectMap(doc["mcpServers"]); ok {
@@ -6638,6 +6645,8 @@ func (a genericManagedMCPAdapter) BuildManagedServer(baseURL, token string) map[
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(a.agent.Name)) {
+	case "vscode / copilot":
+		return map[string]interface{}{"type": "http", "url": url, "headers": map[string]interface{}{"Authorization": "Bearer " + token}}
 	case "codex cli":
 		// Codex reads the [mcp_servers.preloop] table with `url` +
 		// [mcp_servers.preloop.http_headers]. This mirrors
@@ -6785,7 +6794,7 @@ func (a genericManagedMCPAdapter) ValidateManagedConfig(doc map[string]interface
 		// Devin defaults to Streamable HTTP and takes no transport field.
 		result["transport_ok"] = true
 	}
-	if isCopilotCLIAgent(a.agent) || (isClaudeCodeAgent(a.agent) && a.agent.ConfigPath != "") {
+	if a.agent.Name == "VSCode / Copilot" || isCopilotCLIAgent(a.agent) || (isClaudeCodeAgent(a.agent) && a.agent.ConfigPath != "") {
 		result["transport_ok"] = strings.EqualFold(
 			strings.TrimSpace(fmt.Sprint(preloop["type"])),
 			"http",

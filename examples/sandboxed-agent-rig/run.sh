@@ -224,21 +224,18 @@ JSON
   compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/.credentials.json' <<JSON
 {"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-synthetic-container-login-0001","refreshToken":"sk-ant-ort01-rig-synthetic-refresh-0001","expiresAt":$(( ($(date +%s) + 86400 * 30) * 1000 )),"scopes":["user:inference"],"subscriptionType":"team"}}
 JSON
-  # Pick model spend controls, then accept the review.
-  run_tty "$svc" '2\n\n' "preloop agents onboard"
+  # This scenario exercises model spend and the real gateway.
+  run_tty "$svc" '\n' "preloop agents onboard --level spend"
   expect_status 0
-  expect "Preloop setup on this machine"
-  expect "Preloop will hold and rotate the Claude Code subscription login"
-  expect "Options: approval hooks off, extension report on, runner off"
-  expect "Apply to 1 agent? [Y/n/c/e]:"
+  expect "Review setup (spend)"
+  expect "Preloop will store and refresh this subscription login."
+  expect "Set up 1 agent? [Y/n/e]:"
+  expect "Set up spend for Claude Code."
+  expect "See model spend:"
+  expect 'Undo: preloop agents offboard "Claude Code"'
   refute "Agent name ["
   refute "Use which model?"
-  refute "Onboard Claude Code (Claude Code) into managed Preloop access now?"
-  expect "agent and key created in Preloop"
-  expect "extension report sent"
-  expect "✓ Onboarded Claude Code"
-  expect "Gateway validation: passed"
-  expect "Again:  preloop agents onboard --agents claude-code"
+  refute "extension report sent"
   server_state | tee -a "$TRANSCRIPT"
 
   note "One real request from the agent itself, through the gateway."
@@ -273,14 +270,14 @@ JSON
 
   run "$svc" 'id -u; stat -c "%u %a %n" ~/.claude/settings.json; grep " /home/agent/.claude/settings.json " /proc/self/mountinfo | cut -d" " -f4-6'
   # Pick model spend controls, accept the review, and apply the file later.
-  run_tty "$svc" '2\n\nlater\n' "preloop agents onboard 'Claude Code'"
+  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --no-model-routing=false --approvals=false"
   expect_status 3
-  expect "Apply to 1 agent? [Y/n/c/e]:"
+  expect "Set up 1 agent? [Y/n/e]:"
   refute "Agent name ["
   refute "Use which model?"
   # The review says it before anything is created, and the hand-over is one
   # step line followed by one block.
-  expect "manual step: settings.json is not writable here"
+  expect "manual change required"
   expect ">>  Claude Code   your turn: 1 file to change"
   expect "Manual step for Claude Code"
   expect "File:  /home/agent/.claude/settings.json"
@@ -389,11 +386,11 @@ variant_ro_everything() {
   local svc=agent-ro-everything
   begin ro-everything "read-only root filesystem and settings, ~/.preloop not writable, login from CLAUDE_CODE_OAUTH_TOKEN"
   run "$svc" "touch ~/.preloop/probe 2>&1 | head -1; touch ~/.claude/probe 2>&1 | head -1"
-  run_tty "$svc" '2\n\nlater\n' "preloop agents onboard 'Claude Code' --manual-output /tmp/preloop-setup"
+  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --no-model-routing=false --approvals=false --agent-control --manual-output /tmp/preloop-setup"
   expect_status 3
   expect ">>  Claude Code   your turn: 3 files to change"
   expect "Also create /home/agent/.claude.json from the prepared file:"
-  expect "subscription login from CLAUDE_CODE_OAUTH_TOKEN"
+  expect "Preloop will store and refresh this subscription login."
   expect_key_blocks 1
   expect "Resume token (not a secret; keep it, ~/.preloop is not writable)"
   expect "--resume-token"
@@ -445,7 +442,7 @@ variant_wrong_owner() {
 }
 JSON
   run "$svc" 'id -u; stat -c "%u %a %n" ~/.claude ~/.claude/settings.json'
-  run_tty "$svc" '' "preloop agents onboard 'Claude Code' --yes"
+  run_tty "$svc" '' "preloop agents onboard 'Claude Code' --level spend --agent-control --yes"
   expect_status 3
   expect "permission denied (owned by uid 0, running as uid 10001)"
   refute "✓ Onboarded"
@@ -483,9 +480,9 @@ JSON
 variant_no_login() {
   local svc=agent-no-login
   begin no-login "read-only settings and no Claude login anywhere"
-  run_tty "$svc" '\n\nlater\n' "preloop agents onboard 'Claude Code' --no-credential-import"
+  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --level native --no-credential-import"
   expect_status 3
-  expect "Options: model routing off, approval hooks on"
+  expect "Review setup (native)"
   note "Apply the pending hook settings and rotate the key in the native MCP registration."
   host "apply the console merge block to the read-only mount's source"
   compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" "$svc" python3 - <<'PY' | python3 -c 'import json, sys; from pathlib import Path; doc=json.load(sys.stdin); Path(sys.argv[1]).write_text(json.dumps(doc))' state/no-login/claude/settings.json
@@ -555,7 +552,7 @@ PY
 variant_stale_login() {
   local svc=agent-stale-login
   begin stale-login "read-only settings and a login the provider rejects"
-  run_tty "$svc" '2\n\nlater\n' "preloop agents onboard 'Claude Code'"
+  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --no-model-routing=false --approvals=false"
   expect_status 3
   host "cp <complete result from the sandbox> state/stale-login/claude/settings.json"
   compose exec -T "$svc" bash -c 'cat "$(ls -d ~/.preloop/manual-setup/* | grep -v -- -offboard | head -1)/settings.json"' > "$OUT/.stale-login.json"
@@ -624,7 +621,7 @@ variant_subscription_picker() {
   compose exec -T agent-writable bash -c 'umask 077; cat > ~/.claude/settings.json' <<<"$settings"
   compose exec -T agent-writable bash -c 'umask 077; cat > ~/.claude/.credentials.json' <<<"$login"
   run agent-writable 'grep -c "\"model\"" ~/.claude/settings.json || true'
-  run_tty agent-writable '2\nn\n' "preloop agents onboard 'Claude Code'"
+  run_tty agent-writable 'n\n' "preloop agents onboard 'Claude Code' --level spend --verbose"
   expect "(subscription login)"
   refute "model: anthropic/claude-haiku-4-5"
   expect "Nothing was changed."
@@ -644,7 +641,7 @@ PY
   run agent-ro-settings 'grep " /home/agent/.claude/settings.json " /proc/self/mountinfo | cut -d" " -f4-6; grep -c "\"model\"" ~/.claude/settings.json || true'
   local before
   before=$(grep -c "(subscription login)" "$TRANSCRIPT" || true)
-  run_tty agent-ro-settings '2\nn\n' "preloop agents onboard 'Claude Code'"
+  run_tty agent-ro-settings 'n\n' "preloop agents onboard 'Claude Code' --level spend --verbose"
   if [ "$(grep -c "(subscription login)" "$TRANSCRIPT" || true)" -le "$before" ]; then
     echo "RIG FAILURE ($CURRENT): the read-only variant did not offer the subscription first" >&2
     FAILURES=$((FAILURES + 1))

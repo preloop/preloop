@@ -181,3 +181,34 @@ func TestUndoToolsKeepsLaterSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestToolsOnFirstRunOfInstalledClients(t *testing.T) {
+	skipNoShebangOnWindows(t, "runtime executable fixtures")
+	f := newClaudeSubscriptionFixture(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, product := range []struct{ name, executable, container string }{
+		{"Codex CLI", "codex", "mcp_servers"},
+		{"VSCode / Copilot", "code", "servers"},
+		{"Gemini CLI", "gemini", "mcpServers"},
+	} {
+		writeExecutableForTest(t, filepath.Join(bin, product.executable), "#!/bin/sh\nexit 0\n")
+		discovered, err := discoverAgentsWithAuth(nil, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent, err := findDiscoveredAgent(discovered, product.name)
+		if err != nil {
+			t.Errorf("%s was not discovered from the executable", product.name)
+			continue
+		}
+		plan, err := buildMCPEnrollmentPlan(agent, f.rig.server.URL, "example", managedEnrollmentOptions{Level: "tools", NoModelRouting: true, NoAgentControl: true})
+		if err != nil {
+			t.Errorf("%s could not plan a first setup: %v", product.name, err)
+			continue
+		}
+		if lookupNested(plan.ManagedDocument, product.container, "preloop") == nil {
+			t.Errorf("%s: wrong MCP config location", product.name)
+		}
+	}
+}

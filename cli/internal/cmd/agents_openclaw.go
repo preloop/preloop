@@ -6893,7 +6893,7 @@ func allowsSynthesizedEmptyConfig(agent AgentConfig) bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(agent.Name)) {
-	case "opencode", "openclaw", "copilot cli", "devin", "cursor", "claude code":
+	case "opencode", "openclaw", "copilot cli", "devin", "cursor", "claude code", "codex cli", "gemini cli", "vscode / copilot":
 		return true
 	case "hermes":
 		return true
