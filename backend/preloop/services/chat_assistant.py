@@ -73,6 +73,18 @@ READ_TOOLS = {
         None,
         {"id", "name", "is_enabled", "description"},
     ),
+    "pending_approvals": (
+        "/api/v1/approval-requests?status=pending&limit=20",
+        "view_approvals",
+        None,
+        {"id", "tool_name", "managed_agent_name", "expires_at"},
+    ),
+    "recent_runs": (
+        "/api/v1/flows/executions?limit=20",
+        "view_flows",
+        None,
+        {"id", "flow_id", "status", "start_time", "end_time"},
+    ),
     "models": (
         "/api/v1/ai-models",
         "view_ai_models",
@@ -194,6 +206,8 @@ class ChatBroker:
                 "/api/v1/flows": "view_flows",
                 "/api/v1/ai-models": "view_ai_models",
                 "/api/v1/cost/summary": "view_cost",
+                "/api/v1/approval-requests": "view_approvals",
+                "/api/v1/flows/executions": "view_flows",
             }.get(route)
             if method == "GET"
             else None
@@ -857,13 +871,16 @@ class ChatBroker:
         )
         if not isinstance(rows, list):
             rows = []
-        if name == "sessions":
+        resource = {
+            "sessions": "runtime_session",
+            "pending_approvals": "approval_request",
+            "recent_runs": "flow_execution",
+        }.get(name)
+        if resource:
             visible = []
             for row in rows[:20]:
                 try:
-                    self.authorize_resource(
-                        "runtime_session", row["id"], "view_runtime_sessions"
-                    )
+                    self.authorize_resource(resource, row["id"], permission)
                 except (HTTPException, ValueError, KeyError):
                     continue
                 visible.append(row)

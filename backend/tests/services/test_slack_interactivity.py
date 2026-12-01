@@ -177,6 +177,7 @@ async def test_slack_button_to_console_audit(
     method, message = calls.pop()
     assert method == "chat.postMessage" and "count: 2" in str(message)
     assert "keep-private" not in str(message)
+    assert "<!date^" in str(message) and "{ago}" in str(message)
     button = next(
         b for b in message["blocks"][-1]["elements"] if b["action_id"] == decision
     )

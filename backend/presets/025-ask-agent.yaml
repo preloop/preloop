@@ -1,0 +1,20 @@
+slug: ask-agent
+supports_persistent: true
+name: Ask an onboarded agent
+description: Send a question to a selected onboarded agent and return its reply to the chat thread.
+icon: chat-left-text
+trigger_event_source: chat
+trigger_event_types: [chat_question]
+agent_type: opencode
+agent_config:
+  execution_path: persistent
+  chat_agent_relay: true
+allowed_mcp_servers: []
+allowed_mcp_tools: []
+prompt_template: |
+  Answer this chat question and return the answer as your final message.
+  {{trigger_event.payload.chat.text}}
+
+  In a hosted flow workspace, record /workspace/result.json with
+  "status": "success" | "error" and the answer in "text". In an onboarded
+  agent session, reply directly. The platform records the command result.

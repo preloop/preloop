@@ -305,6 +305,67 @@ describe('Chat connections', () => {
     expect(el.shadowRoot!.textContent).to.include('failed');
     expect(el.shadowRoot!.textContent).to.include('Provider unavailable');
   });
+  it('refreshes callback and worker status while the card is open', async () => {
+    let count = 0;
+    stub.callsFake(async () =>
+      json({
+        can_manage: false,
+        connections: [
+          {
+            ...row,
+            worker_ready: ++count > 1,
+            callback_seen: count > 1,
+          },
+        ],
+      })
+    );
+    const el = await view();
+    expect(el.shadowRoot!.textContent).to.contain('Waiting for worker');
+    await waitUntil(
+      () => el.shadowRoot!.textContent!.includes('Provider event received'),
+      'poll for callback',
+      { timeout: 9000 }
+    );
+    expect(el.shadowRoot!.textContent).to.contain('Worker ready');
+  });
+  it('creates a chat preset and sets the first flow as the default', async () => {
+    const created: any[] = [];
+    let savedDefault = '';
+    stub.callsFake(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/flows/presets'))
+        return json([
+          {
+            id: 'template',
+            slug: 'ask-preloop',
+            name: 'Ask Preloop',
+            agent_type: 'opencode',
+            prompt_template: 'Answer',
+            agent_config: { chat_account_assistant: true },
+          },
+        ]);
+      if (url.includes('/agents?')) return json({ items: [] });
+      if (url.includes('/flows?')) return json([]);
+      if (url.endsWith('/flows') && init?.method === 'POST') {
+        created.push(JSON.parse(init.body as string));
+        return json({ ...created[0], id: 'created' });
+      }
+      if (init?.method === 'PATCH') {
+        savedDefault = JSON.parse(init.body as string).default_flow_id;
+        return json({ ...row, default_flow_id: savedDefault });
+      }
+      return json({ can_manage: true, connections: [row] });
+    });
+    const el = await view();
+    const button = Array.from(
+      el.shadowRoot!.querySelectorAll('sl-button')
+    ).find((b) => b.textContent!.includes('Add Ask Preloop'));
+    expect(button?.textContent).to.contain('as default');
+    (button as HTMLElement).click();
+    await waitUntil(() => savedDefault === 'created');
+    expect(created[0].chat_alias).to.equal('preloop');
+    expect(created[0].source_preset_id).to.equal('template');
+  });
+
   it('uses the discovery wizard and accepts its completed connection', async () => {
     manage = true;
     const el = await view();

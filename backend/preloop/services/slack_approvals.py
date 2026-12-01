@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
@@ -175,10 +175,24 @@ def approval_message(
         final.append(f"{progress} of {required} approved")
     if deciders:
         final.append(", ".join(deciders)[:500])
+    timing = []
     if frozen:
         final.append("Deadline paused")
     elif request.expires_at:
-        final.append(f"Expires {request.expires_at:%Y-%m-%d %H:%M UTC}")
+        epoch = int(request.expires_at.replace(tzinfo=timezone.utc).timestamp())
+        fallback = f"{request.expires_at:%Y-%m-%d %H:%M UTC}"
+        # Only server-generated timestamps use Slack markup.
+        timing.append(
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": f"Expires <!date^{epoch}^{{date_short_pretty}} at {{time}} ({{ago}})|{fallback}>",
+                    }
+                ],
+            }
+        )
     summary = " · ".join(final)
     buttons = [
         {
@@ -205,6 +219,7 @@ def approval_message(
         "blocks": [
             {"type": "section", "text": plain("\n".join(lines)[:2900])},
             {"type": "section", "text": plain(summary)},
+            *timing,
             {"type": "actions", "elements": buttons},
         ],
     }, status == "pending"

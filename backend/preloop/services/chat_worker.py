@@ -456,6 +456,7 @@ async def process_one(db: Session, app: Any) -> bool:
                         "thread_id": row.payload.get("thread_id") or "",
                     }
                     if connection.provider == "slack"
+                    and not row.payload.get("private_account_answer")
                     and (
                         row.payload.get("flow_conversation")
                         or row.payload.get("flow_notice")

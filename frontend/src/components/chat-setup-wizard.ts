@@ -480,16 +480,23 @@ export class ChatSetupWizard extends LitElement {
                                   </details>
                                 </li>
                                 <li>
-                                  Install the app under
-                                  <strong>OAuth &amp; Permissions</strong>. Copy
-                                  the Bot User OAuth Token below.
+                                  After creating the app, open
+                                  <strong
+                                    >OAuth &amp; Permissions → Install to
+                                    Workspace</strong
+                                  >
+                                  and allow installation. Copy the Bot User
+                                  OAuth Token from that page.
                                 </li>
                                 <li>
                                   Copy the Signing Secret from
                                   <strong
                                     >Basic Information → App Credentials</strong
-                                  >. The workspace ID starts with T in your
-                                  Slack web address.
+                                  >. Open Slack in a browser and copy the
+                                  workspace ID after <code>/client/</code> (for
+                                  example, <code>TEXAMPLE</code>). To add an
+                                  icon, open Basic Information → Display
+                                  Information → App icon.
                                 </li>
                               </ol>
                               <sl-input

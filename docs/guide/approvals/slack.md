@@ -25,16 +25,20 @@ notification. Members can follow its Review link wherever they can reach Preloop
    **Set up with an app manifest**. Open the **create a Slack app from a
    manifest** link. It includes the YAML for this instance. You can also use
    the copy button and paste the YAML into Slack’s manifest editor.
-2. Choose your workspace, review the permissions and create the app. In **OAuth
-   & Permissions**, choose **Install to Workspace** and authorize the app.
+2. Choose your workspace, review the permissions and create the app. Then open
+   **OAuth & Permissions → Install to Workspace** and authorize installation.
+   Slack displays the bot token on that page after installation.
 3. Paste the **Bot User OAuth Token** from that page, the **Signing Secret**
    from **Basic Information → App Credentials**, and the **Workspace ID** (the
-   segment starting with T in the Slack web app URL) into Preloop. Select
+   segment starting with T after `/client/` in the Slack web app URL) into Preloop. Select
    **Discover bot and workspace** and **Finish**. The token must belong to
    the workspace you entered.
 4. In Slack, check **Event Subscriptions** and **Interactivity & Shortcuts**.
    Both use the request URL shown in Preloop. If Slack asks to verify the URL
-   again, retry after saving the credentials. Invite the app to the channel.
+   again, retry after saving the credentials. To add an icon, go to **Basic
+   Information → Display Information → App icon**. Invite the app to the channel.
+
+A reserved URL can echo a verification challenge before Slack issues credentials. Chat events and button actions require the signing secret. The status card refreshes automatically while the page is open.
 
 The manifest enables the app’s Messages tab, subscribes to DMs and app mentions,
 and enables interactivity. Slack commands in this guide are ordinary messages.
@@ -79,20 +83,27 @@ linked Preloop user and the Slack decision channel.
 
 ## Talk to a flow
 
-1. In Preloop, enable the flow and give it a **Chat flow alias** under
+1. On the connection card select **Add Ask Preloop as default**. With the
+   account’s default AI model configured, `ask preloop What needs approval?`
+   uses your permissions to read agents, spend, pending approvals and recent
+   runs. Account answers arrive privately. For a managed agent, select an
+   onboarded agent with Agent Control enabled and choose **Add Ask an onboarded
+   agent**. Send `@Preloop ask agent QUESTION` to receive its answer in that
+   Slack thread. Each question starts a run.
+2. To use your own flow, enable it and give it a **Chat flow alias** under
    **Trigger configuration → Chat trigger**. Enable **Interactive conversation**
    if the flow should accept follow-ups. An administrator can set the
    connection’s **Default chat flow**.
-2. DM the bot `help` to see the aliases you can run. Send
+3. DM the bot `help` to see the aliases you can run. Send
    `ask docs Where is the release checklist?`, replacing `docs` with an alias.
    With a default, use `ask QUESTION`. The acknowledgement links to the run
    or conversation in Preloop.
-3. For an interactive flow, send follow-ups in the DM. In a channel, start
+4. For an interactive flow, send follow-ups in the DM. In a channel, start
    with `@Preloop ask docs QUESTION`, then reply **in that thread** with
    `@Preloop FOLLOW-UP`. Mention the bot each time. The member who started
    the thread can continue it. Send `status` or `end` in the same context.
    A one-shot flow returns its result and ends.
-4. Plain DM text with no active conversation goes to the account assistant.
+5. Plain DM text with no active conversation goes to the account assistant.
    To address an existing managed-agent session explicitly, use
    `message AGENT_ID SESSION_ID TEXT`. Your Preloop permissions apply.
 
@@ -104,6 +115,7 @@ linked Preloop user and the Slack decision channel.
 | --- | --- |
 | Add to Slack is missing | Use the manifest path, or ask the operator to configure the centrally managed app. |
 | Slack cannot verify a URL | Check public HTTPS, DNS and ingress routing to the displayed callback. Use the same URL for events and interactivity. Verify again after entering the signing secret. |
+| Discovery reports TLS, DNS, a timeout or a refused token | For TLS, check the API host’s trusted certificate authorities. Check DNS and outbound HTTPS for connection errors. For a refused token, complete installation and copy the Bot User OAuth Token from OAuth & Permissions. |
 | A message arrives but buttons do nothing | Check Interactivity, the signing secret, and the API host clock. Refresh the app manifest and reinstall when adding scopes. |
 | Test message succeeds but test approval or chat is silent | Check **Worker ready**, **Provider event received** and **Your account is linked**. Start the chat worker and check its delivery history. |
 | Channel is missing or delivery is refused | Invite the app to the channel. Refresh the channel list or enter the ID from **About**. Reinstall older apps with the current scopes. |

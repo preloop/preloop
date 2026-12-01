@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import socket
 import re
 import ssl
 from typing import Any
@@ -102,6 +104,17 @@ async def provider_request(
             if not isinstance(data, (dict, list)):
                 raise ChatProviderError("Invalid provider response")
             if isinstance(data, dict) and data.get("ok") is False:
+                if config.provider == "slack" and path == "/auth.test":
+                    if data.get("error") in {
+                        "invalid_auth",
+                        "account_inactive",
+                        "token_revoked",
+                        "not_authed",
+                        "token_expired",
+                    }:
+                        raise ChatProviderError(
+                            "Slack refused the bot token. Install the app and copy its current Bot User OAuth Token."
+                        )
                 raise ChatProviderError(
                     "Provider refused request. Check the bot token and permissions."
                 )
@@ -115,6 +128,37 @@ async def provider_request(
         ) as active:
             return await perform(active)
     except (httpx.HTTPError, ValueError, TimeoutError, RecursionError) as exc:
+        if config.provider == "slack" and path == "/auth.test":
+            cause = exc
+            while cause.__cause__ is not None:
+                cause = cause.__cause__
+            logging.getLogger(__name__).warning(
+                "Slack discovery failed (%s, %s)",
+                type(exc).__name__,
+                type(cause).__name__,
+            )
+            if isinstance(
+                cause, ssl.SSLCertVerificationError
+            ) or "CERTIFICATE_VERIFY_FAILED" in str(cause):
+                raise ChatProviderError(
+                    "Cannot reach Slack: TLS certificate verification failed. Check this instance’s trusted certificate authorities."
+                ) from exc
+            if isinstance(cause, socket.gaierror):
+                raise ChatProviderError(
+                    "Cannot reach Slack: DNS lookup failed."
+                ) from exc
+            if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+                raise ChatProviderError(
+                    "Cannot reach Slack: the request timed out."
+                ) from exc
+            if isinstance(exc, ChatProviderRejectedError) and exc.status in (401, 403):
+                raise ChatProviderError(
+                    "Slack refused the bot token. Check OAuth & Permissions."
+                ) from exc
+            if isinstance(exc, httpx.ConnectError):
+                raise ChatProviderError(
+                    "Cannot connect to Slack. Check outbound HTTPS access."
+                ) from exc
         if delivery and isinstance(exc, (httpx.HTTPError, TimeoutError)):
             raise
         if isinstance(exc, ChatProviderError):

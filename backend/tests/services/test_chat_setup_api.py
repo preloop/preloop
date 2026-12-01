@@ -404,6 +404,9 @@ async def test_manual_slack_install_reserves_callback_and_verifies_workspace(
     setup_rig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Complete a manual install, send a sample and reject a second active bot."""
+    from preloop.api.endpoints import chat
+
+    setup_rig.app.include_router(chat.router, prefix="/api/v1")
     workspace = "TEXAMPLE"
     discovery = AsyncMock(
         return_value={
@@ -423,6 +426,13 @@ async def test_manual_slack_install_reserves_callback_and_verifies_workspace(
             assert reserved.status_code == 201
             draft = reserved.json()
             assert draft["callback_url"] in draft["manifest_yaml"]
+            ingress = urlsplit(draft["callback_url"]).path
+            challenge = {"type": "url_verification", "challenge": "bootstrap-check"}
+            verified = await client.post(ingress, json=challenge)
+            assert verified.json() == {"challenge": "bootstrap-check"}
+            assert (
+                await client.post(ingress, json={"type": "event_callback"})
+            ).status_code == 404
             credentials = {
                 "provider": "slack",
                 "slack_draft_id": draft["id"],
@@ -436,6 +446,7 @@ async def test_manual_slack_install_reserves_callback_and_verifies_workspace(
             credentials["slack_workspace_id"] = workspace
             found = await client.post("/api/v1/chat/setup", json=credentials)
             assert found.status_code == 201 and found.json()["id"] == draft["id"]
+            assert (await client.post(ingress, json=challenge)).status_code == 404
             finish = await client.post(
                 f"/api/v1/chat/setup/{draft['id']}/finish",
                 json={"workspace_id": workspace},

@@ -491,6 +491,18 @@ def ingest(
 
             raw = from_thread.run(_read_ingress_body, request)
             try:
+                if draft.provider == "slack" and state == {"manual": True}:
+                    # Slack checks a newly reserved URL before the app exists.
+                    # Echo a bounded challenge only. Never record activity,
+                    # enqueue work, or accept an identity without a signature.
+                    body = json.loads(raw)
+                    if (
+                        isinstance(body, dict)
+                        and body.get("type") == "url_verification"
+                    ):
+                        challenge = body.get("challenge")
+                        if isinstance(challenge, str) and 0 < len(challenge) <= 256:
+                            return {"challenge": challenge}
                 ingress = verify_ingress(
                     draft_config(draft.provider, state), raw, request.headers
                 )
@@ -502,7 +514,7 @@ def ingest(
                     and ingress.acknowledgement == {"type": 1}
                 ):
                     return ingress.acknowledgement
-            except (ChatProviderError, ValueError):
+            except (ChatProviderError, ValueError, RecursionError):
                 pass
         raise HTTPException(404, "Connection not found")
     return _ingest_active(
