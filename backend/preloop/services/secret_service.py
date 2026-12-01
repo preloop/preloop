@@ -125,20 +125,22 @@ class CredentialRefreshError(ValueError):
         code = self.code or "unknown"
         return f"{self.provider} refresh failed (status={status}, code={code})"
 
-    def recovery_message(self) -> str:
+    def recovery_message(self, *, access_rejected: bool = False) -> str:
         """Explain provider re-authorization separately from transient failures."""
-        if self.claude_reconnect_required:
+        prefix = "Model credentials could not be refreshed. "
+        if self.claude_reconnect_required and not access_rejected:
             return (
-                "Claude Code subscription credentials need to be renewed. "
+                prefix + "The subscription authorization is no longer valid. "
                 'Run `preloop agents reconnect "Claude Code"`.'
             )
-        prefix = "Model credentials could not be refreshed. "
         if self.code not in TERMINAL_OAUTH_REFRESH_CODES:
             return (
                 prefix
                 + "The provider refresh failed; retry later. Your enrollment is preserved."
             )
-        if self.provider == "openai":
+        if self.provider == "anthropic":
+            agent, login = "Claude Code", "claude auth login --claudeai"
+        elif self.provider == "openai":
             agent, login = "Codex CLI", "codex login"
         else:
             return (

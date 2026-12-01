@@ -33,6 +33,9 @@ def test_subscription_401_returns_sync_recovery_message() -> None:
     assert "revoked" not in error.message.lower()
     sync = 'preloop agents sync-credentials "Claude Code"'
     assert sync in error.message
+    assert "Model credentials could not be refreshed." in error.message
+    assert "The subscription authorization is no longer valid." in error.message
+    assert error.message.index(sync) < error.message.index("--from-local")
 
 
 @pytest.mark.parametrize("credential_type", ["api_key", ""])

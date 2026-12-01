@@ -7511,11 +7511,11 @@ class OpenAIGatewayService:
             and getattr(ai_model, "credential_type", None)
             in PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES
         ):
-            message = (
-                "The stored subscription access token was rejected. "
-                'Run `preloop agents sync-credentials "Claude Code"` '
-                "if the local login is still active."
-            )
+            # Keep the error used by CLI live validation, including its
+            # source-specific advice for setup tokens without refresh grants.
+            message = CredentialRefreshError(
+                message, provider="anthropic", status_code=401, code="invalid_grant"
+            ).recovery_message(access_rejected=True)
 
         class _PassthroughUpstreamError(Exception):
             """Carrier so classify_upstream_error sees status/type/message."""

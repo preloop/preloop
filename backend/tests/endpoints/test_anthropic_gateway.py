@@ -112,7 +112,8 @@ def test_onboarded_claude_renews_expired_subscription(
                 assert response.headers["x-should-retry"] == "false"
                 message = response.json()["error"]["message"]
                 assert message == (
-                    "Claude Code subscription credentials need to be renewed. "
+                    "Model credentials could not be refreshed. "
+                    "The subscription authorization is no longer valid. "
                     'Run `preloop agents reconnect "Claude Code"`.'
                 )
     assert refresh.call_count == (0 if grant == "access_only" else 1)
