@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+type modelLoginError struct{ error }
+
 // preflightClaudeSubscriptionLogin rejects an unusable local import before
 // enrollment mutations. It never refreshes the single-use local grant. An
 // already managed route may retain a newer server login than the local copy.
@@ -37,10 +39,10 @@ func preflightClaudeSubscriptionLogin(agent AgentConfig, opts managedEnrollmentO
 	credential, _ := resolveClaudeOAuthCredential()
 	if credential != nil {
 		if !credential.ready(time.Now().UnixMilli()) {
-			return errors.New(credential.repairAdvice())
+			return modelLoginError{errors.New(credential.repairAdvice())}
 		}
 	} else if _, err := os.Stat(claudeCredentialFilePath()); err == nil {
-		return errors.New("Claude Code's credentials file has no usable login. Open Claude Code, sign in, then rerun.")
+		return modelLoginError{errors.New("Claude Code's credentials file has no usable login. Open Claude Code, sign in, then rerun.")}
 	}
 	return nil
 }

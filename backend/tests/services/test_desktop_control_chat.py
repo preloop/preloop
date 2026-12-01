@@ -110,6 +110,7 @@ def desktop_chat(
     for user in (test_user, colleague):
         db_session.add(
             models.ChatIdentity(
+                approval_notifications=True,
                 account_id=test_user.account_id,
                 connection_id=connection.id,
                 user_id=user.id,

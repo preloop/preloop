@@ -170,7 +170,7 @@ func (r *onboardingRollback) run(output io.Writer, cause error) {
 // write as they are now, and returns a function that puts them back. It
 // restores this run's starting point, not the pre-Preloop backup, so undoing
 // a failed re-onboarding leaves the previous working enrollment intact.
-func snapshotLocalFilesForRollback(agent AgentConfig) func() error {
+func snapshotLocalFilesForRollback(agent AgentConfig, opts managedEnrollmentOptions) func() error {
 	type snapshot struct {
 		path    string
 		data    []byte
@@ -181,7 +181,7 @@ func snapshotLocalFilesForRollback(agent AgentConfig) func() error {
 	// Approval and usage hooks live in their own file for some agents, and
 	// the hook reads a credential file under ~/.preloop. Both would keep
 	// pointing at a revoked key if they were not put back.
-	if source := permissionSourceForAgent(agent); source != "" && !isExtensionHarness(agent) {
+	if source := permissionSourceForAgent(agent); (opts.Level != "tools" || opts.RemoveApprovals) && source != "" && !isExtensionHarness(agent) {
 		if hookPath, err := approvalHookConfigPath(source); err == nil && hookPath != "" {
 			paths = append(paths, hookPath)
 		}
@@ -190,8 +190,11 @@ func snapshotLocalFilesForRollback(agent AgentConfig) func() error {
 		}
 	}
 	if isClaudeCodeAgent(agent) {
-		paths = append(paths, claudeUserConfigPath(agent), claudeControlConfigPath())
-	} else if isCodexCLIAgent(agent) {
+		paths = append(paths, claudeUserConfigPath(agent))
+		if !opts.NoAgentControl {
+			paths = append(paths, claudeControlConfigPath())
+		}
+	} else if isCodexCLIAgent(agent) && !opts.NoAgentControl {
 		paths = append(paths, codexControlConfigPath())
 	}
 	var snapshots []snapshot
@@ -364,22 +367,23 @@ func resolveManualBundleDir(
 // manualEnrollmentInputs carries the state executeManagedEnrollment has built
 // by the time it would write local files.
 type manualEnrollmentInputs struct {
-	Client         *api.Client
-	Agent          AgentConfig
-	Opts           managedEnrollmentOptions
-	Input          io.Reader
-	Output         io.Writer
-	BaseURL        string
-	Plan           managedMCPEnrollmentPlan
-	Credential     *managedAgentCredentialCreateResponse
-	ManagedAgent   *managedAgentSummary
-	RuntimeSession *runtimeSessionTokenResponse
-	Decision       manualModeDecision
-	Rollback       *onboardingRollback
-	OriginalBytes  []byte
-	ConfigExisted  bool
-	PinFamilies    bool
-	OAuthSource    string
+	ImportedServers []string
+	Client          *api.Client
+	Agent           AgentConfig
+	Opts            managedEnrollmentOptions
+	Input           io.Reader
+	Output          io.Writer
+	BaseURL         string
+	Plan            managedMCPEnrollmentPlan
+	Credential      *managedAgentCredentialCreateResponse
+	ManagedAgent    *managedAgentSummary
+	RuntimeSession  *runtimeSessionTokenResponse
+	Decision        manualModeDecision
+	Rollback        *onboardingRollback
+	OriginalBytes   []byte
+	ConfigExisted   bool
+	PinFamilies     bool
+	OAuthSource     string
 	// Step, when set, reports the hand-over as a step line.
 	Step func(step, status, detail string)
 	// Detail receives the helpers' own text: everything with --explain,
@@ -435,7 +439,7 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 	if hookPath, hookErr := approvalHookConfigPath(source); hookErr == nil {
 		hooksInSettings = source != "" && filepath.Clean(hookPath) == filepath.Clean(agent.ConfigPath)
 	}
-	if !in.Opts.Approvals {
+	if !in.Opts.Approvals && (in.Opts.Level != "tools" || in.Opts.RemoveApprovals) {
 		removalAgent := agent
 		if isExtensionHarness(agent) {
 			removalAgent = staged
@@ -493,7 +497,10 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 
 	configProbe := report.probeFor(writeRoleConfig)
 	configWritable := configProbe != nil && configProbe.Writable && !in.Opts.ForceManual
-	if configWritable {
+	primaryUntouched := in.Opts.Level == "tools" && !in.Opts.RemoveApprovals && isClaudeCodeAgent(agent) && !isClaudeCodeUserMCPConfig(agent)
+	if primaryUntouched {
+		// The user-scope MCP file is the only Claude target at this level.
+	} else if configWritable {
 		// Only a side file is blocked: the main configuration is written
 		// as usual and the side files are handed over.
 		if err := writeAgentConfigDocument(agent, finalDocument); err != nil {
@@ -516,7 +523,7 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 		if err := addClaudeSideFiles(in, &plan, &notes); err != nil {
 			return plan, nil, err
 		}
-		if !configWritable {
+		if !primaryUntouched && !configWritable {
 			env, _ := asObjectMap(plan.Files[0].Merge["env"])
 			plan.Env = map[string]string{}
 			for key, value := range env {
@@ -537,11 +544,11 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 				"`claude --settings <file>` applies the whole block, hooks included, but only to sessions started with the flag. A plain `claude` stays unmanaged.",
 			)
 		}
-	} else if !report.writable(writeRoleControl) {
+	} else if !in.Opts.NoAgentControl && !report.writable(writeRoleControl) {
 		plan.Limitations = append(plan.Limitations,
 			"Agent Control (remote steer and stop) is not enabled: its control file location is not writable.")
 	}
-	if supportsAgentControlChannel(agent) && report.writable(writeRoleControl) && stateWritable {
+	if !in.Opts.NoAgentControl && supportsAgentControlChannel(agent) && report.writable(writeRoleControl) && stateWritable {
 		plan.Limitations = append(plan.Limitations, fmt.Sprintf(
 			"Manual setup does not install the Agent Control runtime plugin (remote steer and stop). After resume, run: preloop agents install-plugin %s",
 			shellQuoteAgentName(resolveAgentDisplayName(agent)),
@@ -566,11 +573,19 @@ func addClaudeSideFiles(in *manualEnrollmentInputs, plan *manualApplyPlan, notes
 	token := in.Credential.Token
 
 	if report.writable(writeRoleUserConfig) {
-		if err := syncClaudeCodeManagedMCPServer(agent, in.BaseURL, token); err != nil {
+		if in.Opts.Level != "" {
+			if !isClaudeCodeUserMCPConfig(agent) {
+				if err := updateClaudeUserMCPRegistration(agent, in.BaseURL, token); err != nil {
+					return err
+				}
+			}
+		} else if err := syncClaudeCodeManagedMCPServer(agent, in.BaseURL, token); err != nil {
 			return err
 		}
-		if err := ensureClaudeAPIKeyPreApproved(agent, token, in.detail()); err != nil {
-			*notes = append(*notes, fmt.Sprintf("Warning: could not pre-approve the gateway key in Claude Code's user config: %v", err))
+		if !in.Opts.NoModelRouting {
+			if err := ensureClaudeAPIKeyPreApproved(agent, token, in.detail()); err != nil {
+				*notes = append(*notes, fmt.Sprintf("Warning: could not pre-approve the gateway key in Claude Code's user config: %v", err))
+			}
 		}
 	} else if probe := report.probeFor(writeRoleUserConfig); probe != nil {
 		change := changeFromProbe(probe, "Claude Code user configuration: Preloop MCP server and key approval", writeRoleUserConfig, "json")
@@ -594,9 +609,15 @@ func addClaudeSideFiles(in *manualEnrollmentInputs, plan *manualApplyPlan, notes
 			},
 			"customApiKeyResponses": map[string]interface{}{"approved": approvedValues},
 		}
+		if in.Opts.NoModelRouting {
+			delete(change.Merge, "customApiKeyResponses")
+			change.Label = "Claude Code user configuration: Preloop MCP server"
+		}
 		plan.Files = append(plan.Files, change)
 	}
-
+	if in.Opts.NoAgentControl {
+		return nil
+	}
 	if report.writable(writeRoleControl) && !report.writable(writeRoleState) {
 		plan.Limitations = append(plan.Limitations,
 			"Agent Control (remote steer and stop) is not set up: its control file is tracked by an ownership record under ~/.preloop, which is not writable here.")
@@ -658,21 +679,27 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 	displayName := resolveAgentDisplayName(agent)
 	stateWritable := in.Decision.Report.writable(writeRoleState)
 
-	plan, notes, err := buildManualApplyPlan(in)
-	if err != nil {
-		return nil, false, err
-	}
-
 	var backupState *localEnrollmentState
 	if stateWritable {
 		backupState, err = createLocalEnrollmentBackup(agent, in.ConfigExisted, in.OriginalBytes, in.Plan)
 		if err != nil {
 			return nil, false, err
 		}
+		recordSetupLevel(backupState, in.Opts, in.ImportedServers)
+		if in.Opts.Level != "" && isClaudeCodeAgent(agent) {
+			if err := backupClaudeMCPEntry(agent, backupState); err != nil {
+				return nil, false, err
+			}
+		}
 		backupState.PinModelFamilies = in.PinFamilies
 		if in.OAuthSource != "" && backupState.ClaudeOAuthCredentialSource == "" {
 			backupState.ClaudeOAuthCredentialSource = in.OAuthSource
 		}
+	}
+
+	plan, notes, err := buildManualApplyPlan(in)
+	if err != nil {
+		return nil, false, err
 	}
 
 	managedConfig := mergeStringMaps(in.Plan.SanitizedManaged, map[string]interface{}{
@@ -708,6 +735,7 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 	in.Rollback.armed = false
 
 	resumeState := manualResumeState{
+		Level:              in.Opts.Level,
 		Version:            1,
 		AgentName:          agent.Name,
 		DisplayName:        displayName,

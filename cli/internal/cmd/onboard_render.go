@@ -432,6 +432,7 @@ func (r *plainRenderer) Step(w io.Writer, ev stepEvent) {
 
 // agentReceipt is what the receipt needs to know about one applied agent.
 type agentReceipt struct {
+	BackupPath  string
 	DisplayName string
 	Headline    string
 	// ControlChannel separates configured Codex control from sidecar availability.

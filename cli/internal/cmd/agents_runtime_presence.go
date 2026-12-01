@@ -286,15 +286,5 @@ func printRuntimeMissingOnboardingWarning(writer io.Writer, agent AgentConfig) {
 	if !agentRuntimeMissing(agent) {
 		return
 	}
-	detail := strings.TrimSpace(agent.RuntimeDetail)
-	if detail == "" {
-		_, detail = detectAgentRuntimeState(agent)
-	}
-	fmt.Fprintf( //nolint:errcheck
-		writer,
-		"Warning: %s — %s. Onboarding will write the managed config now, but %s cannot use it until its runtime is reinstalled.\n",
-		runtimeMissingListingLabel,
-		detail,
-		resolveAgentDisplayName(agent),
-	)
+	fmt.Fprintf(writer, "%s: install the runtime before use.\n", agent.Name)
 }

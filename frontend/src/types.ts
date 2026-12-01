@@ -2332,6 +2332,7 @@ export interface SearchIssuesResponse {
 export type IssueStatus = 'opened' | 'closed' | 'all';
 
 export interface ApiKey {
+  scopes?: string[];
   id: string;
   name: string;
   created_at: string;

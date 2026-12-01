@@ -33,7 +33,7 @@ RIG_DIR=$(cd "$RIG_DIR" && pwd)
 DRIVER=$SCRIPT_DIR/onboarding_pty_driver.py
 OUT=${OUT:-$SCRIPT_DIR/../build/onboarding-measure}
 COLUMNS_WIDE=${MEASURE_COLUMNS:-80}
-ONBOARD_COMMAND=${ONBOARD_COMMAND:-preloop agents onboard}
+ONBOARD_COMMAND=${ONBOARD_COMMAND:-preloop agents onboard claude-code}
 export PRELOOP_DISABLE_TELEMETRY=true
 
 VARIANTS=("$@")

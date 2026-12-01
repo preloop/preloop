@@ -3105,41 +3105,6 @@ class ApprovalService:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug(f"Failed to resolve approver list for audit: {exc}")
 
-        try:
-            from preloop.services.chat_worker import enqueue_approval_notifications
-
-            # Private owner consent supplies a narrowed notification workflow.
-            # Only the effective workflow may authorize a channel broadcast.
-            configs = getattr(approval_workflow, "channel_configs", None)
-            destination = (
-                configs.get("slack_bot") if isinstance(configs, dict) else None
-            )
-            routing = {}
-            if destination:
-                routing = {
-                    "destination": destination,
-                    "include_workspace_approvers": (
-                        recipient_user_ids is None
-                        and not approval_workflow.approver_user_ids
-                        and not approval_workflow.approver_team_ids
-                    ),
-                }
-            results["chat"] = {
-                "queued": await asyncio.to_thread(
-                    enqueue_approval_notifications,
-                    approval_request.account_id,
-                    approval_request.id,
-                    approver_user_ids,
-                    **routing,
-                )
-            }
-        except Exception:
-            logger.warning("Failed to enqueue private chat approval notifications")
-            results["chat"] = {
-                "success": False,
-                "error": "Chat notification queue unavailable",
-            }
-
         partition = await self._partition_approvers_for_stagger(approver_user_ids)
 
         # Push first so watch/mobile get the head start.
@@ -3164,6 +3129,42 @@ class ApprovalService:
         push_unavailable = results["mobile_push"].get("success") is False or bool(
             results["mobile_push"].get("no_devices")
         )
+
+        try:
+            from preloop.services.chat_worker import enqueue_approval_notifications
+
+            # Private owner consent supplies a narrowed notification workflow.
+            # Only the effective workflow may authorize a channel broadcast.
+            configs = getattr(approval_workflow, "channel_configs", None)
+            destination = (
+                configs.get("slack_bot") if isinstance(configs, dict) else None
+            )
+            routing = {}
+            if not push_unavailable:
+                routing["push_delivered"] = True
+            if (
+                recipient_user_ids is None
+                and not approval_workflow.approver_user_ids
+                and not approval_workflow.approver_team_ids
+            ):
+                routing["include_workspace_approvers"] = True
+            if destination:
+                routing["destination"] = destination
+            results["chat"] = {
+                "queued": await asyncio.to_thread(
+                    enqueue_approval_notifications,
+                    approval_request.account_id,
+                    approval_request.id,
+                    approver_user_ids,
+                    **routing,
+                )
+            }
+        except Exception:
+            logger.warning("Failed to enqueue private chat approval notifications")
+            results["chat"] = {
+                "success": False,
+                "error": "Chat notification queue unavailable",
+            }
 
         if push_unavailable:
             # Never degrade delivery when push cannot work.

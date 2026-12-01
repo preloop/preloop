@@ -121,7 +121,7 @@ def main() -> None:
         capture.run_command(
             child,
             rec,
-            "preloop agents discover --yes",
+            "preloop agents onboard --all --yes",
             mark="onboard_all",
             timeout=900,
             answers={

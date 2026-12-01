@@ -406,6 +406,7 @@ async def send_private_reply(
     thread_id: str = "",
     service_url: str = "",
     conversation_id: str = "",
+    receipt: dict[str, str] | None = None,
 ) -> str:
     """Open a verified recipient's DM and send a bounded, unmentioned reply.
 
@@ -471,6 +472,8 @@ async def send_private_reply(
             conversation_id = _string(
                 conversation.get("id"), "Teams conversation ID", 2048
             )
+        if receipt is not None:
+            receipt.update(service_url=service_url, conversation_id=conversation_id)
         result = await teams_post(
             "/v3/conversations/" + quote(conversation_id, safe="") + "/activities",
             {"type": "message", "textFormat": "plain", "text": text},
@@ -546,6 +549,8 @@ async def send_private_reply(
         base = "https://discord.com/api/v10"
         dm = await post(base + "/users/@me/channels", {"recipient_id": user_id})
         channel = _string(dm.get("id"), "DM channel")
+        if receipt is not None:
+            receipt["channel_id"] = channel
         result = await post(
             base + f"/channels/{channel}/messages",
             {
@@ -557,6 +562,68 @@ async def send_private_reply(
         )
         return _string(result.get("id"), "message ID")
     raise ChatProviderError("Unsupported provider")
+
+
+async def edit_private_reply(
+    config: ChatProviderConfig, address: dict[str, str], message_id: str, text: str
+) -> None:
+    """Replace the original bot DM using its provider-issued message address."""
+    from preloop.services.chat_setup import provider_request
+
+    message = quote(_string(message_id, "message ID"), safe="")
+    if config.provider == "mattermost":
+        await provider_request(
+            config,
+            "PUT",
+            f"/posts/{message}/patch",
+            payload={"message": text},
+            delivery=True,
+        )
+    elif config.provider == "discord":
+        channel = quote(_string(address.get("channel_id"), "DM channel"), safe="")
+        await provider_request(
+            config,
+            "PATCH",
+            f"/channels/{channel}/messages/{message}",
+            payload={"content": text, "allowed_mentions": {"parse": []}},
+            delivery=True,
+        )
+    elif config.provider == "teams":
+        from preloop.services.teams_auth import (
+            bot_token,
+            request_json,
+            service_url_allowed,
+        )
+
+        origin = address.get("service_url", "")
+        if not service_url_allowed(origin):
+            raise ChatProviderError("Invalid Teams service URL")
+        conversation = quote(
+            _string(address.get("conversation_id"), "Teams conversation ID", 2048),
+            safe="",
+        )
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
+            token = await bot_token(config, client)
+            status, _, _ = await request_json(
+                client,
+                "PUT",
+                f"{origin.rstrip('/')}/v3/conversations/{conversation}/activities/{message}",
+                headers={"Authorization": f"Bearer {token}"},
+                json={
+                    "type": "message",
+                    "id": message_id,
+                    "textFormat": "plain",
+                    "text": text,
+                },
+            )
+            if status == 429:
+                raise ChatProviderRetryError(30)
+            if status >= 500:
+                raise httpx.HTTPError("Teams update unavailable")
+            if not 200 <= status < 300:
+                raise ChatProviderError("Teams refused the update")
+    else:
+        raise ChatProviderError("Unsupported private message update")
 
 
 def conversation_scope(

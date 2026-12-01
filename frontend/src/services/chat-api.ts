@@ -11,6 +11,7 @@ export interface ChatConnection {
   enabled: boolean;
   default_flow_id?: string | null;
   linked: boolean;
+  approval_notifications?: boolean;
   external_user_id: string | null;
   ingress_url: string;
   configured?: boolean;
@@ -72,6 +73,27 @@ async function chatRequest<T>(
 export const listChatConnections = () =>
   chatRequest<{ connections: ChatConnection[]; can_manage: boolean }>(
     '/connections'
+  );
+
+export function linkCommand(
+  connection: ChatConnection,
+  code: ChatLinkCode
+): string {
+  const prefix =
+    connection.provider === 'discord'
+      ? '/preloop message:/link'
+      : connection.provider === 'mattermost' &&
+          connection.transport !== 'direct_message'
+        ? '/preloop /link'
+        : 'link';
+  return `${prefix} ${code.code}`;
+}
+
+export const setChatApprovalNotifications = (id: string, enabled: boolean) =>
+  chatRequest<{ enabled: boolean; link?: ChatLinkCode }>(
+    `/connections/${encodeURIComponent(id)}/approval-notifications`,
+    'PUT',
+    { enabled }
   );
 
 export const createChatConnection = (body: ChatConnectionCreate) =>

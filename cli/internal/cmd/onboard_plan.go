@@ -73,17 +73,27 @@ type onboardSelection struct {
 	// Model is the managed model alias for every agent (--model).
 	Model string
 	// ModelRouting is false under --no-model-routing: MCP only.
-	ModelRouting bool
+	ModelRouting       bool
+	AllowModelFallback bool
 	// PromptGoal asks what to set up before checking any model login.
-	PromptGoal       bool
+	PromptGoal bool
+	// Full applies the supported release defaults to each selected agent.
+	Full             bool
 	ImportMCPServers bool
+
+	// Explicit flags take precedence when an interactive level changes.
+	controlChosen bool
+	reportChosen  bool
+	importChosen  bool
 	// AgentControl is false under --no-agent-control.
 	AgentControl bool
 	// Approvals is nil when not chosen: off on a first onboarding, and in
 	// an interactive review of an agent that has gates, what is installed.
-	Approvals *bool
+	Approvals       *bool
+	RemoveApprovals bool
+	All             bool
 	// ReportExtensions sends the extension report after the agents are set
-	// up. On unless --no-report-extensions or PRELOOP_DISCOVERY_REPORT=0.
+	// up. Full onboarding follows the release reporting default.
 	ReportExtensions bool
 	// Runner is nil when not chosen: off unless account policy requires it.
 	Runner *bool
@@ -98,18 +108,15 @@ type onboardSelection struct {
 	Plain bool
 
 	// Per-agent choices made in the review, keyed by the agent's id.
-	names    map[string]string
-	models   map[string]string
-	excluded map[string]bool
+	excluded     map[string]bool
+	withoutModel map[string]bool
 }
 
 // defaultOnboardSelection is what a run does when nothing was chosen.
 func defaultOnboardSelection() onboardSelection {
-	return onboardSelection{
-		ModelRouting:     true,
-		AgentControl:     true,
-		ReportExtensions: reportExtensionsDefault(false, false),
-	}
+	var sel onboardSelection
+	sel.setLevel("full")
+	return sel
 }
 
 // agentPlan is the plan for one agent, in the terms the review shows.
@@ -161,8 +168,10 @@ func (p agentPlan) capabilityState(id string) capabilityState {
 
 // skippedAgent is a discovered agent the run leaves alone, and why.
 type skippedAgent struct {
-	Name   string
-	Reason string
+	fallbackID string
+	loginErr   error
+	Name       string
+	Reason     string
 }
 
 // onboardPlan is the plan for a whole run.
@@ -365,7 +374,7 @@ func planManagedEnrollment(
 		agent,
 		baseURL,
 		"<token created at apply time>",
-		opts.NoModelRouting,
+		opts,
 	)
 	if err != nil {
 		return nil, err
@@ -638,7 +647,7 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 	}
 
 	credentialInHand := state.upstream != nil && state.upstream.CanRouteThroughGateway()
-	if !credentialInHand && !(isClaudeCodeAgent(agent) && state.gatewayHints.SelectedAIModel != nil) &&
+	if !state.opts.NoModelRouting && !credentialInHand && !(isClaudeCodeAgent(agent) && state.gatewayHints.SelectedAIModel != nil) &&
 		resolvedAgentAuthState(agent) == agentAuthStateNotLoggedIn {
 		// The configuration is written either way; the probe cannot pass
 		// until the agent itself is signed in. Not said when a credential

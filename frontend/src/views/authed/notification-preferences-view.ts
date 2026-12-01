@@ -2,6 +2,13 @@ import { REST_API_PREFIX } from '../../api-path';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { html, css, unsafeCSS } from 'lit';
+import {
+  listChatConnections,
+  linkCommand,
+  setChatApprovalNotifications,
+  type ChatConnection,
+  type ChatLinkCode,
+} from '../../services/chat-api';
 import { relativeTime } from '../../utils/relative-time';
 import { customElement, state } from 'lit/decorators.js';
 import { AuthedElement, getUserProfile } from '../../api';
@@ -64,6 +71,11 @@ interface TestPushResult {
 
 @customElement('notification-preferences-view')
 export class NotificationPreferencesView extends AuthedElement {
+  @state() private chatConnections: ChatConnection[] = [];
+  @state() private chatLink?: { id: string; code: ChatLinkCode };
+  @state() private chatError = '';
+  private chatLinkExpiry?: number;
+
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state()
   private preferences: NotificationPreferences | null = null;
@@ -416,6 +428,7 @@ export class NotificationPreferencesView extends AuthedElement {
     this.pageOpenedAt = Date.now();
     await this.loadPreferences();
     void this.fetchAdminStatus();
+    void this.loadChatConnections();
 
     // Connect to WebSocket for real-time device registration updates
     try {
@@ -482,6 +495,7 @@ export class NotificationPreferencesView extends AuthedElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.clearChatLink();
     if (this.qrExpiryInterval) {
       clearInterval(this.qrExpiryInterval);
     }
@@ -745,6 +759,105 @@ export class NotificationPreferencesView extends AuthedElement {
     );
   }
 
+  private clearChatLink() {
+    window.clearTimeout(this.chatLinkExpiry);
+    this.chatLink = undefined;
+  }
+
+  private async loadChatConnections() {
+    try {
+      const result = await listChatConnections();
+      this.chatConnections = (result.connections || []).filter(
+        (connection) => connection.enabled
+      );
+      if (this.chatConnections.find((c) => c.id === this.chatLink?.id)?.linked)
+        this.clearChatLink();
+      this.chatError = '';
+    } catch (error) {
+      this.chatError =
+        error instanceof Error
+          ? error.message
+          : 'Could not load chat connections.';
+    }
+  }
+
+  private async toggleChat(
+    connection: ChatConnection,
+    toggle: HTMLInputElement
+  ) {
+    this.isSaving = true;
+    try {
+      const result = await setChatApprovalNotifications(
+        connection.id,
+        toggle.checked
+      );
+      this.clearChatLink();
+      if (result.link) {
+        this.chatLink = { id: connection.id, code: result.link };
+        this.chatLinkExpiry = window.setTimeout(
+          () => this.clearChatLink(),
+          Math.max(0, Date.parse(result.link.expires_at) - Date.now())
+        );
+      }
+      this.chatConnections = this.chatConnections.map((c) =>
+        c.id === connection.id
+          ? { ...c, approval_notifications: result.enabled }
+          : c
+      );
+      toggle.checked = result.enabled;
+      this.chatError = '';
+    } catch (error) {
+      toggle.checked = !!connection.approval_notifications;
+      this.chatError =
+        error instanceof Error
+          ? error.message
+          : 'Could not update chat delivery.';
+    } finally {
+      this.isSaving = false;
+    }
+  }
+
+  private renderChatPreference(connection: ChatConnection) {
+    const label = {
+      slack: 'Slack',
+      mattermost: 'Mattermost',
+      discord: 'Discord',
+      teams: 'Microsoft Teams',
+    }[connection.provider];
+    const code =
+      this.chatLink?.id === connection.id ? this.chatLink.code : undefined;
+    return html`<div class="preference-row">
+      <div class="preference-label">
+        <sl-switch
+          class="preference-switch"
+          ?checked=${connection.approval_notifications}
+          ?disabled=${this.isSaving}
+          @sl-change=${(event: Event) => this.toggleChat(connection, event.target as HTMLInputElement)}
+        >
+          ${label} approvals · ${connection.name}
+        </sl-switch>
+        <div class="preference-description">
+          Receive a private message for approvals you can decide.
+        </div>
+        ${
+          code
+            ? html`<div role="status">
+                <p>${code.instruction}</p>
+                <code>${linkCommand(connection, code)}</code>
+                <p>
+                  Keep this code private. It expires at
+                  ${parseUTCDate(code.expires_at).toLocaleTimeString()}.
+                </p>
+                <sl-button size="small" @click=${this.loadChatConnections}
+                  >Check link status</sl-button
+                >
+              </div>`
+            : ''
+        }
+      </div>
+    </div>`;
+  }
+
   private async handleToggleEmail(e: any) {
     await this.updatePreference(
       'enable_email',
@@ -771,7 +884,9 @@ export class NotificationPreferencesView extends AuthedElement {
 
   private get showStaggerToggle(): boolean {
     return Boolean(
-      this.preferences?.enable_email && this.preferences?.enable_mobile_push
+      (this.preferences?.enable_email ||
+        this.chatConnections.some((c) => c.approval_notifications)) &&
+      this.preferences?.enable_mobile_push
     );
   }
 
@@ -915,6 +1030,17 @@ export class NotificationPreferencesView extends AuthedElement {
             </div>
           </div>
 
+          ${this.chatConnections.map((connection) => this.renderChatPreference(connection))}
+          ${
+            this.chatError
+              ? html`<div role="alert">
+                  ${this.chatError}
+                  <sl-button size="small" @click=${this.loadChatConnections}
+                    >Refresh chat connections</sl-button
+                  >
+                </div>`
+              : ''
+          }
           ${
             this.showStaggerToggle
               ? html`
@@ -932,8 +1058,8 @@ export class NotificationPreferencesView extends AuthedElement {
                         >Quiet duplicate alerts</sl-switch
                       >
                       <div class="preference-description">
-                        When push is enabled, email me only if an approval is
-                        still waiting after a minute.
+                        When push is enabled, delay email and personal chat
+                        messages until an approval has waited a minute.
                       </div>
                     </div>
                   </div>

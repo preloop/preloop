@@ -139,6 +139,7 @@ def public_connection(
         and not provider_config(connection).verification_secret
         else "events",
         "linked": identity is not None,
+        "approval_notifications": bool(identity and identity.approval_notifications),
         "external_user_id": identity.external_user_id if identity else None,
         "ingress_url": "/api/v1/chat/slack/events"
         if connection.slack_oauth_install
@@ -347,6 +348,52 @@ def create_link_code(
     connection = get_connection(db, connection_id, current_user)
     if not connection.enabled:
         raise HTTPException(409, "Connection is disabled")
+    return _issue_link_code(db, connection, current_user, approval_notifications=False)
+
+
+class ApprovalPreference(BaseModel):
+    """The member's private approval delivery choice."""
+
+    enabled: bool
+
+
+@router.put("/connections/{connection_id}/approval-notifications")
+def set_approval_notifications(
+    connection_id: UUID,
+    preference: ApprovalPreference,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Update a member's preference or issue their private pairing instruction."""
+    connection = get_connection(db, connection_id, current_user)
+    if not connection.enabled:
+        raise HTTPException(409, "Connection is disabled")
+    if not preference.enabled:
+        # Wait for any in-flight proof consumption before looking up its pairing.
+        crud_chat.invalidate_codes(db, connection.id, current_user.id)
+    identity = crud_chat.identity(db, connection.id, user_id=current_user.id)
+    if preference.enabled and identity is None:
+        return {
+            "enabled": False,
+            "link": _issue_link_code(
+                db, connection, current_user, approval_notifications=True
+            ),
+        }
+    if identity:
+        crud_chat.identities.update(
+            db, db_obj=identity, obj_in={"approval_notifications": preference.enabled}
+        )
+    return {"enabled": preference.enabled}
+
+
+def _issue_link_code(
+    db: Session,
+    connection: models.ChatConnection,
+    current_user: models.User,
+    *,
+    approval_notifications: bool,
+) -> dict[str, str]:
+    """Bind the pending preference to the same single-use proof as pairing."""
     crud_chat.invalidate_codes(db, connection.id, current_user.id)
     code = secrets.token_urlsafe(32)
     expires_at = datetime.utcnow() + timedelta(minutes=10)
@@ -357,6 +404,7 @@ def create_link_code(
             "connection_id": connection.id,
             "user_id": current_user.id,
             "digest": hashlib.sha256(code.encode()).hexdigest(),
+            "approval_notifications": approval_notifications,
             "expires_at": expires_at,
         },
     )

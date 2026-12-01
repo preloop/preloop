@@ -22,7 +22,7 @@ class NotificationPreferencesBase(BaseModel):
     stagger_email: bool = Field(
         True,
         description=(
-            "When True and push is enabled, delay approval email until the "
+            "When approval push is available, delay approval email and personal chat until the "
             "request is still pending after one minute"
         ),
     )
@@ -45,7 +45,7 @@ class NotificationPreferencesUpdate(NotificationPreferencesBase):
     stagger_email: Optional[bool] = Field(
         None,
         description=(
-            "Delay approval email when push is also enabled and the request "
+            "Delay approval email and personal chat when push is available and the request "
             "is still pending"
         ),
     )

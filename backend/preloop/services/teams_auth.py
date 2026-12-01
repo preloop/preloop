@@ -77,6 +77,8 @@ async def request_json(
         # Error bodies can contain secrets or user text. Never parse or retain.
         if not 200 <= response.status_code < 300:
             return response.status_code, response.headers, {}
+        if method == "PUT" and not raw:
+            return response.status_code, response.headers, {}
         import json
 
         try:

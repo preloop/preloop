@@ -94,7 +94,7 @@ PRELOOP_TEST_URL=https://<env> PRELOOP_TEST_API_KEY=<key> \
 | 05 | install the pinned OSS release via the release's own `install-oss.sh`, TLS up | `logs/05-*` |
 | 06 | poll `https://…/api/v1/health` with TLS verification ON, console + gateway reachable | `state/health.json` |
 | 07 | recorded browser first-user signup, session + API token kept | `browser-videos/`, `screenshots/07-*` |
-| 08 | recorded pty over ssh: pinned CLI install, staged login verified with `auth status`, `agents discover --yes` | `casts/08-*` |
+| 08 | recorded pty over ssh: pinned CLI install, staged login verified with `auth status`, `agents onboard --all --yes` | `casts/08-*` |
 | 09 | recorded browser: every onboarded agent visible + active on `/console/agents` | `screenshots/09-*` |
 | 10 | register custom agent via API, mint gateway credential, run `research_agent.py` session through `/openai/v1` (recorded locally) | `casts/10-*`, `state/custom-agent.json` |
 | 11 | wasteful session — `research_agent.py --wasteful`: 8 scripted turns, 10 advertised MCP-style tools (2 invoked), fat never-read output fields, one duplicate output, one deliberate prefix break; all grouped into one runtime session via `X-Preloop-Session-Id` | `casts/11-*`, `state/wasteful-session.json` |

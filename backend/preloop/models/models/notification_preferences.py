@@ -90,7 +90,7 @@ class NotificationPreferences(Base):
         default=True,
         server_default="true",
         comment=(
-            "When True and push is enabled, delay approval email until the "
+            "When approval push is available, delay approval email and personal chat until the "
             "request is still pending after the stagger window"
         ),
     )

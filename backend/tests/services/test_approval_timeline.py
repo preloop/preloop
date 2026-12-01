@@ -40,6 +40,20 @@ async def test_watch_key_labels_the_decision_channel() -> None:
     assert _decision_channel(other, user) == "api"
 
 
+@pytest.mark.parametrize("provider", ["slack", "mattermost", "discord", "teams"])
+async def test_chat_decision_channel_takes_precedence(provider: str) -> None:
+    """An authenticated chat provider takes precedence over the watch user agent."""
+    from starlette.requests import Request
+
+    from preloop.api.endpoints.approval_requests import _decision_channel
+
+    request = Request(
+        {"type": "http", "headers": [(b"user-agent", b"Preloop Watch /1.8")]}
+    )
+    request.state.channel_provider = provider
+    assert _decision_channel(request, models.User()) == provider
+
+
 async def test_live_request_publishes_question_choices_and_form() -> None:
     """Live readers receive the same question context as the request API."""
     request = make_request()

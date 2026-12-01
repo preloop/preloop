@@ -225,5 +225,5 @@ var updateAgentIntegrations = func(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	return promptToOnboardDiscoveredAgentsWithIO(discovered, false, false, cmd.InOrStdin(), cmd.OutOrStdout())
+	return promptToOnboardDiscoveredAgentsWithIO(discovered, false, cmd.InOrStdin(), cmd.OutOrStdout())
 }

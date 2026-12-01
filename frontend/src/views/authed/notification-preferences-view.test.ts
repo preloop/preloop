@@ -45,6 +45,67 @@ describe('NotificationPreferencesView', () => {
       .callsFake(async () => new Response(JSON.stringify(prefs), { status }));
   }
 
+  for (const [provider, label] of [
+    ['slack', 'Slack'],
+    ['mattermost', 'Mattermost'],
+    ['discord', 'Discord'],
+    ['teams', 'Microsoft Teams'],
+  ]) {
+    it(`offers enabled ${label} connections and starts pairing from the switch`, async () => {
+      const connection = {
+        id: 'enabled',
+        provider,
+        name: 'Sample workspace',
+        enabled: true,
+        linked: false,
+      };
+      fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/chat/connections'))
+          return Response.json({
+            connections: [
+              connection,
+              {
+                ...connection,
+                id: 'disabled',
+                name: 'Disabled workspace',
+                enabled: false,
+              },
+            ],
+          });
+        if (url.endsWith('/enabled/approval-notifications')) {
+          expect(init?.method).to.equal('PUT');
+          expect(JSON.parse(String(init?.body))).to.deep.equal({
+            enabled: true,
+          });
+          return Response.json({
+            enabled: false,
+            link: {
+              code: 'SAMPLE',
+              instruction: 'Pair your account',
+              expires_at: new Date(Date.now() + 600000).toISOString(),
+            },
+          });
+        }
+        return Response.json(PREFS);
+      });
+      const el = await fixture(
+        html`<notification-preferences-view></notification-preferences-view>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.textContent!.includes('Sample workspace'));
+      expect(root.textContent).not.to.contain('Disabled workspace');
+      const toggle = [...root.querySelectorAll('sl-switch')].find((t) =>
+        t.textContent?.includes(label)
+      )!;
+      toggle.checked = true;
+      toggle.dispatchEvent(new CustomEvent('sl-change'));
+      await waitUntil(() => root.textContent!.includes('SAMPLE'));
+      expect(toggle.checked).to.be.false;
+      expect(root.textContent).to.contain('Check link status');
+    });
+  }
+
   it('renders preferences and registered devices after loading', async () => {
     fetchStub = stubPrefs(PREFS);
     const el = (await fixture(
