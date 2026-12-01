@@ -371,3 +371,97 @@ def test_display_only_checked_scalar_arguments() -> None:
     assert 'message: "example phrase"' in text
     assert "3" in text
     assert "unpublished note" not in text and "internal memo" not in text
+
+
+@pytest.mark.asyncio
+async def test_slack_channels_and_link_routes(
+    fixture_db: SimpleNamespace, real_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discover joined channels as a manager and consume a member offer once."""
+    from unittest.mock import AsyncMock
+    from preloop.api.auth import get_current_active_user
+    from preloop.api.endpoints import chat
+
+    f = fixture_db
+    real_app.dependency_overrides[get_current_active_user] = lambda: f.user
+    channels = AsyncMock(
+        return_value={
+            "channels": [{"id": "CEXAMPLE", "name": "approvals", "is_private": True}],
+            "response_metadata": {"next_cursor": "next-page"},
+        }
+    )
+    monkeypatch.setattr("preloop.services.chat_setup.provider_request", channels)
+    base = f"/api/v1/chat/connections/{f.connection.id}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=real_app), base_url="https://example.com"
+    ) as client:
+        response = await client.get(base + "/slack-channels", params={"cursor": "page"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "channels": [{"id": "CEXAMPLE", "name": "approvals"}],
+            "next_cursor": "next-page",
+        }
+        assert "cursor=page" in channels.await_args.args[-1]
+        monkeypatch.setattr(chat, "has_permission", lambda *args: False)
+        assert (await client.get(base + "/slack-channels")).status_code == 403
+        assert channels.await_count == 1
+
+        crud_chat.identities.delete(f.db, id=f.identity.id)
+        proof = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER")
+        body = {"slack_user_id": "UMEMBER", "proof": proof}
+        assert (
+            await client.post(
+                f"/api/v1/chat/connections/{uuid4()}/slack-link", json=body
+            )
+        ).status_code == 404
+        assert (await client.post(base + "/slack-link", json=body)).json() == {
+            "linked": True
+        }
+        assert (await client.post(base + "/slack-link", json=body)).status_code == 409
+        crud_chat.connections.update(
+            f.db, db_obj=f.connection, obj_in={"enabled": False}
+        )
+        assert (await client.get(base + "/slack-channels")).status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permitted", [False, True])
+async def test_sample_dm_requires_eligible_approver(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    permitted: bool,
+) -> None:
+    """Reject an undeliverable test DM without persisting an orphaned request."""
+    from preloop.api.auth import get_current_active_user
+    from preloop.api.endpoints import chat_setup
+
+    f = fixture_db
+    real_app.dependency_overrides[get_current_active_user] = lambda: f.user
+    workflow = models.ApprovalWorkflow(
+        account_id=f.account.id,
+        name="Default",
+        approval_type="standard",
+        is_default=True,
+        approver_user_ids=[str(uuid4())] if permitted else [],
+    )
+    f.db.add(workflow)
+    f.db.commit()
+    monkeypatch.setattr(
+        chat_setup,
+        "has_permission",
+        lambda user, perm, db: perm != "decide_approvals" or permitted,
+    )
+    path = f"/api/v1/chat/setup/slack/{f.connection.id}/test"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=real_app), base_url="https://example.com"
+    ) as client:
+        rejected = await client.post(path, json={"approval": True})
+        assert rejected.status_code == 422, rejected.text
+        assert "eligible approver" in rejected.json()["detail"]
+        assert crud_approval_request.get_multi(f.db, account_id=str(f.account.id)) == []
+        assert crud_chat.work.get_multi(f.db, account_id=str(f.account.id)) == []
+        shared = await client.post(
+            path, json={"approval": True, "channel_id": "CEXAMPLE"}
+        )
+        assert shared.status_code == 200, shared.text

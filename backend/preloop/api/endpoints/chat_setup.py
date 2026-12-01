@@ -562,6 +562,16 @@ def test_slack_delivery(
             "expires_at": datetime.utcnow() + timedelta(minutes=10),
         },
     )
+    if not payload.channel_id and (
+        not has_permission(user, "decide_approvals", db)
+        or not crud_chat.eligible_approver(db, user, request.id)
+    ):
+        # The sample is still uncommitted. Closing the request session discards it.
+        raise HTTPException(
+            422,
+            "Your account is not an eligible approver of the default workflow. "
+            "Enter a Slack channel ID to test delivery to its approvers.",
+        )
     crud_chat.receive(
         db,
         connection=connection,

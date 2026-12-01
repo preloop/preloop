@@ -120,6 +120,19 @@ approval_workflows:
         webhook_url: "https://hooks.slack.com/services/T000/B000/XXXX"
 ```
 
+For interactive Slack delivery, choose `slack_bot` in place of the link-only
+`slack` destination. Use the connected workspace’s connection UUID and the
+channel ID from Slack. Set `dms: true` to also send private messages to linked
+approvers. For DMs only, omit `channel_id`.
+
+```yaml
+    channel_configs:
+      slack_bot:
+        connection_id: "00000000-0000-4000-8000-000000000001"
+        channel_id: "CEXAMPLE"
+        dms: true
+```
+
 Mattermost is identical: use the `mattermost` key with your Mattermost incoming webhook URL:
 
 ```yaml

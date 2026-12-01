@@ -310,7 +310,7 @@ export class ChatConnectionsView extends LitElement {
 
   @state() private channel = '';
   @state() private slackResult = '';
-  private readonly slackOffer = new URLSearchParams(location.hash.slice(1))
+  @state() private slackOffer = new URLSearchParams(location.hash.slice(1))
     .get('slack-link')
     ?.split('.');
 
@@ -369,6 +369,7 @@ export class ChatConnectionsView extends LitElement {
                             this.slackOffer![1],
                             this.slackOffer![2]
                           );
+                          this.slackOffer = undefined;
                           history.replaceState(
                             null,
                             '',

@@ -14,6 +14,7 @@ from pydantic import (
 )
 
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
+from preloop.models.schemas.webhook_urls import workflow_urls
 from preloop.utils.redaction import REDACTED_STRING, _is_sensitive_key
 
 #: auth_config keys that look sensitive by name but hold no secret. They stay
@@ -78,7 +79,7 @@ def redact_auth_config(auth_config: Any) -> Any:
 
 
 def redact_snapshot_credentials(snapshot_data: Any) -> Any:
-    """Mask ``mcp_servers[].auth_config`` secrets in a policy snapshot copy.
+    """Mask MCP credentials and Slack webhook destinations in a policy snapshot copy.
 
     Snapshots store credentials so rollback can restore them. Anything that
     leaves the API (version detail, rollback diff) must use this copy.
@@ -87,22 +88,33 @@ def redact_snapshot_credentials(snapshot_data: Any) -> Any:
         snapshot_data: A stored policy snapshot dict.
 
     Returns:
-        A copy with MCP server secrets masked. The input is not modified.
+        A copy with credentials masked. The input is not modified.
     """
     if not isinstance(snapshot_data, dict):
         return snapshot_data
-    servers = snapshot_data.get("mcp_servers")
-    if not isinstance(servers, list):
-        return snapshot_data
     redacted = dict(snapshot_data)
-    redacted["mcp_servers"] = [
-        (
+    workflows = snapshot_data.get("approval_workflows")
+    if isinstance(workflows, list):
+        redacted["approval_workflows"] = [
+            {
+                **workflow,
+                "channel_configs": workflow_urls(
+                    workflow["channel_configs"], channels=True
+                ),
+            }
+            if isinstance(workflow, dict)
+            and isinstance(workflow.get("channel_configs"), dict)
+            else workflow
+            for workflow in workflows
+        ]
+    servers = snapshot_data.get("mcp_servers")
+    if isinstance(servers, list):
+        redacted["mcp_servers"] = [
             {**server, "auth_config": redact_auth_config(server["auth_config"])}
             if isinstance(server, dict) and server.get("auth_config")
             else server
-        )
-        for server in servers
-    ]
+            for server in servers
+        ]
     return redacted
 
 

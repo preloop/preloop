@@ -2004,7 +2004,11 @@ def export_current_policy(
             is_default=policy.is_default,
             workflow_type=policy.workflow_type,
             approvals_required=policy.approvals_required,
-            channel_configs=workflow_urls(policy.channel_configs, channels=True),
+            channel_configs=(
+                policy.channel_configs
+                if include_credentials
+                else workflow_urls(policy.channel_configs, channels=True)
+            ),
             **{
                 key: (policy.approval_config or {}).get(key)
                 for key in (
