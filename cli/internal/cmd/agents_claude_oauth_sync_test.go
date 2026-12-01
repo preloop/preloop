@@ -37,11 +37,13 @@ type claudeSyncFixture struct {
 	requests      []string
 	puts          []map[string]interface{}
 	marker        map[string]interface{}
+	markerStatus  int
 	listStatus    int
 	exportsTaken  int
 	exportPurpose string
 	renewalBody   map[string]any
 	beforeExport  func()
+	dropRenewal   bool
 	rejectPush    bool
 	splitSecrets  bool
 }
@@ -176,6 +178,10 @@ func (f *claudeSyncFixture) handle(w http.ResponseWriter, r *http.Request) {
 			codex,
 		})
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/credentials/marker"):
+		if f.markerStatus != 0 {
+			w.WriteHeader(f.markerStatus)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(f.marker)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/credentials/export"):
 		f.exportsTaken++
@@ -186,6 +192,11 @@ func (f *claudeSyncFixture) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.beforeExport != nil {
 			f.beforeExport()
+		}
+		if f.exportPurpose == "renew" && f.dropRenewal {
+			// The fake gateway has already stored the rotated marker.
+			w.WriteHeader(http.StatusBadGateway)
+			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"credential_type": anthropicClaudeCodeOAuthCredentialType,
@@ -210,6 +221,9 @@ func (f *claudeSyncFixture) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestClaudeOAuthHookRenewsAndPullsBeforeExpiry(t *testing.T) {
+	previousWorker := startClaudeOAuthRenewalWorker
+	startClaudeOAuthRenewalWorker = runClaudeOAuthRenewalWorker
+	t.Cleanup(func() { startClaudeOAuthRenewalWorker = previousWorker })
 	for _, hasRefresh := range []bool{false, true} {
 		f := newClaudeSyncFixture(t)
 		expires := time.Now().Add(8 * time.Minute).UnixMilli()
@@ -285,6 +299,70 @@ func TestClaudeOAuthHookKeepsLocalLoginChangedDuringExport(t *testing.T) {
 	bundle, err := evaluateClaudeOAuthLocalBundle(f.state(), true)
 	if err != nil || bundle.Credential == nil || bundle.Credential.ExpiresAtMS != claudeSyncServerExpires+1000 {
 		t.Fatal("pull overwrote a local login created while the request was in flight")
+	}
+}
+
+func TestClaudeOAuthSyncDoesNotPushWhenMarkerReadFails(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	f.stampSynced(claudeSyncLocalExpires - 1000)
+	f.markerStatus = http.StatusServiceUnavailable
+
+	if _, err := syncClaudeOAuthCredentials(f.agent, f.state(), false); err == nil {
+		t.Fatal("expected a marker error")
+	}
+	if len(f.puts) != 0 {
+		t.Fatal("hook replaced the stored grant without a marker")
+	}
+}
+
+func TestClaudeOAuthRenewalOutlivesOrdinaryRequestTimeout(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	expires := time.Now().Add(8 * time.Minute).UnixMilli()
+	f.writeLocal(claudeSyncLocalAccess, claudeSyncLocalRefresh, expires)
+	f.stampSynced(expires)
+	f.marker["expires"] = expires
+	f.marker["has_refresh_token"] = true
+	f.beforeExport = func() { time.Sleep(claudeOAuthSyncAttemptTimeout + 50*time.Millisecond) }
+
+	outcome, err := syncClaudeOAuthCredentials(f.agent, f.state(), false)
+	if err != nil || outcome.Direction != claudeOAuthSyncDirectionPull {
+		t.Fatal("a slow renewal did not install the new login")
+	}
+}
+
+func TestClaudeOAuthHookPullsOnNextCheckAfterLostRenewalResponse(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	expires := time.Now().Add(8 * time.Minute).UnixMilli()
+	f.writeLocal(claudeSyncLocalAccess, claudeSyncLocalRefresh, expires)
+	f.stampSynced(expires)
+	f.marker["expires"] = expires
+	f.marker["has_refresh_token"] = true
+	f.dropRenewal = true
+	previousWorker := startClaudeOAuthRenewalWorker
+	startClaudeOAuthRenewalWorker = func() error {
+		if err := runClaudeOAuthRenewalWorker(); err == nil {
+			t.Error("expected a failed renewal response")
+		}
+		return nil
+	}
+	t.Cleanup(func() { startClaudeOAuthRenewalWorker = previousWorker })
+
+	maybeSyncClaudeOAuthFromHook()
+
+	state := f.state()
+	if state.ClaudeOAuthSyncedLocalExpiresMS != expires || f.exportPurpose != "renew" {
+		t.Fatal("lost response installed a bundle or missed renewal")
+	}
+	state.ClaudeOAuthServerCheckedAt = time.Now().Add(-claudeOAuthServerCheckInterval).UTC().Format(time.RFC3339Nano)
+	state.ClaudeOAuthSyncLastAttempt = time.Now().Add(-claudeOAuthSyncRetryAfter).UTC().Format(time.RFC3339Nano)
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+
+	maybeSyncClaudeOAuthFromHook()
+
+	if f.exportPurpose != "sync" || f.exportsTaken != 2 || f.state().ClaudeOAuthSyncedLocalExpiresMS != claudeSyncServerExpires {
+		t.Fatal("the next hook did not pull the already rotated pair")
 	}
 }
 

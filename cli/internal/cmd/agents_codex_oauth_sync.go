@@ -122,10 +122,10 @@ type codexOAuthServerMarker struct {
 var agentsSyncCredentialsCmd = &cobra.Command{
 	Use:   "sync-credentials [agent]",
 	Short: "Reconcile a local subscription login (Codex CLI, Claude Code) with Preloop's copy",
-	Long: `Publish the Claude Code access token renewed in the macOS Keychain entry
-"Claude Code-credentials" or ~/.claude/.credentials.json. Its refresh token
-stays with Claude Code. An older enrollment may still have a server rotation
-to return to its original store.
+	Long: `Push a newer Claude Code login from the macOS Keychain entry
+"Claude Code-credentials" or ~/.claude/.credentials.json, or install
+Preloop's newer pair in the same store. A server that supports shared
+renewal can renew a matching login near expiry.
 
 For Codex, when Preloop's copy is newer (the gateway refreshed it), it is written back
 to ~/.codex/auth.json, or to the macOS Keychain entry when that is where
