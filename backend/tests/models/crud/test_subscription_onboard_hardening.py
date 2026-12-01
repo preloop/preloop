@@ -40,6 +40,21 @@ def model(db: Session, account: models.Account, kind: str, name: str) -> models.
     )
 
 
+def uncredentialed_model(
+    db: Session, account: models.Account, owner: models.AIModel
+) -> models.AIModel:
+    """Create a model that can safely attach to the repaired subscription."""
+    return crud_ai_model.create_with_account(
+        db,
+        account_id=account.id,
+        obj_in={
+            "name": "target",
+            "model_identifier": "target",
+            "provider_name": owner.provider_name,
+        },
+    )
+
+
 @pytest.mark.parametrize("kind", [CLAUDE, CODEX])
 @pytest.mark.parametrize(
     "code", ["invalid_grant", "refresh_token_reused", "revoked", None]
@@ -94,7 +109,7 @@ def test_repair_updates_shared_lineage(
         )
     else:
         target = (
-            model(db_session, account, kind, "target")
+            uncredentialed_model(db_session, account, owner)
             if operation == "repoint"
             else owner
         )
@@ -127,7 +142,7 @@ def test_legacy_link_to_failed_secret_names_exact_repair(
     """A v1.0.2 link-only request cannot silently attach a known dead credential."""
     account = create_account()
     owner = model(db_session, account, CLAUDE, "owner")
-    target = model(db_session, account, CLAUDE, "target")
+    target = uncredentialed_model(db_session, account, owner)
     old_id = target.credentials_secret_id
     crud_secret_reference.update(
         db_session,
@@ -161,6 +176,33 @@ def test_legacy_link_to_failed_secret_names_exact_repair(
                 obj_in={"credentials_secret_id": owner.credentials_secret_id},
             )
     assert target.credentials_secret_id == old_id
+
+
+def test_repair_cannot_discard_independent_login(
+    db_session: Session, create_account: Callable[..., models.Account]
+) -> None:
+    """Repairing another family's secret requires handing back the target's login."""
+    account = create_account()
+    owner = model(db_session, account, CLAUDE, "owner")
+    target = model(db_session, account, CLAUDE, "target")
+    old_id = target.credentials_secret_id
+    crud_secret_reference.update(
+        db_session, db_obj=owner.credentials_secret, obj_in={"status": "revoked"}
+    )
+    with pytest.raises(ValueError, match="Hand back"):
+        crud_ai_model.update(
+            db_session,
+            db_obj=target,
+            obj_in={
+                "credentials_secret_id": owner.credentials_secret_id,
+                "credential_type": CLAUDE,
+                "credential_payload": payload("fresh"),
+            },
+        )
+    db_session.expire_all()
+    assert target.credentials_secret_id == old_id
+    assert target.credentials_secret.status == "active"
+    assert owner.credentials_secret.status == "revoked"
 
 
 @pytest.mark.parametrize("attach", [True, False])

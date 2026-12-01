@@ -571,7 +571,7 @@ func TestExecuteOffboardClaudeSharedSubscriptionFamilies(t *testing.T) {
 					t.Fatal("failed recovery changed local login")
 				}
 				if fault == "distinct" || fault == "unknown_identity" {
-					if f.exports != 0 || !strings.Contains(offboardErr.Error(), "reconnect") {
+					if f.exports != 0 || !strings.Contains(offboardErr.Error(), "recover each subscription separately") {
 						t.Fatal("ambiguous subscriptions must be refused before export with recovery advice")
 					}
 					return

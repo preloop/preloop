@@ -190,7 +190,7 @@ backups, offboarding and the full setup path.
 | `--verbose`, `--explain` | Print detailed planning and results |
 | `--dry-run` | Preview without applying |
 
-Offboarding removes each model created by the enrollment and deletes credentials when their last reference is removed. Use `--remove-model no` to keep models. Models shared with another agent or flow are identified and kept.
+Subscription hand-back removes every model sharing the returned login. A flow or another agent using one of those models blocks hand-back until its selection changes. Use `--remove-model no` to keep other models created by the enrollment.
 
 Use `preloop agents onboard <agent> --yes` to confirm setup for an explicit target. The interactive discovery command opens an empty picker. The old `discover --yes` shortcut directs you to `onboard`.
 

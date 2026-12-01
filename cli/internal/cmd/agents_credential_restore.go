@@ -118,7 +118,7 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 	// Family aliases sharing a secret need exactly one export and write.
 	// Distinct or unverified identities cannot safely replace one local login.
 	if len(applicable) > 1 {
-		return fail(fmt.Sprintf("bound models use distinct or unverified subscription credentials; keep this enrollment and recover each subscription separately, or run `preloop agents reconnect %s` to sign in and consolidate this enrollment onto one subscription before retrying offboard", shellQuoteAgentName(resolveAgentDisplayName(agent))))
+		return fail("bound models use distinct or unverified subscription credentials; recover each subscription separately before retrying offboard")
 	}
 	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(applicable[0].ID) + "/credentials/"
 	query := "?agent_id=" + url.QueryEscape(detail.Agent.ID)

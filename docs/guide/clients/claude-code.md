@@ -326,7 +326,7 @@ preloop agents restore "claude code"    # restore the most recent local backup
 preloop agents offboard "claude code"   # restore config and remove managed enrollment
 ```
 
-`offboard` removes the approval hooks and their Preloop key. It removes the model rows holding the copied Claude login by default. Pass `--remove-model=no` to keep them. If a saved flow still uses a model, change the flow before removing the model. Use `--remove-mcp-servers` to clean up imported MCP servers.
+`offboard` removes the approval hooks and their Preloop key. Hand-back removes every model sharing the subscription login. Pass `--remove-model=no` to keep other models. If a saved flow still uses a model, change the flow before removing the model. Use `--remove-mcp-servers` to clean up imported MCP servers.
 
 When the settings file is read-only, `offboard` prints the exact removal, changes nothing in Preloop until the block is gone, and reports `Offboarded` only for a file that no longer points at Preloop. See [offboarding a sandboxed agent](sandboxed-agents.md#offboarding).
 
@@ -334,8 +334,7 @@ Before cleanup, offboard restores the live subscription credential held by
 Preloop. The ordinary four Claude model families share one credential and need
 one recovery. If export or local write-back fails, offboard stops with the
 local login and enrollment intact so you can retry. Distinct subscriptions
-cannot replace one local login: recover them separately, or reconnect this
-enrollment to one subscription before retrying offboard. A configuration backup
+require separate recovery destinations. Recover each one before retrying offboard. A configuration backup
 alone cannot recover a refresh token that has rotated.
 
 The CLI prints the effective approval wait separately from the host hook
