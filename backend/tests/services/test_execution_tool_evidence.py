@@ -705,8 +705,11 @@ def test_review_diff_fixtures_publish_under_captured_only(
         ),
         ("PRIVATE-TOKEN: abcdef0123456789", "abcdef0123456789", None),
         (
-            "GET https://api.example.com/v1?key=AIzaSyFixtureFixtureFixtureFixture12345",
-            "AIzaSyFixture",
+            # A query credential, not a Google key. This case checks
+            # url_query_secret; a raw AIza literal is a secret-scanning
+            # finding even when the value is only a fixture.
+            "GET https://api.example.com/v1?key=queryfixturevalue",
+            "queryfixturevalue",
             "url_query_secret",
         ),
         ("https://ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r", "ghp_abc", None),

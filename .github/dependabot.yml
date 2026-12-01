@@ -278,6 +278,47 @@ updates:
           - minor
           - patch
 
+  # The harness plugin and the pinned DeepSeek CLI are separate lockfiles.
+  # Dependency graph alerts fire here; without an updater entry those alerts
+  # never become a PR.
+  - package-ecosystem: npm
+    directory: /runtime-plugins/harness-preloop
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Athens
+    open-pull-requests-limit: 3
+    labels:
+      - dependencies
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      harness-npm-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
+    directory: /runtime-plugins/harness-preloop/agents/deepseek
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Athens
+    open-pull-requests-limit: 3
+    labels:
+      - dependencies
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      deepseek-npm-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
   # ------------------------------------------------------------------------
   # GitHub Actions
   # ------------------------------------------------------------------------

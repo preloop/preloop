@@ -22,5 +22,8 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
     "ws": "^8.18.3"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.0"
   }
 }

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `cross-spawn` resolves to 7.1.2 anywhere a lockfile still had 7.0.6
+  (frontend, Claude and harness plugins, the Pi and DeepSeek agent installs,
+  and the DeepSeek interactive fixture). 7.0.x is GHSA-ghv9-86vm-4v8m: on
+  Windows, an argument passed to a batch file can break out of its quotes.
+- Tool-evidence tests no longer embed a Google API key shape for a URL query
+  redaction case. The scrubber's own sample key is built at runtime so the
+  test file is not a raw key.
+
 ### Changed
 
 - Adding an MCP server no longer opens a second "Starter Policy Suggestion"
