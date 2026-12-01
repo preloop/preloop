@@ -973,7 +973,6 @@ func init() {
 	agentsEnrollCmd.Flags().Bool("dry-run", false, "preview account and config changes without writing")
 	agentsEnrollCmd.Flags().BoolP("yes", "y", false, "skip the onboarding confirmation prompt")
 	agentsEnrollCmd.Flags().BoolP("force", "f", false, "alias for --yes")
-	agentsEnrollCmd.Flags().Bool("all", false, "onboard all discovered agents")
 	agentsEnrollCmd.Flags().Bool("live-validate", true, "after onboarding, run a supported direct gateway route/accounting probe (application behavior unverified) (default: true; pass --skip-live-validate or --live-validate=false to opt out)")
 	agentsEnrollCmd.Flags().Bool("skip-live-validate", false, "do not run a direct gateway route/accounting probe after onboarding (overrides --live-validate)")
 	agentsEnrollCmd.Flags().StringSlice("tags", []string{}, "add key-value tags to the enrolled agent (e.g., --tags ext=true,env=prod)")
@@ -1019,6 +1018,7 @@ func init() {
 // onboarding run does: one for every choice the review offers.
 func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
+	flags.Bool("all", false, "onboard all runnable agents; with --agent-control also refresh previously connected agents with outdated console control")
 	flags.String("level", "tools", "setup level: tools (MCP only), native (also built-in tools), spend (also model spend)")
 	flags.Bool("agent-control", false, "also enable prompts from the console (Claude Code requires Node.js 20+)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
@@ -1516,10 +1516,11 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 		return selection, nil, errors.New("setup flags request incompatible levels")
 	}
 	if flags.Changed("approvals") {
-		if explicit && approvals != *selection.Approvals {
+		if explicit && approvals != *selection.Approvals && level != "spend" {
 			return selection, nil, errors.New("--approvals conflicts with --level")
 		}
 		selection.Approvals = &approvals
+		selection.RemoveApprovals = !approvals
 	}
 	selection.PromptGoal = !explicit && !flags.Changed("no-model-routing") && !governanceOnly && !flags.Changed("approvals") && selection.Model == ""
 	selection.AgentControl, _ = flags.GetBool("agent-control")
@@ -1559,6 +1560,10 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 			return selection, nil, errors.New("name the agents either as an argument or with --agents, not both")
 		}
 		cleaned = []string{strings.Join(args, " ")}
+	}
+	selection.All, _ = flags.GetBool("all")
+	if selection.All && len(cleaned) > 0 {
+		return selection, nil, errors.New("--all cannot be combined with a named selection")
 	}
 	return selection, cleaned, nil
 }

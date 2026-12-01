@@ -906,3 +906,47 @@ func TestInteractiveOnboardingMCPImportDefaultsToNone(t *testing.T) {
 		t.Fatal("expected a list of proposed imports and an opt-in")
 	}
 }
+
+func TestCompactReportAnnouncesSuccessfulUpload(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], reportSelection(), "", true)
+	fake.run.sendReport = func(w io.Writer) (discoveryReportSummary, error) {
+		extensionContentNotice(w, 1, 30)
+		if !strings.Contains(fake.out.String(), "--no-extension-content") {
+			t.Fatal("missing notice before upload")
+		}
+		fmt.Fprintln(w, "Reported 1 agent(s)")
+		return discoveryReportSummary{Agents: 1, Extensions: 1, ContentUploaded: 1}, nil
+	}
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	result := fake.out.String()
+	if !strings.Contains(result, "redacted") || !strings.Contains(result, "30 days") || strings.Contains(result, "Reported 1 agent(s)") {
+		t.Fatal("incorrect compact disclosure")
+	}
+}
+
+func TestSpendFallbackKeepsOtherAgentsOnSpend(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:2], testSelection("spend"), "e\n\n\ny\nn\ny\n", false)
+	basePlan := fake.run.planAgent
+	fake.run.planAgent = func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error) {
+		state, err := basePlan(agent, opts)
+		if agent.Name == "Claude Code" && !opts.NoModelRouting {
+			state.mcp.ManagedModelAlias = ""
+		}
+		return state, err
+	}
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	if fake.appliedOpts["Claude Code"].Level != "native" || fake.appliedOpts["Codex CLI"].Level != "spend" {
+		t.Fatal("applied the fallback to the wrong agent")
+	}
+	commands, _ := fake.run.againCommands(fake.run.plan())
+	if len(commands) != 2 || !strings.Contains(commands[0], "--agents codex-cli --level spend") || !strings.Contains(commands[1], "--agents claude-code --level native") {
+		t.Fatal("retry commands changed an agent's level")
+	}
+	if !strings.Contains(fake.out.String(), "Claude Code (native), Codex CLI (spend)") {
+		t.Fatal("receipt did not identify each agent's actual level")
+	}
+}

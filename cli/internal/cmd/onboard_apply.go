@@ -166,7 +166,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	} else if !opts.NoAgentControl {
 		if err := preflightClaudeAgentControlNode(agent); err != nil {
 			if opts.Level != "" {
-				return err
+				fmt.Fprintln(output, "Console prompts need Node.js 20+. Continuing with the other settings.")
 			}
 			opts.NoAgentControl = true
 			subOpts.NoAgentControl = true
@@ -554,7 +554,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			backupState.ClaudeDesktopModelRoutePath = routeResult.Path
 		}
 	}
-	if !opts.Approvals && opts.Level != "tools" {
+	if !opts.Approvals && (opts.Level != "tools" || opts.RemoveApprovals) {
 		if err := removeNativeApprovalGates(agent); err != nil {
 			return err
 		}
@@ -615,9 +615,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		}
 		maybeEnableCodexSidecarOnOnboard(agent, opts, pluginInstallResult, detail)
 	}
-	var gatewayRestartResult map[string]interface{}
-	if !opts.NoModelRouting || !opts.NoAgentControl {
-		gatewayRestartResult = restartHermesGatewayAfterReconfig(agent, detail)
+	gatewayRestartResult := restartHermesGatewayAfterReconfig(agent, detail)
+	if opts.Level != "" && !opts.Explain && gatewayRestartResult["gateway_restarted"] == false {
+		fmt.Fprintln(output, "Reload MCP tools with: hermes gateway restart")
 	}
 	if err := saveLocalEnrollmentState(backupState); err != nil {
 		return err

@@ -386,7 +386,7 @@ func onboardingWriteTargets(agent AgentConfig, opts managedEnrollmentOptions) []
 		Role:  writeRoleConfig,
 	}}
 	source := permissionSourceForAgent(agent)
-	if opts.Level == "tools" && isClaudeCodeAgent(agent) && !isClaudeCodeUserMCPConfig(agent) {
+	if opts.Level == "tools" && !opts.RemoveApprovals && isClaudeCodeAgent(agent) && !isClaudeCodeUserMCPConfig(agent) {
 		targets = nil
 	}
 	switch {
@@ -418,7 +418,7 @@ func onboardingWriteTargets(agent AgentConfig, opts managedEnrollmentOptions) []
 		(!opts.NoUsageHooks && (source == permissionSourceCursor || source == permissionSourceCopilotCLI))
 	// Existing native gates are removed on re-onboarding without --approvals.
 	if hookPath, err := approvalHookConfigPath(source); err == nil {
-		if _, err := os.Stat(hookPath); err == nil && opts.Level != "tools" {
+		if _, err := os.Stat(hookPath); err == nil && (opts.Level != "tools" || opts.RemoveApprovals) {
 			wantsHooks = true
 		}
 	}

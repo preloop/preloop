@@ -5,6 +5,7 @@ import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
+import { randomUuid } from '../utils/random-uuid';
 import { shellQuote } from '../utils/shell';
 
 const clients = [
@@ -83,7 +84,7 @@ export class MCPSetupDialog extends LitElement {
     const generation = this.generation;
     try {
       const result = await createApiKey(
-        `${this.client} MCP ${crypto.randomUUID().slice(0, 8)}`,
+        `${this.client} MCP ${randomUuid().slice(0, 8)}`,
         null,
         'mcp_client'
       );

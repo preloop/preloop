@@ -181,7 +181,7 @@ func snapshotLocalFilesForRollback(agent AgentConfig, opts managedEnrollmentOpti
 	// Approval and usage hooks live in their own file for some agents, and
 	// the hook reads a credential file under ~/.preloop. Both would keep
 	// pointing at a revoked key if they were not put back.
-	if source := permissionSourceForAgent(agent); opts.Level != "tools" && source != "" && !isExtensionHarness(agent) {
+	if source := permissionSourceForAgent(agent); (opts.Level != "tools" || opts.RemoveApprovals) && source != "" && !isExtensionHarness(agent) {
 		if hookPath, err := approvalHookConfigPath(source); err == nil && hookPath != "" {
 			paths = append(paths, hookPath)
 		}
@@ -439,7 +439,7 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 	if hookPath, hookErr := approvalHookConfigPath(source); hookErr == nil {
 		hooksInSettings = source != "" && filepath.Clean(hookPath) == filepath.Clean(agent.ConfigPath)
 	}
-	if !in.Opts.Approvals && in.Opts.Level != "tools" {
+	if !in.Opts.Approvals && (in.Opts.Level != "tools" || in.Opts.RemoveApprovals) {
 		removalAgent := agent
 		if isExtensionHarness(agent) {
 			removalAgent = staged
@@ -497,7 +497,7 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 
 	configProbe := report.probeFor(writeRoleConfig)
 	configWritable := configProbe != nil && configProbe.Writable && !in.Opts.ForceManual
-	primaryUntouched := in.Opts.Level == "tools" && isClaudeCodeAgent(agent) && !isClaudeCodeUserMCPConfig(agent)
+	primaryUntouched := in.Opts.Level == "tools" && !in.Opts.RemoveApprovals && isClaudeCodeAgent(agent) && !isClaudeCodeUserMCPConfig(agent)
 	if primaryUntouched {
 		// The user-scope MCP file is the only Claude target at this level.
 	} else if configWritable {

@@ -212,3 +212,114 @@ func TestToolsOnFirstRunOfInstalledClients(t *testing.T) {
 		}
 	}
 }
+
+func TestSpendReviewOffersNativeWithUnreadableLogin(t *testing.T) {
+	f := newClaudeSubscriptionFixture(t)
+	agent := f.home.agent
+	agent.RuntimeState = string(agentRuntimeStatePresent)
+	mustWriteRecoveryFile(t, filepath.Join(f.home.home, ".claude", ".credentials.json"), "invalid")
+	run := newRealOnboardRun(t, f, []AgentConfig{agent}, testSelection("spend"), "e\n\n\ny\nn\ny\n", false)
+	if err := run.run.selectCandidates([]string{agent.Name}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeApprovalGatesInstalled(agent) || !strings.Contains(run.out.String(), "Set up native for Claude Code") {
+		t.Fatal("model-less setup did not install and report native checks")
+	}
+	state, err := loadLocalEnrollmentState(agent)
+	if err != nil || state.Level != "native" || !state.ModelRoutingDisabled {
+		t.Fatal("stored the wrong level")
+	}
+}
+
+func TestExplicitControlWithMissingNode(t *testing.T) {
+	f := newClaudeSubscriptionFixture(t)
+	agent := f.home.agent
+	agent.RuntimeState = string(agentRuntimeStatePresent)
+	sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, "--agent-control", "--level", "native"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := newRealOnboardRun(t, f, []AgentConfig{agent}, sel, "", true)
+	stubNodeOffPath(t)
+	if err := run.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	if run.plugins != 0 || !nativeApprovalGatesInstalled(agent) || !strings.Contains(run.out.String(), "Node.js 20+") {
+		t.Fatal("expected native checks and the missing Node notice")
+	}
+}
+
+func TestExplicitApprovalRemovalOnReonboard(t *testing.T) {
+	f := newClaudeSubscriptionFixture(t)
+	agent := f.home.agent
+	agent.RuntimeState = string(agentRuntimeStatePresent)
+	for _, tc := range []struct {
+		args  []string
+		hooks bool
+	}{
+		{[]string{"--level", "native"}, true}, {[]string{"--level", "tools"}, true}, {[]string{"--approvals=false"}, false},
+	} {
+		sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, tc.args...), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := newRealOnboardRun(t, f, []AgentConfig{agent}, sel, "", true)
+		if err := run.run.execute(); err != nil {
+			t.Fatal(err)
+		}
+		if nativeApprovalGatesInstalled(agent) != tc.hooks {
+			t.Fatalf("incorrect native hooks for %v", tc.args)
+		}
+	}
+	sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, "--level", "spend", "--approvals=false"), nil)
+	if err != nil || sel.level() != "spend" || !sel.RemoveApprovals || *sel.Approvals {
+		t.Fatal("explicit spend without hooks unavailable")
+	}
+}
+
+func TestToolsReloadsHermesMCP(t *testing.T) {
+	skipNoShebangOnWindows(t, "Hermes gateway stub")
+	f := newClaudeSubscriptionFixture(t)
+	path := filepath.Join(f.home.home, ".hermes", "config.yaml")
+	mustWriteRecoveryFile(t, path, "mcp_servers: {}\n")
+	bin := t.TempDir()
+	called := filepath.Join(bin, "called")
+	t.Setenv("HERMES_RESTART_MARKER", called)
+	writeExecutableForTest(t, filepath.Join(bin, "hermes"), "#!/bin/sh\n[ \"$1 $2\" = 'gateway restart' ] && : > \"$HERMES_RESTART_MARKER\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	agent := AgentConfig{Name: hermesAgentName, ConfigPath: path, RuntimeState: string(agentRuntimeStatePresent)}
+	run := newRealOnboardRun(t, f, []AgentConfig{agent}, testSelection("tools"), "", true)
+	if err := run.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(called); err != nil {
+		t.Fatalf("Hermes did not reload MCP: %s", run.out.String())
+	}
+}
+
+func TestAllRefreshesExplicitControlForKnownAgent(t *testing.T) {
+	f := newClaudeSubscriptionFixture(t)
+	agent := f.home.agent
+	agent.RuntimeState = string(agentRuntimeStateMissing)
+	if err := saveLocalEnrollmentState(&localEnrollmentState{AgentName: agent.Name, ConfigPath: agent.ConfigPath, Level: "tools"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"--agent-control"}, 0}, {[]string{"--all"}, 0}, {[]string{"--all", "--agent-control"}, 1},
+	} {
+		sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, tc.args...), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := newRealOnboardRun(t, f, []AgentConfig{agent}, sel, "", true)
+		if len(run.run.candidates) != tc.want {
+			t.Errorf("%v: got %d candidates", tc.args, len(run.run.candidates))
+		}
+	}
+}

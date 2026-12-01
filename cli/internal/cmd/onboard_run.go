@@ -241,6 +241,19 @@ func (r *onboardRun) selectCandidates(named []string) error {
 	} else {
 		// Select only confirmed installs by default. Other agents can be named.
 		r.candidates, r.configOnly = splitRuntimeMissingCandidates(candidates)
+		if r.sel.All && r.sel.AgentControl {
+			// An explicit bulk refresh can repair control for known installations,
+			// even when discovery cannot verify the executable in this shell.
+			var remaining []AgentConfig
+			for _, agent := range r.configOnly {
+				if agent.IsOnboarded && supportsAgentControlChannel(agent) && agentControlNeedsOnboardingRefresh(agent) {
+					r.candidates = append(r.candidates, agent)
+				} else {
+					remaining = append(remaining, agent)
+				}
+			}
+			r.configOnly = remaining
+		}
 	}
 	if strings.TrimSpace(r.sel.Name) != "" && len(r.candidates) != 1 {
 		return fmt.Errorf("--name sets the display name of one agent, and this run covers %d; choose one with --agents <id>", len(r.candidates))
@@ -288,10 +301,18 @@ func (r *onboardRun) optionsFor(agent AgentConfig) managedEnrollmentOptions {
 	opts.ImportMCPServers = r.sel.ImportMCPServers
 	opts.NoAgentControl = !r.sel.AgentControl
 	opts.Approvals = r.approvalsFor(agent)
+	opts.RemoveApprovals = r.sel.RemoveApprovals
 	opts.NoUsageHooks = opts.NoUsageHooks || !opts.Approvals
 	opts.Level = r.sel.level()
 	opts.PreferredModel = strings.TrimSpace(r.sel.Model)
 
+	if r.sel.ModelRouting && r.sel.withoutModel[onboardAgentID(agent)] {
+		opts.NoModelRouting = true
+		opts.Level = "native"
+		if !opts.Approvals {
+			opts.Level = "tools"
+		}
+	}
 	if opts.NoModelRouting {
 		opts.PreferredModel = ""
 	}
@@ -375,7 +396,8 @@ func (r *onboardRun) plan() onboardPlan {
 	plan := onboardPlan{Header: "Preloop setup on this machine", Identity: r.identity}
 	for _, candidate := range r.selected() {
 		agent := r.namedAgent(candidate)
-		if !r.sel.ModelRouting {
+		opts := r.optionsFor(agent)
+		if opts.NoModelRouting {
 			agent.AuthState = string(agentAuthStateUnknown)
 		} else if agent.AuthState == "" || agent.AuthState == string(agentAuthStateUnknown) {
 			agent = withDetectedAuthState(agent)
@@ -385,7 +407,7 @@ func (r *onboardRun) plan() onboardPlan {
 			continue
 		}
 		if pending, err := loadManualResumeState(agent); err == nil {
-			if pending.Level != r.sel.level() {
+			if pending.Level != opts.Level {
 				plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: "Finish the waiting setup first"})
 				continue
 			}
@@ -397,9 +419,13 @@ func (r *onboardRun) plan() onboardPlan {
 			})
 			continue
 		}
-		opts := r.optionsFor(agent)
 		state, err := r.planAgent(agent, opts)
 
+		var loginErr modelLoginError
+		if errors.As(err, &loginErr) {
+			plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: "Model login unavailable for setup", fallbackID: onboardAgentID(agent), loginErr: loginErr})
+			continue
+		}
 		if err != nil {
 			plan.Agents = append(plan.Agents, agentPlan{
 				Agent:       agent,
@@ -412,7 +438,7 @@ func (r *onboardRun) plan() onboardPlan {
 		if !opts.NoModelRouting && state.blocked == nil && (state.mcp.ManagedModelAlias == "" ||
 			!r.namedSelection && opts.PreferredModel == "" && resolvedAgentAuthState(agent) != agentAuthStateReady &&
 				(state.upstream == nil || state.upstream.BuiltInModel != nil || !state.upstream.CanRouteThroughGateway())) {
-			plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: "Model login unavailable for setup"})
+			plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: "Model login unavailable for setup", fallbackID: onboardAgentID(agent)})
 			continue
 		}
 		described := describeEnrollmentPlan(state)
@@ -522,9 +548,28 @@ func agentCountLabel(count int) string {
 // chosen per agent in the review (a single command cannot carry those).
 // asksOnce is true when a subscription login moves, which --yes never does.
 func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnce bool) {
+	if len(r.sel.withoutModel) > 0 {
+		// A single invocation cannot express different levels for different agents.
+		normal, fallback := plan, plan
+		normal.Agents, fallback.Agents = nil, nil
+		for _, agent := range plan.Agents {
+			if r.sel.withoutModel[onboardAgentID(agent.Agent)] {
+				fallback.Agents = append(fallback.Agents, agent)
+			} else {
+				normal.Agents = append(normal.Agents, agent)
+			}
+		}
+		sub := *r
+		sub.sel.withoutModel = nil
+		commands, asksOnce = sub.againCommands(normal)
+		sub.sel.ModelRouting = false
+		sub.sel.Model = ""
+		more, asks := sub.againCommands(fallback)
+		return append(commands, more...), asksOnce || asks
+	}
 	options := []string{"--level " + r.sel.level()}
-	if r.sel.ModelRouting && r.sel.Approvals != nil && !*r.sel.Approvals {
-		options = []string{"--no-model-routing=false", "--approvals=false"}
+	if r.sel.RemoveApprovals || r.sel.ModelRouting && r.sel.Approvals != nil && !*r.sel.Approvals {
+		options = append(options, "--approvals=false")
 	}
 	if r.sel.AgentControl {
 		options = append(options, "--agent-control")
@@ -618,6 +663,8 @@ func (s *onboardSelection) setLevel(level string) bool {
 	}
 	approvals := level != "tools"
 	s.Approvals = &approvals
+	s.withoutModel = nil
+	s.RemoveApprovals = false
 	s.ModelRouting = level == "spend"
 	return true
 }
@@ -640,8 +687,11 @@ func (r *onboardRun) execute() error {
 	}
 
 	plan := r.plan()
-	if len(plan.Agents) == 0 && r.single && len(plan.Skipped) > 0 {
+	if len(plan.Agents) == 0 && r.single && len(plan.Skipped) > 0 && (!r.interactive() || plan.Skipped[0].fallbackID == "") {
 		r.show(plan, false)
+		if plan.Skipped[0].loginErr != nil {
+			return plan.Skipped[0].loginErr
+		}
 		return errors.New(plan.Skipped[0].Reason)
 	}
 	if len(plan.Agents) == 0 && (!r.interactive() || len(r.candidates) == 0) {
@@ -1007,6 +1057,15 @@ func (r *onboardRun) finish(plan onboardPlan, outcomes []agentOnboardingOutcome,
 	}
 }
 
+type onboardContentNotice struct {
+	*bytes.Buffer
+	output io.Writer
+}
+
+func (n onboardContentNotice) showExtensionNotice(count, days int) {
+	fmt.Fprintf(n.output, "Uploading redacted text from %d extensions for console review. Retained %d days after the last report. Opt out with --no-extension-content.\n", count, days)
+}
+
 // report sends the extension report. It never fails the run: a failure is
 // one line. What the collector says about the upload of extension text (the
 // notice it shows once per device, and any reason the text was not sent) is
@@ -1014,10 +1073,12 @@ func (r *onboardRun) finish(plan onboardPlan, outcomes []agentOnboardingOutcome,
 // step line.
 func (r *onboardRun) report() []string {
 	var detail bytes.Buffer
-	summary, err := r.sendReport(&detail)
-	if r.sel.Explain {
-		fmt.Fprint(r.output, detail.String()) //nolint:errcheck
-	} else if summary.ContentFailed && strings.TrimSpace(detail.String()) != "" {
+	var out io.Writer = r.output
+	if !r.sel.Explain {
+		out = onboardContentNotice{&detail, r.output}
+	}
+	summary, err := r.sendReport(out)
+	if strings.TrimSpace(detail.String()) != "" {
 		for _, line := range strings.Split(strings.TrimRight(detail.String(), "\n"), "\n") {
 			if strings.HasPrefix(line, "Reported ") || strings.HasPrefix(line, "Extension content: uploaded for ") {
 				continue
@@ -1244,6 +1305,23 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 
 	if err := r.chooseGoal(); err != nil {
 		return err
+	}
+	if r.sel.ModelRouting {
+		for _, skipped := range plan.Skipped {
+			if skipped.fallbackID == "" || r.sel.excluded[skipped.fallbackID] {
+				continue
+			}
+			use, err := p.askYesNo("Set up "+skipped.Name+" without model spend?", false)
+			if err != nil {
+				return err
+			}
+			if use {
+				if r.sel.withoutModel == nil {
+					r.sel.withoutModel = map[string]bool{}
+				}
+				r.sel.withoutModel[skipped.fallbackID] = true
+			}
+		}
 	}
 	question := "Upload device and extension details plus redacted extension text for console review?"
 	if disabled, _ := extensionContentDisabled(); disabled {

@@ -12,13 +12,23 @@ import (
 
 func (r *onboardRun) showReview(plan onboardPlan) {
 	fmt.Fprintf(r.output, "Review setup (%s)\n", r.sel.level())
+	hasControl := false
 	for _, agent := range plan.Agents {
 		if agent.Blocked != "" {
 			continue
 		}
 		fmt.Fprintf(r.output, "  [x] %s", agent.DisplayName)
+		if r.sel.withoutModel[onboardAgentID(agent.Agent)] {
+			fmt.Fprint(r.output, " (without model spend)")
+		}
 		if agent.Reonboard {
 			fmt.Fprint(r.output, " (already onboarded)")
+		}
+		if agent.state != nil && !agent.state.opts.NoAgentControl && supportsAgentControlChannel(agent.Agent) {
+			hasControl = true
+		}
+		if agent.state != nil && agent.state.controlUnavailable != "" {
+			fmt.Fprint(r.output, " (console prompts need Node.js 20+)")
 		}
 		if agent.Manual {
 			fmt.Fprint(r.output, " (manual change required)")
@@ -50,7 +60,7 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 			r.skippedLine(agent.Agent.Name, reason)
 		}
 	}
-	if r.sel.AgentControl {
+	if r.sel.AgentControl && hasControl {
 		fmt.Fprintln(r.output, "  Also enable prompts from the console.")
 	}
 	if r.reportEnabled() {
@@ -65,7 +75,11 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		}
 	}
 	for _, agent := range plan.Skipped {
-		r.skippedLine(agent.Name, agent.Reason)
+		reason := agent.Reason
+		if agent.fallbackID != "" && r.interactive() {
+			reason += " (e: continue without model spend)"
+		}
+		r.skippedLine(agent.Name, reason)
 	}
 	if r.interactive() {
 		fmt.Fprintln(r.output, "  e edit agents, level or extension report   ? explain")
@@ -83,6 +97,8 @@ func (r *onboardRun) skippedLine(name, reason string) {
 func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []agentReceipt) {
 	var names, ids []string
 	var control, undoName string
+	anySpend := false
+	var effectiveLevels []string
 	for _, outcome := range outcomes {
 		if outcome.Status != agentOnboardingStatusOnboarded && outcome.Status != agentOnboardingStatusPartial {
 			continue
@@ -94,6 +110,9 @@ func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []
 		if undoName == "" {
 			undoName = outcome.Agent.Name
 		}
+		actualLevel := r.optionsFor(outcome.Agent).Level
+		anySpend = anySpend || actualLevel == "spend"
+		effectiveLevels = append(effectiveLevels, actualLevel)
 		names = append(names, label)
 		ids = append(ids, onboardAgentID(outcome.Agent))
 		if control == "" && supportsAgentControlChannel(outcome.Agent) {
@@ -103,7 +122,22 @@ func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []
 	if len(names) == 0 {
 		return
 	}
-	fmt.Fprintf(r.output, "Set up %s for %s.\n", r.sel.level(), strings.Join(names, ", "))
+	level := effectiveLevels[0]
+	mixed := false
+	for _, actual := range effectiveLevels {
+		if actual != level {
+			mixed = true
+			break
+		}
+	}
+	if mixed {
+		for i, actual := range effectiveLevels {
+			names[i] += " (" + actual + ")"
+		}
+		fmt.Fprintf(r.output, "Set up %s.\n", strings.Join(names, ", "))
+	} else {
+		fmt.Fprintf(r.output, "Set up %s for %s.\n", level, strings.Join(names, ", "))
+	}
 	if len(receipts) > 0 && receipts[0].BackupPath != "" {
 		path := filepath.Dir(receipts[0].BackupPath)
 		if len(names) > 1 {
@@ -120,7 +154,7 @@ func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []
 	}
 	fmt.Fprintln(r.output, "Undo: preloop agents offboard", undo)
 	base := strings.TrimRight(r.baseURL, "/")
-	if r.sel.ModelRouting {
+	if anySpend {
 		fmt.Fprintln(r.output, "See model spend:", base+"/console/cost/spend")
 	} else {
 		fmt.Fprintln(r.output, "Add your first server:", base+"/console/tools")

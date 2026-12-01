@@ -263,6 +263,7 @@ var openCodeDefaultEndpointByProvider = map[string]string{
 }
 
 type managedEnrollmentOptions struct {
+	RemoveApprovals        bool
 	Level                  string
 	AcceptClaudePolicyLoss bool
 	NoCredentialImport     bool

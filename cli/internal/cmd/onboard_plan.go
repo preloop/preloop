@@ -81,7 +81,9 @@ type onboardSelection struct {
 	AgentControl bool
 	// Approvals is nil when not chosen: off on a first onboarding, and in
 	// an interactive review of an agent that has gates, what is installed.
-	Approvals *bool
+	Approvals       *bool
+	RemoveApprovals bool
+	All             bool
 	// ReportExtensions sends the extension report after the agents are set
 	// up. Off unless the user opts in.
 	ReportExtensions bool
@@ -98,7 +100,8 @@ type onboardSelection struct {
 	Plain bool
 
 	// Per-agent choices made in the review, keyed by the agent's id.
-	excluded map[string]bool
+	excluded     map[string]bool
+	withoutModel map[string]bool
 }
 
 // defaultOnboardSelection is what a run does when nothing was chosen.
@@ -157,8 +160,10 @@ func (p agentPlan) capabilityState(id string) capabilityState {
 
 // skippedAgent is a discovered agent the run leaves alone, and why.
 type skippedAgent struct {
-	Name   string
-	Reason string
+	fallbackID string
+	loginErr   error
+	Name       string
+	Reason     string
 }
 
 // onboardPlan is the plan for a whole run.
@@ -274,9 +279,6 @@ func planManagedEnrollment(
 	// Local prerequisites fail before the first prompt, in --dry-run too.
 	var controlUnavailable string
 	if err := preflightLocalAgentPrerequisites(agent, opts); err != nil {
-		if opts.Level != "" {
-			return nil, err
-		}
 		opts.NoAgentControl = true
 		controlUnavailable = err.Error()
 	}

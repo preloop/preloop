@@ -100,7 +100,7 @@ preloop agents discover --brief --no-onboard-prompt   # one line per agent
 preloop agents onboard                   # choose tools, native or spend
 preloop agents onboard <agent>           # onboard one agent ("enroll" is an alias)
 preloop agents onboard --agents claude-code,codex-cli   # choose agents by id
-preloop agents onboard --all -y          # everything discovered, no prompts
+preloop agents onboard --all -y          # all runnable agents, no prompts
 preloop agents onboard <agent> --name "Work laptop"     # display name in Preloop
 preloop agents onboard <agent> --level native           # tools and approvals, no model login needed
 preloop agents onboard <agent> --import-mcp             # add existing remote MCP servers to the account
@@ -162,6 +162,8 @@ preloop agents onboard --unattended \
 
 At a terminal, choose a level and review the selected agents. Press Enter to
 confirm, `n` to cancel, `e` to edit the selection or level, or `?` for details.
+If an agent has no usable model login, the spend review leaves it unchecked.
+Use `e` to include that agent without model spend. Other agents keep their level.
 The receipt includes the backup location and the command to undo setup.
 After `tools` or `native`, add your first MCP server in **Console → Tools**.
 For `spend`, open **Cost → Spend**.
@@ -174,8 +176,8 @@ backups and offboarding, plus the optional built-in tool and spend levels.
 | --- | --- |
 | `--level tools`, `--no-model-routing` | MCP entry only |
 | `--level native`, `--governance-only`, `--approvals` | MCP entry and built-in tool checks |
-| `--level spend`, `--model <alias>` | MCP, built-in tools and model traffic |
-| `--agents <id,id>`, or one positional agent | Limit the selection |
+| `--level spend`, `--model <alias>` | MCP, built-in tools and model traffic. Pass `--approvals=false` to remove native approval gates explicitly. |
+| `--agents <id,id>`, or one positional agent | Limit the selection. `--all` selects runnable agents. With explicit `--agent-control` it also refreshes outdated console control for previously connected agents whose executable could not be verified. |
 | `--name <text>` | Choose the display name for a single agent |
 | `--import-mcp` | Also import supported existing remote MCP servers |
 | `--agent-control` | Enable sending prompts to supported agents from the console. Also available later with `preloop agents control enable "<agent>"`. Claude Code needs Node.js 20 or newer. `--no-agent-control` is the default. |

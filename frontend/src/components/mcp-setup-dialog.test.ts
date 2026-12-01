@@ -46,6 +46,7 @@ describe('Connect an agent', () => {
   });
 
   it('creates an MCP key only when requested and shows a user-scoped command', async () => {
+    sinon.stub(crypto, 'randomUUID').value(undefined);
     const requests: RequestInit[] = [];
     sinon.stub(window, 'fetch').callsFake(async (url, init) => {
       if (!String(url).endsWith('/auth/api-keys')) return new Response('');
