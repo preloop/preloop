@@ -23,6 +23,18 @@ FLOW_COMMIT_SKIP_EVENT = "flow_trigger_skipped_existing_commit"
 class CRUDEvent(CRUDBase[Event]):
     """CRUD operations for events."""
 
+    def log_flow_commit_skip(
+        self, db: Session, *, account_id: UUID, event_data: dict[str, Any]
+    ) -> None:
+        """Commit the skip record independently of dispatch changes."""
+        with Session(db.get_bind(), join_transaction_mode="create_savepoint") as writer:
+            self.log_event(
+                writer,
+                event_type=FLOW_COMMIT_SKIP_EVENT,
+                account_id=account_id,
+                event_data=event_data,
+            )
+
     def recent_flow_commit_skips(
         self, db: Session, *, account_id: UUID, flow_id: UUID
     ) -> list[Event]:

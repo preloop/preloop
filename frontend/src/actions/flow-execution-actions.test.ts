@@ -89,6 +89,32 @@ describe('flowExecutionActions', () => {
     expect(detail).to.contain('may post its results again');
   });
 
+  it('points native chat continuations back to the conversation', () => {
+    const execution = {
+      id: 'turn',
+      status: 'SUCCEEDED',
+      resume_of: 'original',
+      trigger_event_details: { _resume: { resume_root: 'original' } },
+    };
+    const retry = flowExecutionActions(execution, ctx).find(
+      (a) => a.id === 'retry'
+    );
+    expect(retry?.disabled).to.be.true;
+    expect(retry?.tooltip).to.contain('Open the conversation');
+    expect(retry?.tooltip).not.to.contain('review and CI controller');
+  });
+
+  it('explains which trigger a read-only review requires', () => {
+    const execution = { id: 'e1', status: 'SUCCEEDED' };
+    expect(canRetryExecution(execution, true)).to.be.false;
+    const retry = flowExecutionActions(execution, {
+      ...ctx,
+      readOnlyReview: true,
+    }).find((a) => a.id === 'retry');
+    expect(retry?.disabled).to.be.true;
+    expect(retry?.tooltip).to.contain('restricted CI identity');
+  });
+
   it('offers Open session only for a run that opened one', () => {
     const withSession = flowExecutionActions(
       { id: 'e1', status: 'SUCCEEDED', agent_session_reference: 'sess-1' },

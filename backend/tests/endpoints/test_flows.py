@@ -3925,6 +3925,26 @@ async def test_retry_native_continuation_refuses_before_creating_run(
 
 
 @pytest.mark.asyncio
+async def test_retry_conversation_continuation_explains_how_to_continue(
+    mock_account: Account, mocker: MockerFixture
+) -> None:
+    original = MagicMock(status="SUCCEEDED", flow_id=uuid.uuid4())
+    original.trigger_event_details = {"_resume": {"resume_root": str(uuid.uuid4())}}
+    mocker.patch.object(flows.crud_flow_execution, "get", return_value=original)
+    mocker.patch.object(flows.crud_flow, "get", return_value=MagicMock())
+    trigger = mocker.patch("preloop.services.flow_trigger_service.FlowTriggerService")
+    with pytest.raises(HTTPException) as error:
+        await maybe_await(
+            flows.retry_flow_execution(
+                db=MagicMock(), execution_id=uuid.uuid4(), current_user=mock_account
+            )
+        )
+    assert error.value.status_code == 409
+    assert "Open the conversation" in error.value.detail
+    trigger.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_control_execution_logs_use_bound_executor(mock_account, mocker) -> None:
     execution_id = uuid.uuid4()
     execution = MagicMock()

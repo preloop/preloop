@@ -1515,7 +1515,14 @@ describe('FlowExecutionsView', () => {
       const menus = Array.from(
         el.shadowRoot?.querySelectorAll('tbody resource-actions') || []
       ) as Array<
-        HTMLElement & { actions: Array<{ id: string; onClick?: () => void }> }
+        HTMLElement & {
+          actions: Array<{
+            id: string;
+            onClick?: () => void;
+            disabled?: boolean;
+            tooltip?: string;
+          }>;
+        }
       >;
       for (const menu of menus) {
         const action = menu.actions.find((candidate) => candidate.id === id);
@@ -1574,6 +1581,27 @@ describe('FlowExecutionsView', () => {
       const action = actionById(el, 'retry');
       expect(action.disabled).to.be.true;
       expect(action.tooltip).to.contain('follow-up preview');
+    });
+
+    it('explains the disabled retry for a paused-run continuation in the list', async () => {
+      fetchStub = sinon.stub(window, 'fetch').resolves(
+        new Response(
+          JSON.stringify([
+            {
+              id: 'resumed',
+              flow_id: 'flow-1',
+              status: 'SUCCEEDED',
+              start_time: '2026-09-15T15:25:00Z',
+              park_resume_of: 'original',
+            },
+          ]),
+          { status: 200 }
+        )
+      );
+      const el = await render();
+      const action = actionById(el, 'retry');
+      expect(action.disabled).to.be.true;
+      expect(action.tooltip).to.contain('Run the original execution again');
     });
 
     it('asks before it cancels a run and does nothing when the answer is no', async () => {
@@ -1698,6 +1726,15 @@ describe('FlowExecutionsView', () => {
         return new Response(JSON.stringify({}), { status: 200 });
       });
     }
+
+    it('disables retry for a read-only review from the flow summary', async () => {
+      fetchStub = stubFailedRetry([{ id: 'flow-1', ci_only: true }]);
+      const el = await render();
+      await waitUntil(() => actionById(el, 'retry').disabled === true);
+      expect(actionById(el, 'retry').tooltip).to.contain(
+        'restricted CI identity'
+      );
+    });
 
     it('opens retry confirm with the current flow model from the flows list', async () => {
       fetchStub = stubFailedRetry([

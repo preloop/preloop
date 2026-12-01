@@ -2195,3 +2195,22 @@ async def test_bitbucket_unchanged_successful_head_is_not_reviewed_again(
             assert (
                 record.call_args.kwargs["event_data"]["existing_status"] == "SUCCEEDED"
             )
+
+
+def test_commit_skip_audit_failure_leaves_the_dispatch_session_alone(
+    flow_trigger_service: FlowTriggerService,
+    sample_flow: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed audit write is isolated and does not interrupt event processing."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    with patch(
+        "preloop.models.crud.crud_event.log_event",
+        side_effect=SQLAlchemyError("write failed"),
+    ) as record:
+        flow_trigger_service._record_commit_skip(
+            sample_flow, {"type": "push"}, "abc123", MagicMock(status="RUNNING")
+        )
+    assert record.call_args.args[0] is not flow_trigger_service.db
+    assert "Could not record" in caplog.text and "abc123" in caplog.text

@@ -4543,6 +4543,12 @@ async def retry_flow_execution(
                 "feedback will determine whether another repair is needed."
             ),
         )
+    if isinstance(resume, dict) and resume.get("resume_root"):
+        raise HTTPException(
+            status_code=409,
+            detail="This run continued a conversation. Open the conversation "
+            "and send your request there again.",
+        )
     for key in ("_answers", "_children"):
         park = trigger_data.get(key)
         if isinstance(park, dict) and (

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy.engine import Connection
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from preloop.api.loop_safety import run_db_off_loop
@@ -933,7 +933,6 @@ class FlowTriggerService:
     ) -> None:
         """Record why the event reused an existing execution for this commit."""
         from preloop.models.crud import crud_event
-        from preloop.models.crud.event import FLOW_COMMIT_SKIP_EVENT
 
         logger.info(
             "Skipping %s on flow %s: commit %s already has execution %s (%s)",
@@ -943,21 +942,27 @@ class FlowTriggerService:
             existing.id,
             existing.status,
         )
-        crud_event.log_event(
-            self.db,
-            event_type=FLOW_COMMIT_SKIP_EVENT,
-            account_id=flow.account_id,
-            event_data={
-                "flow_id": str(flow.id),
-                "trigger_source": event_data.get("source"),
-                "trigger_type": event_data.get("type"),
-                "commit_sha": commit_sha,
-                "existing_execution_id": str(existing.id),
-                "existing_execution_url": f"/console/flows/executions/{existing.id}",
-                "existing_status": existing.status,
-                "reason": "execution_already_exists_for_commit",
-            },
-        )
+        try:
+            crud_event.log_flow_commit_skip(
+                self.db,
+                account_id=flow.account_id,
+                event_data={
+                    "flow_id": str(flow.id),
+                    "trigger_source": event_data.get("source"),
+                    "trigger_type": event_data.get("type"),
+                    "commit_sha": commit_sha,
+                    "existing_execution_id": str(existing.id),
+                    "existing_execution_url": f"/console/flows/executions/{existing.id}",
+                    "existing_status": existing.status,
+                    "reason": "execution_already_exists_for_commit",
+                },
+            )
+        except SQLAlchemyError:
+            logger.warning(
+                "Could not record the skipped trigger for flow %s and commit %s",
+                flow.id,
+                commit_sha,
+            )
 
     @staticmethod
     def _execution_event_data(execution: FlowExecution) -> Dict[str, Any]:

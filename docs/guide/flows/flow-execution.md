@@ -602,9 +602,10 @@ curl -X POST 'https://<your-preloop-host>/api/v1/flows/executions/{execution_id}
 - At the account's running limit, the new execution stays queued until a slot
   opens. Account and flow spend limits also apply.
 - For a controller-owned review or CI continuation, open the publishing run's
-  follow-up preview. To repeat a paused run that continued with an approval or
-  child results, retry the original run from the start. Read-only reviews require
-  their configured tracker event or restricted CI identity.
+  follow-up preview. For a conversation continuation, send the request again in
+  the conversation. To repeat a paused run that continued with an approval or
+  child results, retry the original run from the start. Read-only reviews
+  require their configured tracker event or restricted CI identity.
 
 ---
 

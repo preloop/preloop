@@ -188,14 +188,16 @@ function retryUnavailableReason(
       : 'This execution is still running.';
   }
   const resume = execution.trigger_event_details?._resume;
-  if (
-    execution.resume_of ||
-    (resume &&
-      typeof resume === 'object' &&
-      'thread_id' in resume &&
-      resume.thread_id)
-  ) {
-    return 'The review and CI controller owns this continuation. Open the publishing execution and use its follow-up preview.';
+  if (resume && typeof resume === 'object') {
+    if ('thread_id' in resume && resume.thread_id) {
+      return 'The review and CI controller owns this continuation. Open the publishing execution and use its follow-up preview.';
+    }
+    if ('resume_root' in resume && resume.resume_root) {
+      return 'This run continued a conversation. Open the conversation and send your request there again.';
+    }
+  }
+  if (execution.resume_of) {
+    return 'This run continued an earlier execution. Open its conversation or the publishing run’s follow-up preview.';
   }
   if (
     execution.park_resume_of ||
