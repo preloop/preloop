@@ -325,7 +325,7 @@ EXEC_ID = "11111111-2222-4333-8444-555555555555"
 
 
 def _run_trigger(
-    tmp_path: Path, *, cli_exit: int, statuses: list[str]
+    tmp_path: Path, *, cli_exit: int, statuses: list[str], rerun: bool = False
 ) -> subprocess.CompletedProcess[str]:
     """Run the trigger step with stubbed ``gh``, ``preloop``, ``curl``, ``sleep``.
 
@@ -377,6 +377,7 @@ def _run_trigger(
         "PR_NUMBER": "1116",
         "EVENT_HEAD_SHA": "",
         "EVENT_ACTION": "synchronize",
+        "REVIEW_RERUN": "true" if rerun else "",
         "RUN_URL": "https://github.com/preloop/preloop/actions/runs/1",
         "PRELOOP_DISABLE_TELEMETRY": "true",
     }
@@ -423,6 +424,13 @@ def test_cli_success_needs_no_extra_read(tmp_path: Path) -> None:
     assert out.returncode == 0, out.stdout + out.stderr
 
 
+def test_explicit_rerun_requests_a_full_review(tmp_path: Path) -> None:
+    out = _run_trigger(tmp_path, cli_exit=0, statuses=[], rerun=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+    payload = json.loads((tmp_path / "preloop-payload.json").read_text())
+    assert payload["type"] == "pull_request_review_requested"
+
+
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, subprocess, sys
 args = sys.argv[1:]
@@ -444,6 +452,9 @@ def _run_fast_admission(
     fast: str,
     reviews: list[dict[str, Any]],
     event_name: str = "pull_request_target",
+    action: str = "synchronize",
+    label: str = "",
+    is_fork: bool = False,
     run_head: str = HEAD_SHA,
 ) -> tuple[int, str]:
     """Run the fast-admission step against stubbed API routes."""
@@ -467,6 +478,10 @@ def _run_fast_admission(
         "PATH": f"{bin_dir}:{shutil.os.environ['PATH']}",
         "GITHUB_OUTPUT": str(output),
         "GITHUB_EVENT_NAME": event_name,
+        "EVENT_ACTION": action,
+        "EVENT_LABEL": label,
+        "IS_FORK": "true" if is_fork else "false",
+        "PRELOOP_DISABLE_TELEMETRY": "true",
         "FAKE_ROUTES": str(tmp_path / "routes.json"),
         "GH_REPO": "preloop/preloop",
         "PR_NUMBER": "7",
@@ -544,6 +559,33 @@ def test_fast_admission_dedups_only_on_bot_reviews(tmp_path: Path) -> None:
         event_name="workflow_dispatch",
     )
     assert "reviewed=true" not in dispatched
+    assert "rerun=true" in dispatched
+
+
+@pytest.mark.parametrize(
+    ("action", "label", "is_fork", "skip"),
+    [
+        ("labeled", "preloop-review", False, False),
+        ("labeled", "preloop-review", True, True),
+        ("unlabeled", "preloop-skip-review", False, True),
+        ("synchronize", "", False, True),
+    ],
+)
+def test_only_same_repo_review_label_repeats_a_completed_head(
+    tmp_path: Path, action: str, label: str, is_fork: bool, skip: bool
+) -> None:
+    """An explicit same-repository opt-in can repeat a review on the same SHA."""
+    code, output = _run_fast_admission(
+        tmp_path,
+        fast="success",
+        reviews=[_review("Bot")],
+        action=action,
+        label=label,
+        is_fork=is_fork,
+    )
+    assert code == 0
+    assert ("reviewed=true" in output) is skip
+    assert ("rerun=true" in output) is not skip
 
 
 @pytest.mark.parametrize("body", [None, "", " \n\t"])

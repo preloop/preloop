@@ -115,7 +115,7 @@ func TestBatchOnboardManualSkipsNodePreflight(t *testing.T) {
 	stubNodeOffPath(t)
 	fake := newFakeOnboardRun(t, []AgentConfig{
 		{Name: "Claude Code", ConfigPath: "/tmp/synthetic/claude/settings.json", RuntimeState: string(agentRuntimeStatePresent), AuthState: string(agentAuthStateReady)},
-	}, defaultOnboardSelection(), "\n", false)
+	}, testSelection("tools"), "\n", false)
 	fake.run.base.ForceManual = true
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)

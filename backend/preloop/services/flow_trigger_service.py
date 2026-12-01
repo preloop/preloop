@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy.engine import Connection
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from preloop.api.loop_safety import run_db_off_loop
@@ -922,6 +922,46 @@ class FlowTriggerService:
                 "Could not record the skipped trigger for flow %s on %s",
                 flow.id,
                 object_key,
+            )
+
+    def _record_commit_skip(
+        self,
+        flow: Flow,
+        event_data: Dict[str, Any],
+        commit_sha: str,
+        existing: FlowExecution,
+    ) -> None:
+        """Record why the event reused an existing execution for this commit."""
+        from preloop.models.crud import crud_event
+
+        logger.info(
+            "Skipping %s on flow %s: commit %s already has execution %s (%s)",
+            event_data.get("type"),
+            flow.id,
+            commit_sha,
+            existing.id,
+            existing.status,
+        )
+        try:
+            crud_event.log_flow_commit_skip(
+                self.db,
+                account_id=flow.account_id,
+                event_data={
+                    "flow_id": str(flow.id),
+                    "trigger_source": event_data.get("source"),
+                    "trigger_type": event_data.get("type"),
+                    "commit_sha": commit_sha,
+                    "existing_execution_id": str(existing.id),
+                    "existing_execution_url": f"/console/flows/executions/{existing.id}",
+                    "existing_status": existing.status,
+                    "reason": "execution_already_exists_for_commit",
+                },
+            )
+        except SQLAlchemyError:
+            logger.warning(
+                "Could not record the skipped trigger for flow %s and commit %s",
+                flow.id,
+                commit_sha,
             )
 
     @staticmethod
@@ -2867,24 +2907,22 @@ class FlowTriggerService:
                                 already.id,
                                 already.status,
                             )
+                            if commit_sha:
+                                self._record_commit_skip(
+                                    flow, event_data, commit_sha, already
+                                )
                             continue
 
                     # Check for a running execution with the same repo + commit SHA.
                     # This catches duplicate events for the same commit
                     # (e.g., push + PR update when description is edited).
                     if commit_sha and account_id:
-                        if (
-                            self._find_running_execution_for_commit(
-                                flow.id, commit_sha, account_id, repo_key=repo_key
-                            )
-                            is not None
-                        ):
-                            logger.info(
-                                f"Skipping flow '{flow.name}' ({flow.id}) - "
-                                f"already has a running execution for "
-                                f"repo {repo_key or '(any)'} commit {commit_sha[:8]}. "
-                                f"This prevents duplicate executions when multiple events "
-                                f"are triggered for the same commit."
+                        existing = self._find_running_execution_for_commit(
+                            flow.id, commit_sha, account_id, repo_key=repo_key
+                        )
+                        if existing is not None:
+                            self._record_commit_skip(
+                                flow, event_data, commit_sha, existing
                             )
                             continue
 
@@ -2898,24 +2936,21 @@ class FlowTriggerService:
                         and account_id
                     ):
                         pr_key = self._extract_resource_key(event_data)
-                        if (
-                            pr_key
-                            and crud_flow_execution.get_successful_for_bitbucket_head(
-                                self.db,
-                                flow_id=flow.id,
-                                account_id=uuid.UUID(str(account_id)),
-                                tracker_object_key=pr_key,
-                                head_sha=commit_sha,
+                        if pr_key:
+                            existing = (
+                                crud_flow_execution.get_successful_for_bitbucket_head(
+                                    self.db,
+                                    flow_id=flow.id,
+                                    account_id=uuid.UUID(str(account_id)),
+                                    tracker_object_key=pr_key,
+                                    head_sha=commit_sha,
+                                )
                             )
-                            is not None
-                        ):
-                            logger.info(
-                                "Skipping flow %s: PR %s head %s already succeeded",
-                                flow.id,
-                                pr_key,
-                                commit_sha,
-                            )
-                            continue
+                            if existing is not None:
+                                self._record_commit_skip(
+                                    flow, event_data, commit_sha, existing
+                                )
+                                continue
 
                     # A new head on a pull request supersedes this flow's
                     # run on the older head when the flow opts in (#1032).

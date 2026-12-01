@@ -208,3 +208,30 @@ def test_rejected_rows_never_log_their_stored_values(
     logged = " ".join(call.args[0] % call.args[1:] for call in warning.call_args_list)
     assert "does not validate" in logged
     assert secret not in logged
+
+
+def test_slack_webhook_snapshot_can_restore_a_deleted_workflow(
+    mocker: MockerFixture,
+) -> None:
+    """Snapshot data retains the destination while public representations hide it."""
+    from preloop.models.schemas.mcp_server import redact_snapshot_credentials
+    from preloop.models.schemas.webhook_urls import MASKED_WEBHOOK, workflow_urls
+
+    url = "https://hooks.slack.com/services/TEXAMPLE/BEXAMPLE/sample"
+    channels = {"slack": {"webhook_url": url}}
+    _patch_store(
+        mocker, workflows=[_workflow(channel_configs=channels, approval_config={})]
+    )
+    db, account = MagicMock(), str(uuid.uuid4())
+    snapshot = export_current_policy(db, account, include_credentials=True).model_dump(
+        exclude_none=True, mode="json"
+    )
+    public = redact_snapshot_credentials(snapshot)
+    masked = {"slack": {"webhook_url": MASKED_WEBHOOK}}
+    assert public["approval_workflows"][0]["channel_configs"] == masked
+    assert (
+        export_current_policy(db, account).approval_workflows[0].channel_configs
+        == masked
+    )
+    saved = snapshot["approval_workflows"][0]["channel_configs"]
+    assert workflow_urls(saved, channels=True, writing=True) == channels

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import socket
 import re
 import ssl
 from typing import Any
@@ -14,6 +16,7 @@ import httpx
 from preloop.services.chat_providers import (
     ChatProviderConfig,
     ChatProviderError,
+    ChatProviderRetryError,
     MAX_EVENT_BYTES,
     validate_mattermost_url,
 )
@@ -34,6 +37,7 @@ async def provider_request(
     *,
     payload: Any = None,
     client: httpx.AsyncClient | None = None,
+    delivery: bool = False,
 ) -> Any:
     """Bound total time and decoded response size; never follow token redirects.
 
@@ -75,12 +79,29 @@ async def provider_request(
                 follow_redirects=False,
             ) as response,
         ):
-            if 400 <= response.status_code < 500 and response.status_code not in {
-                408,
-                409,
-            }:
+            if delivery and response.status_code == 429:
+                delay = response.headers.get("retry-after", "5")
+                raise ChatProviderRetryError(
+                    min(3600, max(1, int(delay))) if delay.isdecimal() else 5
+                )
+            if delivery and response.status_code >= 500:
+                response.raise_for_status()
+            slack_refusal = (
+                config.provider == "slack"
+                and delivery
+                and 400 <= response.status_code < 500
+            )
+            if (
+                not slack_refusal
+                and 400 <= response.status_code < 500
+                and response.status_code
+                not in {
+                    408,
+                    409,
+                }
+            ):
                 raise ChatProviderRejectedError(response.status_code)
-            if not 200 <= response.status_code < 300:
+            if not slack_refusal and not 200 <= response.status_code < 300:
                 raise ChatProviderError(
                     f"Provider refused request ({response.status_code}). Check the bot token and permissions."
                 )
@@ -89,13 +110,37 @@ async def provider_request(
                 raw.extend(chunk)
                 if len(raw) > MAX_EVENT_BYTES:
                     raise ChatProviderError("Provider response is too large")
-            data = json.loads(bytes(raw))
+            try:
+                data = json.loads(bytes(raw))
+            except ValueError:
+                if slack_refusal:
+                    raise ChatProviderRejectedError(response.status_code) from None
+                raise
             if not isinstance(data, (dict, list)):
                 raise ChatProviderError("Invalid provider response")
-            if isinstance(data, dict) and data.get("ok") is False:
+            if isinstance(data, dict) and (data.get("ok") is False or slack_refusal):
+                if config.provider == "slack" and path == "/auth.test":
+                    if data.get("error") in {
+                        "invalid_auth",
+                        "account_inactive",
+                        "token_revoked",
+                        "not_authed",
+                        "token_expired",
+                    }:
+                        raise ChatProviderError(
+                            "Slack refused the bot token. Install the app and copy its current Bot User OAuth Token."
+                        )
+                if config.provider == "slack" and delivery:
+                    code = data.get("error")
+                    if isinstance(code, str) and re.fullmatch(
+                        r"[a-z][a-z0-9_]{0,79}", code
+                    ):
+                        raise ChatProviderError(f"Slack refused delivery ({code}).")
                 raise ChatProviderError(
                     "Provider refused request. Check the bot token and permissions."
                 )
+            if slack_refusal:
+                raise ChatProviderRejectedError(response.status_code)
             return data
 
     try:
@@ -106,6 +151,39 @@ async def provider_request(
         ) as active:
             return await perform(active)
     except (httpx.HTTPError, ValueError, TimeoutError, RecursionError) as exc:
+        if config.provider == "slack" and path == "/auth.test":
+            cause = exc
+            while cause.__cause__ is not None:
+                cause = cause.__cause__
+            logging.getLogger(__name__).warning(
+                "Slack discovery failed (%s, %s)",
+                type(exc).__name__,
+                type(cause).__name__,
+            )
+            if isinstance(
+                cause, ssl.SSLCertVerificationError
+            ) or "CERTIFICATE_VERIFY_FAILED" in str(cause):
+                raise ChatProviderError(
+                    "Cannot reach Slack: TLS certificate verification failed. Check this instance’s trusted certificate authorities."
+                ) from exc
+            if isinstance(cause, socket.gaierror):
+                raise ChatProviderError(
+                    "Cannot reach Slack: DNS lookup failed."
+                ) from exc
+            if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+                raise ChatProviderError(
+                    "Cannot reach Slack: the request timed out."
+                ) from exc
+            if isinstance(exc, ChatProviderRejectedError) and exc.status in (401, 403):
+                raise ChatProviderError(
+                    "Slack refused the bot token. Check OAuth & Permissions."
+                ) from exc
+            if isinstance(exc, httpx.ConnectError):
+                raise ChatProviderError(
+                    "Cannot connect to Slack. Check outbound HTTPS access."
+                ) from exc
+        if delivery and isinstance(exc, (httpx.HTTPError, TimeoutError)):
+            raise
         if isinstance(exc, ChatProviderError):
             raise
         raise ChatProviderError(
@@ -196,6 +274,10 @@ async def discover(
         identity = await get("/auth.test")
         if not isinstance(identity, dict) or identity.get("ok") is not True:
             raise ChatProviderError("Slack refused bot identity discovery")
+        if not identity.get("bot_id"):
+            raise ChatProviderError(
+                "Use the Bot User OAuth Token from OAuth & Permissions"
+            )
         return {
             "bot_user_id": identifier(identity.get("user_id")),
             "name": str(identity.get("team") or "Slack")[:120],
@@ -265,6 +347,16 @@ async def discover(
     raise ChatProviderError("Unsupported provider")
 
 
+SLACK_BOT_SCOPES = (
+    "chat:write",
+    "im:write",
+    "im:history",
+    "app_mentions:read",
+    "channels:read",
+    "groups:read",
+)
+
+
 def slack_manifest(callback_url: str) -> dict[str, Any]:
     """Portable DM + app mention integration; no slash command or AI-plan gate."""
     return {
@@ -276,16 +368,13 @@ def slack_manifest(callback_url: str) -> dict[str, Any]:
                 "messages_tab_read_only_enabled": False,
             },
         },
-        "oauth_config": {
-            "scopes": {
-                "bot": ["chat:write", "im:write", "im:history", "app_mentions:read"]
-            }
-        },
+        "oauth_config": {"scopes": {"bot": list(SLACK_BOT_SCOPES)}},
         "settings": {
             "event_subscriptions": {
                 "request_url": callback_url,
                 "bot_events": ["message.im", "app_mention"],
             },
+            "interactivity": {"is_enabled": True, "request_url": callback_url},
             "socket_mode_enabled": False,
         },
     }

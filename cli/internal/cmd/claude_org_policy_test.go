@@ -72,7 +72,7 @@ func TestClaudeOrgPolicyRequiresIndependentRoutingChoice(t *testing.T) {
 			}
 			writeInventoryFixture(t, f.home.home, ".claude/remote-settings.json", `{"env":{"EXAMPLE_PRIVATE_VALUE":"fixture-value-must-stay-local"}}`)
 			f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
-			sel := defaultOnboardSelection()
+			sel := testSelection("tools")
 			sel.ModelRouting = !tc.mcpOnly
 			sel.ReportExtensions = false
 			r := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, tc.input, tc.auto)

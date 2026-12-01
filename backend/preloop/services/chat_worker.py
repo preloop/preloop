@@ -87,6 +87,15 @@ async def process_one(db: Session, app: Any) -> bool:
         return True
     text = str(row.payload.get("text", ""))
     try:
+        if connection.provider == "slack":
+            from preloop.services.slack_approvals import deliver_approval, decide
+
+            if row.payload.get("slack_approval"):
+                await deliver_approval(db, connection, config, row, app)
+                return True
+            if row.payload.get("slack_decision"):
+                await decide(db, connection, config, row, app)
+                return True
         if row.reply is None:
             if row.payload.get("link_digest") or text.startswith("/link "):
                 # Linking proof itself must stay private. Slack supports DM;
@@ -447,6 +456,7 @@ async def process_one(db: Session, app: Any) -> bool:
                         "thread_id": row.payload.get("thread_id") or "",
                     }
                     if connection.provider == "slack"
+                    and not row.payload.get("private_account_answer")
                     and (
                         row.payload.get("flow_conversation")
                         or row.payload.get("flow_notice")
@@ -464,8 +474,9 @@ async def process_one(db: Session, app: Any) -> bool:
             db,
             row,
             "failed" if row.attempts >= 3 else "pending",
+            lease_until=None,
             next_attempt_at=datetime.utcnow() + timedelta(seconds=exc.retry_after),
-            last_error="Teams delivery rate limited",
+            last_error=f"{connection.provider.title()} delivery rate limited",
         )
     except TeamsInstallRequiredError:
         crud_chat.transition(db, row, "failed", last_error=TEAMS_INSTALL_ERROR)
@@ -514,12 +525,38 @@ async def process_one(db: Session, app: Any) -> bool:
 
 
 def enqueue_approval_notifications(
-    account_id: UUID, request_id: UUID, user_ids: list[UUID]
+    account_id: UUID,
+    request_id: UUID,
+    user_ids: list[UUID],
+    *,
+    destination: dict[str, Any] | None = None,
+    include_workspace_approvers: bool = False,
 ) -> int:
     """Hook called by existing approval notification service after recipients resolve."""
     count = 0
     with get_session_factory()() as db:
-        for user_id in set(user_ids):
+        workspace_users: set[UUID] = set()
+        if destination:
+            connection = crud_chat.connections.get(
+                db, UUID(destination["connection_id"]), account_id=str(account_id)
+            )
+            if connection and connection.enabled and connection.provider == "slack":
+                if channel := destination.get("channel_id"):
+                    crud_chat.receive(
+                        db,
+                        connection=connection,
+                        event_id=f"approval:{request_id}:channel",
+                        external_user_id="",
+                        payload={
+                            "slack_approval": str(request_id),
+                            "channel_id": channel,
+                        },
+                    )
+                    count += 1
+                if destination.get("dms") and include_workspace_approvers:
+                    workspace_users = crud_chat.linked_users(db, connection)
+        recipients = set(user_ids)
+        for user_id in recipients | workspace_users:
             identities = crud_chat.identities.get_multi(
                 db, account_id=str(account_id), user_id=user_id, limit=100
             )
@@ -528,6 +565,17 @@ def enqueue_approval_notifications(
                     db, identity.connection_id, account_id=str(account_id)
                 )
                 if connection is None or not connection.enabled:
+                    continue
+                if user_id not in recipients and connection.provider != "slack":
+                    continue
+                if (
+                    connection.provider == "slack"
+                    and destination
+                    and (
+                        str(connection.id) != destination.get("connection_id")
+                        or not destination.get("dms")
+                    )
+                ):
                     continue
                 user = crud_chat.principal(db, connection, identity.external_user_id)
                 if (
@@ -543,7 +591,11 @@ def enqueue_approval_notifications(
                     event_id=f"approval:{request_id}:{user_id}",
                     external_user_id=identity.external_user_id,
                     payload={
-                        "approval_request_id": str(request_id),
+                        (
+                            "slack_approval"
+                            if connection.provider == "slack"
+                            else "approval_request_id"
+                        ): str(request_id),
                         "actor_id": str(user_id),
                     },
                 )

@@ -42,8 +42,14 @@ describe('approval-workflow-dialog Slack', () => {
     const root = el.shadowRoot!;
     const steps = root.querySelector('[data-testid="slack-steps"]')!;
     expect(steps.querySelectorAll('li').length).to.equal(4);
-    expect(steps.querySelector('a')!.getAttribute('href')).to.equal(
-      'https://api.slack.com/messaging/webhooks'
+    const manifest = new URL(steps.querySelector('a')!.href).searchParams.get(
+      'manifest_json'
+    );
+    const app = JSON.parse(manifest!);
+    expect(app.settings.incoming_webhooks.incoming_webhooks_enabled).to.be.true;
+    expect(app.oauth_config.scopes.bot).to.deep.equal(['incoming-webhook']);
+    expect(root.querySelector('[aria-label="Webhook URL"]').type).to.equal(
+      'password'
     );
     expect(steps.textContent).to.contain('Add New Webhook to Workspace');
     expect(root.querySelector('.slack-guide a')!.getAttribute('href')).to.equal(
@@ -58,5 +64,24 @@ describe('approval-workflow-dialog Slack', () => {
       webhook_url: 'https://hooks.slack.com/services/T000/B000/XXXX',
     });
     expect(root.querySelector('.slack-test')!.textContent).to.contain('Sent.');
+  });
+  it('tests a saved webhook by workflow ID', async () => {
+    const policy = {
+      id: 'sample-id',
+      name: 'Saved notices',
+      approval_type: 'slack',
+      approval_config: { webhook_url: '••••••••' },
+    };
+    const el: any = await fixture(
+      html`<approval-workflow-dialog
+        open
+        .policy=${policy}
+      ></approval-workflow-dialog>`
+    );
+    const button = el.shadowRoot.querySelector('[data-testid="slack-test"]');
+    expect(button.disabled).to.be.false;
+    button.click();
+    await waitUntil(() => posted !== null);
+    expect(posted).to.deep.equal({ workflow_id: 'sample-id' });
   });
 });

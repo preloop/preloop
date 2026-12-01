@@ -396,3 +396,36 @@ func TestServerOnlyKeepsTheBackupForTheLaterLocalRestore(t *testing.T) {
 		t.Fatalf("output:\n%s", out)
 	}
 }
+
+func TestOffboardIncludesCreatedFamilyRowsWithoutOAuthMetadata(t *testing.T) {
+	rig := newManualRigServer(t)
+	for _, id := range []string{"primary", "opus", "sonnet", "haiku", "reused"} {
+		meta := map[string]any{
+			"managed_agent_id":           "agent-1",
+			"managed_agent_display_name": "Claude Code",
+			"managed_by":                 "preloop agents onboard",
+			"gateway":                    map[string]any{"model_alias": id},
+		}
+		desc := "Imported from Claude Code managed onboarding (sibling model family)"
+		if id == "primary" {
+			meta["onboarding_model_owner"] = "agent-1"
+			desc = ""
+		}
+		if id == "reused" {
+			desc = "Existing account model"
+		}
+		rig.models = append(rig.models, map[string]any{"id": id, "name": id, "meta_data": meta, "description": desc})
+	}
+	candidates, err := collectOffboardCleanupCandidates(rig.client(), managedAgentSummary{ID: "agent-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 4 {
+		t.Fatalf("got %d cleanup candidates, want four created rows", len(candidates))
+	}
+	for _, c := range candidates {
+		if c.ResourceID == "reused" {
+			t.Fatal("included a reused account model")
+		}
+	}
+}

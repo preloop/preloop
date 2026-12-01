@@ -508,16 +508,16 @@ func TestUpdateDiscoversAndOffersMissingAgentIntegrationsEveryTime(t *testing.T)
 		var out bytes.Buffer
 		cmd := &cobra.Command{}
 		cmd.SetOut(&out)
-		// Choose the default goal, then decline the review.
-		cmd.SetIn(strings.NewReader("\nn\n"))
+		// Choose tools, select both agents, then decline the review.
+		cmd.SetIn(strings.NewReader("3\n1,2\nn\n"))
 		if err := updateAgentIntegrations(cmd); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out.String(), "Apply to 2 agents? [Y/n/c/e]:") || !strings.Contains(out.String(), "Nothing was changed.") {
+		if !strings.Contains(out.String(), "Set up 2 agents? [Y/n/e]:") || !strings.Contains(out.String(), "Nothing was changed.") {
 			t.Fatalf("update %d did not offer the review: %s", i, out.String())
 		}
 		for _, name := range []string{"Codex CLI", "Hermes"} {
-			if !strings.Contains(out.String(), name+" ") {
+			if !strings.Contains(out.String(), "[x] "+name) {
 				t.Fatalf("update %d did not explicitly offer %s: %s", i, name, out.String())
 			}
 		}

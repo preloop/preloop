@@ -69,6 +69,9 @@ func selectOnboardingRunCandidatesWith(
 // config drift enrichDiscoveredAgent already reports.
 func onboardingRefreshReasons(agent AgentConfig) []string {
 	var reasons []string
+	if state, err := loadLocalEnrollmentState(agent); err == nil && state.Level != "" && !state.ControlEnabled {
+		return reasons
+	}
 	if supportsAgentControlChannel(agent) && agentControlNeedsOnboardingRefresh(agent) {
 		reasons = append(reasons, "Agent Control plugin or config is missing or outdated.")
 	}

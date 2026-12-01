@@ -965,6 +965,27 @@ describe('FlowView detail page language', () => {
       element.remove();
     }
   });
+
+  it('links a skipped trigger to the run for its commit', async () => {
+    const element = await renderDetail({
+      recent_commit_trigger_skips: [
+        {
+          commit_sha: 'abc123456789',
+          timestamp: '2026-09-15T15:25:00Z',
+          existing_execution_id: 'existing-run',
+        },
+      ],
+    });
+    try {
+      const link = element.shadowRoot!.querySelector(
+        'a[href="/console/flows/executions/existing-run"]'
+      );
+      expect(link?.textContent?.trim()).to.equal('Open existing run');
+      expect(link?.parentElement?.textContent).to.contain('abc12345');
+    } finally {
+      element.remove();
+    }
+  });
 });
 
 describe('FlowView production logging', () => {

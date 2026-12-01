@@ -1,0 +1,18 @@
+slug: ask-preloop
+supports_persistent: false
+name: Ask Preloop
+description: Answer account questions using the linked chat member’s authorized read tools.
+icon: chat-dots
+trigger_event_source: chat
+trigger_event_types: [chat_question]
+agent_type: opencode
+agent_config:
+  chat_account_assistant: true
+allowed_mcp_servers: []
+allowed_mcp_tools: []
+prompt_template: |
+  Answer the member’s question using only their available account data.
+  {{trigger_event.payload.chat.text}}
+
+  When invoked in a hosted flow workspace, record /workspace/result.json with
+  "status": "success" | "error" and the answer in "text".

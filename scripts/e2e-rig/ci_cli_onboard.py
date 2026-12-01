@@ -188,7 +188,15 @@ def main() -> None:
     # --skip-live-validate: the placeholder upstream key cannot answer a real
     # model prompt. Gateway wiring and metering are what this job proves;
     # module 08 exercises live validation against real agent credentials.
-    cli("agents", "onboard", "Claude Code", "--yes", "--skip-live-validate")
+    cli(
+        "agents",
+        "onboard",
+        "Claude Code",
+        "--level",
+        "spend",
+        "--yes",
+        "--skip-live-validate",
+    )
 
     print("== assert the enrollment ==", flush=True)
     listing = cli("agents", "list", "--json")

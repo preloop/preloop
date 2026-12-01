@@ -2217,6 +2217,17 @@ class CiFlowPreflightRead(BaseModel):
     executor_eligibility: ExecutorEligibility
 
 
+class FlowCommitTriggerSkip(BaseModel):
+    """A trigger skipped because an execution already covers its commit."""
+
+    timestamp: datetime
+    reason: Literal["execution_already_exists_for_commit"]
+    commit_sha: str
+    existing_execution_id: UUID
+    existing_execution_url: str
+    existing_status: str
+
+
 class FlowResponse(FlowBase):
     id: UUID
     # Read back as stored. The stored document was validated when it was
@@ -2261,6 +2272,9 @@ class FlowResponse(FlowBase):
     tools_customized: bool = False
     preset_update_available: bool = False
     execution_stats: Optional[Dict[str, Any]] = None
+    recent_commit_trigger_skips: List[FlowCommitTriggerSkip] = Field(
+        default_factory=list
+    )
     # Computed schedule state for schedule-triggered flows (read-only)
     schedule_state: Optional[Dict[str, Any]] = None
     ai_model_name: Optional[str] = None

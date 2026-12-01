@@ -45,6 +45,15 @@ spec:
           env:
             - name: PRELOOP_SERVICE_ROLE
               value: "chat"
+            {{- if .Values.slackOAuth.enabled }}
+            {{- range $key := list "CHAT_SLACK_CLIENT_ID" "CHAT_SLACK_CLIENT_SECRET" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "Set slackOAuth.existingSecret" $.Values.slackOAuth.existingSecret }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
             - name: PRELOOP_URL
               value: {{ .Values.environment.preloopUrl | quote }}
             - name: DEBUG

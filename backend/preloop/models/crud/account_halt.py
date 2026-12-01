@@ -37,6 +37,21 @@ class CRUDAccountHalt(CRUDBase[models.AccountHalt]):
         if account is None:
             raise ValueError("Account not found")
 
+    def approval_frozen(
+        self, db: Session, account_id: uuid.UUID | str, expires_at: datetime | None
+    ) -> bool:
+        """Determine whether the tools halt paused this UTC approval deadline."""
+        halt = self.get_for_scope(db, account_id=account_id, scope="tools")
+        return bool(
+            halt
+            and halt.is_active
+            and (
+                expires_at is None
+                or expires_at
+                >= halt.activated_at.astimezone(timezone.utc).replace(tzinfo=None)
+            )
+        )
+
     def transition_scopes(
         self,
         db: Session,

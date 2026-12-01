@@ -1,79 +1,158 @@
-# Slack approvals
+# Slack: approvals and chat
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Connect one Slack workspace in **Settings → Chat connections**. An administrator
+installs the bot once. Each member pairs their own Slack and Preloop accounts.
+The same bot delivers approval requests and starts conversations with flows.
 
-After reading this page you can send a workflow's approval requests to a Slack
-channel, check that it works, and know what a person in that channel can do
-with a request.
+## Connect on Preloop Cloud
 
-## What arrives in Slack
+1. Select **Add connection → Slack → Add to Slack**. Choose the workspace
+   and allow installation. If your workspace requires app approval, ask a
+   Slack administrator to approve the install.
+2. Return to the setup tab, select **Refresh installation**, check the workspace,
+   and select **Finish**.
+3. Invite the app to each channel where you want approval messages or chat.
+   In Slack, open the channel and choose **Integrations → Add apps**.
 
-When an agent's call needs approval, Preloop posts one message to the channel:
-the request in plain words, the tool and its arguments, and a **Review**
-button. **Review** opens the request in Preloop, where an approver approves or
-declines it. The message itself has no Approve or Decline buttons (see
-[Buttons in Slack](#buttons-in-slack) below).
+## Connect a self-hosted instance
 
-## Set it up
+The API and chat worker need outbound access to Slack. Slack needs public HTTPS
+access to the API callback for chat messages, button clicks, and decline modals.
+With an internal-only instance you can still post an outgoing incoming-webhook
+notification. Members can follow its Review link wherever they can reach Preloop.
 
-You need permission to add apps to your Slack workspace.
+1. In **Settings → Chat connections → Add connection**, choose **Slack** and
+   **Set up with an app manifest**. Open the **create a Slack app from a
+   manifest** link. It includes the YAML for this instance. You can also use
+   the copy button and paste the YAML into Slack’s manifest editor.
+2. Choose your workspace, review the permissions and create the app. Then open
+   **OAuth & Permissions → Install to Workspace** and authorize installation.
+   Slack displays the bot token on that page after installation.
+3. Paste the **Bot User OAuth Token** from that page, the **Signing Secret**
+   from **Basic Information → App Credentials**, and the **Workspace ID** (the
+   segment starting with T after `/client/` in the Slack web app URL) into Preloop. Select
+   **Discover bot and workspace** and **Finish**. The token must belong to
+   the workspace you entered.
+4. In Slack, check **Event Subscriptions** and **Interactivity & Shortcuts**.
+   Both use the request URL shown in Preloop. If Slack asks to verify the URL
+   again, retry after saving the credentials. To add an icon, go to **Basic
+   Information → Display Information → App icon**. Invite the app to the channel.
 
-1. Open Slack's page
-   [Sending messages using incoming webhooks](https://api.slack.com/messaging/webhooks)
-   and click **Create New App**. Choose to pick features yourself, give the
-   app a name such as "Preloop approvals", and pick your workspace.
-2. In the app's settings, open **Incoming Webhooks** and turn on
-   **Activate Incoming Webhooks**.
-3. Click **Add New Webhook to Workspace**, pick the channel where approval
-   requests should go, and click **Allow**.
-4. Copy the webhook URL. It looks like
-   `https://hooks.slack.com/services/` followed by three parts Slack generates.
+A reserved URL can echo a verification challenge before Slack issues credentials. Chat events and button actions require the signing secret. The status card refreshes automatically while the page is open.
 
-Then in Preloop:
+The manifest enables the app’s Messages tab, subscribes to DMs and app mentions,
+and enables interactivity. Slack commands in this guide are ordinary messages.
+You do not need to register a slash command.
 
-1. Open **Tools**, click **Workflows**, then **New workflow** (or click **New**
-   next to the workflow list when you add a rule).
-2. Under **Type**, pick **Slack**.
-3. Paste the webhook URL into **Incoming Webhook URL**.
-4. Click **Send test message**. A message from Preloop appears in the channel
-   you picked. If it does not, the form says what Slack answered.
-5. Save the workflow, and pick it in the rules that should ask for approval.
+<!-- screencast: slack-setup -->
 
-The webhook URL is a secret: anyone who has it can post to that channel.
-Preloop stores it encrypted and never shows it to agents.
+## Link your account and send a test
 
-## In policy YAML
+Open **Settings → Chat connections → Link my account**. Copy the command and
+send it in a **DM to the bot**. The code expires in ten minutes. Refresh the
+connection to check **Your account is linked**. You can also start linking
+by clicking an approval button and following the private link Slack shows.
+Confirm the Slack user and workspace in the console, then click the original
+button again. **Unlink my account** revokes the pairing.
 
-```yaml
-approval_workflows:
-  - name: Payments approvals
-    timeout_seconds: 600
-    channel_configs:
-      slack:
-        webhook_url: <your Slack incoming webhook URL>
-```
+An administrator can choose **Send test message** for their linked DM, or enter
+a channel ID to test channel delivery. Copy the ID from the bottom of the
+channel’s **About** tab. **Test approval** posts a sample using the account’s
+default human approval workflow. Its voters, quorum, expiry and audit work
+normally. No agent or tool is waiting on the answer.
 
-## Buttons in Slack
+## Decide an approval
 
-Approving or declining without leaving Slack needs a Slack app with
-interactivity, not an incoming webhook. Two options exist today:
+Open **Tools → Workflows**, create or edit a human approval workflow and select
+**Slack**. Choose a channel the bot has joined, select **Send to approvers’ DMs**,
+or use both. Save the workflow and assign it to the rule that needs review.
 
-- **Chat connections** (where your deployment offers them): connect a Slack
-  workspace under **Settings, Chat connections**. Linked approvers then get
-  approval notices in a direct message and can answer with `approve
-  REQUEST_ID` or `deny REQUEST_ID`. See [Chat connections](../../chat-connections.md).
-  This needs the chat worker and a public HTTPS address for Preloop.
-- **Incoming webhook** (this page): one channel, a **Review** button, the
-  decision is made in Preloop.
+Everyone in the channel can read the agent, tool, matched rule, displayed
+argument values, expiry, and voting progress. Choose a restricted channel
+or DMs for sensitive workflows. **Approve** casts a vote. **Decline** opens a
+modal with an optional reason. Preloop checks your linked identity and current
+permissions on each decision. **Open in Preloop** opens the authenticated
+request for details, structured answers or additional authentication.
 
-One-click **Approve** and **Decline** buttons on the channel message are not
-available yet.
+All posted copies refresh as votes arrive. A quorum workflow shows progress
+such as **1 of 2 approved**. After resolution or expiry the post shows its
+outcome and removes the decision buttons. The approval history records the
+linked Preloop user and the Slack decision channel.
+
+<!-- screencast: slack-approve -->
+
+## Talk to a flow
+
+1. On the connection card select **Add Ask Preloop as default**. With the
+   account’s default AI model configured, `ask preloop What needs approval?`
+   uses your permissions to read agents, spend, pending approvals and recent
+   runs. Account answers arrive privately. For a managed agent, select an
+   onboarded agent with Agent Control enabled and choose **Add Ask an onboarded
+   agent**. Send `@Preloop ask agent QUESTION` to receive its answer in that
+   Slack thread. Each question starts a run.
+2. To use your own flow, enable it and give it a **Chat flow alias** under
+   **Trigger configuration → Chat trigger**. Enable **Interactive conversation**
+   if the flow should accept follow-ups. An administrator can set the
+   connection’s **Default chat flow**.
+3. DM the bot `help` to see the aliases you can run. Send
+   `ask docs Where is the release checklist?`, replacing `docs` with an alias.
+   With a default, use `ask QUESTION`. The acknowledgement links to the run
+   or conversation in Preloop.
+4. For an interactive flow, send follow-ups in the DM. In a channel, start
+   with `@Preloop ask docs QUESTION`, then reply **in that thread** with
+   `@Preloop FOLLOW-UP`. Mention the bot each time. The member who started
+   the thread can continue it. Send `status` or `end` in the same context.
+   A one-shot flow returns its result and ends.
+5. Plain DM text with no active conversation goes to the account assistant.
+   To address an existing managed-agent session explicitly, use
+   `message AGENT_ID SESSION_ID TEXT`. Your Preloop permissions apply.
+
+<!-- screencast: slack-chat -->
 
 ## Troubleshooting
 
-| What you see | What to do |
+| Symptom | What to check |
 | --- | --- |
-| "That is not a Slack incoming webhook URL" | Copy the URL from the app's **Incoming Webhooks** page. It starts with `https://hooks.slack.com/services/`. |
-| Slack answered `403` or `invalid_token` | The webhook was removed or the app was uninstalled. Add a new webhook and paste the new URL. |
-| Slack answered `404` or `channel_not_found` | The channel was archived or deleted. Add a new webhook for another channel. |
-| The test message arrives but approval requests do not | Check that the rule uses this workflow: open the tool's rules on the **Tools** page. |
+| Add to Slack is missing | Use the manifest path, or ask the operator to configure the centrally managed app. |
+| Slack cannot verify a URL | Check public HTTPS, DNS and ingress routing to the displayed callback. Use the same URL for events and interactivity. Verify again after entering the signing secret. |
+| Discovery reports TLS, DNS, a timeout or a refused token | For TLS, check the API host’s trusted certificate authorities. Check DNS and outbound HTTPS for connection errors. For a refused token, complete installation and copy the Bot User OAuth Token from OAuth & Permissions. |
+| A message arrives but buttons do nothing | Check Interactivity, the signing secret, and the API host clock. Refresh the app manifest and reinstall when adding scopes. |
+| Test message succeeds but test approval or chat is silent | Check **Worker ready**, **Provider event received** and **Your account is linked**. Start the chat worker and check its delivery history. |
+| Channel is missing or delivery is refused | Invite the app to the channel. Refresh the channel list or enter the ID from **About**. Reinstall older apps with the current scopes. |
+| A click is refused | Link the correct accounts, check workflow voters and quorum, then open the request in Preloop for its live status and account authentication requirements. |
+| No flow responds | DM `help`. Check the alias, enabled state, and the sender’s flow permissions. In channels, mention the bot in the original thread. |
+| Only a Review link appears | The workflow uses an incoming webhook. For buttons, connect the bot and select its Slack destination. |
+
+### Outgoing webhook only
+
+Open the incoming-webhook manifest link in the workflow form and choose your
+workspace. For manual setup, choose **Pick features** and add the
+`incoming-webhook` scope under **OAuth & Permissions** and turn on **Activate Incoming Webhooks**.
+Open **Incoming Webhooks → Add New Webhook to Workspace**, pick the channel and
+allow the install.
+The Review button opens the live request. The webhook message stays as sent.
+In the workflow select **Other / webhook · Slack incoming webhook**, paste the
+URL, select **Send test message**, then save. Treat the URL as a secret.
+[Slack incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
+
+## Operator configuration
+
+Set `PRELOOP_URL` to the canonical HTTPS origin. Apply migrations and configure
+the same database, JWT secret, and credential encryption key on the API and
+chat worker. For Compose, start the stack with `docker compose --profile chat up -d`
+(use the same Compose files as the rest of the installation). In Helm enable
+`chatWorker.enabled` and set `environment.preloopUrl`.
+
+For a centrally managed Slack app, use the manifest’s events, scopes and
+interactivity with **both request URLs** set to
+`https://preloop.example.com/api/v1/chat/slack/events`. Register the OAuth
+redirect `https://preloop.example.com/api/v1/chat/setup/slack/callback`.
+Replace the example origin throughout. In Compose set
+`CHAT_SLACK_OAUTH_ENABLED=true`, `CHAT_SLACK_CLIENT_ID`,
+`CHAT_SLACK_CLIENT_SECRET`, `CHAT_SLACK_SIGNING_SECRET` and
+`CHAT_SLACK_REDIRECT_URI`. In Helm set `slackOAuth.enabled: true` and
+`slackOAuth.existingSecret` to a Kubernetes Secret with the client ID, client
+secret and signing secret under those environment variable names. The chart
+derives the redirect from the public origin. The worker also needs the client
+credentials for rotating installations. Manual apps use the per-connection URLs
+in the setup wizard and require no centrally configured credentials.

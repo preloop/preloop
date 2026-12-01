@@ -1,0 +1,467 @@
+"""Slack's signed form envelope for buttons and modal submissions."""
+
+import hashlib
+import hmac
+import json
+from datetime import datetime, timedelta
+from time import time
+from types import SimpleNamespace
+from typing import Any
+from urllib.parse import urlencode
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from preloop.models import models
+from preloop.models.crud import crud_approval_request, crud_chat
+from preloop.services.chat_providers import (
+    ChatProviderConfig,
+    ChatProviderError,
+    verify_ingress,
+)
+from preloop.services.chat_setup import slack_manifest
+from preloop.services.chat_worker import process_one, enqueue_approval_notifications
+from sqlalchemy.orm import sessionmaker
+from tests.services import test_chat_backend as fixtures
+
+
+@pytest.mark.parametrize("kind", ["block_actions", "view_submission"])
+def test_signed_interaction(kind: str) -> None:
+    """Bind the unmodified form body, workspace and timestamp before dispatch."""
+    config = ChatProviderConfig(
+        "slack", "TEXAMPLE", "test-signing-secret", "test-token"
+    )
+    payload = {
+        "type": kind,
+        "team": {"id": "TEXAMPLE"},
+        "user": {"id": "UEXAMPLE"},
+        **(
+            {
+                "actions": [
+                    {"type": "button", "action_id": "approve", "value": "example"}
+                ],
+                "channel": {"id": "CEXAMPLE"},
+                "trigger_id": "example.1",
+                "container": {
+                    "type": "message",
+                    "message_ts": "1.1",
+                    "channel_id": "CEXAMPLE",
+                },
+            }
+            if kind == "block_actions"
+            else {
+                "view": {
+                    "callback_id": "decline",
+                    "private_metadata": "example",
+                    "state": {
+                        "values": {
+                            "reason": {
+                                "reason": {"type": "plain_text_input", "value": "later"}
+                            }
+                        }
+                    },
+                }
+            }
+        ),
+    }
+    raw = urlencode({"payload": json.dumps(payload)}).encode()
+    timestamp = "1700000000"
+    digest = hmac.new(
+        config.verification_secret.encode(),
+        b"v0:" + timestamp.encode() + b":" + raw,
+        hashlib.sha256,
+    )
+    headers = {
+        "X-Slack-Request-Timestamp": timestamp,
+        "X-Slack-Signature": "v0=" + digest.hexdigest(),
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    assert (
+        verify_ingress(config, raw, headers, now=int(timestamp)).interaction == payload
+    )
+    with pytest.raises(ChatProviderError):
+        verify_ingress(config, raw + b" ", headers, now=int(timestamp))
+    with pytest.raises(ChatProviderError):
+        verify_ingress(config, raw, headers, now=int(timestamp) + 301)
+    with pytest.raises(ChatProviderError):
+        verify_ingress(
+            ChatProviderConfig("slack", "TOTHER", config.verification_secret, ""),
+            raw,
+            headers,
+            now=int(timestamp),
+        )
+
+
+def test_manifest_enables_interactivity() -> None:
+    """Use the same reserved callback for events and interactive forms."""
+    url = "https://example.com/api/v1/chat/ingress/example"
+    assert slack_manifest(url)["settings"]["interactivity"] == {
+        "is_enabled": True,
+        "request_url": url,
+    }
+
+
+fixture_db = fixtures.fixture_db
+real_app = fixtures.real_app
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("decision", "required"), [("approve", 1), ("decline", 1), ("approve", 2)]
+)
+async def test_slack_button_to_console_audit(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    decision: str,
+    required: int,
+) -> None:
+    """Exercise signed Slack callbacks, the durable worker and the actual decision route."""
+    f = fixture_db
+    workspace = f.connection.workspace_id
+    target = "CEXAMPLE"
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def slack(
+        config: ChatProviderConfig, method: str, **payload: Any
+    ) -> dict[str, Any]:
+        assert config.workspace_id == workspace
+        calls.append((method, payload))
+        return {"ok": True, "channel": target, "ts": "1720000000.123456"}
+
+    monkeypatch.setattr("preloop.services.slack_approvals.slack_post", slack)
+    workflow = models.ApprovalWorkflow(
+        account_id=f.account.id,
+        name="Review",
+        approval_type="standard",
+        approver_user_ids=[str(f.user.id)],
+        approvals_required=required,
+    )
+    f.db.add(workflow)
+    f.db.commit()
+    request = crud_approval_request.create(
+        f.db,
+        obj_in={
+            "account_id": f.account.id,
+            "approval_workflow_id": workflow.id,
+            "tool_name": "sample_tool",
+            "tool_args": {"count": 2, "other": "keep-private"},
+            "requester_session_digest": None,
+            "rule_context": {
+                "rule_name": "Review larger batches",
+                "expression": "args.count > 1",
+            },
+            "expires_at": datetime.utcnow() + timedelta(minutes=5),
+        },
+    )
+    monkeypatch.setattr(
+        "preloop.services.chat_worker.get_session_factory",
+        lambda: sessionmaker(bind=f.engine),
+    )
+    destination = {
+        "connection_id": str(f.connection.id),
+        "channel_id": target,
+        "dms": False,
+    }
+    assert (
+        enqueue_approval_notifications(
+            f.account.id, request.id, [f.user.id], destination=destination
+        )
+        == 1
+    )
+    receipt = crud_chat.work.get_multi(
+        f.db, account_id=str(f.account.id), event_id=f"approval:{request.id}:channel"
+    )[0]
+    await process_one(f.db, real_app)
+    method, message = calls.pop()
+    assert method == "chat.postMessage" and "count: 2" in str(message)
+    assert "keep-private" not in str(message)
+    assert "<!date^" in str(message) and "{ago}" in str(message)
+    button = next(
+        b for b in message["blocks"][-1]["elements"] if b["action_id"] == decision
+    )
+    url = f"/api/v1/chat/ingress/{f.connection.id}"
+
+    if required == 2:
+        # A centrally installed app uses one callback across tenants.
+        crud_chat.connections.update(
+            f.db, db_obj=f.connection, obj_in={"slack_oauth_install": True}
+        )
+        monkeypatch.setenv("CHAT_SLACK_SIGNING_SECRET", "fixture-secret")
+        url = "/api/v1/chat/slack/events"
+
+    async def callback(body: dict[str, Any]) -> httpx.Response:
+        raw = urlencode(
+            {"payload": json.dumps({"team": {"id": workspace}, **body})}
+        ).encode()
+        timestamp = str(int(time()))
+        digest = hmac.new(
+            b"fixture-secret", f"v0:{timestamp}:".encode() + raw, hashlib.sha256
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=real_app), base_url="https://example.com"
+        ) as client:
+            return await client.post(
+                url,
+                content=raw,
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "X-Slack-Request-Timestamp": timestamp,
+                    "X-Slack-Signature": "v0=" + digest.hexdigest(),
+                },
+            )
+
+    click = {
+        "type": "block_actions",
+        "user": {"id": "external-test"},
+        "trigger_id": "sample.trigger",
+        "actions": [button],
+        "channel": {"id": target},
+        "container": {
+            "type": "message",
+            "channel_id": target,
+            "message_ts": "1720000000.123456",
+        },
+    }
+    assert (await callback({**click, "user": {"id": "UUNLINKED"}})).status_code == 200
+    method, prompt = calls.pop()
+    assert method == "chat.postEphemeral" and prompt["user"] == "UUNLINKED"
+    assert "#slack-link=" in prompt["text"]
+    outsider = models.User(
+        account_id=f.account.id,
+        username=f"reader-{uuid4()}",
+        email="reader@example.com",
+        hashed_password="unused",
+        is_active=True,
+    )
+    f.db.add(outsider)
+    f.db.commit()
+    proof = prompt["text"].split("#slack-link=", 1)[1].split("|", 1)[0].split(".")[-1]
+    crud_chat.accept_slack_link(f.db, f.connection, outsider, proof, "UUNLINKED")
+    with pytest.raises(ValueError):
+        crud_chat.accept_slack_link(f.db, f.connection, outsider, proof, "UUNLINKED")
+    assert (await callback({**click, "user": {"id": "UUNLINKED"}})).status_code == 200
+    method, refusal = calls.pop()
+    assert method == "chat.postEphemeral" and "eligible" in refusal["text"]
+    assert request.responses is None
+    assert (await callback(click)).status_code == 200
+    submission = click
+    if decision == "decline":
+        method, modal = calls.pop()
+        assert method == "views.open" and modal["view"]["blocks"][0]["optional"]
+        submission = {
+            "type": "view_submission",
+            "user": click["user"],
+            "view": {
+                **modal["view"],
+                "id": "VEXAMPLE",
+                "state": {
+                    "values": {
+                        "reason": {
+                            "reason": {
+                                "type": "plain_text_input",
+                                "value": "Review the count",
+                            }
+                        }
+                    }
+                },
+            },
+        }
+        assert (await callback(submission)).status_code == 200
+    assert (await callback(submission)).status_code == 200
+    await process_one(f.db, real_app)
+    f.db.expire_all()
+    expected = (
+        "pending"
+        if required == 2
+        else {"approve": "approved", "decline": "declined"}[decision]
+    )
+    assert request.status == expected
+    assert len(request.responses) == 1 and request.responses[0]["user_id"] == str(
+        f.user.id
+    )
+    if decision == "decline":
+        assert request.approver_comment == "Review the count"
+    assert any(
+        "slack" in event.detail.lower() and event.actor_id == f.user.id
+        for event in request.events
+    )
+    crud_chat.work.update(
+        f.db, db_obj=receipt, obj_in={"next_attempt_at": datetime.utcnow()}
+    )
+    await process_one(f.db, real_app)
+    method, update = calls.pop()
+    assert method == "chat.update" and update["channel"] == target
+    assert f.user.username in str(update["blocks"])
+    if required == 2:
+        assert "1 of 2 approved" in str(update["blocks"])
+        request.expires_at = datetime.utcnow() - timedelta(seconds=1)
+        f.db.commit()
+        crud_chat.work.update(
+            f.db, db_obj=receipt, obj_in={"next_attempt_at": datetime.utcnow()}
+        )
+        await process_one(f.db, real_app)
+        method, update = calls.pop()
+        assert method == "chat.update" and "Expired" in str(update["blocks"])
+    assert [b["action_id"] for b in update["blocks"][-1]["elements"]] == ["open"]
+    assert f.user.username in str(update["blocks"])
+
+
+@pytest.mark.asyncio
+async def test_channel_delivery_rechecks_account(
+    fixture_db: SimpleNamespace, real_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A queued channel post cannot outlive suspension of the account."""
+    from unittest.mock import AsyncMock
+
+    f = fixture_db
+    workflow = models.ApprovalWorkflow(
+        account_id=f.account.id, name="Review", approval_type="standard"
+    )
+    f.db.add(workflow)
+    f.db.flush()
+    request = crud_approval_request.create(
+        f.db,
+        obj_in={
+            "account_id": f.account.id,
+            "approval_workflow_id": workflow.id,
+            "tool_name": "sample_tool",
+            "tool_args": {},
+        },
+    )
+    receipt = crud_chat.receive(
+        f.db,
+        connection=f.connection,
+        event_id=str(uuid4()),
+        external_user_id="",
+        payload={"channel_id": "CEXAMPLE", "slack_approval": str(request.id)},
+    )
+    f.account.is_active = False
+    f.db.commit()
+    post = AsyncMock(return_value={"ok": True, "ts": "1.1"})
+    monkeypatch.setattr("preloop.services.slack_approvals.slack_post", post)
+    await process_one(f.db, real_app)
+    post.assert_not_awaited()
+    f.db.refresh(receipt)
+    assert receipt.status == "cancelled"
+
+
+def test_display_only_checked_scalar_arguments() -> None:
+    """Literals and method names cannot select additional values for Slack."""
+    from preloop.services.slack_approvals import approval_message
+
+    request = models.ApprovalRequest(
+        tool_name="review_sample",
+        status="pending",
+        tool_args={
+            "message": "example phrase",
+            "unrelated": "unpublished note",
+            "items": [{"count": 3, "note": "internal memo"}],
+        },
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+        rule_context={
+            "expression": 'args.message.contains("args.unrelated") || args.items[0]["count"] > 2',
+            "expression_type": "cel",
+            "referenced_args": ["message", "unrelated", "items"],
+        },
+    )
+    message, _ = approval_message(request, uuid4(), [])
+    text = message["blocks"][0]["text"]["text"]
+    assert 'message: "example phrase"' in text
+    assert "3" in text
+    assert "unpublished note" not in text and "internal memo" not in text
+
+
+@pytest.mark.asyncio
+async def test_slack_channels_and_link_routes(
+    fixture_db: SimpleNamespace, real_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discover joined channels as a manager and consume a member offer once."""
+    from unittest.mock import AsyncMock
+    from preloop.api.auth import get_current_active_user
+    from preloop.api.endpoints import chat
+
+    f = fixture_db
+    real_app.dependency_overrides[get_current_active_user] = lambda: f.user
+    channels = AsyncMock(
+        return_value={
+            "channels": [{"id": "CEXAMPLE", "name": "approvals", "is_private": True}],
+            "response_metadata": {"next_cursor": "next-page"},
+        }
+    )
+    monkeypatch.setattr("preloop.services.chat_setup.provider_request", channels)
+    base = f"/api/v1/chat/connections/{f.connection.id}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=real_app), base_url="https://example.com"
+    ) as client:
+        response = await client.get(base + "/slack-channels", params={"cursor": "page"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "channels": [{"id": "CEXAMPLE", "name": "approvals"}],
+            "next_cursor": "next-page",
+        }
+        assert "cursor=page" in channels.await_args.args[-1]
+        monkeypatch.setattr(chat, "has_permission", lambda *args: False)
+        assert (await client.get(base + "/slack-channels")).status_code == 403
+        assert channels.await_count == 1
+
+        crud_chat.identities.delete(f.db, id=f.identity.id)
+        proof = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER")
+        body = {"slack_user_id": "UMEMBER", "proof": proof}
+        assert (
+            await client.post(
+                f"/api/v1/chat/connections/{uuid4()}/slack-link", json=body
+            )
+        ).status_code == 404
+        assert (await client.post(base + "/slack-link", json=body)).json() == {
+            "linked": True
+        }
+        assert (await client.post(base + "/slack-link", json=body)).status_code == 409
+        crud_chat.connections.update(
+            f.db, db_obj=f.connection, obj_in={"enabled": False}
+        )
+        assert (await client.get(base + "/slack-channels")).status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permitted", [False, True])
+async def test_sample_dm_requires_eligible_approver(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    permitted: bool,
+) -> None:
+    """Reject an undeliverable test DM without persisting an orphaned request."""
+    from preloop.api.auth import get_current_active_user
+    from preloop.api.endpoints import chat_setup
+
+    f = fixture_db
+    real_app.dependency_overrides[get_current_active_user] = lambda: f.user
+    workflow = models.ApprovalWorkflow(
+        account_id=f.account.id,
+        name="Default",
+        approval_type="standard",
+        is_default=True,
+        approver_user_ids=[str(uuid4())] if permitted else [],
+    )
+    f.db.add(workflow)
+    f.db.commit()
+    monkeypatch.setattr(
+        chat_setup,
+        "has_permission",
+        lambda user, perm, db: perm != "decide_approvals" or permitted,
+    )
+    path = f"/api/v1/chat/setup/slack/{f.connection.id}/test"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=real_app), base_url="https://example.com"
+    ) as client:
+        rejected = await client.post(path, json={"approval": True})
+        assert rejected.status_code == 422, rejected.text
+        assert "eligible approver" in rejected.json()["detail"]
+        assert crud_approval_request.get_multi(f.db, account_id=str(f.account.id)) == []
+        assert crud_chat.work.get_multi(f.db, account_id=str(f.account.id)) == []
+        shared = await client.post(
+            path, json={"approval": True, "channel_id": "CEXAMPLE"}
+        )
+        assert shared.status_code == 200, shared.text

@@ -198,6 +198,9 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
           EXPECTED_HEAD: ${{ inputs.head || github.event.pull_request.head.sha }}
           CI_RUN_ID: ${{ inputs.ci_run }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           set -euo pipefail
           # Fork target events have no write token in their CI. Wait here only
@@ -224,10 +227,15 @@ jobs:
             sleep 15
           done
           echo "head=$head" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] ||
+            { [ "$EVENT_ACTION" = labeled ] && [ "$EVENT_LABEL" = preloop-review ] && [ "$IS_FORK" = false ]; }; then
+            echo "rerun=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # A completed review of this exact head is the durable dedup receipt.
           # Inline replies also create COMMENTED reviews under the bot identity,
           # but with an empty body. Those are discussion, not a review verdict.
-          # Only this bot counts; manual dispatch always runs.
+          # Only this bot counts.
           reviewed=$(gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" --jq "
             .[] | select(
               .commit_id == \"$head\" and .user.login == \"preloop[bot]\" and
@@ -235,7 +243,7 @@ jobs:
                 (.state == \"COMMENTED\" and
                   ((.body // \"\") | test(\"[^[:space:]]\"))))
             ) | .id")
-          if [ -n "$reviewed" ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+          if [ -n "$reviewed" ]; then
             echo "reviewed=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -294,6 +302,7 @@ jobs:
           # The commit this run is for. Empty on workflow_dispatch, where
           # the live head is used.
           REVIEW_HEAD: ${{ steps.fast-admission.outputs.head }}
+          REVIEW_RERUN: ${{ steps.fast-admission.outputs.rerun }}
           EVENT_HEAD_SHA: ${{ inputs.head || github.event.pull_request.head.sha }}
           EVENT_ACTION: ${{ github.event.action || 'dispatch' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -312,6 +321,11 @@ jobs:
             ready_for_review) type=pull_request_ready_for_review ;;
             *) type=pull_request_updated ;;
           esac
+          # An explicit review request needs the full PR diff even when the
+          # previous review already covered the current head.
+          if [ "${REVIEW_RERUN:-}" = true ]; then
+            type=pull_request_review_requested
+          fi
           pr_json="${RUNNER_TEMP}/pr.json"
           gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}" > "$pr_json"
           # Re-fetch immediately before triggering: an old workflow must never

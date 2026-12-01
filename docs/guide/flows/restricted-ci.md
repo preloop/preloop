@@ -2894,8 +2894,10 @@ comparisons are accepted; the existing reviewer continues throughout.
    project's owning GitHub App clone binding with `publication_mode: read_only`.
    Use the [adapted Pull Request Reviewer prompt](../../examples/ci-route-prompt.md),
    which preserves severity calibration, verification budgets, issue coverage
-   and the unified summary while returning a native structured result. Leave automatic event triggers, setup commands,
-   platform review posting and other publication features unset.
+   and the unified summary while returning a native structured result. Verified
+   finding dismissals come from the standard reviewer's editable conversation
+   summary. Leave automatic event triggers, setup commands, platform review
+   posting and other publication features unset.
 3. Create a new CI identity bound to this project and flow. Grant its key
    `flow:trigger`, `execution:read`, `execution:result:read`,
    `execution:evidence:read` and `execution:stop`. The evidence permission is

@@ -1,3 +1,4 @@
+import { clearOnboardingStep } from '../../utils/cli-install';
 import { getExtensionCount } from '../../extension-inventory-api';
 import { REST_API_PREFIX } from '../../api-path';
 import { readTableUrlState } from '../../table/table-url-state';
@@ -329,7 +330,9 @@ export class AgentsView extends LitElement {
   @state() private gatewaySummary: AccountGatewayUsageSummaryResponse | null =
     null;
 
-  @state() private showOnboardingDialog = false;
+  @state() private showOnboardingDialog = ['govern', 'cli'].includes(
+    new URL(window.location.href).searchParams.get('onboard') ?? ''
+  );
   // Used to track agents count from the last fetch to detect new registrations
   private previousAgentCount = -1;
   // Used to track the exact set of agent IDs to detect additions/removals for layout resets
@@ -1383,6 +1386,12 @@ export class AgentsView extends LitElement {
 
   updated(changedProperties: Map<string, unknown>) {
     super.updated?.(changedProperties);
+    if (
+      changedProperties.get('showOnboardingDialog') === true &&
+      !this.showOnboardingDialog
+    ) {
+      clearOnboardingStep();
+    }
     if (this.restoreListPosition && !this.loading) void this.restorePosition();
     this.classList.toggle('canvas-fill', this.effectiveView === 'canvas');
     if (
@@ -4998,6 +5007,7 @@ export class AgentsView extends LitElement {
             ? html`
                 <preloop-deploy-wizard
                   initial-path="govern"
+                  remember-onboarding
                   .aiModels=${this.aiModels}
                   .computeFeatureEnabled=${this.computeFeatureEnabled}
                   .edition=${this.edition}

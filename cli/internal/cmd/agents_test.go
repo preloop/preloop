@@ -1665,16 +1665,9 @@ func TestInferAgentDisplayNameFromIdentityFile(t *testing.T) {
 		Name:       "OpenClaw",
 		ConfigPath: filepath.Join(configDir, "openclaw.json"),
 	}
-	if got := inferAgentDisplayName(agent); got != "Octavia" {
-		t.Fatalf("expected inferred name Octavia, got %q", got)
+	if got := resolveAgentDisplayName(agent); got != "OpenClaw" {
+		t.Fatalf("expected the product name, got %q", got)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "IDENTITY.md"), []byte("# IDENTITY.md - Who Am I?"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := inferAgentDisplayName(agent); got != "" {
-		t.Fatalf("document title became an agent name: %q", got)
-	}
-
 }
 
 func TestPrepareAgentForRemoteServerSync_RestoresDiscoveredServersFromLocalState(t *testing.T) {
@@ -4376,7 +4369,7 @@ func TestGovernanceClaudeSettingsOmitMCPToken(t *testing.T) {
 	home := testenv.SetTempHome(t)
 	agent := AgentConfig{Name: "Claude Code", ConfigPath: filepath.Join(home, ".claude", "settings.json")}
 	mustWriteRecoveryFile(t, agent.ConfigPath, `{"servers":{"preloop":{"url":"https://example.com/mcp/v1"}}}`)
-	plan, err := buildMCPEnrollmentPlan(agent, "https://example.com", "synthetic-token", true)
+	plan, err := buildMCPEnrollmentPlan(agent, "https://example.com", "synthetic-token", managedEnrollmentOptions{NoModelRouting: true, NoAgentControl: true})
 	if err != nil {
 		t.Fatal(err)
 	}
