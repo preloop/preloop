@@ -993,7 +993,6 @@ describe('ToolsEditorComponent – organisation', () => {
             .mcpServers=${[...imported, own]}
             .agents=${agents}
             instanceHost="app.example.net"
-            instanceHost="app.example.net"
           ></tools-editor-component>
         `);
         const removed: string[][] = [];
