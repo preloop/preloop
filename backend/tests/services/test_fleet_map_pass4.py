@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_issue
+from preloop.plugins import account_hooks
 from preloop.services.fleet_code_activity import build_code_activity
 from preloop.services.fleet_map import build_fleet_map
 from preloop.services.fleet_principals import base_principal_id, resolve_principal
@@ -744,17 +745,27 @@ def test_usage_names_only_nodes_the_callers_graph_draws(
     db_session.flush()
     hidden = f"agent:{agent.id}"
 
-    def deny_agents(db: Any, user: Any, kind: str, rows: Any) -> list[Any]:
-        return [] if kind == "managed_agent" else list(rows)
+    def deny_agents(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        if (
+            action == account_hooks.ACTION_RESOURCE_VIEW
+            and ctx.attributes.get("resource_type")
+            == account_hooks.VISIBLE_MANAGED_AGENT
+        ):
+            return account_hooks.Decision("deny")
+        return account_hooks.Decision("allow")
 
     with _devices(None):
         shown = build_fleet_usage(
             db_session, user=user, active_within_minutes=60, now=NOW
         )
         assert hidden in shown.agents
-        with patch(
-            "preloop.plugins.account_hooks.filter_viewable", side_effect=deny_agents
-        ):
+        # The map can import the account routes here. Register a callback so
+        # those routes bind the real filter when they import it for the first time.
+        previous = account_hooks.get_authorizer()
+        account_hooks.register_authorizer(deny_agents)
+        try:
             usage = build_fleet_usage(
                 db_session, user=user, active_within_minutes=60, now=NOW
             )
@@ -764,6 +775,8 @@ def test_usage_names_only_nodes_the_callers_graph_draws(
             activity = build_code_activity(
                 db_session, user=user, active_within_minutes=60, now=NOW
             )
+        finally:
+            account_hooks.register_authorizer(previous)
     assert hidden not in usage.agents
     assert f"user:{user.id}" not in usage.people
     drawn = {node.id for node in graph.nodes} | {item.id for item in activity.work}
