@@ -24,9 +24,15 @@ def model() -> SimpleNamespace:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["success", "silent", "total", "legacy"])
+@pytest.mark.parametrize(
+    "outcome", ["success", "activity", "silent", "total", "legacy"]
+)
 async def test_request_deadlines(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
-    """Use scaled limits to exercise the real pending-frame wait and cleanup."""
+    """Drive protocol and asyncio timers together, independent of host load."""
+    loop = asyncio.get_running_loop()
+    clock = SimpleNamespace(now=loop.time())
+    monkeypatch.setattr(loop, "time", lambda: clock.now)
+    monkeypatch.setattr(proxy, "time", SimpleNamespace(monotonic=loop.time))
     monkeypatch.setattr(proxy.settings, "runner_model_idle_seconds", 0.04)
     monkeypatch.setattr(proxy.settings, "runner_model_silent_seconds", 0.16)
     monkeypatch.setattr(proxy.settings, "runner_model_total_seconds", 0.3)
@@ -46,18 +52,28 @@ async def test_request_deadlines(monkeypatch: pytest.MonkeyPatch, outcome: str) 
     async def runner() -> None:
         while not socket.send_json.called:
             await asyncio.sleep(0)
-        if outcome == "legacy":
-            return
-        for _ in range(6 if outcome == "success" else 30):
-            await asyncio.sleep(0.015)
-            connection.response({"request_id": "one", "keepalive": True})
+        for tick in range(1, 401):
+            clock.now += 0.001
+            await asyncio.sleep(0)
+            if outcome != "legacy" and tick % 15 == 0:
+                connection.response(
+                    {
+                        "request_id": "one",
+                        "keepalive": True,
+                        "model_activity": outcome == "activity",
+                    }
+                )
+            if (outcome == "success" and tick == 90) or (
+                outcome == "activity" and tick == 210
+            ):
+                break
         connection.response({"request_id": "one", "data": "ok", "done": True})
 
     task = asyncio.create_task(runner())
     try:
         await connection._request(message)
         reply = json.loads(message.respond.call_args.args[0])
-        if outcome == "success":
+        if outcome in ("success", "activity"):
             assert reply["data"] == "ok"
         else:
             assert reply["error"] == "runner_proxy_timeout"
