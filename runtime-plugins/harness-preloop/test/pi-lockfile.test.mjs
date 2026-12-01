@@ -24,7 +24,7 @@ function atLeast(version, floor) {
 test("pinned Pi lockfile has no minimatch below 11.0.8", () => {
   // 11.0.1 fixed GHSA-g3hv-75wg-m249. 11.0.8 fixes the December 2026
   // advisories: GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4.
-  // The package.json override is 11.0.10, which also fixes GHSA-3924-r96c-gp9w.
+  // The override pins 11.0.10, the current 11.0 release.
   const versions = versionsOf("minimatch");
   assert.ok(versions.length > 0);
   for (const version of versions) {

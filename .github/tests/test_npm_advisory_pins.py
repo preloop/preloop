@@ -33,8 +33,8 @@ def _lockfile_versions(package: str) -> list[tuple[Path, str]]:
 
 
 def _vulnerable_minimatch(version: tuple[int, ...]) -> bool:
-    # GHSA-c859-jr93-m5j4, and the 11.0.x cache and compile advisories,
-    # are all fixed in 11.0.8. 11.0.10 also fixes GHSA-3924-r96c-gp9w.
+    # Published fixes: GHSA-cf2h-pxjq-68xw in 11.0.7, and
+    # GHSA-hqmv-qgp3-jx75 plus GHSA-c859-jr93-m5j4 in 11.0.8.
     return (7, 4, 0) <= version < (11, 0, 8)
 
 
