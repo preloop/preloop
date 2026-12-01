@@ -870,7 +870,9 @@ DENY if:
                 JSON.stringify({
                   display_information: { name: 'Preloop approval notices' },
                   oauth_config: { scopes: { bot: ['incoming-webhook'] } },
-                  features: { bot_user: { display_name: 'Preloop' } },
+                  settings: {
+                    incoming_webhooks: { incoming_webhooks_enabled: true },
+                  },
                 })
               )
             }
@@ -883,7 +885,8 @@ DENY if:
         <li>
           If creating it manually, choose <strong>Pick features</strong> and add
           the <code>incoming-webhook</code> scope under OAuth &amp; Permissions.
-          Open <strong>Incoming Webhooks</strong>.
+          Open <strong>Incoming Webhooks</strong> and turn on
+          <strong>Activate Incoming Webhooks</strong>.
         </li>
         <li>
           Click <strong>Add New Webhook to Workspace</strong>, pick the channel

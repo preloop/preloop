@@ -45,9 +45,9 @@ describe('approval-workflow-dialog Slack', () => {
     const manifest = new URL(steps.querySelector('a')!.href).searchParams.get(
       'manifest_json'
     );
-    expect(JSON.parse(manifest!).oauth_config.scopes.bot).to.deep.equal([
-      'incoming-webhook',
-    ]);
+    const app = JSON.parse(manifest!);
+    expect(app.settings.incoming_webhooks.incoming_webhooks_enabled).to.be.true;
+    expect(app.oauth_config.scopes.bot).to.deep.equal(['incoming-webhook']);
     expect(root.querySelector('[aria-label="Webhook URL"]').type).to.equal(
       'password'
     );
