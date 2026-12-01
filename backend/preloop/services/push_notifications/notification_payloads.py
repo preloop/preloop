@@ -113,15 +113,16 @@ def _fit_payload(payload: Dict[str, Any], budget: int) -> Dict[str, Any]:
                 break
             alert[key] = _clip(text, max(_MIN_TEXT + 1, len(text) // 2))
             _set_custom(payload, key, alert[key])
-    if not fits() and "question_options" in payload:
+    if not fits() and payload.get("question_options"):
         _drop_custom(payload, "question_options")
         _set_custom(payload, "requires_open", True)
-        payload["aps"]["category"] = "QUESTION_REQUEST"
+        if not payload.get("external_decision"):
+            payload["aps"]["category"] = "QUESTION_REQUEST"
     if not fits() and "question" in payload:
         _drop_custom(payload, "question")
     if not fits():
         # Last resort: a deliverable prompt beats a rejected push.
-        for key in ("question", "question_options", "external_url"):
+        for key in ("question", "external_url"):
             _drop_custom(payload, key)
         alert["body"] = _FALLBACK_BODY
         alert["subtitle"] = _clip(alert.get("subtitle") or "", _MIN_TEXT + 1)
@@ -229,6 +230,13 @@ class NotificationPayloadBuilder:
         has_answer_form = isinstance(schema, dict) and isinstance(
             schema.get("properties"), dict
         )
+        items = args.get("items")
+        has_question_items = isinstance(items, list) and bool(items)
+        requires_open = (
+            bool(external_url)
+            or has_answer_form
+            or (is_question and (has_question_items or len(question_options) > 4))
+        )
 
         # Customize alert based on priority
         if is_question:
@@ -260,7 +268,7 @@ class NotificationPayloadBuilder:
         risk_level = classify_approval_risk(tool_name, args, rule_context)
         category = "APPROVAL_REQUEST"
         if is_question:
-            if not has_answer_form and 2 <= len(question_options) <= 4:
+            if not requires_open and 2 <= len(question_options) <= 4:
                 category = f"QUESTION_{len(question_options)}_OPTIONS"
             else:
                 category = "QUESTION_REQUEST"
@@ -335,12 +343,9 @@ class NotificationPayloadBuilder:
         custom_data = {
             "type": "question" if is_question else "new_approval_request",
             "approval_request_id": request_id,
-            "request_path": f"/console/approval/{request_id}",
             "request_kind": "question" if is_question else "approval",
             "has_answer_form": has_answer_form,
-            "requires_open": bool(external_url)
-            or has_answer_form
-            or (is_question and not 1 <= len(question_options) <= 4),
+            "requires_open": requires_open,
             "tool_name": tool_name,
             "priority": priority,
             "risk_level": risk_level,
@@ -352,6 +357,8 @@ class NotificationPayloadBuilder:
             custom_data["external_decision"] = True
             category = "EXTERNAL_APPROVAL"
             body = "Decide on the external service."
+        else:
+            custom_data["request_path"] = f"/console/approval/{request_id}"
         if ask_text:
             custom_data["summary"] = ask_text
         if asker:
@@ -374,6 +381,9 @@ class NotificationPayloadBuilder:
             custom_data["question"] = str(args.get("question") or ask_text or "")
             custom_data["question_options"] = question_options
             custom_data["allow_free_text"] = allow_free_text
+            custom_data["free_text_only"] = (
+                allow_free_text and not question_options and not requires_open
+            )
 
         payload = {
             "aps": {

@@ -397,16 +397,30 @@ class TestQuestionPayloads:
         assert (
             self._question_payload(["a", "b", "c", "d", "e"])["requires_open"] is True
         )
-        assert self._question_payload([])["requires_open"] is True
 
-    def test_form_question_routes_to_the_authenticated_detail(self) -> None:
+    @pytest.mark.parametrize("allow_free_text", [True, False])
+    def test_question_without_options(self, allow_free_text: bool) -> None:
+        """Only a question that accepts text offers an inline reply."""
+        payload = self._question_payload([], allow_free_text=allow_free_text)
+        assert payload["aps"]["category"] == "QUESTION_REQUEST"
+        for fields in (payload, payload["data"]):
+            assert fields["question_options"] == []
+            assert fields["allow_free_text"] is allow_free_text
+            assert fields["free_text_only"] is allow_free_text
+            assert fields["requires_open"] is False
+
+    @pytest.mark.parametrize("options", [[], ["Blue", "Green"]])
+    def test_form_question_routes_to_the_authenticated_detail(
+        self, options: list[str]
+    ) -> None:
+        """Form questions use the request page with or without choices."""
         payload = NotificationPayloadBuilder.new_approval_request(
             request_id="req-1",
             tool_name="ask_user",
             account_id="account-1",
             tool_args={
                 "question": "Pick a team",
-                "options": ["Blue", "Green"],
+                "options": options,
                 "input_schema": {"properties": {"team": {"type": "string"}}},
             },
         )
@@ -417,7 +431,30 @@ class TestQuestionPayloads:
             assert fields["request_path"] == "/console/approval/req-1"
             assert fields["has_answer_form"] is True
             assert fields["requires_open"] is True
+            assert fields["free_text_only"] is False
             assert "input_schema" not in fields
+
+    @pytest.mark.parametrize("options", [[], ["Blue", "Green"]])
+    def test_question_with_items_requires_opening_the_request(
+        self, options: list[str]
+    ) -> None:
+        """Items live on the detail page even when there is no input schema."""
+        payload = NotificationPayloadBuilder.new_approval_request(
+            request_id="req-1",
+            tool_name="ask_user",
+            tool_args={
+                "question": "What should we keep?",
+                "options": options,
+                "items": [{"id": "example", "title": "Example"}],
+                "allow_free_text": True,
+            },
+        )
+        assert payload["aps"]["category"] == "QUESTION_REQUEST"
+        for fields in (payload, payload["data"]):
+            assert fields["has_answer_form"] is False
+            assert fields["requires_open"] is True
+            assert fields["free_text_only"] is False
+            assert "items" not in fields
 
     def test_free_text_disabled_is_reported(self):
         payload = self._question_payload(allow_free_text=False)
@@ -436,8 +473,11 @@ class TestQuestionPayloads:
         assert payload["aps"]["category"] == "APPROVAL_REQUEST"
         assert payload["aps"]["alert"]["title"] == "New Approval Request"
         assert payload["type"] == "new_approval_request"
+        assert payload["request_path"] == "/console/approval/req-2"
+        assert payload["data"]["request_path"] == payload["request_path"]
         assert "is_question" not in payload
         assert "question_options" not in payload
+        assert "free_text_only" not in payload
 
 
 def _large_runner_flow() -> dict:
@@ -526,9 +566,12 @@ def test_oversized_question_options_require_opening_the_request(count: int) -> N
 
     assert payload_size(payload) < APNS_MAX_PAYLOAD_BYTES
     assert payload["aps"]["category"] == "QUESTION_REQUEST"
-    assert "question_options" not in payload["data"]
-    assert payload["data"]["requires_open"] is True
-    assert payload["data"]["is_question"] is True
+    for fields in (payload, payload["data"]):
+        assert "question_options" not in fields
+        assert fields["requires_open"] is True
+        assert fields["is_question"] is True
+        assert fields["allow_free_text"] is True
+        assert fields["free_text_only"] is False
 
 
 def test_fit_payload_terminates_when_text_cannot_shrink_enough() -> None:
