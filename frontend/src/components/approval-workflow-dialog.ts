@@ -281,11 +281,6 @@ export class ApprovalWorkflowDialog extends LitElement {
     `,
   ];
 
-  connectedCallback() {
-    super.connectedCallback();
-    this._loadData();
-  }
-
   willUpdate(changedProperties: PropertyValues<this>) {
     if (changedProperties.has('policy')) {
       this._populateForm();

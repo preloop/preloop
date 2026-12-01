@@ -142,6 +142,25 @@ describe('ApprovalWorkflowDialog', () => {
     expect((el as any)._approverTeamIds).to.deep.equal(['team-1']);
   });
 
+  it('loads connected Slack destinations only when the workflow dialog opens', async () => {
+    fetchStub.callsFake(
+      async () => new Response(JSON.stringify({ connections: [] }))
+    );
+    const el = await fixture<ApprovalWorkflowDialog>(
+      html`<approval-workflow-dialog></approval-workflow-dialog>`
+    );
+    const requests = () =>
+      fetchStub
+        .getCalls()
+        .filter(({ args }) =>
+          String(args[0]).endsWith('/api/v1/chat/connections')
+        );
+    expect(requests()).to.have.length(0);
+    el.open = true;
+    await el.updateComplete;
+    await waitUntil(() => requests().length === 1);
+  });
+
   it('saves both Slack channel and DM destinations on a human workflow', async () => {
     fetchStub.callsFake(async () => new Response('{}', { status: 200 }));
     const el = await fixture<ApprovalWorkflowDialog>(
