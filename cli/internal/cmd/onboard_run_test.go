@@ -471,6 +471,16 @@ func TestReportExtensionsDefault(t *testing.T) {
 	}
 }
 
+func TestDryRunDoesNotRequestDiscoverySalt(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], reportSelection(), "", true)
+	fake.run.base.DryRun = true
+	fake.run.prepareReport = func() (preparedDiscoveryReport, error) {
+		t.Fatal("dry runs must not request a discovery salt")
+		return preparedDiscoveryReport{}, nil
+	}
+	fake.run.plan()
+}
+
 // protects=the runner is only installed when chosen or required; fails_when
 // =it is installed by default, not installed with --runner, shown when the
 // organisation forbids it, or switchable when the organisation requires

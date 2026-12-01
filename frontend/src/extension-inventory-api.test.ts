@@ -2,6 +2,7 @@ import { expect } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from './api';
 import {
+  canManageExtensionInventorySettings,
   getExtensions,
   invalidateVersionConstraints,
   setExtensionApproval,
@@ -20,6 +21,17 @@ describe('extension inventory API', () => {
   afterEach(() => localStorage.removeItem('accessToken'));
   afterEach(() => sinon.restore());
   beforeEach(() => invalidateVersionConstraints());
+  it('lets an OSS account member manage inventory settings', async () => {
+    invalidateApiCaches();
+    sinon
+      .stub(window, 'fetch')
+      .resolves(
+        new Response(
+          JSON.stringify({ permissions: null, is_account_owner: false })
+        )
+      );
+    expect(await canManageExtensionInventorySettings()).to.equal(true);
+  });
   it('uses the MCP server kind for approval reads and writes', async () => {
     const server: ExtensionKey = {
       ...key,

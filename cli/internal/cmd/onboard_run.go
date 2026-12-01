@@ -347,7 +347,7 @@ func (r *onboardRun) namedAgent(agent AgentConfig) AgentConfig {
 
 // reportEnabled reports whether the run sends the extension report.
 func (r *onboardRun) reportEnabled() bool {
-	return r.sel.ReportExtensions && r.inventoryErr == nil
+	return r.sel.ReportExtensions && !r.base.DryRun && r.inventoryErr == nil
 }
 
 // runnerState is whether the runner row is shown and what it says.
@@ -527,7 +527,7 @@ func (r *onboardRun) plan() onboardPlan {
 		options = append(options, "runner off")
 	}
 	plan.OptionsLine = "Options: " + strings.Join(options, ", ")
-	if r.sel.ReportExtensions && applicableAgents(plan) > 0 {
+	if r.sel.ReportExtensions && !r.base.DryRun && applicableAgents(plan) > 0 {
 		if !r.inventoryReady {
 			r.inventory, r.inventoryErr = r.prepareReport()
 			r.inventoryReady = true

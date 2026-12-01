@@ -1,6 +1,7 @@
 import { fetchWithAuth, getUserProfile, onApiCachesInvalidated } from './api';
 import { REST_API_PREFIX } from './api-path';
 import { hasFleetPermission } from './device-fleet-api';
+import { hasPermission } from './permissions';
 
 export type ExtensionApprovalState = 'approved' | 'unapproved' | 'unknown';
 
@@ -29,7 +30,8 @@ export async function updateExtensionInventorySettings(
 }
 
 export async function canManageExtensionInventorySettings(): Promise<boolean> {
-  return hasFleetPermission(await getUserProfile(), 'manage_account');
+  const user = await getUserProfile();
+  return hasPermission(user.permissions, 'manage_account');
 }
 
 /** Per-device state once content pins are applied (#2321). */
