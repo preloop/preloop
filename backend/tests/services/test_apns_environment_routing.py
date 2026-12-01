@@ -380,11 +380,15 @@ class TestOtherPushPaths:
 class TestOtherAsyncPushPaths:
     """Async push paths."""
 
-    async def test_escalation_routes_sandbox_token(self) -> None:
-        """Escalation pushes use the sandbox client for sandbox tokens."""
+    @pytest.mark.parametrize("external_url", [None, "https://consent.example.com/go"])
+    async def test_escalation_routes_sandbox_token(
+        self, external_url: str | None
+    ) -> None:
+        """Escalations use sandbox APNs and preserve the decision destination."""
         service = ApprovalService(AsyncMock(), "https://app.test")
         service._record_event = AsyncMock()  # type: ignore[method-assign]
         request, workflow = _approval_fixtures()
+        request.external_url = external_url
         uid = uuid.uuid4()
         workflow.escalation_user_ids = [uid]
         workflow.escalation_team_ids = None
@@ -409,6 +413,14 @@ class TestOtherAsyncPushPaths:
             await service._send_escalation_notifications(request, workflow)
         sandbox.send_notification.assert_awaited_once()
         production.send_notification.assert_not_called()
+        payload = sandbox.send_notification.await_args.kwargs["payload"]
+        for fields in (payload, payload["data"]):
+            if external_url:
+                assert fields["external_url"] == external_url
+                assert fields["external_decision"] is True
+                assert "request_path" not in fields
+            else:
+                assert fields["request_path"] == f"/console/approval/{request.id}"
 
     async def test_test_push_routes_and_explains_labeled_rejection(self) -> None:
         """The diagnostic push uses the label and does not blame APNS_USE_SANDBOX."""

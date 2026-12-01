@@ -6,7 +6,7 @@ and the backend neither pruned nor correctly classified them.
 """
 
 from typing import Any, Dict
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -24,6 +24,87 @@ from preloop.services.push_notifications.fcm_service import (
 
 # A structurally valid FCM registration token: instance-id prefix, colon, body.
 VALID_TOKEN = "cXqNs9TgQ1mR2vB3nK4pLd:APA91b" + ("Z" * 134)
+
+
+@pytest.mark.parametrize("options", [["Blue", "Dark green"], []])
+def test_question_delivery_lets_android_render_inline_actions(
+    options: list[str],
+) -> None:
+    """FCM delivers exact choice values or an explicit text reply action."""
+    from preloop.services.push_notifications.notification_payloads import (
+        NotificationPayloadBuilder,
+    )
+
+    payload = NotificationPayloadBuilder.new_approval_request(
+        request_id="request-id",
+        account_id="account-id",
+        tool_name="ask_user",
+        tool_args={
+            "question": "Which team?",
+            "options": options,
+            "allow_free_text": not options,
+        },
+    )
+    with patch("firebase_admin.messaging.send", return_value="message-id") as send:
+        result = _send_fcm_sync(
+            VALID_TOKEN, "Agent question", "Which team?", payload["data"]
+        )
+
+    assert result["success"] is True
+    message = send.call_args.args[0]
+    assert message.notification is None
+    assert message.android.priority == "high"
+    assert message.data["approval_request_id"] == "request-id"
+    assert message.data["question_options"] == (
+        '["Blue", "Dark green"]' if options else "[]"
+    )
+    assert message.data["allow_free_text"] == str(not options)
+    assert message.data["free_text_only"] == str(not options)
+    assert message.data["requires_open"] == "False"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fcm_available", [True, False])
+@pytest.mark.parametrize("count", [0, 3, 4])
+async def test_android_question_delivery_respects_action_limit(
+    fcm_available: bool, count: int
+) -> None:
+    """Direct FCM and the proxy share Android's three-action limit."""
+    from preloop.services.approval_service import _send_android_push_transport
+    from preloop.services.push_notifications.notification_payloads import (
+        NotificationPayloadBuilder,
+    )
+
+    options = [f"Choice {index}" for index in range(count)]
+    payload = NotificationPayloadBuilder.new_approval_request(
+        request_id="request-id",
+        tool_name="ask_user",
+        tool_args={"options": options, "allow_free_text": True},
+    )
+    data = payload["data"]
+    transport = (
+        "preloop.services.push_notifications.send_fcm_notification"
+        if fcm_available
+        else "preloop.services.push_proxy.send_push_via_proxy"
+    )
+    with patch(transport, new=AsyncMock(return_value={"success": True})) as send:
+        result = await _send_android_push_transport(
+            token=VALID_TOKEN,
+            title="Agent question",
+            body="Which team?",
+            data=data,
+            priority="high",
+            fcm_available=fcm_available,
+            use_proxy=not fcm_available,
+        )
+
+    assert result["success"] is True
+    if not fcm_available:
+        assert send.call_args.kwargs["data_only"] is True
+    assert send.call_args.kwargs["data"] == {**data, "requires_open": count > 3}
+    assert data["requires_open"] is False
+    assert data["free_text_only"] is (count == 0)
+    assert data["question_options"] == options
 
 
 class TestLooksLikeFcmToken:

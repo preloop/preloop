@@ -63,6 +63,47 @@ def mock_apns_service():
     return mock_service
 
 
+async def test_ios_proxy_preserves_question_category(
+    approval_service: ApprovalService,
+    sample_approval_workflow: ApprovalWorkflow,
+) -> None:
+    """Send the APNs category and exact choices through the self-hosted proxy."""
+    user_id = sample_approval_workflow.approver_user_ids[0]
+    options = ["Blue", "Dark green"]
+    question = ApprovalRequest(
+        id=uuid.uuid4(),
+        account_id=uuid.uuid4(),
+        tool_name="ask_user",
+        tool_args={"question": "Which color?", "options": options},
+    )
+    loop = MagicMock()
+    loop.run_in_executor = AsyncMock(
+        return_value=([user_id], [(user_id, "a" * 64, "sandbox")], [])
+    )
+    proxy = AsyncMock(return_value={"success": True})
+    with (
+        patch("asyncio.get_event_loop", return_value=loop),
+        patch(
+            "preloop.services.push_notifications.get_apns_service", return_value=None
+        ),
+        patch(
+            "preloop.services.push_notifications.is_fcm_configured", return_value=False
+        ),
+        patch(
+            "preloop.services.push_proxy.is_push_proxy_configured", return_value=True
+        ),
+        patch("preloop.services.push_proxy.send_push_via_proxy", proxy),
+    ):
+        result = await approval_service._send_push_notification(
+            question, sample_approval_workflow
+        )
+
+    assert result["sent"] == 1
+    proxy.assert_awaited_once()
+    assert proxy.call_args.kwargs["category"] == "QUESTION_2_OPTIONS"
+    assert proxy.call_args.kwargs["data"]["question_options"] == options
+
+
 class TestSendPushNotification:
     """Test _send_push_notification method."""
 

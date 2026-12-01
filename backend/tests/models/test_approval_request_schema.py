@@ -324,13 +324,15 @@ class TestApprovalDecision:
 class TestQuestionSurface:
     """ask_user question fields are surfaced from tool_args."""
 
-    def _response(self, **tool_args):
+    def _response(
+        self, tool_name: str = "ask_user", **tool_args: object
+    ) -> ApprovalRequestResponse:
         return ApprovalRequestResponse(
             id=uuid4(),
             account_id=uuid4(),
             tool_configuration_id=uuid4(),
             approval_workflow_id=uuid4(),
-            tool_name="ask_user",
+            tool_name=tool_name,
             tool_args=tool_args,
             status="pending",
             requested_at=datetime.now(),
@@ -353,8 +355,12 @@ class TestQuestionSurface:
         assert resp.question_options == ["staging", "production"]
         assert resp.allow_free_text is False
 
+    def test_ask_user_identifies_older_questions_without_a_flag(self) -> None:
+        """Older requests can identify the question by tool name alone."""
+        assert self._response(question="Choose a color").is_question is True
+
     def test_plain_approval_is_not_a_question(self):
-        resp = self._response(command="rm -rf /tmp")
+        resp = self._response(tool_name="shell", command="pwd")
         assert resp.is_question is False
         assert resp.question is None
         assert resp.question_options == []

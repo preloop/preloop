@@ -381,18 +381,28 @@ def _send_fcm_sync(
                 else:
                     string_data[key] = str(value)
 
-        # Build FCM message
+        # Questions need the app to render option actions in the tray.
+        # A combined notification/data message is displayed by Android
+        # itself in the background, before the app can customize it.
+        is_question = string_data.get("request_kind") == "question"
+        if is_question:
+            string_data.setdefault("title", title)
+            string_data.setdefault("body", body)
         message = messaging.Message(
-            notification=messaging.Notification(
+            notification=None
+            if is_question
+            else messaging.Notification(
                 title=title,
                 body=body,
             ),
             data=string_data,
             token=token,
             android=messaging.AndroidConfig(
-                priority=priority,
-                notification=messaging.AndroidNotification(
-                    channel_id="preloop_approvals",  # Must match Android app's CHANNEL_APPROVALS
+                priority="high" if is_question else priority,
+                notification=None
+                if is_question
+                else messaging.AndroidNotification(
+                    channel_id="preloop_approvals",
                     priority="max" if priority == "high" else "default",
                 ),
             ),

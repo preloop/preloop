@@ -6,6 +6,7 @@ opened, voted, resolved/expired.
 """
 
 import asyncio
+import json
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,66 @@ from preloop.models.models import ApprovalRequest, ApprovalWorkflow
 from preloop.services.approval_service import ApprovalService
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_watch_key_labels_the_decision_channel() -> None:
+    """A paired watch is identified in history while generic API keys stay API."""
+    from starlette.requests import Request
+
+    from preloop.api.endpoints.approval_requests import _decision_channel
+
+    user = models.User()
+    user._auth_api_key = object()
+    watch = Request(
+        {"type": "http", "headers": [(b"user-agent", b"Preloop Watch /1.8")]}
+    )
+    other = Request({"type": "http", "headers": [(b"user-agent", b"example-client")]})
+
+    assert _decision_channel(watch, user) == "watch"
+    assert _decision_channel(other, user) == "api"
+
+
+@pytest.mark.parametrize("provider", ["slack", "mattermost", "discord", "teams"])
+async def test_chat_decision_channel_takes_precedence(provider: str) -> None:
+    """An authenticated chat provider takes precedence over the watch user agent."""
+    from starlette.requests import Request
+
+    from preloop.api.endpoints.approval_requests import _decision_channel
+
+    request = Request(
+        {"type": "http", "headers": [(b"user-agent", b"Preloop Watch /1.8")]}
+    )
+    request.state.channel_provider = provider
+    assert _decision_channel(request, models.User()) == provider
+
+
+async def test_live_request_publishes_question_choices_and_form() -> None:
+    """Live readers receive the same question context as the request API."""
+    request = make_request()
+    request.tool_name = "ask_user"
+    request.tool_args = {
+        "question": "Which team?",
+        "options": ["Blue", "Green"],
+        "allow_free_text": False,
+        "items": [{"id": "blue", "title": "Blue"}],
+        "input_schema": {"type": "object", "properties": {"team": {"type": "string"}}},
+    }
+    publish = AsyncMock()
+    service, _ = make_service()
+    with patch(
+        "preloop.services.approval_service.get_task_publisher",
+        new=AsyncMock(return_value=MagicMock(nc=MagicMock(publish=publish))),
+    ):
+        await service._broadcast_approval_update(request, "created", webhook=False)
+
+    snapshot = json.loads(publish.call_args.args[1])
+    assert snapshot["is_question"] is True
+    assert snapshot["question"] == "Which team?"
+    assert snapshot["question_options"] == ["Blue", "Green"]
+    assert snapshot["allow_free_text"] is False
+    assert snapshot["question_items"] == request.tool_args["items"]
+    assert snapshot["question_schema"] == request.tool_args["input_schema"]
+    assert snapshot["has_answer_form"] is True
 
 
 def _events_added_to(db) -> list[ApprovalEvent]:

@@ -535,6 +535,13 @@ async def _send_android_push_transport(
     from preloop.services.push_notifications import send_fcm_notification
     from preloop.services.push_proxy import send_push_via_proxy
 
+    is_question = data.get("request_kind") == "question"
+    options = data.get("question_options")
+    if is_question and isinstance(options, list) and len(options) > 3:
+        # Android notifications support three actions. APNs can offer four
+        # choices, so keep its copy of the payload intact.
+        data = {**data, "requires_open": True}
+
     if fcm_available:
         return await send_fcm_notification(
             token=token,
@@ -551,6 +558,7 @@ async def _send_android_push_transport(
             body=body,
             data=data,
             priority=priority,
+            **({"data_only": True} if is_question else {}),
         )
     return {"success": False, "error": "no_push_transport_configured"}
 
@@ -632,7 +640,12 @@ class ApprovalService:
                 logger.warning("NATS not available for broadcasting approval update")
                 return
 
+            from preloop.models.schemas.approval_request import (
+                approval_question_context,
+            )
             from preloop.utils.redaction import redact_dict
+
+            display_args = redact_dict(approval_request.tool_args or {})
 
             # Prepare update message (redact tool_args for broadcast/display)
             update_data = {
@@ -647,7 +660,8 @@ class ApprovalService:
                 "execution_id": approval_request.execution_id,
                 "tool_name": approval_request.tool_name,
                 "summary": approval_request.summary,
-                "tool_args": redact_dict(approval_request.tool_args or {}),
+                "tool_args": display_args,
+                **approval_question_context(approval_request.tool_name, display_args),
                 "agent_reasoning": approval_request.agent_reasoning,
                 "managed_agent_name": approval_request.managed_agent_name,
                 # Attribution ids, so a live console row can link the caller
@@ -3863,6 +3877,7 @@ class ApprovalService:
                 else {}
             ),
             agent_name=approval_request.managed_agent_name,
+            account_id=str(approval_request.account_id),
             runtime_session_id=(
                 str(approval_request.runtime_session_id)
                 if approval_request.runtime_session_id
@@ -4022,6 +4037,7 @@ class ApprovalService:
                         data=notification_data,
                         priority="high" if apns_priority == 10 else "normal",
                         apns_environment=apns_env,
+                        category=payload["aps"].get("category"),
                     )
 
                     if result.get("success"):
@@ -4529,6 +4545,7 @@ class ApprovalService:
             }
 
         # Build escalation notification payload (redact tool_args for display)
+        from preloop.services.external_approval import external_url
         from preloop.utils.redaction import redact_dict
 
         payload = NotificationPayloadBuilder.new_approval_request(
@@ -4540,7 +4557,9 @@ class ApprovalService:
             tool_args=redact_dict(approval_request.tool_args or {}),
             summary=approval_request.summary,
             rule_context=approval_request.rule_context,
+            external_url=external_url(approval_request),
             agent_name=approval_request.managed_agent_name,
+            account_id=str(approval_request.account_id),
             runtime_session_id=(
                 str(approval_request.runtime_session_id)
                 if approval_request.runtime_session_id
@@ -4591,6 +4610,7 @@ class ApprovalService:
                         body=notification_body,
                         data=notification_data,
                         apns_environment=apns_env,
+                        category=payload["aps"].get("category"),
                     )
                     if result.get("success"):
                         sent_count += 1

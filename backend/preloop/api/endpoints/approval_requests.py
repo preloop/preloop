@@ -80,27 +80,25 @@ _MOBILE_USER_AGENT_MARKER = "preloopai"
 def _decision_channel(request: Request, current_user: User) -> str:
     """Name the surface an authenticated decision came through.
 
-    ``api`` when the caller authenticated with an API key: that comes from
-    the credential itself. Otherwise the surface is inferred from the
-    User-Agent, which is a hint, not an authorization fact: ``cli`` for the
-    CLI with a user session, ``mobile`` for the mobile app, else
-    ``console`` (a signed-in browser). Who decided is recorded separately
-    from the authenticated user.
+    The user agent identifies the watch, CLI or phone surface for history.
+    API keys otherwise report ``api``; an authenticated browser reports
+    ``console``. These labels carry no authorization.
     """
     provider = getattr(getattr(request, "state", None), "channel_provider", None)
     if provider in ("slack", "mattermost", "discord", "teams"):
         return provider
-    # Read the instance dict: the attribute is only set by API-key auth.
-    if getattr(current_user, "__dict__", {}).get("_auth_api_key") is not None:
-        return API_DECISION_CHANNEL
     headers = getattr(request, "headers", None) or {}
     user_agent = headers.get("user-agent")
-    if isinstance(user_agent, str):
-        normalized = user_agent.lower()
-        if normalized.startswith(_CLI_USER_AGENT_MARKER):
-            return CLI_DECISION_CHANNEL
-        if normalized.startswith(_MOBILE_USER_AGENT_MARKER):
-            return "mobile"
+    normalized = user_agent.lower() if isinstance(user_agent, str) else ""
+    if normalized.startswith("preloop watch /"):
+        return "watch"
+    # The attribute is only set by API-key auth.
+    if getattr(current_user, "__dict__", {}).get("_auth_api_key") is not None:
+        return API_DECISION_CHANNEL
+    if normalized.startswith(_CLI_USER_AGENT_MARKER):
+        return CLI_DECISION_CHANNEL
+    if normalized.startswith(_MOBILE_USER_AGENT_MARKER):
+        return "mobile"
     return AUTHENTICATED_DECISION_CHANNEL
 
 

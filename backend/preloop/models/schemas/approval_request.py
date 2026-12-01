@@ -234,6 +234,40 @@ class ApprovalRequestUpdate(BaseModel):
     auto_approval_bypass_id: Optional[UUID] = None
 
 
+def approval_question_context(
+    tool_name: str, tool_args: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """Describe the question or form carried by an approval request.
+
+    Args:
+        tool_name: The request's builtin or tool name.
+        tool_args: Its display-safe arguments.
+
+    Returns:
+        The question fields shared by the read API and realtime messages.
+    """
+    args = tool_args if isinstance(tool_args, dict) else {}
+    schema = args.get("input_schema")
+    if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
+        schema = None
+    prompt = args.get("question")
+    options = args.get("options")
+    items = args.get("items")
+    return {
+        "is_question": tool_name == "ask_user" or bool(args.get("is_question")),
+        "question": prompt if isinstance(prompt, str) else None,
+        "question_options": [str(option) for option in options]
+        if isinstance(options, list)
+        else [],
+        "allow_free_text": bool(args.get("allow_free_text", True)),
+        "question_items": [item for item in items if isinstance(item, dict)]
+        if isinstance(items, list)
+        else [],
+        "question_schema": schema,
+        "has_answer_form": schema is not None,
+    }
+
+
 class ApprovalRequestResponse(ApprovalRequestBase):
     """Schema for approval request response."""
 
@@ -334,37 +368,29 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # These computed fields expose it so console/mobile can render a question
     # with option buttons and/or a free-text answer field instead of a plain
     # approve/decline gate.
+    @property
+    def _question_context(self) -> Dict[str, Any]:
+        return approval_question_context(self.tool_name, self.tool_args)
+
     @computed_field
     def is_question(self) -> bool:
         """True when this request is an ask_user question, not a gate."""
-        return bool(
-            isinstance(self.tool_args, dict) and self.tool_args.get("is_question")
-        )
+        return self._question_context["is_question"]
 
     @computed_field
     def question(self) -> Optional[str]:
         """The question text the agent is asking (ask_user only)."""
-        if isinstance(self.tool_args, dict):
-            value = self.tool_args.get("question")
-            if isinstance(value, str):
-                return value
-        return None
+        return self._question_context["question"]
 
     @computed_field
     def question_options(self) -> list[str]:
         """Ordered answer options the agent offered (may be empty)."""
-        if isinstance(self.tool_args, dict):
-            options = self.tool_args.get("options")
-            if isinstance(options, list):
-                return [str(o) for o in options]
-        return []
+        return self._question_context["question_options"]
 
     @computed_field
     def allow_free_text(self) -> bool:
         """Whether the user may type a free-text answer (default True)."""
-        if isinstance(self.tool_args, dict) and "allow_free_text" in self.tool_args:
-            return bool(self.tool_args.get("allow_free_text"))
-        return True
+        return self._question_context["allow_free_text"]
 
     @computed_field
     def question_items(self) -> list[Dict[str, Any]]:
@@ -376,11 +402,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
         picks findings instead of transcribing ids. Empty for every question
         that has no rows, which surfaces render as before.
         """
-        if isinstance(self.tool_args, dict):
-            items = self.tool_args.get("items")
-            if isinstance(items, list):
-                return [item for item in items if isinstance(item, dict)]
-        return []
+        return self._question_context["question_items"]
 
     @computed_field
     def question_schema(self) -> Optional[Dict[str, Any]]:
@@ -390,16 +412,12 @@ class ApprovalRequestResponse(ApprovalRequestBase):
         applies. Present on questions AND on approvals whose decision needs
         structured input (request_approval also accepts input_schema).
         """
-        if isinstance(self.tool_args, dict):
-            schema = self.tool_args.get("input_schema")
-            if isinstance(schema, dict) and isinstance(schema.get("properties"), dict):
-                return schema
-        return None
+        return self._question_context["question_schema"]
 
     @computed_field
     def has_answer_form(self) -> bool:
         """True when this request must be decided through a form."""
-        return self.question_schema is not None
+        return self._question_context["has_answer_form"]
 
     model_config = ConfigDict(from_attributes=True)
 
