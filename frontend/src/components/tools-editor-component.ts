@@ -8,6 +8,17 @@ import type { GatewayUsageByTool } from '../types';
 import './tool-list-item';
 import '../table/table-pagination';
 import { confirmDialog } from './confirm-dialog';
+import {
+  DESCRIPTION_ONLY_RANK,
+  countTools,
+  orderServers,
+  searchRank,
+  serverOrigins,
+  sortTools,
+  toolIsAvailable,
+  type ServerOrigin,
+  type ToolSort,
+} from '../utils/tools-organisation';
 
 export type ToolWithRules = Omit<Tool, 'access_rules'> & {
   access_rules?: AccessRuleSummary[];
@@ -50,10 +61,24 @@ export type ToolsEditorFamily = 'mcp' | 'native';
 interface ToolGroup {
   id: string;
   name: string;
-  type: 'builtin' | 'mcp' | 'http' | 'agent';
+  /** `imported`: unreachable servers one agent import added, as one section. */
+  type: 'builtin' | 'mcp' | 'http' | 'agent' | 'imported';
   server?: any;
+  servers?: any[];
+  origin?: ServerOrigin;
   tools: ToolWithRules[];
   collapsed: boolean;
+}
+
+/** An enrolled agent, as far as server attribution needs it. */
+export interface ToolsEditorAgent {
+  display_name: string;
+  managed_mcp_servers?: string[];
+}
+
+export interface ToolSectionsState {
+  open: string[];
+  closed: string[];
 }
 
 /** Tools listed under one server before "Show all". */
@@ -93,8 +118,30 @@ export class ToolsEditorComponent extends LitElement {
   @property({ type: Number }) pageSize = 0;
   /** A search or filter is active: servers with no match are left out. */
   @property({ type: Boolean }) filtered = false;
+  /** Order inside each server. */
+  @property({ type: String }) sort: ToolSort = 'rules';
+  /** Search text: ranks name matches first and is marked on the rows. */
+  @property({ type: String }) query = '';
+  /** Enrolled agents, to say which agent import added a server. */
+  @property({ attribute: false }) agents: ToolsEditorAgent[] = [];
+  /**
+   * Sections the user opened or closed against their default (global page
+   * only; scoped embeds keep `collapseByDefault`). The page keeps these in
+   * the URL and hears about changes through `sections-change`.
+   */
+  @property({ attribute: false }) openSections: string[] = [];
+  @property({ attribute: false }) closedSections: string[] = [];
+  /** Host this console is served from: decides whether loopback is reachable. */
+  @property({ type: String }) instanceHost = window.location.hostname;
+  /**
+   * Sections closed during the current search. A saved close does not hide
+   * matches; a close made while searching does, until the search changes.
+   */
+  @state() private searchClosed: Set<string> = new Set();
   /** Servers whose long tool list the user asked to see in full. */
   @state() private showAllGroups: Set<string> = new Set();
+  /** Sections whose unavailable tools the user unfolded. */
+  @state() private showUnavailable: Set<string> = new Set();
   @state() private pageIndex = 0;
   private pageCatalogKey = '';
 
@@ -120,6 +167,9 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   willUpdate(changedProperties: Map<string | number | symbol, unknown>) {
+    if (changedProperties.has('query') || changedProperties.has('filtered')) {
+      this.searchClosed = new Set();
+    }
     if (
       changedProperties.has('tools') ||
       changedProperties.has('family') ||
@@ -252,6 +302,60 @@ export class ToolsEditorComponent extends LitElement {
       color: var(--console-meta-color, var(--sl-color-neutral-600));
     }
 
+    .section-origin {
+      font-size: var(--sl-font-size-small);
+      color: var(--console-meta-color);
+      white-space: nowrap;
+    }
+    .rule-sum {
+      font-size: var(--sl-font-size-x-small);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .rule-sum.deny {
+      color: var(--sl-color-danger-700);
+    }
+    .rule-sum.require_approval {
+      color: var(--sl-color-warning-700);
+    }
+    .rule-sum.allow {
+      color: var(--sl-color-success-700);
+    }
+    .imported-servers {
+      margin: 0;
+      padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+      list-style: none;
+      font-size: var(--sl-font-size-small);
+    }
+    .imported-servers li {
+      padding: 0.25rem 0;
+    }
+    .imported-servers code {
+      color: var(--console-meta-color);
+      margin-left: var(--sl-spacing-small);
+      word-break: break-all;
+    }
+    .empty-result {
+      padding: 2rem;
+      text-align: center;
+      color: var(--console-meta-color);
+    }
+    @media (max-width: 600px) {
+      .section-header {
+        flex-wrap: wrap;
+      }
+      .section-toggle {
+        flex-wrap: wrap;
+      }
+      .section-meta {
+        margin-left: 0;
+      }
+      .section-actions {
+        margin-left: 0;
+        flex-wrap: wrap;
+      }
+    }
+
     .tool-list {
       display: flex;
       flex-direction: column;
@@ -271,32 +375,87 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   private _getToolGroups(): ToolGroup[] {
-    if (this.family === 'native') {
-      return this._getNativeToolGroups();
+    const groups =
+      this.family === 'native'
+        ? this._getNativeToolGroups()
+        : this._getMcpToolGroups();
+    for (const group of groups) {
+      group.collapsed = this._isCollapsed(group, groups);
     }
-    return this._getMcpToolGroups();
+    return groups;
+  }
+
+  /**
+   * Built-in is half unavailable tools on most accounts, so it starts closed
+   * whenever the account has another server; unreachable imports start
+   * closed too. Everything else starts open.
+   */
+  private _defaultCollapsed(group: ToolGroup, groups: ToolGroup[]): boolean {
+    if (group.type === 'builtin') {
+      return groups.some((other) => other.type !== 'builtin');
+    }
+    return group.type === 'imported';
+  }
+
+  private _isCollapsed(group: ToolGroup, groups: ToolGroup[]): boolean {
+    if (this.collapseByDefault) return this.collapsedGroups.has(group.id);
+    // While searching or filtering, every section left on the page has a
+    // match, so it opens, even if the user closed it on an earlier visit.
+    if (this.filtered) return this.searchClosed.has(group.id);
+    if (this.closedSections.includes(group.id)) return true;
+    if (this.openSections.includes(group.id)) return false;
+    return this._defaultCollapsed(group, groups);
   }
 
   private _getMcpToolGroups(): ToolGroup[] {
     const groups: ToolGroup[] = [];
     const tools = this.tools.filter((t) => t.source !== 'agent');
 
-    // Newest server first, so the one just added is where the user looks.
-    const servers = [...this.mcpServers].sort((a, b) =>
-      (b.created_at || '').localeCompare(a.created_at || '')
+    // The user's own servers first, newest first so the one just added is
+    // where the user looks; then what agent imports added.
+    const origins = serverOrigins(
+      this.mcpServers,
+      this.agents,
+      this.instanceHost
     );
+    const servers = orderServers(this.mcpServers, origins);
+    const toolsOf = (serverId: string) =>
+      tools.filter((t) => t.source === 'mcp' && t.source_id === serverId);
+    const unreachableByAgent = new Map<string, any[]>();
     for (const server of servers) {
-      const serverTools = tools.filter(
-        (t) => t.source === 'mcp' && t.source_id === server.id
-      );
+      const origin = origins.get(server.id);
+      if (origin?.unreachable && origin.agent) {
+        const list = unreachableByAgent.get(origin.agent) || [];
+        list.push(server);
+        unreachableByAgent.set(origin.agent, list);
+        continue;
+      }
+      const serverTools = toolsOf(server.id);
       if (this.filtered && serverTools.length === 0) continue;
       groups.push({
         id: server.id,
         name: server.name,
         type: 'mcp',
         server,
+        origin,
         tools: serverTools,
-        collapsed: this.collapsedGroups.has(server.id),
+        collapsed: false,
+      });
+    }
+    // Servers an agent import added but Preloop cannot reach (a loopback or
+    // placeholder URL) are one section per agent, so they do not read like
+    // working servers and can go in one step.
+    for (const [agent, agentServers] of unreachableByAgent) {
+      const bundleTools = agentServers.flatMap((server) => toolsOf(server.id));
+      if (this.filtered && bundleTools.length === 0) continue;
+      groups.push({
+        id: `imported:${agent}`,
+        name: `Imported from ${agent}`,
+        type: 'imported',
+        servers: agentServers,
+        origin: { kind: 'imported', agent, unreachable: true },
+        tools: bundleTools,
+        collapsed: false,
       });
     }
 
@@ -307,7 +466,7 @@ export class ToolsEditorComponent extends LitElement {
         name: 'HTTP Tools',
         type: 'http',
         tools: httpTools,
-        collapsed: this.collapsedGroups.has('http'),
+        collapsed: false,
       });
     }
 
@@ -320,7 +479,7 @@ export class ToolsEditorComponent extends LitElement {
           name: 'Built-in',
           type: 'builtin',
           tools: builtinTools,
-          collapsed: this.collapsedGroups.has('builtin'),
+          collapsed: false,
         });
       }
     }
@@ -379,14 +538,42 @@ export class ToolsEditorComponent extends LitElement {
         name,
         type: 'agent',
         tools: adapterTools,
-        collapsed: this.collapsedGroups.has(id),
+        collapsed: false,
       });
     }
 
     return groups;
   }
 
-  private _toggleGroup(groupId: string) {
+  private _toggleGroup(group: ToolGroup) {
+    const groupId = group.id;
+    if (!this.collapseByDefault && this.filtered) {
+      const closed = new Set(this.searchClosed);
+      if (group.collapsed) closed.delete(groupId);
+      else closed.add(groupId);
+      this.searchClosed = closed;
+      return;
+    }
+    if (!this.collapseByDefault) {
+      const open = new Set(this.openSections);
+      const closed = new Set(this.closedSections);
+      if (group.collapsed) {
+        closed.delete(groupId);
+        open.add(groupId);
+      } else {
+        open.delete(groupId);
+        closed.add(groupId);
+      }
+      this.openSections = [...open];
+      this.closedSections = [...closed];
+      this.pageIndex = 0;
+      this.dispatchEvent(
+        new CustomEvent<ToolSectionsState>('sections-change', {
+          detail: { open: this.openSections, closed: this.closedSections },
+        })
+      );
+      return;
+    }
     const updated = new Set(this.collapsedGroups);
     if (updated.has(groupId)) {
       updated.delete(groupId);
@@ -454,11 +641,152 @@ export class ToolsEditorComponent extends LitElement {
     );
   }
 
+  /**
+   * Remove every unreachable server one agent import added, after one
+   * confirm that names each of them.
+   */
+  private async _confirmRemoveImported(group: ToolGroup) {
+    const servers = group.servers || [];
+    const confirmed = await confirmDialog({
+      title: `Remove ${servers.length} unreachable ${
+        servers.length === 1 ? 'server' : 'servers'
+      }?`,
+      message: `${group.name}: ${servers
+        .map((server) => `${server.name} (${server.url || 'no address'})`)
+        .join(', ')}.`,
+      detail:
+        'Preloop cannot reach these addresses, so agents get no tools from them. Their tools and access rules are removed too.',
+      confirmLabel: 'Remove all',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+    this.dispatchEvent(
+      new CustomEvent<string[]>('delete-servers', {
+        detail: servers.map((server) => server.id),
+      })
+    );
+  }
+
+  /** Where a server came from, said in the header. */
+  private _originLabel(group: ToolGroup): string {
+    if (group.type === 'builtin') return 'Built in';
+    if (group.type !== 'mcp' || group.server?.is_shared) return '';
+    return group.origin?.kind === 'imported'
+      ? `Imported from ${group.origin.agent}`
+      : 'Added by you';
+  }
+
+  /** The rules in effect for a tool here: a scope's own, else the global. */
+  private _effectiveRules(tool: ToolWithRules): AccessRuleSummary[] {
+    return this.mode === 'scoped' && tool.name in this.scopedToolRules
+      ? this.scopedToolRules[tool.name]
+      : tool.access_rules || [];
+  }
+
+  /** Enabled rules over every tool in the section, by action. */
+  private _ruleSums(group: ToolGroup): Array<[string, number]> {
+    const sums = new Map<string, number>();
+    for (const tool of group.tools) {
+      for (const rule of this._effectiveRules(tool)) {
+        if (rule.is_enabled === false) continue;
+        sums.set(rule.action, (sums.get(rule.action) || 0) + 1);
+      }
+    }
+    return ['deny', 'require_approval', 'allow']
+      .filter((action) => sums.has(action))
+      .map((action) => [action, sums.get(action)!]);
+  }
+
+  private _toolUsage(): Record<string, number> {
+    const usage: Record<string, number> = {};
+    for (const [name, stat] of Object.entries(this.toolStats)) {
+      usage[name] = stat?.invocation_count || 0;
+    }
+    return usage;
+  }
+
+  /** Arrow keys move between rows; Enter on a row opens it. */
+  private _onRowKeydown(e: KeyboardEvent) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const path = e.composedPath();
+    const origin = path[0] as HTMLElement | undefined;
+    // Inside an open row the arrows belong to its fields and menus.
+    if (!origin?.classList?.contains('expand-toggle')) return;
+    const rows = Array.from(this.renderRoot.querySelectorAll('tool-list-item'));
+    const index = rows.findIndex((row) => path.includes(row));
+    const next = rows[index + (e.key === 'ArrowDown' ? 1 : -1)];
+    if (index < 0 || !next) return;
+    e.preventDefault();
+    (
+      next.shadowRoot?.querySelector('.expand-toggle') as HTMLElement | null
+    )?.focus();
+  }
+
   private _warningLabel(count: number): string {
     return `${count} warning${count === 1 ? '' : 's'}`;
   }
 
-  private _renderToolGroup(group: ToolGroup, visibleTools = group.tools) {
+  /**
+   * The rows a section lists: sorted, best search matches first, tools this
+   * instance cannot serve folded under one line (unless that is all the
+   * section has, as when the status filter asks for them), and at most
+   * GROUP_TOOL_LIMIT until the user asks for all.
+   */
+  private _rowsFor(group: ToolGroup): {
+    rows: ToolWithRules[];
+    listed: number;
+    folded: number;
+  } {
+    // Sort on the rules and switch state in effect here, then hand back
+    // the original tool objects.
+    const byKey = new Map(
+      group.tools.map((tool) => [this._getToolKey(tool), tool])
+    );
+    const sorted = sortTools(
+      group.tools.map((tool) => ({
+        ...tool,
+        access_rules: this._effectiveRules(tool),
+        is_enabled:
+          this.mode === 'scoped' && tool.name in this.toolEnabledOverrides
+            ? this.toolEnabledOverrides[tool.name]
+            : tool.is_enabled,
+      })),
+      this.sort,
+      this._toolUsage(),
+      this.query,
+      group.name
+    ).map((tool) => byKey.get(this._getToolKey(tool))!);
+    const available = sorted.filter(toolIsAvailable);
+    const unavailable = sorted.filter((tool) => !toolIsAvailable(tool));
+    const fold =
+      unavailable.length > 0 &&
+      available.length > 0 &&
+      !this.showUnavailable.has(group.id);
+    const listed = fold ? available : [...available, ...unavailable];
+    const rows =
+      this.showAllGroups.has(group.id) || listed.length <= GROUP_TOOL_LIMIT
+        ? listed
+        : listed.slice(0, GROUP_TOOL_LIMIT);
+    return {
+      rows,
+      listed: listed.length,
+      folded: fold ? unavailable.length : 0,
+    };
+  }
+
+  private _renderImportedServers(group: ToolGroup) {
+    return html`<ul class="imported-servers" data-testid="imported-servers">
+      ${(group.servers || []).map(
+        (server) =>
+          html`<li>
+            ${server.name}<code>${server.url || 'no address'}</code>
+          </li>`
+      )}
+    </ul>`;
+  }
+
+  private _renderToolGroup(group: ToolGroup) {
+    const { rows: visibleTools, listed, folded } = this._rowsFor(group);
     const readOnly =
       this.mode === 'global' &&
       Boolean(group.server?.is_shared || group.server?.read_only);
@@ -467,12 +795,15 @@ export class ToolsEditorComponent extends LitElement {
         ? this.toolEnabledOverrides[t.name]
         : t.is_enabled;
 
-    const enabledCount = group.tools.filter(isEnabled).length;
-    const totalCount = group.tools.length;
+    const counts = countTools(
+      group.tools.map((t) => ({ ...t, is_enabled: isEnabled(t) }))
+    );
+    const origin = this._originLabel(group);
+    const ruleSums = this._ruleSums(group);
 
     return html`
       <div class="tool-group">
-        <div class="section-header" @click=${() => this._toggleGroup(group.id)}>
+        <div class="section-header" @click=${() => this._toggleGroup(group)}>
           <!-- The whole header stays clickable for the mouse; this button is
                the keyboard and screen-reader way to open or close the group.
                It stops the click so the header does not toggle twice. -->
@@ -482,7 +813,7 @@ export class ToolsEditorComponent extends LitElement {
             aria-expanded=${group.collapsed ? 'false' : 'true'}
             @click=${(e: Event) => {
               e.stopPropagation();
-              this._toggleGroup(group.id);
+              this._toggleGroup(group);
             }}
           >
             <sl-icon
@@ -491,6 +822,28 @@ export class ToolsEditorComponent extends LitElement {
               aria-hidden="true"
             ></sl-icon>
             <span class="section-title">${group.name}</span>
+            ${origin ? html`<span class="section-origin">${origin}</span>` : ''}
+            ${
+              group.type === 'imported'
+                ? html`<sl-badge
+                    variant="warning"
+                    data-testid="unreachable-badge"
+                    >Unreachable</sl-badge
+                  >`
+                : ''
+            }
+            ${
+              group.type === 'mcp' &&
+              group.server?.auth_type !== 'oauth' &&
+              group.server?.status === 'error'
+                ? html`<sl-badge
+                    variant="danger"
+                    data-testid="server-error-state"
+                    title=${group.server.last_error || ''}
+                    >Cannot connect</sl-badge
+                  >`
+                : ''
+            }
             ${readOnly ? html`<sl-badge variant="neutral">Shared server · read-only</sl-badge>` : ''}
             ${
               group.type === 'mcp' && group.server?.tool_prefix
@@ -520,15 +873,52 @@ export class ToolsEditorComponent extends LitElement {
                   </sl-badge>`
                 : ''
             }
-            <span class="section-meta">
+            <span class="section-meta" data-testid="group-count">
               ${
-                group.type === 'agent'
-                  ? `${enabledCount}/${totalCount}`
-                  : `${enabledCount}/${totalCount} enabled`
+                group.type === 'imported'
+                  ? `${group.servers?.length ?? 0} unreachable ${
+                      group.servers?.length === 1 ? 'server' : 'servers'
+                    } · `
+                  : ''
+              }${
+                group.type === 'imported' && counts.total === 0
+                  ? 'no tools'
+                  : `${counts.enabled} of ${counts.total} ${
+                      group.type === 'agent' ? 'allowed' : 'enabled'
+                    }`
+              }${
+                counts.unavailable > 0
+                  ? ` · ${counts.unavailable} unavailable`
+                  : ''
               }
             </span>
+            ${ruleSums.map(
+              ([action, n]) =>
+                html`<span class="rule-sum ${action}"
+                  >${n}
+                  ${action === 'require_approval' ? 'require approval' : action}</span
+                >`
+            )}
           </button>
           <div class="section-line"></div>
+          ${
+            group.type === 'imported' && this.mode === 'global'
+              ? html`<div
+                  class="section-actions"
+                  @click=${(e: Event) => e.stopPropagation()}
+                >
+                  <sl-button
+                    size="small"
+                    variant="text"
+                    data-testid="remove-unreachable"
+                    @click=${() => void this._confirmRemoveImported(group)}
+                  >
+                    <sl-icon slot="prefix" name="trash"></sl-icon>
+                    Remove all ${group.servers?.length ?? 0}
+                  </sl-button>
+                </div>`
+              : ''
+          }
           ${
             group.type === 'mcp' &&
             group.server &&
@@ -662,76 +1052,115 @@ export class ToolsEditorComponent extends LitElement {
                       : ''
                   }
                   ${
-                    group.tools.length === 0
-                      ? html`<div
-                          style="padding: var(--sl-spacing-small); color: var(--console-meta-color); font-size: var(--sl-font-size-small);"
-                        >
-                          No tools${this.filterText ? ' matching filter' : ''}.
-                          ${
-                            group.type === 'mcp' &&
-                            this.mode === 'global' &&
-                            !readOnly
-                              ? html`<sl-button
-                                  size="small"
-                                  variant="text"
-                                  @click=${() =>
-                                    this.dispatchEvent(
-                                      new CustomEvent('scan-server', {
-                                        detail: group.id,
-                                      })
-                                    )}
-                                  >Scan for tools</sl-button
-                                >`
-                              : ''
-                          }
-                        </div>`
-                      : repeat(
-                          visibleTools,
-                          (tool) => this._getToolKey(tool),
-                          (tool) => {
-                            // determine rules
-                            const hasScopedRules =
-                              tool.name in this.scopedToolRules;
-                            const rules =
-                              this.mode === 'scoped' && hasScopedRules
-                                ? this.scopedToolRules[tool.name]
-                                : tool.access_rules || [];
-
-                            const rulesInherited =
-                              this.mode === 'scoped' && !hasScopedRules;
-                            const toolIsEnabled =
-                              this.mode === 'scoped' &&
-                              tool.name in this.toolEnabledOverrides
-                                ? this.toolEnabledOverrides[tool.name]
-                                : tool.is_enabled;
-
-                            return html`
-                              <tool-list-item
-                                .mode=${this.mode}
-                                .readOnly=${readOnly}
-                                .tool=${{ ...tool, is_enabled: toolIsEnabled }}
-                                .usageStat=${this.toolStats[tool.name] || null}
-                                .accessRules=${rules}
-                                .rulesInherited=${rulesInherited}
-                                .accountAsksByDefault=${
-                                  this.accountAsksByDefault
-                                }
-                                .policies=${this.approvalPolicies}
-                                .features=${this.features}
-                                .expanded=${this.expandedTools.has(
-                                  this._getToolKey(tool)
-                                )}
-                                @toggle-expand=${this._handleToggleExpand}
-                              ></tool-list-item>
-                            `;
-                          }
-                        )
+                    group.type === 'imported'
+                      ? this._renderImportedServers(group)
+                      : ''
                   }
                   ${
-                    visibleTools.length < group.tools.length
+                    group.tools.length === 0 && group.type === 'imported'
+                      ? ''
+                      : group.tools.length === 0
+                        ? html`<div
+                            style="padding: var(--sl-spacing-small); color: var(--console-meta-color); font-size: var(--sl-font-size-small);"
+                          >
+                            No
+                            tools${this.filterText ? ' matching filter' : ''}.
+                            ${
+                              group.type === 'mcp' &&
+                              this.mode === 'global' &&
+                              !readOnly
+                                ? html`<sl-button
+                                    size="small"
+                                    variant="text"
+                                    @click=${() =>
+                                      this.dispatchEvent(
+                                        new CustomEvent('scan-server', {
+                                          detail: group.id,
+                                        })
+                                      )}
+                                    >Scan for tools</sl-button
+                                  >`
+                                : ''
+                            }
+                          </div>`
+                        : repeat(
+                            visibleTools,
+                            (tool) => this._getToolKey(tool),
+                            (tool) => {
+                              // determine rules
+                              const hasScopedRules =
+                                tool.name in this.scopedToolRules;
+                              const rules =
+                                this.mode === 'scoped' && hasScopedRules
+                                  ? this.scopedToolRules[tool.name]
+                                  : tool.access_rules || [];
+
+                              const rulesInherited =
+                                this.mode === 'scoped' && !hasScopedRules;
+                              const toolIsEnabled =
+                                this.mode === 'scoped' &&
+                                tool.name in this.toolEnabledOverrides
+                                  ? this.toolEnabledOverrides[tool.name]
+                                  : tool.is_enabled;
+
+                              const rank = searchRank(
+                                tool,
+                                this.query,
+                                group.name
+                              );
+                              return html`
+                                <tool-list-item
+                                  .highlight=${this.query.trim()}
+                                  .matchNote=${
+                                    rank === DESCRIPTION_ONLY_RANK
+                                      ? 'mentioned in description'
+                                      : ''
+                                  }
+                                  .mode=${this.mode}
+                                  .readOnly=${readOnly}
+                                  .tool=${{ ...tool, is_enabled: toolIsEnabled }}
+                                  .usageStat=${this.toolStats[tool.name] || null}
+                                  .accessRules=${rules}
+                                  .rulesInherited=${rulesInherited}
+                                  .accountAsksByDefault=${
+                                    this.accountAsksByDefault
+                                  }
+                                  .policies=${this.approvalPolicies}
+                                  .features=${this.features}
+                                  .expanded=${this.expandedTools.has(
+                                    this._getToolKey(tool)
+                                  )}
+                                  @toggle-expand=${this._handleToggleExpand}
+                                ></tool-list-item>
+                              `;
+                            }
+                          )
+                  }
+                  ${
+                    folded > 0
+                      ? html`<div
+                          class="show-all"
+                          data-testid="unavailable-fold"
+                        >
+                          ${folded} not available on this instance.
+                          <sl-button
+                            size="small"
+                            variant="text"
+                            @click=${() => {
+                              this.showUnavailable = new Set([
+                                ...this.showUnavailable,
+                                group.id,
+                              ]);
+                            }}
+                            >Show</sl-button
+                          >
+                        </div>`
+                      : ''
+                  }
+                  ${
+                    visibleTools.length < listed
                       ? html`<div class="show-all" data-testid="show-all-tools">
-                          Showing ${visibleTools.length} of
-                          ${group.tools.length} tools.
+                          Showing ${visibleTools.length} of ${listed} tools.
                           <sl-button
                             size="small"
                             variant="text"
@@ -741,7 +1170,7 @@ export class ToolsEditorComponent extends LitElement {
                                 group.id,
                               ]);
                             }}
-                            >Show all ${group.tools.length}</sl-button
+                            >Show all ${listed}</sl-button
                           >
                         </div>`
                       : ''
@@ -752,6 +1181,36 @@ export class ToolsEditorComponent extends LitElement {
         }
       </div>
     `;
+  }
+
+  /** Say what was searched, and offer the way back. */
+  private _renderEmpty() {
+    const query = this.query.trim();
+    const message =
+      this.filtered && query
+        ? `No tools match "${query}".`
+        : this.filtered
+          ? 'No tools match these filters.'
+          : this.family === 'native'
+            ? 'No native tools match these filters.'
+            : this.mode === 'global'
+              ? 'No tools found. Add an MCP server to get started.'
+              : 'No managed tools found for this scope.';
+    return html`<div class="empty-result" data-testid="empty-result">
+      ${message}
+      ${
+        this.filtered
+          ? html`<sl-button
+              size="small"
+              variant="text"
+              data-testid="empty-clear"
+              @click=${() =>
+                this.dispatchEvent(new CustomEvent('clear-filters'))}
+              >Clear search and filters</sl-button
+            >`
+          : ''
+      }
+    </div>`;
   }
 
   render() {
@@ -767,39 +1226,19 @@ export class ToolsEditorComponent extends LitElement {
           )
         : 0;
     const start = pageIndex * this.pageSize;
-    const groups = (
+    const groups =
       this.pageSize > 0
         ? allGroups.slice(start, start + this.pageSize)
-        : allGroups
-    ).map((group) => ({
-      group,
-      // A very long server lists its first tools and says how many more
-      // there are, so the page stays short and the count stays honest.
-      visibleTools:
-        this.showAllGroups.has(group.id) ||
-        group.tools.length <= GROUP_TOOL_LIMIT
-          ? group.tools
-          : group.tools.slice(0, GROUP_TOOL_LIMIT),
-    }));
+        : allGroups;
     return html`
-      <div class="tool-groups">
+      <div class="tool-groups" @keydown=${this._onRowKeydown}>
         ${
           groups.length === 0
-            ? html`<div
-                style="padding: 2rem; text-align: center; color: var(--console-meta-color);"
-              >
-                ${
-                  this.family === 'native'
-                    ? 'No native tools match these filters.'
-                    : this.mode === 'global'
-                      ? 'No tools found. Add an MCP server to get started.'
-                      : 'No managed tools found for this scope.'
-                }
-              </div>`
+            ? this._renderEmpty()
             : repeat(
                 groups,
-                (item) => item.group.id,
-                (item) => this._renderToolGroup(item.group, item.visibleTools)
+                (group) => group.id,
+                (group) => this._renderToolGroup(group)
               )
         }
       </div>

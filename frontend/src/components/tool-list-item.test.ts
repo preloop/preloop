@@ -1,4 +1,4 @@
-import { html, fixture, expect } from '@open-wc/testing';
+import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
@@ -470,6 +470,31 @@ describe('ToolListItem – justification settings', () => {
     );
 
     await setViewport({ width: 1280, height: 800 });
+  });
+
+  it('mounts the settings menu on first use and still reaches justification', async () => {
+    stubApi();
+    const el = await createItem({ source: 'mcp' } as any);
+    await el.updateComplete;
+    // No dropdown per row until it is used: it made long lists quadratic.
+    expect(el.shadowRoot!.querySelector('sl-dropdown')).not.to.exist;
+    (
+      el.shadowRoot!.querySelector('[label="Tool settings"]') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    const dropdown = el.shadowRoot!.querySelector('sl-dropdown') as any;
+    expect(dropdown).to.exist;
+    await waitUntil(() => dropdown.open, 'menu did not open');
+    (el.shadowRoot!.querySelector('sl-menu-item') as HTMLElement).click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-dialog[open]')).to.exist;
+  });
+
+  it('renders no closed justification dialog in a row', async () => {
+    stubApi();
+    const el = await createItem({ source: 'mcp' } as any);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-dialog')).not.to.exist;
   });
 
   it('shows per-tool schema token estimate', async () => {
