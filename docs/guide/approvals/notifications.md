@@ -64,6 +64,8 @@ Arguments:
 
 Available on iPhone, iPad, Apple Watch, and Android.
 
+Client and proxy integrations use the [request notification payload](../../question-notification-payload.md).
+
 1. Approval request created
 2. Push sent to all registered devices immediately
 3. Tap to open the request, approve or decline from the app (or straight from the watch)
