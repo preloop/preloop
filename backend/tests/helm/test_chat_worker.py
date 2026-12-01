@@ -163,3 +163,37 @@ def test_chat_worker_default_runtime_matches_api_secrets() -> None:
     assert "SECURITY__ENCRYPTION_KEY" not in worker_env
     assert "volumeMounts" not in worker_container
     assert "volumes" not in worker_pod["spec"]
+
+
+def test_slack_app_credentials_reach_api_and_rotation_worker() -> None:
+    """Expose the signing secret to the API and the OAuth credentials to both processes."""
+    values = [
+        "chatWorker.enabled=true",
+        "slackOAuth.enabled=true",
+        "slackOAuth.existingSecret=example-slack-app",
+        "environment.preloopUrl=https://preloop.example.com",
+    ]
+    for component in ("api", "chat-worker"):
+        pod = yaml.safe_load(
+            helm_template(f"templates/{component}-deployment.yaml", values)
+        )
+        env = {
+            item["name"]: item
+            for item in pod["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        for key in ("CHAT_SLACK_CLIENT_ID", "CHAT_SLACK_CLIENT_SECRET"):
+            assert env[key]["valueFrom"]["secretKeyRef"] == {
+                "name": "example-slack-app",
+                "key": key,
+            }
+        if component == "api":
+            assert (
+                env["CHAT_SLACK_SIGNING_SECRET"]["valueFrom"]["secretKeyRef"]["name"]
+                == "example-slack-app"
+            )
+            assert (
+                env["CHAT_SLACK_REDIRECT_URI"]["value"]
+                == "https://preloop.example.com/api/v1/chat/setup/slack/callback"
+            )
+        else:
+            assert "CHAT_SLACK_SIGNING_SECRET" not in env

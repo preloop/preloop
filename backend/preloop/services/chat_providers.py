@@ -28,7 +28,7 @@ class ChatProviderRetryError(ChatProviderError):
     """A definite non-delivery that can be retried by the durable worker."""
 
     def __init__(self, retry_after: float) -> None:
-        super().__init__("Teams delivery rate limited")
+        super().__init__("Provider delivery rate limited")
         self.retry_after = retry_after
 
 
@@ -76,6 +76,7 @@ class ChatIngress:
 
     acknowledgement: dict[str, Any]
     event: ChatInbound | None = None
+    interaction: dict[str, Any] | None = None
 
 
 def _timestamp(value: str, now: float) -> None:
@@ -107,6 +108,23 @@ def _string(value: Any, label: str, limit: int = 256) -> str:
     if not isinstance(value, str) or not value or len(value) > limit:
         raise ChatProviderError(f"Invalid {label}")
     return value
+
+
+def verify_slack_signature(
+    secret: str, raw: bytes, headers: Mapping[str, str], now: float
+) -> None:
+    """Authenticate the raw Slack body before decoding its workspace or payload."""
+    if not secret:
+        raise ChatProviderError("Slack signing secret unavailable")
+    timestamp = headers.get("x-slack-request-timestamp", "")
+    _timestamp(timestamp, now)
+    digest = hmac.new(
+        secret.encode(),
+        b"v0:" + timestamp.encode() + b":" + raw,
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest("v0=" + digest, headers.get("x-slack-signature", "")):
+        raise ChatProviderError("Invalid provider signature")
 
 
 def verify_ingress(
@@ -197,17 +215,21 @@ def verify_ingress(
             ),
         )
     if config.provider == "slack":
-        timestamp = headers.get("x-slack-request-timestamp", "")
-        _timestamp(timestamp, now)
-        digest = hmac.new(
-            config.verification_secret.encode(),
-            b"v0:" + timestamp.encode() + b":" + raw,
-            hashlib.sha256,
-        ).hexdigest()
-        if not hmac.compare_digest(
-            "v0=" + digest, headers.get("x-slack-signature", "")
+        verify_slack_signature(config.verification_secret, raw, headers, now)
+        if (
+            headers.get("content-type", "").split(";")[0]
+            == "application/x-www-form-urlencoded"
         ):
-            raise ChatProviderError("Invalid provider signature")
+            fields = parse_qs(raw.decode(), strict_parsing=True, max_num_fields=1)
+            values = fields.get("payload", [])
+            if len(values) != 1:
+                raise ChatProviderError("Missing interaction")
+            payload = _object(values[0].encode())
+            if _mapping(payload.get("team"), "team").get("id") != config.workspace_id:
+                raise ChatProviderError("Workspace does not match connection")
+            if payload.get("type") not in {"block_actions", "view_submission"}:
+                raise ChatProviderError("Unsupported Slack interaction")
+            return ChatIngress({}, interaction=payload)
         body = _object(raw)
         if body.get("type") == "url_verification":
             return ChatIngress(

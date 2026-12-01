@@ -1,6 +1,10 @@
 """Chat conversations retain real API ownership, durable turns and delivery rules."""
 
 import asyncio
+import hashlib
+import hmac
+import json
+import time
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -1390,3 +1394,70 @@ async def test_terminal_observer_does_not_close_reused_address(
     assert await process_one(f.db, real_app)
     binding = crud_chat.conversation_binding(f.db, f.connection.id, "dm:external-test")
     assert binding is not None and binding.conversation_id == new_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "private", [True, False], ids=["direct-message", "channel-mention"]
+)
+async def test_signed_slack_event_starts_and_continues_flow(
+    fixture_db: Any,
+    real_app: Any,
+    flow: models.Flow,
+    delivery: AsyncMock,
+    private: bool,
+) -> None:
+    """Follow a DM or channel mention from Events API ingress into the same flow."""
+    f = fixture_db
+    channel = "DEXAMPLE" if private else "CEXAMPLE"
+
+    async def send(text: str, thread: str = "") -> models.ChatWork:
+        event_id = str(uuid4())
+        body = {
+            "type": "event_callback",
+            "team_id": f.connection.workspace_id,
+            "event_id": event_id,
+            "event": {
+                "type": "message" if private else "app_mention",
+                "channel_type": "im" if private else "channel",
+                "user": f.identity.external_user_id,
+                "channel": channel,
+                "ts": "100.02" if thread else "100.01",
+                "text": text if private else "<@bot-test> " + text,
+                **({"thread_ts": thread} if thread else {}),
+            },
+        }
+        raw = json.dumps(body).encode()
+        timestamp = str(int(time.time()))
+        signature = hmac.new(
+            b"fixture-secret", f"v0:{timestamp}:".encode() + raw, hashlib.sha256
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=real_app), base_url="https://example.com"
+        ) as client:
+            response = await client.post(
+                f"/api/v1/chat/ingress/{f.connection.id}",
+                content=raw,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Slack-Request-Timestamp": timestamp,
+                    "X-Slack-Signature": "v0=" + signature.hexdigest(),
+                },
+            )
+            assert response.status_code == 200
+        await drain(f, real_app)
+        return crud_chat.work.get_multi(
+            f.db, connection_id=f.connection.id, event_id=event_id
+        )[0]
+
+    receipt = await send("ask docs Explain the checklist")
+    row = conversations.get(f.db, receipt.id, f.account.id)
+    assert row and row.owner_user_id == f.user.id
+    conversations.runtime_turn(
+        f.db, row, turn=1, answer="Ready", finished=True, error=False
+    )
+    await send("Continue", thread="100.01")
+    f.db.refresh(row)
+    assert row.turns == 2 and conversations.messages(f.db, row.id)[1].text == "Continue"
+    assert delivery.call_args.kwargs["channel_id"] == channel
+    assert delivery.call_args.kwargs["thread_id"] == "100.01"

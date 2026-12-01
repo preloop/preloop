@@ -4,6 +4,8 @@ from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
 
+from .webhook_urls import workflow_urls
+
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
 
@@ -257,6 +259,8 @@ class ApprovalWorkflowResponse(ApprovalWorkflowBase):
             self.approval_config = {
                 k: v for k, v in config.items() if k != "webhook_secret"
             }
+        self.approval_config = workflow_urls(self.approval_config)
+        self.channel_configs = workflow_urls(self.channel_configs, channels=True)
         return self
 
     @field_serializer("id", "account_id", "escalation_workflow_id")

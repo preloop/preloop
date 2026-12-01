@@ -983,6 +983,9 @@ def get_current_user(
             user._auth_context = context
             if channel_action:
                 request.state.paired_channel_action = True
+                request.state.channel_provider = token_data.claims.get(
+                    "channel_provider"
+                )
 
             return user  # Return the full User object
         except (HTTPException, SQLAlchemyPoolTimeout):

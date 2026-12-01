@@ -142,6 +142,61 @@ describe('ApprovalWorkflowDialog', () => {
     expect((el as any)._approverTeamIds).to.deep.equal(['team-1']);
   });
 
+  it('loads connected Slack destinations only when the workflow dialog opens', async () => {
+    fetchStub.callsFake(
+      async () => new Response(JSON.stringify({ connections: [] }))
+    );
+    const el = await fixture<ApprovalWorkflowDialog>(
+      html`<approval-workflow-dialog></approval-workflow-dialog>`
+    );
+    const requests = () =>
+      fetchStub
+        .getCalls()
+        .filter(({ args }) =>
+          String(args[0]).endsWith('/api/v1/chat/connections')
+        );
+    expect(requests()).to.have.length(0);
+    el.open = true;
+    await el.updateComplete;
+    await waitUntil(() => requests().length === 1);
+  });
+
+  it('saves both Slack channel and DM destinations on a human workflow', async () => {
+    fetchStub.callsFake(async () => new Response('{}', { status: 200 }));
+    const el = await fixture<ApprovalWorkflowDialog>(
+      html`<approval-workflow-dialog
+        .open=${true}
+        .features=${{}}
+      ></approval-workflow-dialog>`
+    );
+    await el.updateComplete;
+    Object.assign(el, {
+      _name: 'Human review',
+      _approvalType: 'slack_bot',
+      _slackConnections: [
+        { id: 'workspace', provider: 'slack', enabled: true },
+      ],
+      _slackId: 'workspace',
+      _slackChannel: 'CEXAMPLE',
+      _slackDms: true,
+    });
+    await (el as any)._handleSave();
+    const call = fetchStub
+      .getCalls()
+      .find(
+        ({ args }) =>
+          String(args[0]).endsWith('/api/v1/approval-workflows') &&
+          args[1]?.method === 'POST'
+      );
+    expect(call).to.exist;
+    const body = JSON.parse(call!.args[1].body);
+    expect(body.approval_type).to.equal('standard');
+    expect(body.channel_configs.slack_bot).to.deep.equal({
+      connection_id: 'workspace',
+      channel_id: 'CEXAMPLE',
+      dms: true,
+    });
+  });
   it('submits webhook_url for Slack workflows', async () => {
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {

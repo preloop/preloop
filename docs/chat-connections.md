@@ -128,42 +128,9 @@ not create slash commands or grant `manage_slash_commands` permissions.
 
 ## Slack setup
 
-Ordinary direct messages and `app_mention` Events API events are the portable
-baseline. No `/preloop` slash command or paid Slack agent surface is needed.
-
-For your own Slack app:
-
-1. Create an app at [Slack apps](https://api.slack.com/apps), enable its bot, and
-   install it to your workspace. Copy the **Bot User OAuth Token** (`xoxb-…`).
-2. Enter the token in Preloop. `auth.test` discovers the workspace and bot user.
-3. Use the generated minimal manifest and reserved callback. Its scopes are
-   `chat:write`, `im:write`, `im:history`, and `app_mentions:read`; its bot events
-   are `message.im` and `app_mention`. Enable the Messages tab and allow messages.
-4. Copy **Basic Information → App Credentials → Signing Secret** into Preloop.
-   Slack's bot token cannot reveal this secret. The draft accepts only signed
-   provider verification challenges before completion, not chat commands.
-5. Configure **Event Subscriptions → Request URL** with the displayed callback,
-   verify it, and finish installation. DM `link CODE` to link your own identity.
-
-The manifest is also useful when recreating an app: replace its callback with the
-reserved URL from your draft and reinstall when Slack requests updated scopes.
-Do not paste tokens into app names, workspace IDs, source code, or logs.
-
-**Add to Slack** appears only when the deployment has all four settings:
-`CHAT_SLACK_CLIENT_ID`, `CHAT_SLACK_CLIENT_SECRET`,
-`CHAT_SLACK_SIGNING_SECRET`, and `CHAT_SLACK_REDIRECT_URI`. Register that fixed
-redirect URI with Slack; never derive it from a request's Host header. The OAuth
-state is random, expiring, single-use, and bound to the initiating account/actor.
-Return to Preloop, refresh, confirm the discovered workspace, then finish while
-signed in as that actor. Slack OAuth v2 does not advertise PKCE for this flow;
-client-secret exchange and server-side state are used. The own-app path works
-without centrally provisioned credentials. Reinstall through a new setup to rotate
-credentials, then disable the old connection after relinking and checking delivery.
-If Slack returns expiring credentials and a refresh token for the centrally configured OAuth app, the leased worker rotates both encrypted tokens before expiry. Failed/revoked refresh is visible as reconnecting and expired credentials are not used. Own-app manual tokens can be replaced by completing a new setup and disabling the old connection.
-
-Slack `agent_view`/assistant events are not implemented. Standard DMs work without
-those optional plan-specific capabilities. This integration does not claim native
-agent thread context/status behavior.
+Connect your workspace, link each member, test an approval, and start an agent
+conversation. The Slack guide covers Cloud, self-hosted installation, channel
+threads, and troubleshooting. [Slack: approvals and chat](guide/approvals/slack.md)
 
 ## Discord setup
 

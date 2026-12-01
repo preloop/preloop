@@ -1451,6 +1451,34 @@ class SlackTestRequest(BaseModel):
     webhook_url: str = Field(..., max_length=2048)
 
 
+class SavedSlackTestRequest(BaseModel):
+    """Test the existing destination without disclosing its credential."""
+
+    workflow_id: UUID
+
+
+def _slack_test_target(
+    payload: SlackTestRequest | SavedSlackTestRequest,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SlackTestRequest:
+    """Resolve the saved destination only for a manager in the same account."""
+    from preloop.services.event_webhooks.approval_shim import resolve_webhook_target
+
+    if isinstance(payload, SlackTestRequest):
+        return payload
+    ensure_permission_in_oss(db, current_user, "manage_approval_workflows")
+    workflow = crud_approval_workflow.get(
+        db, id=payload.workflow_id, account_id=str(current_user.account_id)
+    )
+    if workflow is None:
+        raise HTTPException(404, "Approval workflow not found")
+    target = resolve_webhook_target(workflow)
+    if not target or target[0] != "slack":
+        raise HTTPException(422, "This workflow has no active Slack webhook")
+    return SlackTestRequest(webhook_url=target[1])
+
+
 class SlackTestResponse(BaseModel):
     """Whether Slack accepted the test message."""
 
@@ -1460,11 +1488,15 @@ class SlackTestResponse(BaseModel):
 
 def _is_slack_webhook_url(url: str) -> bool:
     """True for ``https://hooks.slack.com/services/...`` and Slack's siblings."""
-    parsed = urlparse(url.strip())
+    try:
+        parsed = urlparse(url.strip())
+        port = parsed.port
+    except ValueError:
+        return False
     return (
         parsed.scheme == "https"
         and parsed.hostname == "hooks.slack.com"
-        and parsed.port in (None, 443)
+        and port in (None, 443)
         and not parsed.username
         and parsed.path.startswith(SLACK_WEBHOOK_PATH_PREFIXES)
         and not parsed.query
@@ -1475,7 +1507,7 @@ def _is_slack_webhook_url(url: str) -> bool:
 @router.post("/approval-workflows/slack-test", response_model=SlackTestResponse)
 @require_permission("manage_approval_workflows")
 async def send_slack_test_message(
-    request: SlackTestRequest,
+    request: SlackTestRequest = Depends(_slack_test_target),
     current_user: User = Depends(get_current_active_user),
 ) -> SlackTestResponse:
     """Post one test message to a Slack incoming webhook.
@@ -1520,7 +1552,9 @@ async def send_slack_test_message(
         return SlackTestResponse(
             ok=True, message="Sent. Check the channel you picked in Slack."
         )
-    reason = response.text.strip()[:80] if response.text else ""
+    reason = response.text.strip()
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason):
+        reason = ""
     return SlackTestResponse(
         ok=False,
         message=(
@@ -1564,6 +1598,23 @@ async def list_approval_workflows(
 
 
 WEBHOOK_SECRET_KEY = "webhook_secret"
+
+
+def _restore_workflow_urls(data: dict[str, Any], workflow: Any = None) -> None:
+    """Resolve redacted edit values only against the scoped workflow being edited."""
+    from preloop.models.schemas.webhook_urls import workflow_urls
+
+    for key in ("approval_config", "channel_configs"):
+        if key in data:
+            try:
+                data[key] = workflow_urls(
+                    data[key],
+                    channels=key == "channel_configs",
+                    stored=getattr(workflow, key, None),
+                    writing=True,
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
 
 
 def _response_with_new_webhook_secret(db: Session, workflow: Any) -> Any:
@@ -1669,6 +1720,7 @@ async def create_approval_workflow(
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+    _restore_workflow_urls(workflow_data.model_dump(exclude_unset=True))
     # Check if workflow with same name already exists
     existing_workflow = crud_approval_workflow.get_by_name(
         db, account_id=str(account.id), name=workflow_data.name
@@ -1833,6 +1885,8 @@ async def update_approval_workflow(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Approval workflow with name '{update_data['name']}' already exists",
                 )
+
+        _restore_workflow_urls(update_data, workflow)
 
         # A client that round-trips approval_config never sees the stored
         # signing secret (reads hide it), so carry it over rather than wipe it.

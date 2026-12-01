@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
@@ -699,3 +700,90 @@ async def test_manual_chat_origin_is_template_data(
         assert response.status_code == 400
         assert "reserved key(s) _chat_origin" in response.json()["detail"]
         assert len(dispatch) == 1
+
+
+@pytest.mark.asyncio
+async def test_account_preset_answers_privately_with_read_proofs(
+    fixture_db: Any,
+    real_app: Any,
+    chat_flow: models.Flow,
+    delivery: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Route the preset through the linked member's read broker, including revalidation."""
+    from preloop.services.chat_assistant import ChatBroker
+
+    f = fixture_db
+    chat_flow.agent_config = {"chat_account_assistant": True}
+    f.connection.default_flow_id = chat_flow.id
+    f.db.commit()
+
+    async def summarize(broker: ChatBroker, question: str) -> str:
+        assert question == "What needs approval?"
+        assert (await broker.read("pending_approvals"))["items"] == []
+        assert (await broker.read("recent_runs"))["items"] == []
+        return "No pending approvals or recent runs."
+
+    monkeypatch.setattr(ChatBroker, "answer", summarize)
+    row = receive(
+        f, text="/ask What needs approval?", channel_id="CEXAMPLE", thread_id="1.1"
+    )
+    assert await answer(f, real_app, row) == "No pending approvals or recent runs."
+    assert row.status == "delivered"
+    assert row.payload["read_proofs"].keys() == {"pending_approvals", "recent_runs"}
+    assert "channel_id" not in delivery.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_agent_relay_returns_control_reply_in_original_thread(
+    fixture_db: Any,
+    real_app: Any,
+    chat_flow: models.Flow,
+    delivery: AsyncMock,
+    dispatch: list[dict[str, Any]],
+) -> None:
+    """The managed agent's final answer survives its durable execution receipt."""
+    f = fixture_db
+    agent = models.ManagedAgent(
+        account_id=f.account.id,
+        display_name="Example agent",
+        agent_kind="codex",
+        session_source_type="synthetic",
+        session_source_id=str(uuid4()),
+        enrolled_via="synthetic",
+        last_seen_at=datetime.utcnow(),
+        lifecycle_updated_at=datetime.utcnow(),
+    )
+    f.db.add(agent)
+    f.db.flush()
+    chat_flow.agent_config = {
+        "chat_agent_relay": True,
+        "execution_path": "persistent",
+        "target_agent_id": str(agent.id),
+    }
+    f.db.commit()
+    parent = receive(
+        f, text="/ask docs Check the schedule", channel_id="CEXAMPLE", thread_id="1.2"
+    )
+    await process_one(f.db, real_app)
+    f.db.refresh(parent)
+    execution = crud_flow_execution.get(f.db, id=parent.run_execution_id)
+    crud_flow_execution.update(
+        f.db,
+        db_obj=execution,
+        obj_in={
+            "status": "SUCCEEDED",
+            "model_output_summary": "The review is on Thursday.",
+            "trigger_event_details": {
+                **execution.trigger_event_details,
+                "_agent_control": {
+                    "command_id": "sample",
+                    "managed_agent_id": str(agent.id),
+                },
+            },
+        },
+    )
+    watch = due(f)
+    assert "The review is on Thursday." in await answer(f, real_app, watch)
+    assert delivery.await_args.kwargs["channel_id"] == "CEXAMPLE"
+    assert delivery.await_args.kwargs["thread_id"] == "1.2"

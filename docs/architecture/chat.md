@@ -16,6 +16,15 @@ separate Deployment with `chatWorker.enabled`; it shares API credentials and
 operator network/CA settings, while provider health remains connection-specific. See
 [Chat connections](../chat-connections.md) for setup and operational limits.
 
+Slack button deliveries share the chat work queue. Each receipt stores the
+connection, request, channel and Slack message timestamp. An installation can
+have several copies of the same request. The worker reconciles each copy against
+its stored votes and expiry until the request reaches a terminal state. Signed
+button and modal callbacks use the receipt as their reference. The worker sends
+the linked user's vote through the authenticated decision route with a short-lived
+channel-action credential. The signed provider claim supplies audit attribution.
+[Slack: approvals and chat](../guide/approvals/slack.md)
+
 Interactive chat flows use `ChatConversationBinding` to reserve one connection
 and chat address before calling the shared conversation start API. The stable
 start request UUID is reserved before the conversation exists. Slack channel

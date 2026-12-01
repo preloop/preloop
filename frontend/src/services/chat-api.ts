@@ -110,3 +110,32 @@ export const setChatDefaultFlow = (
     'PATCH',
     { default_flow_id }
   );
+
+export const confirmSlackLink = (
+  id: string,
+  slack_user_id: string,
+  proof: string
+) =>
+  chatRequest(`/connections/${encodeURIComponent(id)}/slack-link`, 'POST', {
+    proof,
+    slack_user_id,
+  });
+
+export const testSlackDelivery = (
+  id: string,
+  channel: string,
+  approval: boolean
+) =>
+  chatRequest<{ message: string }>(
+    `/setup/slack/${encodeURIComponent(id)}/test`,
+    'POST',
+    { channel_id: channel, approval }
+  );
+
+export const listSlackChannels = (id: string, cursor: string) =>
+  chatRequest<{
+    channels: { id: string; name: string }[];
+    next_cursor: string;
+  }>(
+    `/connections/${encodeURIComponent(id)}/slack-channels?cursor=${encodeURIComponent(cursor)}`
+  );
