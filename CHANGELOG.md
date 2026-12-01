@@ -24,10 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool-evidence tests no longer embed a Google API key shape for a URL query
   redaction case. The scrubber's own sample key is built at runtime so the
   test file is not a raw key.
+- Enrollment configuration snapshots no longer store or return env-style
+  secrets such as `ANTHROPIC_API_KEY`. They are redacted on write and on read.
 
 ### Changed
 
-- `preloop agents onboard` offers full onboarding again when you press Enter:
+- `preloop agents onboard` offers full onboarding when you press Enter:
   MCP tools, eligible remote servers, model spend and console control, and the
   extension report. The other choices are tools with built-in approval hooks,
   or MCP tools only. Scripts use `--level full`, `--level native` or
@@ -69,10 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Next steps on the Overview is a ranked list based on what you chose to do
   first in the setup wizard, with skips kept on the server. A skipped fix
   comes back when its count changes.
-- Interactive CLI onboarding starts with tool governance. Model spend
-  controls are optional, and the plan says when an agent can only use tool
-  governance. Importing MCP servers and installing Claude Desktop model
-  settings with administrator rights now ask first.
+- Onboarding Claude Desktop asks before it installs the device's model
+  settings, which needs administrator rights.
 - A pending approval no longer returns a denial just because no mobile or
   chat destination is set up. The Claude Code hook waits for the decision in
   Console > Approvals up to its deadline; a decline or expiry still blocks the
@@ -377,11 +377,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stale, and gives the command that imports the live one. With
   `--skip-live-validate` and a subscription login, onboarding reports
   "Configured" with the login not verified instead of "Onboarded".
-
-### Security
-
-- Enrollment configuration snapshots no longer store or return env-style
-  secrets such as `ANTHROPIC_API_KEY`. They are redacted on write and on read.
 
 ## [1.1.0-rc.3] - 2026-11-26
 
