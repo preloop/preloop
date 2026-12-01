@@ -1619,6 +1619,16 @@ describe('ApprovalView', () => {
     it('keeps delivery details collapsed and legal hold out of the title', async () => {
       const element = await pendingWithAgent(['manage_agents']);
       const root = element.shadowRoot!;
+      // The stub has no readiness answer; report a healthy check.
+      await aTimeout(50);
+      root.querySelector('approval-readiness')!.dispatchEvent(
+        new CustomEvent('readiness-loaded', {
+          detail: { issues: 0 },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await element.updateComplete;
       const details = root.querySelector(
         'details.delivery-details'
       ) as HTMLDetailsElement | null;
@@ -1635,6 +1645,26 @@ describe('ApprovalView', () => {
       root.querySelector('approval-readiness')!.dispatchEvent(
         new CustomEvent('readiness-loaded', {
           detail: { issues: 1 },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await element.updateComplete;
+      const details = root.querySelector(
+        'details.delivery-details'
+      ) as HTMLDetailsElement;
+      expect(details.open).to.be.true;
+      expect(details.querySelector('summary')!.textContent).to.contain(
+        'needs attention'
+      );
+    });
+
+    it('opens the delivery details when readiness could not be checked', async () => {
+      const element = await pendingWithAgent(['manage_agents']);
+      const root = element.shadowRoot!;
+      root.querySelector('approval-readiness')!.dispatchEvent(
+        new CustomEvent('readiness-loaded', {
+          detail: { issues: 0, failed: true },
           bubbles: true,
           composed: true,
         })

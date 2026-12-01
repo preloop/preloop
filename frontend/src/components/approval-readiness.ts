@@ -105,7 +105,17 @@ export class ApprovalReadiness extends LitElement {
         );
       }
     } catch {
-      if (generation === this.generation) this.failed = true;
+      if (generation === this.generation) {
+        this.failed = true;
+        // A check that could not run is as much a reason to look as an issue.
+        this.dispatchEvent(
+          new CustomEvent('readiness-loaded', {
+            detail: { issues: 0, failed: true },
+            bubbles: true,
+            composed: true,
+          })
+        );
+      }
     }
   }
 

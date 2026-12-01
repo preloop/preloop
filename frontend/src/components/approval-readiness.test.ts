@@ -81,12 +81,17 @@ describe('Approval readiness', () => {
   it('reports a failed readiness read and offers retry', async () => {
     localStorage.setItem('accessToken', 'test-token');
     sinon.stub(window, 'fetch').resolves(new Response('{}', { status: 500 }));
+    const events: CustomEvent[] = [];
     const el = await fixture<ApprovalReadiness>(
-      html`<approval-readiness></approval-readiness>`
+      html`<approval-readiness
+        @readiness-loaded=${(e: CustomEvent) => events.push(e)}
+      ></approval-readiness>`
     );
     await waitUntil(() =>
       el.shadowRoot!.textContent!.includes('could not be checked')
     );
+    // The host is told, so a folded block opens on a failed check.
+    expect(events.at(-1)?.detail).to.deep.equal({ issues: 0, failed: true });
     expect(el.shadowRoot!.querySelector('button')!.textContent).to.include(
       'Retry'
     );

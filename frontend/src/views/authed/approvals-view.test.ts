@@ -669,6 +669,12 @@ describe('ApprovalsView', () => {
       '[data-testid="show-all-approvals"]'
     ) as HTMLElement;
     expect(showAll).to.exist;
+    // Bypasses are not a person's decision: the sentence counts the 950
+    // human decisions, not the 1150 approved and declined requests.
+    const strip = element.shadowRoot!.querySelector('.stat-strip')!;
+    expect(strip.textContent!.replace(/\s+/g, ' ')).to.include(
+      '900 of 950 decisions by a person approved'
+    );
     // Applies in place: the list switches to All without a reload.
     showAll.click();
     await element.updateComplete;

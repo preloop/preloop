@@ -30,7 +30,9 @@ export function formatCallDuration(ms: number): string {
     const rest = total % 60;
     return rest ? `${Math.floor(total / 60)}m ${rest}s` : `${total / 60}m`;
   }
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.round((total % 3600) / 60);
+  // Round to whole minutes first, so 1h 59m 30s reads 2h, not 1h 60m.
+  const totalMinutes = Math.round(total / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
   return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
 }

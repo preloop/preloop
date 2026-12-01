@@ -4415,6 +4415,7 @@ defaults:
                   <policy-generate-dialog
                     .open=${this._showGenerateDialog}
                     .currentYaml=${this._currentExportYaml}
+                    .workflows=${this._approvalPolicies}
                     @policy-saved=${this._onGeneratedSaved}
                     @closed=${() => (this._showGenerateDialog = false)}
                   ></policy-generate-dialog>

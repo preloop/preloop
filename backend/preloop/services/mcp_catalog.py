@@ -250,15 +250,29 @@ def action_phrase(
         ``(argument, label, server name)`` such as
         ``("stripe_api_operation_id", "a refund", "Stripe")``, or ``None``.
     """
-    for entry in load_catalog().servers:
-        for hint in entry.hints:
-            if not hint.values:
-                continue
-            if tool_name != hint.tool and not tool_name.endswith(f"_{hint.tool}"):
-                continue
-            value = args.get(hint.argument) if isinstance(args, dict) else None
-            if isinstance(value, str) and value in {str(v) for v in hint.values}:
-                return hint.argument, hint.label, entry.name
+    if not isinstance(args, dict):
+        return None
+    # A named operation ("a refund") says more than a qualifier ("a
+    # live-mode write"), so ``values`` hints are tried before ``equals``.
+    for listed in (True, False):
+        for entry in load_catalog().servers:
+            for hint in entry.hints:
+                if bool(hint.values) != listed:
+                    continue
+                if tool_name != hint.tool and not tool_name.endswith(f"_{hint.tool}"):
+                    continue
+                if hint.argument not in args:
+                    continue
+                value = args[hint.argument]
+                if listed:
+                    if isinstance(value, str) and value in {
+                        str(v) for v in hint.values or []
+                    }:
+                        return hint.argument, hint.label, entry.name
+                elif hint.equals is not None and value == hint.equals:
+                    # Typed compare: ``True`` matches ``true``, not ``1``.
+                    if type(value) is type(hint.equals):
+                        return hint.argument, hint.label, entry.name
     return None
 
 

@@ -14,6 +14,8 @@ describe('formatCallDuration', () => {
     expect(formatCallDuration(42000)).to.equal('42s');
     expect(formatCallDuration(3_900_000)).to.equal('1h 5m');
     expect(formatCallDuration(-1)).to.equal('');
+    // Rounded minutes carry into the hour.
+    expect(formatCallDuration(7_170_000)).to.equal('2h');
   });
 
   it('leaves the compact elapsed format alone', () => {

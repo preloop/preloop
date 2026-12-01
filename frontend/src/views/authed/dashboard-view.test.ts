@@ -36,6 +36,7 @@ describe('DashboardView', () => {
   let apiKeysResponse: any;
   let issueCountResponse: any;
   let mcpServersResponse: any;
+  let mcpServersFail = false;
   let toolsResponse: any;
   let flowsResponse: any[];
   let flowExecutionsResponse: any[];
@@ -337,6 +338,7 @@ describe('DashboardView', () => {
     ];
     apiKeysResponse = [];
     issueCountResponse = { total_issues: 27 };
+    mcpServersFail = false;
     mcpServersResponse = [
       {
         id: 'mcp-1',
@@ -653,6 +655,7 @@ describe('DashboardView', () => {
         }
 
         if (url.startsWith('/api/v1/mcp-servers')) {
+          if (mcpServersFail) return new Response('{}', { status: 500 });
           return json(mcpServersResponse);
         }
 
@@ -1942,6 +1945,14 @@ describe('DashboardView', () => {
       expect(stepIdsOf(element), 'restrict step open').to.include(
         'setup-tool-policy'
       );
+    });
+
+    it('leaves "Connect a tool" out when the server list could not be read', async () => {
+      mcpServersFail = true;
+      const element = await mountLoaded();
+      await settleNextSteps(element);
+      expect(element['guideInputs'].hasMcpServer).to.equal(undefined);
+      expect(stepIdsOf(element)).to.not.include('setup-tool');
     });
 
     it('does not tick "Write a rule for a tool" for the seeded send_note policy', async () => {

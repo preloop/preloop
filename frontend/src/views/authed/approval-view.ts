@@ -814,6 +814,7 @@ export class ApprovalView extends AuthedElement {
     this.reconciliationRequired = false;
     this.reconciling = false;
     this.comment = '';
+    this.readinessIssues = 0;
     this.submitting = false;
     this.confirming = false;
     this.decisionTaken = false;
@@ -1771,8 +1772,12 @@ export class ApprovalView extends AuthedElement {
             ? html`<details
                 class="delivery-details"
                 ?open=${this.readinessIssues > 0}
-                @readiness-loaded=${(e: CustomEvent<{ issues: number }>) =>
-                  (this.readinessIssues = e.detail.issues)}
+                @readiness-loaded=${(
+                  e: CustomEvent<{ issues: number; failed?: boolean }>
+                ) =>
+                  (this.readinessIssues = e.detail.failed
+                    ? Math.max(1, e.detail.issues)
+                    : e.detail.issues)}
               >
                 <summary>
                   Who can decide, and

@@ -472,6 +472,28 @@ class TestWords:
             "payment_intent=pi_example?"
         )
 
+    def test_action_phrase_reads_equals_hints_after_named_operations(
+        self,
+    ) -> None:
+        from preloop.services.mcp_catalog import action_phrase
+
+        assert action_phrase(
+            "stripe_api_write",
+            {"stripe_api_operation_id": "PostCustomers", "livemode": True},
+        ) == ("livemode", "a live-mode write", "Stripe")
+        # A live refund is named by its operation, not by the mode.
+        assert action_phrase(
+            "stripe_api_write",
+            {"stripe_api_operation_id": "PostRefunds", "livemode": True},
+        ) == ("stripe_api_operation_id", "a refund", "Stripe")
+        assert (
+            action_phrase(
+                "stripe_api_write",
+                {"stripe_api_operation_id": "PostCustomers", "livemode": 1},
+            )
+            is None
+        )
+
     def test_approval_ask_without_a_known_operation_keeps_the_tool_name(
         self,
     ) -> None:
