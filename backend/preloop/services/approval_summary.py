@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 from typing import Any, Optional
@@ -94,6 +95,13 @@ def _call_summary_model(
         "agent_reasoning": (agent_reasoning or "")[:500] or None,
         "tool_args": _compact_args(tool_args),
     }
+    from preloop.services.mcp_catalog import amount_phrases
+
+    money = amount_phrases(tool_name, tool_args)
+    if money:
+        # Amounts are in the smallest currency unit; say both, as the rule
+        # author does, so 8000 is not read as eight thousand.
+        context["amounts"] = [phrase for _, phrase in money]
     call_site_kwargs: dict[str, Any] = {
         "model": _to_litellm_model(model),
         "messages": [
@@ -171,15 +179,28 @@ def fallback_approval_summary(
     question = _ask_user_question(tool_args)
     if question:
         return question[:SUMMARY_MAX_CHARS]
-    parts = []
+    from preloop.services.mcp_catalog import amount_phrases
+
+    money = amount_phrases(tool_name, dict(tool_args or {}))
+    shown_args = copy.deepcopy(dict(tool_args or {}))
+    for path, _ in money:
+        *parents, last = path.split(".")
+        node: Any = shown_args
+        for part in parents:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(last, None)
+    parts = [phrase for _, phrase in money]
     null_keys = []
-    for key, value in redact_dict(dict(tool_args or {})).items():
+    for key, value in redact_dict(shown_args).items():
         if not isinstance(key, str) or key.startswith("_"):
             continue
         if value is None:
             null_keys.append(key)
             continue
         if isinstance(value, (dict, list)):
+            if not value:
+                continue
             value = json.dumps(value, default=str)
         text = str(value)
         if len(text) > 80:

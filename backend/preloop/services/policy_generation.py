@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
@@ -41,6 +42,19 @@ from preloop.services.policy.schema import (
     SensitiveDataConfig,
     ToolDefinition,
     is_known_tool_source,
+)
+from preloop.services.rule_edit import (
+    SCOPED_SYSTEM_PROMPT,
+    EditScope,
+    RuleEditError,
+    assemble,
+    describe_concerned,
+    describe_edit,
+    edit_scope,
+    parse_proposal,
+    render_scope_block,
+    run_examples,
+    tool_key,
 )
 from preloop.services.policy_references import (
     ReferenceProblem,
@@ -148,6 +162,22 @@ tools:
 """
 
 
+@dataclass
+class PromptPlan:
+    """What a prompt request read from the database, ready for the model."""
+
+    model: AIModel
+    prompt: str
+    system_prompt: str
+    user_message: str
+    inventory: ToolInventory
+    current: Optional[PolicyDocument]
+    scope: Optional[EditScope] = None
+    workflows: List[str] = field(default_factory=list)
+    include_current_config: bool = True
+    scope_mcp_server_name: Optional[str] = None
+
+
 class PolicyGenerationService:
     """Generates valid policy YAML using an LLM configured on the account."""
 
@@ -181,7 +211,9 @@ class PolicyGenerationService:
                 this one tool.
 
         Returns:
-            ``{"yaml": ..., "warnings": [...], "changes": [...]}``
+            ``yaml``, ``warnings``, ``changes``, ``checks`` (example calls
+            through the evaluator), ``already`` (plain words when nothing
+            would change), ``unchanged_elsewhere`` and ``repairs``.
 
         Raises:
             PolicyGenerationError: If no model is configured or the LLM
@@ -189,11 +221,70 @@ class PolicyGenerationService:
             PolicyReferenceError: If the proposal still names a server, tool
                 or argument the account does not have after a retry.
         """
+        plan = self.plan_prompt(
+            prompt,
+            include_current_config=include_current_config,
+            scope_mcp_server_name=scope_mcp_server_name,
+            scope_tool_name=scope_tool_name,
+        )
+        return self.finish_prompt(plan, self.run_prompt(plan))
+
+    def plan_prompt(
+        self,
+        prompt: str,
+        *,
+        include_current_config: bool = True,
+        scope_mcp_server_name: Optional[str] = None,
+        scope_tool_name: Optional[str] = None,
+    ) -> PromptPlan:
+        """Read everything a prompt request needs from the database.
+
+        Runs on the request's thread: sessions are not thread-safe. A request
+        about an MCP server the account has is scoped (the model writes only
+        the rules the request concerns); anything else uses the
+        whole-document author.
+
+        Raises:
+            PolicyGenerationError: If no model is configured.
+        """
         model = self._resolve_model()
-        schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
         inventory = self.inventory()
         current = self._current_policy()
-
+        scope = None
+        # A whole-server starter policy is a document of its own; a rule
+        # request is a minimal edit of the current rules.
+        starter = bool(self._STARTER_POLICY_SERVER_RE.search(prompt or ""))
+        if include_current_config and current is not None and not starter:
+            scope = edit_scope(
+                prompt,
+                current,
+                inventory,
+                scope_server=scope_mcp_server_name,
+                scope_tool=scope_tool_name,
+            )
+        user_message = self._scoped_user_message(
+            prompt, scope_mcp_server_name, scope_tool_name
+        )
+        if scope is not None and current is not None:
+            workflows = [w.name for w in current.approval_workflows or []]
+            context = render_inventory_block(
+                inventory,
+                scope_server=scope.server.name if scope.server else None,
+                scope_tool=scope_tool_name,
+            ) + render_scope_block(current, scope, workflows)
+            return PromptPlan(
+                model=model,
+                prompt=prompt,
+                system_prompt=SCOPED_SYSTEM_PROMPT + context,
+                user_message=user_message,
+                inventory=inventory,
+                current=current,
+                scope=scope,
+                workflows=workflows,
+                include_current_config=include_current_config,
+                scope_mcp_server_name=scope_mcp_server_name,
+            )
+        schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
         context_block = ""
         if include_current_config:
             context_block = self._build_context_block(
@@ -204,30 +295,201 @@ class PolicyGenerationService:
             scope_server=scope_mcp_server_name,
             scope_tool=scope_tool_name,
         )
-
-        system_prompt = self._build_system_prompt(schema_json, context_block)
-
-        yaml_output = self._call_llm(
-            model,
-            system_prompt,
-            self._scoped_user_message(prompt, scope_mcp_server_name, scope_tool_name),
-            check=self.reference_checker(inventory, current),
+        return PromptPlan(
+            model=model,
+            prompt=prompt,
+            system_prompt=self._build_system_prompt(schema_json, context_block),
+            user_message=user_message,
+            inventory=inventory,
+            current=current,
+            include_current_config=include_current_config,
+            scope_mcp_server_name=scope_mcp_server_name,
         )
-        if include_current_config:
+
+    def run_prompt(self, plan: PromptPlan) -> Dict[str, Any]:
+        """Call the model for a planned request. Safe to run in a thread.
+
+        A scoped request comes back finished; the whole-document author's
+        output still needs :meth:`finish_prompt` on the request's thread.
+        """
+        if plan.scope is not None and plan.current is not None:
+            return self._call_scoped(plan)
+        return {
+            "yaml": self._call_llm(
+                plan.model,
+                plan.system_prompt,
+                plan.user_message,
+                check=self.reference_checker(plan.inventory, plan.current),
+            )
+        }
+
+    def finish_prompt(self, plan: PromptPlan, result: Dict[str, Any]) -> Dict[str, Any]:
+        """Merge and describe a whole-document answer; a scoped one is done."""
+        if plan.scope is not None:
+            return result
+        yaml_output = result["yaml"]
+        if plan.include_current_config:
             yaml_output = self._merge_preserving_unrelated(
                 yaml_output,
-                prompt,
-                scope_mcp_server_name=scope_mcp_server_name,
+                plan.prompt,
+                scope_mcp_server_name=plan.scope_mcp_server_name,
             )
         warnings = self._validate_output(yaml_output)
-        self.reference_checker(inventory, current)(yaml_output)
-        warnings += self.argument_warnings(yaml_output, inventory, current)
-
+        self.reference_checker(plan.inventory, plan.current)(yaml_output)
+        warnings += self.argument_warnings(yaml_output, plan.inventory, plan.current)
+        changes = self.describe(yaml_output, plan.inventory, plan.current)
         return {
             "yaml": yaml_output,
             "warnings": warnings,
-            "changes": self.describe(yaml_output, inventory, current),
+            "changes": changes,
+            "unchanged_elsewhere": self._only_described_changes(
+                yaml_output, plan.current, changes
+            ),
+            "checks": [],
+            "already": None,
+            "repairs": [],
         }
+
+    @staticmethod
+    def _only_described_changes(
+        yaml_text: str,
+        current: Optional[PolicyDocument],
+        changes: List[Dict[str, Any]],
+    ) -> bool:
+        """True when the document differs from ``current`` only in ``changes``."""
+        if current is None:
+            return False
+        try:
+            document = PolicyDocument(**(yaml.safe_load(yaml_text) or {}))
+        except Exception:
+            return False
+        described = {((c.get("server") or "").lower(), c.get("tool")) for c in changes}
+        if document.model_dump(
+            mode="json", exclude_none=True, exclude={"tools"}
+        ) != current.model_dump(mode="json", exclude_none=True, exclude={"tools"}):
+            return False
+        after = {tool_key(t): t for t in document.tools or []}
+        for tool in current.tools or []:
+            key = tool_key(tool)
+            if key in described:
+                continue
+            if key not in after or after[key].model_dump(
+                mode="json", exclude_none=True
+            ) != tool.model_dump(mode="json", exclude_none=True):
+                return False
+        return True
+
+    def _call_scoped(self, plan: PromptPlan) -> Dict[str, Any]:
+        """Ask the model for the concerned rules only and assemble the edit.
+
+        Two attempts: a proposal that names unknown tools or arguments, or
+        whose example calls do not come out as the model said they would, is
+        sent back once with the reason.
+
+        Raises:
+            PolicyNotExpressibleError: The request cannot be checked by a rule.
+            PolicyReferenceError: Unknown tools or arguments after the retry.
+            PolicyGenerationError: Any other failure after the retry.
+        """
+        assert plan.scope is not None and plan.current is not None
+        scope, current = plan.scope, plan.current
+        messages: List[Dict[str, str]] = [
+            {"role": "system", "content": plan.system_prompt},
+            {"role": "user", "content": plan.user_message},
+        ]
+        for attempt in range(2):
+            raw = self._complete(plan.model, messages)
+            unsupported = re.match(r"\s*UNSUPPORTED:\s*(.+)", raw, re.S)
+            if unsupported:
+                raise PolicyNotExpressibleError(
+                    unsupported.group(1).strip().splitlines()[0][:300]
+                )
+            try:
+                proposal = parse_proposal(self._extract_yaml(raw), scope)
+                result = assemble(current, scope, proposal, plan.workflows)
+                problems = find_reference_problems(
+                    result.document, current, plan.inventory
+                )
+                if problems:
+                    raise PolicyReferenceError(problems)
+                checks = run_examples(
+                    current, result.document, scope, proposal.expected, result
+                )
+                wrong = [c for c in checks if not c.ok]
+                if wrong:
+                    raise RuleEditError(
+                        "Under the real evaluation order (first match wins) "
+                        + "; ".join(
+                            f'"{c.label}" would {c.after}, not {c.expected}'
+                            for c in wrong
+                        )
+                        + ". Fix the rules or their expected outcomes."
+                    )
+            except (RuleEditError, PolicyReferenceError) as exc:
+                if attempt == 0:
+                    feedback = str(exc)
+                    if isinstance(exc, PolicyReferenceError):
+                        feedback = problems_feedback(exc.problems, plan.inventory)
+                    messages.append({"role": "assistant", "content": raw})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": f"{feedback}\n\nOutput ONLY the corrected YAML.",
+                        }
+                    )
+                    continue
+                if isinstance(exc, PolicyReferenceError):
+                    raise
+                raise PolicyGenerationError(
+                    f"The suggestion did not hold up, so it was not shown: {exc}"
+                ) from exc
+            yaml_output = yaml.dump(
+                result.document.model_dump(mode="json", exclude_none=True),
+                default_flow_style=False,
+                sort_keys=False,
+            )
+            already = (
+                describe_concerned(current, scope, plan.inventory)
+                if result.unchanged
+                else None
+            )
+            return {
+                "yaml": yaml_output,
+                "warnings": unlisted_argument_warnings(
+                    result.document, current, plan.inventory
+                ),
+                "changes": []
+                if result.unchanged
+                else describe_edit(result, plan.inventory),
+                "unchanged_elsewhere": True,
+                "checks": [c.as_dict() for c in checks],
+                "already": already,
+                "repairs": result.repairs,
+            }
+        raise PolicyGenerationError("Failed to generate a rule after 2 attempts")
+
+    def _complete(self, model: AIModel, messages: List[Dict[str, str]]) -> str:
+        """One chat completion with the account's model; returns the text."""
+        kwargs = build_aux_kwargs(
+            model,
+            resolve_model_call_credentials(model, db=self.db),
+            call_site_kwargs={
+                "model": self._to_litellm_model(model),
+                "messages": messages,
+                "temperature": 0.2,
+                "max_tokens": 4096,
+            },
+        )
+        try:
+            response = call_with_aux_retry(
+                lambda: litellm.completion(**kwargs),
+                operation_name="policy_generation",
+                provider=getattr(model, "provider_name", None),
+            )
+            check_reasoning_model_empty_content(response)
+        except Exception as exc:
+            raise PolicyGenerationError(f"LLM call failed: {exc}") from exc
+        return response.choices[0].message.content or ""
 
     # ------------------------------------------------------------------
     # References to the account's real tools

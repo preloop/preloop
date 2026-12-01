@@ -211,6 +211,21 @@ describe('ApprovalRuleContextBlock', () => {
     expect(link?.getAttribute('href')).to.equal('/console/policies');
   });
 
+  it("never shows a stored rule's database id to the approver", async () => {
+    const element = await mount({
+      source: 'tool_access_rule',
+      decision: 'require_approval',
+      rule_id: '6f1c2b3a-1d2e-4f50-9a8b-0c1d2e3f4a5b',
+      rule_name: 'Refunds need approval',
+      expression: 'args.stripe_api_operation_id in ["PostRefunds"]',
+      expression_type: 'cel',
+    });
+    const text = element.shadowRoot?.textContent || '';
+    expect(text).to.contain('Refunds need approval');
+    expect(text).to.not.contain('6f1c2b3a');
+    expect(text).to.not.contain('Rule id');
+  });
+
   it('falls back to the Tools page when the tool is unknown', async () => {
     const element = await mount(boundaryRule);
 

@@ -35,6 +35,7 @@ import '../../components/mcp-server-form';
 import '../../components/policy-generate-dialog';
 import {
   clearPendingStarterRules,
+  savePendingStarterRules,
   pendingStarterRules,
 } from '../../utils/pending-starter-rules';
 import { applyStarterRules, type StarterRuleResult } from '../../api';
@@ -181,6 +182,11 @@ export class ToolsView extends LitElement {
   @state() private nativeFilters: NativeFilters = { ...EMPTY_NATIVE_FILTERS };
   @state() private isExporting = false;
   @state() private oauthAlert: 'success' | 'error' | null = null;
+  /** What the starter rules of a newly added server did, until dismissed. */
+  @state() private starterNotice: {
+    created: string[];
+    waiting: string[];
+  } | null = null;
   @state() private hasDefaultAIModel = false;
   @state() private showStarterPolicyDialog = false;
   @state() private starterPolicyServer: MCPServer | null = null;
@@ -1586,8 +1592,8 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
     if (!e.detail?.catalogId) {
       this._queueStarterPolicySuggestion(e.detail?.server?.id || null);
     }
-    if (e.detail?.starterRules) {
-      this._reportStarterRules(e.detail.starterRules);
+    if (e.detail?.starterRules && e.detail?.server?.id) {
+      this._reportStarterRules(e.detail.server.id, e.detail.starterRules);
     }
     if (e.detail?.starterError) {
       showToast(
@@ -1598,24 +1604,37 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
     await this.loadData();
   }
 
-  /** Say what the starter rules did, one sentence per rule. */
-  private _reportStarterRules(results: StarterRuleResult[]) {
+  /**
+   * Say what the starter rules did, one sentence per rule, in a notice that
+   * stays until dismissed. Rules whose tool the server has not listed yet
+   * stay pending and are saved on a later load.
+   *
+   * @returns True when every rule was saved (nothing is left pending).
+   */
+  private _reportStarterRules(
+    serverId: string,
+    results: StarterRuleResult[]
+  ): boolean {
     const saved = results.filter((r) => r.status !== 'missing_tool');
     const missing = results.filter((r) => r.status === 'missing_tool');
-    if (saved.length) {
-      showToast(
-        `Starter rules created: ${saved.map((r) => r.summary).join(' ')}`,
-        'success'
-      );
-    }
     if (missing.length) {
-      showToast(
-        `Not saved, the server does not have these tools yet: ${missing
-          .map((r) => r.tool)
-          .join(', ')}. Refresh its tools and add them from Describe a rule.`,
-        'warning'
+      savePendingStarterRules(
+        serverId,
+        missing.map((r) => r.id)
       );
+    } else {
+      clearPendingStarterRules(serverId);
     }
+    if (saved.length || missing.length) {
+      this.starterNotice = {
+        created: [
+          ...(this.starterNotice?.created ?? []),
+          ...saved.map((r) => r.summary),
+        ],
+        waiting: [...new Set(missing.map((r) => r.label))],
+      };
+    }
+    return missing.length === 0;
   }
 
   /**
@@ -1636,9 +1655,11 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
         continue;
       }
       try {
-        this._reportStarterRules(await applyStarterRules(serverId, ruleIds));
+        const results = await applyStarterRules(serverId, ruleIds);
+        // Nothing saved yet (tools not listed): wait quietly for a later load.
+        if (results.every((r) => r.status === 'missing_tool')) continue;
         // Only forget the ticked rules once they are saved.
-        clearPendingStarterRules(serverId);
+        this._reportStarterRules(serverId, results);
         applied.add(serverId);
       } catch (err: any) {
         showToast(
@@ -2825,6 +2846,38 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
                   <sl-icon slot="icon" name="check2-circle"></sl-icon>
                   <strong>OAuth Connected!</strong> The MCP server has been
                   successfully authenticated via OAuth.
+                </sl-alert>`
+              : ''
+          }
+          ${
+            this.starterNotice
+              ? html`<sl-alert
+                  variant=${this.starterNotice.created.length ? 'success' : 'primary'}
+                  open
+                  closable
+                  data-testid="starter-notice"
+                  @sl-after-hide=${() => (this.starterNotice = null)}
+                >
+                  <sl-icon slot="icon" name="check2-circle"></sl-icon>
+                  ${
+                    this.starterNotice.created.length
+                      ? html`<strong>Starter rules created.</strong>
+                          <ul class="starter-notice-list">
+                            ${this.starterNotice.created.map(
+                              (s) => html`<li>${s}</li>`
+                            )}
+                          </ul>`
+                      : ''
+                  }
+                  ${
+                    this.starterNotice.waiting.length
+                      ? html`<div>
+                          Waiting for the server's tools:
+                          ${this.starterNotice.waiting.join(', ')}. These rules
+                          are saved as soon as the tools are found.
+                        </div>`
+                      : ''
+                  }
                 </sl-alert>`
               : ''
           }
