@@ -65,4 +65,23 @@ describe('approval-workflow-dialog Slack', () => {
     });
     expect(root.querySelector('.slack-test')!.textContent).to.contain('Sent.');
   });
+  it('tests a saved webhook by workflow ID', async () => {
+    const policy = {
+      id: 'sample-id',
+      name: 'Saved notices',
+      approval_type: 'slack',
+      approval_config: { webhook_url: '••••••••' },
+    };
+    const el: any = await fixture(
+      html`<approval-workflow-dialog
+        open
+        .policy=${policy}
+      ></approval-workflow-dialog>`
+    );
+    const button = el.shadowRoot.querySelector('[data-testid="slack-test"]');
+    expect(button.disabled).to.be.false;
+    button.click();
+    await waitUntil(() => posted !== null);
+    expect(posted).to.deep.equal({ workflow_id: 'sample-id' });
+  });
 });

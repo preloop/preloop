@@ -1451,6 +1451,34 @@ class SlackTestRequest(BaseModel):
     webhook_url: str = Field(..., max_length=2048)
 
 
+class SavedSlackTestRequest(BaseModel):
+    """Test the existing destination without disclosing its credential."""
+
+    workflow_id: UUID
+
+
+def _slack_test_target(
+    payload: SlackTestRequest | SavedSlackTestRequest,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SlackTestRequest:
+    """Resolve the saved destination only for a manager in the same account."""
+    from preloop.services.event_webhooks.approval_shim import resolve_webhook_target
+
+    if isinstance(payload, SlackTestRequest):
+        return payload
+    ensure_permission_in_oss(db, current_user, "manage_approval_workflows")
+    workflow = crud_approval_workflow.get(
+        db, id=payload.workflow_id, account_id=str(current_user.account_id)
+    )
+    if workflow is None:
+        raise HTTPException(404, "Approval workflow not found")
+    target = resolve_webhook_target(workflow)
+    if not target or target[0] != "slack":
+        raise HTTPException(422, "This workflow has no active Slack webhook")
+    return SlackTestRequest(webhook_url=target[1])
+
+
 class SlackTestResponse(BaseModel):
     """Whether Slack accepted the test message."""
 
@@ -1460,11 +1488,15 @@ class SlackTestResponse(BaseModel):
 
 def _is_slack_webhook_url(url: str) -> bool:
     """True for ``https://hooks.slack.com/services/...`` and Slack's siblings."""
-    parsed = urlparse(url.strip())
+    try:
+        parsed = urlparse(url.strip())
+        port = parsed.port
+    except ValueError:
+        return False
     return (
         parsed.scheme == "https"
         and parsed.hostname == "hooks.slack.com"
-        and parsed.port in (None, 443)
+        and port in (None, 443)
         and not parsed.username
         and parsed.path.startswith(SLACK_WEBHOOK_PATH_PREFIXES)
         and not parsed.query
@@ -1475,7 +1507,7 @@ def _is_slack_webhook_url(url: str) -> bool:
 @router.post("/approval-workflows/slack-test", response_model=SlackTestResponse)
 @require_permission("manage_approval_workflows")
 async def send_slack_test_message(
-    request: SlackTestRequest,
+    request: SlackTestRequest = Depends(_slack_test_target),
     current_user: User = Depends(get_current_active_user),
 ) -> SlackTestResponse:
     """Post one test message to a Slack incoming webhook.
@@ -1520,7 +1552,9 @@ async def send_slack_test_message(
         return SlackTestResponse(
             ok=True, message="Sent. Check the channel you picked in Slack."
         )
-    reason = response.text.strip()[:80] if response.text else ""
+    reason = response.text.strip()
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason):
+        reason = ""
     return SlackTestResponse(
         ok=False,
         message=(

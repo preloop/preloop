@@ -911,7 +911,11 @@ DENY if:
     this._slackTesting = true;
     this._slackTestResult = null;
     try {
-      this._slackTestResult = await sendSlackTestMessage(this._webhookUrl);
+      this._slackTestResult = await sendSlackTestMessage(
+        this._webhookUrl === '••••••••' && this.policy
+          ? { workflow_id: this.policy.id }
+          : { webhook_url: this._webhookUrl }
+      );
     } catch {
       this._slackTestResult = {
         ok: false,
@@ -957,7 +961,7 @@ DENY if:
           <small style="color: var(--console-meta-color);">
             ${
               this._webhookUrl === '••••••••'
-                ? 'Saved webhook. Paste a replacement URL to test or change it.'
+                ? 'Saved webhook. Paste a new URL to replace it.'
                 : `Approval requests will be posted to this ${typeName} incoming webhook.`
             }
           </small>
@@ -968,7 +972,7 @@ DENY if:
                     size="small"
                     data-testid="slack-test"
                     ?loading=${this._slackTesting}
-                    ?disabled=${!this._webhookUrl.trim() || this._webhookUrl === '••••••••'}
+                    ?disabled=${!this._webhookUrl.trim()}
                     @click=${this._sendSlackTest}
                     >Send test message</sl-button
                   >

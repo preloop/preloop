@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from sqlalchemy.orm import Session
+from preloop.models import models
 from preloop.api.endpoints import approval_requests
 from preloop.models.models import ApprovalRequest
 from preloop.models.models.tool_configuration import ToolConfiguration
@@ -214,7 +216,10 @@ def test_token_url_decision_is_recorded_as_token_url(
 
 @pytest.mark.parametrize("channel_config", [False, True])
 def test_slack_webhook_is_write_only(
-    client: TestClient, db_session: object, test_user: object, channel_config: bool
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    channel_config: bool,
 ) -> None:
     """Create, edit and read a legacy or channel-based Slack destination."""
     from preloop.models.crud import crud_approval_workflow

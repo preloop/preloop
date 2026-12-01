@@ -86,12 +86,22 @@ async def provider_request(
                 )
             if delivery and response.status_code >= 500:
                 response.raise_for_status()
-            if 400 <= response.status_code < 500 and response.status_code not in {
-                408,
-                409,
-            }:
+            slack_refusal = (
+                config.provider == "slack"
+                and delivery
+                and 400 <= response.status_code < 500
+            )
+            if (
+                not slack_refusal
+                and 400 <= response.status_code < 500
+                and response.status_code
+                not in {
+                    408,
+                    409,
+                }
+            ):
                 raise ChatProviderRejectedError(response.status_code)
-            if not 200 <= response.status_code < 300:
+            if not slack_refusal and not 200 <= response.status_code < 300:
                 raise ChatProviderError(
                     f"Provider refused request ({response.status_code}). Check the bot token and permissions."
                 )
@@ -100,10 +110,15 @@ async def provider_request(
                 raw.extend(chunk)
                 if len(raw) > MAX_EVENT_BYTES:
                     raise ChatProviderError("Provider response is too large")
-            data = json.loads(bytes(raw))
+            try:
+                data = json.loads(bytes(raw))
+            except ValueError:
+                if slack_refusal:
+                    raise ChatProviderRejectedError(response.status_code) from None
+                raise
             if not isinstance(data, (dict, list)):
                 raise ChatProviderError("Invalid provider response")
-            if isinstance(data, dict) and data.get("ok") is False:
+            if isinstance(data, dict) and (data.get("ok") is False or slack_refusal):
                 if config.provider == "slack" and path == "/auth.test":
                     if data.get("error") in {
                         "invalid_auth",
@@ -124,6 +139,8 @@ async def provider_request(
                 raise ChatProviderError(
                     "Provider refused request. Check the bot token and permissions."
                 )
+            if slack_refusal:
+                raise ChatProviderRejectedError(response.status_code)
             return data
 
     try:

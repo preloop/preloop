@@ -179,14 +179,15 @@ def synthetic_provider_dns(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_slack_delivery_surfaces_provider_error() -> None:
+@pytest.mark.parametrize("status", [200, 403])
+async def test_slack_delivery_surfaces_provider_error(status: int) -> None:
     """The diagnostic can show Slack's actionable error identifier."""
     from preloop.services.chat_providers import ChatProviderConfig
     from preloop.services.chat_setup import provider_request
 
     transport = httpx.MockTransport(
         lambda request: httpx.Response(
-            200, json={"ok": False, "error": "not_in_channel"}
+            status, json={"ok": False, "error": "not_in_channel"}
         )
     )
     async with httpx.AsyncClient(transport=transport) as client:

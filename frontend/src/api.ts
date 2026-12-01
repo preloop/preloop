@@ -10812,18 +10812,25 @@ export async function getRecentToolCalls(
 
 /** Post one test message to a Slack incoming webhook. */
 export async function sendSlackTestMessage(
-  webhookUrl: string
+  target: { webhook_url: string } | { workflow_id: string }
 ): Promise<{ ok: boolean; message: string }> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/approval-workflows/slack-test',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ webhook_url: webhookUrl }),
+      body: JSON.stringify(target),
     }
   );
   if (!response.ok) {
-    return { ok: false, message: 'The test message could not be sent.' };
+    const detail = await response.json().catch(() => null);
+    return {
+      ok: false,
+      message:
+        typeof detail?.detail === 'string'
+          ? detail.detail
+          : `The test message could not be sent (HTTP ${response.status}).`,
+    };
   }
   return response.json();
 }

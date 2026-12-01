@@ -9445,7 +9445,10 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/SlackTestRequest'
+              anyOf:
+              - $ref: '#/components/schemas/SlackTestRequest'
+              - $ref: '#/components/schemas/SavedSlackTestRequest'
+              title: Payload
         required: true
       responses:
         '200':
@@ -64832,6 +64835,17 @@ components:
       - turn
       title: RuntimeTurnUpdate
       description: Execution-bound snapshot, safe to retry without duplicating text.
+    SavedSlackTestRequest:
+      properties:
+        workflow_id:
+          type: string
+          format: uuid
+          title: Workflow Id
+      type: object
+      required:
+      - workflow_id
+      title: SavedSlackTestRequest
+      description: Test the existing destination without disclosing its credential.
     ScanFinding:
       properties:
         advisory_id:
