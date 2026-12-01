@@ -2620,6 +2620,30 @@ class FlowExecutionOrchestrator:
         resolved_prompt = PLACEHOLDER_RE.sub(
             lambda m: replacements.get(m.group(0), m.group(0)), prompt_template
         )
+        from preloop.services.review_dismissals import (
+            PROMPT_FIELD,
+            prepare_review_dismissals,
+        )
+
+        if PROMPT_FIELD in prompt_template and self.flow.account_id:
+            from preloop.schemas.ci_execution import parse_stored_review_binding
+
+            binding = parse_stored_review_binding(
+                getattr(getattr(self, "execution_log", None), "ci_review_binding", None)
+            )
+            evidence = await prepare_review_dismissals(
+                account_id=self.flow.account_id,
+                project_id=(
+                    binding.project_id
+                    if binding is not None
+                    else self._resolve_trigger_project_id(
+                        allow_first_project_fallback=False
+                    )
+                ),
+                trigger=self.trigger_event_data,
+                binding=binding,
+            )
+            data_fields.append((PROMPT_FIELD, evidence))
         data_block = render_data_block(data_fields)
         if data_block:
             resolved_prompt += "\n\n" + data_block

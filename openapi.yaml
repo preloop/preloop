@@ -8461,8 +8461,9 @@ paths:
       - MCP Servers
       summary: List Mcp Server Catalog
       description: "List well-known remote MCP servers that can be added in one click.\n\
-        \nArgs:\n    current_user: The signed-in user.\n\nReturns:\n    Catalog entries\
-        \ with URL, transport, auth type, suggested prefix and\n    starter rules."
+        \nArgs:\n    current_user: The signed-in user.\n    db: Database session for\
+        \ the permission check.\n\nReturns:\n    Catalog entries with URL, transport,\
+        \ auth type, suggested prefix and\n    starter rules."
       operationId: list_mcp_server_catalog_api_v1_mcp_servers_catalog_get
       responses:
         '200':
@@ -9438,14 +9439,18 @@ paths:
       description: "Post one test message to a Slack incoming webhook.\n\nOnly Slack's\
         \ own webhook host is accepted, so this cannot be pointed at\nanother address.\
         \ Redirects are not followed.\n\nArgs:\n    request: The webhook URL from\
-        \ the approval workflow form.\n    current_user: The signed-in user.\n\nReturns:\n\
-        \    Whether Slack accepted the message, in words for the form."
+        \ the approval workflow form.\n    current_user: The signed-in user.\n   \
+        \ db: Database session for the permission check.\n\nReturns:\n    Whether\
+        \ Slack accepted the message, in words for the form."
       operationId: send_slack_test_message_api_v1_approval_workflows_slack_test_post
       requestBody:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/SlackTestRequest'
+              anyOf:
+              - $ref: '#/components/schemas/SlackTestRequest'
+              - $ref: '#/components/schemas/SavedSlackTestRequest'
+              title: Payload
         required: true
       responses:
         '200':
@@ -23819,10 +23824,11 @@ paths:
       tags:
       - Flows
       summary: Retry Flow Execution
-      description: "Retry a failed, stopped, or cancelled flow execution.\n\nCreates\
-        \ a new execution with the same trigger event data as the original.\nThe new\
-        \ execution is linked to the original via retry_of_execution_id.\n\nArgs:\n\
-        \    execution_id: The execution to retry\n\nReturns:\n    New execution details"
+      description: "Run a finished flow execution again, including a successful one.\n\
+        \nCreates a new execution with the same trigger event data as the original.\n\
+        The new execution is linked via retry_of_execution_id and may post its\nresults\
+        \ again. Account concurrency and spend limits still apply.\n\nArgs:\n    execution_id:\
+        \ The execution to retry\n\nReturns:\n    New execution details"
       operationId: retry_flow_execution_api_v1_flows_executions__execution_id__retry_post
       security:
       - bearerAuth: []
@@ -23839,7 +23845,11 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Retry Flow Execution Api V1 Flows Executions  Execution
+                  Id  Retry Post
         '422':
           description: Validation Error
           content:
@@ -27666,6 +27676,102 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/chat/connections/{connection_id}/slack-channels:
+    get:
+      tags:
+      - Chat
+      summary: Slack Channels
+      description: List a page of channels the installed bot belongs to for workflow
+        routing.
+      operationId: slack_channels_api_v1_chat_connections__connection_id__slack_channels_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 1024
+          default: ''
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Slack Channels Api V1 Chat Connections  Connection
+                  Id  Slack Channels Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/chat/connections/{connection_id}/slack-link:
+    post:
+      tags:
+      - Chat
+      summary: Accept Slack Link
+      description: Consume an ephemeral Slack offer after explicit console confirmation.
+      operationId: accept_slack_link_api_v1_chat_connections__connection_id__slack_link_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlackLink'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Accept Slack Link Api V1 Chat Connections  Connection
+                  Id  Slack Link Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/chat/connections/{connection_id}/link-code:
     post:
       tags:
@@ -27777,6 +27883,32 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/chat/slack/events:
+    post:
+      tags:
+      - Chat
+      summary: Slack App Ingress
+      description: Route the centrally operated Slack app using the verified workspace
+        ID.
+      operationId: slack_app_ingress_api_v1_chat_slack_events_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Slack App Ingress Api V1 Chat Slack Events Post
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/chat/ingress/{connection_id}:
     post:
       tags:
@@ -27835,6 +27967,33 @@ paths:
                   type: boolean
                 type: object
                 title: Response Setup Options Api V1 Chat Setup Options Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/chat/setup/slack/manifest:
+    post:
+      tags:
+      - Chat
+      summary: Reserve Slack Manifest
+      description: Reserve the eventual callback before the administrator creates
+        the app.
+      operationId: reserve_slack_manifest_api_v1_chat_setup_slack_manifest_post
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Reserve Slack Manifest Api V1 Chat Setup Slack Manifest
+                  Post
         '401':
           description: Invalid or expired credential
         '403':
@@ -28072,6 +28231,54 @@ paths:
                 type: object
                 additionalProperties: true
                 title: Response Finish Setup Api V1 Chat Setup  Draft Id  Finish Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/chat/setup/slack/{connection_id}/test:
+    post:
+      tags:
+      - Chat
+      summary: Test Slack Delivery
+      description: Send a diagnostic message or queue a real decision with no waiting
+        tool.
+      operationId: test_slack_delivery_api_v1_chat_setup_slack__connection_id__test_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlackTest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Test Slack Delivery Api V1 Chat Setup Slack  Connection
+                  Id  Test Post
         '422':
           description: Validation Error
           content:
@@ -37702,6 +37909,13 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        park_resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Park Resume Of
+          description: ID of the paused execution this run continued.
         failure_category:
           anyOf:
           - type: string
@@ -44893,6 +45107,13 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        park_resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Park Resume Of
+          description: ID of the paused execution this run continued.
         failure_category:
           anyOf:
           - type: string
@@ -47546,6 +47767,39 @@ components:
         A separate pool from session artifacts: this is what a checkpoint or
 
         evidence capture is admitted against.'
+    FlowCommitTriggerSkip:
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        reason:
+          type: string
+          const: execution_already_exists_for_commit
+          title: Reason
+        commit_sha:
+          type: string
+          title: Commit Sha
+        existing_execution_id:
+          type: string
+          format: uuid
+          title: Existing Execution Id
+        existing_execution_url:
+          type: string
+          title: Existing Execution Url
+        existing_status:
+          type: string
+          title: Existing Status
+      type: object
+      required:
+      - timestamp
+      - reason
+      - commit_sha
+      - existing_execution_id
+      - existing_execution_url
+      - existing_status
+      title: FlowCommitTriggerSkip
+      description: A trigger skipped because an execution already covers its commit.
     FlowConfigWarning:
       properties:
         code:
@@ -47965,6 +48219,13 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        park_resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Park Resume Of
+          description: ID of the paused execution this run continued.
         failure_category:
           anyOf:
           - type: string
@@ -49128,6 +49389,11 @@ components:
             type: object
           - type: 'null'
           title: Execution Stats
+        recent_commit_trigger_skips:
+          items:
+            $ref: '#/components/schemas/FlowCommitTriggerSkip'
+          type: array
+          title: Recent Commit Trigger Skips
         schedule_state:
           anyOf:
           - additionalProperties: true
@@ -64635,6 +64901,17 @@ components:
       - turn
       title: RuntimeTurnUpdate
       description: Execution-bound snapshot, safe to retry without duplicating text.
+    SavedSlackTestRequest:
+      properties:
+        workflow_id:
+          type: string
+          format: uuid
+          title: Workflow Id
+      type: object
+      required:
+      - workflow_id
+      title: SavedSlackTestRequest
+      description: Test the existing destination without disclosing its credential.
     ScanFinding:
       properties:
         advisory_id:
@@ -66577,6 +66854,17 @@ components:
           maxLength: 2048
           title: Base Url
           default: ''
+        slack_draft_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Slack Draft Id
+        slack_workspace_id:
+          type: string
+          maxLength: 256
+          title: Slack Workspace Id
+          default: ''
         team_hint:
           type: string
           maxLength: 2048
@@ -67072,6 +67360,36 @@ components:
       - source
       title: SkillsSource
       description: Policy-only skills-directory marker.
+    SlackLink:
+      properties:
+        slack_user_id:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Slack User Id
+        proof:
+          type: string
+          maxLength: 64
+          minLength: 40
+          title: Proof
+      type: object
+      required:
+      - slack_user_id
+      - proof
+      title: SlackLink
+    SlackTest:
+      properties:
+        channel_id:
+          type: string
+          pattern: ^([CG][A-Z0-9]{2,30})?$
+          title: Channel Id
+          default: ''
+        approval:
+          type: boolean
+          title: Approval
+          default: false
+      type: object
+      title: SlackTest
     SlackTestRequest:
       properties:
         webhook_url:

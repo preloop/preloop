@@ -72,6 +72,7 @@ import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
 import '@shoelace-style/shoelace/dist/components/tab/tab.js';
 import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
+import '@shoelace-style/shoelace/dist/components/tag/tag.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 
 import {
@@ -86,6 +87,18 @@ import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { ruleActionLabel } from '../../utils/rule-actions';
 import { Router } from '../../router';
 import '../../components/view-header';
+import {
+  TOOL_SORTS,
+  countTools,
+  isToolSort,
+  searchRank,
+  toolHasRules,
+  type ToolSort,
+} from '../../utils/tools-organisation';
+import type {
+  ToolSectionsState,
+  ToolsEditorAgent,
+} from '../../components/tools-editor-component';
 
 type ToolsTab = 'mcp' | 'native';
 
@@ -96,6 +109,37 @@ interface ToolsFilters {
   rules: string[];
   workflows: string[];
 }
+
+/** How the page was left: kept in the URL with the filters. */
+interface ToolsLayout {
+  sort: ToolSort;
+  open: string[];
+  closed: string[];
+}
+
+const EMPTY_LAYOUT: ToolsLayout = { sort: 'rules', open: [], closed: [] };
+
+/**
+ * Servers per page once the server list pages. Measured on the editor with
+ * every section open, 30 tools each (a section lists at most 25), Chrome at
+ * 4x CPU throttling for a mid-range laptop: 40 servers render in about
+ * 1.2 s and re-render in 0.34 s, linearly (80 servers: 2.2 s). Up to 40
+ * servers is one list; above that the list pages 40 servers at a time.
+ */
+export const SERVER_PAGE_THRESHOLD = 40;
+
+const STATUS_LABELS: Record<string, string> = {
+  enabled: 'Enabled',
+  disabled: 'Disabled',
+  unavailable: 'Unavailable',
+};
+const RULE_LABELS: Record<string, string> = {
+  with_rules: 'With rules',
+  no_rules: 'No rules',
+  require_approval: 'Require approval',
+  allowed: 'Allowed',
+  blocked: 'Blocked',
+};
 
 interface NativeFilters {
   query: string;
@@ -178,6 +222,10 @@ export class ToolsView extends LitElement {
   @state() private activeTab: ToolsTab = 'mcp';
   @state() private viewMode: ListViewMode = loadViewMode(VIEW_MODE_KEY);
   @state() private filters: ToolsFilters = { ...EMPTY_FILTERS };
+  @state() private layout: ToolsLayout = { ...EMPTY_LAYOUT };
+  @state() private nativeLayout: ToolsLayout = { ...EMPTY_LAYOUT };
+  /** Enrolled agents, to say which agent import added a server. */
+  @state() private importAgents: ToolsEditorAgent[] = [];
   @state() private mcpFiltersExpanded = false;
   @state() private nativeFilters: NativeFilters = { ...EMPTY_NATIVE_FILTERS };
   @state() private isExporting = false;
@@ -218,6 +266,16 @@ export class ToolsView extends LitElement {
         margin: 0 0 var(--sl-spacing-small);
       }
 
+      .filter-chips {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-2x-small) var(--sl-spacing-x-small);
+        margin: var(--sl-spacing-x-small) 0 var(--sl-spacing-small);
+      }
+      .sort-select {
+        min-width: 10rem;
+      }
       .summary-strip {
         display: flex;
         flex-wrap: wrap;
@@ -561,6 +619,7 @@ export class ToolsView extends LitElement {
     this.activeTab = this._resolveInitialTab();
     this._readFilterLocation();
     window.addEventListener('popstate', this._onFilterPopState);
+    window.addEventListener('keydown', this._onSlashKey);
 
     // Check for OAuth callback hash (#setup_mcp=success or #setup_mcp=error)
     if (window.location.hash) {
@@ -598,6 +657,7 @@ export class ToolsView extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener('popstate', this._onFilterPopState);
+    window.removeEventListener('keydown', this._onSlashKey);
     this._cancelFilterSearch();
     ++this.toolsLoadGeneration;
     this.toolsSchemaRequest = null;
@@ -702,6 +762,16 @@ export class ToolsView extends LitElement {
       serverId: string | null;
       fallbackToLatest: boolean;
     } | null = null;
+
+    // Which agent import added which server. Best effort and off the
+    // critical path: without it every server reads "Added by you".
+    void getAccountAgents({ limit: 100 })
+      .then((response) => {
+        if (generation === this.toolsLoadGeneration) {
+          this.importAgents = response.items || [];
+        }
+      })
+      .catch(() => undefined);
 
     try {
       const [
@@ -849,6 +919,17 @@ export class ToolsView extends LitElement {
     return new Map(this.toolUsageStats.map((row) => [row.tool_name, row]));
   }
 
+  /** The section name a tool is listed under, for search. */
+  private _serverNameFor(tool: ToolWithRules): string {
+    if (tool.source === 'builtin') return 'Built-in';
+    if (tool.source === 'http') return 'HTTP Tools';
+    return (
+      this.mcpServers.find((server) => server.id === tool.source_id)?.name ||
+      tool.source_name ||
+      ''
+    );
+  }
+
   private _isMcpTool(tool: ToolWithRules): boolean {
     return tool.source !== 'agent';
   }
@@ -867,11 +948,7 @@ export class ToolsView extends LitElement {
    * "with rules" either.
    */
   private _toolHasRules(tool: ToolWithRules): boolean {
-    return Boolean(
-      (tool.access_rules || []).some((rule) => rule.is_enabled !== false) ||
-      tool.approval_workflow_id ||
-      tool.has_approval_condition
-    );
+    return toolHasRules(tool);
   }
 
   private _toolRequiresApproval(tool: ToolWithRules): boolean {
@@ -931,9 +1008,12 @@ export class ToolsView extends LitElement {
 
   private _getStats() {
     const all = this._mcpTools();
-    const available = all.filter((tool) => tool.is_supported !== false);
     const unavailable = all.filter((tool) => tool.is_supported === false);
-    const enabled = available.filter((tool) => tool.is_enabled);
+    // The same count the server headers use, so the headers add up to it.
+    const counts = countTools(all);
+    const enabled = all.filter(
+      (tool) => tool.is_supported !== false && tool.is_enabled
+    );
     const withRules = all.filter((tool) => this._toolHasRules(tool));
     const requireApproval = all.filter((tool) =>
       this._toolRequiresApproval(tool)
@@ -944,9 +1024,9 @@ export class ToolsView extends LitElement {
     }, 0);
 
     return {
-      total: all.length,
-      unavailable: unavailable.length,
-      enabled: enabled.length,
+      total: counts.total,
+      unavailable: counts.unavailable,
+      enabled: counts.enabled,
       withRules: withRules.length,
       requireApproval: requireApproval.length,
       contextTaxTokens,
@@ -985,12 +1065,10 @@ export class ToolsView extends LitElement {
       );
     }
     if (query) {
-      const search = query.toLowerCase();
+      // Name, then server name, then description; the editor orders rows
+      // by the same rank and marks description-only matches.
       tools = tools.filter(
-        (tool) =>
-          tool.name.toLowerCase().includes(search) ||
-          tool.description?.toLowerCase().includes(search) ||
-          tool.source_name?.toLowerCase().includes(search)
+        (tool) => searchRank(tool, query, this._serverNameFor(tool)) !== null
       );
     }
 
@@ -1032,14 +1110,16 @@ export class ToolsView extends LitElement {
       );
     }
     if (query) {
-      const search = query.toLowerCase();
       tools = tools.filter(
         (tool) =>
-          tool.name.toLowerCase().includes(search) ||
-          tool.description?.toLowerCase().includes(search) ||
-          (tool.adapters || []).some((adapter) =>
-            adapter.toLowerCase().includes(search)
-          )
+          searchRank(
+            tool,
+            query,
+            (tool.adapters || [])
+              // Wire ids (claude-code) and labels (Claude Code) both match.
+              .map((adapter) => `${adapter} ${nativeAdapterGroupName(adapter)}`)
+              .join(' ')
+          ) !== null
       );
     }
 
@@ -1573,6 +1653,12 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
 
   // ─── MCP Server handlers ────────────────────────────
 
+  /** A search or any native filter is set. */
+  private _nativeFiltersActive(): boolean {
+    const { query, agents, rules } = this.nativeFilters;
+    return Boolean(query?.trim() || agents.length || rules.length);
+  }
+
   /** A search or any MCP filter is set. */
   private _mcpFiltersActive(): boolean {
     const { query, statuses, servers, rules, workflows } = this.filters;
@@ -1742,6 +1828,29 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
     }
   }
 
+  /** Remove several servers (unreachable imports) with one reload. */
+  private async _handleDeleteMCPServers(serverIds: string[]) {
+    const failed: string[] = [];
+    for (const id of serverIds) {
+      try {
+        await deleteMCPServer(id);
+      } catch {
+        failed.push(
+          this.mcpServers.find((server) => server.id === id)?.name || id
+        );
+      }
+    }
+    if (failed.length) {
+      this.error = `Could not remove ${failed.join(', ')}. Try again, or remove them one by one.`;
+    } else {
+      showToast(
+        `Removed ${serverIds.length} ${serverIds.length === 1 ? 'server' : 'servers'}.`,
+        'success'
+      );
+    }
+    await this.loadData();
+  }
+
   private async _handleDeleteMCPServer(serverId: string) {
     try {
       await deleteMCPServer(serverId);
@@ -1902,6 +2011,29 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
 
   // ─── Render helpers ──────────────────────────────────
 
+  /** "/" puts the cursor in the search box, unless the user is typing. */
+  private _onSlashKey = (e: KeyboardEvent): void => {
+    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+    const target = e.composedPath()[0] as HTMLElement | undefined;
+    if (
+      target &&
+      (target.isContentEditable ||
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+    ) {
+      return;
+    }
+    const toolbar = this.renderRoot.querySelector(
+      this.activeTab === 'native'
+        ? '.native-toolbar list-toolbar'
+        : '.toolbar-wrap:not(.native-toolbar) list-toolbar'
+    );
+    const input = toolbar?.shadowRoot?.querySelector('sl-input') as
+      HTMLElement | null | undefined;
+    if (!input) return;
+    e.preventDefault();
+    input.focus();
+  };
+
   private _cancelFilterSearch(): void {
     if (this.filterSearchTimer !== null)
       window.clearTimeout(this.filterSearchTimer);
@@ -1924,6 +2056,18 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
       agents: params.getAll('native_agent'),
       rules: params.getAll('native_rule'),
     };
+    const sort = params.get('mcp_sort');
+    this.layout = {
+      sort: isToolSort(sort) ? sort : 'rules',
+      open: params.getAll('mcp_open'),
+      closed: params.getAll('mcp_closed'),
+    };
+    const nativeSort = params.get('native_sort');
+    this.nativeLayout = {
+      sort: isToolSort(nativeSort) ? nativeSort : 'rules',
+      open: params.getAll('native_open'),
+      closed: params.getAll('native_closed'),
+    };
   }
 
   private _syncFilterLocation(): void {
@@ -1936,7 +2080,154 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
       native_q: this.nativeFilters.query,
       native_agent: this.nativeFilters.agents,
       native_rule: this.nativeFilters.rules,
+      // The default sort stays out of the URL so plain links stay plain.
+      mcp_sort: this.layout.sort === 'rules' ? null : this.layout.sort,
+      mcp_open: this.layout.open,
+      mcp_closed: this.layout.closed,
+      native_sort:
+        this.nativeLayout.sort === 'rules' ? null : this.nativeLayout.sort,
+      native_open: this.nativeLayout.open,
+      native_closed: this.nativeLayout.closed,
     });
+  }
+
+  private _setLayout(family: 'mcp' | 'native', patch: Partial<ToolsLayout>) {
+    if (family === 'mcp') this.layout = { ...this.layout, ...patch };
+    else this.nativeLayout = { ...this.nativeLayout, ...patch };
+    this._syncFilterLocation();
+  }
+
+  private _onSectionsChange(
+    family: 'mcp' | 'native',
+    e: CustomEvent<ToolSectionsState>
+  ) {
+    this._setLayout(family, { open: e.detail.open, closed: e.detail.closed });
+  }
+
+  private _renderSortSelect(family: 'mcp' | 'native') {
+    const layout = family === 'mcp' ? this.layout : this.nativeLayout;
+    return html`<sl-select
+      class="sort-select"
+      label="Sort tools"
+      .value=${layout.sort}
+      @sl-change=${(e: Event) => {
+        const value = selectValue(e);
+        this._setLayout(family, { sort: isToolSort(value) ? value : 'rules' });
+      }}
+    >
+      ${TOOL_SORTS.map(
+        (sort) => html`<sl-option value=${sort.value}>${sort.label}</sl-option>`
+      )}
+    </sl-select>`;
+  }
+
+  /**
+   * What narrows the list now, one removable chip each, with "Clear all".
+   * The selects say the same thing, but they sit behind "Filters" on a
+   * phone and do not show a search at all.
+   */
+  private _renderFilterChips(
+    chips: Array<{ label: string; remove: () => void }>,
+    clearAll: () => void
+  ) {
+    if (chips.length === 0) return nothing;
+    return html`<div
+      class="filter-chips"
+      role="group"
+      aria-label="Active filters"
+      data-testid="filter-chips"
+    >
+      ${chips.map(
+        (chip) =>
+          html`<sl-tag
+            size="small"
+            removable
+            data-testid="filter-chip"
+            @sl-remove=${chip.remove}
+            >${chip.label}</sl-tag
+          >`
+      )}
+      <sl-button
+        size="small"
+        variant="text"
+        data-testid="clear-all-filters"
+        @click=${clearAll}
+        >Clear all</sl-button
+      >
+    </div>`;
+  }
+
+  private _mcpFilterChips() {
+    const { query, statuses, servers, rules, workflows } = this.filters;
+    const serverName = (id: string) =>
+      id === 'preloop'
+        ? 'Built-in'
+        : this.mcpServers.find((server) => server.id === id)?.name || id;
+    const workflowName = (id: string) =>
+      this.approvalPolicies.find((policy) => policy.id === id)?.name || id;
+    const without = (list: string[], value: string) =>
+      list.filter((item) => item !== value);
+    return [
+      ...(query
+        ? [
+            {
+              label: `Search: "${query}"`,
+              remove: () => {
+                this._cancelFilterSearch();
+                this._setFilterValues({ query: '' });
+              },
+            },
+          ]
+        : []),
+      ...statuses.map((value) => ({
+        label: `Status: ${STATUS_LABELS[value] || value}`,
+        remove: () =>
+          this._setFilterValues({ statuses: without(statuses, value) }),
+      })),
+      ...servers.map((value) => ({
+        label: `Server: ${serverName(value)}`,
+        remove: () =>
+          this._setFilterValues({ servers: without(servers, value) }),
+      })),
+      ...rules.map((value) => ({
+        label: `Rules: ${RULE_LABELS[value] || value}`,
+        remove: () => this._setFilterValues({ rules: without(rules, value) }),
+      })),
+      ...workflows.map((value) => ({
+        label: `Workflow: ${workflowName(value)}`,
+        remove: () =>
+          this._setFilterValues({ workflows: without(workflows, value) }),
+      })),
+    ];
+  }
+
+  private _nativeFilterChips() {
+    const { query, agents, rules } = this.nativeFilters;
+    const without = (list: string[], value: string) =>
+      list.filter((item) => item !== value);
+    return [
+      ...(query
+        ? [
+            {
+              label: `Search: "${query}"`,
+              remove: () => {
+                this._cancelFilterSearch();
+                this._setNativeFilterValues({ query: '' });
+              },
+            },
+          ]
+        : []),
+      ...agents.map((value) => ({
+        label: `Agent: ${nativeAdapterGroupName(value)}`,
+        remove: () =>
+          this._setNativeFilterValues({ agents: without(agents, value) }),
+      })),
+      ...rules.map((value) => ({
+        label: `Rules: ${RULE_LABELS[value] || value}`,
+        remove: () =>
+          this._setNativeFilterValues({ rules: without(rules, value) }),
+      })),
+    ];
   }
 
   private _onFilterPopState = (): void => {
@@ -2347,7 +2638,7 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
           onClick: () => this._clearFilters(),
         })}
         <span class="strip-sep" aria-hidden="true">·</span>
-        ${this._renderStripCount(stats.enabled, 'enabled', {
+        ${this._renderStripCount(stats.enabled, `of ${stats.total} enabled`, {
           active: status === 'enabled',
           onClick: () => this._toggleSingleFilter('statuses', 'enabled'),
         })}
@@ -2491,7 +2782,7 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
               .value=${this.filters.servers[0] || ''}
               @sl-change=${this._handleServerFilterChange}
             >
-              <sl-option value="preloop">Preloop</sl-option>
+              <sl-option value="preloop">Built-in</sl-option>
               ${this.mcpServers.map(
                 (server) =>
                   html`<sl-option value=${server.id}>${server.name}</sl-option>`
@@ -2522,12 +2813,16 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
                   html`<sl-option value=${policy.id}>${policy.name}</sl-option>`
               )}
             </sl-select>
+            ${this._renderSortSelect('mcp')}
           </div>
           ${this._renderWorkflowsMenu()}
           <span slot="count"
             >${this._resultsLabel(filtered.length, total)}</span
           >
         </list-toolbar>
+        ${this._renderFilterChips(this._mcpFilterChips(), () =>
+          this._clearFilters()
+        )}
       </div>
     `;
   }
@@ -2535,8 +2830,22 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
   private _renderMcpEditor() {
     return html`
       <tools-editor-component
-        .pageSize=${10}
+        .pageSize=${
+          this.mcpServers.length > SERVER_PAGE_THRESHOLD
+            ? SERVER_PAGE_THRESHOLD
+            : 0
+        }
         ?filtered=${this._mcpFiltersActive()}
+        .query=${this.filters.query}
+        .sort=${this.layout.sort}
+        .openSections=${this.layout.open}
+        .closedSections=${this.layout.closed}
+        .agents=${this.importAgents}
+        @sections-change=${(e: CustomEvent<ToolSectionsState>) =>
+          this._onSectionsChange('mcp', e)}
+        @clear-filters=${() => this._clearFilters()}
+        @delete-servers=${(e: CustomEvent<string[]>) =>
+          this._handleDeleteMCPServers(e.detail)}
         ?inert=${this.toolsContextLoading || this.toolsSchemasLoading}
         @toggle-expand=${() => this.loadToolSchemas()}
         family="mcp"
@@ -2686,10 +2995,14 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
             <sl-option value="allowed">Allowed</sl-option>
             <sl-option value="blocked">Blocked</sl-option>
           </sl-select>
+          ${this._renderSortSelect('native')}
           <span slot="count"
             >${this._resultsLabel(filtered.length, total)}</span
           >
         </list-toolbar>
+        ${this._renderFilterChips(this._nativeFilterChips(), () =>
+          this._clearNativeFilters()
+        )}
       </div>
     `;
   }
@@ -2697,7 +3010,15 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
   private _renderNativeEditor() {
     return html`
       <tools-editor-component
-        .pageSize=${10}
+        ?filtered=${this._nativeFiltersActive()}
+        .query=${this.nativeFilters.query}
+        .sort=${this.nativeLayout.sort}
+        .openSections=${this.nativeLayout.open}
+        .closedSections=${this.nativeLayout.closed}
+        .toolStats=${Object.fromEntries(this._getToolStatsMap())}
+        @sections-change=${(e: CustomEvent<ToolSectionsState>) =>
+          this._onSectionsChange('native', e)}
+        @clear-filters=${() => this._clearNativeFilters()}
         ?inert=${this.toolsContextLoading || this.toolsSchemasLoading}
         @toggle-expand=${() => this.loadToolSchemas()}
         family="native"

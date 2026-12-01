@@ -1,3 +1,8 @@
+import {
+  listChatConnections,
+  listSlackChannels,
+  type ChatConnection,
+} from '../services/chat-api';
 import { LitElement, html, css, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -34,6 +39,11 @@ export interface ApprovalWorkflow {
   approval_type: string;
   channel?: string;
   user?: string;
+  channel_configs?: {
+    slack?: { url?: string; webhook_url?: string };
+    slack_bot?: { connection_id: string; channel_id?: string; dms: boolean };
+    [key: string]: unknown;
+  };
   approval_config?: {
     webhook_url?: string;
   };
@@ -121,6 +131,13 @@ export class ApprovalWorkflowDialog extends LitElement {
   @state() private _channel = '';
 
   // Webhook fields
+  @state() private _slackConnections: ChatConnection[] = [];
+  @state() private _slackId = '';
+  @state() private _slackChannels: { id: string; name: string }[] = [];
+  @state() private _channelCursor = '';
+  @state() private _channelError = '';
+  @state() private _slackChannel = '';
+  @state() private _slackDms = true;
   @state() private _webhookUrl = '';
   @state() private _slackTesting = false;
   @state() private _slackTestResult: { ok: boolean; message: string } | null =
@@ -265,11 +282,6 @@ export class ApprovalWorkflowDialog extends LitElement {
     `,
   ];
 
-  connectedCallback() {
-    super.connectedCallback();
-    this._loadData();
-  }
-
   willUpdate(changedProperties: PropertyValues<this>) {
     if (changedProperties.has('policy')) {
       this._populateForm();
@@ -282,6 +294,15 @@ export class ApprovalWorkflowDialog extends LitElement {
 
   private async _loadData() {
     try {
+      void listChatConnections()
+        .then((data) => {
+          this._slackConnections = data.connections.filter(
+            (item) => item.provider === 'slack' && item.enabled
+          );
+        })
+        .catch(() => {
+          this._slackConnections = [];
+        });
       const capabilities = await getConfigurationCapabilities().catch(() => ({
         advanced_approvals: false,
       }));
@@ -329,7 +350,16 @@ export class ApprovalWorkflowDialog extends LitElement {
       // — otherwise the type field appears blank in the editor.
       const rawType = this.policy.approval_type || 'standard';
       const policyType = rawType === 'manual' ? 'standard' : rawType;
-      this._approvalType = policyType;
+      const destination = this.policy.channel_configs?.slack_bot;
+      const slackWebhook = this.policy.channel_configs?.slack;
+      this._approvalType = destination
+        ? 'slack_bot'
+        : slackWebhook?.url || slackWebhook?.webhook_url
+          ? 'slack'
+          : policyType;
+      this._slackId = destination?.connection_id || '';
+      this._slackChannel = destination?.channel_id || '';
+      this._slackDms = destination?.dms ?? true;
       this._timeoutSeconds = this.policy.timeout_seconds || 300;
       this._isDefault = this.policy.is_default || false;
       this._asyncApprovalEnabled = this.policy?.async_approval_enabled ?? false;
@@ -348,7 +378,11 @@ export class ApprovalWorkflowDialog extends LitElement {
 
       // Slack/Mattermost/Webhook
       this._channel = this.policy.channel || '';
-      this._webhookUrl = this.policy.approval_config?.webhook_url || '';
+      this._webhookUrl =
+        slackWebhook?.url ||
+        slackWebhook?.webhook_url ||
+        this.policy.approval_config?.webhook_url ||
+        '';
     } else {
       this._resetForm();
     }
@@ -358,6 +392,8 @@ export class ApprovalWorkflowDialog extends LitElement {
     this._name = '';
     this._description = '';
     this._approvalType = 'standard';
+    this._slackId = this._slackChannel = '';
+    this._slackDms = true;
     this._timeoutSeconds = 300;
     this._isDefault = false;
     this._asyncApprovalEnabled = false;
@@ -385,6 +421,17 @@ export class ApprovalWorkflowDialog extends LitElement {
 
     switch (this._approvalType) {
       case 'standard':
+      case 'slack_bot':
+        if (
+          this._approvalType === 'slack_bot' &&
+          (!this._slackConnections.some(
+            (c) => c.id === this._selectedSlackId()
+          ) ||
+            (this._slackChannel &&
+              !/^[CG][A-Z0-9]{2,30}$/.test(this._slackChannel)) ||
+            (!this._slackChannel && !this._slackDms))
+        )
+          return false;
         // In EE mode, approvers are required; in OSS (single-user) they are not
         if (this._hasAdvancedApprovals()) {
           return (
@@ -419,14 +466,33 @@ export class ApprovalWorkflowDialog extends LitElement {
       const policyData: any = {
         name: this._name.trim(),
         description: this._description.trim() || null,
-        approval_type: this._approvalType,
+        approval_type:
+          this._approvalType === 'slack_bot' ? 'standard' : this._approvalType,
         timeout_seconds: this._timeoutSeconds,
         is_default: this._isDefault,
         async_approval_enabled: this._asyncApprovalEnabled,
       };
 
+      const channels = { ...this.policy?.channel_configs };
+      if (this._approvalType === 'slack_bot') {
+        delete channels.slack;
+        channels.slack_bot = {
+          connection_id: this._selectedSlackId(),
+          channel_id: this._slackChannel,
+          dms: this._slackDms,
+        };
+        policyData.channel_configs = channels;
+        if (this.policy?.approval_config?.webhook_url) {
+          policyData.approval_config = { ...this.policy.approval_config };
+          delete policyData.approval_config.webhook_url;
+        }
+      } else if (channels.slack_bot) {
+        delete channels.slack_bot;
+        policyData.channel_configs = channels;
+      }
       // Type-specific fields
       switch (this._approvalType) {
+        case 'slack_bot':
         case 'standard':
           // Only send multi-user approval fields in EE mode
           if (this._hasAdvancedApprovals()) {
@@ -450,6 +516,16 @@ export class ApprovalWorkflowDialog extends LitElement {
           break;
 
         case 'slack':
+          if (channels.slack) {
+            const field = channels.slack.url ? 'url' : 'webhook_url';
+            policyData.channel_configs = {
+              ...channels,
+              slack: { ...channels.slack, [field]: this._webhookUrl.trim() },
+            };
+            policyData.channel = this._channel.trim();
+            break;
+          }
+        // Legacy workflows store their webhook in approval_config.
         case 'mattermost':
         case 'teams':
           policyData.approval_config = {
@@ -501,8 +577,77 @@ export class ApprovalWorkflowDialog extends LitElement {
     await this._loadAIModels();
   }
 
+  private async _listSlackChannels(more = false) {
+    const id = this._selectedSlackId();
+    this._channelError = '';
+    if (!more) {
+      this._slackChannels = [];
+      this._channelCursor = '';
+    }
+    try {
+      const result = await listSlackChannels(id, this._channelCursor);
+      if (id !== this._selectedSlackId()) return;
+      this._slackChannels = [...this._slackChannels, ...result.channels];
+      this._channelCursor = result.next_cursor;
+    } catch (error) {
+      this._channelError =
+        error instanceof Error ? error.message : 'Enter a channel ID below.';
+    }
+  }
+
+  private _selectedSlackId(): string {
+    return this._slackId || this._slackConnections[0]?.id || '';
+  }
+
   private _renderTypeSpecificFields() {
     switch (this._approvalType) {
+      case 'slack_bot':
+        return html`<sl-select
+            label="Slack workspace"
+            .value=${this._selectedSlackId()}
+            @sl-change=${(e: Event) => {
+              this._slackId = (e.target as HTMLSelectElement).value;
+              this._slackChannel = '';
+              void this._listSlackChannels();
+            }}
+          >
+            ${this._slackConnections.map((c) => html`<sl-option value=${c.id}>${c.name}</sl-option>`)}
+          </sl-select>
+          <sl-select
+            label="Slack channel"
+            .value=${this._slackChannel || 'none'}
+            @sl-show=${() => {
+              if (!this._slackChannels.length) void this._listSlackChannels();
+            }}
+            @sl-change=${(e: Event) => {
+              const v = (e.target as HTMLSelectElement).value;
+              this._slackChannel = v === 'none' ? '' : v;
+            }}
+          >
+            <sl-option value="none">No channel</sl-option>
+            ${this._slackChannel && !this._slackChannels.some((c) => c.id === this._slackChannel) ? html`<sl-option value=${this._slackChannel}>${this._slackChannel}</sl-option>` : ''}
+            ${this._slackChannels.map((c) => html`<sl-option value=${c.id}>#${c.name}</sl-option>`)}
+          </sl-select>
+          ${this._channelCursor ? html`<sl-button @click=${() => this._listSlackChannels(true)}>Load more channels</sl-button>` : ''}
+          ${this._channelError ? html`<p role="status">${this._channelError}</p>` : ''}
+          <details>
+            <summary>Enter channel ID</summary>
+            <sl-input
+              label="Slack channel ID"
+              help-text="Invite the app to the channel. Copy the ID from the bottom of its About tab. Everyone in the channel can read the approval."
+              .value=${this._slackChannel}
+              @sl-input=${(e: Event) => (this._slackChannel = (e.target as HTMLInputElement).value.trim())}
+            ></sl-input>
+          </details>
+          <label
+            ><input
+              type="checkbox"
+              .checked=${this._slackDms}
+              @change=${(e: Event) => (this._slackDms = (e.target as HTMLInputElement).checked)}
+            />
+            Send to approvers’ DMs</label
+          >
+          ${this._renderStandardFields()}`;
       case 'standard':
         return this._renderStandardFields();
       case 'ai_driven':
@@ -718,17 +863,29 @@ DENY if:
     return html`
       <ol class="slack-steps" data-testid="slack-steps">
         <li>
-          Open
           <a
-            href="https://api.slack.com/messaging/webhooks"
+            href=${
+              'https://api.slack.com/apps?new_app=1&manifest_json=' +
+              encodeURIComponent(
+                JSON.stringify({
+                  display_information: { name: 'Preloop approval notices' },
+                  oauth_config: { scopes: { bot: ['incoming-webhook'] } },
+                  settings: {
+                    incoming_webhooks: { incoming_webhooks_enabled: true },
+                  },
+                })
+              )
+            }
             target="_blank"
             rel="noopener"
-            >Slack's incoming webhooks page</a
+            >Create the Slack app from the incoming-webhook manifest</a
           >
-          and click <strong>Create New App</strong>, then pick your workspace.
+          and choose your workspace.
         </li>
         <li>
-          In the app, open <strong>Incoming Webhooks</strong> and turn on
+          If creating it manually, choose <strong>Pick features</strong> and add
+          the <code>incoming-webhook</code> scope under OAuth &amp; Permissions.
+          Open <strong>Incoming Webhooks</strong> and turn on
           <strong>Activate Incoming Webhooks</strong>.
         </li>
         <li>
@@ -757,7 +914,16 @@ DENY if:
     this._slackTesting = true;
     this._slackTestResult = null;
     try {
-      this._slackTestResult = await sendSlackTestMessage(this._webhookUrl);
+      this._slackTestResult = await sendSlackTestMessage(
+        this._webhookUrl === '••••••••' && this.policy
+          ? { workflow_id: this.policy.id }
+          : { webhook_url: this._webhookUrl }
+      );
+    } catch {
+      this._slackTestResult = {
+        ok: false,
+        message: 'Could not reach Preloop. Try again.',
+      };
     } finally {
       this._slackTesting = false;
     }
@@ -783,7 +949,8 @@ DENY if:
           <label class="form-label required">Incoming Webhook URL</label>
           <sl-input
             aria-label="Webhook URL"
-            type="url"
+            type=${this._approvalType === 'slack' ? 'password' : 'url'}
+            autocomplete="off"
             .value=${this._webhookUrl}
             @sl-input=${(e: any) => (this._webhookUrl = e.target.value)}
             placeholder=${
@@ -795,8 +962,11 @@ DENY if:
             }
           ></sl-input>
           <small style="color: var(--console-meta-color);">
-            Approval requests will be posted to this ${typeName} incoming
-            webhook.
+            ${
+              this._webhookUrl === '••••••••'
+                ? 'Saved webhook. Paste a new URL to replace it.'
+                : `Approval requests will be posted to this ${typeName} incoming webhook.`
+            }
           </small>
           ${
             this._approvalType === 'slack'
@@ -915,7 +1085,10 @@ DENY if:
               @sl-change=${(e: any) => (this._approvalType = e.target.value)}
             >
               <sl-option value="standard">Standard Human Approval</sl-option>
-              <sl-option value="slack">Slack</sl-option>
+              ${this._slackConnections.length || this._approvalType === 'slack_bot' ? html`<sl-option value="slack_bot">Slack: approve from the message</sl-option>` : ''}
+              <sl-option value="slack"
+                >Other / webhook · Slack incoming webhook</sl-option
+              >
               <sl-option value="mattermost">Mattermost</sl-option>
               <sl-option value="teams">Teams Workflows</sl-option>
               <sl-option value="webhook">Webhook</sl-option>
@@ -929,6 +1102,7 @@ DENY if:
                   : ''
               }
             </sl-select>
+            ${this._slackConnections.length ? html`<small>Connected Slack messages have buttons and live status. An incoming webhook sends a review link.</small>` : ''}
           </div>
 
           <div class="form-field">

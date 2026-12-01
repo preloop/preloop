@@ -2213,10 +2213,13 @@ describe('FlowExecutionView', () => {
       const element = await load('exec-1');
       const actions = element.shadowRoot!.querySelector(
         '.header-actions resource-actions'
-      ) as HTMLElement & { actions: Array<{ id: string }> };
+      ) as HTMLElement & { actions: Array<{ id: string; label: string }> };
 
-      // exec-1 succeeded and has no session, so only the flow link is left.
-      expect(actions.actions.map((action) => action.id)).to.eql(['view-flow']);
+      expect(actions.actions.map((action) => action.id)).to.eql([
+        'retry',
+        'view-flow',
+      ]);
+      expect(actions.actions[0].label).to.equal('Run again');
     });
   });
 

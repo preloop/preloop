@@ -29,7 +29,9 @@ REDACTIONS = (
     (re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}"), "sk-ant-<redacted>"),
     (re.compile(r"plr1\.[A-Za-z0-9_-]{16,}"), "plr1.<resume token>"),
 )
-DEFAULT_DECISION = r"Apply (managed Preloop onboarding for|to \d+ agents?)"
+DEFAULT_DECISION = (
+    r"(?:Apply (?:managed Preloop onboarding for|to \d+ agents?)|Set up \d+ agents?\?)"
+)
 DEFAULT_PROBE = (
     r"probe passed|test request through the gateway|Gateway validation: passed"
 )

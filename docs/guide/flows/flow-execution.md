@@ -578,12 +578,11 @@ Process the payment somehow and update the system.
 
 ## Retrying Executions
 
-Failed or stopped executions can be retried directly.
+You can run a finished execution again from the executions list or the run page.
 
 **From the UI:**
 
-1. Open the execution details page
-2. Click **Retry**
+Choose **Run again** after a success or **Retry run** after another finished status.
 
 **From the API:**
 
@@ -594,11 +593,19 @@ curl -X POST 'https://<your-preloop-host>/api/v1/flows/executions/{execution_id}
 
 **How it works:**
 
-- Retry is available for executions in `FAILED` or `STOPPED` status (plus the legacy `TIMEOUT` and `CANCELLED` statuses from older versions)
-- The retry creates a **new** execution reusing the original trigger event data: the original execution is untouched
-- The new execution is linked to the original via `retry_of_execution_id`, so you can trace retry chains
-
-There is no automatic retry, you decide when a failure is worth re-running.
+- The new execution uses the same trigger and may post another review or comment.
+  From the CLI, use `preloop flow retry <execution-id>`.
+- Each retry creates a new execution linked by `retry_of_execution_id` and
+  records the requester in the audit log. Duplicate webhook deliveries can still
+  be skipped. The flow page shows recent same-commit skips and links to the run
+  that already covers the commit.
+- At the account's running limit, the new execution stays queued until a slot
+  opens. Account and flow spend limits also apply.
+- For a controller-owned review or CI continuation, open the publishing run's
+  follow-up preview. For a conversation continuation, send the request again in
+  the conversation. To repeat a paused run that continued with an approval or
+  child results, retry the original run from the start. Read-only reviews
+  require their configured tracker event or restricted CI identity.
 
 ---
 

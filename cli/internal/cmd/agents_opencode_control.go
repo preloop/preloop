@@ -222,6 +222,7 @@ func installOpenCodeApprovalPlugin(agent AgentConfig, baseURL, token string, out
 		// --approvals without a prior enrollment write (or after the user
 		// deleted the block): rebuild the shared control block from scratch.
 		control = buildManagedAgentControlConfig(agent, baseURL, token, nil, nil, nil)
+		control["remote_control_enabled"] = false
 	} else {
 		control = cloneStringMap(control)
 		// Always refresh the transport fields so a rotated durable credential

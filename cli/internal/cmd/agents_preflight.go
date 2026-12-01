@@ -106,7 +106,9 @@ func defaultCodexKeychainPresenceProbe() bool {
 //	Cursor,        config presence only; their auth lives server-side and is
 //	Claude Desktop not locally inspectable           → unknown
 //	anything else                                    → unknown
-func detectAgentAuthState(agent AgentConfig) (agentAuthState, string) {
+var detectAgentAuthState = readAgentAuthState
+
+func readAgentAuthState(agent AgentConfig) (agentAuthState, string) {
 	switch strings.ToLower(strings.TrimSpace(agent.Name)) {
 	case "claude code":
 		return detectClaudeCodeAuthState()

@@ -349,6 +349,7 @@ def list_mcp_server_catalog(
 
     Args:
         current_user: The signed-in user.
+        db: Database session for the permission check.
 
     Returns:
         Catalog entries with URL, transport, auth type, suggested prefix and

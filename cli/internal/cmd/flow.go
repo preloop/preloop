@@ -101,12 +101,41 @@ Examples:
 }
 
 func init() {
-	flowCmd.AddCommand(flowTriggerCmd)
+	flowCmd.AddCommand(flowTriggerCmd, newFlowRetryCmd())
 	flowTriggerCmd.Flags().String("payload", "", "JSON trigger payload, or - to read stdin")
 	flowTriggerCmd.Flags().Bool("wait", false, "stream logs until the execution finishes (default on when stdin is not a TTY)")
 	flowTriggerCmd.Flags().String("runner", "", "pin the execution to a self-hosted runner id, name, or label")
 	flowTriggerCmd.Flags().Duration("timeout", defaultFlowWaitTimeout, "how long --wait will poll before exiting")
 	flowTriggerCmd.Flags().Bool("stop-on-interrupt", false, "stop the execution when --wait is interrupted by SIGINT or SIGTERM (default on when stdin is not a TTY)")
+}
+
+func newFlowRetryCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "retry <execution-id>",
+		Short: "Run a finished flow execution again",
+		Long:  "Run a finished execution again on the same trigger. The flow may post its results again.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			if !uuidPattern.MatchString(id) {
+				return errors.New("execution id must be a UUID")
+			}
+			client, err := api.NewClient(FlagToken, FlagURL)
+			if err != nil {
+				return err
+			}
+			var result flowTriggerResult
+			if err := client.Post(flowsPath+"/executions/"+id+"/retry", nil, &result); err != nil {
+				return fmt.Errorf("failed to retry execution: %w", err)
+			}
+			if result.ID == "" {
+				return errors.New("retry response did not include an execution id")
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Retried execution %s (execution %s, status %s)\n",
+				id, result.ID, result.Status)
+			return nil
+		},
+	}
 }
 
 func runFlowTrigger(cmd *cobra.Command, args []string) error {

@@ -638,6 +638,7 @@ func verifyManualEnv(env map[string]string, getenv func(string) string, tokenSHA
 // represented by its SHA-256 only. It is stored under ~/.preloop when that
 // is writable and is always printable as a token.
 type manualResumeState struct {
+	Level              string    `json:"level,omitempty"`
 	Version            int       `json:"v"`
 	AgentName          string    `json:"agent"`
 	DisplayName        string    `json:"name,omitempty"`

@@ -71,6 +71,10 @@ func newEnrollmentUI(output io.Writer, opts managedEnrollmentOptions, displayNam
 		emit:     opts.stepSink,
 		receipts: opts.receiptSink,
 	}
+	if opts.Level != "" && !ui.explain {
+		ui.detail = io.Discard
+		return ui
+	}
 	if ui.explain {
 		ui.detail = output
 		return ui
@@ -161,6 +165,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		manualDecision.BundleDir = resolveManualBundleDir(agent, subOpts, manualDecision.Report, input, output)
 	} else if !opts.NoAgentControl {
 		if err := preflightClaudeAgentControlNode(agent); err != nil {
+			if opts.Level != "" {
+				fmt.Fprintln(output, "Console prompts need Node.js 20+. Continuing with the other settings.")
+			}
 			opts.NoAgentControl = true
 			subOpts.NoAgentControl = true
 			state.controlUnavailable = err.Error()
@@ -176,6 +183,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		// configuration back instead of issuing another key.
 		if detail, detailErr := getManagedAgentDetail(client, rollback.priorAgent.ID); detailErr == nil {
 			if waiting := latestPendingEnrollment(detail); waiting != nil {
+				if opts.Level != "" {
+					return fmt.Errorf("finish the waiting setup with %s", manualResumeCommand(agent.Name))
+				}
 				fmt.Fprintf(output, "A manual setup for %s is waiting for the local change; checking it now.\n", resolveAgentDisplayName(agent)) //nolint:errcheck
 				return resumeManualEnrollment(client, &manualResumeState{
 					Version:            1,
@@ -280,14 +290,16 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		agent,
 		baseURL,
 		credentialResp.Token,
-		opts.NoModelRouting,
+		opts,
 	)
 	if err != nil {
 		return err
 	}
-	plan, err = maybeRemoveStaleOpenClawPluginEntries(plan, agent, subOpts, input, detail)
-	if err != nil {
-		return err
+	if !opts.NoAgentControl {
+		plan, err = maybeRemoveStaleOpenClawPluginEntries(plan, agent, subOpts, input, detail)
+		if err != nil {
+			return err
+		}
 	}
 	if managedGatewayEnabled {
 		upstream := plannedUpstream
@@ -409,7 +421,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	// From here local files change (the Agent Control file first). Undoing a
 	// failed onboarding also restores them: a configuration pointing at a
 	// key that was removed is worse than the one the user started with.
-	rollback.restoreLocal = snapshotLocalFilesForRollback(agent)
+	rollback.restoreLocal = snapshotLocalFilesForRollback(agent, opts)
 	// The Agent Control file is written together with an ownership record
 	// under ~/.preloop, so it is deferred when either cannot be written.
 	plan.ControlFileDeferred = manualDecision.Manual &&
@@ -442,40 +454,56 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			oauthSource = plannedUpstream.CredentialSource
 		}
 		return runManualApplyEnrollment(&manualEnrollmentInputs{
-			Client:         client,
-			Agent:          agent,
-			Opts:           opts,
-			Input:          input,
-			Output:         output,
-			BaseURL:        baseURL,
-			Plan:           plan,
-			Credential:     credentialResp,
-			ManagedAgent:   managedAgent,
-			RuntimeSession: runtimeSession,
-			Decision:       manualDecision,
-			Rollback:       rollback,
-			OriginalBytes:  originalBytes,
-			ConfigExisted:  configExisted,
-			PinFamilies:    pinModelFamilies,
-			OAuthSource:    oauthSource,
-			Step:           ui.step,
-			Detail:         detail,
+			ImportedServers: serverSync.Added,
+			Client:          client,
+			Agent:           agent,
+			Opts:            opts,
+			Input:           input,
+			Output:          output,
+			BaseURL:         baseURL,
+			Plan:            plan,
+			Credential:      credentialResp,
+			ManagedAgent:    managedAgent,
+			RuntimeSession:  runtimeSession,
+			Decision:        manualDecision,
+			Rollback:        rollback,
+			OriginalBytes:   originalBytes,
+			ConfigExisted:   configExisted,
+			PinFamilies:     pinModelFamilies,
+			OAuthSource:     oauthSource,
+			Step:            ui.step,
+			Detail:          detail,
 		})
 	}
 	backupState, err := createLocalEnrollmentBackup(agent, configExisted, originalBytes, plan)
 	if err != nil {
 		return err
 	}
+	recordSetupLevel(backupState, opts, serverSync.Added)
 	backupState.PinModelFamilies = pinModelFamilies
-	backupState.ModelRoutingDisabled = opts.NoModelRouting
 	if plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType && plannedUpstream.CredentialSource != "" && backupState.ClaudeOAuthCredentialSource == "" {
 		backupState.ClaudeOAuthCredentialSource = plannedUpstream.CredentialSource
 	}
-	if err := writeAgentConfigDocument(agent, plan.ManagedDocument); err != nil {
-		return err
+	if opts.Level != "" && isClaudeCodeAgent(agent) {
+		if err := backupClaudeMCPEntry(agent, backupState); err != nil {
+			return err
+		}
 	}
-	if err := syncClaudeCodeManagedMCPServer(agent, baseURL, credentialResp.Token); err != nil {
-		return err
+	if !(opts.Level == "tools" && isClaudeCodeAgent(agent) && !isClaudeCodeUserMCPConfig(agent)) {
+		if err := writeAgentConfigDocument(agent, plan.ManagedDocument); err != nil {
+			return err
+		}
+	}
+	if isClaudeCodeAgent(agent) {
+		if opts.Level != "" {
+			if !isClaudeCodeUserMCPConfig(agent) {
+				if err := updateClaudeUserMCPRegistration(agent, baseURL, credentialResp.Token); err != nil {
+					return err
+				}
+			}
+		} else if err := syncClaudeCodeManagedMCPServer(agent, baseURL, credentialResp.Token); err != nil {
+			return err
+		}
 	}
 	if !opts.NoModelRouting {
 		if err := ensureClaudeAPIKeyPreApproved(agent, credentialResp.Token, detail); err != nil {
@@ -485,7 +513,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		}
 	}
 	var launcherSkipped *managedLauncherSkippedError
-	if !opts.NoModelRouting || isCodexCLIAgent(agent) {
+	if !opts.NoModelRouting {
 		if err := syncManagedAgentRuntimeArtifacts(agent, baseURL, credentialResp.Token); err != nil {
 			if !errors.As(err, &launcherSkipped) {
 				return err
@@ -526,7 +554,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			backupState.ClaudeDesktopModelRoutePath = routeResult.Path
 		}
 	}
-	if !opts.Approvals {
+	if !opts.Approvals && (opts.Level != "tools" || opts.RemoveApprovals) {
 		if err := removeNativeApprovalGates(agent); err != nil {
 			return err
 		}
@@ -582,9 +610,15 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	pluginInstallResult := map[string]interface{}{}
 	if !opts.NoAgentControl {
 		pluginInstallResult = agentControlRuntimePluginInstaller(agent, detail)
+		if opts.Level != "" && supportsAgentControlChannel(agent) && pluginInstallResult["control_plugin_verified"] != true && pluginInstallResult["control_plugin_installed"] != true {
+			return fmt.Errorf("could not enable prompts from the console for %s: %s", agent.Name, agentControlPluginStatus(pluginInstallResult))
+		}
 		maybeEnableCodexSidecarOnOnboard(agent, opts, pluginInstallResult, detail)
 	}
 	gatewayRestartResult := restartHermesGatewayAfterReconfig(agent, detail)
+	if opts.Level != "" && !opts.Explain && gatewayRestartResult["gateway_restarted"] == false {
+		fmt.Fprintln(output, "Reload MCP tools with: hermes gateway restart")
+	}
 	if err := saveLocalEnrollmentState(backupState); err != nil {
 		return err
 	}
@@ -656,7 +690,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	if err := saveLocalEnrollmentState(backupState); err != nil {
 		return err
 	}
-	if controlErr := managedRuntimeControlReadinessError(agent, validationResult); controlErr != nil && !opts.NoModelRouting {
+	if controlErr := managedRuntimeControlReadinessError(agent, validationResult); controlErr != nil && !opts.NoAgentControl && (!opts.NoModelRouting || opts.Level != "") {
 		ui.step(stepControl, stepStatusFailed, fmt.Sprintf("Agent Control is not ready: %v", validationResult["control_plugin_verification"]))
 		validationResult["validation_passed"] = false
 		if _, err := validateManagedEnrollmentRecord(client, agent, enrollment.ID, validationResult, "validation_failed"); err != nil {
@@ -857,7 +891,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			}
 		}
 	}
-	dedupeManagedAgentControlSidecar(agent, pluginInstallResult)
+	if !opts.NoAgentControl {
+		dedupeManagedAgentControlSidecar(agent, pluginInstallResult)
+	}
 
 	completionHeadline := onboardingCompletionHeadline(
 		resolveAgentDisplayName(agent),
@@ -938,10 +974,13 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		)
 	} else {
 		receipt := agentReceipt{
-			DisplayName: resolveAgentDisplayName(agent),
-			Headline:    completionHeadline,
-			Onboarded:   liveValidationErr == nil,
-			Warnings:    append([]string{}, serverSync.Warnings...),
+			BackupPath: backupState.BackupPath, DisplayName: resolveAgentDisplayName(agent),
+			Headline:  completionHeadline,
+			Onboarded: liveValidationErr == nil,
+			Warnings:  append([]string{}, serverSync.Warnings...),
+		}
+		if opts.Level == "tools" && backupState.MCPBackupPath != "" {
+			receipt.BackupPath = backupState.MCPBackupPath
 		}
 		if isCodexCLIAgent(agent) {
 			receipt.ControlChannel = onboardingControlChannelStatus(agent, opts, validationResult)

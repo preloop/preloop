@@ -29,7 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from preloop.models import models
+from preloop.models import crud, models
 from preloop.services.flow_trigger_service import FlowTriggerService
 from preloop.services.webhook_delivery_dedupe import (
     CONTENT_PREFIX,
@@ -576,6 +576,7 @@ async def test_a_retry_of_the_same_delivery_is_still_allowed(
     """Retrying a run is deliberate: it must not collide with the original."""
     service = FlowTriggerService(db_session)
     event = github_label_event(account_id=str(test_user.account_id))
+    event["payload"]["pull_request"] = {"number": 7, "head": {"sha": "a" * 40}}
     await deliver(service, flow, event)
     original = executions_for(db_session, flow.id)[0]
 
@@ -586,16 +587,31 @@ async def test_a_retry_of_the_same_delivery_is_still_allowed(
         ),
         without_in_process_run(),
     ):
-        retry = await service._start_flow_execution(
-            flow=flow,
-            event_data=dict(event),
-            nats_client=None,
+        result = await service.trigger_flow(
+            flow_id=flow.id,
+            trigger_event_data=original.trigger_event_details,
             retry_of_execution_id=original.id,
+            triggered_by="Jane Doe",
         )
 
-    assert retry.id != original.id
+    retry = crud.crud_flow_execution.get(db_session, id=result["id"])
+    assert retry is not None and retry.id != original.id
+    assert retry.retry_of_execution_id == original.id
     assert retry.webhook_delivery_key is None
+    assert (
+        retry.trigger_event_details["payload"]
+        == original.trigger_event_details["payload"]
+    )
+    assert retry.trigger_event_details["triggered_by"] == "Jane Doe"
     assert len(executions_for(db_session, flow.id)) == 2
+
+    # A webhook redelivery for this SHA still deduplicates and names the run.
+    await deliver(service, flow, event)
+    skips = crud.crud_event.recent_flow_commit_skips(
+        db_session, flow_id=flow.id, account_id=test_user.account_id
+    )
+    assert len(skips) == 1
+    assert skips[0].event_data["existing_execution_id"] == str(original.id)
 
 
 def test_unique_index_rejects_a_second_row_for_the_same_delivery(

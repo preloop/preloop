@@ -6,7 +6,7 @@ from collections.abc import Callable
 from functools import wraps
 from types import ModuleType
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock
 
 import fastapi.encoders
 import httpx
@@ -20,6 +20,7 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.auth import permissions as auth
 from preloop.api.endpoints import mcp_servers, tools
 from preloop.api.endpoints.approval_requests import _require_approval_permission
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.permission_dependencies import permission_routes
 from preloop.config import settings
 from preloop.models import crud, models
@@ -95,12 +96,24 @@ def enforcing_app(
 
         def require(permission: str) -> Callable[[Handler], Handler]:
             def decorate(handler: Handler) -> Handler:
-                @wraps(handler)
-                def checked(*args: Any, **kwargs: Any) -> Any:
+                def check(kwargs: dict[str, Any]) -> None:
                     if not auth.has_permission(
                         kwargs["current_user"], permission, kwargs["db"]
                     ):
                         raise HTTPException(403, detail=permission)
+
+                if inspect.iscoroutinefunction(handler):
+
+                    @wraps(handler)
+                    async def checked_async(*args: Any, **kwargs: Any) -> Any:
+                        await run_db_off_loop(lambda: check(kwargs))
+                        return await handler(*args, **kwargs)
+
+                    return checked_async
+
+                @wraps(handler)
+                def checked(*args: Any, **kwargs: Any) -> Any:
+                    check(kwargs)
                     return handler(*args, **kwargs)
 
                 return checked
@@ -144,8 +157,8 @@ def test_console_requests_with_rbac(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An owner can use the console action and a roleless member is denied."""
-    slack = Mock(return_value=httpx.Response(200, text="ok"))
-    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", slack)
+    slack = AsyncMock(return_value=httpx.Response(200, text="ok"))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", slack)
     with TestClient(enforcing_app) as client:
         response = client.request(method, path, json=body)
         assert response.status_code == 200, response.text
@@ -153,7 +166,7 @@ def test_console_requests_with_rbac(
             assert any(entry["starter_rules"] for entry in response.json())
         else:
             assert response.json()["ok"]
-            slack.assert_called_once()
+            slack.assert_awaited_once()
 
         member = crud.crud_user.create(
             db_session,

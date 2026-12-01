@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import approval_readiness as crud_readiness
-from preloop.models.crud import crud_approval_workflow
+from preloop.models.crud import crud_approval_workflow, crud_chat
 from preloop.schemas.approval_readiness import ApprovalReadiness
 from preloop.services.approval_workflow_service import new_native_approval_workflow
 from preloop.services.approval_window import resolve_approval_window
@@ -147,11 +147,37 @@ def describe_readiness(
             if ios or android:
                 destinations.add("Mobile push")
     eligible_ids = {user.id for user in deciders} & recipient_ids
-    destinations.update(
+    chat = set(
         crud_readiness.chat_destinations(
             db, account_id=account.id, user_ids=eligible_ids
         )
     )
+    slack = (workflow.channel_configs or {}).get("slack_bot")
+    if slack:
+        chat.discard("slack")
+        try:
+            connection_id = UUID(str(slack["connection_id"]))
+        except (KeyError, ValueError):
+            connection_id = None
+        connection = (
+            crud_chat.connections.get(db, connection_id, account_id=str(account.id))
+            if connection_id
+            else None
+        )
+        if (
+            connection
+            and connection.enabled
+            and connection.provider == "slack"
+            and (
+                slack.get("channel_id")
+                or (
+                    slack.get("dms")
+                    and eligible_ids & crud_chat.linked_users(db, connection)
+                )
+            )
+        ):
+            destinations.add("Slack")
+    destinations.update(chat)
     muted_ids = crud_readiness.muted_user_ids(
         db, account_id=account.id, user_ids=recipient_ids, agent_id=agent_id
     )

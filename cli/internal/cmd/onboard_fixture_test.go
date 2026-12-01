@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -100,15 +99,6 @@ func newThreeAgentFixture(t *testing.T) (onboardFixture, []AgentConfig) {
 		{Name: "Codex CLI", ConfigPath: codex, RuntimeState: present},
 		{Name: "Cursor", ConfigPath: cursor, RuntimeState: present},
 	}
-}
-
-// outcomeLines is the outcome list of a run as text: agent, status, reason.
-func outcomeLines(outcomes []agentOnboardingOutcome) string {
-	var out strings.Builder
-	for _, outcome := range outcomes {
-		fmt.Fprintf(&out, "%s\t%s\t%s\n", outcome.Agent.Name, outcome.Status, outcome.Reason)
-	}
-	return out.String()
 }
 
 // newReadOnlySettingsFixture is the subscription fixture with a settings

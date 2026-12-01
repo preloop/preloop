@@ -1,5 +1,6 @@
 """CRUD operations for ApprovalWorkflow model."""
 
+import re
 from typing import Any, Dict, List, Optional, Set, Union
 from uuid import UUID
 
@@ -339,6 +340,30 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         self, db: Session, *, account_id: str, data: Dict[str, Any]
     ) -> None:
         """Only account members and workflows may receive approval routing."""
+        destination = (data.get("channel_configs") or {}).get("slack_bot")
+        if destination is not None:
+            if not isinstance(destination, dict):
+                raise ValueError("Invalid Slack destination")
+            channel = destination.get("channel_id", "")
+            dms = destination.get("dms", False)
+            if (
+                not isinstance(dms, bool)
+                or not isinstance(channel, str)
+                or (channel and not re.fullmatch(r"[CG][A-Z0-9]{2,30}", channel))
+                or not (channel or dms)
+            ):
+                raise ValueError("Choose a Slack channel or approvers' DMs")
+            from .chat import crud_chat
+
+            connection = crud_chat.connections.get(
+                db, UUID(str(destination.get("connection_id"))), account_id=account_id
+            )
+            if (
+                not connection
+                or not connection.enabled
+                or connection.provider != "slack"
+            ):
+                raise ValueError("Connect the Slack workspace before selecting it")
         for field, model in (
             ("approver_user_ids", models.User),
             ("escalation_user_ids", models.User),

@@ -59,6 +59,19 @@ spec:
           env:
             {{- include "preloop.executionEnv" . | nindent 12 }}
             {{- include "preloop.governanceReviewEnv" . | nindent 12 }}
+            {{- if .Values.slackOAuth.enabled }}
+            - name: CHAT_SLACK_OAUTH_ENABLED
+              value: "true"
+            - name: CHAT_SLACK_REDIRECT_URI
+              value: {{ printf "%s/api/v1/chat/setup/slack/callback" (trimSuffix "/" .Values.environment.preloopUrl) | quote }}
+            {{- range $key := list "CHAT_SLACK_CLIENT_ID" "CHAT_SLACK_CLIENT_SECRET" "CHAT_SLACK_SIGNING_SECRET" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "Set slackOAuth.existingSecret" $.Values.slackOAuth.existingSecret }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
             - name: PRELOOP_URL
               value: {{ .Values.environment.preloopUrl | quote }}
             {{- include "preloop.hstsEnv" . | nindent 12 }}

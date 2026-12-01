@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 from typing import Any, List
+from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from sqlalchemy.orm import Session
+from preloop.models import models
 from preloop.api.endpoints import tools as tools_endpoints
 
 URL = "https://hooks.slack.com/services/T000/B000/XXXX"
 
 
 class _FakeClient:
-    """Stands in for httpx.Client; records what would be posted."""
+    """Stands in for httpx.AsyncClient; records what would be posted."""
 
     sent: List[dict[str, Any]] = []
     status = 200
@@ -22,13 +25,13 @@ class _FakeClient:
     def __init__(self, **kwargs: Any) -> None:
         assert kwargs.get("follow_redirects") is False
 
-    def __enter__(self) -> "_FakeClient":
+    async def __aenter__(self) -> "_FakeClient":
         return self
 
-    def __exit__(self, *exc: Any) -> None:
+    async def __aexit__(self, *exc: Any) -> None:
         return None
 
-    def post(self, url: str, json: dict[str, Any]) -> httpx.Response:
+    async def post(self, url: str, json: dict[str, Any]) -> httpx.Response:
         _FakeClient.sent.append({"url": url, "json": json})
         return httpx.Response(
             _FakeClient.status, text="ok" if self.status == 200 else "invalid_token"
@@ -39,7 +42,7 @@ class _FakeClient:
 def fake_slack(monkeypatch: pytest.MonkeyPatch) -> None:
     _FakeClient.sent = []
     _FakeClient.status = 200
-    monkeypatch.setattr(tools_endpoints.httpx, "Client", _FakeClient)
+    monkeypatch.setattr(tools_endpoints.httpx, "AsyncClient", _FakeClient)
 
 
 def test_sends_one_message_to_slack(client: TestClient) -> None:
@@ -60,6 +63,7 @@ def test_sends_one_message_to_slack(client: TestClient) -> None:
         "https://example.com/services/T/B/X",
         "https://user@hooks.slack.com/services/T/B/X",
         "https://hooks.slack.com:8443/services/T/B/X",
+        "https://hooks.slack.com:invalid/services/T/B/X",
         "https://hooks.slack.com/other",
         "https://127.0.0.1/services/T/B/X",
     ],
@@ -83,3 +87,32 @@ def test_reports_what_slack_said(client: TestClient) -> None:
     assert body["ok"] is False
     assert "403" in body["message"]
     assert "invalid_token" in body["message"]
+
+
+def test_saved_webhook_test_keeps_address_on_server(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The form can test an existing workflow using only its public ID."""
+    from preloop.models.crud import crud_account, crud_approval_workflow
+
+    account = crud_account.get(db_session, id=test_user.account_id)
+    account.primary_user_id = test_user.id
+    workflow = crud_approval_workflow.create(
+        db_session,
+        obj_in={
+            "name": "Test notices",
+            "approval_type": "slack",
+            "channel_configs": {"slack": {"url": URL}},
+        },
+        account_id=str(test_user.account_id),
+    )
+    response = client.post(
+        "/api/v1/approval-workflows/slack-test", json={"workflow_id": str(workflow.id)}
+    )
+    assert response.status_code == 200 and response.json()["ok"]
+    assert URL not in response.text
+    assert [m["url"] for m in _FakeClient.sent] == [URL]
+    missing = client.post(
+        "/api/v1/approval-workflows/slack-test", json={"workflow_id": str(uuid4())}
+    )
+    assert missing.status_code == 404 and len(_FakeClient.sent) == 1
