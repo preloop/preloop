@@ -946,6 +946,15 @@ describe('AuditView', () => {
     ) as HTMLElement[];
     const payRow = rows.find((row) => row.textContent?.includes('pay'));
     expect(payRow, 'pay row should be present').to.exist;
+    // The row says who decided and how long the call waited, in words.
+    expect(
+      payRow!.querySelector('.approval-phrase')?.textContent?.trim()
+    ).to.equal('approved by Alice Example after 28s');
+    const searchRow = rows.find((row) => row.textContent?.includes('search'));
+    expect(
+      searchRow!.querySelector('.exec-time')?.textContent?.trim()
+    ).to.equal('125 ms');
+    expect(searchRow!.querySelector('.approval-phrase')).to.not.exist;
 
     payRow?.click();
     await element.updateComplete;

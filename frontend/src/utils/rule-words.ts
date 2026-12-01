@@ -152,7 +152,7 @@ export function describeCondition(
   const amount = amounts.find((a) => a.argument === field);
   if (amount && ORDER_WORDS[operator] && !isNaN(Number(value))) {
     const main = (Number(value) / amount.minor_units).toFixed(2);
-    return `when the amount is ${ORDER_WORDS[operator]} ${main} (${value} in ${amount.units_label})`;
+    return `when the amount is ${ORDER_WORDS[operator]} ${main} in the payment's currency (${value} ${amount.units_label})`;
   }
   if (operator === 'in') {
     const values = splitValues(value);

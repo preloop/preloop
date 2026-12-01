@@ -751,8 +751,8 @@ describe('ToolsEditorComponent – organisation', () => {
       .querySelector('.section-header')!
       .textContent!.replace(/\s+/g, ' ');
     expect(header).to.contain('Added by you');
-    expect(header).to.contain('1 deny');
-    expect(header).to.contain('1 require approval');
+    expect(header).to.contain('1 rule: deny');
+    expect(header).to.contain('1 rule: require approval');
     expect(groupFor(el, 'Built-in').textContent).to.contain('Built in');
   });
 
@@ -914,7 +914,7 @@ describe('ToolsEditorComponent – organisation', () => {
     const header = group
       .querySelector('.section-header')!
       .textContent!.replace(/\s+/g, ' ');
-    expect(header).to.contain('1 allow');
+    expect(header).to.contain('1 rule: allow');
     expect(header).not.to.contain('deny');
     expect(rowNames(group)).to.deep.equal(['beta', 'alpha']);
   });

@@ -270,6 +270,20 @@ describe('ToolsView (approvals + conditions)', () => {
     }
   });
 
+  it('opens the Add MCP server dialog from the Connect a tool step', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools?add_server=1');
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => (el as any).isAddingMCPServer === true);
+      expect(new URL(location.href).searchParams.has('add_server')).to.equal(
+        false
+      );
+    } finally {
+      history.replaceState({}, '', previous);
+    }
+  });
+
   it('opens a workflow link when the router reuses the mounted tools view', async () => {
     history.replaceState({}, '', '/console/tools?tab=mcp');
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);

@@ -75,6 +75,29 @@ import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
 import { debugLog } from '../../utils/debug';
 
 /** One workflow-history entry as returned by the history API. */
+/**
+ * True when the rule that asked looks at the call's arguments.
+ *
+ * "Always allow <tool>" writes an allow for the whole tool. Behind a rule
+ * that only asks about some calls (refunds on a generic Stripe write tool),
+ * that allow would wave through every other operation the tool can do, so
+ * the option is offered only when the rule asked about the tool as a whole.
+ */
+export function askedByArgumentRule(request: {
+  rule_context?: {
+    expression?: string;
+    referenced_args?: string[];
+  } | null;
+}): boolean {
+  const context = request.rule_context;
+  if (!context) return false;
+  if ((context.referenced_args ?? []).length > 0) return true;
+  const expression = (context.expression ?? '').trim().toLowerCase();
+  return (
+    expression !== '' && expression !== 'true' && /\bargs\b/.test(expression)
+  );
+}
+
 export interface ApprovalTimelineEntry {
   event_type: string;
   detail: string;
@@ -160,6 +183,8 @@ export class ApprovalView extends AuthedElement {
   private alwaysAllow = false;
   /** Owner consent: also allow this flow on this runner until revoked. */
   @state() private alwaysAllowFlow = false;
+  /** Problems the readiness check found; they open the delivery details. */
+  @state() private readinessIssues = 0;
 
   /**
    * Permissions of the signed-in user. `null` is not "no permissions": it is
@@ -445,6 +470,20 @@ export class ApprovalView extends AuthedElement {
         width: 1px;
       }
 
+      .delivery-details > summary,
+      .records-row {
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        font-size: var(--console-text-meta, 13px);
+      }
+      .delivery-details > summary {
+        cursor: pointer;
+        margin: var(--sl-spacing-x-small) 0;
+      }
+      .records-row {
+        display: flex;
+        justify-content: flex-end;
+        margin-top: var(--sl-spacing-medium);
+      }
       .always-allow {
         min-width: 0;
         max-width: 100%;
@@ -749,6 +788,12 @@ export class ApprovalView extends AuthedElement {
       // unless this page took the decision: submitDecision already said so and
       // a broadcast echoed back here would toast the same thing twice.
       if (this.decisionTaken) return;
+      // The broadcast can land before this page's own decide call returns;
+      // that call toasts the result, so stay quiet while it is in flight.
+      if (this.submitting) {
+        this.loadHistory();
+        return;
+      }
       if (message.type === 'approval_approved') {
         showToast('This request was approved.', 'success');
       } else if (message.type === 'approval_declined') {
@@ -769,6 +814,7 @@ export class ApprovalView extends AuthedElement {
     this.reconciliationRequired = false;
     this.reconciling = false;
     this.comment = '';
+    this.readinessIssues = 0;
     this.submitting = false;
     this.confirming = false;
     this.decisionTaken = false;
@@ -1590,10 +1636,6 @@ export class ApprovalView extends AuthedElement {
           >
             ${displayStatus}
           </sl-badge>
-          <legal-hold-control
-            resource-type="approval"
-            resource-id=${request.id}
-          ></legal-hold-control>
           ${
             countdown
               ? html`<sl-badge
@@ -1727,11 +1769,26 @@ export class ApprovalView extends AuthedElement {
           request.managed_agent_id &&
           !isQuestion &&
           request.tool_name !== 'desktop_control'
-            ? html`<approval-readiness
-                .requestId=${request.id}
-                .workflowId=${request.approval_workflow_id || ''}
-                .expiresAt=${request.expires_at || ''}
-              ></approval-readiness>`
+            ? html`<details
+                class="delivery-details"
+                ?open=${this.readinessIssues > 0}
+                @readiness-loaded=${(
+                  e: CustomEvent<{ issues: number; failed?: boolean }>
+                ) =>
+                  (this.readinessIssues = e.detail.failed
+                    ? Math.max(1, e.detail.issues)
+                    : e.detail.issues)}
+              >
+                <summary>
+                  Who can decide, and
+                  where${this.readinessIssues > 0 ? ': needs attention' : ''}
+                </summary>
+                <approval-readiness
+                  .requestId=${request.id}
+                  .workflowId=${request.approval_workflow_id || ''}
+                  .expiresAt=${request.expires_at || ''}
+                ></approval-readiness>
+              </details>`
             : nothing
         }
         ${this.renderPublicationDestinations(request)}
@@ -1840,6 +1897,12 @@ export class ApprovalView extends AuthedElement {
               </div>`
             : ''
         }
+        <div class="records-row">
+          <legal-hold-control
+            resource-type="approval"
+            resource-id=${request.id}
+          ></legal-hold-control>
+        </div>
       </sl-card>
 
       ${this.decisionTaken ? this.renderPostDecision() : ''}
@@ -2211,7 +2274,12 @@ export class ApprovalView extends AuthedElement {
       <div class="decision-bar">
         <div class="decision-summary">
           <div class="decision-title" title=${this.decisionSummary(request)}>
-            <code>${request.tool_name}</code> ${this.decisionSummary(request)}
+            ${
+              this.decisionSummary(request).includes(request.tool_name) ||
+              request.summary?.trim()
+                ? nothing
+                : html`<code>${request.tool_name}</code> `
+            }${this.decisionSummary(request)}
           </div>
           <div class="decision-paused">
             ${request.execution_notice ?? `${requester} is paused until you decide`}
@@ -2239,7 +2307,7 @@ export class ApprovalView extends AuthedElement {
           ?disabled=${this.submitting}
         ></sl-input>
         ${
-          this.canWriteAgentRules(request)
+          this.canWriteAgentRules(request) && !askedByArgumentRule(request)
             ? html`<sl-checkbox
                 class="always-allow"
                 ?checked=${this.alwaysAllow}

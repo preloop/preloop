@@ -669,6 +669,12 @@ describe('ApprovalsView', () => {
       '[data-testid="show-all-approvals"]'
     ) as HTMLElement;
     expect(showAll).to.exist;
+    // Bypasses are not a person's decision: the sentence counts the 950
+    // human decisions, not the 1150 approved and declined requests.
+    const strip = element.shadowRoot!.querySelector('.stat-strip')!;
+    expect(strip.textContent!.replace(/\s+/g, ' ')).to.include(
+      '900 of 950 decisions by a person approved'
+    );
     // Applies in place: the list switches to All without a reload.
     showAll.click();
     await element.updateComplete;
@@ -1204,7 +1210,7 @@ describe('ApprovalsView', () => {
       // The separators are their own spans, spaced by the flex gap, so the
       // text node reading is the facts joined by the middle dot.
       expect((strip.textContent || '').replace(/\s+/g, ' ').trim()).to.equal(
-        '3 requests·1 waiting·1 approved·1 denied·0 timed out·50% approved by a person·avg response 2m'
+        '3 requests·1 waiting·1 approved·1 denied·0 timed out·1 of 2 decisions by a person approved·avg response 2m'
       );
     });
 

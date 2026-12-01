@@ -168,6 +168,25 @@ def _is_argument_fragment(text: str, tool_args: dict[str, Any]) -> bool:
     return token in serialized
 
 
+def _flatten_one_level(args: dict[str, Any]) -> dict[str, Any]:
+    """Lift the scalar fields of nested objects to the top level.
+
+    A generic tool nests the operation's own arguments under one key
+    (``parameters``); once the operation is named, those fields are what a
+    person reads, so they are shown without the wrapper.
+    """
+    flat: dict[str, Any] = {}
+    for key, value in args.items():
+        if isinstance(value, dict) and all(
+            not isinstance(inner, (dict, list)) for inner in value.values()
+        ):
+            for inner_key, inner in value.items():
+                flat.setdefault(inner_key, inner)
+        else:
+            flat[key] = value
+    return flat
+
+
 def fallback_approval_summary(
     tool_name: str, tool_args: Optional[dict[str, Any]] = None
 ) -> str:
@@ -179,10 +198,15 @@ def fallback_approval_summary(
     question = _ask_user_question(tool_args)
     if question:
         return question[:SUMMARY_MAX_CHARS]
-    from preloop.services.mcp_catalog import amount_phrases
+    from preloop.services.mcp_catalog import action_phrase, amount_phrases
 
     money = amount_phrases(tool_name, dict(tool_args or {}))
     shown_args = copy.deepcopy(dict(tool_args or {}))
+    action = action_phrase(tool_name, shown_args)
+    if action:
+        # The operation is said in words, so its id is not repeated, and
+        # the operation's own parameters read as top-level arguments.
+        shown_args.pop(action[0], None)
     for path, _ in money:
         *parents, last = path.split(".")
         node: Any = shown_args
@@ -192,7 +216,10 @@ def fallback_approval_summary(
             node.pop(last, None)
     parts = [phrase for _, phrase in money]
     null_keys = []
-    for key, value in redact_dict(shown_args).items():
+    shown = redact_dict(shown_args)
+    if action:
+        shown = _flatten_one_level(shown)
+    for key, value in shown.items():
         if not isinstance(key, str) or key.startswith("_"):
             continue
         if value is None:
@@ -207,12 +234,17 @@ def fallback_approval_summary(
             text = text[:79] + "…"
         parts.append(f"{key}={text}")
     ask = f"Allow {tool_name}"
+    joiner = " with "
+    if action:
+        _, label, server = action
+        ask = f"Allow {label} on {server}"
+        joiner = ": "
     if parts:
-        ask += " with " + ", ".join(parts)
+        ask += joiner + ", ".join(parts)
         if null_keys:
             ask += f" (null: {', '.join(null_keys)})"
     elif null_keys:
-        ask += " with " + ", ".join(f"{key}=null" for key in null_keys)
+        ask += joiner + ", ".join(f"{key}=null" for key in null_keys)
     ask += "?"
     if len(ask) > SUMMARY_MAX_CHARS:
         ask = ask[: SUMMARY_MAX_CHARS - 1].rstrip() + "…"

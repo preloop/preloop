@@ -2115,6 +2115,7 @@ export class ToolsView extends LitElement {
 
   private _openWorkflowDeepLink(): void {
     if (this.toolsContextLoading) return;
+    this._openAddServerDeepLink();
     const url = new URL(window.location.href);
     const id = url.searchParams.get('edit_workflow');
     if (!id) return;
@@ -2125,6 +2126,19 @@ export class ToolsView extends LitElement {
     else
       this.error =
         'The approval workflow is no longer available. Choose a workflow from the Workflows menu.';
+  }
+
+  /**
+   * `?add_server=1` opens the Add MCP server dialog: the Overview's
+   * "Connect a tool" step and the onboarding wizard land here. The flag is
+   * consumed so a reload or Back does not open the dialog again.
+   */
+  private _openAddServerDeepLink(): void {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('add_server')) return;
+    url.searchParams.delete('add_server');
+    window.history.replaceState(window.history.state, '', url);
+    this.isAddingMCPServer = true;
   }
 
   /** Consume workflow links when the router reuses this mounted view. */
@@ -2519,6 +2533,7 @@ export class ToolsView extends LitElement {
         .open=${this._describeScope !== null}
         scopeServer=${this._describeScope?.serverName || ''}
         scopeTool=${this._describeScope?.toolName || ''}
+        .workflows=${this.approvalPolicies}
         @policy-saved=${() => {
           this._describeScope = null;
           void this.loadData();

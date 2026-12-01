@@ -1073,6 +1073,12 @@ agent.invoke(
         ${
           connected.length > 0
             ? html`
+                <p class="cli-next">
+                  Next: connect the tools you want governed, for example Stripe.
+                  <a class="cli-next-link" href="/console/tools?add_server=1"
+                    >Connect a tool</a
+                  >
+                </p>
                 <a class="cli-connected-link" href="/console/agents"
                   >View it on the Agents page</a
                 >

@@ -36,6 +36,7 @@ describe('DashboardView', () => {
   let apiKeysResponse: any;
   let issueCountResponse: any;
   let mcpServersResponse: any;
+  let mcpServersFail = false;
   let toolsResponse: any;
   let flowsResponse: any[];
   let flowExecutionsResponse: any[];
@@ -337,6 +338,7 @@ describe('DashboardView', () => {
     ];
     apiKeysResponse = [];
     issueCountResponse = { total_issues: 27 };
+    mcpServersFail = false;
     mcpServersResponse = [
       {
         id: 'mcp-1',
@@ -653,6 +655,7 @@ describe('DashboardView', () => {
         }
 
         if (url.startsWith('/api/v1/mcp-servers')) {
+          if (mcpServersFail) return new Response('{}', { status: 500 });
           return json(mcpServersResponse);
         }
 
@@ -1884,7 +1887,7 @@ describe('DashboardView', () => {
       const card = nextStepsOf(element);
       expect(card, 'the next steps card').to.exist;
       // Collapsed: open steps only, setup before grow. The fixture's tools
-      // still carry an access rule, so "Restrict a tool" is done; their
+      // still carry an access rule, so "Write a rule for a tool" is done; their
       // approval condition is not an approval, so that step stays open.
       expect(stepIdsOf(element)).to.deep.equal([
         'setup-budget',
@@ -1924,7 +1927,7 @@ describe('DashboardView', () => {
       expect(agentStep().done).to.be.true;
     });
 
-    it('does not tick "Restrict a tool" for a builtin that ships disabled', async () => {
+    it('does not tick "Write a rule for a tool" for a builtin that ships disabled', async () => {
       // A brand new account: builtins with default_enabled false report
       // is_enabled false, but nobody configured them (no config_id).
       toolsResponse = [
@@ -1947,7 +1950,15 @@ describe('DashboardView', () => {
       );
     });
 
-    it('does not tick "Restrict a tool" for the seeded send_note policy', async () => {
+    it('leaves "Connect a tool" out when the server list could not be read', async () => {
+      mcpServersFail = true;
+      const element = await mountLoaded();
+      await settleNextSteps(element);
+      expect(element['guideInputs'].hasMcpServer).to.equal(undefined);
+      expect(stepIdsOf(element)).to.not.include('setup-tool');
+    });
+
+    it('does not tick "Write a rule for a tool" for the seeded send_note policy', async () => {
       toolsResponse = [
         {
           ...toolsResponse[0],
@@ -1964,7 +1975,7 @@ describe('DashboardView', () => {
       expect(element['hasToolPolicy']).to.be.false;
     });
 
-    it('ticks "Restrict a tool" when send_note is gated by a workflow', async () => {
+    it('ticks "Write a rule for a tool" when send_note is gated by a workflow', async () => {
       toolsResponse = [
         {
           ...toolsResponse[0],
@@ -1981,7 +1992,7 @@ describe('DashboardView', () => {
       expect(element['hasToolPolicy']).to.be.true;
     });
 
-    it('ticks "Restrict a tool" once somebody disables a tool', async () => {
+    it('ticks "Write a rule for a tool" once somebody disables a tool', async () => {
       toolsResponse = [
         {
           ...toolsResponse[0],

@@ -20,6 +20,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { AuthedElement, fetchWithAuth, PermissionError } from '../../api';
 import { permissionErrorFromResponse } from '../../permissions';
 import { parseUTCDate } from '../../utils/date';
+import { formatCallDuration } from '../../utils/duration';
 import { withoutApprovalMetadata } from '../../utils/approval-identity';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
@@ -2051,6 +2052,41 @@ export class AuditView extends AuthedElement {
     >`;
   }
 
+  /**
+   * Who decided a tool call's approval and how long it waited, for the
+   * row itself: "approved by Jane Doe after 1m 42s", "timed out after 5m".
+   * Empty when the call needed no approval or is still waiting.
+   */
+  private _approvalPhrase(group: AuditGroup): string {
+    const created = group.sub_events.find(
+      (sub) => sub.action === 'approval_created'
+    );
+    const resolved = group.sub_events.find(
+      (sub) =>
+        sub.action === 'approval_approved' ||
+        sub.action === 'approval_denied' ||
+        sub.action === 'approval_expired'
+    );
+    if (!resolved) return '';
+    const waited =
+      created?.timestamp && resolved.timestamp
+        ? formatCallDuration(
+            parseUTCDate(resolved.timestamp).getTime() -
+              parseUTCDate(created.timestamp).getTime()
+          )
+        : '';
+    const after = waited ? ` after ${waited}` : '';
+    if (resolved.action === 'approval_expired') {
+      return `timed out${after}, nobody decided`;
+    }
+    const who = resolved.details?.approver_id
+      ? ` by ${this._getUserDisplay(resolved.details.approver_id)}`
+      : '';
+    const verb =
+      resolved.action === 'approval_approved' ? 'approved' : 'declined';
+    return `${verb}${who}${after}`;
+  }
+
   private _renderGroup(group: AuditGroup) {
     const key = this._getGroupKey(group);
     const expanded = this._expandedGroups.has(key);
@@ -2081,6 +2117,13 @@ export class AuditView extends AuthedElement {
             ></sl-icon>
             <span class="primary-label">${this._getPrimaryLabel(event)}</span>
             ${
+              isToolCall && this._approvalPhrase(group)
+                ? html`<span class="approval-phrase"
+                    >${this._approvalPhrase(group)}</span
+                  >`
+                : nothing
+            }
+            ${
               argsSummary
                 ? html`<span class="args-summary">${argsSummary}</span>`
                 : nothing
@@ -2090,7 +2133,9 @@ export class AuditView extends AuthedElement {
             ${this._renderEventCostTokens(event.details)}
             ${
               execTime != null
-                ? html`<span class="exec-time">${execTime}ms</span>`
+                ? html`<span class="exec-time" title=${`${execTime} ms`}
+                    >${formatCallDuration(Number(execTime))}</span
+                  >`
                 : nothing
             }
             ${this._renderSeal(event)}
@@ -2289,7 +2334,7 @@ export class AuditView extends AuthedElement {
       if (executionSubevent.status === 'executed') {
         story += `The tool then ran successfully`;
         const dur = executionSubevent.details?.duration_ms;
-        if (typeof dur === 'number') story += ` in ${dur}ms`;
+        if (typeof dur === 'number') story += ` in ${formatCallDuration(dur)}`;
         story += '.';
       } else if (executionSubevent.status === 'failed') {
         const err = executionSubevent.details?.error;
@@ -2645,6 +2690,11 @@ export class AuditView extends AuthedElement {
         font-weight: 600;
         font-size: 0.85rem;
         color: var(--sl-color-neutral-900);
+        white-space: nowrap;
+      }
+      .approval-phrase {
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-meta-color);
         white-space: nowrap;
       }
       .args-summary {

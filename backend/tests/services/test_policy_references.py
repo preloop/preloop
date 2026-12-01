@@ -377,7 +377,7 @@ class TestAmounts:
         amounts = get_catalog_server("stripe").amounts  # type: ignore[union-attr]
         assert (
             describe_condition("args.parameters.amount > 5000", (), amounts)
-            == "when the amount is over 50.00 (5000 in Stripe's units)"
+            == "when the amount is over 50.00 in the payment's currency (5000 cents)"
         )
 
     def test_refunds_over_50_dollars_with_a_fake_model(
@@ -391,7 +391,7 @@ class TestAmounts:
         [change] = result["changes"]
         assert change["sentences"] == [
             "When any agent calls Stripe stripe_api_write for a refund when the "
-            "amount is over 50.00 (5000 in Stripe's units): ask for approval using "
+            "amount is over 50.00 in the payment's currency (5000 cents): ask for approval using "
             "Default Approval Workflow."
         ]
 

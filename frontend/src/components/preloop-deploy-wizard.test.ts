@@ -963,6 +963,10 @@ describe('PreloopDeployWizard CLI path polling', () => {
     expect(text).to.contain('View it on the Agents page');
     const link = el.shadowRoot?.querySelector('a.cli-connected-link');
     expect(link?.getAttribute('href')).to.equal('/console/agents');
+    // The next step after an agent connects is a tool to govern.
+    const next = el.shadowRoot?.querySelector('a.cli-next-link');
+    expect(next?.textContent?.trim()).to.equal('Connect a tool');
+    expect(next?.getAttribute('href')).to.equal('/console/tools?add_server=1');
     // Polling continues so further agents can land.
     expect((el as any).cliPollingActive).to.equal(true);
   });

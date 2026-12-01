@@ -109,7 +109,7 @@ def test_catalog_entry_for_an_account_server(
             "tool": "stripe_api_write",
             "argument": "parameters.amount",
             "minor_units": 100,
-            "units_label": "Stripe's units",
+            "units_label": "cents",
         }
     ]
 

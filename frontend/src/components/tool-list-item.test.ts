@@ -369,10 +369,38 @@ describe('ToolListItem – justification settings', () => {
     );
     expect(
       counts.map((c) => c.textContent?.replace(/\s+/g, ' ').trim())
-    ).to.deep.equal(['1 deny', '2 require approval']);
+    ).to.deep.equal(['1 rule: deny', '2 rules: require approval']);
     expect(counts[1].classList.contains('warning')).to.equal(true);
     expect(counts[1].getAttribute('title')).to.equal(
       '2 require approval rules'
+    );
+  });
+
+  it('names a single rule by its own words', async () => {
+    stubApi();
+    const el = (await fixture(
+      html`<tool-list-item
+        .tool=${{ ...baseTool, source: 'mcp', source_name: 'Stripe' }}
+        .accessRules=${[
+          {
+            id: 'r1',
+            action: 'require_approval',
+            condition_expression: "args.op in ['PostRefunds']",
+            condition_type: 'cel',
+            priority: 0,
+            description: 'refunds require human approval',
+            is_enabled: true,
+            approval_workflow_id: null,
+          },
+        ]}
+        .policies=${[]}
+        .features=${{}}
+      ></tool-list-item>`
+    )) as ToolListItem;
+    await el.updateComplete;
+    const pill = el.shadowRoot!.querySelector('.rule-count')!;
+    expect(pill.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
+      'refunds require human approval'
     );
   });
 

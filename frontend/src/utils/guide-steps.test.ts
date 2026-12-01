@@ -62,7 +62,7 @@ function runs(flowId: string, statuses: string[]) {
 describe('guide steps catalogue', () => {
   // Protects AC 7: the table order is the tie-break inside a kind, so a
   // reordered or duplicated entry changes what the card shows first.
-  it('has exactly 14 unique entries in the order of the table', () => {
+  it('has exactly 15 unique entries in the order of the table', () => {
     expect(ids(GUIDE_STEPS as unknown as ResolvedStep[])).to.deep.equal([
       'fix-discovered',
       'fix-runner',
@@ -71,6 +71,7 @@ describe('guide steps catalogue', () => {
       'fix-not-connected',
       'fix-flow-failing',
       'setup-agent',
+      'setup-tool',
       'setup-flow',
       'setup-budget',
       'setup-tool-policy',
@@ -79,7 +80,7 @@ describe('guide steps catalogue', () => {
       'grow-second-agent',
       'grow-invite',
     ]);
-    expect(new Set(GUIDE_STEPS.map((d) => d.id)).size).to.equal(14);
+    expect(new Set(GUIDE_STEPS.map((d) => d.id)).size).to.equal(15);
   });
 
   // Protects AC 26: every row carries one short line of why. Rejects an
@@ -197,6 +198,29 @@ describe('guide steps catalogue', () => {
           'setup-agent'
         )?.done
       ).to.be.true;
+    });
+
+    it('setup-tool asks for a server once an agent is connected', () => {
+      // Unknown server list: the step is not offered rather than guessed.
+      expect(find(resolve(), 'setup-tool')).to.equal(undefined);
+      const agent = { managedAgents: [connectedAgent], totalAgentsCount: 1 };
+      const open = find(
+        resolve({ ...agent, hasMcpServer: false }),
+        'setup-tool'
+      );
+      expect(open?.done).to.be.false;
+      expect(open?.label).to.equal('Connect a tool');
+      expect(open?.target).to.deep.equal({
+        href: '/console/tools?add_server=1',
+      });
+      expect(
+        find(resolve({ ...agent, hasMcpServer: true }), 'setup-tool')?.done
+      ).to.be.true;
+      // It comes straight after the agent step, before limits and rules.
+      const setup = ids(resolve({ ...agent, hasMcpServer: false })).filter(
+        (id) => id.startsWith('setup-')
+      );
+      expect(setup.slice(0, 2)).to.deep.equal(['setup-agent', 'setup-tool']);
     });
 
     it('setup-flow ticks once a flow exists', () => {

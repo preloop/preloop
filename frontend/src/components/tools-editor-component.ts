@@ -895,7 +895,7 @@ export class ToolsEditorComponent extends LitElement {
             ${ruleSums.map(
               ([action, n]) =>
                 html`<span class="rule-sum ${action}"
-                  >${n}
+                  >${n} ${n === 1 ? 'rule' : 'rules'}:
                   ${action === 'require_approval' ? 'require approval' : action}</span
                 >`
             )}

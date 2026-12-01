@@ -7,7 +7,30 @@ import { invalidateApiCaches } from '../../api';
 import './approval-view';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import type { ApprovalView } from './approval-view';
+import { askedByArgumentRule } from './approval-view';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+
+describe('askedByArgumentRule', () => {
+  it('is true for a rule that names an argument', () => {
+    expect(
+      askedByArgumentRule({
+        rule_context: { referenced_args: ['stripe_api_operation_id'] },
+      })
+    ).to.be.true;
+    expect(
+      askedByArgumentRule({
+        rule_context: { expression: 'args.amount > 5000' },
+      })
+    ).to.be.true;
+  });
+
+  it('is false for a rule over the whole tool', () => {
+    expect(askedByArgumentRule({ rule_context: { expression: 'true' } })).to.be
+      .false;
+    expect(askedByArgumentRule({ rule_context: null })).to.be.false;
+    expect(askedByArgumentRule({})).to.be.false;
+  });
+});
 
 describe('ApprovalView', () => {
   let fetchStub: sinon.SinonStub;
@@ -1593,6 +1616,69 @@ describe('ApprovalView', () => {
       return element;
     }
 
+    it('keeps delivery details collapsed and legal hold out of the title', async () => {
+      const element = await pendingWithAgent(['manage_agents']);
+      const root = element.shadowRoot!;
+      // The stub has no readiness answer; report a healthy check.
+      await aTimeout(50);
+      root.querySelector('approval-readiness')!.dispatchEvent(
+        new CustomEvent('readiness-loaded', {
+          detail: { issues: 0 },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await element.updateComplete;
+      const details = root.querySelector(
+        'details.delivery-details'
+      ) as HTMLDetailsElement | null;
+      expect(details, 'delivery details disclosure').to.exist;
+      expect(details!.open).to.be.false;
+      expect(details!.querySelector('approval-readiness')).to.exist;
+      expect(root.querySelector('h1 legal-hold-control')).to.not.exist;
+      expect(root.querySelector('.records-row legal-hold-control')).to.exist;
+    });
+
+    it('opens the delivery details when readiness finds a problem', async () => {
+      const element = await pendingWithAgent(['manage_agents']);
+      const root = element.shadowRoot!;
+      root.querySelector('approval-readiness')!.dispatchEvent(
+        new CustomEvent('readiness-loaded', {
+          detail: { issues: 1 },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await element.updateComplete;
+      const details = root.querySelector(
+        'details.delivery-details'
+      ) as HTMLDetailsElement;
+      expect(details.open).to.be.true;
+      expect(details.querySelector('summary')!.textContent).to.contain(
+        'needs attention'
+      );
+    });
+
+    it('opens the delivery details when readiness could not be checked', async () => {
+      const element = await pendingWithAgent(['manage_agents']);
+      const root = element.shadowRoot!;
+      root.querySelector('approval-readiness')!.dispatchEvent(
+        new CustomEvent('readiness-loaded', {
+          detail: { issues: 0, failed: true },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await element.updateComplete;
+      const details = root.querySelector(
+        'details.delivery-details'
+      ) as HTMLDetailsElement;
+      expect(details.open).to.be.true;
+      expect(details.querySelector('summary')!.textContent).to.contain(
+        'needs attention'
+      );
+    });
+
     it('is hidden from a member who cannot write agent rules', async () => {
       const element = await pendingWithAgent(['view_approvals']);
       expect(element.shadowRoot!.querySelector('.always-allow')).to.not.exist;
@@ -1603,6 +1689,37 @@ describe('ApprovalView', () => {
       // unrestricted, not "this user may do nothing".
       const element = await pendingWithAgent(null);
       expect(element.shadowRoot!.querySelector('.always-allow')).to.exist;
+    });
+
+    it('is not offered when the rule that asked checks arguments', async () => {
+      // "Always allow stripe_api_write" behind a refunds-only rule would
+      // allow every other Stripe write as well.
+      fetchStub = createFetchStub({
+        request: pendingRequest({
+          managed_agent_id: 'agent-1',
+          managed_agent_name: 'Claude Code',
+          rule_context: {
+            source: 'tool_access_rule',
+            decision: 'require_approval',
+            rule_name: 'refunds require human approval',
+            expression: "args.stripe_api_operation_id in ['PostRefunds']",
+            referenced_args: ['stripe_api_operation_id'],
+          },
+        }),
+        permissions: ['manage_agents'],
+      });
+      const element = (await fixture(
+        html`<approval-view .requestId=${'req-1'}></approval-view>`
+      )) as ApprovalView;
+      await waitUntil(() => !(element as any).loading, 'still loading');
+      await waitUntil(
+        () => (element as any).permissionsLoaded,
+        'permissions did not load'
+      );
+      await element.updateComplete;
+      expect(element.shadowRoot!.querySelector('.always-allow')).to.not.exist;
+      expect(element.shadowRoot!.querySelector('.decision-buttons .approve')).to
+        .exist;
     });
 
     it('is hidden when the request names no agent', async () => {

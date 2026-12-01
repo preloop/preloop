@@ -137,7 +137,7 @@ examples:
     tool: create_refund
     args: {payment_id: pay_1, amount: 8000}
     expected: require_approval
-  - label: a 5.00 refund
+  - label: a $5.00 refund
     tool: create_refund
     args: {payment_id: pay_1, amount: 500}
     expected: allow
@@ -180,7 +180,7 @@ def test_model_rule_that_passes_every_check_is_offered_unticked(
     }
     assert outcomes == {
         "a 80.00 refund": "require_approval",
-        "a 5.00 refund": "allow",
+        "a $5.00 refund": "allow",
         "a read": "allow",
     }
     assert body["reads_line"] == "Reads run without approval: list_invoices"
@@ -233,7 +233,7 @@ def test_rule_that_fails_its_example_calls_is_dropped(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:
     server = _server(db_session, test_user)
-    # The model says a 5.00 refund waits for approval; the rule says it runs.
+    # The model says a $5.00 refund waits for approval; the rule says it runs.
     answer = GOOD_REFUND_RULE.replace(
         "amount: 500}\n    expected: allow",
         "amount: 500}\n    expected: require_approval",
@@ -242,7 +242,7 @@ def test_rule_that_fails_its_example_calls_is_dropped(
         body = _suggest(client, server)
     assert body["rules"] == []
     assert body["message"] == NO_SUGGESTIONS
-    assert any("a 5.00 refund" in d for d in body["dropped"])
+    assert any("a $5.00 refund" in d for d in body["dropped"])
 
 
 def test_rule_no_example_checks_is_dropped(
@@ -351,7 +351,7 @@ def test_server_with_catalog_tools_added_manually_gets_curated_rules(
         "ask for approval using Default Approval Workflow."
     )
     by_label = {c["label"]: c for c in body["checks"]}
-    assert by_label["an 80.00 refund"]["matches"][0]["action"] == "require_approval"
+    assert by_label["an $80.00 refund"]["matches"][0]["action"] == "require_approval"
 
 
 def test_plain_words_revision_keeps_ticks_and_ticks_what_it_adds(

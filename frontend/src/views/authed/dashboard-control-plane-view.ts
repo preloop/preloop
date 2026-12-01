@@ -509,6 +509,8 @@ export class DashboardView extends AuthedElement {
   @state() private trackers: Tracker[] = [];
   @state() private totalIssues = 0;
   @state() private mcpServers: MCPServer[] = [];
+  /** The last server-list read failed; the list above is not a fact. */
+  @state() private mcpServersUnknown = false;
   @state() private tools: ToolSummary[] = [];
   @state() private flowExecutions: FlowExecution[] = [];
   /** Flow ids and names, so the Inventory lists flows that never ran. */
@@ -965,6 +967,12 @@ export class DashboardView extends AuthedElement {
         max-width: 26ch;
         min-width: 0;
         text-decoration: none;
+      }
+      /* One chip has the strip to itself: let it say the whole reason
+         ("Configured MCP route needs inv..." read as an alarm with no
+         instruction) and truncate only when the strip runs out. */
+      .attention-chip-link:only-child {
+        max-width: 100%;
       }
       .attention-chip-link sl-badge {
         max-width: 100%;
@@ -2122,6 +2130,8 @@ export class DashboardView extends AuthedElement {
       this.onboardingResolved &&
       !this.fetchingBudget &&
       !this.fetchingTools &&
+      // "Connect a tool" reads the server list from the slower second pass.
+      !this.fetchingMCPAndTools &&
       !this.unansweredInputs.has('budget') &&
       !this.unansweredInputs.has('tools') &&
       this.featuresResolved &&
@@ -3738,7 +3748,18 @@ export class DashboardView extends AuthedElement {
         // Tools and models are fetched as Inventory identity above. This
         // pass is only the companions the Gateway card reads.
         const [mcpServers, apiKeys] = await Promise.all([
-          this.catchWith403Handling(getMCPServers(), [] as MCPServer[]),
+          // A failed read is not "no servers": Next steps would offer
+          // "Connect a tool" to an account that has them.
+          getMCPServers().then(
+            (servers) => {
+              this.mcpServersUnknown = false;
+              return servers as MCPServer[];
+            },
+            () => {
+              this.mcpServersUnknown = true;
+              return this.mcpServers;
+            }
+          ),
           // Only a count is shown, so ask for one: the key list with its
           // activity stats took about two seconds on a busy account (#1694).
           // "Active" means usable: not revoked, not past its expiry.
@@ -4262,6 +4283,10 @@ export class DashboardView extends AuthedElement {
       budgetPolicies: this.budgetPolicies,
       hasToolPolicy: this.hasToolPolicy,
       hasToolApproval: this.hasToolApproval,
+      hasMcpServer:
+        this.fetchingMCPAndTools || this.mcpServersUnknown
+          ? undefined
+          : this.mcpServers.length > 0,
       userManagementEnabled: this.userManagementEnabled,
       enabledUsersCount: this.enabledUsersCount,
       discoveredNotOnboarded: this.discoveredNotOnboarded,

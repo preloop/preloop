@@ -34,6 +34,11 @@ export interface GuideInputs {
   budgetPolicies: BudgetPolicyLike[];
   hasToolPolicy: boolean;
   hasToolApproval: boolean;
+  /**
+   * The account added an MCP server of its own. Optional so a caller that
+   * does not know (an older server, a failed list) never shows the step.
+   */
+  hasMcpServer?: boolean;
   userManagementEnabled: boolean;
   enabledUsersCount: number;
   discoveredNotOnboarded: CheckValue | undefined;
@@ -252,6 +257,20 @@ export const GUIDE_STEPS: readonly GuideStepDef[] = [
     target: () => ({ href: '/console/agents' }),
   },
   {
+    id: 'setup-tool',
+    kind: 'setup',
+    intents: ['govern', 'explore'],
+    permission: 'manage_tools',
+    // Rules govern the tools an agent calls; with no server added there is
+    // nothing of the user's own to write a rule for yet.
+    precondition: (i) => i.hasMcpServer !== undefined,
+    done: (i) => i.hasMcpServer === true,
+    label: () => 'Connect a tool',
+    reason: () => 'Add an MCP server, such as Stripe, to govern it.',
+    fingerprint: () => '1',
+    target: () => ({ href: '/console/tools?add_server=1' }),
+  },
+  {
     id: 'setup-flow',
     kind: 'setup',
     intents: ['flows', 'explore'],
@@ -282,7 +301,7 @@ export const GUIDE_STEPS: readonly GuideStepDef[] = [
     permission: 'manage_tools',
     precondition: () => true,
     done: (i) => i.hasToolPolicy,
-    label: () => 'Restrict a tool',
+    label: () => 'Write a rule for a tool',
     reason: () => 'Block or gate a tool you do not want used freely.',
     fingerprint: () => '1',
     target: () => ({ href: '/console/policies' }),

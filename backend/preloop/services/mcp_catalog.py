@@ -210,7 +210,7 @@ def amount_phrases(tool_name: str, args: Dict[str, Any]) -> List[tuple[str, str]
 
     Returns:
         ``(argument path, phrase)`` pairs such as
-        ``("parameters.amount", "amount 80.00 (8000 in Stripe's units)")``.
+        ``("parameters.amount", "amount 80.00 (sent as 8000 cents)")``.
     """
     phrases: List[tuple[str, str]] = []
     for entry in load_catalog().servers:
@@ -227,10 +227,53 @@ def amount_phrases(tool_name: str, args: Dict[str, Any]) -> List[tuple[str, str]
             phrases.append(
                 (
                     amount.argument,
-                    f"{last} {main:,.2f} ({node:g} in {amount.units_label})",
+                    f"{last} {main:,.2f} (sent as {node:g} {amount.units_label})",
                 )
             )
     return phrases
+
+
+def action_phrase(
+    tool_name: str, args: Dict[str, Any]
+) -> Optional[tuple[str, str, str]]:
+    """Name what a call does, from the catalog's intent hints.
+
+    One generic tool can carry many operations (``stripe_api_write`` with
+    ``stripe_api_operation_id=PostRefunds``). When an argument holds one of
+    a hint's listed values, the hint's label says what the call is.
+
+    Args:
+        tool_name: The tool name the call used.
+        args: The call's arguments.
+
+    Returns:
+        ``(argument, label, server name)`` such as
+        ``("stripe_api_operation_id", "a refund", "Stripe")``, or ``None``.
+    """
+    if not isinstance(args, dict):
+        return None
+    # A named operation ("a refund") says more than a qualifier ("a
+    # live-mode write"), so ``values`` hints are tried before ``equals``.
+    for listed in (True, False):
+        for entry in load_catalog().servers:
+            for hint in entry.hints:
+                if bool(hint.values) != listed:
+                    continue
+                if tool_name != hint.tool and not tool_name.endswith(f"_{hint.tool}"):
+                    continue
+                if hint.argument not in args:
+                    continue
+                value = args[hint.argument]
+                if listed:
+                    if isinstance(value, str) and value in {
+                        str(v) for v in hint.values or []
+                    }:
+                        return hint.argument, hint.label, entry.name
+                elif hint.equals is not None and value == hint.equals:
+                    # Typed compare: ``True`` matches ``true``, not ``1``.
+                    if type(value) is type(hint.equals):
+                        return hint.argument, hint.label, entry.name
+    return None
 
 
 # ----------------------------------------------------------------------

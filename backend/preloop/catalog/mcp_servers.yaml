@@ -73,22 +73,31 @@ servers:
       - tool: stripe_api_write
         argument: parameters.amount
         minor_units: 100
-        units_label: Stripe's units
+        units_label: cents
     examples:
       # Calls the rule author evaluates every proposal against, so the
       # preview can show what the rules would do with them.
-      - label: a 5.00 refund
+      - label: a $5.00 refund
         tool: stripe_api_write
         args: {stripe_api_operation_id: PostRefunds, livemode: false, parameters: {amount: 500}}
-      - label: an 80.00 refund
+      - label: a $50.00 refund
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostRefunds, livemode: false, parameters: {amount: 5000}}
+      - label: an $80.00 refund
         tool: stripe_api_write
         args: {stripe_api_operation_id: PostRefunds, livemode: false, parameters: {amount: 8000}}
       - label: a live-mode write
         tool: stripe_api_write
         args: {stripe_api_operation_id: PostCustomers, livemode: true, parameters: {email: jane@example.com}}
-      - label: a 5.00 live-mode refund
+      - label: a $5.00 live-mode refund
         tool: stripe_api_write
         args: {stripe_api_operation_id: PostRefunds, livemode: true, parameters: {amount: 500}}
+      - label: a $100.00 payout
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostPayouts, livemode: false, parameters: {amount: 10000}}
+      - label: a subscription cancellation
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: DeleteSubscriptionsSubscriptionExposedId, livemode: false, parameters: {subscription_exposed_id: sub_example}}
       - label: a read
         tool: stripe_api_read
         args: {stripe_api_operation_id: GetCustomers, livemode: false, parameters: {limit: 3}}

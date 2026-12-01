@@ -103,6 +103,9 @@ interface ApprovalStats {
   avgResponseTimeMinutes: number;
   /** Percentage of HUMAN decisions that were approvals. Excludes bypassed/AI. */
   approvalRate: number;
+  /** Approvals and declines a person made (not a bypass, not AI). */
+  humanApproved: number;
+  humanDeclined: number;
   /** Requests auto-approved by a recorded setting or policy, with no human review. */
   autoApprovedByBypass: number;
 }
@@ -182,6 +185,8 @@ export class ApprovalsView extends AuthedElement {
     cancelled: 0,
     avgResponseTimeMinutes: 0,
     approvalRate: 0,
+    humanApproved: 0,
+    humanDeclined: 0,
     autoApprovedByBypass: 0,
   };
 
@@ -1232,6 +1237,8 @@ export class ApprovalsView extends AuthedElement {
         cancelled: server.cancelled,
         avgResponseTimeMinutes: server.avg_response_minutes ?? 0,
         approvalRate: decided > 0 ? (server.human_approved / decided) * 100 : 0,
+        humanApproved: server.human_approved,
+        humanDeclined: server.human_declined,
         autoApprovedByBypass: server.auto_approved_by_bypass,
       };
       return;
@@ -1291,6 +1298,8 @@ export class ApprovalsView extends AuthedElement {
       cancelled,
       avgResponseTimeMinutes,
       approvalRate,
+      humanApproved,
+      humanDeclined,
       autoApprovedByBypass,
     };
   }
@@ -2059,10 +2068,17 @@ export class ApprovalsView extends AuthedElement {
         >`
       );
     }
-    if (stats.approved + stats.declined > 0) {
+    if (stats.humanApproved + stats.humanDeclined > 0) {
+      // The rate is over human decisions only; say so, so that "100%"
+      // next to two timeouts is not read as every request going through.
+      // Bypasses and AI decisions are not a person's decision.
+      const decided = stats.humanApproved + stats.humanDeclined;
       facts.push(
-        html`<strong>${Math.round(stats.approvalRate)}%</strong> approved by a
-          person`
+        html`<span
+          title="Share of the requests a person decided that were approved. Timeouts and auto-approvals are not decisions."
+          ><strong>${count(stats.humanApproved)} of ${count(decided)}</strong>
+          ${decided === 1 ? 'decision' : 'decisions'} by a person approved</span
+        >`
       );
     }
     if (avg) {

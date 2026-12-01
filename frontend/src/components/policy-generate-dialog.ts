@@ -11,6 +11,7 @@ import {
   type PolicyToolChange,
 } from '../api';
 import { showToast } from './confirm-dialog';
+import { Router } from '../router';
 import {
   unifiedYamlDiff,
   yamlDocumentsEqual,
@@ -29,6 +30,13 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
+import {
+  approvalDestinationSentence,
+  postsToSlack,
+  workflowEditHref,
+  workflowForRule,
+  type WorkflowLike,
+} from '../utils/approval-destinations';
 
 @customElement('policy-generate-dialog')
 export class PolicyGenerateDialog extends LitElement {
@@ -38,6 +46,8 @@ export class PolicyGenerateDialog extends LitElement {
   @property({ type: String }) scopeServer = '';
   /** Tool the request starts from, the name agents see. Needs scopeServer. */
   @property({ type: String }) scopeTool = '';
+  /** The account's approval workflows, to say where an approval goes. */
+  @property({ attribute: false }) workflows: WorkflowLike[] = [];
 
   @state() private _prompt = '';
   @state() private _includeContext = true;
@@ -292,6 +302,16 @@ export class PolicyGenerateDialog extends LitElement {
         margin-top: 0.25rem;
       }
 
+      .destination {
+        margin: 0.5rem 0 0;
+        font-size: var(--console-text-body, 14px);
+      }
+
+      .destination a {
+        color: var(--console-link-color, var(--sl-color-primary-600));
+        margin-left: 0.25rem;
+      }
+
       .unchanged {
         margin: 0.5rem 0 0;
         font-size: var(--console-text-body, 14px);
@@ -390,7 +410,11 @@ export class PolicyGenerateDialog extends LitElement {
                   (this._includeContext = (e.target as any).checked)}
                 ?disabled=${this._loading}
               >
-                Keep my current rules in mind
+                ${
+                  this.scopeServer
+                    ? `Draft with my current ${this.scopeServer} rules in view`
+                    : 'Draft with my current rules in view'
+                }
               </sl-switch>
             </div>
           </sl-tab-panel>
@@ -509,7 +533,8 @@ export class PolicyGenerateDialog extends LitElement {
             ? html`
                 <section class="result" data-testid="generate-result">
                   <h4>What this will do</h4>
-                  ${this._renderPlainWords()} ${this._renderChecks()}
+                  ${this._renderPlainWords()}
+                  ${this._renderApprovalDestination()} ${this._renderChecks()}
                 </section>
                 <sl-details class="yaml-changes">
                   <span slot="summary">Exact rule and YAML</span>
@@ -595,6 +620,40 @@ export class PolicyGenerateDialog extends LitElement {
           : ''
       }
     `;
+  }
+
+  /**
+   * The workflow a new approval rule sends its requests to, or `null` when
+   * the draft asks for no approval or the workflows are not known.
+   */
+  private get _approvalWorkflow(): WorkflowLike | null {
+    const asks = this._changes.flatMap((change) =>
+      change.rules.filter(
+        (rule) => rule.new && rule.action === 'require_approval'
+      )
+    );
+    if (asks.length === 0) return null;
+    return workflowForRule(this.workflows, asks[0].approval_workflow);
+  }
+
+  /** Who approves and where, with the way to add Slack when it is missing. */
+  private _renderApprovalDestination() {
+    const workflow = this._approvalWorkflow;
+    if (!workflow) return '';
+    return html`<p class="destination" data-testid="generate-destination">
+      ${approvalDestinationSentence(workflow)}
+      ${
+        postsToSlack(workflow)
+          ? ''
+          : html`<a
+              href=${workflowEditHref(workflow)}
+              target="_blank"
+              rel="noopener"
+              title="Opens the workflow in a new tab, so this draft stays open"
+              >Add Slack</a
+            >`
+      }
+    </p>`;
   }
 
   /** Example calls the server ran through the evaluator before showing this. */
@@ -850,7 +909,19 @@ export class PolicyGenerateDialog extends LitElement {
         );
       }
       const yaml = this._generatedYaml;
-      showToast('Rule saved. It applies to the next call.', 'success');
+      const workflow = this._approvalWorkflow;
+      showToast(
+        workflow
+          ? `Rule saved. It applies to the next call. ${approvalDestinationSentence(workflow)}`
+          : 'Rule saved. It applies to the next call.',
+        'success',
+        workflow && !postsToSlack(workflow)
+          ? {
+              label: 'Add Slack',
+              onClick: () => Router.go(workflowEditHref(workflow)),
+            }
+          : undefined
+      );
       this.dispatchEvent(
         new CustomEvent('policy-saved', {
           detail: { yaml },
