@@ -207,7 +207,8 @@ describe('ServerRuleSuggestions', () => {
         ...SUGGESTIONS,
         origin: 'none',
         rules: [],
-        message: 'That change could not be made. Try saying it another way.',
+        message:
+          'That change could not be made. The tool has no amount argument.',
       },
     ];
     const el = await mount();
@@ -223,8 +224,17 @@ describe('ServerRuleSuggestions', () => {
       () => root.querySelector('[data-testid="suggestions-revision-note"]'),
       'no note'
     );
-    expect(text(root)).to.contain('could not be made');
+    expect(text(root)).to.contain('The tool has no amount argument.');
     expect(text(root)).to.contain('over 5000');
+    expect(area.value).to.equal('only on Tuesdays');
+  });
+
+  it('explains why a catalog starter is unavailable for the connection', async () => {
+    const message =
+      'Unavailable from the catalog for this connection: Any live-mode write needs approval.';
+    answers = [{ ...SUGGESTIONS, origin: 'catalog', message }];
+    const el = await mount();
+    expect(text(el.shadowRoot!)).to.contain(message);
   });
 
   it('saves only the ticked rules with one action', async () => {

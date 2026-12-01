@@ -6,6 +6,7 @@ provider is called.
 
 from __future__ import annotations
 
+import copy
 import json
 import time
 from pathlib import Path
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.services.policy_evaluator import evaluate_policy
 from preloop.services.server_rule_suggestions import NO_SUGGESTIONS
+from tests.services.test_rule_edit import FIFTY, OVER_50, REFUNDS, answer, rule
 
 FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "stripe_mcp_tools.json"
 STRIPE_TOOLS: List[Dict[str, Any]] = json.loads(FIXTURE.read_text())["tools"]
@@ -388,6 +390,25 @@ def test_plain_words_revision_keeps_ticks_and_ticks_what_it_adds(
     assert ticks == {"create_refund": False, "delete_customer": True}
 
 
+def test_catalog_explains_unavailable_live_mode_rule(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    tools = copy.deepcopy(STRIPE_TOOLS)
+    write = next(t for t in tools if t["name"] == "stripe_api_write")
+    write["input_schema"]["properties"].pop("livemode")
+    write["input_schema"]["required"].remove("livemode")
+    server = _server(
+        db_session, test_user, name="stripe", url="https://mcp.stripe.com", tools=tools
+    )
+    body = _suggest(client, server)
+    assert {r["description"] for r in body["rules"]} == {
+        "Refunds need approval",
+        "Reads run without approval",
+    }
+    assert "Any live-mode write needs approval" in body["message"]
+    assert not any("live-mode" in check["label"] for check in body["checks"])
+
+
 def test_failed_revision_says_so(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:
@@ -396,6 +417,109 @@ def test_failed_revision_says_so(
         body = _suggest(client, server, instruction="only big refunds")
     assert body["rules"] == []
     assert "could not be made" in body["message"]
+
+
+def test_catalog_revision_uses_the_rule_authors_examples(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Scoped answers use catalog labels and leave the other draft rules intact."""
+    server = _server(
+        db_session,
+        test_user,
+        name="stripe",
+        url="https://mcp.stripe.com",
+        tools=STRIPE_TOOLS,
+    )
+    initial = _suggest(client, server)
+    examples = {
+        "a $5.00 refund": "allow",
+        "a $50.00 refund": "allow",
+        "an $80.00 refund": "require_approval",
+        "refund with no amount (full refund)": "require_approval",
+    }
+    with patch(ASK, return_value=answer([rule(OVER_50)], examples)) as ask:
+        body = _suggest(client, server, draft=initial["rules"], instruction=FIFTY)
+
+    assert body["message"] is None
+    expected_rules = [
+        r for r in initial["rules"] if r["description"] != "Refunds need approval"
+    ]
+    assert len(body["rules"]) == len(initial["rules"])
+    assert all(r in body["rules"] for r in expected_rules)
+    [threshold] = [r for r in body["rules"] if r not in expected_rules]
+    assert threshold["expression"] == OVER_50
+    assert "or when no amount is provided" in threshold["sentence"]
+    assert threshold["ticked"]
+    checks = {
+        c["label"]: c["matches"][0]["action"] if c["matches"] else "allow"
+        for c in body["checks"]
+    }
+    assert checks == {
+        **examples,
+        "a live-mode write": "require_approval",
+        "a $5.00 live-mode refund": "require_approval",
+        "a $100.00 payout": "allow",
+        "a subscription cancellation": "allow",
+        "a read": "allow",
+    }
+    system_prompt = ask.call_args.args[0].call_kwargs["messages"][0]["content"]
+    assert "RULES THIS REQUEST CONCERNS" in system_prompt
+    assert "refund with no amount (full refund)" in system_prompt
+
+    saved = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={"rules": body["rules"]},
+    )
+    assert saved.status_code == 200, saved.text
+
+    def decide(args: Dict[str, Any]) -> str:
+        return evaluate_policy(
+            db_session,
+            tool_name="stripe_api_write",
+            tool_args=args,
+            account_id=test_user.account_id,
+            mcp_server_id=server.id,
+            tool_source="mcp",
+            server_name=server.name,
+            record=False,
+        ).action
+
+    refund = {"stripe_api_operation_id": "PostRefunds", "livemode": False}
+    assert decide({**refund, "parameters": {"charge": "ch_example"}}) == (
+        "require_approval"
+    )
+    assert decide(refund) == "require_approval"
+    assert decide({**refund, "parameters": {"amount": 5000}}) == "allow"
+    assert decide({**refund, "stripe_api_operation_id": "PostPayouts"}) == "allow"
+
+
+@pytest.mark.parametrize(
+    ("expression", "reason"),
+    [
+        ("args.unknown_amount > 5000", "unknown_amount"),
+        ("true", "a $100.00 payout"),
+        (f"{REFUNDS} && args.parameters.amount > 5000", "full refund"),
+    ],
+)
+def test_catalog_revision_names_the_failed_check(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    expression: str,
+    reason: str,
+) -> None:
+    server = _server(
+        db_session,
+        test_user,
+        name="stripe",
+        url="https://mcp.stripe.com",
+        tools=STRIPE_TOOLS,
+    )
+    initial = _suggest(client, server)
+    with patch(ASK, return_value=answer([rule(expression)])):
+        body = _suggest(client, server, draft=initial["rules"], instruction=FIFTY)
+    assert not body["rules"]
+    assert reason in body["message"]
 
 
 def test_saving_creates_the_rules_the_evaluator_then_applies(

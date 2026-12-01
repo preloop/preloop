@@ -398,6 +398,11 @@ def test_decision_credential(
             json=body,
         )
     assert response.status_code == expected, response.text
+    if credential in {"requester", "requesting_session"}:
+        assert response.json()["detail"] == {
+            "code": "requester_credential",
+            "message": "Use a different credential to decide this approval request.",
+        }
     if expected == 403:
         service.approve_request.assert_not_awaited()
         service.decline_request.assert_not_awaited()

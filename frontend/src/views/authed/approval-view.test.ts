@@ -779,6 +779,35 @@ describe('ApprovalView', () => {
   });
 
   describe('the decision bar', () => {
+    for (const action of ['approve', 'decline'] as const) {
+      it(`explains a requester credential rejection beside the buttons on ${action}`, async () => {
+        const element = await renderRequest(pendingRequest());
+        fetchStub
+          .withArgs(`/api/v1/approval-requests/req-1/${action}`)
+          .resolves(
+            json(
+              {
+                detail: {
+                  code: 'requester_credential',
+                  message:
+                    'Use a different credential to decide this approval request.',
+                },
+              },
+              403
+            )
+          );
+        await (element as any).submitDecision(action, {}, '');
+        await element.updateComplete;
+
+        const bar = element.shadowRoot!.querySelector('.decision-bar')!;
+        expect(bar.querySelector('.decision-buttons')).to.exist;
+        const message = bar.querySelector('[role="alert"]')?.textContent;
+        expect(message?.replace(/\s+/g, ' ').trim()).to.equal(
+          'This request was raised from your own session. Someone else, or you from another sign-in, has to decide it.'
+        );
+      });
+    }
+
     it('states what is paused and counts down to the expiry', async () => {
       const element = await renderRequest(pendingRequest());
 

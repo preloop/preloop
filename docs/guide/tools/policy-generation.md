@@ -138,6 +138,7 @@ server's **Suggest rules** action):
 
 - A catalog server, recognised by its host or its tool names, offers its
   curated starter rules ("Curated for Stripe"), ticked as the catalog says.
+  The dialog names any starter rule that the discovered tools cannot support.
 - Any other server gets rules the account's AI model proposes from the
   server's tools ("Suggested by <model> from this server's tools; checked
   against example calls"). They are not ticked. Without a model, or when
@@ -154,9 +155,14 @@ server's **Suggest rules** action):
 - Each rule is a sentence with a checkbox, followed by what is not covered
   ("Reads run without approval", "Everything else: allowed") and the example
   calls with their outcome under the ticked rules.
-- "Change these in your own words" revises the whole set through the model
-  and the same checks. One **Add rules** action saves the ticked rules;
-  unticking everything is fine. The exact rules and YAML stay folded away.
+- "Change these in your own words" uses the catalog's examples to check
+  revisions to catalog starter rules, just like **Describe a rule**. When
+  a check fails, the dialog explains the failure and keeps the text and
+  draft. One **Add rules** action saves the ticked rules. The exact rules
+  and YAML stay folded away.
+- When a catalog amount can be omitted to act on the full amount, a generated
+  approval threshold covers that call too. For example, a refund with no
+  amount waits for approval under a Stripe refund threshold.
 
 `POST /api/v1/mcp-servers/{id}/rule-suggestions` returns the checked
 suggestions (with `instruction` and `draft` it revises a draft), and

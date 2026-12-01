@@ -151,6 +151,9 @@ export class ApprovalView extends AuthedElement {
   @state()
   private submitting = false;
 
+  @state()
+  private requesterCredentialError = false;
+
   /**
    * Ticks once a second while the request is live, so the countdown moves and
    * an expiry that passes while the page is open flips the page to timed out
@@ -448,6 +451,13 @@ export class ApprovalView extends AuthedElement {
       .decision-paused {
         font-size: var(--sl-font-size-small);
         color: var(--sl-color-neutral-600);
+      }
+
+      .decision-error {
+        flex-basis: 100%;
+        margin: 0;
+        color: var(--sl-color-danger-700);
+        font-size: var(--sl-font-size-small);
       }
 
       .decision-comment {
@@ -816,6 +826,7 @@ export class ApprovalView extends AuthedElement {
     this.comment = '';
     this.readinessIssues = 0;
     this.submitting = false;
+    this.requesterCredentialError = false;
     this.confirming = false;
     this.decisionTaken = false;
     this.waitingNext = [];
@@ -994,6 +1005,7 @@ export class ApprovalView extends AuthedElement {
     const generation = this.requestGeneration;
     const requestId = this.requestId;
     this.submitting = true;
+    this.requesterCredentialError = false;
 
     const body: Record<string, unknown> = {
       approved: action === 'approve',
@@ -1100,6 +1112,14 @@ export class ApprovalView extends AuthedElement {
           requestId !== this.requestId
         )
           return;
+        if (
+          this.canDecide &&
+          response.status === 403 &&
+          error?.detail?.code === 'requester_credential'
+        ) {
+          this.requesterCredentialError = true;
+          return;
+        }
         const message = this.decisionErrorMessage(error, action);
         if (response.status === 400 || response.status === 409) {
           await this.reconcileDecision();
@@ -2359,6 +2379,14 @@ export class ApprovalView extends AuthedElement {
             Deny<kbd aria-hidden="true">D</kbd>
           </sl-button>
         </div>
+        ${
+          this.requesterCredentialError
+            ? html`<p class="decision-error" role="alert">
+                This request was raised from your own session. Someone else, or
+                you from another sign-in, has to decide it.
+              </p>`
+            : nothing
+        }
       </div>
     `;
   }

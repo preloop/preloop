@@ -363,7 +363,9 @@ class TestGenerateWithFakeModel:
 # ---------------------------------------------------------------------------
 
 AMOUNT_RULE_YAML = REFUND_RULE_YAML.replace(
-    REFUND_CONDITION, REFUND_CONDITION + " && args.parameters.amount > 5000"
+    REFUND_CONDITION,
+    REFUND_CONDITION + " && (!has(args.parameters) || !has(args.parameters.amount) "
+    "|| args.parameters.amount > 5000)",
 )
 
 
@@ -391,7 +393,8 @@ class TestAmounts:
         [change] = result["changes"]
         assert change["sentences"] == [
             "When any agent calls Stripe stripe_api_write for a refund when the "
-            "amount is over 50.00 in the payment's currency (5000 cents): ask for approval using "
+            "amount is over 50.00 in the payment's currency (5000 cents) or "
+            "when no amount is provided: ask for approval using "
             "Default Approval Workflow."
         ]
 

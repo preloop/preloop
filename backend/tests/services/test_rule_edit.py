@@ -36,7 +36,10 @@ assert STRIPE is not None
 REFUNDS = STRIPE.hint("refunds").condition()  # type: ignore[union-attr]
 LIVE = STRIPE.hint("live_writes").condition()  # type: ignore[union-attr]
 CANCEL = STRIPE.hint("subscription cancellation").condition()  # type: ignore[union-attr]
-OVER_50 = f"{REFUNDS} && args.parameters.amount > 5000"
+OVER_50 = (
+    f"{REFUNDS} && (!has(args.parameters) || !has(args.parameters.amount) "
+    "|| args.parameters.amount > 5000)"
+)
 
 FIFTY = "refunds over 50 dollars need approval, smaller ones are fine"
 
@@ -178,6 +181,17 @@ class TestScope:
 
 
 class TestFiftyDollarSentence:
+    def test_missing_amount_waits_even_when_the_model_omits_the_example(self) -> None:
+        unsafe = answer([rule(f"{REFUNDS} && args.parameters.amount > 5000")])
+        guarded = answer([rule(OVER_50)])
+        result, complete = generate(FIFTY, [unsafe, guarded])
+        assert complete.call_count == 2
+        assert "full refund" in complete.call_args.args[1][-1]["content"]
+        assert outcomes(result)["refund with no amount (full refund)"] == (
+            "require_approval"
+        )
+        assert outcomes(result)["a $50.00 refund"] == "allow"
+
     def test_correct_answer_narrows_the_existing_rule(self) -> None:
         result, _ = generate(FIFTY, [GOOD_FIFTY])
         assert conditions(result, "stripe_api_write") == [
@@ -194,6 +208,7 @@ class TestFiftyDollarSentence:
             "a $5.00 refund": "allow",
             "a $50.00 refund": "allow",
             "an $80.00 refund": "require_approval",
+            "refund with no amount (full refund)": "require_approval",
             "a live-mode write": "require_approval",
             "a $5.00 live-mode refund": "require_approval",
             "a $100.00 payout": "allow",

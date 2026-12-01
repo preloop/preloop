@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from preloop.models.crud import crud_mcp_server, crud_mcp_tool
 from preloop.services.mcp_catalog import (
     CatalogAmount,
+    CatalogExample,
     CatalogHint,
     CatalogServer,
     match_catalog_server,
@@ -101,6 +102,21 @@ class InventoryServer:
             else tool_name
         )
         return [a for a in self.catalog.amounts if a.tool == upstream]
+
+    def examples(self) -> List[CatalogExample]:
+        """Catalog calls this connection can express, using exposed tool names."""
+        if self.catalog is None:
+            return []
+        by_upstream = {t.upstream_name: t for t in self.tools.values()}
+        return [
+            example.model_copy(update={"tool": tool.name})
+            for example in self.catalog.examples
+            if (tool := by_upstream.get(example.tool)) is not None
+            and all(
+                _schema_has_path(tool.input_schema, path.split("."))
+                for path in example.requires_arguments
+            )
+        ]
 
 
 @dataclass
@@ -551,6 +567,13 @@ def describe_condition(
     text = (expression or "").strip()
     if not text or text.lower() == "true":
         return ""
+    for amount in amounts:
+        guarded = split_guarded_amount(text, amount)
+        if guarded is not None:
+            prefix, comparison = guarded
+            subject = describe_condition(prefix, hints, amounts)
+            threshold = describe_condition(comparison, (), (amount,))
+            return f"{subject} {threshold} or when no amount is provided".strip()
     if "&&" in text and "||" not in text and "(" not in text:
         phrases = [
             describe_condition(part, hints, amounts) for part in text.split("&&")
@@ -601,6 +624,25 @@ def describe_condition(
             return f"when {argument} is {json.dumps(value) if not isinstance(value, str) else value}"
         return f"when {argument} is not {value}"
     return f"when {text}"
+
+
+def split_guarded_amount(
+    expression: str, amount: CatalogAmount
+) -> Optional[Tuple[str, str]]:
+    """Split a trailing amount test in the form recommended by the catalog."""
+    if not amount.omission_examples:
+        return None
+    missing = r"\s*\|\|\s*".join(map(re.escape, amount.missing_tests()))
+    match = re.fullmatch(
+        rf"(?:(.+?)\s*&&\s*)?\(\s*{missing}\s*\|\|\s*([^|]+?)\s*\)",
+        expression,
+    )
+    if match is None:
+        return None
+    order = _ORDER_RE.fullmatch(match[2])
+    if order is None or order[1] != amount.argument or "||" in (match[1] or ""):
+        return None
+    return (match[1] or "").strip(), match[2]
 
 
 def _action(condition: ToolCondition) -> str:
