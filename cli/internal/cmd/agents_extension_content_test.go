@@ -162,13 +162,15 @@ func contentHome(t *testing.T) (string, []string) {
 
 func TestHookMatcherContentPrivacy(t *testing.T) {
 	planted := redacttest.PlantedSecrets()[0]
-	for _, mode := range []string{"plain", "secret", "private-key"} {
+	for _, mode := range []string{"plain", "secret", "private-key", "withheld-command"} {
 		t.Run(mode, func(t *testing.T) {
 			matcher, command := "Bash", "echo checked"
 			if mode == "secret" {
 				matcher, command = planted.Line, planted.Line
 			} else if mode == "private-key" {
 				matcher = redacttest.PlantedPrivateKey()
+			} else if mode == "withheld-command" {
+				command = strings.Repeat("a", contentFileLimit+1)
 			}
 			commandHash := extensionHash([]byte(command))
 			pair := contentPair{Kind: "hook", ContentHash: extensionHash([]byte(commandHash))}
@@ -201,6 +203,10 @@ func TestHookMatcherContentPrivacy(t *testing.T) {
 			case "private-key":
 				if hook.Matcher != "" || hook.Command != nil || hook.Status != contentPrivateKey {
 					t.Fatal("private-key matcher was not withheld")
+				}
+			case "withheld-command":
+				if hook.Matcher != matcher || hook.Command != nil || !item.hasText() {
+					t.Fatal("the review must count the matcher even when its command is withheld")
 				}
 			}
 		})

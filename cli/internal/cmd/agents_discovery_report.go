@@ -221,8 +221,7 @@ type discoveryReportSummary struct {
 	ContentFailed bool
 }
 
-// sendDiscoveryReport fetches the salt and posts the report. Called only
-// after the user opted in, or from onboarding with the report row on.
+// sendDiscoveryReport handles an explicit report from agents discover.
 func sendDiscoveryReport(client *api.Client, w io.Writer, deviceRef string, projects ...string) error {
 	prepared, err := prepareDiscoveryReport(client, deviceRef, false, projects...)
 	if err == nil {

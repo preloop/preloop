@@ -120,7 +120,7 @@ func (item *contentItem) hasText() bool {
 		}
 	}
 	for _, hook := range item.Hooks {
-		if hook.Command != nil {
+		if hook.Command != nil || hook.Matcher != "" {
 			return true
 		}
 	}
