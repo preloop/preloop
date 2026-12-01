@@ -339,7 +339,7 @@ describe('MCPServerForm', () => {
         .getCalls()
         .find(
           (c) =>
-            String(c.args[0]).includes('/api/v1/mcp-servers') &&
+            String(c.args[0]).endsWith('/api/v1/mcp-servers') &&
             c.args[1]?.method === 'POST'
         );
       expect(JSON.parse(first!.args[1].body).tool_prefix).to.equal(null);
@@ -354,7 +354,7 @@ describe('MCPServerForm', () => {
         .getCalls()
         .find(
           (c) =>
-            String(c.args[0]).includes('/api/v1/mcp-servers') &&
+            String(c.args[0]).endsWith('/api/v1/mcp-servers') &&
             c.args[1]?.method === 'POST'
         );
       expect(JSON.parse(call!.args[1].body).tool_prefix).to.equal('crm');

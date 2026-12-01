@@ -1,0 +1,541 @@
+import { LitElement, html, css, nothing } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { stringify } from 'yaml';
+import {
+  saveSuggestedRules,
+  suggestServerRules,
+  type RuleAction,
+  type RuleSuggestions,
+  type SavedSuggestedRule,
+  type SuggestedRule,
+  type SuggestionCheck,
+} from '../api';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import '@shoelace-style/shoelace/dist/components/details/details.js';
+import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
+import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
+
+const OUTCOME_TEXT: Record<RuleAction, string> = {
+  allow: 'runs',
+  require_approval: 'waits for approval',
+  deny: 'is blocked',
+};
+
+/** Detail of `suggestions-loaded`. */
+export interface SuggestionsLoadedDetail {
+  /** True when there are rules to offer. */
+  offered: boolean;
+  /** False when the server has not listed any tools yet. */
+  hasTools: boolean;
+  /** Why nothing is offered, when the server said. */
+  message: string | null;
+}
+
+/** Detail of `suggestions-done`. */
+export interface SuggestionsDoneDetail {
+  /** What saving did; empty when nothing was saved. */
+  results: SavedSuggestedRule[];
+}
+
+/**
+ * "Suggested rules for <server>": the rules a server is offered right after
+ * it is added, or later from its row.
+ *
+ * Every rule arrives already checked by the server (tools and arguments
+ * exist, the condition type-checks, example calls through the evaluator).
+ * Each is a ticked or unticked sentence; a text box revises the set in plain
+ * words; one "Add rules" action saves the ticked ones. The exact rules and
+ * YAML stay behind a collapsed section.
+ *
+ * @fires suggestions-loaded - {@link SuggestionsLoadedDetail}
+ * @fires suggestions-done - {@link SuggestionsDoneDetail}, after saving or
+ *   when the user moves on without rules.
+ */
+@customElement('server-rule-suggestions')
+export class ServerRuleSuggestions extends LitElement {
+  /** The account's MCP server id. */
+  @property({ attribute: 'server-id' }) serverId = '';
+
+  /** The server name rules are keyed by, for the YAML. */
+  @property({ attribute: 'server-name' }) serverName = '';
+
+  /** How long the server waits for the model before giving up. */
+  @property({ type: Number, attribute: 'wait-seconds' }) waitSeconds = 8;
+
+  /** Label of the button that moves on without saving. */
+  @property({ attribute: 'skip-label' }) skipLabel = 'Not now';
+
+  @state() private _loading = false;
+  @state() private _data: RuleSuggestions | null = null;
+  @state() private _rules: SuggestedRule[] = [];
+  @state() private _instruction = '';
+  @state() private _revising = false;
+  @state() private _revisionNote: string | null = null;
+  @state() private _saving = false;
+  @state() private _error: string | null = null;
+
+  private _request: AbortController | null = null;
+
+  static styles = css`
+    :host {
+      display: block;
+    }
+    h3 {
+      font-size: var(--sl-font-size-medium);
+      font-weight: 600;
+      margin: 0 0 0.25rem;
+    }
+    .origin,
+    .note,
+    .covers {
+      font-size: var(--sl-font-size-small);
+      color: var(--console-meta-color, var(--sl-color-neutral-600));
+    }
+    .origin {
+      margin: 0 0 0.75rem;
+    }
+    .rules {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 0.5rem;
+    }
+    .rules sl-checkbox::part(label) {
+      line-height: 1.4;
+    }
+    .covers {
+      list-style: none;
+      margin: 0.75rem 0 0;
+      padding: 0;
+      display: grid;
+      gap: 0.25rem;
+    }
+    .checks {
+      margin-top: 0.75rem;
+      font-size: var(--sl-font-size-small);
+    }
+    .checks-title {
+      color: var(--console-meta-color, var(--sl-color-neutral-600));
+    }
+    .checks ul {
+      list-style: none;
+      margin: 0.25rem 0 0;
+      padding: 0;
+    }
+    .checks li {
+      display: flex;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.2rem 0;
+    }
+    .check-result {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .if-ticked {
+      font-size: var(--sl-font-size-x-small);
+      color: var(--console-meta-color, var(--sl-color-neutral-600));
+    }
+    .check-outcome {
+      border-radius: var(--sl-border-radius-pill);
+      padding: 0 0.5rem;
+      font-size: var(--sl-font-size-x-small);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .check-outcome.allow {
+      background: color-mix(
+        in srgb,
+        var(--sl-color-success-600) 16%,
+        transparent
+      );
+      color: var(--sl-color-success-800);
+    }
+    .check-outcome.require_approval {
+      background: color-mix(
+        in srgb,
+        var(--sl-color-warning-600) 16%,
+        transparent
+      );
+      color: var(--sl-color-warning-800);
+    }
+    .check-outcome.deny {
+      background: color-mix(
+        in srgb,
+        var(--sl-color-danger-600) 16%,
+        transparent
+      );
+      color: var(--sl-color-danger-800);
+    }
+    .revise {
+      margin-top: 1rem;
+      display: grid;
+      gap: 0.5rem;
+    }
+    .revise-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    sl-details {
+      margin-top: 1rem;
+    }
+    pre {
+      margin: 0;
+      font-size: var(--sl-font-size-x-small);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .loading {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: var(--sl-font-size-small);
+    }
+    .error {
+      color: var(--sl-color-danger-700);
+      font-size: var(--sl-font-size-small);
+      margin-top: 0.5rem;
+    }
+    .actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.5rem;
+      margin-top: 1.25rem;
+      flex-wrap: wrap;
+    }
+  `;
+
+  updated(changed: Map<string, unknown>) {
+    if (changed.has('serverId') && this.serverId) void this._load();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this._request?.abort();
+  }
+
+  /** Ask for suggestions for the current server. */
+  private async _load() {
+    this._request?.abort();
+    const request = new AbortController();
+    this._request = request;
+    this._loading = true;
+    this._data = null;
+    this._rules = [];
+    this._error = null;
+    let data: RuleSuggestions | null = null;
+    try {
+      data = await suggestServerRules(this.serverId, {
+        waitSeconds: this.waitSeconds,
+        signal: request.signal,
+      });
+    } catch (err: any) {
+      if (request.signal.aborted) return;
+      data = null;
+      this._error = null;
+    }
+    if (request.signal.aborted) return;
+    this._loading = false;
+    this._data = data;
+    this._rules = data?.rules ?? [];
+    this.dispatchEvent(
+      new CustomEvent<SuggestionsLoadedDetail>('suggestions-loaded', {
+        detail: {
+          offered: this._rules.length > 0,
+          hasTools: data?.has_tools ?? true,
+          message:
+            data?.message ??
+            (this._rules.length
+              ? null
+              : 'No suggestions. You can describe a rule at any time.'),
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private _ticked(): SuggestedRule[] {
+    return this._rules.filter((r) => r.ticked);
+  }
+
+  private _toggle(id: string, on: boolean) {
+    this._rules = this._rules.map((r) =>
+      r.id === id ? { ...r, ticked: on } : r
+    );
+  }
+
+  /**
+   * What happens to an example call: under the ticked rules, or under every
+   * suggested rule when `all` is set.
+   */
+  private _outcome(check: SuggestionCheck, all = false): RuleAction {
+    const ticked = new Set(this._ticked().map((r) => r.id));
+    const first = check.matches.find(
+      (m) => all || m.rule === 'existing' || ticked.has(m.rule)
+    );
+    return first ? first.action : 'allow';
+  }
+
+  /** Revise the draft through the rule author, in the user's words. */
+  private async _revise() {
+    const instruction = this._instruction.trim();
+    if (!instruction || this._revising) return;
+    this._revising = true;
+    this._revisionNote = null;
+    try {
+      const data = await suggestServerRules(this.serverId, {
+        instruction,
+        draft: this._rules.map(
+          ({ tool, expression, action, description, ticked }) => ({
+            tool,
+            expression,
+            action,
+            description,
+            ticked,
+          })
+        ),
+        waitSeconds: 45,
+      });
+      if (data.rules.length === 0) {
+        this._revisionNote =
+          data.message ||
+          'That change could not be made. Try saying it another way.';
+        return;
+      }
+      this._data = data;
+      this._rules = data.rules;
+      this._instruction = '';
+      this._revisionNote = data.message ?? null;
+    } catch (err: any) {
+      this._revisionNote =
+        err?.message ||
+        'That change could not be made. Try saying it another way.';
+    } finally {
+      this._revising = false;
+    }
+  }
+
+  private async _save() {
+    const chosen = this._ticked();
+    if (chosen.length === 0) {
+      this._finish([]);
+      return;
+    }
+    this._saving = true;
+    this._error = null;
+    try {
+      const results = await saveSuggestedRules(
+        this.serverId,
+        chosen.map(({ tool, expression, action, description }) => ({
+          tool,
+          expression,
+          action,
+          description,
+        }))
+      );
+      this._finish(results);
+    } catch (err: any) {
+      this._error = err?.message || 'The rules could not be saved.';
+    } finally {
+      this._saving = false;
+    }
+  }
+
+  private _finish(results: SavedSuggestedRule[]) {
+    this.dispatchEvent(
+      new CustomEvent<SuggestionsDoneDetail>('suggestions-done', {
+        detail: { results },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  /** The ticked rules as policy YAML, for people who review policy as code. */
+  private _yaml(): string {
+    const byTool = new Map<string, SuggestedRule[]>();
+    for (const rule of this._ticked()) {
+      byTool.set(rule.tool, [...(byTool.get(rule.tool) ?? []), rule]);
+    }
+    if (byTool.size === 0) return '# No rule is ticked.';
+    return stringify({
+      tools: [...byTool].map(([name, rules]) => ({
+        name,
+        source: this.serverName || this._data?.server_label,
+        conditions: rules.map((r) => ({
+          expression: r.expression || 'true',
+          action: r.action,
+          ...(r.description ? { description: r.description } : {}),
+        })),
+      })),
+    });
+  }
+
+  render() {
+    if (this._loading) {
+      return html`
+        <div class="loading" data-testid="suggestions-loading">
+          <sl-spinner></sl-spinner>
+          <span>Looking for suggested rules for this server…</span>
+        </div>
+        <div class="actions">
+          <sl-button size="small" @click=${() => this._finish([])}
+            >${this.skipLabel}</sl-button
+          >
+        </div>
+      `;
+    }
+    const data = this._data;
+    if (!data || this._rules.length === 0) return nothing;
+    const ticked = this._ticked().length;
+    return html`
+      <section data-testid="rule-suggestions">
+        <h3>Suggested rules for ${data.server_label}</h3>
+        ${
+          data.origin_line
+            ? html`<p class="origin" data-testid="suggestions-origin">
+                ${data.origin_line}
+              </p>`
+            : nothing
+        }
+        <ul class="rules">
+          ${this._rules.map(
+            (rule) => html`
+              <li>
+                <sl-checkbox
+                  data-rule-id=${rule.id}
+                  ?checked=${rule.ticked}
+                  @sl-change=${(e: Event) =>
+                    this._toggle(
+                      rule.id,
+                      (e.target as HTMLInputElement).checked
+                    )}
+                  >${rule.sentence}</sl-checkbox
+                >
+              </li>
+            `
+          )}
+        </ul>
+        <ul class="covers" data-testid="suggestions-covers">
+          ${data.reads_line ? html`<li>${data.reads_line}</li>` : nothing}
+          <li>${data.otherwise_line}</li>
+        </ul>
+        ${this._renderChecks(data.checks)}
+        <div class="revise">
+          <sl-textarea
+            label="Change these in your own words"
+            placeholder="For example: only refunds over 50 dollars need approval"
+            rows="2"
+            resize="auto"
+            .value=${this._instruction}
+            @sl-input=${(e: Event) =>
+              (this._instruction = (e.target as HTMLTextAreaElement).value)}
+            @keydown=${(e: KeyboardEvent) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                void this._revise();
+              }
+            }}
+          ></sl-textarea>
+          <div class="revise-actions">
+            <sl-button
+              size="small"
+              data-testid="suggestions-revise"
+              ?disabled=${!this._instruction.trim()}
+              ?loading=${this._revising}
+              @click=${() => this._revise()}
+              >Change the suggestions</sl-button
+            >
+            ${
+              this._revisionNote
+                ? html`<span
+                    class="note"
+                    data-testid="suggestions-revision-note"
+                    >${this._revisionNote}</span
+                  >`
+                : nothing
+            }
+          </div>
+        </div>
+        <sl-details
+          summary="Exact rules and YAML"
+          data-testid="suggestions-yaml"
+        >
+          <pre>${this._yaml()}</pre>
+        </sl-details>
+        ${
+          this._error
+            ? html`<div class="error" role="alert">${this._error}</div>`
+            : nothing
+        }
+        <div class="actions">
+          <sl-button
+            size="small"
+            data-testid="suggestions-skip"
+            ?disabled=${this._saving}
+            @click=${() => this._finish([])}
+            >${this.skipLabel}</sl-button
+          >
+          <sl-button
+            size="small"
+            variant="primary"
+            data-testid="suggestions-save"
+            ?loading=${this._saving}
+            ?disabled=${this._revising}
+            @click=${() => this._save()}
+            >${
+              ticked
+                ? `Add ${ticked === 1 ? 'rule' : `${ticked} rules`}`
+                : 'Continue without rules'
+            }</sl-button
+          >
+        </div>
+      </section>
+    `;
+  }
+
+  /** Example calls under the ticked rules, as the evaluator decided them. */
+  private _renderChecks(checks: SuggestionCheck[]) {
+    if (checks.length === 0) return nothing;
+    return html`
+      <div class="checks" data-testid="suggestions-checks">
+        <span class="checks-title">Checked against</span>
+        <ul>
+          ${checks.map((check) => {
+            const outcome = this._outcome(check);
+            const suggested = this._outcome(check, true);
+            return html`<li>
+              <span>${check.label}</span>
+              <span class="check-result">
+                ${
+                  suggested !== outcome
+                    ? html`<span class="if-ticked"
+                        >if ticked: ${OUTCOME_TEXT[suggested]}</span
+                      >`
+                    : nothing
+                }
+                <span class="check-outcome ${outcome}"
+                  >${OUTCOME_TEXT[outcome]}</span
+                >
+              </span>
+            </li>`;
+          })}
+        </ul>
+      </div>
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'server-rule-suggestions': ServerRuleSuggestions;
+  }
+}

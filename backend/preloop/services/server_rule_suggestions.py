@@ -1,0 +1,1095 @@
+"""Suggested rules for one MCP server, checked before anyone sees them.
+
+Right after a server is added (and later from its row), the Tools page offers
+"Suggested rules for <server>". A catalog server offers its curated starter
+rules; any other server gets rules a model proposes from the server's tools.
+Either way every rule goes through the same checks before it is shown:
+
+1. The tool exists on the server and every ``args.`` path the condition names
+   is in the tool's input schema (the rule author's reference check).
+2. The condition parses and evaluates without a type error against arguments
+   shaped like the tool's input schema.
+3. The rule set is run against example calls with the policy evaluator. A
+   model rule whose example comes out differently from what the model said,
+   or that no example exercises, is dropped.
+
+A rule that fails a check is dropped, never shown for a person to fix. A
+plain-words change ("only refunds over 50 dollars need approval") revises the
+whole set through the model and the same checks.
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import re
+import uuid
+from dataclasses import dataclass
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
+
+import yaml
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from preloop.models.models.ai_model import AIModel
+from preloop.services.mcp_catalog import CatalogServer
+from preloop.services.policy.schema import (
+    PolicyDocument,
+    PolicyMetadata,
+    PolicyVersion,
+    ToolCondition,
+    ToolDefinition,
+)
+from preloop.services.policy_references import (
+    InventoryServer,
+    ToolInventory,
+    build_tool_inventory,
+    condition_arguments,
+    describe_rule,
+    find_reference_problems,
+    render_inventory_block,
+)
+
+logger = logging.getLogger(__name__)
+
+Action = Literal["allow", "require_approval", "deny"]
+
+#: First match wins; this is the order suggested rules are saved in.
+_ORDER = {"deny": 0, "require_approval": 1, "allow": 2}
+
+#: Tool names that read rather than change something.
+_READ_RE = re.compile(
+    r"(^|_)(get|list|read|search|retrieve|fetch|find|query|lookup|details?|"
+    r"describe|view|show|documentation|analytics)(_|$)",
+    re.IGNORECASE,
+)
+
+OTHERWISE_WITH_EXISTING = (
+    "Everything else: as your existing rules say; calls no rule covers run "
+    "without approval."
+)
+NO_SUGGESTIONS = "No suggestions. You can describe a rule at any time."
+OTHERWISE_LINE = (
+    "Everything else: allowed. Calls no rule above covers run without approval."
+)
+
+#: Longest list of tool names a line spells out.
+_NAMES_SHOWN = 3
+
+
+class SuggestionError(Exception):
+    """The model could not produce a suggestion (none configured, failed)."""
+
+
+# ----------------------------------------------------------------------
+# API shapes
+# ----------------------------------------------------------------------
+
+
+class DraftRule(BaseModel):
+    """A rule as the client holds it: a suggestion or the user's revision."""
+
+    tool: str
+    expression: Optional[str] = Field(
+        None, description="Condition over args; empty for every call"
+    )
+    action: Action
+    description: Optional[str] = None
+    ticked: bool = False
+
+
+class SuggestedRule(DraftRule):
+    """A suggested rule that passed every check, in plain words."""
+
+    id: str
+    sentence: str = Field(..., description="The rule in plain words")
+
+
+class CheckMatch(BaseModel):
+    """A rule an example call matches, in evaluation order."""
+
+    rule: str = Field(..., description="A suggested rule id, or `existing`")
+    action: Action
+
+
+class SuggestionCheck(BaseModel):
+    """An example call and the rules it matches, through the evaluator."""
+
+    label: str = Field(..., description="The call in plain words")
+    tool: str
+    matches: List[CheckMatch] = Field(
+        default_factory=list,
+        description=(
+            "Rules the call matches in evaluation order; the first one that "
+            "is kept decides. No match: the call runs."
+        ),
+    )
+    expected: Optional[Action] = Field(
+        None, description="What the suggestion said should happen"
+    )
+
+
+class RuleSuggestions(BaseModel):
+    """Suggested rules for one server."""
+
+    server_id: str
+    server_label: str
+    has_tools: bool
+    origin: Literal["catalog", "model", "revision", "none"]
+    origin_line: Optional[str] = Field(
+        None, description="Where the suggestion comes from, in one line"
+    )
+    rules: List[SuggestedRule] = Field(default_factory=list)
+    checks: List[SuggestionCheck] = Field(default_factory=list)
+    reads_line: Optional[str] = None
+    otherwise_line: str = OTHERWISE_LINE
+    workflow: Optional[str] = Field(
+        None, description="Approval workflow approval rules use"
+    )
+    message: Optional[str] = Field(
+        None, description="Why there is nothing (new) to show"
+    )
+    dropped: List[str] = Field(
+        default_factory=list,
+        description="Rules that failed a check and were not shown, and why",
+    )
+
+
+# ----------------------------------------------------------------------
+# Checks
+# ----------------------------------------------------------------------
+
+
+@dataclass
+class ExampleCall:
+    """A sample call the rule set is evaluated against."""
+
+    label: str
+    tool: str
+    args: Dict[str, Any]
+    expected: Optional[str] = None
+
+
+def _sample(schema: Any, depth: int = 0) -> Any:
+    """A value of the schema's type, for the type check."""
+    if not isinstance(schema, dict) or depth > 6:
+        return "x"
+    if "enum" in schema and schema["enum"]:
+        return schema["enum"][0]
+    kind = schema.get("type")
+    if isinstance(kind, list):
+        kind = next((k for k in kind if k != "null"), "string")
+    for key in ("anyOf", "oneOf"):
+        if kind is None and isinstance(schema.get(key), list) and schema[key]:
+            return _sample(schema[key][0], depth + 1)
+    if kind == "object" or (kind is None and "properties" in schema):
+        return {
+            name: _sample(sub, depth + 1)
+            for name, sub in (schema.get("properties") or {}).items()
+        }
+    if kind == "array":
+        return []
+    if kind in ("integer", "number"):
+        # JSON callers send whole numbers as integers; CEL does not compare an
+        # integer literal with a double, so an integer is the honest sample.
+        return 1
+    if kind == "boolean":
+        return False
+    return "x"
+
+
+def _evaluates(expression: Optional[str], args: Dict[str, Any]) -> bool:
+    """Whether a condition matches ``args`` under the policy evaluator.
+
+    Raises:
+        ValueError: The condition does not parse or has a type error.
+    """
+    from preloop.services.policy.loader import _detect_condition_type
+    from preloop.services.policy_evaluator import _evaluate_rule_condition
+
+    text = (expression or "").strip()
+    if not text or text.lower() == "true":
+        return True
+    return bool(_evaluate_rule_condition(text, _detect_condition_type(text), args, {}))
+
+
+def type_problem(expression: Optional[str], schema: Dict[str, Any]) -> Optional[str]:
+    """Why a condition does not parse or type-check against a schema, if so."""
+    text = (expression or "").strip()
+    if not text or text.lower() == "true":
+        return None
+    try:
+        import celpy
+
+        celpy.Environment().compile(text)
+    except Exception as exc:
+        return f"the condition does not parse ({type(exc).__name__})"
+    from preloop.services.policy_evaluator import _evaluate_cel_condition
+
+    sample = _sample(schema)
+    base = sample if isinstance(sample, dict) else {}
+    # A path below a free-form object (``parameters.amount`` when
+    # ``parameters`` lists no properties) is valid; the schema says nothing
+    # about its type, so it passes when any plain value type fits.
+    free = [
+        path.split(".")
+        for path in condition_arguments(text)
+        if not _has_path(base, path.split("."))
+    ]
+    for value in [None] if not free else [1, "x", False]:
+        args = copy.deepcopy(base)
+        for parts in free:
+            _put(args, parts, value)
+        try:
+            # CEL, not the simple evaluator: the simple one answers False
+            # where CEL reports a type mismatch (``livemode > 5``).
+            _evaluate_cel_condition(text, args, {})
+            return None
+        except Exception:
+            continue
+    return "the condition does not fit the tool's argument types"
+
+
+def _has_path(args: Dict[str, Any], parts: Sequence[str]) -> bool:
+    node: Any = args
+    for part in parts:
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return True
+
+
+def _put(args: Dict[str, Any], parts: Sequence[str], value: Any) -> None:
+    node = args
+    for part in parts[:-1]:
+        child = node.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            node[part] = child
+        node = child
+    node.setdefault(parts[-1], value)
+
+
+def rule_problem(
+    rule: DraftRule, server: InventoryServer, inventory: ToolInventory
+) -> Optional[str]:
+    """Why a rule cannot be offered for ``server``, or ``None``.
+
+    Checks the tool and argument references and the condition's types.
+    """
+    tool = server.tools.get(rule.tool)
+    if tool is None:
+        return f'there is no tool "{rule.tool}" on {server.name}'
+    document = PolicyDocument(
+        version=PolicyVersion.V1_0,
+        metadata=PolicyMetadata(name="suggestion"),
+        tools=[
+            ToolDefinition(
+                name=rule.tool,
+                source=server.name,
+                conditions=[
+                    ToolCondition(
+                        expression=(rule.expression or "true"), action=rule.action
+                    )
+                ],
+            )
+        ],
+    )
+    problems = find_reference_problems(document, None, inventory)
+    if problems:
+        return problems[0].message
+    return type_problem(rule.expression, tool.input_schema)
+
+
+def _example_problem(example: ExampleCall, server: InventoryServer) -> Optional[str]:
+    tool = server.tools.get(example.tool)
+    if tool is None:
+        return f'there is no tool "{example.tool}"'
+    if not isinstance(example.args, dict):
+        return "the arguments are not a mapping"
+    try:
+        import jsonschema
+
+        jsonschema.validate(example.args, tool.input_schema or {})
+    except jsonschema.ValidationError:
+        return "the arguments do not fit the tool's input schema"
+    except jsonschema.SchemaError:
+        pass
+    return None
+
+
+def _sorted(rules: Sequence[SuggestedRule]) -> List[SuggestedRule]:
+    return sorted(rules, key=lambda r: _ORDER[r.action])
+
+
+def _matches(
+    example: ExampleCall,
+    rules: Sequence[SuggestedRule],
+    existing: Dict[str, List[ToolCondition]],
+) -> List[CheckMatch]:
+    """Rules an example matches, existing ones first, through the evaluator."""
+    found: List[CheckMatch] = []
+    for condition in existing.get(example.tool, []):
+        try:
+            if _evaluates(condition.expression, example.args):
+                action = str(getattr(condition.action, "value", condition.action))
+                found.append(CheckMatch(rule="existing", action=action))  # type: ignore[arg-type]
+        except ValueError:
+            continue
+    for rule in _sorted(rules):
+        if rule.tool != example.tool:
+            continue
+        try:
+            if _evaluates(rule.expression, example.args):
+                found.append(CheckMatch(rule=rule.id, action=rule.action))
+        except ValueError:
+            continue
+    return found
+
+
+def outcome(matches: Sequence[CheckMatch], ticked: Optional[set] = None) -> str:
+    """What happens to a call: the first kept rule it matches, else it runs."""
+    for match in matches:
+        if match.rule == "existing" or ticked is None or match.rule in ticked:
+            return match.action
+    return "allow"
+
+
+def check_suggestions(
+    rules: Sequence[SuggestedRule],
+    examples: Sequence[ExampleCall],
+    server: InventoryServer,
+    inventory: ToolInventory,
+    *,
+    existing: Optional[Dict[str, List[ToolCondition]]] = None,
+    require_examples: bool,
+) -> Tuple[List[SuggestedRule], List[SuggestionCheck], List[str]]:
+    """Run every check and keep only the rules that pass.
+
+    Args:
+        rules: Candidate rules.
+        examples: Example calls; ``expected`` is what the proposer said
+            should happen (``None`` for curated examples).
+        server: The server the rules are for.
+        inventory: The account's tools.
+        existing: The server's current rules per tool, evaluated first.
+        require_examples: Drop a rule no example call exercises (model rules).
+
+    Returns:
+        ``(kept rules, checks, dropped reasons)``.
+    """
+    existing = existing or {}
+    dropped: List[str] = []
+    kept: List[SuggestedRule] = []
+    for rule in rules:
+        problem = rule_problem(rule, server, inventory)
+        if problem:
+            dropped.append(f"{rule.tool}: {problem}")
+        else:
+            kept.append(rule)
+
+    if require_examples:
+        # Calls no rule matches already run: a proposed "allow" on a tool with
+        # no stricter rule changes nothing and is only noise.
+        for rule in list(kept):
+            stricter = any(
+                r.tool == rule.tool and r.action != "allow" for r in kept
+            ) or any(
+                str(getattr(c.action, "value", c.action)) != "allow"
+                for c in existing.get(rule.tool, [])
+            )
+            if rule.action == "allow" and not stricter:
+                kept.remove(rule)
+                dropped.append(
+                    f"{rule.tool}: changes nothing, calls run without approval anyway"
+                )
+
+    calls: List[ExampleCall] = []
+    for example in examples:
+        # Curated examples (no expectation) are trusted as written; a
+        # proposed example must fit the tool's input schema.
+        problem = (
+            _example_problem(example, server)
+            if example.expected
+            else (None if example.tool in server.tools else "unknown tool")
+        )
+        if problem:
+            dropped.append(f'example "{example.label}": {problem}')
+        else:
+            calls.append(example)
+
+    # Evaluate with every rule kept; drop the rule that decides a call wrongly
+    # (or the rules that claimed a call and missed it) until all agree.
+    while True:
+        wrong = next(
+            (
+                (call, found)
+                for call in calls
+                if call.expected
+                and outcome(found := _matches(call, kept, existing)) != call.expected
+            ),
+            None,
+        )
+        if wrong is None:
+            break
+        call, found = wrong
+        deciding = found[0].rule if found else None
+        if deciding and deciding != "existing":
+            culprits = [r for r in kept if r.id == deciding]
+        else:
+            culprits = [
+                r for r in kept if r.tool == call.tool and r.action == call.expected
+            ]
+        if culprits:
+            for rule in culprits:
+                kept.remove(rule)
+                dropped.append(
+                    f'{rule.tool}: "{call.label}" would '
+                    f"{outcome(found)}, not {call.expected}"
+                )
+        else:
+            calls.remove(call)
+            dropped.append(f'example "{call.label}": no rule decides it')
+
+    checks = [
+        SuggestionCheck(
+            label=call.label,
+            tool=call.tool,
+            matches=_matches(call, kept, existing),
+            expected=call.expected,  # type: ignore[arg-type]
+        )
+        for call in calls
+    ]
+    if require_examples:
+        exercised = {
+            check.matches[0].rule
+            for check in checks
+            if check.expected and check.matches
+        }
+        for rule in list(kept):
+            if rule.id not in exercised:
+                kept.remove(rule)
+                dropped.append(f"{rule.tool}: no example call checks it")
+        checks = [
+            check.model_copy(
+                update={
+                    "matches": [
+                        m
+                        for m in check.matches
+                        if m.rule == "existing" or any(r.id == m.rule for r in kept)
+                    ]
+                }
+            )
+            for check in checks
+        ]
+    return _sorted(kept), checks, dropped
+
+
+# ----------------------------------------------------------------------
+# Suggestions
+# ----------------------------------------------------------------------
+
+
+SUGGEST_SYSTEM_PROMPT = """\
+You suggest starter access rules for one MCP server that AI agents call
+through Preloop. Calls no rule matches run without approval.
+
+Output ONLY YAML of this shape, no fences, no explanation:
+
+rules:
+  - tool: <exact tool name>
+    expression: "<condition over args, or true for every call>"
+    action: require_approval | deny | allow
+    description: <the intent in a few words>
+examples:
+  - label: <the call in a few plain words, such as "a refund">
+    tool: <exact tool name>
+    args: {<arguments that fit the tool's input schema>}
+    expected: allow | require_approval | deny
+
+### RULES
+- Suggest at most 5 rules, only for calls with real impact: payments,
+  refunds, deletions, sending messages, changing access, live-mode writes.
+  Reads need no rule.
+- Prefer require_approval. Use deny only for calls nobody should make.
+- Give at least one example call per rule that the rule decides, and one
+  read that runs (expected: allow). Example arguments must fit the schema.
+- Only use tools and `args.` paths listed under MCP TOOLS THIS ACCOUNT HAS.
+  When a "Known intent" line matches, use its condition exactly.
+- Conditions use CEL: `args.x in ['A', 'B']`, `&&`, `||`, `>`, `==`.
+- When nothing on this server needs a rule, output `rules: []`.
+- When a CURRENT DRAFT and a CHANGE are given, output the complete revised
+  set: keep the draft rules the change is not about exactly as they are.
+"""
+
+
+def _draft_block(draft: Sequence[DraftRule]) -> str:
+    if not draft:
+        return "\n--- CURRENT DRAFT ---\n(no rules)\n--- END CURRENT DRAFT ---\n"
+    lines = ["\n--- CURRENT DRAFT ---"]
+    for rule in draft:
+        lines.append(
+            f"- tool: {rule.tool}, expression: {(rule.expression or 'true')!r}, "
+            f"action: {rule.action}"
+            + (f", description: {rule.description!r}" if rule.description else "")
+        )
+    lines.append("--- END CURRENT DRAFT ---")
+    return "\n".join(lines) + "\n"
+
+
+def _examples_block(examples: Sequence[ExampleCall]) -> str:
+    if not examples:
+        return ""
+    lines = ["\n--- EXAMPLE CALLS (include them with their expected outcome) ---"]
+    lines += [f"- {e.label!r}: tool {e.tool}, args {e.args}" for e in examples]
+    lines.append("--- END EXAMPLE CALLS ---")
+    return "\n".join(lines) + "\n"
+
+
+def parse_model_answer(
+    text: str,
+) -> Tuple[List[DraftRule], List[ExampleCall], List[str]]:
+    """Read the model's YAML; malformed entries are dropped with a reason.
+
+    Raises:
+        SuggestionError: The answer is not a YAML mapping.
+    """
+    raw = text.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1] if "\n" in raw else ""
+    if raw.endswith("```"):
+        raw = raw[: raw.rfind("```")]
+    try:
+        data = yaml.safe_load(raw)
+    except yaml.YAMLError as exc:
+        raise SuggestionError("The answer is not YAML.") from exc
+    if not isinstance(data, dict):
+        raise SuggestionError("The answer is not a YAML mapping.")
+    dropped: List[str] = []
+    rules: List[DraftRule] = []
+    for item in data.get("rules") or []:
+        try:
+            rules.append(
+                DraftRule(
+                    tool=str(item["tool"]),
+                    expression=str(item.get("expression") or "true").strip(),
+                    action=item.get("action", "require_approval"),
+                    description=item.get("description"),
+                )
+            )
+        except Exception:
+            dropped.append("a rule that is not in the expected shape")
+    examples: List[ExampleCall] = []
+    for item in data.get("examples") or []:
+        expected = item.get("expected") if isinstance(item, dict) else None
+        if not isinstance(item, dict) or not item.get("tool") or expected not in _ORDER:
+            dropped.append("an example call that is not in the expected shape")
+            continue
+        examples.append(
+            ExampleCall(
+                label=str(item.get("label") or item["tool"]),
+                tool=str(item["tool"]),
+                args=item.get("args") or {},
+                expected=str(expected),
+            )
+        )
+    return rules, examples, dropped
+
+
+@dataclass
+class SuggestionPlan:
+    """Everything a suggestion needs from the database, read up front."""
+
+    server_id: str
+    server: Optional[InventoryServer]
+    inventory: ToolInventory
+    existing: Dict[str, List[ToolCondition]]
+    workflow: Optional[str]
+    model: Optional[AIModel]
+    model_name: Optional[str]
+    call_kwargs: Optional[Dict[str, Any]]
+    provider: Optional[str]
+    catalog: Optional[CatalogServer]
+    draft: List[DraftRule]
+    instruction: Optional[str]
+
+
+class RuleSuggestionService:
+    """Builds and checks suggested rules for one server of an account."""
+
+    def __init__(self, db: Session, account_id: str) -> None:
+        self.db = db
+        self.account_id = account_id
+
+    # -- reads (request thread) -----------------------------------------
+
+    def plan(
+        self,
+        server_row: Any,
+        *,
+        draft: Optional[Sequence[DraftRule]] = None,
+        instruction: Optional[str] = None,
+        wait_seconds: float = 8.0,
+    ) -> SuggestionPlan:
+        """Read the server's tools, current rules, workflow and model.
+
+        The model call is bounded by ``wait_seconds`` itself, so it does not
+        keep running after the caller has given up on it.
+        """
+        from preloop.models.crud import crud_approval_workflow
+        from preloop.services.policy import export_current_policy
+
+        inventory = build_tool_inventory(self.db, self.account_id)
+        server = inventory._server(server_row.name)
+        if server is not None:
+            inventory = ToolInventory(servers={server.name: server})
+        existing: Dict[str, List[ToolCondition]] = {}
+        if server is not None and server.tools:
+            try:
+                current = export_current_policy(
+                    self.db, account_id=self.account_id, policy_name="current"
+                )
+                for tool in current.tools or []:
+                    if (tool.source or "").lower() == server.name.lower():
+                        existing[tool.name] = list(tool.conditions or [])
+            except Exception as exc:
+                logger.warning(
+                    "Could not read current rules for suggestions: %s",
+                    type(exc).__name__,
+                )
+        workflow = crud_approval_workflow.get_default(
+            self.db, account_id=self.account_id
+        )
+        model = self._model()
+        call_kwargs = None
+        if model is not None and server is not None and server.tools:
+            call_kwargs = self._call_kwargs(
+                model, server, inventory, draft, instruction
+            )
+            call_kwargs["timeout"] = wait_seconds
+        return SuggestionPlan(
+            server_id=str(server_row.id),
+            server=server,
+            inventory=inventory,
+            existing=existing,
+            workflow=workflow.name if workflow else None,
+            model=model,
+            model_name=model.name if model else None,
+            call_kwargs=call_kwargs,
+            provider=getattr(model, "provider_name", None) if model else None,
+            catalog=server.catalog if server else None,
+            draft=list(draft or []),
+            instruction=(instruction or "").strip() or None,
+        )
+
+    def _model(self) -> Optional[AIModel]:
+        """The model the rule author uses, or ``None`` when there is none."""
+        from preloop.services.policy_generation import (
+            PolicyGenerationError,
+            PolicyGenerationService,
+        )
+
+        try:
+            return PolicyGenerationService(self.db, self.account_id)._resolve_model()
+        except PolicyGenerationError:
+            return None
+
+    # -- model call (worker thread) -------------------------------------
+
+    def _call_kwargs(
+        self,
+        model: AIModel,
+        server: InventoryServer,
+        inventory: ToolInventory,
+        draft: Optional[Sequence[DraftRule]],
+        instruction: Optional[str],
+    ) -> Dict[str, Any]:
+        """Build the model call here, so the worker thread never reads the DB."""
+        from preloop.services.litellm_routing import to_litellm_model
+        from preloop.services.model_credentials import (
+            build_aux_kwargs,
+            resolve_model_call_credentials,
+        )
+
+        scoped = ToolInventory(servers={server.name: server})
+        context = render_inventory_block(scoped, scope_server=server.name)
+        user = f"Suggest starter rules for the MCP server `{server.name}`."
+        change = (instruction or "").strip()
+        if change:
+            user = (
+                _draft_block(list(draft or []))
+                + f"\nCHANGE (in the user's words): {change}\n"
+                + "Output the complete revised set."
+            )
+        user += _examples_block(_catalog_examples(server))
+        return build_aux_kwargs(
+            model,
+            resolve_model_call_credentials(model, db=self.db),
+            call_site_kwargs={
+                "model": to_litellm_model(model),
+                "messages": [
+                    {"role": "system", "content": SUGGEST_SYSTEM_PROMPT + context},
+                    {"role": "user", "content": user},
+                ],
+                "temperature": 0.2,
+                "max_tokens": 4096,
+            },
+        )
+
+    @staticmethod
+    def ask_model(plan: SuggestionPlan) -> str:
+        """Ask the account's model for rules. Safe to run in a thread.
+
+        Raises:
+            SuggestionError: No model, or the call failed.
+        """
+        import litellm
+
+        from preloop.services.model_credentials import (
+            check_reasoning_model_empty_content,
+        )
+
+        if plan.call_kwargs is None:
+            raise SuggestionError("No AI model is configured.")
+        kwargs = plan.call_kwargs
+        try:
+            # One call, no retry: the add flow waits a few seconds at most.
+            response = litellm.completion(**kwargs)
+            check_reasoning_model_empty_content(response)
+        except Exception as exc:
+            raise SuggestionError(
+                f"The model call failed: {type(exc).__name__}: {exc}"
+            ) from exc
+        return response.choices[0].message.content or ""
+
+    # -- checks (request thread) ----------------------------------------
+
+    def _suggested(
+        self, plan: SuggestionPlan, rule: DraftRule, ticked: bool
+    ) -> SuggestedRule:
+        assert plan.server is not None
+        server = plan.server
+        expression = (rule.expression or "").strip() or None
+        if expression and expression.lower() == "true":
+            expression = None
+        condition = ToolCondition(expression=expression or "true", action=rule.action)
+        return SuggestedRule(
+            id=uuid.uuid5(
+                uuid.NAMESPACE_URL, f"{rule.tool}|{expression}|{rule.action}"
+            ).hex[:12],
+            tool=rule.tool,
+            expression=expression,
+            action=rule.action,
+            description=rule.description,
+            ticked=ticked,
+            sentence=describe_rule(
+                server_label=server.display_name,
+                tool_name=rule.tool,
+                condition=condition,
+                workflow=plan.workflow,
+                hints=server.hints_for(rule.tool),
+                amounts=server.amounts_for(rule.tool),
+            ),
+        )
+
+    def empty(self, plan: SuggestionPlan, message: Optional[str]) -> RuleSuggestions:
+        """A response with nothing to offer."""
+        server = plan.server
+        return RuleSuggestions(
+            server_id=plan.server_id,
+            server_label=server.display_name if server else "",
+            has_tools=bool(server and server.tools),
+            origin="none",
+            workflow=plan.workflow,
+            message=message,
+        )
+
+    def curated(self, plan: SuggestionPlan) -> RuleSuggestions:
+        """The catalog's starter rules, checked like any other suggestion."""
+        assert plan.server is not None and plan.catalog is not None
+        entry = plan.catalog
+        by_upstream = {t.upstream_name: n for n, t in plan.server.tools.items()}
+        candidates = [
+            self._suggested(
+                plan,
+                DraftRule(
+                    tool=by_upstream.get(rule.tool, rule.tool),
+                    expression=entry.starter_condition(rule),
+                    action=rule.action,
+                    description=rule.label,
+                ),
+                ticked=rule.default,
+            )
+            for rule in entry.starter_rules
+        ]
+        return self._finish(
+            plan,
+            candidates,
+            _catalog_examples(plan.server),
+            origin="catalog",
+            origin_line=f"Curated for {entry.name}",
+            require_examples=False,
+        )
+
+    def from_model(
+        self, plan: SuggestionPlan, answer: str, *, revision: bool
+    ) -> RuleSuggestions:
+        """Check the model's rules; only those that pass are offered.
+
+        Model rules are not ticked. In a revision, a rule the draft already
+        had keeps its tick and a rule the change adds is ticked: the person
+        asked for it in their own words.
+        """
+        rules, examples, dropped = parse_model_answer(answer)
+        before = {
+            (d.tool, (d.expression or "true").strip(), d.action): d.ticked
+            for d in plan.draft
+        }
+        candidates = [
+            self._suggested(
+                plan,
+                rule,
+                ticked=before.get(
+                    (rule.tool, (rule.expression or "true").strip(), rule.action),
+                    revision,
+                ),
+            )
+            for rule in rules
+        ]
+        if revision:
+            origin_line = (
+                f"Revised by {plan.model_name} from your words; "
+                "checked against example calls"
+            )
+        else:
+            origin_line = (
+                f"Suggested by {plan.model_name} from this server's tools; "
+                "checked against example calls"
+            )
+        result = self._finish(
+            plan,
+            candidates,
+            examples,
+            origin="revision" if revision else "model",
+            origin_line=origin_line,
+            require_examples=True,
+        )
+        result.dropped = dropped + result.dropped
+        if not result.rules and not revision:
+            return self.empty(plan, NO_SUGGESTIONS).model_copy(
+                update={"dropped": result.dropped}
+            )
+        return result
+
+    def _finish(
+        self,
+        plan: SuggestionPlan,
+        candidates: List[SuggestedRule],
+        examples: List[ExampleCall],
+        *,
+        origin: Literal["catalog", "model", "revision"],
+        origin_line: str,
+        require_examples: bool,
+    ) -> RuleSuggestions:
+        assert plan.server is not None
+        unique: Dict[str, SuggestedRule] = {}
+        for rule in candidates:
+            unique.setdefault(rule.id, rule)
+        kept, checks, dropped = check_suggestions(
+            list(unique.values()),
+            examples,
+            plan.server,
+            plan.inventory,
+            existing=plan.existing,
+            require_examples=require_examples,
+        )
+        if dropped:
+            logger.info(
+                "Dropped %d suggested rule(s) or example(s) for a server",
+                len(dropped),
+            )
+        return RuleSuggestions(
+            server_id=plan.server_id,
+            server_label=plan.server.display_name,
+            has_tools=True,
+            origin=origin,
+            origin_line=origin_line,
+            rules=kept,
+            checks=checks,
+            reads_line=_reads_line(plan.server, kept, plan.existing),
+            otherwise_line=OTHERWISE_WITH_EXISTING
+            if any(plan.existing.values())
+            else OTHERWISE_LINE,
+            workflow=plan.workflow,
+            dropped=dropped,
+        )
+
+
+def _catalog_examples(server: Optional[InventoryServer]) -> List[ExampleCall]:
+    """The catalog's example calls under the tool names agents see."""
+    if server is None or server.catalog is None:
+        return []
+    by_upstream = {t.upstream_name: n for n, t in server.tools.items()}
+    return [
+        ExampleCall(label=e.label, tool=by_upstream[e.tool], args=dict(e.args))
+        for e in server.catalog.examples
+        if e.tool in by_upstream
+    ]
+
+
+def _reads_line(
+    server: InventoryServer,
+    rules: Sequence[SuggestedRule],
+    existing: Dict[str, List[ToolCondition]],
+) -> Optional[str]:
+    """``Reads run without approval: a, b and 2 more``, when that holds.
+
+    A read tool that a suggested or an existing rule can stop is left out.
+    """
+    gated = {r.tool for r in rules if r.action != "allow"} | {
+        tool
+        for tool, conditions in existing.items()
+        if any(str(getattr(c.action, "value", c.action)) != "allow" for c in conditions)
+    }
+    reads = [
+        name
+        for name, tool in server.tools.items()
+        if _READ_RE.search(tool.upstream_name) and name not in gated
+    ]
+    if not reads:
+        return None
+    shown = ", ".join(reads[:_NAMES_SHOWN])
+    more = len(reads) - _NAMES_SHOWN
+    return (
+        "Reads run without approval: "
+        + shown
+        + (f" and {more} more" if more > 0 else "")
+    )
+
+
+# ----------------------------------------------------------------------
+# Saving
+# ----------------------------------------------------------------------
+
+
+class SavedRule(BaseModel):
+    """What saving one rule did."""
+
+    tool: str
+    action: str
+    expression: Optional[str] = None
+    status: Literal["created", "exists"]
+    summary: str
+
+
+def save_rules(
+    db: Session,
+    *,
+    account_id: str,
+    server_row: Any,
+    rules: Sequence[DraftRule],
+    approval_workflow_id: Optional[str] = None,
+) -> List[SavedRule]:
+    """Check the chosen rules again and create them as access rules.
+
+    Rules are saved blocks first, then approvals, then allows, after the
+    tool's existing rules, so the order the checks used is the order the
+    evaluator sees.
+
+    Raises:
+        ValueError: A rule names something the server does not have, or its
+            condition does not parse or type-check.
+    """
+    from preloop.models.crud import (
+        crud_approval_workflow,
+        crud_tool_access_rule,
+        crud_tool_configuration,
+    )
+    from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
+    from preloop.services.policy.loader import _detect_condition_type
+
+    inventory = build_tool_inventory(db, account_id)
+    server = inventory._server(server_row.name)
+    if server is None:
+        raise ValueError("This server has no tools yet.")
+    scoped = ToolInventory(servers={server.name: server})
+    for rule in rules:
+        problem = rule_problem(rule, server, scoped)
+        if problem:
+            raise ValueError(f"A rule was not saved: {problem}.")
+
+    workflow = None
+    if approval_workflow_id:
+        workflow = crud_approval_workflow.get(
+            db, id=uuid.UUID(approval_workflow_id), account_id=account_id
+        )
+    if workflow is None:
+        workflow = crud_approval_workflow.get_default(db, account_id=account_id)
+
+    results: List[SavedRule] = []
+    for rule in sorted(rules, key=lambda r: _ORDER[r.action]):
+        expression = (rule.expression or "").strip() or None
+        if expression and expression.lower() == "true":
+            expression = None
+        summary = describe_rule(
+            server_label=server.display_name,
+            tool_name=rule.tool,
+            condition=ToolCondition(
+                expression=expression or "true", action=rule.action
+            ),
+            workflow=workflow.name if workflow else None,
+            hints=server.hints_for(rule.tool),
+            amounts=server.amounts_for(rule.tool),
+        )
+        configs = crud_tool_configuration.get_for_server(
+            db,
+            account_id=account_id,
+            tool_name=rule.tool,
+            mcp_server_id=str(server_row.id),
+        )
+        config = next((c for c in configs if not c.managed_agent_id), None)
+        if config is None:
+            config = crud_tool_configuration.create(
+                db,
+                config_in=ToolConfigurationCreate(
+                    tool_name=rule.tool,
+                    account_id=account_id,
+                    tool_source="mcp",
+                    mcp_server_id=str(server_row.id),
+                    is_enabled=True,
+                ),
+            )
+        existing = crud_tool_access_rule.get_multi_by_config(
+            db, config_id=str(config.id), account_id=account_id
+        )
+        saved = SavedRule(
+            tool=rule.tool,
+            action=rule.action,
+            expression=expression,
+            status="created",
+            summary=summary,
+        )
+        if any(
+            (r.condition_expression or None) == expression and r.action == rule.action
+            for r in existing
+        ):
+            results.append(saved.model_copy(update={"status": "exists"}))
+            continue
+        crud_tool_access_rule.create(
+            db,
+            obj_in={
+                "tool_configuration_id": str(config.id),
+                "account_id": account_id,
+                "action": rule.action,
+                "condition_expression": expression,
+                "condition_type": _detect_condition_type(expression or ""),
+                "priority": len(existing),
+                "description": rule.description,
+                "is_enabled": True,
+                "approval_workflow_id": str(workflow.id)
+                if workflow and rule.action == "require_approval"
+                else None,
+            },
+        )
+        results.append(saved)
+    return results

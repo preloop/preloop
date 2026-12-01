@@ -2,6 +2,7 @@
 
 from preloop.schemas.resource_share import SharedResourceRead
 
+import concurrent.futures
 import logging
 import os
 import secrets
@@ -56,6 +57,15 @@ from preloop.services.mcp_catalog import (
     match_catalog_server,
 )
 from preloop.plugins.account_hooks import VISIBLE_MCP_SERVER, filter_viewable
+from preloop.services.server_rule_suggestions import (
+    NO_SUGGESTIONS,
+    DraftRule,
+    RuleSuggestions,
+    RuleSuggestionService,
+    SavedRule,
+    SuggestionError,
+    save_rules,
+)
 from preloop.services.mcp_tool_discovery import (
     get_cached_tools_for_server,
     scan_mcp_server_tools,
@@ -472,6 +482,181 @@ def apply_mcp_server_starter_rules(
             },
         )
     return StarterRulesResponse(results=results)
+
+
+class RuleSuggestionsRequest(BaseModel):
+    """Ask for suggested rules, or revise a draft in plain words."""
+
+    instruction: Optional[str] = Field(
+        None,
+        max_length=2000,
+        description="A change to the draft in the user's words",
+    )
+    draft: List[DraftRule] = Field(
+        default_factory=list, description="The rules the user is looking at"
+    )
+    wait_seconds: float = Field(
+        8.0,
+        ge=1.0,
+        le=60.0,
+        description=(
+            "How long to wait for the model; past it there are no suggestions"
+        ),
+    )
+
+
+class SaveSuggestedRulesRequest(BaseModel):
+    """The suggested rules the user kept ticked."""
+
+    rules: List[DraftRule] = Field(..., min_length=1, max_length=50)
+    approval_workflow_id: Optional[UUID] = Field(
+        None, description="Workflow for approval rules; the default when omitted"
+    )
+
+
+class SaveSuggestedRulesResponse(BaseModel):
+    """What each saved rule did."""
+
+    results: List[SavedRule]
+
+
+@router.post(
+    "/mcp-servers/{server_id}/rule-suggestions",
+    response_model=RuleSuggestions,
+    summary="Suggested rules for a server, checked before they are shown",
+)
+@require_permission("view_tools")
+def suggest_mcp_server_rules(
+    server_id: UUID,
+    request: RuleSuggestionsRequest,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> RuleSuggestions:
+    """Suggest rules for one server, or revise a draft in plain words.
+
+    A catalog server gets its curated starter rules. Any other server gets
+    rules the account's model proposes from the server's tools. Every rule
+    is checked first: the tool and its arguments exist, the condition
+    type-checks against the tool's input schema, and example calls through
+    the policy evaluator come out as proposed. A rule that fails is left
+    out. When the model is missing, fails or takes longer than
+    ``wait_seconds``, the answer has no rules and a message.
+
+    Args:
+        server_id: The account's MCP server id.
+        request: An optional plain-words change and the current draft.
+        current_user: The signed-in user.
+        db: Database session.
+
+    Returns:
+        The checked suggestions in plain words.
+
+    Raises:
+        HTTPException: 404 for an unknown server.
+    """
+    account_id = str(current_user.account_id)
+    # Sync route: FastAPI runs it in a worker thread, so neither the session
+    # nor the model call sits on the event loop.
+    server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
+    if not server:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+    service = RuleSuggestionService(db, account_id)
+    plan = service.plan(
+        server,
+        draft=request.draft,
+        instruction=request.instruction,
+        wait_seconds=request.wait_seconds,
+    )
+    if plan.server is None or not plan.server.tools:
+        return service.empty(plan, None)
+    if plan.catalog is not None and plan.instruction is None:
+        return service.curated(plan)
+    if plan.model is None:
+        return service.empty(plan, NO_SUGGESTIONS)
+    # The model call carries its own timeout (``wait_seconds``); the future's
+    # deadline is only the outer guard, and the worker is not waited for.
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        answer = executor.submit(service.ask_model, plan).result(
+            timeout=request.wait_seconds
+        )
+        result = service.from_model(plan, answer, revision=plan.instruction is not None)
+    except (concurrent.futures.TimeoutError, SuggestionError) as exc:
+        logger.info("No rule suggestions for a server: %s: %s", type(exc).__name__, exc)
+        return service.empty(
+            plan,
+            "That change could not be made. Try saying it another way."
+            if plan.instruction
+            else NO_SUGGESTIONS,
+        )
+    finally:
+        executor.shutdown(wait=False)
+    if plan.instruction and not result.rules and plan.draft:
+        result.message = (
+            "No rule in the change passed the checks, so nothing was kept. "
+            "Try saying it another way."
+        )
+    return result
+
+
+@router.post(
+    "/mcp-servers/{server_id}/rule-suggestions/save",
+    response_model=SaveSuggestedRulesResponse,
+    summary="Save the suggested rules the user kept",
+)
+@require_permission("manage_tools")
+def save_mcp_server_suggested_rules(
+    server_id: UUID,
+    request: SaveSuggestedRulesRequest,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SaveSuggestedRulesResponse:
+    """Save the ticked suggestions as access rules, after checking them again.
+
+    Args:
+        server_id: The account's MCP server id.
+        request: The rules and an optional approval workflow.
+        current_user: The signed-in user.
+        db: Database session.
+
+    Returns:
+        One result per rule: created or already there.
+
+    Raises:
+        HTTPException: 404 for an unknown server, 400 for a rule that names
+            something the server does not have or does not type-check.
+    """
+    ensure_permission_in_oss(db, current_user, "manage_tools")
+    account_id = str(current_user.account_id)
+    server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
+    if not server:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+    try:
+        results = save_rules(
+            db,
+            account_id=account_id,
+            server_row=server,
+            rules=request.rules,
+            approval_workflow_id=str(request.approval_workflow_id)
+            if request.approval_workflow_id
+            else None,
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+    created = [r for r in results if r.status == "created"]
+    if created:
+        log_config_change(
+            db,
+            user=current_user,
+            config_type="tool_rule",
+            action="created",
+            new_value={
+                "server": server.name,
+                "suggested_rules": [r.summary for r in created],
+            },
+        )
+    return SaveSuggestedRulesResponse(results=results)
 
 
 @router.get("/mcp-servers", response_model=List[SharedResourceRead | MCPServerResponse])

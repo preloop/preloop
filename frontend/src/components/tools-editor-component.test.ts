@@ -106,8 +106,8 @@ describe('ToolsEditorComponent – MCP server actions', () => {
       events.push('scan-server');
       scannedId = (event as CustomEvent).detail;
     });
-    el.addEventListener('suggest-starter-policy', () => {
-      events.push('suggest-starter-policy');
+    el.addEventListener('suggest-rules', () => {
+      events.push('suggest-rules');
     });
 
     const refresh = el.shadowRoot?.querySelector(
@@ -119,7 +119,7 @@ describe('ToolsEditorComponent – MCP server actions', () => {
       'sl-icon-button[name="magic"]'
     ) as HTMLElement | null;
     expect(magic).to.exist;
-    expect(magic!.getAttribute('label')).to.equal('Suggest starter policy');
+    expect(magic!.getAttribute('label')).to.equal('Suggest rules');
     refresh!.click();
 
     expect(events).to.deep.equal(['scan-server']);

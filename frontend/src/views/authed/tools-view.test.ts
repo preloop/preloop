@@ -1,8 +1,8 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import {
-  pendingStarterRules,
-  savePendingStarterRules,
-} from '../../utils/pending-starter-rules';
+  pendingRuleSuggestions,
+  rememberRuleSuggestions,
+} from '../../utils/pending-rule-suggestions';
 import type { LitElement } from 'lit';
 import sinon from 'sinon';
 
@@ -223,77 +223,33 @@ describe('ToolsView (approvals + conditions)', () => {
     invalidateApiCaches();
   });
 
-  const starterResult = (
-    id: string,
-    status: 'created' | 'exists' | 'missing_tool'
-  ) => ({
-    id,
-    label: `Label ${id}`,
-    tool: 'stripe_api_write',
-    action: 'require_approval',
-    status,
-    summary: `Sentence for ${id}.`,
-  });
-
-  it('keeps the starter-rule notice until dismissed and holds back missing rules', async () => {
-    sessionStorage.clear();
+  it('keeps the notice of saved suggested rules until dismissed', async () => {
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-    const done = (el as any)._reportStarterRules('srv-1', [
-      starterResult('refunds', 'created'),
-      starterResult('live', 'missing_tool'),
+    const created = (el as any)._reportSavedRules([
+      {
+        tool: 'create_refund',
+        action: 'require_approval',
+        status: 'created',
+        summary: 'Sentence for refunds.',
+      },
+      {
+        tool: 'list_invoices',
+        action: 'allow',
+        status: 'exists',
+        summary: 'Sentence for reads.',
+      },
     ]);
     await el.updateComplete;
-    expect(done).to.equal(false);
+    expect(created).to.equal(true);
     const notice = el.shadowRoot!.querySelector(
       '[data-testid="starter-notice"]'
     )!;
-    expect(notice.textContent).to.contain('Starter rules created.');
+    expect(notice.textContent).to.contain('Rules added.');
     expect(notice.textContent).to.contain('Sentence for refunds.');
-    expect(notice.textContent).to.contain('Waiting for the server');
-    expect(notice.textContent).to.contain('Label live');
-    expect(pendingStarterRules()).to.deep.equal({ 'srv-1': ['live'] });
+    expect(notice.textContent).not.to.contain('Sentence for reads.');
 
     notice.dispatchEvent(new CustomEvent('sl-after-hide'));
     await el.updateComplete;
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="starter-notice"]')
-    ).to.equal(null);
-  });
-
-  it('forgets pending starter rules once all are saved', async () => {
-    sessionStorage.clear();
-    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-    savePendingStarterRules('srv-2', ['refunds']);
-    const done = (el as any)._reportStarterRules('srv-2', [
-      starterResult('refunds', 'created'),
-    ]);
-    expect(done).to.equal(true);
-    expect(pendingStarterRules()).to.deep.equal({});
-  });
-
-  it('waits quietly when no pending starter rule can be saved yet', async () => {
-    sessionStorage.clear();
-    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-    savePendingStarterRules('srv-3', ['refunds']);
-    (el as any).mcpServers = [
-      { id: 'srv-3', auth_type: 'bearer', connection_state: 'connected' },
-    ];
-    fetchStub.callsFake(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/starter-rules')) {
-        return new Response(
-          JSON.stringify({
-            results: [starterResult('refunds', 'missing_tool')],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
-      return new Response('{}', { status: 200 });
-    });
-    const applied = await (el as any)._applyPendingStarterRules();
-    await el.updateComplete;
-    expect(applied.size).to.equal(0);
-    expect(pendingStarterRules()).to.deep.equal({ 'srv-3': ['refunds'] });
     expect(
       el.shadowRoot!.querySelector('[data-testid="starter-notice"]')
     ).to.equal(null);
@@ -2339,7 +2295,7 @@ describe('ToolsView – tabs and toolbar', () => {
   });
 });
 
-describe('ToolsView – starter policy suggestions', () => {
+describe('ToolsView – suggested rules', () => {
   let fetchStub: sinon.SinonStub;
   let servers: any[];
   let tools: any[];
@@ -2441,6 +2397,21 @@ describe('ToolsView – starter policy suggestions', () => {
             }
           );
         }
+        if (url.includes('/rule-suggestions') && method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              server_id: 'srv-1',
+              server_label: 'GitHub MCP',
+              has_tools: true,
+              origin: 'none',
+              rules: [],
+              checks: [],
+              otherwise_line: 'Everything else: allowed.',
+              message: 'No suggestions. You can describe a rule at any time.',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
         if (url.endsWith('/api/v1/policies/diff') && method === 'POST') {
           return new Response(JSON.stringify(generatedDiff), {
             status: 200,
@@ -2516,172 +2487,100 @@ describe('ToolsView – starter policy suggestions', () => {
     };
   }
 
-  it('auto-opens a starter policy suggestion after server-added when tools are present', async () => {
+  const suggestionCalls = () =>
+    fetchStub
+      .getCalls()
+      .filter((call) => String(call.args[0]).includes('/rule-suggestions'));
+
+  it('does not open a second dialog after a server is added', async () => {
+    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
+    tools = [makeTool('srv-1')];
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
 
-    const server = makeServer('srv-1', '2026-02-01T00:00:00Z');
-    servers = [server];
-    tools = [makeTool('srv-1')];
-
     await (el as any)._handleServerAdded(
-      new CustomEvent('server-added', { detail: { server } })
+      new CustomEvent('server-added', {
+        detail: { server: servers[0], savedRules: [], suggestionNote: null },
+      })
     );
+    await el.updateComplete;
 
-    await waitUntil(
-      () => (el as any).showStarterPolicyDialog,
-      'Starter policy dialog did not open'
-    );
-    await waitUntil(
-      () => (el as any).starterPolicyYaml !== '',
-      'Starter policy YAML was not generated'
-    );
-
-    expect((el as any).starterPolicyServer.id).to.equal('srv-1');
+    expect((el as any).suggestRulesFor).to.equal(null);
+    expect(suggestionCalls()).to.have.length(0);
     const generateCall = fetchStub
       .getCalls()
       .find((call) =>
         String(call.args[0]).endsWith('/api/v1/policies/generate')
       );
-    expect(generateCall).to.exist;
+    expect(generateCall).to.equal(undefined);
+  });
 
+  it('opens the suggested rules from a server row and waits longer', async () => {
+    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
+    tools = [makeTool('srv-1')];
+    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
+    await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
+    await el.updateComplete;
+
+    const editor = el.shadowRoot!.querySelector(
+      'tools-editor-component'
+    ) as HTMLElement;
+    editor.dispatchEvent(new CustomEvent('suggest-rules', { detail: 'srv-1' }));
+    await el.updateComplete;
+
+    expect((el as any).suggestRulesFor.server.id).to.equal('srv-1');
+    const block = el.shadowRoot!.querySelector('server-rule-suggestions')!;
+    expect(block.getAttribute('wait-seconds')).to.equal('45');
+    await waitUntil(
+      () => suggestionCalls().length > 0,
+      'no suggestion request'
+    );
     const body = JSON.parse(
-      (generateCall!.args[1] as RequestInit).body as string
+      String((suggestionCalls()[0].args[1] as RequestInit).body)
     );
-    expect(body.include_current_config).to.equal(true);
-    expect(body.scope_mcp_server_name).to.equal('GitHub MCP');
-    expect(body.prompt).to.include('GitHub MCP');
-    expect(body.prompt).to.include('github_search_issues');
-    expect((el as any).starterPolicyDiff).to.deep.equal(generatedDiff);
+    expect(body.wait_seconds).to.equal(45);
   });
 
-  it('requires review confirmation before applying the generated YAML', async () => {
-    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
-    tools = [makeTool('srv-1')];
-
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
-    await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
-    await el.updateComplete;
-
-    const editor = el.shadowRoot?.querySelector(
-      'tools-editor-component'
-    ) as HTMLElement;
-    const trigger = editor.shadowRoot?.querySelector(
-      'sl-icon-button[name="magic"]'
-    ) as HTMLElement | null;
-    expect(trigger).to.exist;
-    trigger!.click();
-
-    await waitUntil(
-      () => (el as any).starterPolicyYaml !== '',
-      'Starter policy YAML was not generated'
-    );
-    await waitUntil(
-      () => (el as any).starterPolicyDiff !== null,
-      'Starter policy diff was not generated'
-    );
-    await el.updateComplete;
-
-    const applyButton = Array.from(
-      el.shadowRoot!.querySelectorAll('sl-dialog sl-button')
-    ).find((button) => button.textContent?.trim().includes('Apply')) as
-      HTMLElement | undefined;
-    expect(applyButton).to.exist;
-    expect((applyButton as any).disabled).to.equal(true);
-
-    const reviewCheckbox = el.shadowRoot?.querySelector(
-      '.starter-policy-review-confirm'
-    ) as any;
-    expect(reviewCheckbox).to.exist;
-    (el as any).starterPolicyReviewConfirmed = true;
-
-    await el.updateComplete;
-    expect((applyButton as any).disabled).to.equal(false);
-
-    applyButton!.click();
-
-    await waitUntil(
-      () =>
-        fetchStub
-          .getCalls()
-          .some(
-            (call) =>
-              String(call.args[0]).endsWith('/api/v1/policies/upload') &&
-              String(
-                (call.args[1] as RequestInit | undefined)?.method || 'GET'
-              ).toUpperCase() === 'POST'
-          ),
-      'Policy upload request was not made'
-    );
-
-    await waitUntil(
-      () => (el as any).showStarterPolicyDialog === false,
-      'Starter policy dialog did not close'
-    );
-  });
-
-  it('keeps apply disabled when the generated policy matches current state', async () => {
-    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
-    tools = [makeTool('srv-1')];
-    generatedDiff = {
-      has_changes: false,
-      summary: 'No changes detected.',
-      changes: [],
-    };
-
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
-    await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
-
-    const editor = el.shadowRoot?.querySelector(
-      'tools-editor-component'
-    ) as HTMLElement;
-    const trigger = editor.shadowRoot?.querySelector(
-      'sl-icon-button[name="magic"]'
-    ) as HTMLElement | null;
-    expect(trigger).to.exist;
-    trigger!.click();
-
-    await waitUntil(
-      () => (el as any).starterPolicyDiff !== null,
-      'Starter policy diff was not generated'
-    );
-    await el.updateComplete;
-
-    const applyButton = Array.from(
-      el.shadowRoot!.querySelectorAll('sl-dialog sl-button')
-    ).find((button) => button.textContent?.trim().includes('Apply')) as
-      HTMLElement | undefined;
-    expect(applyButton).to.exist;
-    expect((applyButton as any).disabled).to.equal(true);
-    expect(
-      el.shadowRoot?.textContent?.includes('No changes detected.')
-    ).to.equal(true);
-  });
-
-  it('uses the most recently updated MCP server after OAuth success', async () => {
+  it('offers the suggested rules of an OAuth server once it is connected', async () => {
     servers = [
-      makeServer('srv-older', '2026-02-01T00:00:00Z', 'Older MCP'),
-      makeServer('srv-newer', '2026-02-03T00:00:00Z', 'Newer MCP'),
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
     ];
-    tools = [makeTool('srv-newer', 'github_list_pull_requests')];
-    window.location.hash = '#setup_mcp=success';
-
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
-
+    tools = [makeTool('srv-1')];
+    rememberRuleSuggestions('srv-1');
+    await fixture(html`<tools-view></tools-view>`);
     await waitUntil(
-      () => (el as any).showStarterPolicyDialog,
-      'Starter policy dialog did not open after OAuth success'
+      () => suggestionCalls().length > 0,
+      'suggestions were not offered'
     );
-    await waitUntil(
-      () => (el as any).starterPolicyYaml !== '',
-      'Starter policy YAML was not generated'
+    const body = JSON.parse(
+      String((suggestionCalls()[0].args[1] as RequestInit).body)
     );
-
-    expect((el as any).starterPolicyServer.id).to.equal('srv-newer');
-    expect((el as any).oauthAlert).to.equal('success');
+    expect(String(suggestionCalls()[0].args[0])).to.contain(
+      '/mcp-servers/srv-1/rule-suggestions'
+    );
+    expect(body.wait_seconds).to.equal(8);
+    expect(pendingRuleSuggestions()).to.equal(null);
   });
 
-  it('refresh scans the server and does not open the starter policy dialog', async () => {
+  it('keeps waiting while the OAuth server is not connected', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'disconnected',
+      },
+    ];
+    rememberRuleSuggestions('srv-1');
+    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
+    await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
+    expect((el as any).suggestRulesFor).to.equal(null);
+    expect(pendingRuleSuggestions()).to.equal('srv-1');
+    sessionStorage.clear();
+  });
+
+  it('refresh scans the server and suggests nothing', async () => {
     servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
     tools = [makeTool('srv-1')];
 
@@ -2717,9 +2616,8 @@ describe('ToolsView – starter policy suggestions', () => {
     );
     await el.updateComplete;
 
-    expect((el as any).showStarterPolicyDialog).to.equal(false);
-    expect((el as any)._pendingStarterPolicyServerId).to.equal(null);
-    expect((el as any)._pendingStarterPolicyFallbackToLatest).to.equal(false);
+    expect((el as any).suggestRulesFor).to.equal(null);
+    expect(suggestionCalls()).to.have.length(0);
     const generateCall = fetchStub
       .getCalls()
       .find((call) =>

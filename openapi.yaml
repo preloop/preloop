@@ -8578,6 +8578,109 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/rule-suggestions:
+    post:
+      tags:
+      - MCP Servers
+      summary: Suggested rules for a server, checked before they are shown
+      description: "Suggest rules for one server, or revise a draft in plain words.\n\
+        \nA catalog server gets its curated starter rules. Any other server gets\n\
+        rules the account's model proposes from the server's tools. Every rule\nis\
+        \ checked first: the tool and its arguments exist, the condition\ntype-checks\
+        \ against the tool's input schema, and example calls through\nthe policy evaluator\
+        \ come out as proposed. A rule that fails is left\nout. When the model is\
+        \ missing, fails or takes longer than\n``wait_seconds``, the answer has no\
+        \ rules and a message.\n\nArgs:\n    server_id: The account's MCP server id.\n\
+        \    request: An optional plain-words change and the current draft.\n    current_user:\
+        \ The signed-in user.\n    db: Database session.\n\nReturns:\n    The checked\
+        \ suggestions in plain words.\n\nRaises:\n    HTTPException: 404 for an unknown\
+        \ server."
+      operationId: suggest_mcp_server_rules_api_v1_mcp_servers__server_id__rule_suggestions_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleSuggestionsRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleSuggestions'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/rule-suggestions/save:
+    post:
+      tags:
+      - MCP Servers
+      summary: Save the suggested rules the user kept
+      description: "Save the ticked suggestions as access rules, after checking them\
+        \ again.\n\nArgs:\n    server_id: The account's MCP server id.\n    request:\
+        \ The rules and an optional approval workflow.\n    current_user: The signed-in\
+        \ user.\n    db: Database session.\n\nReturns:\n    One result per rule: created\
+        \ or already there.\n\nRaises:\n    HTTPException: 404 for an unknown server,\
+        \ 400 for a rule that names\n        something the server does not have or\
+        \ does not type-check."
+      operationId: save_mcp_server_suggested_rules_api_v1_mcp_servers__server_id__rule_suggestions_save_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveSuggestedRulesRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SaveSuggestedRulesResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/{server_id}:
     get:
       tags:
@@ -39618,6 +39721,25 @@ components:
       - checkpoints_verified
       title: ChainVerifyRead
       description: Verdict of a server side walk over a range of the chain.
+    CheckMatch:
+      properties:
+        rule:
+          type: string
+          title: Rule
+          description: A suggested rule id, or `existing`
+        action:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          - deny
+          title: Action
+      type: object
+      required:
+      - rule
+      - action
+      title: CheckMatch
+      description: A rule an example call matches, in evaluation order.
     CiAction:
       type: string
       enum:
@@ -44167,6 +44289,39 @@ components:
       - retention_days
       title: DiscoverySaltResponse
       description: The per-account salt the CLI keys its hashes with.
+    DraftRule:
+      properties:
+        tool:
+          type: string
+          title: Tool
+        expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expression
+          description: Condition over args; empty for every call
+        action:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          - deny
+          title: Action
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        ticked:
+          type: boolean
+          title: Ticked
+          default: false
+      type: object
+      required:
+      - tool
+      - action
+      title: DraftRule
+      description: 'A rule as the client holds it: a suggestion or the user''s revision.'
     DraftToolRule:
       properties:
         action:
@@ -62198,6 +62353,102 @@ components:
       - matched
       title: RuleCheck
       description: Condition result in evaluation order, including fail-closed errors.
+    RuleSuggestions:
+      properties:
+        server_id:
+          type: string
+          title: Server Id
+        server_label:
+          type: string
+          title: Server Label
+        has_tools:
+          type: boolean
+          title: Has Tools
+        origin:
+          type: string
+          enum:
+          - catalog
+          - model
+          - revision
+          - none
+          title: Origin
+        origin_line:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Origin Line
+          description: Where the suggestion comes from, in one line
+        rules:
+          items:
+            $ref: '#/components/schemas/SuggestedRule'
+          type: array
+          title: Rules
+        checks:
+          items:
+            $ref: '#/components/schemas/SuggestionCheck'
+          type: array
+          title: Checks
+        reads_line:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reads Line
+        otherwise_line:
+          type: string
+          title: Otherwise Line
+          default: 'Everything else: allowed. Calls no rule above covers run without
+            approval.'
+        workflow:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow
+          description: Approval workflow approval rules use
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+          description: Why there is nothing (new) to show
+        dropped:
+          items:
+            type: string
+          type: array
+          title: Dropped
+          description: Rules that failed a check and were not shown, and why
+      type: object
+      required:
+      - server_id
+      - server_label
+      - has_tools
+      - origin
+      title: RuleSuggestions
+      description: Suggested rules for one server.
+    RuleSuggestionsRequest:
+      properties:
+        instruction:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+          title: Instruction
+          description: A change to the draft in the user's words
+        draft:
+          items:
+            $ref: '#/components/schemas/DraftRule'
+          type: array
+          title: Draft
+          description: The rules the user is looking at
+        wait_seconds:
+          type: number
+          maximum: 60.0
+          minimum: 1.0
+          title: Wait Seconds
+          description: How long to wait for the model; past it there are no suggestions
+          default: 8.0
+      type: object
+      title: RuleSuggestionsRequest
+      description: Ask for suggested rules, or revise a draft in plain words.
     RuleType:
       type: string
       enum:
@@ -64957,6 +65208,69 @@ components:
       - turn
       title: RuntimeTurnUpdate
       description: Execution-bound snapshot, safe to retry without duplicating text.
+    SaveSuggestedRulesRequest:
+      properties:
+        rules:
+          items:
+            $ref: '#/components/schemas/DraftRule'
+          type: array
+          maxItems: 50
+          minItems: 1
+          title: Rules
+        approval_workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval Workflow Id
+          description: Workflow for approval rules; the default when omitted
+      type: object
+      required:
+      - rules
+      title: SaveSuggestedRulesRequest
+      description: The suggested rules the user kept ticked.
+    SaveSuggestedRulesResponse:
+      properties:
+        results:
+          items:
+            $ref: '#/components/schemas/SavedRule'
+          type: array
+          title: Results
+      type: object
+      required:
+      - results
+      title: SaveSuggestedRulesResponse
+      description: What each saved rule did.
+    SavedRule:
+      properties:
+        tool:
+          type: string
+          title: Tool
+        action:
+          type: string
+          title: Action
+        expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expression
+        status:
+          type: string
+          enum:
+          - created
+          - exists
+          title: Status
+        summary:
+          type: string
+          title: Summary
+      type: object
+      required:
+      - tool
+      - action
+      - status
+      - summary
+      title: SavedRule
+      description: What saving one rule did.
     SavedSlackTestRequest:
       properties:
         workflow_id:
@@ -68412,6 +68726,80 @@ components:
         ``billed_available`` false until an authoritative reconciliation source
 
         exists. They are never derived from token totals (#1401).'
+    SuggestedRule:
+      properties:
+        tool:
+          type: string
+          title: Tool
+        expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expression
+          description: Condition over args; empty for every call
+        action:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          - deny
+          title: Action
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        ticked:
+          type: boolean
+          title: Ticked
+          default: false
+        id:
+          type: string
+          title: Id
+        sentence:
+          type: string
+          title: Sentence
+          description: The rule in plain words
+      type: object
+      required:
+      - tool
+      - action
+      - id
+      - sentence
+      title: SuggestedRule
+      description: A suggested rule that passed every check, in plain words.
+    SuggestionCheck:
+      properties:
+        label:
+          type: string
+          title: Label
+          description: The call in plain words
+        tool:
+          type: string
+          title: Tool
+        matches:
+          items:
+            $ref: '#/components/schemas/CheckMatch'
+          type: array
+          title: Matches
+          description: 'Rules the call matches in evaluation order; the first one
+            that is kept decides. No match: the call runs.'
+        expected:
+          anyOf:
+          - type: string
+            enum:
+            - allow
+            - require_approval
+            - deny
+          - type: 'null'
+          title: Expected
+          description: What the suggestion said should happen
+      type: object
+      required:
+      - label
+      - tool
+      title: SuggestionCheck
+      description: An example call and the rules it matches, through the evaluator.
     SupportedReleaseCreate:
       properties:
         product_key:

@@ -572,6 +572,7 @@ def describe_condition(
                 f"when the amount is {_ORDER_WORDS[operator]} {main:,.2f} "
                 f"({raw} in {amount.units_label})"
             )
+        return f"when {argument} is {_ORDER_WORDS[operator]} {raw}"
     in_list = _IN_LIST_RE.match(text)
     if in_list:
         argument, raw = in_list.group(1), in_list.group(2)
