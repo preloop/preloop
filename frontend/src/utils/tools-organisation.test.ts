@@ -154,6 +154,21 @@ describe('tools-organisation', () => {
         expect(isUnreachableServerUrl(url)).to.equal(true);
       });
     }
+    it('keeps loopback reachable when Preloop itself runs locally', () => {
+      expect(
+        isUnreachableServerUrl('http://localhost:3000/mcp', 'localhost')
+      ).to.equal(false);
+      expect(
+        isUnreachableServerUrl('http://127.0.0.1/mcp', '192.168.1.20')
+      ).to.equal(false);
+      expect(
+        isUnreachableServerUrl('https://your-server.example/mcp', 'localhost')
+      ).to.equal(true);
+      expect(
+        isUnreachableServerUrl('http://localhost:3000/mcp', 'app.example.net')
+      ).to.equal(true);
+    });
+
     it('keeps a public URL reachable', () => {
       expect(isUnreachableServerUrl('https://mcp.stripe.com')).to.equal(false);
     });

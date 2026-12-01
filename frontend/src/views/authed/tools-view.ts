@@ -1116,7 +1116,8 @@ export class ToolsView extends LitElement {
             tool,
             query,
             (tool.adapters || [])
-              .map((adapter) => nativeAdapterGroupName(adapter))
+              // Wire ids (claude-code) and labels (Claude Code) both match.
+              .map((adapter) => `${adapter} ${nativeAdapterGroupName(adapter)}`)
               .join(' ')
           ) !== null
       );

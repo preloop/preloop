@@ -155,11 +155,38 @@ const PLACEHOLDER_HOST = /[<>{}$]|^your[-_.]|^example\.(com|org|net)$/i;
 /**
  * Preloop cannot reach this URL from the server side: a loopback or
  * unspecified address, a placeholder left in an agent's config, or not a
- * URL at all. Private network ranges are not flagged: a self-hosted Preloop
- * can reach them.
+ * URL at all. Private network ranges are never flagged, and loopback is
+ * not flagged when `instanceHost` (where this console is served) is itself
+ * local: a self-hosted Preloop reaches both.
  */
+function isLoopback(host: string): boolean {
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '::1' ||
+    host === '0.0.0.0' ||
+    host === '::' ||
+    /^127\./.test(host)
+  );
+}
+
+/** A host only reachable from its own machine or network. */
+function isLocalHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    isLoopback(h) ||
+    !h.includes('.') ||
+    /^10\./.test(h) ||
+    /^192\.168\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal')
+  );
+}
+
 export function isUnreachableServerUrl(
-  raw: string | null | undefined
+  raw: string | null | undefined,
+  instanceHost = ''
 ): boolean {
   const value = (raw || '').trim();
   if (!value) return true;
@@ -172,15 +199,10 @@ export function isUnreachableServerUrl(
   } catch {
     return true;
   }
-  return (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host === '::1' ||
-    host === '0.0.0.0' ||
-    host === '::' ||
-    /^127\./.test(host) ||
-    PLACEHOLDER_HOST.test(host)
-  );
+  if (PLACEHOLDER_HOST.test(host)) return true;
+  // A Preloop on the same machine or network reaches its loopback; a hosted
+  // one reaches only the public internet.
+  return isLoopback(host) && !(instanceHost && isLocalHost(instanceHost));
 }
 
 export interface ServerOrigin {
@@ -209,7 +231,8 @@ interface OriginAgent {
  */
 export function serverOrigins(
   servers: OriginServer[],
-  agents: OriginAgent[]
+  agents: OriginAgent[],
+  instanceHost = ''
 ): Map<string, ServerOrigin> {
   const importedBy = new Map<string, string>();
   for (const agent of agents) {
@@ -226,7 +249,7 @@ export function serverOrigins(
         ? {
             kind: 'imported',
             agent,
-            unreachable: isUnreachableServerUrl(server.url),
+            unreachable: isUnreachableServerUrl(server.url, instanceHost),
           }
         : { kind: 'own', unreachable: false }
     );

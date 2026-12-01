@@ -1676,6 +1676,27 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(names('zzz')).to.deep.equal([]);
   });
 
+  it('native search matches raw adapter ids and labels', async () => {
+    tools = [
+      makeTool({ name: 'Bash', source: 'agent', adapters: ['claude-code'] }),
+      makeTool({ name: 'Run', source: 'agent', adapters: ['custom-agent'] }),
+    ];
+    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
+    await waitUntil(
+      () => (el as any).tools?.length === 2,
+      'Tools did not load'
+    );
+    const names = (q: string) => {
+      (el as any)._setNativeFilterValues({ query: q });
+      return ((el as any)._getFilteredNativeTools() as { name: string }[]).map(
+        (tool) => tool.name
+      );
+    };
+    expect(names('claude-code')).to.deep.equal(['Bash']);
+    expect(names('claude code')).to.deep.equal(['Bash']);
+    expect(names('custom-agent')).to.deep.equal(['Run']);
+  });
+
   it('shows active filters as chips that remove one or all', async () => {
     window.history.replaceState(
       {},

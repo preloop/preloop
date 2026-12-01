@@ -131,6 +131,13 @@ export class ToolsEditorComponent extends LitElement {
    */
   @property({ attribute: false }) openSections: string[] = [];
   @property({ attribute: false }) closedSections: string[] = [];
+  /** Host this console is served from: decides whether loopback is reachable. */
+  @property({ type: String }) instanceHost = window.location.hostname;
+  /**
+   * Sections closed during the current search. A saved close does not hide
+   * matches; a close made while searching does, until the search changes.
+   */
+  @state() private searchClosed: Set<string> = new Set();
   /** Servers whose long tool list the user asked to see in full. */
   @state() private showAllGroups: Set<string> = new Set();
   /** Sections whose unavailable tools the user unfolded. */
@@ -160,6 +167,9 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   willUpdate(changedProperties: Map<string | number | symbol, unknown>) {
+    if (changedProperties.has('query') || changedProperties.has('filtered')) {
+      this.searchClosed = new Set();
+    }
     if (
       changedProperties.has('tools') ||
       changedProperties.has('family') ||
@@ -389,10 +399,10 @@ export class ToolsEditorComponent extends LitElement {
 
   private _isCollapsed(group: ToolGroup, groups: ToolGroup[]): boolean {
     if (this.collapseByDefault) return this.collapsedGroups.has(group.id);
-    if (this.closedSections.includes(group.id)) return true;
     // While searching or filtering, every section left on the page has a
-    // match, so it opens.
-    if (this.filtered) return false;
+    // match, so it opens, even if the user closed it on an earlier visit.
+    if (this.filtered) return this.searchClosed.has(group.id);
+    if (this.closedSections.includes(group.id)) return true;
     if (this.openSections.includes(group.id)) return false;
     return this._defaultCollapsed(group, groups);
   }
@@ -403,7 +413,11 @@ export class ToolsEditorComponent extends LitElement {
 
     // The user's own servers first, newest first so the one just added is
     // where the user looks; then what agent imports added.
-    const origins = serverOrigins(this.mcpServers, this.agents);
+    const origins = serverOrigins(
+      this.mcpServers,
+      this.agents,
+      this.instanceHost
+    );
     const servers = orderServers(this.mcpServers, origins);
     const toolsOf = (serverId: string) =>
       tools.filter((t) => t.source === 'mcp' && t.source_id === serverId);
@@ -533,6 +547,13 @@ export class ToolsEditorComponent extends LitElement {
 
   private _toggleGroup(group: ToolGroup) {
     const groupId = group.id;
+    if (!this.collapseByDefault && this.filtered) {
+      const closed = new Set(this.searchClosed);
+      if (group.collapsed) closed.delete(groupId);
+      else closed.add(groupId);
+      this.searchClosed = closed;
+      return;
+    }
     if (!this.collapseByDefault) {
       const open = new Set(this.openSections);
       const closed = new Set(this.closedSections);
@@ -626,12 +647,13 @@ export class ToolsEditorComponent extends LitElement {
    */
   private async _confirmRemoveImported(group: ToolGroup) {
     const servers = group.servers || [];
-    const names = servers.map((server) => server.name);
     const confirmed = await confirmDialog({
       title: `Remove ${servers.length} unreachable ${
         servers.length === 1 ? 'server' : 'servers'
       }?`,
-      message: `${group.name}: ${names.join(', ')}.`,
+      message: `${group.name}: ${servers
+        .map((server) => `${server.name} (${server.url || 'no address'})`)
+        .join(', ')}.`,
       detail:
         'Preloop cannot reach these addresses, so agents get no tools from them. Their tools and access rules are removed too.',
       confirmLabel: 'Remove all',
@@ -654,11 +676,18 @@ export class ToolsEditorComponent extends LitElement {
       : 'Added by you';
   }
 
+  /** The rules in effect for a tool here: a scope's own, else the global. */
+  private _effectiveRules(tool: ToolWithRules): AccessRuleSummary[] {
+    return this.mode === 'scoped' && tool.name in this.scopedToolRules
+      ? this.scopedToolRules[tool.name]
+      : tool.access_rules || [];
+  }
+
   /** Enabled rules over every tool in the section, by action. */
   private _ruleSums(group: ToolGroup): Array<[string, number]> {
     const sums = new Map<string, number>();
     for (const tool of group.tools) {
-      for (const rule of tool.access_rules || []) {
+      for (const rule of this._effectiveRules(tool)) {
         if (rule.is_enabled === false) continue;
         sums.set(rule.action, (sums.get(rule.action) || 0) + 1);
       }
@@ -708,13 +737,25 @@ export class ToolsEditorComponent extends LitElement {
     listed: number;
     folded: number;
   } {
+    // Sort on the rules and switch state in effect here, then hand back
+    // the original tool objects.
+    const byKey = new Map(
+      group.tools.map((tool) => [this._getToolKey(tool), tool])
+    );
     const sorted = sortTools(
-      group.tools,
+      group.tools.map((tool) => ({
+        ...tool,
+        access_rules: this._effectiveRules(tool),
+        is_enabled:
+          this.mode === 'scoped' && tool.name in this.toolEnabledOverrides
+            ? this.toolEnabledOverrides[tool.name]
+            : tool.is_enabled,
+      })),
       this.sort,
       this._toolUsage(),
       this.query,
       group.name
-    );
+    ).map((tool) => byKey.get(this._getToolKey(tool))!);
     const available = sorted.filter(toolIsAvailable);
     const unavailable = sorted.filter((tool) => !toolIsAvailable(tool));
     const fold =

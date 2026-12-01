@@ -873,6 +873,52 @@ describe('ToolsEditorComponent – organisation', () => {
     expect(groupFor(el, 'payments').querySelector('.tool-list')).not.to.exist;
   });
 
+  it('opens a section the user closed earlier when a search matches in it', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        filtered
+        query="ask"
+        .tools=${[t('ask_user', 'builtin', null)]}
+        .mcpServers=${[own]}
+        .closedSections=${['builtin']}
+      ></tools-editor-component>
+    `);
+    expect(groupFor(el, 'Built-in').querySelector('.tool-list')).to.exist;
+    // Closing it during this search is still honoured.
+    (
+      groupFor(el, 'Built-in').querySelector('.section-toggle') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    expect(groupFor(el, 'Built-in').querySelector('.tool-list')).not.to.exist;
+    // A new search opens it again.
+    el.query = 'as';
+    await el.updateComplete;
+    expect(groupFor(el, 'Built-in').querySelector('.tool-list')).to.exist;
+  });
+
+  it('sums and orders by the rules in effect for a scope', async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        mode="scoped"
+        .tools=${[
+          t('alpha', 'builtin', null, ruled),
+          t('beta', 'builtin', null),
+        ]}
+        .scopedToolRules=${{
+          alpha: [],
+          beta: [{ id: 's1', action: 'allow', is_enabled: true }],
+        }}
+      ></tools-editor-component>
+    `);
+    const group = groupFor(el, 'Built-in');
+    const header = group
+      .querySelector('.section-header')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(header).to.contain('1 allow');
+    expect(header).not.to.contain('deny');
+    expect(rowNames(group)).to.deep.equal(['beta', 'alpha']);
+  });
+
   it('moves between rows with the arrow keys', async () => {
     const el = await fixture<ToolsEditorComponent>(html`
       <tools-editor-component
@@ -926,6 +972,7 @@ describe('ToolsEditorComponent – organisation', () => {
           .tools=${tools}
           .mcpServers=${[...imported, own]}
           .agents=${agents}
+          instanceHost="app.example.net"
         ></tools-editor-component>
       `);
       expect(groupTitles(el)).to.deep.equal([
@@ -945,6 +992,8 @@ describe('ToolsEditorComponent – organisation', () => {
             .tools=${tools}
             .mcpServers=${[...imported, own]}
             .agents=${agents}
+            instanceHost="app.example.net"
+            instanceHost="app.example.net"
           ></tools-editor-component>
         `);
         const removed: string[][] = [];
@@ -960,6 +1009,7 @@ describe('ToolsEditorComponent – organisation', () => {
         await (dialog as any).updateComplete;
         const asked = dialog.shadowRoot?.textContent ?? '';
         expect(asked).to.contain('local-db');
+        expect(asked).to.contain('http://localhost:7000/mcp');
         expect(asked).to.contain('docs-template');
         expect(removed).to.deep.equal([]);
         (
