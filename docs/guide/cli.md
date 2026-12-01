@@ -97,7 +97,7 @@ preloop agents discover --report --all-users    # elevated, opt-in local-profile
 preloop agents discover --report --no-extension-content   # report without uploading extension text
 preloop agents discover --no-onboard-prompt
 preloop agents discover --brief --no-onboard-prompt   # one line per agent
-preloop agents onboard                   # choose tools, native or spend
+preloop agents onboard                   # full setup by default; choose agents at the prompt
 preloop agents onboard <agent>           # onboard one agent ("enroll" is an alias)
 preloop agents onboard --agents claude-code,codex-cli   # choose agents by id
 preloop agents onboard --all -y          # all runnable agents, no prompts
@@ -156,39 +156,43 @@ preloop agents onboard --unattended \
 
 | Level | What changes |
 | --- | --- |
-| `tools` (default) | Adds Preloop as an MCP server. The servers, rules, approvals and audit in your console apply to calls through that entry. Existing direct servers keep working independently. |
-| `native` | Adds hooks for built-in tools such as shell commands and file edits. By default, with no matching rule, a client denial stands, recognized reads and client-allowed calls proceed, and other calls ask for approval. With native approvals switched off in the console, escalations are automatically approved and recorded. |
-| `spend` | Also sends model calls through Preloop for cost reporting, budgets and model rules. This is the only level that checks the agent's model login. |
+| **Full onboarding** (`full`, default) | Connects MCP, imports eligible remote MCP servers and routes supported models for costs, budgets and model rules. Enables console control for supported agents and sends the extension report. Fresh native approval gates start off. An interactive re-enrollment keeps installed gates. Cursor gets usage hooks. |
+| **Tools and approval hooks** (`native`) | Adds MCP and hooks for built-in tools such as shell commands and file edits. With no matching rule, a client denial stands, recognized reads and client-allowed calls proceed, and other calls ask for approval. |
+| **MCP tools only** (`tools`) | Adds the Preloop MCP entry with an undo backup. The servers, rules, approvals and audit in your console apply to calls through that entry. |
 
-At a terminal, choose a level and review the selected agents. Press Enter to
-confirm, `n` to cancel, `e` to edit the selection or level, or `?` for details.
-If an agent has no usable model login, the spend review leaves it unchecked.
-Use `e` to include that agent without model spend. In a script, pass
-`--level spend --allow-model-fallback` to accept that choice for each agent
-whose login is unavailable. Agents with usable model logins keep spend setup.
-The receipt includes the backup location and the command to undo setup.
-After `tools` or `native`, add your first MCP server in **Console → Tools**.
-For `spend`, open **Cost → Spend**.
+At a terminal, choose a level and name the agents to configure. A run started
+with an agent name or `--agents` reviews that selection directly. Otherwise,
+enter agent numbers. Pressing Enter at an empty selection ends setup.
+The full path asks about the optional runner (default No). At the review,
+press Enter to confirm, `n` to cancel, `e` to edit or `?` for details.
+
+When a model login cannot be used, full onboarding offers to continue for
+that agent without model routing. For scripts, `--allow-model-fallback`
+accepts this choice. Agents with usable logins retain model routing.
+The receipt includes the backup and undo command.
 
 For MCP without the CLI, open **Tools → Connect an agent**, choose the product,
 and create a tool-scoped key. Run the command shown. The CLI adds discovery,
-backups and offboarding, plus the optional built-in tool and spend levels.
+backups, offboarding and the full setup path.
 
 | Script option | Effect |
 | --- | --- |
+| `--level full` | Restore the full setup defaults. Use `--approvals` with this level to enable built-in approval gates. |
 | `--level tools`, `--no-model-routing` | MCP entry only |
 | `--level native`, `--governance-only`, `--approvals` | MCP entry and built-in tool checks |
-| `--level spend`, `--model <alias>` | MCP, built-in tools and model traffic. Pass `--approvals=false` to remove native approval gates explicitly. |
+| `--level spend`, `--model <alias>` | Explicit model-and-hooks setup for compatibility. Console control and reporting can be added separately. Pass `--approvals=false` to remove native approval gates explicitly. |
 | `--agents <id,id>`, or one positional agent | Limit the selection. `--all` selects runnable agents. With explicit `--agent-control` it also refreshes outdated console control for previously connected agents whose executable could not be verified. |
 | `--name <text>` | Choose the display name for a single agent |
-| `--import-mcp` | Also import supported existing remote MCP servers |
-| `--agent-control` | Enable sending prompts to supported agents from the console. Also available later with `preloop agents control enable "<agent>"`. Claude Code needs Node.js 20 or newer. `--no-agent-control` is the default. |
-| `--report-extensions` or `PRELOOP_DISCOVERY_REPORT=1` | Send a device and extension inventory for console review. Off by default. `--no-extension-content` omits redacted extension text. |
+| `--import-mcp` | Import supported existing remote MCP servers. Full onboarding does this by default; use `--import-mcp=false` to skip. |
+| `--agent-control` | Enable sending prompts to supported agents from the console. Also available later with `preloop agents control enable "<agent>"`. Claude Code needs Node.js 20 or newer. Full onboarding enables control by default. Use `--no-agent-control` to skip. |
+| `--report-extensions` or `PRELOOP_DISCOVERY_REPORT=1` | Send a device and extension inventory for console review. Full onboarding sends this by default. Disable with `--no-report-extensions` or `PRELOOP_DISCOVERY_REPORT=0`. `--no-extension-content` omits redacted extension text. |
 | `--runner` | Install the flow runner. A runner can also be added later with `preloop runner setup`. Organization runner requirements still apply. |
 | `--verbose`, `--explain` | Print detailed planning and results |
 | `--dry-run` | Preview without applying |
 
-With closed or piped stdin, set `PRELOOP_CONFIRM=1` for unattended acceptance.
+Offboarding removes each model created by the enrollment and deletes credentials when their last reference is removed. Use `--remove-model no` to keep models. Models shared with another agent or flow are identified and kept.
+
+With closed or piped stdin, name the agents or pass `--all`, and set `PRELOOP_CONFIRM=1` for unattended acceptance.
 A subscription transfer still requires a person to confirm the review. Choosing
 a lower level on an already configured agent adds the requested settings.
 To remove an earlier setup, use `preloop agents offboard "<agent>"`.

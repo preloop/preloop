@@ -508,8 +508,8 @@ func TestUpdateDiscoversAndOffersMissingAgentIntegrationsEveryTime(t *testing.T)
 		var out bytes.Buffer
 		cmd := &cobra.Command{}
 		cmd.SetOut(&out)
-		// Choose the default goal, then decline the review.
-		cmd.SetIn(strings.NewReader("\nn\n"))
+		// Choose tools, select both agents, then decline the review.
+		cmd.SetIn(strings.NewReader("3\n1,2\nn\n"))
 		if err := updateAgentIntegrations(cmd); err != nil {
 			t.Fatal(err)
 		}

@@ -179,9 +179,12 @@ export class PreloopDeployWizard extends LitElement {
   private cliPollDeadline = 0;
   private cliPollHardStop = 0;
 
+  @property({ type: Boolean, attribute: 'remember-onboarding' })
+  rememberOnboarding = false;
+
   async connectedCallback() {
     super.connectedCallback();
-    this.onboardingPath = this.initialPath;
+    this.onboardingPath = this.savedOnboardingStep();
     if (this.initialPath === 'deploy') {
       this.deploySubStep = 'type';
     }
@@ -201,6 +204,13 @@ export class PreloopDeployWizard extends LitElement {
     }
   }
 
+  private savedOnboardingStep(): OnboardingPath {
+    const step = new URL(window.location.href).searchParams.get('onboard');
+    if (this.rememberOnboarding && (step === 'cli' || step === 'govern'))
+      return step;
+    return this.initialPath;
+  }
+
   disconnectedCallback() {
     super.disconnectedCallback();
     // Cancel any in-flight polling / dismiss timers so a torn-down wizard does
@@ -212,7 +222,7 @@ export class PreloopDeployWizard extends LitElement {
   updated(changedProperties: Map<string, unknown>) {
     super.updated(changedProperties);
     if (changedProperties.has('initialPath')) {
-      this.onboardingPath = this.initialPath;
+      this.onboardingPath = this.savedOnboardingStep();
       if (this.initialPath === 'deploy') {
         this.deploySubStep = 'type';
       }
@@ -223,6 +233,16 @@ export class PreloopDeployWizard extends LitElement {
     // Poll for CLI-onboarded agents only while the CLI command screen is
     // showing (same lifecycle as the custom-path first-data poll).
     if (changedProperties.has('onboardingPath')) {
+      if (this.rememberOnboarding) {
+        const url = new URL(window.location.href);
+        if (this.onboardingPath === 'cli' || this.onboardingPath === 'govern') {
+          url.searchParams.set('onboard', this.onboardingPath);
+        } else {
+          url.searchParams.delete('onboard');
+        }
+        if (url.href !== window.location.href)
+          history.replaceState(history.state, '', url);
+      }
       if (this.onboardingPath === 'cli') {
         this.startCliAgentPolling();
       } else {
@@ -1021,9 +1041,9 @@ agent.invoke(
         </div>
 
         <p class="wizard-copy">
-          Choose tools for MCP access, native to also check built-in tools, or
-          spend to include model costs and budgets. With an existing CLI, run
-          <code>preloop agents onboard --level tools</code>.
+          Full onboarding connects tools, routes supported models for budgets
+          and enables console control. You can also choose MCP with built-in
+          approval hooks or MCP only.
         </p>
 
         ${this.renderActions(!this.hideBack)}

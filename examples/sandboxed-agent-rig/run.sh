@@ -225,7 +225,7 @@ JSON
 {"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-synthetic-container-login-0001","refreshToken":"sk-ant-ort01-rig-synthetic-refresh-0001","expiresAt":$(( ($(date +%s) + 86400 * 30) * 1000 )),"scopes":["user:inference"],"subscriptionType":"team"}}
 JSON
   # This scenario exercises model spend and the real gateway.
-  run_tty "$svc" '\n' "preloop agents onboard --level spend"
+  run_tty "$svc" '\n' "preloop agents onboard 'Claude Code' --level spend"
   expect_status 0
   expect "Review setup (spend)"
   expect "Preloop will store and refresh this subscription login."
@@ -242,12 +242,12 @@ JSON
   run "$svc" "claude -p 'Reply with the single word ACK.' --output-format text"
 
   note "Cancelling the review changes nothing."
-  run_tty "$svc" '\nn\n' "preloop agents onboard"
+  run_tty "$svc" '\nn\n' "preloop agents onboard 'Claude Code' --no-runner"
   expect_status 0
   expect "Nothing was changed."
 
   note "Without a terminal the plan is printed and nothing is applied."
-  run "$svc" "preloop agents onboard --no-report-extensions"
+  run "$svc" "preloop agents onboard 'Claude Code' --no-report-extensions"
   expect_status 1
   expect "onboarding requires a terminal"
   expect "To apply it without a terminal: PRELOOP_CONFIRM=1 preloop agents onboard --agents claude-code"

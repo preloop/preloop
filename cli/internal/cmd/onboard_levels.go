@@ -40,12 +40,23 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 				fmt.Fprintf(r.output, "      adds %s to this agent's allowed models\n", agent.ModelAlias)
 			}
 		}
+		if agent.state != nil && agent.state.opts.ImportMCPServers && len(agent.state.syncAgent.MCPServers) > 0 {
+			fmt.Fprintf(r.output, "      Import existing MCP servers: %s.\n", strings.Join(sortedServerNames(agent.state.syncAgent.MCPServers), ", "))
+		}
+		if r.sel.Full && agent.state != nil && isApprovalHookSupportedAgent(agent.Agent) {
+			fmt.Fprintf(r.output, "      Built-in approval hooks %s.\n", onOff(agent.state.opts.Approvals))
+		}
+		for _, custody := range agent.Custody {
+			if custody.RequiredImport && !custody.SubscriptionTransfer {
+				fmt.Fprintf(r.output, "      Preloop will store %s for this agent.\n", custody.Kind)
+			}
+		}
 		for _, d := range agent.Disclosures {
 			switch d.ID {
 			case disclosureSubscriptionCustody:
 				fmt.Fprintln(r.output, "      Preloop will store and refresh this subscription login.")
 			case disclosureManagedSettingsLoss:
-				fmt.Fprintln(r.output, "      Claude's organization settings and claude.ai connectors will be unavailable.")
+				fmt.Fprintln(r.output, "      Claude Code stops fetching organization settings while model calls use the gateway.")
 			}
 		}
 	}
@@ -64,7 +75,7 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		fmt.Fprintln(r.output, "  Also enable prompts from the console.")
 	}
 	if r.reportEnabled() {
-		fmt.Fprintln(r.output, "  Send the extension report for console review.")
+		fmt.Fprintln(r.output, "  "+extensionReportDisclosure().Short)
 	}
 	if rs := r.runnerState(); rs == capabilityStateOn || rs == capabilityStateLocked {
 		fmt.Fprintln(r.output, "  Install the runner to run flows on this machine.")
@@ -98,6 +109,7 @@ func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []
 	var names, ids []string
 	var control, undoName string
 	anySpend := false
+	claudeRouted := false
 	var effectiveLevels []string
 	for _, outcome := range outcomes {
 		if outcome.Status != agentOnboardingStatusOnboarded && outcome.Status != agentOnboardingStatusPartial {
@@ -110,8 +122,16 @@ func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []
 		if undoName == "" {
 			undoName = outcome.Agent.Name
 		}
-		actualLevel := r.optionsFor(outcome.Agent).Level
-		anySpend = anySpend || actualLevel == "spend"
+		opts := r.optionsFor(outcome.Agent)
+		actualLevel := opts.Level
+		anySpend = anySpend || !opts.NoModelRouting
+		claudeRouted = claudeRouted || (isClaudeCodeAgent(outcome.Agent) && !opts.NoModelRouting)
+		if r.sel.Full {
+			actualLevel = "full onboarding"
+			if opts.NoModelRouting {
+				actualLevel += " without model routing"
+			}
+		}
 		effectiveLevels = append(effectiveLevels, actualLevel)
 		names = append(names, label)
 		ids = append(ids, onboardAgentID(outcome.Agent))
@@ -137,6 +157,9 @@ func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []
 		fmt.Fprintf(r.output, "Set up %s.\n", strings.Join(names, ", "))
 	} else {
 		fmt.Fprintf(r.output, "Set up %s for %s.\n", level, strings.Join(names, ", "))
+	}
+	if claudeRouted {
+		fmt.Fprintln(r.output, "Claude Code disables claude.ai connectors while Preloop routes model calls.")
 	}
 	if len(receipts) > 0 && receipts[0].BackupPath != "" {
 		path := filepath.Dir(receipts[0].BackupPath)
@@ -176,10 +199,10 @@ func (r *onboardRun) unavailableReason(agent AgentConfig) string {
 	if isClaudeDesktopAgent(agent) && resolveClaudeDesktopBridgeRuntime() != nil {
 		return "Node needed for MCP bridge"
 	}
-	if r.sel.level() != "tools" && !isApprovalHookSupportedAgent(agent) {
+	if !r.sel.Full && r.sel.level() != "tools" && !isApprovalHookSupportedAgent(agent) {
 		return "Built-in tool hooks unavailable here"
 	}
-	if r.sel.ModelRouting && supportLevelForAgent(agent) != agentSupportLevelFull {
+	if !r.sel.Full && r.sel.ModelRouting && supportLevelForAgent(agent) != agentSupportLevelFull {
 		return "Model spend unavailable for agent"
 	}
 	return ""

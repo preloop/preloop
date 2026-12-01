@@ -738,6 +738,9 @@ describe('DashboardView', () => {
   });
 
   afterEach(() => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('onboard');
+    history.replaceState(history.state, '', url);
     fetchStub.restore();
     connectStub.restore();
     subscribeStub.restore();
@@ -1660,7 +1663,7 @@ describe('DashboardView', () => {
       expect(line, 'the connect line').to.exist;
       expect(line.textContent).to.contain('Connect your first agent');
       expect(line.querySelector('code')?.textContent).to.equal(
-        'preloop agents onboard --level tools'
+        'preloop agents onboard'
       );
       expect(line.querySelector('a[href="/console/agents"]')).to.exist;
       // The Next steps card is still there to carry the rest of the setup.

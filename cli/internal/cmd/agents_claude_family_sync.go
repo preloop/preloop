@@ -237,6 +237,9 @@ func ensureClaudeFamilyAIModel(
 		return &updated, nil
 	}
 
+	if managedAgent != nil {
+		metaData["onboarding_model_owner"] = managedAgent.ID
+	}
 	create := aiModelCreateRequest{
 		Name: fmt.Sprintf(
 			"%s %s",

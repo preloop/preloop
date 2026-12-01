@@ -239,7 +239,12 @@ esac
 # listing they have always printed.
 # The HTTP endpoint stamps the origin into the script before download.
 installer_instance_url=''
+instance_source="installer URL"
+if [ -n "${PRELOOP_URL:-}" ]; then
+  instance_source="PRELOOP_URL"
+fi
 if [ -f "$HOME/.preloop/config.yaml" ] && [ -z "${PRELOOP_URL:-}" ]; then
+  instance_source="active CLI profile"
   # Read the active profile locally before running any authenticated command.
   # A reinstall from another host must not redirect existing credentials.
   PRELOOP_URL=$("$PRELOOP_BIN" accounts current | sed -n 's/^API URL: //p')
@@ -312,12 +317,12 @@ run_setup_command() {
 # ~/.preloop/config.yaml).
 PRELOOP_CLOUD_URL="https://preloop.ai"
 target_url="${PRELOOP_URL:-$PRELOOP_CLOUD_URL}"
-url_from_env=0
+url_fixed=0
 echo ""
 if [ -n "${PRELOOP_URL:-}" ]; then
-  url_from_env=1
-  echo "Preloop instance: ${target_url} (from PRELOOP_URL)"
-elif preloop_confirm_set; then
+  url_fixed=1
+  echo "Preloop instance: ${target_url} (from ${instance_source})"
+else
   echo "Preloop instance: ${target_url} (Preloop Cloud)"
 fi
 PRELOOP_URL="$target_url"
@@ -345,7 +350,13 @@ existing_login_identity() {
 onboard_discovered() {
   if [ "$discovered_agents" = "1" ]; then
     echo ""
-    run_setup_command agents onboard
+    if [ -n "${PRELOOP_ONBOARD_AGENT:-}" ]; then
+      run_setup_command agents onboard -- "$PRELOOP_ONBOARD_AGENT"
+    elif preloop_confirm_set; then
+      echo "Choose agents with 'preloop agents onboard --agents <id,id>' or use '--all' for every runnable agent."
+    else
+      run_setup_command agents onboard
+    fi
   fi
 }
 
@@ -365,7 +376,7 @@ if [ "$discovered_agents" = "1" ]; then
 else
   prompt="Sign in to ${instance_label}?"
 fi
-if [ "$url_from_env" = "1" ]; then
+if [ "$url_fixed" = "1" ]; then
   prompt="${prompt} [Y] sign in, [s] sign up, [n] not now:"
 else
   prompt="${prompt} [Y] sign in, [s] sign up, [u] use a self-hosted URL, [n] not now:"
@@ -389,7 +400,7 @@ case "$auth_choice" in
   y|yes|l|login) auth_command="login" ;;
   s|signup|register|r) auth_command="signup" ;;
   u|url|self-hosted)
-    if [ "$url_from_env" = "1" ]; then
+    if [ "$url_fixed" = "1" ]; then
       auth_command="login"
     else
       echo "A self-hosted instance is your own open-source Preloop, for example"

@@ -59,7 +59,7 @@ func TestToolsOnlyWritesMCPAndBackup(t *testing.T) {
 				return agentAuthStateUnknown, ""
 			}
 			t.Cleanup(func() { resolveManagedGatewayUpstreamWithHints, detectAgentAuthState = upstream, auth })
-			real := newRealOnboardRun(t, f, []AgentConfig{a}, defaultOnboardSelection(), "", true)
+			real := newRealOnboardRun(t, f, []AgentConfig{a}, testSelection("tools"), "", true)
 			before := snapshotOnboardingHome(t, f.home.home)
 			if err := real.run.execute(); err != nil {
 				t.Fatal(err)
@@ -119,7 +119,7 @@ func TestIndependentConsoleControlAfterTools(t *testing.T) {
 	f.rig.agentKey = "agt_SYNTHETICCONSOLE"
 	agent := f.home.agent
 	agent.RuntimeState = string(agentRuntimeStatePresent)
-	run := newRealOnboardRun(t, f, []AgentConfig{agent}, defaultOnboardSelection(), "", true)
+	run := newRealOnboardRun(t, f, []AgentConfig{agent}, testSelection("tools"), "", true)
 	if err := run.run.execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestUndoToolsKeepsLaterSettings(t *testing.T) {
 		f := fixture(t)
 		a := f.home.agent
 		a.RuntimeState = string(agentRuntimeStatePresent)
-		run := newRealOnboardRun(t, f, []AgentConfig{a}, defaultOnboardSelection(), "", true)
+		run := newRealOnboardRun(t, f, []AgentConfig{a}, testSelection("tools"), "", true)
 		if err := run.run.execute(); err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +218,7 @@ func TestSpendReviewOffersNativeWithUnreadableLogin(t *testing.T) {
 	agent := f.home.agent
 	agent.RuntimeState = string(agentRuntimeStatePresent)
 	mustWriteRecoveryFile(t, filepath.Join(f.home.home, ".claude", ".credentials.json"), "invalid")
-	run := newRealOnboardRun(t, f, []AgentConfig{agent}, testSelection("spend"), "e\n\n\ny\nn\ny\n", false)
+	run := newRealOnboardRun(t, f, []AgentConfig{agent}, testSelection("spend"), "y\n\n", false)
 	if err := run.run.selectCandidates([]string{agent.Name}); err != nil {
 		t.Fatal(err)
 	}
@@ -317,9 +317,12 @@ func TestAllRefreshesExplicitControlForKnownAgent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := newRealOnboardRun(t, f, []AgentConfig{agent}, sel, "", true)
-		if len(run.run.candidates) != tc.want {
-			t.Errorf("%v: got %d candidates", tc.args, len(run.run.candidates))
+		run := newOnboardRun(f.rig.client(), f.rig.server.URL, []AgentConfig{agent}, managedEnrollmentOptions{}, sel, nil, &bytes.Buffer{})
+		if err := run.selectCandidates(nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(run.candidates) != tc.want {
+			t.Errorf("%v: got %d candidates", tc.args, len(run.candidates))
 		}
 	}
 }

@@ -53,8 +53,9 @@ type onboardRun struct {
 	autoApprove bool
 	// single marks a run the person aimed at one agent by name: it keeps
 	// the single-agent exit statuses (3 while a manual step is waiting).
-	single         bool
-	namedSelection bool
+	single           bool
+	namedSelection   bool
+	needsAgentChoice bool
 
 	identity        string
 	managed         []managedAgentSummary
@@ -221,6 +222,7 @@ func (r *onboardRun) gather() {
 func (r *onboardRun) selectCandidates(named []string) error {
 	candidates := selectOnboardingRunCandidatesWith(r.managed, r.discovered, onboardingRefreshReasons)
 	r.namedSelection = len(named) > 0
+	r.needsAgentChoice = false
 	if r.namedSelection {
 		var chosen []AgentConfig
 		seen := map[string]bool{}
@@ -241,7 +243,8 @@ func (r *onboardRun) selectCandidates(named []string) error {
 	} else {
 		// Select only confirmed installs by default. Other agents can be named.
 		r.candidates, r.configOnly = splitRuntimeMissingCandidates(candidates)
-		if r.sel.All && r.sel.AgentControl {
+		r.needsAgentChoice = !r.sel.All && len(r.candidates) > 0
+		if r.sel.All && r.sel.controlChosen && r.sel.AgentControl {
 			// An explicit bulk refresh can repair control for known installations,
 			// even when discovery cannot verify the executable in this shell.
 			var remaining []AgentConfig
@@ -281,7 +284,7 @@ func (r *onboardRun) approvalsFor(agent AgentConfig) bool {
 	if r.sel.Approvals != nil {
 		return *r.sel.Approvals
 	}
-	if r.interactive() && (!r.sel.ModelRouting || nativeApprovalGatesInstalled(agent)) {
+	if r.interactive() && nativeApprovalGatesInstalled(agent) {
 		return true
 	}
 	return false
@@ -302,14 +305,22 @@ func (r *onboardRun) optionsFor(agent AgentConfig) managedEnrollmentOptions {
 	opts.NoAgentControl = !r.sel.AgentControl
 	opts.Approvals = r.approvalsFor(agent)
 	opts.RemoveApprovals = r.sel.RemoveApprovals
-	opts.NoUsageHooks = opts.NoUsageHooks || !opts.Approvals
+	opts.NoUsageHooks = opts.NoUsageHooks || (!r.sel.Full && !opts.Approvals)
 	opts.Level = r.sel.level()
+	if r.sel.Full {
+		// Record the concrete local setup using levels older clients understand.
+		opts.Level = "spend"
+		if opts.NoModelRouting || supportLevelForAgent(agent) != agentSupportLevelFull {
+			opts.Level = "native"
+			opts.NoModelRouting = true
+		}
+	}
 	opts.PreferredModel = strings.TrimSpace(r.sel.Model)
 
 	if r.sel.ModelRouting && r.sel.withoutModel[onboardAgentID(agent)] {
 		opts.NoModelRouting = true
 		opts.Level = "native"
-		if !opts.Approvals {
+		if !opts.Approvals && !r.sel.Full {
 			opts.Level = "tools"
 		}
 	}
@@ -370,7 +381,7 @@ func extensionReportDisclosure() disclosure {
 // extensionReportFullText is what `e` and --explain print about the report.
 func extensionReportFullText() string {
 	lines := []string{
-		"Extension report (opt in with --report-extensions or PRELOOP_DISCOVERY_REPORT=1):",
+		"Extension report (on for full onboarding; turn off with --no-report-extensions or PRELOOP_DISCOVERY_REPORT=0):",
 		"  Sent once per run, after the agents are set up, to your Preloop account:",
 		"  - a fingerprint of this machine and a hash of each agent's configuration path, both keyed with a salt only your account has;",
 		"  - per agent: its kind, the number of MCP servers it has, and whether it is onboarded;",
@@ -582,14 +593,24 @@ func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnc
 		return append(commands, more...), asksOnce || asks
 	}
 	options := []string{"--level " + r.sel.level()}
+	if r.sel.Full && !r.sel.ModelRouting {
+		options = append(options, "--no-model-routing")
+	}
 	if r.sel.RemoveApprovals || r.sel.ModelRouting && r.sel.Approvals != nil && !*r.sel.Approvals {
 		options = append(options, "--approvals=false")
 	}
 	if r.sel.AgentControl {
 		options = append(options, "--agent-control")
+	} else if r.sel.Full {
+		options = append(options, "--no-agent-control")
+	}
+	if r.sel.Full && r.sel.Approvals != nil && *r.sel.Approvals {
+		options = append(options, "--approvals")
 	}
 	if r.sel.ImportMCPServers {
 		options = append(options, "--import-mcp")
+	} else if r.sel.Full {
+		options = append(options, "--import-mcp=false")
 	}
 
 	if !r.reportEnabled() {
@@ -643,46 +664,52 @@ func (r *onboardRun) againCommand(plan onboardPlan) (string, bool) {
 	return commands[0], asksOnce
 }
 
-// execute runs the whole thing and returns the command's error.
+// chooseGoal runs before checking model logins.
 func (r *onboardRun) chooseGoal() error {
 	fmt.Fprintln(r.output, "What do you want to set up?")
-	fmt.Fprintln(r.output, "  1. Tools through Preloop. Console rules, approvals and audit for MCP tools.")
-	fmt.Fprintln(r.output, "  2. Also built-in tools. Shell and edits can pause. Without a rule, reads and allowed calls proceed, denied calls stop, and other calls ask by default.")
-	fmt.Fprintln(r.output, "  3. Also model spend. Send model calls through Preloop for costs, budgets and model rules.")
+	fmt.Fprintln(r.output, "  1. Full onboarding. Connect tools, route supported models for budgets, enable console control and report extensions.")
+	fmt.Fprintln(r.output, "  2. Tools and approval hooks. Check MCP and built-in tools such as shell and file edits.")
+	fmt.Fprintln(r.output, "  3. MCP tools only. Apply console rules and audit to tools called through Preloop.")
 	for {
-		current := map[string]string{"tools": "1", "native": "2", "spend": "3"}[r.sel.level()]
+		current := map[string]string{"full": "1", "spend": "1", "native": "2", "tools": "3"}[r.sel.level()]
 		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Choose [1/2/3, default %s]: ", current))
 		if err != nil {
 			return err
 		}
-		switch answer {
-		case "":
+		if answer == "" || answer == current {
 			return nil
-		case "1":
-			r.sel.setLevel("tools")
-		case "2":
-			r.sel.setLevel("native")
-		case "3":
-			r.sel.setLevel("spend")
-		default:
-			continue
 		}
-		return nil
+		if r.sel.setLevel(map[string]string{"1": "full", "2": "native", "3": "tools"}[answer]) {
+			return nil
+		}
 	}
 }
 
 func (s *onboardSelection) setLevel(level string) bool {
-	if level != "tools" && level != "native" && level != "spend" {
+	if level != "full" && level != "tools" && level != "native" && level != "spend" {
 		return false
 	}
-	if s.Approvals != nil && level == s.level() {
+	if (s.Full || s.Approvals != nil) && level == s.level() {
 		return true
 	}
 	approvals := level != "tools"
 	s.Approvals = &approvals
 	s.withoutModel = nil
 	s.RemoveApprovals = false
-	s.ModelRouting = level == "spend"
+	s.Full = level == "full"
+	s.ModelRouting = s.Full || level == "spend"
+	if s.Full {
+		s.Approvals = nil // Preserve existing interactive gates, off on fresh installs.
+	}
+	if !s.controlChosen {
+		s.AgentControl = s.Full
+	}
+	if !s.importChosen {
+		s.ImportMCPServers = s.Full
+	}
+	if !s.reportChosen {
+		s.ReportExtensions = reportExtensionsForLevel(s.Full)
+	}
 	return true
 }
 
@@ -694,6 +721,9 @@ func (s *onboardSelection) includeWithoutModel(id string) {
 }
 
 func (s onboardSelection) level() string {
+	if s.Full {
+		return "full"
+	}
 	if s.ModelRouting {
 		return "spend"
 	}
@@ -704,24 +734,62 @@ func (s onboardSelection) level() string {
 }
 
 func (r *onboardRun) execute() error {
-	if r.sel.PromptGoal && r.interactive() && len(r.selected()) > 0 {
+	if r.sel.PromptGoal && r.interactive() && len(r.candidates) > 0 {
 		if err := r.chooseGoal(); err != nil {
 			return err
 		}
 	}
 
-	plan := r.plan()
-	if len(plan.Agents) == 0 && r.single && len(plan.Skipped) > 0 && (!r.interactive() || plan.Skipped[0].fallbackID == "") {
-		r.show(plan, false)
-		if plan.Skipped[0].loginErr != nil {
-			return plan.Skipped[0].loginErr
+	reviewer := &plainReviewer{run: r}
+	if r.needsAgentChoice {
+		if !r.interactive() {
+			return errors.New("choose which agents to set up with --agents <id,id> or --all")
 		}
-		return errors.New(plan.Skipped[0].Reason)
+		r.sel.excluded = make(map[string]bool)
+		for _, agent := range r.candidates {
+			r.sel.excluded[onboardAgentID(agent)] = true
+		}
+		if err := reviewer.chooseAgents(); err != nil {
+			return err
+		}
+		r.namedSelection = true
+		if len(r.selected()) == 0 {
+			fmt.Fprintln(r.output, "No agents selected. Nothing was changed.")
+			return nil
+		}
 	}
-	if len(plan.Agents) == 0 && (!r.interactive() || len(r.candidates) == 0) {
+
+	plan := r.plan()
+	if r.interactive() && (r.sel.Full || applicableAgents(plan) == 0) {
+		changed, err := reviewer.offerModelFallback(plan)
+		if err != nil {
+			return err
+		}
+		if changed {
+			plan = r.plan()
+		}
+	}
+	if applicableAgents(plan) == 0 {
 		r.show(plan, false)
-		fmt.Fprintln(r.output, "No agents to set up.")
+		fmt.Fprintln(r.output, "No agents to set up. Check the agent installation or choose another level.")
+		if r.single {
+			if r.autoApprove && len(plan.Agents) == 1 && plan.Agents[0].state != nil && plan.Agents[0].state.blocked != nil {
+				return plan.Agents[0].state.blocked
+			}
+			return errors.New("the selected agent could not be set up")
+		}
+		if len(plan.Agents) > 0 {
+			return errors.New("no selected agent is ready for setup")
+		}
 		return nil
+	}
+	if r.interactive() && r.sel.Full && r.sel.Runner == nil && r.runnerState() == capabilityStateOff {
+		if err := reviewer.chooseRunner(); err != nil {
+			return err
+		}
+		if *r.sel.Runner {
+			plan = r.plan()
+		}
 	}
 
 	switch {
@@ -748,19 +816,6 @@ func (r *onboardRun) execute() error {
 	if len(plan.Agents) == 0 {
 		fmt.Fprintln(r.output, "No agents selected. Nothing was changed.") //nolint:errcheck
 		return nil
-	}
-
-	// A single named agent that cannot be applied fails as it always has:
-	// with the reason as the command's error, before any change.
-	if r.single && len(plan.Agents) == 1 && plan.Agents[0].Blocked != "" {
-		agent := plan.Agents[0]
-		if agent.planErr != nil {
-			return manualAwareOnboardError(r.output, agent.planErr)
-		}
-		if agent.state != nil && agent.state.blocked != nil {
-			return agent.state.blocked
-		}
-		return errors.New(agent.Blocked)
 	}
 
 	for _, agent := range plan.Agents {
@@ -1259,8 +1314,9 @@ func (p *plainReviewer) Review(plan onboardPlan) (onboardPlan, reviewDecision, e
 			continue
 		}
 		plan = r.plan()
-		if len(plan.Agents) == 0 {
-			return plan, reviewApply, nil
+		if applicableAgents(plan) == 0 {
+			r.show(plan, false)
+			return plan, reviewCancel, nil
 		}
 		r.show(plan, true)
 	}
@@ -1284,9 +1340,8 @@ func (p *plainReviewer) askYesNo(question string, current bool) (bool, error) {
 	return current, nil
 }
 
-// change asks, one line each with the current value as the default: which
-// agents, each option, and names and models only on request.
-func (p *plainReviewer) change(plan onboardPlan) error {
+// chooseAgents reads agent numbers, preserving the current selection on Enter.
+func (p *plainReviewer) chooseAgents() error {
 	r := p.run
 	if len(r.candidates) > 0 {
 		var current []string
@@ -1327,6 +1382,43 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 		}
 	}
 
+	return nil
+}
+
+func (p *plainReviewer) chooseRunner() error {
+	enabled, err := p.askYesNo("Install a flow runner on this machine?", p.run.runnerState() == capabilityStateOn)
+	if err == nil {
+		p.run.sel.Runner = &enabled
+	}
+	return err
+}
+
+func (p *plainReviewer) offerModelFallback(plan onboardPlan) (bool, error) {
+	r := p.run
+	changed := false
+	for _, skipped := range plan.Skipped {
+		if skipped.fallbackID == "" || r.sel.excluded[skipped.fallbackID] {
+			continue
+		}
+		fmt.Fprintf(r.output, "%s: no usable model login was found.\n", skipped.Name)
+		use, err := p.askYesNo("Set up "+skipped.Name+" without model spend?", false)
+		if err != nil {
+			return false, err
+		}
+		if use {
+			r.sel.includeWithoutModel(skipped.fallbackID)
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
+func (p *plainReviewer) change(plan onboardPlan) error {
+	r := p.run
+	if err := p.chooseAgents(); err != nil {
+		return err
+	}
+
 	previousLevel := r.sel.level()
 	if err := r.chooseGoal(); err != nil {
 		return err
@@ -1335,16 +1427,30 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 		if r.sel.level() != previousLevel {
 			plan = r.plan()
 		}
-		for _, skipped := range plan.Skipped {
-			if skipped.fallbackID == "" || r.sel.excluded[skipped.fallbackID] {
-				continue
-			}
-			use, err := p.askYesNo("Set up "+skipped.Name+" without model spend?", false)
-			if err != nil {
+		if _, err := p.offerModelFallback(plan); err != nil {
+			return err
+		}
+	}
+	if r.sel.Full {
+		enabled, err := p.askYesNo("Allow prompts from the console?", r.sel.AgentControl)
+		if err != nil {
+			return err
+		}
+		r.sel.AgentControl = enabled
+		// An empty answer preserves each selected agent's existing gates.
+		answer, err := promptForTextInput(r.input, r.output, "Install built-in tool approval hooks? [y/n, Enter keeps current choice]: ")
+		if err != nil {
+			return err
+		}
+		switch strings.ToLower(answer) {
+		case "y", "yes", "n", "no":
+			enable := strings.HasPrefix(strings.ToLower(answer), "y")
+			r.sel.Approvals = &enable
+			r.sel.RemoveApprovals = !enable
+		}
+		if rs := r.runnerState(); rs == capabilityStateOn || rs == capabilityStateOff {
+			if err := p.chooseRunner(); err != nil {
 				return err
-			}
-			if use {
-				r.sel.includeWithoutModel(skipped.fallbackID)
 			}
 		}
 	}
@@ -1392,15 +1498,13 @@ func nativeApprovalGatesInstalled(agent AgentConfig) bool {
 	return false
 }
 
-// reportExtensionsDefault resolves the extension report choice: an explicit
-// flag wins, then an explicit PRELOOP_DISCOVERY_REPORT, then off.
-func reportExtensionsDefault(flagSet bool, flagValue bool) bool {
-	if flagSet {
-		return flagValue
-	}
+// Explicit flags win over the environment, then the setup level decides.
+func reportExtensionsForLevel(full bool) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(discoveryReportEnv))) {
 	case "1", "true", "yes", "on":
 		return true
+	case "0", "false", "no", "off":
+		return false
 	}
-	return false
+	return full
 }

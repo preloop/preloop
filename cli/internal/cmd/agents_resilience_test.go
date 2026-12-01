@@ -69,7 +69,7 @@ func TestOnboardRunContinuesOnError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := newFakeOnboardRun(t, candidates, defaultOnboardSelection(), "", true)
+			fake := newFakeOnboardRun(t, candidates, testSelection("tools"), "", true)
 			fake.applyErrors = tt.enrollErrors
 			outcomes, _, _ := fake.run.apply(fake.run.plan())
 			attempted := fake.applied

@@ -405,6 +405,7 @@ type aiModelResponse struct {
 	ReadOnly                  bool                   `json:"read_only"`
 	ID                        string                 `json:"id"`
 	Name                      string                 `json:"name"`
+	Description               string                 `json:"description"`
 	ProviderName              string                 `json:"provider_name"`
 	ModelIdentifier           string                 `json:"model_identifier"`
 	ModelKind                 string                 `json:"model_kind"`
@@ -5545,6 +5546,9 @@ func syncSingleOpenClawAIModel(
 		return target, notes, nil
 	}
 
+	if managedAgent != nil {
+		metaData["onboarding_model_owner"] = managedAgent.ID
+	}
 	create := aiModelCreateRequest{
 		Name:            fmt.Sprintf("OpenClaw %s", managedModelAlias),
 		Description:     "Imported from OpenClaw managed onboarding",
@@ -6008,6 +6012,9 @@ func syncManagedGatewayAIModel(
 		return target, notes, nil
 	}
 
+	if managedAgent != nil {
+		metaData["onboarding_model_owner"] = managedAgent.ID
+	}
 	create := aiModelCreateRequest{
 		Name:            fmt.Sprintf("%s %s", resolveAgentDisplayName(agent), upstream.ManagedModelAlias),
 		Description:     fmt.Sprintf("Imported from %s managed onboarding", resolveAgentDisplayName(agent)),

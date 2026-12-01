@@ -76,8 +76,15 @@ type onboardSelection struct {
 	ModelRouting       bool
 	AllowModelFallback bool
 	// PromptGoal asks what to set up before checking any model login.
-	PromptGoal       bool
+	PromptGoal bool
+	// Full applies the supported release defaults to each selected agent.
+	Full             bool
 	ImportMCPServers bool
+
+	// Explicit flags take precedence when an interactive level changes.
+	controlChosen bool
+	reportChosen  bool
+	importChosen  bool
 	// AgentControl is false under --no-agent-control.
 	AgentControl bool
 	// Approvals is nil when not chosen: off on a first onboarding, and in
@@ -86,7 +93,7 @@ type onboardSelection struct {
 	RemoveApprovals bool
 	All             bool
 	// ReportExtensions sends the extension report after the agents are set
-	// up. Off unless the user opts in.
+	// up. Full onboarding follows the release reporting default.
 	ReportExtensions bool
 	// Runner is nil when not chosen: off unless account policy requires it.
 	Runner *bool
@@ -107,8 +114,8 @@ type onboardSelection struct {
 
 // defaultOnboardSelection is what a run does when nothing was chosen.
 func defaultOnboardSelection() onboardSelection {
-	sel := onboardSelection{ReportExtensions: reportExtensionsDefault(false, false)}
-	sel.setLevel("tools")
+	var sel onboardSelection
+	sel.setLevel("full")
 	return sel
 }
 

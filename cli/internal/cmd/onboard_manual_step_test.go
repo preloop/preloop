@@ -254,7 +254,7 @@ func TestManualStepPrintsOtherFilesOnlyWhenNothingWasSaved(t *testing.T) {
 func TestManualStepsComeLastAndDecideTheExitStatus(t *testing.T) {
 	manualFor := map[string]bool{"Claude Code": true, "Codex CLI": true}
 	build := func(t *testing.T, typed string) *fakeOnboardRun {
-		fake := newFakeOnboardRun(t, threeAgents(), defaultOnboardSelection(), typed, false)
+		fake := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), typed, false)
 		apply := fake.run.applyAgent
 		fake.run.applyAgent = func(state *enrollmentPlanState, ui *enrollmentUI) error {
 			if !manualFor[state.agent.Name] {

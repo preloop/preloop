@@ -41,7 +41,7 @@ curl -fsSL https://preloop.ai/install/cli | sh
 # The installer continues into sign-in and agent setup in your terminal.
 ```
 
-Choose **Tools through Preloop** to add the MCP gateway. Choose **Also built-in tools** for shell and file approvals, or **Also model spend** to add model rules and budgets. The CLI backs up settings and prints an undo command. You can also connect an MCP client directly from **Tools → Connect an agent**. [Onboard local agents](docs/guide/quickstart-cli.md)
+Press Enter for **Full onboarding**, then choose the agents to configure. Preloop connects their tools, routes supported model calls for budgets, enables live console control where supported, and sends an extension report. The optional flow runner defaults to No. Choose **Tools and approval hooks** for built-in shell and edit checks, or **MCP tools only** for a single MCP entry. The CLI backs up settings and prints the undo command. You can also connect an MCP client directly from **Tools → Connect an agent**. [Onboard local agents](docs/guide/quickstart-cli.md)
 
 <p align="center">
   <img alt="Preloop onboarding local agents into the control plane" src="frontend/public/assets/screenshots/quickstart/dark/agents-onboarding.webp" style="width: 100%; max-width: 1135px; border-radius: 12px;" />
@@ -49,7 +49,7 @@ Choose **Tools through Preloop** to add the MCP gateway. Choose **Also built-in 
 
 ## Watch it work
 
-For scripts, use `preloop agents onboard --level tools`, or select `native` or `spend`. The native and spend levels check supported built-in tools. [Native approvals](docs/guide/cli.md#native-approvals)
+For scripts, name the agent, for example `preloop agents onboard "Claude Code"`. Add `--level tools` for MCP only or `--level native` for MCP and built-in approval hooks. [Native approvals](docs/guide/cli.md#native-approvals)
 
 Onboarding, the MCP firewall, human approvals, and cutting session cost. Recorded against a real stack, no slideware.
 

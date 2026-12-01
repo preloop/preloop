@@ -8,21 +8,21 @@ the machine: it only reads `GET /api/v1/agents` to mark which agents are
 already enrolled. Discovery reporting tells Preloop which agent tools exist on
 a workstation, including ones that were never onboarded, so they show up in
 the console under **Agents > Not yet governed**. A manual `agents discover`
-reports only when asked to. CLI onboarding also asks for an explicit choice.
+reports only when asked to. Full CLI onboarding includes the report by default.
 An installed resident runner reports on its own schedule.
 
 ## Reporting during onboarding
 
-Choose `e` in the review to opt in to the extension report, or pass
-`--report-extensions`. With reporting enabled, the CLI sends the same device
+Full onboarding includes the report. Choose `e` to change it in the review.
+The narrower levels report only when explicitly enabled. With reporting enabled, the CLI sends the same device
 and extension inventory as `preloop agents discover --report`, once after setup.
 The console uses it for discovered agents, device inventory and extension
 review. Basic MCP access, native hooks and model spend work without it.
 
 | To | Use |
 | --- | --- |
-| Opt in for scripted onboarding | `--report-extensions` or `PRELOOP_DISCOVERY_REPORT=1` |
-| Turn off a previous opt-in for one run | `--no-report-extensions` |
+| Enable for a narrower level | `--report-extensions` or `PRELOOP_DISCOVERY_REPORT=1` |
+| Skip during onboarding | `--no-report-extensions` or `PRELOOP_DISCOVERY_REPORT=0` |
 | Send metadata without redacted extension text | `--no-extension-content`, `PRELOOP_NO_EXTENSION_CONTENT=1`, or the account setting (see [Extension content](#extension-content)) |
 
 The report needs the `report_discovery` permission. When the signed-in role

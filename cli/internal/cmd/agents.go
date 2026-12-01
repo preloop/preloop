@@ -368,7 +368,9 @@ var agentsEnrollCmd = &cobra.Command{
 	Short:   "Onboard a discovered agent into managed MCP access",
 	Long: `Create or locate the managed agent identity in Preloop, create a durable
 credential for it, back up the local config, and add a managed Preloop MCP server
-entry to the selected agent configuration.
+entry to the selected agent configuration. Full onboarding also routes supported
+models, enables console control and sends the extension report. Use --level
+native for MCP with built-in approval hooks or --level tools for MCP alone.
 
 Unattended acceptance of prompt defaults requires PRELOOP_CONFIRM=1.
 The separate --unattended enrollment-token flow does not use prompt defaults.
@@ -1001,7 +1003,7 @@ func init() {
 	agentsOffboardCmd.Flags().Bool("all", false, "offboard all enrolled agents")
 	agentsOffboardCmd.Flags().BoolVar(&offboardServerOnly, "server-only", false, "remove the Preloop side even when the local configuration is read-only and still holds the Preloop block (reported as not offboarded locally)")
 	agentsOffboardCmd.Flags().BoolVar(&offboardNoLoginRestore, "no-login-restore", false, "do not write the live subscription login back to this machine (for read-only or shared credential files; sign in again afterwards)")
-	agentsOffboardCmd.Flags().String("remove-model", offboardCleanupAsk, "remove models from Preloop: ask, yes, or no (copied subscription logins are removed by default)")
+	agentsOffboardCmd.Flags().String("remove-model", offboardCleanupAsk, "remove models from Preloop: ask, yes, or no (models created by onboarding and their unused credentials are removed by default)")
 	agentsOffboardCmd.Flags().String("remove-mcp-servers", offboardCleanupAsk, "whether to remove eligible MCP servers from Preloop as part of offboarding: ask, yes, or no")
 	agentsRemoveCmd.Flags().BoolP("yes", "y", false, "skip the permanent-delete confirmation prompt")
 	agentsRemoveCmd.Flags().Bool("force", false, "allow deleting an agent that has recorded usage history")
@@ -1019,7 +1021,7 @@ func init() {
 func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 	flags.Bool("all", false, "onboard all runnable agents; with --agent-control also refresh previously connected agents with outdated console control")
-	flags.String("level", "tools", "setup level: tools (MCP only), native (also built-in tools), spend (also model spend)")
+	flags.String("level", "full", "setup level: full (default), native (MCP and built-in approval hooks), or tools (MCP only); spend keeps the explicit model-and-hooks setup")
 	flags.Bool("allow-model-fallback", false, "with --level spend, set up agents without model spend when their model login is unavailable")
 	flags.Bool("agent-control", false, "also enable prompts from the console (Claude Code requires Node.js 20+)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
@@ -1032,7 +1034,7 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.Bool("governance-only", false, "alias for --level native")
 	flags.Bool("import-mcp", false, "add existing remote MCP servers to your Preloop account")
 	flags.Bool("no-agent-control", false, "do not install the Agent Control file, plugin or sidecar (remote steer and stop)")
-	flags.Bool("report-extensions", false, "after onboarding, report installed plugins, skills, hooks and commands to your Preloop account (also PRELOOP_DISCOVERY_REPORT; see docs/guide/agent-discovery-reporting.md)")
+	flags.Bool("report-extensions", true, "after onboarding, report installed plugins, skills, hooks and commands to your Preloop account (also PRELOOP_DISCOVERY_REPORT; see docs/guide/agent-discovery-reporting.md)")
 	flags.Bool("no-report-extensions", false, "do not send the extension report (also PRELOOP_DISCOVERY_REPORT=0)")
 	flags.BoolVar(&discoveryNoExtensionContent, "no-extension-content", false, "with the extension report: do not upload the redacted text of extensions for review")
 	flags.Bool("runner", false, "also install the Preloop runner service on this machine")
@@ -1121,7 +1123,7 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		return enc.Encode(safeDiscoveryJSON(discovered))
 	}
 
-	if !stdinIsTerminal() {
+	if !noOnboardPrompt && !stdinIsTerminal() {
 		fmt.Println("Onboarding skipped: stdin is not a terminal; run 'preloop agents onboard' from a terminal to onboard interactively.")
 		noOnboardPrompt = true
 	}
@@ -1509,29 +1511,34 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 	selection.Plain, _ = flags.GetBool("plain")
 	selection.Name, _ = flags.GetString("name")
 	selection.Model, _ = flags.GetString("model")
-	selection.ImportMCPServers, _ = flags.GetBool("import-mcp")
+
 	governanceOnly, _ := flags.GetBool("governance-only")
 	noRouting, _ := flags.GetBool("no-model-routing")
 	level, _ := flags.GetString("level")
 	approvals, _ := flags.GetBool("approvals")
 	explicit := flags.Changed("level")
 	if !explicit {
-		level = "tools"
+		level = "full"
 		switch {
 		case selection.Model != "" || flags.Changed("no-model-routing") && !noRouting:
 			level = "spend"
 		case governanceOnly || approvals:
 			level = "native"
+		case noRouting || flags.Changed("approvals"):
+			level = "tools"
 		}
 	}
 	if !selection.setLevel(level) {
-		return selection, nil, fmt.Errorf("--level must be tools, native or spend")
+		return selection, nil, fmt.Errorf("--level must be full, native, tools or spend")
+	}
+	if explicit && selection.Full && noRouting {
+		selection.ModelRouting = false
 	}
 	if (noRouting || governanceOnly) && selection.ModelRouting || selection.Model != "" && !selection.ModelRouting || (approvals || governanceOnly) && level == "tools" {
 		return selection, nil, errors.New("setup flags request incompatible levels")
 	}
 	if flags.Changed("approvals") {
-		if explicit && approvals != *selection.Approvals && level != "spend" {
+		if explicit && level != "full" && level != "spend" && approvals != *selection.Approvals {
 			return selection, nil, errors.New("--approvals conflicts with --level")
 		}
 		selection.Approvals = &approvals
@@ -1542,16 +1549,30 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 		return selection, nil, errors.New("--allow-model-fallback requires spend setup")
 	}
 	selection.PromptGoal = !explicit && !flags.Changed("no-model-routing") && !governanceOnly && !flags.Changed("approvals") && selection.Model == ""
-	selection.AgentControl, _ = flags.GetBool("agent-control")
-	if off, _ := flags.GetBool("no-agent-control"); off && selection.AgentControl {
-		return selection, nil, errors.New("choose only one control flag")
+	if flags.Changed("import-mcp") {
+		selection.importChosen = true
+		selection.ImportMCPServers, _ = flags.GetBool("import-mcp")
+	}
+	if flags.Changed("agent-control") {
+		selection.controlChosen = true
+		selection.AgentControl, _ = flags.GetBool("agent-control")
+	}
+	if off, _ := flags.GetBool("no-agent-control"); off {
+		if selection.controlChosen && selection.AgentControl {
+			return selection, nil, errors.New("choose only one control flag")
+		}
+		selection.controlChosen = true
+		selection.AgentControl = false
 	}
 	report, _ := flags.GetBool("report-extensions")
 	noReport, _ := flags.GetBool("no-report-extensions")
 	if flags.Changed("report-extensions") && noReport && report {
 		return selection, nil, errors.New("--report-extensions and --no-report-extensions cannot be combined")
 	}
-	selection.ReportExtensions = reportExtensionsDefault(flags.Changed("report-extensions") || noReport, report && !noReport)
+	if flags.Changed("report-extensions") || noReport {
+		selection.reportChosen = true
+		selection.ReportExtensions = report && !noReport
+	}
 	runner, _ := flags.GetBool("runner")
 	noRunner, _ := flags.GetBool("no-runner")
 	if runner && noRunner {
@@ -2382,13 +2403,13 @@ func runAgentsRestore(cmd *cobra.Command, args []string) error {
 }
 
 type offboardCleanupCandidate struct {
-	Kind               string
-	Name               string
-	ResourceID         string
-	ReferencedBy       []string
-	RecentlyUsedBy     []string
-	FlowReferences     []string
-	CopiedSubscription bool
+	Kind                string
+	Name                string
+	ResourceID          string
+	ReferencedBy        []string
+	RecentlyUsedBy      []string
+	FlowReferences      []string
+	CreatedByEnrollment bool
 }
 
 func runAgentsOffboard(cmd *cobra.Command, args []string) error {
@@ -3071,7 +3092,16 @@ func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSu
 		copiedSubscription := (model.CredentialType == anthropicClaudeCodeOAuthCredentialType ||
 			model.CredentialType == openaiCodexOAuthCredentialType) &&
 			(importOwner == current.ID || (importOwner == "" && source != "account-ai-model"))
-		if !copiedSubscription && (alias == "" || alias != current.LatestModelAlias) {
+		createdBy, _ := model.MetaData["onboarding_model_owner"].(string)
+		created := createdBy == current.ID
+		if createdBy == "" {
+			// Older clients stamped these descriptions on create, never on reuse.
+			displayName, _ := model.MetaData["managed_agent_display_name"].(string)
+			description := "Imported from " + displayName + " managed onboarding"
+			created = copiedSubscription || displayName != "" &&
+				(model.Description == description || model.Description == description+" (sibling model family)")
+		}
+		if !created && (alias == "" || alias != current.LatestModelAlias) {
 			continue
 		}
 		referencedBy := []string{}
@@ -3096,13 +3126,13 @@ func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSu
 			}
 		}
 		candidates = append(candidates, offboardCleanupCandidate{
-			Kind:               "ai_model",
-			Name:               firstNonEmptyString(alias, model.Name, model.ID),
-			ResourceID:         model.ID,
-			ReferencedBy:       referencedBy,
-			RecentlyUsedBy:     recentlyUsedBy,
-			FlowReferences:     flowReferences,
-			CopiedSubscription: copiedSubscription,
+			Kind:                "ai_model",
+			Name:                firstNonEmptyString(alias, model.Name, model.ID),
+			ResourceID:          model.ID,
+			ReferencedBy:        referencedBy,
+			RecentlyUsedBy:      recentlyUsedBy,
+			FlowReferences:      flowReferences,
+			CreatedByEnrollment: created,
 		})
 	}
 
@@ -3173,7 +3203,7 @@ func promptOffboardCleanup(reader io.Reader, writer io.Writer, autoApprove bool,
 		}
 
 		policy := offboardCleanupPolicyForKind(candidate.Kind, modelRemovalPolicy, serverRemovalPolicy)
-		if candidate.CopiedSubscription && policy == offboardCleanupAsk {
+		if candidate.CreatedByEnrollment && policy == offboardCleanupAsk {
 			policy = offboardCleanupYes
 		}
 		confirmed, err := resolveOffboardCleanupConfirmation(

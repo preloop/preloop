@@ -4,9 +4,9 @@ Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this pa
 
 Run the installer on the machine where your agents run. After sign-in, choose how much to set up.
 
-1. **Tools through Preloop** (`tools`, default) adds an MCP server. Configure servers and rules in **Console → Tools** for approvals and audit.
-2. **Also built-in tools** (`native`) checks shell commands and file edits. By default, unmatched reads and client-allowed calls proceed, client denials stand and other calls ask for approval.
-3. **Also model spend** (`spend`) connects model calls for costs, budgets and model rules. Only this level reads a model login.
+1. **Full onboarding** (default) connects tools, imports eligible existing remote MCP servers, routes supported models for budgets, enables supported live console control, and reports extensions. Fresh approval gates start off. Use the review editor to enable them. Cursor gets usage hooks. The optional runner question defaults to No.
+2. **Tools and approval hooks** (`--level native`) connects MCP tools and checks built-in actions such as shell commands and file edits.
+3. **MCP tools only** (`--level tools`) adds the Preloop MCP server. Configure its tools and rules in **Console → Tools**.
 
 For MCP access without installing Preloop, open **Tools → Connect an agent** in the console, choose your agent, create a tool-scoped key and run its command.
 
@@ -31,7 +31,7 @@ The installer:
 1. Downloads the `preloop` binary into `/usr/local/bin` if it is writable, otherwise `~/.local/bin` (set `INSTALL_DIR` to choose another directory).
 2. Runs `preloop agents discover --brief --no-onboard-prompt` so you can see your detected agents, one line each, **before** signing up.
 3. Asks one question: sign in (default), sign up, use a self-hosted URL, or not now. Picking sign-up routes the browser to `/register` instead of `/login`.
-4. After authentication, runs `preloop agents onboard`. Choose a level. Review the agents, then press Enter to set them up, `e` to edit or `n` to cancel.
+4. After authentication, runs `preloop agents onboard`. Choose a level and enter the numbers of the agents you want. An empty selection ends setup. Review your choices, then press Enter to set them up, `e` to edit or `n` to cancel.
 
 <figure>
   <video autoplay muted loop playsinline style="width: 100%; border-radius: 8px;">
@@ -41,10 +41,10 @@ The installer:
 </figure>
 
 !!! info "Unattended installs"
-    Set `PRELOOP_CONFIRM=1` (truthy values: `1`, `y`, `yes`, `true`, `on`) to auto-approve every interactive prompt, both in the install script itself and in the CLI subcommands it invokes. This is the recommended way to bake Preloop into your provisioning scripts, devcontainers, or CI runners.
+    Set `PRELOOP_CONFIRM=1` (truthy values: `1`, `y`, `yes`, `true`, `on`) for unattended setup and name the agent with `PRELOOP_ONBOARD_AGENT`. Transferring a subscription login still requires interactive approval.
 
     ```bash
-    curl -fsSL https://preloop.ai/install/cli | PRELOOP_CONFIRM=1 sh
+    curl -fsSL https://preloop.ai/install/cli | PRELOOP_CONFIRM=1 PRELOOP_ONBOARD_AGENT=cursor sh
     ```
 
 !!! tip "Agent in a container, or a read-only configuration file?"
@@ -68,6 +68,18 @@ If you already have an account, choose **`Y`** (default) and the same flow runs 
     The terminal has no input timeout, but the code expires five minutes after approval. If you close the tab before copying the code, reopen the URL printed in the terminal and approve again.
 
 ---
+
+### Headless Claude Code
+
+For a non-interactive prompt, place the MCP allow entry **after the prompt**:
+
+```bash
+claude -p "List the tools available through Preloop" --allowedTools mcp__preloop
+```
+
+This allows the Preloop server for this invocation. Claude Code disables its
+claude.ai connectors while an alternate model endpoint and gateway credential
+are configured. MCP-only and tools-plus-hooks setup keep the existing model login.
 
 ## Step 3: Confirm onboarding in the console
 
@@ -106,7 +118,7 @@ preloop auth status            # Show the active token + API URL
 preloop auth logout            # Forget local credentials
 
 preloop agents discover        # Detect local agents, then offer the onboarding review
-preloop agents discover --yes  # Onboard everything found, no prompts
+preloop agents onboard --all --yes  # Explicitly select all runnable agents
 preloop agents onboard <name>  # Explicitly onboard a known agent
 preloop agents control enable <name> # Send prompts to a connected agent from the console
 preloop agents validate <name> # Verify MCP, gateway, and Agent Control readiness

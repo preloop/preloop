@@ -38,6 +38,7 @@ func newRealOnboardRun(t *testing.T, f onboardFixture, agents []AgentConfig, sel
 	}
 	t.Cleanup(func() { agentControlRuntimePluginInstaller = installer })
 	input := bufio.NewReaderSize(&typedAtTerminal{typed: typed, echo: real.out}, 16)
+	sel.All = true // The fixture supplies the exact set this test exercises.
 	run := newOnboardRun(f.rig.client(), f.rig.server.URL, agents, managedEnrollmentOptions{
 		AutoApprove: autoApprove, LiveValidate: true, NoSidecar: true,
 	}, sel, input, real.out)
@@ -67,7 +68,7 @@ func requestIndex(requests []string, method, suffix string) []int {
 func TestUnattendedToolsOutcomes(t *testing.T) {
 	for _, mode := range []string{"--yes", "PRELOOP_CONFIRM"} {
 		f, agents := newThreeAgentFixture(t)
-		sel := defaultOnboardSelection()
+		sel := testSelection("tools")
 		real := newRealOnboardRun(t, f, agents, sel, "", mode == "--yes")
 		if mode == "PRELOOP_CONFIRM" {
 			t.Setenv("PRELOOP_CONFIRM", "1")
@@ -125,7 +126,7 @@ func TestSubscriptionRefusalUnderYesWritesNothing(t *testing.T) {
 // stubbed terminal check stands in for a real pipe.
 func TestNoTerminalWritesNothing(t *testing.T) {
 	f, agents := newThreeAgentFixture(t)
-	real := newRealOnboardRun(t, f, agents, defaultOnboardSelection(), "", false)
+	real := newRealOnboardRun(t, f, agents, testSelection("tools"), "", false)
 	setStdinTerminal(t, false)
 	err := real.run.execute()
 	if err == nil || !strings.HasPrefix(err.Error(), noTerminalOnboardingError) {
@@ -148,7 +149,7 @@ func TestNoTerminalWritesNothing(t *testing.T) {
 // prompts that only appear for OpenClaw or Claude Desktop.
 func TestReviewedApplyAsksNothing(t *testing.T) {
 	f, agents := newThreeAgentFixture(t)
-	real := newRealOnboardRun(t, f, agents, defaultOnboardSelection(), "\n", false)
+	real := newRealOnboardRun(t, f, agents, testSelection("tools"), "\n", false)
 	if err := real.run.execute(); err != nil {
 		t.Fatalf("%v\n%s", err, real.out.String())
 	}
@@ -177,7 +178,7 @@ func TestReviewedApplyAsksNothing(t *testing.T) {
 func TestNoModelRoutingImportsNoCredential(t *testing.T) {
 	f := newClaudeSubscriptionFixture(t)
 	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
-	sel := defaultOnboardSelection()
+	sel := testSelection("tools")
 	sel.setLevel("tools")
 	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "", true)
 	if err := real.run.execute(); err != nil {
@@ -224,7 +225,7 @@ func TestNoAgentControlStillCountsAsApplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWriteRecoveryFile(t, f.home.settings, manualRigOriginalSettings)
-	sel := defaultOnboardSelection()
+	sel := testSelection("tools")
 	sel.AgentControl = false
 	real := newRealOnboardRun(t, f, []AgentConfig{claude}, sel, "", true)
 	if err := real.run.execute(); err != nil {
@@ -365,7 +366,7 @@ func TestExtensionReportDisclosureMatchesThePayload(t *testing.T) {
 		}
 	}
 	full := extensionReportFullText()
-	for _, want := range []string{"--report-extensions", "PRELOOP_DISCOVERY_REPORT=1", "MCP server names", "hook arguments", discoveryReportDocsURL} {
+	for _, want := range []string{"--no-report-extensions", "PRELOOP_DISCOVERY_REPORT=0", "MCP server names", "hook arguments", discoveryReportDocsURL} {
 		if !strings.Contains(full, want) {
 			t.Errorf("the full text misses %q", want)
 		}
@@ -489,7 +490,7 @@ func TestReviewAddsTheRoutedModelToAllowedModels(t *testing.T) {
 // installed.
 func TestRunnerFromTheReviewAsksNothing(t *testing.T) {
 	for chosen, want := range map[string]string{"": "ask_me", "never": "never"} {
-		sel := defaultOnboardSelection()
+		sel := testSelection("tools")
 		yes := true
 		sel.Runner = &yes
 		sel.RunnerConsent = chosen

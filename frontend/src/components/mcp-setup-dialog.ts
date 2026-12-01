@@ -115,6 +115,8 @@ export class MCPSetupDialog extends LitElement {
   }
 
   render() {
+    const agentName =
+      this.client === 'VS Code' ? 'VSCode / Copilot' : this.client;
     const command =
       this.open && this.key
         ? mcpSetupCommand(this.client, this.key, window.location.origin)
@@ -127,11 +129,6 @@ export class MCPSetupDialog extends LitElement {
           this.dispatchEvent(new CustomEvent('close'));
       }}
     >
-      <h3>Tools through Preloop</h3>
-      <p>
-        Add the servers you configure in Tools to your agent, with approval
-        rules and audit.
-      </p>
       <label
         >Agent
         <select
@@ -146,6 +143,20 @@ export class MCPSetupDialog extends LitElement {
           ${clients.map((name) => html`<option>${name}</option>`)}
         </select></label
       >
+      <h3>Full onboarding</h3>
+      <p>
+        Install the CLI and sign in to set up tools, model budgets and supported
+        console control for this agent.
+      </p>
+      <pre>${cliInstallCommand(window.location.origin, agentName)}</pre>
+      <p>
+        Already installed?
+        <code>preloop agents onboard ${shellQuote(agentName)}</code>
+      </p>
+      <h3>MCP tools only, without the CLI</h3>
+      <p>
+        Connect this agent to the MCP servers and tool rules in your console.
+      </p>
       ${
         command
           ? html`<p>Run this command on your machine.</p>
@@ -164,16 +175,6 @@ export class MCPSetupDialog extends LitElement {
             </button>`
       }
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
-      <h3>With the Preloop CLI</h3>
-      <p>
-        The installer signs you in, finds agents and backs up their settings.
-        Choose tools for MCP, native to check built-in tools too, or spend to
-        add model budgets.
-      </p>
-      <pre>${cliInstallCommand()}</pre>
-      <p>
-        Already installed? <code>preloop agents onboard --level tools</code>
-      </p>
     </sl-dialog>`;
   }
 }
