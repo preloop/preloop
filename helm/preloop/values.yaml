@@ -69,6 +69,12 @@ worker:
       cpu: "2"
       memory: "2Gi"
 
+slackOAuth:
+  enabled: false
+  # Secret containing CHAT_SLACK_CLIENT_ID, CHAT_SLACK_CLIENT_SECRET and
+  # CHAT_SLACK_SIGNING_SECRET. Redirect URI uses environment.preloopUrl.
+  existingSecret: ""
+
 # Separate PostgreSQL-backed chat ingress/outbox consumer and Mattermost listener.
 # Sync worker pools do not consume chat jobs. Enable when using chat connections.
 chatWorker:

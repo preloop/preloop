@@ -397,3 +397,57 @@ async def test_empty_mattermost_draft_refresh_preserves_credentials_and_finishes
                 saved = json.loads(decrypt_value(connection.credentials_encrypted))
                 assert saved["bot_token"] == "synthetic-bot-token"
     assert all(method == "GET" for method, _ in calls)
+
+
+@pytest.mark.asyncio
+async def test_manual_slack_install_reserves_callback_and_verifies_workspace(
+    setup_rig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Complete a manual install, send a sample and reject a second active bot."""
+    workspace = "TEXAMPLE"
+    discovery = AsyncMock(
+        return_value={
+            "bot_user_id": "UEXAMPLE",
+            "name": "Example bot",
+            "workspaces": [{"id": workspace, "name": "Example workspace"}],
+        }
+    )
+    monkeypatch.setattr(chat_setup, "discover", discovery)
+    post = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr("preloop.services.slack_approvals.slack_post", post)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=setup_rig.app), base_url="https://example.com"
+    ) as client:
+        for attempt in range(2):
+            reserved = await client.post("/api/v1/chat/setup/slack/manifest")
+            assert reserved.status_code == 201
+            draft = reserved.json()
+            assert draft["callback_url"] in draft["manifest_yaml"]
+            credentials = {
+                "provider": "slack",
+                "slack_draft_id": draft["id"],
+                "bot_token": "fixture-token",
+                "verification_secret": "fixture-secret",
+                "slack_workspace_id": "TOTHER",
+            }
+            assert (
+                await client.post("/api/v1/chat/setup", json=credentials)
+            ).status_code == 422
+            credentials["slack_workspace_id"] = workspace
+            found = await client.post("/api/v1/chat/setup", json=credentials)
+            assert found.status_code == 201 and found.json()["id"] == draft["id"]
+            finish = await client.post(
+                f"/api/v1/chat/setup/{draft['id']}/finish",
+                json={"workspace_id": workspace},
+            )
+            if attempt:
+                assert finish.status_code == 409
+                continue
+            assert finish.status_code == 201, finish.text
+            assert draft["callback_url"].endswith(finish.json()["ingress_url"])
+            sent = await client.post(
+                f"/api/v1/chat/setup/slack/{draft['id']}/test",
+                json={"channel_id": "CEXAMPLE"},
+            )
+            assert sent.status_code == 200, sent.text
+            assert post.await_args.args[1] == "chat.postMessage"

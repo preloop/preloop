@@ -15,6 +15,8 @@ import '../../../components/view-header';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import {
   createChatLinkCode,
+  confirmSlackLink,
+  testSlackDelivery,
   listChatConnections,
   listChatDeliveries,
   setChatConnectionEnabled,
@@ -198,6 +200,12 @@ export class ChatConnectionsView extends LitElement {
     ></chat-setup-wizard>`;
   }
 
+  @state() private channel = '';
+  @state() private slackResult = '';
+  private readonly slackOffer = new URLSearchParams(location.hash.slice(1))
+    .get('slack-link')
+    ?.split('.');
+
   private renderConnection(connection: ChatConnection) {
     const ingressUrl = new URL(connection.ingress_url, window.location.origin)
       .href;
@@ -237,6 +245,70 @@ export class ChatConnectionsView extends LitElement {
               <sl-option value="none">No default</sl-option>
               ${this.chatFlows.map((flow) => html`<sl-option value=${flow.id!}>${flow.name} (${flow.chat_alias})</sl-option>`)}
             </sl-select>`
+          : nothing
+      }
+      ${
+        connection.provider === 'slack' && connection.enabled
+          ? html`
+              ${
+                this.slackOffer?.[0] === connection.id && !connection.linked
+                  ? html`<sl-button
+                      variant="primary"
+                      @click=${() =>
+                        this.act(async () => {
+                          await confirmSlackLink(
+                            connection.id,
+                            this.slackOffer![1],
+                            this.slackOffer![2]
+                          );
+                          history.replaceState(
+                            null,
+                            '',
+                            location.pathname + location.search
+                          );
+                          await this.load();
+                        })}
+                      >Link my Preloop account to Slack user
+                      ${this.slackOffer[1]}</sl-button
+                    >`
+                  : nothing
+              }
+              <p>
+                DM <code>help</code> to list flows. Start with
+                <code>ask ALIAS QUESTION</code>. Mention the bot again for each
+                channel thread reply.
+              </p>
+              ${
+                this.canManage
+                  ? html`<sl-input
+                        label="Test destination"
+                        placeholder="Channel ID, or leave empty for your linked DM"
+                        help-text="Invite the app to the channel. Copy its ID from the bottom of the channel’s About tab."
+                        .value=${this.channel}
+                        @sl-input=${(e: Event) => (this.channel = (e.target as HTMLInputElement).value.trim())}
+                      ></sl-input>
+                      ${[false, true].map(
+                        (approval) =>
+                          html`<sl-button
+                            ?disabled=${this.busy}
+                            @click=${() =>
+                              this.act(async () => {
+                                this.slackResult = '';
+                                this.slackResult = (
+                                  await testSlackDelivery(
+                                    connection.id,
+                                    this.channel,
+                                    approval
+                                  )
+                                ).message;
+                              })}
+                            >${approval ? 'Test approval' : 'Send test message'}</sl-button
+                          >`
+                      )}
+                      <p role="status">${this.slackResult}</p>`
+                  : nothing
+              }
+            `
           : nothing
       }
       <div class="actions">
@@ -310,8 +382,9 @@ export class ChatConnectionsView extends LitElement {
           and send notes to running sessions from your team's chat.
         </p>
         <p>
-          Link your own account to use your existing permissions. Answers and
-          approval notices arrive privately.
+          Link your own account to use your existing permissions. Slack
+          workflows can send approval requests to a channel, to approvers’ DMs,
+          or both.
         </p>
         ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
         ${

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 import hashlib
+import secrets
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
-from sqlalchemy import or_, and_, case, func
+from sqlalchemy import select, or_, and_, case, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from preloop.models import models
@@ -336,6 +337,43 @@ class CRUDChat:
             .first()
         )
 
+    def reserve_slack_connection(
+        self,
+        db: Session,
+        account_id: uuid.UUID,
+        workspace_id: str,
+        exclude: uuid.UUID | None = None,
+        *,
+        central: bool = False,
+    ) -> None:
+        """Serialize Slack installation changes for one account and workspace."""
+        db.query(models.Account.id).filter_by(id=account_id).with_for_update().one()
+        db.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended("slack:" + workspace_id, 0)
+                )
+            )
+        )
+        active = db.query(models.ChatConnection).filter_by(
+            account_id=account_id, provider="slack", enabled=True
+        )
+        if exclude:
+            active = active.filter(models.ChatConnection.id != exclude)
+        if (
+            central
+            and db.query(models.ChatConnection.id)
+            .filter_by(
+                enabled=True, slack_oauth_install=True, workspace_id=workspace_id
+            )
+            .first()
+        ):
+            raise ValueError("This Slack installation already belongs to a connection")
+        if active.first():
+            raise ValueError(
+                "Disable the existing Slack connection before connecting another workspace"
+            )
+
     def complete_setup(
         self,
         db: Session,
@@ -357,6 +395,13 @@ class CRUDChat:
             if existing:
                 return existing
             raise ValueError("Setup already consumed")
+        if values["provider"] == "slack":
+            self.reserve_slack_connection(
+                db,
+                account_id,
+                values["workspace_id"],
+                central=values.get("slack_oauth_install", False),
+            )
         row = models.ChatConnection(id=draft_id, account_id=account_id, **values)
         db.add(row)
         draft.consumed_at = datetime.utcnow()
@@ -609,6 +654,72 @@ class CRUDChat:
             )
         return not users
 
+    def linked_users(
+        self, db: Session, connection: models.ChatConnection
+    ) -> set[uuid.UUID]:
+        """Resolve this installation's linked users for a workflow open to account voters."""
+        return set(
+            db.scalars(
+                select(models.ChatIdentity.user_id).where(
+                    models.ChatIdentity.account_id == connection.account_id,
+                    models.ChatIdentity.connection_id == connection.id,
+                )
+            )
+        )
+
+    def offer_slack_link(
+        self, db: Session, connection: models.ChatConnection, external_user_id: str
+    ) -> str:
+        """Store only the digest of a private ten-minute Slack linking offer."""
+        db.query(models.ChatWork).filter(
+            models.ChatWork.status == "link_offered",
+            models.ChatWork.next_attempt_at <= datetime.utcnow(),
+        ).delete(synchronize_session=False)
+        proof = secrets.token_urlsafe(32)
+        self.work.create(
+            db,
+            obj_in={
+                "connection_id": connection.id,
+                "account_id": connection.account_id,
+                "external_user_id": external_user_id,
+                "status": "link_offered",
+                "event_id": "link:" + hashlib.sha256(proof.encode()).hexdigest(),
+                "payload": {},
+                "next_attempt_at": datetime.utcnow() + timedelta(minutes=10),
+            },
+        )
+        return proof
+
+    def accept_slack_link(
+        self,
+        db: Session,
+        connection: models.ChatConnection,
+        user: models.User,
+        proof: str,
+        external_user_id: str,
+    ) -> None:
+        """Bind the signed Slack actor to the consenting console user exactly once."""
+        offer = (
+            db.query(models.ChatWork)
+            .filter_by(
+                account_id=user.account_id,
+                connection_id=connection.id,
+                status="link_offered",
+                external_user_id=external_user_id,
+                event_id="link:" + hashlib.sha256(proof.encode()).hexdigest(),
+            )
+            .with_for_update()
+            .first()
+        )
+        if (
+            not offer
+            or offer.next_attempt_at <= datetime.utcnow()
+            or not connection.enabled
+        ):
+            raise ValueError("This Slack link has expired or was used")
+        offer.status = "linked"
+        self._link_identity(db, connection, user, offer.external_user_id)
+
     def consume_code(
         self,
         db: Session,
@@ -645,6 +756,17 @@ class CRUDChat:
         )
         if not connection.enabled or account is None or user is None:
             raise ValueError("Identity is unavailable")
+        proof.consumed_at = now
+        return self._link_identity(db, connection, user, external_user_id)
+
+    def _link_identity(
+        self,
+        db: Session,
+        connection: models.ChatConnection,
+        user: models.User,
+        external_user_id: str,
+    ) -> models.ChatIdentity:
+        """Commit both proofs and the unique identity together."""
         existing = self.identity(db, connection.id, external_user_id=external_user_id)
         own = self.identity(db, connection.id, user_id=user.id)
         if (existing and existing.user_id != user.id) or (
@@ -653,7 +775,6 @@ class CRUDChat:
             raise ValueError(
                 "Identity already linked; unlink it in the dashboard first"
             )
-        proof.consumed_at = now
         identity = existing or models.ChatIdentity(
             account_id=connection.account_id,
             connection_id=connection.id,

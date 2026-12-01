@@ -110,7 +110,13 @@ async def test_slack_discovers_workspace_and_bot_without_scopes_for_display_look
         transport=httpx.MockTransport(
             lambda request: httpx.Response(
                 200,
-                json={"ok": True, "team_id": "T123", "user_id": "U123", "team": "Team"},
+                json={
+                    "ok": True,
+                    "team_id": "T123",
+                    "user_id": "U123",
+                    "bot_id": "B123",
+                    "team": "Team",
+                },
             )
         )
     ) as client:

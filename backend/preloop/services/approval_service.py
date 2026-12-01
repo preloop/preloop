@@ -1248,18 +1248,8 @@ class ApprovalService:
         from preloop.models.crud import crud_account_halt
 
         try:
-            halt = await self.db.run_sync(
-                lambda db: crud_account_halt.get_for_scope(
-                    db, account_id=account_id, scope="tools"
-                )
-            )
-            return bool(
-                halt is not None
-                and halt.is_active
-                and (
-                    expires_at is None
-                    or expires_at >= halt.activated_at.replace(tzinfo=None)
-                )
+            return await self.db.run_sync(
+                lambda db: crud_account_halt.approval_frozen(db, account_id, expires_at)
             )
         except Exception:
             logger.error(
@@ -3084,12 +3074,29 @@ class ApprovalService:
         try:
             from preloop.services.chat_worker import enqueue_approval_notifications
 
+            # Private owner consent supplies a narrowed notification workflow.
+            # Only the effective workflow may authorize a channel broadcast.
+            configs = getattr(approval_workflow, "channel_configs", None)
+            destination = (
+                configs.get("slack_bot") if isinstance(configs, dict) else None
+            )
+            routing = {}
+            if destination:
+                routing = {
+                    "destination": destination,
+                    "include_workspace_approvers": (
+                        recipient_user_ids is None
+                        and not approval_workflow.approver_user_ids
+                        and not approval_workflow.approver_team_ids
+                    ),
+                }
             results["chat"] = {
                 "queued": await asyncio.to_thread(
                     enqueue_approval_notifications,
                     approval_request.account_id,
                     approval_request.id,
                     approver_user_ids,
+                    **routing,
                 )
             }
         except Exception:

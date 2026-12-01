@@ -104,9 +104,9 @@ forwards the environment with each iOS push.
 
 ## Slack and Mattermost
 
-Slack and Mattermost notifications post to an **incoming webhook** configured per approval workflow. The message includes the tool name, redacted arguments, agent reasoning, and a Review button that opens the token-based approval page.
+Link-only Slack and Mattermost notifications post to an **incoming webhook** configured per approval workflow. The message includes the tool name, redacted arguments, agent reasoning, and a Review button that opens the token-based approval page.
 
-Step-by-step Slack setup, with a test message: [Slack approvals](slack.md).
+Connect a Slack bot to receive interactive decisions in channels and approvers’ DMs. [Slack: approvals and chat](slack.md)
 
 Configure via `channel_configs` on the workflow, in policy YAML:
 
@@ -180,7 +180,7 @@ There are two kinds of URL in the payload:
 
 `summary` is the one-line ask to show a person. It is never null: when no model summary is available it is built from the tool name and its redacted arguments.
 
-When the request is decided, the timeline records the channel it came through: `api` (an API key or a service authenticated with one), `cli` (the `preloop` CLI signed in with a user session), `token_url` (the `decision` URLs above, or a review link opened without signing in), `mobile` (the mobile app) or `console` (a signed-in browser, including the page a Slack or Mattermost Review button opens). A CLI authenticated with an API key is recorded as `api`, because the credential decides the channel before the CLI's User-Agent is considered.
+When the request is decided, the timeline records the channel it came through: `slack` (a linked Slack user), `api` (an API key or a service authenticated with one), `cli` (the `preloop` CLI signed in with a user session), `token_url` (the `decision` URLs above, or a review link opened without signing in), `mobile` (the mobile app) or `console` (a signed-in browser, including the page a Slack or Mattermost Review button opens). A CLI authenticated with an API key is recorded as `api`, because the credential decides the channel before the CLI's User-Agent is considered.
 
 Sensitive argument values are [redacted](../../security/redaction.md). The token in these URLs decides the request, so treat the payload as a secret.
 

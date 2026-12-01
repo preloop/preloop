@@ -14,6 +14,7 @@ import httpx
 from preloop.services.chat_providers import (
     ChatProviderConfig,
     ChatProviderError,
+    ChatProviderRetryError,
     MAX_EVENT_BYTES,
     validate_mattermost_url,
 )
@@ -34,6 +35,7 @@ async def provider_request(
     *,
     payload: Any = None,
     client: httpx.AsyncClient | None = None,
+    delivery: bool = False,
 ) -> Any:
     """Bound total time and decoded response size; never follow token redirects.
 
@@ -75,6 +77,13 @@ async def provider_request(
                 follow_redirects=False,
             ) as response,
         ):
+            if delivery and response.status_code == 429:
+                delay = response.headers.get("retry-after", "5")
+                raise ChatProviderRetryError(
+                    min(3600, max(1, int(delay))) if delay.isdecimal() else 5
+                )
+            if delivery and response.status_code >= 500:
+                response.raise_for_status()
             if 400 <= response.status_code < 500 and response.status_code not in {
                 408,
                 409,
@@ -106,6 +115,8 @@ async def provider_request(
         ) as active:
             return await perform(active)
     except (httpx.HTTPError, ValueError, TimeoutError, RecursionError) as exc:
+        if delivery and isinstance(exc, (httpx.HTTPError, TimeoutError)):
+            raise
         if isinstance(exc, ChatProviderError):
             raise
         raise ChatProviderError(
@@ -196,6 +207,10 @@ async def discover(
         identity = await get("/auth.test")
         if not isinstance(identity, dict) or identity.get("ok") is not True:
             raise ChatProviderError("Slack refused bot identity discovery")
+        if not identity.get("bot_id"):
+            raise ChatProviderError(
+                "Use the Bot User OAuth Token from OAuth & Permissions"
+            )
         return {
             "bot_user_id": identifier(identity.get("user_id")),
             "name": str(identity.get("team") or "Slack")[:120],
@@ -265,6 +280,16 @@ async def discover(
     raise ChatProviderError("Unsupported provider")
 
 
+SLACK_BOT_SCOPES = (
+    "chat:write",
+    "im:write",
+    "im:history",
+    "app_mentions:read",
+    "channels:read",
+    "groups:read",
+)
+
+
 def slack_manifest(callback_url: str) -> dict[str, Any]:
     """Portable DM + app mention integration; no slash command or AI-plan gate."""
     return {
@@ -276,16 +301,13 @@ def slack_manifest(callback_url: str) -> dict[str, Any]:
                 "messages_tab_read_only_enabled": False,
             },
         },
-        "oauth_config": {
-            "scopes": {
-                "bot": ["chat:write", "im:write", "im:history", "app_mentions:read"]
-            }
-        },
+        "oauth_config": {"scopes": {"bot": list(SLACK_BOT_SCOPES)}},
         "settings": {
             "event_subscriptions": {
                 "request_url": callback_url,
                 "bot_events": ["message.im", "app_mention"],
             },
+            "interactivity": {"is_enabled": True, "request_url": callback_url},
             "socket_mode_enabled": False,
         },
     }

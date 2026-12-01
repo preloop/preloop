@@ -144,18 +144,18 @@ async def test_owner_requested_desktop_control_reaches_colleagues_chat(
     assert count == 1
     row = db_session.query(models.ChatWork).one()
     assert row.user_id == colleague.id
-    assert row.payload["approval_request_id"] == str(request.id)
+    assert row.payload["slack_approval"] == str(request.id)
     assert desktop_chat["workflow"].approver_user_ids == [test_user.id]
 
-    # Keep the worker's eligibility rechecks; only the API read and provider
-    # transport are stubbed so this fixture sends no external messages.
     monkeypatch.setattr(chat_worker.ChatBroker, "request", AsyncMock(return_value={}))
-    send = AsyncMock(return_value="synthetic-message")
-    monkeypatch.setattr(chat_worker, "send_private_reply", send)
+    send = AsyncMock(side_effect=[{"channel": {"id": "DEXAMPLE"}}, {"ts": "1.1"}])
+    monkeypatch.setattr("preloop.services.slack_approvals.slack_post", send)
     assert await chat_worker.process_one(db_session, None)
     db_session.refresh(row)
-    assert row.status == "delivered"
-    send.assert_awaited_once()
+    assert row.provider_message_id == "1.1"
+    assert row.payload["channel_id"] == "DEXAMPLE"
+    assert send.await_args_list[0].kwargs == {"users": str(colleague.id)}
+    assert send.await_args_list[1].kwargs["channel"] == "DEXAMPLE"
 
 
 @pytest.mark.parametrize(

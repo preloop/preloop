@@ -86,6 +86,8 @@ def _decision_channel(request: Request, current_user: User) -> str:
     ``console`` (a signed-in browser). Who decided is recorded separately
     from the authenticated user.
     """
+    if getattr(getattr(request, "state", None), "channel_provider", None) == "slack":
+        return "slack"
     # Read the instance dict: the attribute is only set by API-key auth.
     if getattr(current_user, "__dict__", {}).get("_auth_api_key") is not None:
         return API_DECISION_CHANNEL

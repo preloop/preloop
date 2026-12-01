@@ -21,12 +21,15 @@ interface SetupDraft {
   callback_conflict?: boolean;
   signing_secret_required: boolean;
   manifest?: object;
+  manifest_yaml?: string;
 }
 
 @customElement('chat-setup-wizard')
 export class ChatSetupWizard extends LitElement {
   @state() private provider: ChatProvider = 'mattermost';
   @state() private draft?: SetupDraft;
+  @state() private manual?: SetupDraft;
+  @state() private workspaceId = '';
   @state() private token = '';
   @state() private secret = '';
   @state() private origin = '';
@@ -42,6 +45,7 @@ export class ChatSetupWizard extends LitElement {
   @state() private error = '';
   @state() private replaceCallback = false;
   @state() private oauth = false;
+  @state() private authorizeUrl = '';
   private generation = 0;
 
   connectedCallback(): void {
@@ -118,6 +122,12 @@ export class ChatSetupWizard extends LitElement {
     void this.act(async () => {
       const draft = await this.request('', {
         provider: this.provider,
+        ...(this.provider === 'slack' && this.manual
+          ? {
+              slack_draft_id: this.manual.id,
+              slack_workspace_id: this.workspaceId.trim(),
+            }
+          : {}),
         bot_token: this.token,
         verification_secret: this.secret,
         base_url: this.origin,
@@ -261,7 +271,7 @@ export class ChatSetupWizard extends LitElement {
                         >
                       </div>`
                     : html`<p role="status">
-                        ${this.provider === 'slack' ? 'Complete Slack authorization in the opened tab, then refresh.' : 'Install the bot in your server, then refresh.'}
+                        ${this.provider === 'slack' ? 'Complete Slack authorization, then refresh.' : 'Install the bot in your server, then refresh.'}
                       </p>`
               }
               ${
@@ -285,10 +295,11 @@ export class ChatSetupWizard extends LitElement {
                     `
                   : nothing
               }
+              ${this.authorizeUrl && !draft.workspaces.length ? html`<a href=${this.authorizeUrl} target="_blank" rel="noopener noreferrer">Continue to Slack</a>` : nothing}
               ${draft.install_url ? html`<a href=${draft.install_url} target="_blank" rel="noopener noreferrer">Install in Discord</a>` : nothing}
               ${this.provider !== 'mattermost' ? html`<p>Callback URL: <code>${draft.callback_url}</code><sl-copy-button value=${draft.callback_url} copy-label="Copy callback URL"></sl-copy-button></p>` : html`<p>Send the bot a direct message. No slash command or command token is needed.</p>`}
               ${
-                draft.manifest
+                draft.manifest && draft.signing_secret_required
                   ? html`<p>
                         Slack uses direct messages and app mentions; no slash
                         command is needed.
@@ -352,11 +363,14 @@ export class ChatSetupWizard extends LitElement {
               <h3>1. Choose and connect</h3>
               <sl-select
                 label="Service"
+                ?disabled=${this.busy}
                 .value=${this.provider}
                 @sl-change=${(event: Event) => {
                   this.provider = (event.target as HTMLSelectElement)
                     .value as ChatProvider;
                   this.token = this.secret = this.origin = this.teamHint = '';
+                  this.manual = undefined;
+                  this.workspaceId = '';
                 }}
               >
                 <sl-option value="mattermost">Mattermost</sl-option
@@ -379,6 +393,7 @@ export class ChatSetupWizard extends LitElement {
                             workspaces: [],
                             signing_secret_required: false,
                           };
+                          this.authorizeUrl = result.authorization_url;
                           window.open(
                             result.authorization_url,
                             '_blank',
@@ -439,16 +454,86 @@ export class ChatSetupWizard extends LitElement {
                   : nothing
               }
               ${this.provider === 'mattermost' ? html`<sl-input label="Mattermost address" type="url" required placeholder="https://chat.example.com" .value=${this.origin} @sl-input=${(event: Event) => (this.origin = (event.target as HTMLInputElement).value)}></sl-input>` : nothing}
-              <sl-input
-                label=${this.provider === 'teams' ? 'Client secret' : this.provider === 'mattermost' ? 'Bot access token' : 'Bot token'}
-                type="password"
-                autocomplete="new-password"
-                required
-                help-text=${this.provider === 'teams' ? 'Use the client secret value from your single-tenant Entra app registration.' : this.provider === 'mattermost' ? 'Paste the token secret, not the Token ID. Use a bot account, not a system-admin token.' : 'Use the bot token from your provider developer console. Identity and workspace are discovered automatically.'}
-                .value=${this.token}
-                @sl-input=${(event: Event) => (this.token = (event.target as HTMLInputElement).value)}
-              ></sl-input>
-              ${this.provider === 'slack' ? html`<sl-input label="Signing Secret (can add after discovery)" type="password" autocomplete="new-password" .value=${this.secret} @sl-input=${(event: Event) => (this.secret = (event.target as HTMLInputElement).value)}></sl-input>` : nothing}
+              ${
+                this.provider === 'slack'
+                  ? html`
+                      ${
+                        this.manual
+                          ? html`
+                              <ol>
+                                <li>
+                                  Open
+                                  <a
+                                    href=${`https://api.slack.com/apps?new_app=1&manifest_yaml=${encodeURIComponent(this.manual.manifest_yaml || '')}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    >Create a Slack app from a manifest</a
+                                  >, select your workspace and review the
+                                  prefilled YAML.
+                                  <details open>
+                                    <summary>Slack app manifest</summary>
+                                    <pre>${this.manual.manifest_yaml}</pre>
+                                    <sl-copy-button
+                                      value=${this.manual.manifest_yaml}
+                                      copy-label="Copy manifest YAML"
+                                    ></sl-copy-button>
+                                  </details>
+                                </li>
+                                <li>
+                                  Install the app under
+                                  <strong>OAuth &amp; Permissions</strong>. Copy
+                                  the Bot User OAuth Token below.
+                                </li>
+                                <li>
+                                  Copy the Signing Secret from
+                                  <strong
+                                    >Basic Information → App Credentials</strong
+                                  >. The workspace ID starts with T in your
+                                  Slack web address.
+                                </li>
+                              </ol>
+                              <sl-input
+                                label="Workspace ID"
+                                required
+                                .value=${this.workspaceId}
+                                @sl-input=${(e: Event) => (this.workspaceId = (e.target as HTMLInputElement).value)}
+                              ></sl-input>
+                            `
+                          : html`<p>
+                                Slack needs public HTTPS access to this instance
+                                for buttons and chat.
+                              </p>
+                              <sl-button
+                                ?disabled=${this.busy}
+                                @click=${() =>
+                                  this.act(async () => {
+                                    this.manual = await this.request(
+                                      '/slack/manifest',
+                                      {}
+                                    );
+                                  })}
+                                >Set up with an app manifest</sl-button
+                              >`
+                      }
+                    `
+                  : nothing
+              }
+              ${
+                this.provider !== 'slack' || this.manual
+                  ? html`
+                      <sl-input
+                        label=${this.provider === 'slack' ? 'Bot User OAuth Token' : this.provider === 'teams' ? 'Client secret' : this.provider === 'mattermost' ? 'Bot access token' : 'Bot token'}
+                        type="password"
+                        autocomplete="new-password"
+                        required
+                        help-text=${this.provider === 'teams' ? 'Use the client secret value from your single-tenant Entra app registration.' : this.provider === 'mattermost' ? 'Paste the token secret, not the Token ID. Use a bot account, not a system-admin token.' : 'Use the bot token from your provider developer console. Identity and workspace are discovered automatically.'}
+                        .value=${this.token}
+                        @sl-input=${(event: Event) => (this.token = (event.target as HTMLInputElement).value)}
+                      ></sl-input>
+                      ${this.provider === 'slack' ? html`<sl-input label="Signing Secret" required type="password" autocomplete="new-password" .value=${this.secret} @sl-input=${(event: Event) => (this.secret = (event.target as HTMLInputElement).value)}></sl-input>` : nothing}
+                    `
+                  : nothing
+              }
               ${
                 this.provider === 'mattermost'
                   ? html`<details>
@@ -464,15 +549,22 @@ export class ChatSetupWizard extends LitElement {
               }
               <p>
                 <a
-                  href=${`https://docs.preloop.ai/chat-connections/#${this.provider}-setup`}
+                  href=${this.provider === 'slack' ? 'https://docs.preloop.ai/guide/approvals/slack/' : `https://docs.preloop.ai/chat-connections/#${this.provider}-setup`}
                   target="_blank"
                   rel="noopener noreferrer"
                   >Provider setup guide</a
                 >
               </p>
-              <sl-button type="submit" variant="primary" ?loading=${this.busy}
-                >${this.provider === 'teams' ? 'Verify Teams credentials' : 'Discover bot and workspace'}</sl-button
-              >
+              ${
+                this.provider !== 'slack' || this.manual
+                  ? html`<sl-button
+                      type="submit"
+                      variant="primary"
+                      ?loading=${this.busy}
+                      >${this.provider === 'teams' ? 'Verify Teams credentials' : 'Discover bot and workspace'}</sl-button
+                    >`
+                  : nothing
+              }
             </form>`
       }
       <sl-button
@@ -505,6 +597,10 @@ export class ChatSetupWizard extends LitElement {
     pre {
       overflow-wrap: anywhere;
       white-space: pre-wrap;
+    }
+    pre {
+      max-height: 12rem;
+      overflow: auto;
     }
     a {
       color: var(--sl-color-primary-600);

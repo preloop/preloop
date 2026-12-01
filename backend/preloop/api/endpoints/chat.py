@@ -3,13 +3,24 @@
 from __future__ import annotations
 import hashlib
 import json
+import os
+import time
+from urllib.parse import parse_qs, urlencode
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
 from anyio import from_thread
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import (
+    BackgroundTasks,
+    Response,
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+)
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
@@ -25,6 +36,7 @@ from preloop.services.chat_providers import (
     validate_mattermost_url,
     discover_mattermost_bot_user_id,
     verify_ingress,
+    verify_slack_signature,
 )
 from preloop.utils.encryption import encrypt_value, decrypt_value
 from preloop.utils.permissions import require_permission, ensure_permission_in_oss
@@ -61,6 +73,8 @@ class ConnectionUpdate(BaseModel):
 
 def provider_config(connection: models.ChatConnection) -> ChatProviderConfig:
     credentials = json.loads(decrypt_value(connection.credentials_encrypted))
+    if connection.slack_oauth_install:
+        credentials["verification_secret"] = os.getenv("CHAT_SLACK_SIGNING_SECRET", "")
     return ChatProviderConfig(
         provider=connection.provider,
         workspace_id=connection.workspace_id,
@@ -126,7 +140,9 @@ def public_connection(
         else "events",
         "linked": identity is not None,
         "external_user_id": identity.external_user_id if identity else None,
-        "ingress_url": f"/api/v1/chat/ingress/{connection.id}",
+        "ingress_url": "/api/v1/chat/slack/events"
+        if connection.slack_oauth_install
+        else f"/api/v1/chat/ingress/{connection.id}",
     }
 
 
@@ -179,6 +195,13 @@ def create_connection(
             raise HTTPException(
                 422, "Discord requires a 32-byte hexadecimal public key"
             ) from exc
+    if payload.provider == "slack":
+        try:
+            crud_chat.reserve_slack_connection(
+                db, current_user.account_id, payload.workspace_id
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
     credentials = {
         key: getattr(payload, key)
         for key in ("verification_secret", "bot_token", "bot_user_id", "base_url")
@@ -229,10 +252,90 @@ def update_connection(
     changes = payload.model_dump(exclude_unset=True)
     if "enabled" in changes and changes["enabled"] is None:
         raise HTTPException(422, "Enabled must be a boolean")
+    if (
+        connection.provider == "slack"
+        and changes.get("enabled")
+        and not connection.enabled
+    ):
+        try:
+            crud_chat.reserve_slack_connection(
+                db,
+                current_user.account_id,
+                connection.workspace_id,
+                exclude=connection.id,
+                central=connection.slack_oauth_install,
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
     connection = crud_chat.connections.update(db, db_obj=connection, obj_in=changes)
     if not connection.enabled:
         crud_chat.close_bindings(db, connection.id)
     return public_connection(db, connection, current_user)
+
+
+@router.get("/connections/{connection_id}/slack-channels")
+def slack_channels(
+    connection_id: UUID,
+    cursor: str = Query("", max_length=1024),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """List a page of channels the installed bot belongs to for workflow routing."""
+    from preloop.services.chat_setup import provider_request
+
+    connection = get_connection(db, connection_id, current_user)
+    if not connection.enabled or connection.provider != "slack":
+        raise HTTPException(404, "Slack connection unavailable")
+    ensure_permission_in_oss(db, current_user, "manage_approval_workflows")
+    if not has_permission(current_user, "manage_approval_workflows", db):
+        raise HTTPException(403, "Workflow management permission required")
+    params = urlencode(
+        {
+            "types": "public_channel,private_channel",
+            "exclude_archived": "true",
+            "limit": 20,
+            "cursor": cursor,
+        }
+    )
+    try:
+        page = from_thread.run(
+            provider_request,
+            provider_config(connection),
+            "GET",
+            "/users.conversations?" + params,
+        )
+    except ChatProviderError as exc:
+        raise HTTPException(
+            422,
+            "Unable to list channels. Reinstall with the current manifest or enter a channel ID.",
+        ) from exc
+    return {
+        "channels": [{"id": c["id"], "name": c["name"]} for c in page["channels"]],
+        "next_cursor": page.get("response_metadata", {}).get("next_cursor", ""),
+    }
+
+
+class SlackLink(BaseModel):
+    slack_user_id: str = Field(min_length=1, max_length=256)
+    proof: str = Field(min_length=40, max_length=64)
+
+
+@router.post("/connections/{connection_id}/slack-link")
+def accept_slack_link(
+    connection_id: UUID,
+    payload: SlackLink,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, bool]:
+    """Consume an ephemeral Slack offer after explicit console confirmation."""
+    connection = get_connection(db, connection_id, current_user)
+    try:
+        crud_chat.accept_slack_link(
+            db, connection, current_user, payload.proof, payload.slack_user_id
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"linked": True}
 
 
 @router.post("/connections/{connection_id}/link-code")
@@ -326,12 +429,51 @@ async def _read_ingress_body(request: Request) -> bytes:
     return bytes(raw)
 
 
-@router.post("/ingress/{connection_id}")
+@router.post("/slack/events", response_model=dict[str, Any])
+def slack_app_ingress(
+    request: Request, db: Session = Depends(get_db_session)
+) -> dict[str, Any] | Response:
+    """Route the centrally operated Slack app using the verified workspace ID."""
+    raw = from_thread.run(_read_ingress_body, request)
+    secret = os.getenv("CHAT_SLACK_SIGNING_SECRET", "")
+    try:
+        verify_slack_signature(secret, raw, request.headers, time.time())
+        if (
+            request.headers.get("content-type", "").split(";")[0]
+            == "application/x-www-form-urlencoded"
+        ):
+            body = json.loads(parse_qs(raw.decode(), max_num_fields=1)["payload"][0])
+            team = body["team"]["id"]
+        else:
+            body = json.loads(raw)
+            team = body.get("team_id", "")
+        if not isinstance(team, str):
+            raise ValueError("Invalid Slack workspace")
+        if body.get("type") == "url_verification":
+            return verify_ingress(
+                ChatProviderConfig("slack", team, secret, ""), raw, request.headers
+            ).acknowledgement
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise HTTPException(401, "Invalid Slack request") from exc
+    matches = crud_chat.connections.get_multi(
+        db,
+        provider="slack",
+        workspace_id=team,
+        enabled=True,
+        slack_oauth_install=True,
+        limit=1,
+    )
+    if len(matches) != 1:
+        raise HTTPException(404, "Slack installation unavailable")
+    return _ingest_active(db, request, matches[0], raw)
+
+
+@router.post("/ingress/{connection_id}", response_model=dict[str, Any])
 def ingest(
     connection_id: UUID,
     request: Request,
     db: Session = Depends(get_db_session),
-) -> dict[str, Any]:
+) -> dict[str, Any] | Response:
     """Accept one verified provider event.
 
     The handler is synchronous so the session checkout stays on the
@@ -363,13 +505,20 @@ def ingest(
             except (ChatProviderError, ValueError):
                 pass
         raise HTTPException(404, "Connection not found")
+    return _ingest_active(
+        db, request, connection, from_thread.run(_read_ingress_body, request)
+    )
+
+
+def _ingest_active(
+    db: Session, request: Request, connection: models.ChatConnection, raw: bytes
+) -> dict[str, Any] | Response:
+    """Dispatch a verified event only for a currently active account and installation."""
     if not connection.enabled:
         raise HTTPException(404, "Connection not found")
     account = crud_account.get(db, id=connection.account_id)
     if account is None or not account.is_active:
         raise HTTPException(404, "Connection not found")
-    # Bound the body while streaming, rather than allocating an arbitrary body.
-    raw = from_thread.run(_read_ingress_body, request)
     try:
         keys = None
         if connection.provider == "teams":
@@ -385,6 +534,21 @@ def ingest(
     except (ChatProviderError, ValueError) as exc:
         raise HTTPException(401, "Invalid provider request") from exc
     crud_chat.record_ingress(db, connection.id)
+    if ingress.interaction:
+        from preloop.services.slack_approvals import handle_interaction
+
+        try:
+            background = BackgroundTasks()
+            handle_interaction(
+                db,
+                connection,
+                provider_config(connection),
+                ingress.interaction,
+                background,
+            )
+            return Response(status_code=200, background=background)
+        except ChatProviderError as exc:
+            raise HTTPException(400, "Slack interaction unavailable") from exc
     if ingress.event:
         event = ingress.event
         text = event.text

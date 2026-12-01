@@ -292,6 +292,7 @@ class ChatBroker:
                 "sub": str(user.id),
                 "purpose": "channel_action",
                 "channel_method": method,
+                "channel_provider": self.connection.provider,
                 "channel_path": route,
             },
             timedelta(seconds=90),
