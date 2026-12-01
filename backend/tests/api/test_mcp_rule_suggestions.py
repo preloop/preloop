@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterator, List
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -23,6 +24,23 @@ FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "stripe_mcp_tool
 STRIPE_TOOLS: List[Dict[str, Any]] = json.loads(FIXTURE.read_text())["tools"]
 
 ASK = "preloop.services.server_rule_suggestions.RuleSuggestionService.ask_model"
+MODEL = "preloop.services.server_rule_suggestions.RuleSuggestionService._model"
+
+
+@pytest.fixture(autouse=True)
+def _only_this_accounts_model(db_session: Session) -> Iterator[None]:
+    """The model the service sees is the one a test adds, never a seeded one."""
+
+    def own(self: Any) -> Any:
+        return (
+            db_session.query(models.AIModel)
+            .filter(models.AIModel.account_id == self.account_id)
+            .first()
+        )
+
+    with patch(MODEL, own):
+        yield
+
 
 BILLING_TOOLS: List[Dict[str, Any]] = [
     {
