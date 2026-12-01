@@ -41,6 +41,7 @@ from preloop.models.crud import (
     crud_managed_agent_enrollment,
     crud_runtime_session,
 )
+from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
 from preloop.models.crud.billing import billing
 from preloop.models.crud.managed_agent_enrollment import (
     ENROLLMENT_STATUS_EXPIRED,
@@ -379,7 +380,10 @@ def _remove_created_model(
         db, account_id=account_id, model_id=model_id, limit=1
     ):
         return False
-    crud_ai_model.remove(db, id=model.id, commit=False)
+    try:
+        crud_ai_model.remove(db, id=model.id, commit=False)
+    except SubscriptionCredentialConflictError:
+        return False
     return True
 
 

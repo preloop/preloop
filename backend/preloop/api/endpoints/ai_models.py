@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.utils.audit import log_config_change
 from preloop.models import models
+from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
 from preloop.models.crud import crud_account, crud_flow, crud_secret_reference
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.schemas.ai_model import (
@@ -991,6 +992,8 @@ def update_ai_model(
             db_obj=db_model,
             obj_in=obj_in,
         )
+    except SubscriptionCredentialConflictError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1242,7 +1245,10 @@ def delete_ai_model(
             {"id": str(flow.id), "name": flow.name} for flow in consumers
         ]
         crud_flow.mark_model_orphaned(db, flows=consumers, model=model)
-    crud_ai_model.remove(db=db, id=model_id)
+    try:
+        crud_ai_model.remove(db=db, id=model_id)
+    except SubscriptionCredentialConflictError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
     log_config_change(
         db,
         user=current_user,
@@ -1556,7 +1562,10 @@ def remove_ai_model_credential(
     ensure_permission_in_oss(db, current_user, "edit_ai_models")
     model = _get_account_ai_model(db=db, model_id=model_id, current_user=current_user)
     previous = _credential_audit_state(db, model)
-    crud_ai_model.remove_credential(db, db_obj=model)
+    try:
+        crud_ai_model.remove_credential(db, db_obj=model)
+    except SubscriptionCredentialConflictError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
     log_config_change(
         db,
         user=current_user,
@@ -1673,8 +1682,39 @@ def _handback_family(
         )
     from preloop.models.crud import crud_managed_agent_ai_model_binding
 
+    owner_tags = {
+        row.id: {
+            str(value)
+            for key in ("managed_agent_id", "onboarding_subscription_owner")
+            if (value := (row.meta_data or {}).get(key))
+        }
+        for row in family
+    }
+    if agent_id is not None:
+        from preloop.models.crud import crud_managed_agent
+
+        agent = crud_managed_agent.get_for_account(
+            db, account_id=str(user.account_id), agent_id=str(agent_id)
+        )
+        if agent is None or (agent.owner_user_id and agent.owner_user_id != user.id):
+            raise HTTPException(
+                403, detail="Hand back this subscription as the enrolled agent's owner"
+            )
+        bindings = crud_managed_agent_ai_model_binding.list_for_agent(
+            db,
+            account_id=str(user.account_id),
+            agent_id=str(agent_id),
+            include_inactive=True,
+        )
+        if str(agent_id) not in owner_tags[model_id] and not any(
+            binding.ai_model_id == model_id for binding in bindings
+        ):
+            raise HTTPException(
+                409, detail="The specified agent does not use this model"
+            )
     if any(
-        crud_managed_agent_ai_model_binding.model_bound_to_other_agent(
+        owner_tags[row.id] - {str(agent_id)}
+        or crud_managed_agent_ai_model_binding.model_bound_to_other_agent(
             db,
             account_id=str(user.account_id),
             ai_model_id=str(row.id),

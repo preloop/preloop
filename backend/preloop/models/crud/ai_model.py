@@ -46,6 +46,20 @@ def _effective_gateway_alias_from_fields(
     return f"{provider}/{identifier}" if identifier else provider
 
 
+_CREDENTIAL_MATERIAL_FIELDS = {
+    "api_key",
+    "credential_type",
+    "credential_payload",
+    "credentials_backend_type",
+    "credentials_external_ref",
+    "credentials_meta_data",
+}
+
+
+class SubscriptionCredentialConflictError(ValueError):
+    """A model credential change needs an explicit subscription hand-back."""
+
+
 class CRUDAIModel(CRUDBase[AIModel]):
     """CRUD class for AIModel operations."""
 
@@ -951,6 +965,38 @@ class CRUDAIModel(CRUDBase[AIModel]):
             if include_retired or not self._is_retired_system_model(row)
         ]
 
+    def _guard_subscription_change(
+        self, db: Session, model: AIModel, changes: dict[str, Any] | None = None
+    ) -> None:
+        """Serialize destructive edits with hand-back and keep its recovery route."""
+        secret_id = model.credentials_secret_id
+        if secret_id is not None:
+            crud_secret_reference.get_for_update(
+                db, account_id=model.account_id, secret_id=secret_id
+            )
+        db.refresh(model, with_for_update={"of": self.model})
+        if model.credentials_secret_id != secret_id:
+            raise SubscriptionCredentialConflictError(
+                "The model credential changed. Retry."
+            )
+        if not model.is_principal_bound_oauth:
+            return
+        if (
+            changes is not None
+            and not model.credentials_secret.subscription_return_started
+        ):
+            destination = changes.get("credentials_secret_id")
+            same_secret = destination is None or str(destination) == str(secret_id)
+            same_kind = changes.get("credential_type") == model.credential_type
+            no_material = not any(
+                changes.get(field) for field in _CREDENTIAL_MATERIAL_FIELDS
+            )
+            if same_secret and (same_kind or no_material):
+                return
+        raise SubscriptionCredentialConflictError(
+            "Hand back the subscription login before removing or replacing its credential."
+        )
+
     def update(
         self,
         db: Session,
@@ -964,6 +1010,11 @@ class CRUDAIModel(CRUDBase[AIModel]):
             obj_data["model_parameters"] = validate_model_routing(
                 obj_data["model_parameters"]
             )
+        if (
+            "credentials_secret_id" in obj_data
+            or obj_data.keys() & _CREDENTIAL_MATERIAL_FIELDS
+        ):
+            self._guard_subscription_change(db, db_obj, obj_data)
         secret_id = obj_data.get("credentials_secret_id")
         if secret_id is not None and str(secret_id) != str(
             db_obj.credentials_secret_id
@@ -1099,6 +1150,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
 
     def remove_credential(self, db: Session, *, db_obj: AIModel) -> None:
         """Detach a model and collect its secret only when no consumers remain."""
+        self._guard_subscription_change(db, db_obj)
         previous_secret_id = db_obj.credentials_secret_id
         db_obj.credentials_secret_id = None
         db_obj.credentials_secret = None
@@ -1155,7 +1207,9 @@ class CRUDAIModel(CRUDBase[AIModel]):
         secret.status = "handed_back"
         secret.encrypted_value = None
         for model in family:
-            self.remove(db, id=model.id, commit=False)
+            db.delete(model)
+        db.flush()
+        self._delete_unreferenced_credential_secret(db, secret.id)
         db.commit()
 
     def count_sharing_secret(
@@ -1262,6 +1316,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
         if obj is None:
             return None
 
+        self._guard_subscription_change(db, obj)
         secret_id = obj.credentials_secret_id
         db.delete(obj)
         db.flush()

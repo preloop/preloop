@@ -193,6 +193,9 @@ def test_server_rotation_handback_and_local_rotation(
     assert malformed_delivery.status_code == 422
     assert not any(token in malformed_delivery.text for token in issuer.material)
     assert preview.status_code == 200
+    # Generic console edits cannot discard the immutable delivery either.
+    assert client.delete(base).status_code == 409
+    assert client.delete(f"/api/v1/ai-models/{sibling.id}").status_code == 409
     envelope = preview.json()
     retry = client.post(
         base + "/prepare-hand-back",
@@ -288,6 +291,98 @@ def test_agent_removal_requires_handback(
     assert "offboard" in response.text
     assert crud.crud_managed_agent.get(db_session, id=agent.id)
     assert model.credentials_secret_id
+
+
+@pytest.mark.parametrize("operation", ["delete", "detach", "replace", "repoint"])
+def test_console_model_changes_preserve_subscription(
+    client: TestClient, db_session: Session, test_user: models.User, operation: str
+) -> None:
+    """Ordinary model changes cannot discard a recoverable subscription login."""
+    from tests.services.test_subscription_owner_flow_use import (
+        _agent,
+        _subscription_model,
+    )
+
+    agent = _agent(db_session, test_user.account_id, test_user.id, "example")
+    model = _subscription_model(db_session, test_user.account_id, agent)
+    secret_id = model.credentials_secret_id
+    path = f"/api/v1/ai-models/{model.id}"
+    if operation == "delete":
+        response = client.delete(path + "?force=true")
+    elif operation == "detach":
+        response = client.delete(path + "/credentials")
+    elif operation == "replace":
+        response = client.put(path, json={"api_key": "synthetic"})
+    else:
+        replacement = crud.crud_ai_model.create_with_account(
+            db_session,
+            account_id=test_user.account_id,
+            obj_in={
+                "name": "Other",
+                "model_identifier": "other",
+                "provider_name": "openai",
+                "api_key": "synthetic",
+            },
+        )
+        response = client.put(
+            path, json={"credentials_secret_id": str(replacement.credentials_secret_id)}
+        )
+    assert response.status_code == 409
+    assert "hand back" in response.text.lower()
+    assert model.credentials_secret_id == secret_id
+    assert model.credentials_secret.status == "active"
+
+
+def test_handback_requires_association_with_target_model(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An unbound alias cannot claim the exemption of a sibling's agent."""
+    from tests.services.test_subscription_owner_flow_use import (
+        _agent,
+        _subscription_model,
+    )
+
+    agent = _agent(db_session, test_user.account_id, test_user.id, "first")
+    other = _agent(db_session, test_user.account_id, test_user.id, "second")
+    model = _subscription_model(db_session, test_user.account_id, agent)
+    alias = crud.crud_ai_model.create_with_account(
+        db_session,
+        account_id=test_user.account_id,
+        obj_in={
+            "name": "Sibling",
+            "model_identifier": "other",
+            "provider_name": "openai-codex",
+            "credentials_secret_id": model.credentials_secret_id,
+        },
+    )
+
+    def check(target: models.AIModel, agent_id: str) -> int:
+        return client.post(
+            f"/api/v1/ai-models/{target.id}/credentials/hand-back?agent_id={agent_id}",
+            json={"secret_id": str(model.credentials_secret_id), "mode": "check"},
+        ).status_code
+
+    assert check(alias, str(agent.id)) == 409
+    assert check(model, str(other.id)) == 409
+    assert check(model, str(agent.id)) == 200
+    from tests.services.test_subscription_owner_flow_use import _second_user
+
+    different_user = _second_user(db_session, test_user, "another-owner")
+    agent.owner_user_id = different_user.id
+    db_session.commit()
+    assert check(model, str(agent.id)) == 403
+    agent.owner_user_id = test_user.id
+    db_session.commit()
+    crud.crud_managed_agent_ai_model_binding.replace_for_agent(
+        db_session,
+        account_id=str(test_user.account_id),
+        agent_id=str(other.id),
+        bindings=[
+            {"config_key": "primary", "gateway_alias": "other", "ai_model_id": alias.id}
+        ],
+    )
+    assert check(model, str(agent.id)) == 409
+    assert check(alias, str(other.id)) == 409
 
 
 def test_flow_blocks_entire_subscription_handback(

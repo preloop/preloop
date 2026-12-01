@@ -35,3 +35,7 @@ file login can be restored over SSH while Keychain is locked. If the store is un
 `preloop agents sync-credentials "Claude Code"`. If local installation fails
 after the server has sealed the grant, retry offboard on the same machine. Configuration backups
 alone do not restore a refresh token that has already rotated.
+
+Use offboard on the enrolled machine before removing a subscription model or
+replacing its credential with a different one. The console keeps the model and
+login available until hand-back completes.

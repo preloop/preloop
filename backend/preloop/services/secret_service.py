@@ -1046,7 +1046,10 @@ class SecretService:
             payload = self._lock_and_reload_oauth_payload(
                 db,
                 ai_model.credentials_secret,
-                refresh_required=self._anthropic_claude_code_refresh_required,
+                refresh_required=lambda current: (
+                    current.get("refresh_owner") == "gateway"
+                    and self._anthropic_claude_code_refresh_required(current)
+                ),
             )
             if not self._anthropic_claude_code_refresh_required(payload):
                 return payload

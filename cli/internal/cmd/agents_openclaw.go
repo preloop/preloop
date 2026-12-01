@@ -6791,14 +6791,8 @@ func updateClaudeUserMCPRegistration(agent AgentConfig, baseURL, token string) e
 		root = strings.TrimSpace(string(data))
 	}
 	projectPath := filepath.Join(root, ".mcp.json")
-	project, exists, err := loadJSONDocumentIfExists(projectPath)
-	if err != nil {
-		return err
-	}
-	if exists && removePreloopMCPEntry(project) {
-		if err := writeJSONDocument(projectPath, project); err != nil {
-			return err
-		}
+	if err := cleanClaudeProjectRegistration(projectPath); err != nil {
+		fmt.Fprintln(os.Stderr, "Warning: unable to remove the project-scoped Preloop MCP entry. Check .mcp.json in this project.") //nolint:errcheck
 	}
 	projects, _ := asObjectMap(doc["projects"])
 	local, _ := asObjectMap(projects[root])
@@ -6816,6 +6810,20 @@ func updateClaudeUserMCPRegistration(agent AgentConfig, baseURL, token string) e
 		servers["preloop"] = adapter.BuildManagedServer(baseURL, token)
 	}
 	return writeJSONDocument(agent.ConfigPath, doc)
+}
+
+func cleanClaudeProjectRegistration(path string) error {
+	project, exists, err := loadJSONDocumentIfExists(path)
+	if err != nil || !exists || !removePreloopMCPEntry(project) {
+		return err
+	}
+	// Atomic replacement would bypass the file's read-only mode on Unix.
+	if info, err := os.Stat(path); err != nil {
+		return err
+	} else if info.Mode().Perm()&0222 == 0 {
+		return os.ErrPermission
+	}
+	return writeJSONDocument(path, project)
 }
 
 func removePreloopMCPEntry(doc map[string]interface{}) bool {

@@ -124,3 +124,38 @@ func TestClaudeUserRegistrationClearsShadowingProjectEntries(t *testing.T) {
 		t.Fatal("project scope is incorrect")
 	}
 }
+
+func TestClaudeUserRegistrationSurvivesProjectCleanupErrors(t *testing.T) {
+	for _, tt := range []string{"malformed", "read-only"} {
+		t.Run(tt, func(t *testing.T) {
+			project := t.TempDir()
+			t.Chdir(project)
+			path := filepath.Join(project, ".mcp.json")
+			body := "{"
+			if tt == "read-only" {
+				body = `{"mcpServers":{"preloop":{}}}`
+			}
+			mustWriteRecoveryFile(t, path, body)
+			if tt == "read-only" {
+				t.Cleanup(func() { _ = os.Chmod(path, 0600) })
+				if err := os.Chmod(path, 0444); err != nil {
+					t.Fatal(err)
+				}
+			}
+			user := filepath.Join(t.TempDir(), ".claude.json")
+			agent := AgentConfig{Name: "Claude Code", ConfigPath: user}
+			for _, token := range []string{"synthetic", ""} {
+				if err := updateClaudeUserMCPRegistration(agent, "https://example.com", token); err != nil {
+					t.Fatal(err)
+				}
+				doc, err := loadJSONDocument(user)
+				if err != nil || (lookupValue(doc, "mcpServers", "preloop") != nil) != (token != "") {
+					t.Fatal("incorrect user registration")
+				}
+			}
+			if after, err := os.ReadFile(path); err != nil || string(after) != body {
+				t.Fatal("project configuration was modified")
+			}
+		})
+	}
+}
