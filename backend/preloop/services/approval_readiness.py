@@ -146,7 +146,9 @@ def describe_readiness(
             )
             if ios or android:
                 destinations.add("Mobile push")
-    eligible_ids = {user.id for user in deciders} & recipient_ids
+    eligible_ids = {user.id for user in deciders}
+    if workflow.approver_user_ids or workflow.approver_team_ids:
+        eligible_ids &= recipient_ids
     chat = set(
         crud_readiness.chat_destinations(
             db, account_id=account.id, user_ids=eligible_ids
@@ -154,7 +156,6 @@ def describe_readiness(
     )
     slack = (workflow.channel_configs or {}).get("slack_bot")
     if slack:
-        chat.discard("slack")
         try:
             connection_id = UUID(str(slack["connection_id"]))
         except (KeyError, ValueError):
@@ -177,7 +178,15 @@ def describe_readiness(
             )
         ):
             destinations.add("Slack")
-    destinations.update(chat)
+    destinations.update(
+        {
+            "slack": "Slack",
+            "teams": "Microsoft Teams",
+            "discord": "Discord",
+            "mattermost": "Mattermost",
+        }.get(provider, provider)
+        for provider in chat
+    )
     muted_ids = crud_readiness.muted_user_ids(
         db, account_id=account.id, user_ids=recipient_ids, agent_id=agent_id
     )
@@ -192,7 +201,7 @@ def describe_readiness(
         result.issues.append(
             "No active account member can decide approvals in the console. Add a member with permission to decide approvals."
         )
-    if not recipients and not target:
+    if not recipients and not target and not chat:
         result.issues.append(
             "No active workflow recipients are configured. Choose people or a team in the approval workflow."
         )

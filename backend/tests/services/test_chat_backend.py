@@ -719,6 +719,9 @@ async def test_approval_notifications_dedupe_and_current_eligibility(
     fixture_db, real_app, monkeypatch
 ):
     f = fixture_db
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+    )
     workflow = models.ApprovalWorkflow(
         account_id=f.account.id,
         name="Synthetic approval",
