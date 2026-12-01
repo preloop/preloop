@@ -305,3 +305,68 @@ async def test_slack_button_to_console_audit(
         assert method == "chat.update" and "Expired" in str(update["blocks"])
     assert [b["action_id"] for b in update["blocks"][-1]["elements"]] == ["open"]
     assert f.user.username in str(update["blocks"])
+
+
+@pytest.mark.asyncio
+async def test_channel_delivery_rechecks_account(
+    fixture_db: SimpleNamespace, real_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A queued channel post cannot outlive suspension of the account."""
+    from unittest.mock import AsyncMock
+
+    f = fixture_db
+    workflow = models.ApprovalWorkflow(
+        account_id=f.account.id, name="Review", approval_type="standard"
+    )
+    f.db.add(workflow)
+    f.db.flush()
+    request = crud_approval_request.create(
+        f.db,
+        obj_in={
+            "account_id": f.account.id,
+            "approval_workflow_id": workflow.id,
+            "tool_name": "sample_tool",
+            "tool_args": {},
+        },
+    )
+    receipt = crud_chat.receive(
+        f.db,
+        connection=f.connection,
+        event_id=str(uuid4()),
+        external_user_id="",
+        payload={"channel_id": "CEXAMPLE", "slack_approval": str(request.id)},
+    )
+    f.account.is_active = False
+    f.db.commit()
+    post = AsyncMock(return_value={"ok": True, "ts": "1.1"})
+    monkeypatch.setattr("preloop.services.slack_approvals.slack_post", post)
+    await process_one(f.db, real_app)
+    post.assert_not_awaited()
+    f.db.refresh(receipt)
+    assert receipt.status == "cancelled"
+
+
+def test_display_only_checked_scalar_arguments() -> None:
+    """Literals and method names cannot select additional values for Slack."""
+    from preloop.services.slack_approvals import approval_message
+
+    request = models.ApprovalRequest(
+        tool_name="review_sample",
+        status="pending",
+        tool_args={
+            "message": "example phrase",
+            "unrelated": "unpublished note",
+            "items": [{"count": 3, "note": "internal memo"}],
+        },
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+        rule_context={
+            "expression": 'args.message.contains("args.unrelated") || args.items[0]["count"] > 2',
+            "expression_type": "cel",
+            "referenced_args": ["message", "unrelated", "items"],
+        },
+    )
+    message, _ = approval_message(request, uuid4(), [])
+    text = message["blocks"][0]["text"]["text"]
+    assert 'message: "example phrase"' in text
+    assert "3" in text
+    assert "unpublished note" not in text and "internal memo" not in text

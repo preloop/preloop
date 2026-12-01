@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import logging
@@ -10,12 +11,19 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+import celpy
 import httpx
 from fastapi import BackgroundTasks, HTTPException
 from preloop.api.auth.permissions import has_permission
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import crud_approval_request, crud_chat, crud_user
+from preloop.models.crud import (
+    crud_account,
+    crud_approval_request,
+    crud_chat,
+    crud_user,
+)
+from preloop.services.cel_programs import compile_cel_program
 from preloop.services.chat_assistant import ChatBroker
 from preloop.services.chat_providers import ChatProviderConfig, ChatProviderError
 from preloop.services.chat_setup import provider_request
@@ -33,6 +41,68 @@ def plain(value: str) -> dict[str, str]:
 def console_url(path: str) -> str:
     """Use the operator's canonical origin for links in Slack."""
     return str(settings.preloop_url).rstrip("/") + path
+
+
+def _cel_path(node: celpy.Expression) -> tuple[str | int, ...] | None:
+    """Read only statically named members and constant indexes rooted at args."""
+    while node.data in {"member", "primary"}:
+        node = node.children[0]
+    if node.data == "ident" and str(node.children[0]) == "args":
+        return ()
+    if node.data not in {"member_dot", "member_index"}:
+        return None
+    parent, key = node.children
+    prefix = _cel_path(parent)
+    if prefix is None:
+        return None
+    if node.data == "member_dot":
+        return (*prefix, str(key))
+    while isinstance(key, celpy.Expression) and len(key.children) == 1:
+        if key.data == "literal":
+            try:
+                index = ast.literal_eval(str(key.children[0]))
+            except (ValueError, SyntaxError):
+                return None
+            if type(index) in (str, int):
+                return (*prefix, index)
+            return None
+        if key.data not in {
+            "expr",
+            "conditionalor",
+            "conditionaland",
+            "relation",
+            "addition",
+            "multiplication",
+            "unary",
+            "member",
+            "primary",
+        }:
+            return None
+        key = key.children[0]
+    return None
+
+
+def _argument_paths(context: dict[str, Any]) -> list[tuple[str | int, ...]]:
+    """Extract argument operands without treating quoted text as a field name."""
+    expression = str(context.get("expression") or "").strip()
+    if not expression:
+        return []
+    if context.get("expression_type") != "cel":
+        # Simple rules compare one dotted field to a literal on the right.
+        match = re.match(
+            r"^(?:args\.)?(\w+(?:\.\w+)*?)(?=\s*(?:[!=<>]|\.(?:contains|matches)\s*\())",
+            expression,
+        )
+        return [tuple(match[1].split("."))] if match else []
+    try:
+        tree = compile_cel_program(expression).ast
+        paths = dict.fromkeys(
+            path for member in tree.find_data("member") if (path := _cel_path(member))
+        )
+    except (celpy.CELParseError, RecursionError):
+        return []
+    prefixes = {path[:-1] for path in paths}
+    return [path for path in paths if path not in prefixes]
 
 
 def approval_message(
@@ -74,12 +144,20 @@ def approval_message(
         if catalog
         else {}
     )
-    expression = str(context.get("expression") or "")
-    paths = re.findall(r"\bargs\.([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)", expression)
-    for path in dict.fromkeys(paths or context.get("referenced_args", [])):
+    for parts in _argument_paths(context):
         value = args
-        for part in path.split("."):
-            value = value.get(part) if isinstance(value, dict) else None
+        path = ""
+        for part in parts:
+            if isinstance(part, int):
+                path += f"[{part}]"
+                value = (
+                    value[part]
+                    if isinstance(value, list) and 0 <= part < len(value)
+                    else None
+                )
+            else:
+                path += ("." if path else "") + part
+                value = value.get(part) if isinstance(value, dict) else None
         if isinstance(value, (dict, list)):
             # An object reference can contain unrelated confidential arguments.
             display = "(see details in Preloop)"
@@ -187,6 +265,10 @@ async def deliver_approval(
     app: Any,
 ) -> None:
     """Post once, then periodically update this copy until the request resolves."""
+    account = crud_account.get(db, id=connection.account_id)
+    if not account or not account.is_active:
+        crud_chat.transition(db, row, "cancelled")
+        return
     payload = dict(row.payload)
     request_id = UUID(payload["slack_approval"])
     request = crud_approval_request.get(
