@@ -306,9 +306,16 @@ function Invoke-WindowsDefenderValidation {
     foreach ($probe in @(
       @{ name = 'version'; arguments = @('version') },
       @{ name = 'help'; arguments = @('--help') },
-      @{ name = 'discover'; arguments = @('agents', 'discover', '--no-onboard-prompt') }
+      # Offline inventory runs the same local discovery scan without the server
+      # version check, so a release can be validated before the server runs it.
+      @{ name = 'discover'; arguments = @('agents', 'discover', '--inventory'); json = $true }
     )) {
-      Invoke-WindowsCLIProbe -FilePath $nativePath -Arguments $probe.arguments -LogPath (Join-Path $reportDirectory "$($probe.name).log")
+      $probeLog = Join-Path $reportDirectory "$($probe.name).log"
+      Invoke-WindowsCLIProbe -FilePath $nativePath -Arguments $probe.arguments -LogPath $probeLog
+      if ($probe['json']) {
+        try { $parsed = Get-Content -Raw -LiteralPath $probeLog | ConvertFrom-Json } catch { $parsed = $null }
+        if ($null -eq $parsed) { throw "Probe $($probe.name) did not produce JSON output." }
+      }
       $report.probes += $probe.name
     }
     $deadline = [datetime]::UtcNow.AddSeconds($ObservationSeconds)

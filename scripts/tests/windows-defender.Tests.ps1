@@ -45,7 +45,9 @@ Describe 'Windows release Defender validation' {
     Mock Get-DefenderValidationEvents { @() }
     Mock Get-MpThreatDetection { @() }
     Mock Invoke-DefenderFileScan { }
-    Mock Invoke-WindowsCLIProbe { }
+    Mock Invoke-WindowsCLIProbe {
+      if ($Arguments -contains '--inventory') { Set-Content -LiteralPath $LogPath -Value '{"agents": []}' }
+    }
   }
 
   It 'scans both exact artifacts and executes AMD64 probes with telemetry disabled' {
@@ -59,6 +61,20 @@ Describe 'Windows release Defender validation' {
     Should -Invoke Invoke-DefenderFileScan -Times 2 -Exactly
     Should -Invoke Invoke-WindowsCLIProbe -Times 3 -Exactly -ParameterFilter { $FilePath -like '*amd64.exe' }
     Should -Invoke Update-MpSignature -Times 1 -Exactly
+  }
+
+  It 'runs discovery offline so the probe does not depend on a server version' {
+    Invoke-WindowsDefenderValidation $fixtureDir $resultFile -ObservationSeconds 0
+    Should -Invoke Invoke-WindowsCLIProbe -Times 1 -Exactly -ParameterFilter {
+      ($Arguments -join ' ') -eq 'agents discover --inventory'
+    }
+    Should -Invoke Invoke-WindowsCLIProbe -Times 0 -Exactly -ParameterFilter { $Arguments -contains '--no-onboard-prompt' }
+  }
+
+  It 'fails when the discovery probe does not print JSON' {
+    Mock Invoke-WindowsCLIProbe { Set-Content -LiteralPath $LogPath -Value 'not json' }
+    { Invoke-WindowsDefenderValidation $fixtureDir $resultFile -ObservationSeconds 0 } | Should -Throw '*discover did not produce JSON*'
+    (Get-Content -Raw $resultFile | ConvertFrom-Json).result | Should -Be 'failed'
   }
 
   It 'fails before execution if real-time protection is disabled' {
@@ -317,6 +333,17 @@ Describe 'Disposable runner protection setup' {
     Mock Update-MpSignature { }
     Mock Start-Sleep { }
     $script:updateAttempts = 0
+    $script:statusPolls = 0
+    $script:activeAfterPolls = 1
+    Mock Get-MpComputerStatus {
+      $script:statusPolls++
+      $on = $script:statusPolls -ge $script:activeAfterPolls
+      [pscustomobject]@{
+        AMServiceEnabled = $true; AntivirusEnabled = $true; RealTimeProtectionEnabled = $on
+        BehaviorMonitorEnabled = $true; IoavProtectionEnabled = $true; OnAccessProtectionEnabled = $true
+        AMRunningMode = 'Normal'; IsTamperProtected = $false
+      }
+    }
     Mock Assert-DefenderCoverage { [pscustomobject]@{ AMRunningMode = 'Normal' } }
   }
 
@@ -516,5 +543,34 @@ Describe 'Disposable runner protection setup' {
   It 'fails if effective protection still does not satisfy validation' {
     Mock Assert-DefenderCoverage { throw 'passive mode' }
     { Initialize-GitHubHostedDefender } | Should -Throw '*passive mode*'
+  }
+
+  It 'waits for real-time protection that turns on shortly after being enabled' {
+    $script:activeAfterPolls = 3
+    Initialize-GitHubHostedDefender
+    Should -Invoke Get-MpComputerStatus -Times 3 -Exactly
+    Should -Invoke Start-Sleep -Times 2 -Exactly -ParameterFilter { $Seconds -eq 2 }
+    Should -Invoke Assert-DefenderCoverage -Times 1 -Exactly
+  }
+
+  It 'does not wait when protection is already active' {
+    Initialize-GitHubHostedDefender
+    Should -Invoke Get-MpComputerStatus -Times 1 -Exactly
+    Should -Invoke Start-Sleep -Times 0 -Exactly
+  }
+
+  It 'stops waiting at the bound and lets the coverage assertion fail closed' {
+    $script:activeAfterPolls = [int]::MaxValue
+    Mock Assert-DefenderCoverage { throw 'Defender coverage unavailable: RealTimeProtectionEnabled is not enabled.' }
+    { Initialize-GitHubHostedDefender } | Should -Throw '*RealTimeProtectionEnabled is not enabled*'
+    Should -Invoke Get-MpComputerStatus -Times 30 -Exactly
+    Should -Invoke Start-Sleep -Times 29 -Exactly
+    Should -Invoke Assert-DefenderCoverage -Times 1 -Exactly
+  }
+
+  It 'does not swallow a status query failure while waiting' {
+    Mock Get-MpComputerStatus { throw 'status query failed' }
+    { Initialize-GitHubHostedDefender } | Should -Throw '*status query failed*'
+    Should -Invoke Assert-DefenderCoverage -Times 0 -Exactly
   }
 }

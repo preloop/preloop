@@ -12,4 +12,13 @@ Describe 'Disposable Defender infrastructure classification' {
       Test-RetryableDefenderSetup -Message $message -ErrorId 'Unknown' | Should -BeFalse
     }
   }
+  It 'retries the exact message seen when real-time protection never started' {
+    Test-RetryableDefenderSetup -Message 'Defender coverage unavailable: RealTimeProtectionEnabled is not enabled.' -ErrorId 'Defender coverage unavailable: RealTimeProtectionEnabled is not enabled.' | Should -BeTrue
+  }
+  It 'does not retry near-miss coverage messages or other HRESULTs' {
+    foreach ($message in @('Defender coverage unavailable: SomethingElse is not enabled.', 'Defender coverage unavailable: RealTimeProtectionEnabled is not enabled. extra', 'Defender antivirus signatures are stale.', 'Defender protection disabled: DisableRealtimeMonitoring.')) {
+      Test-RetryableDefenderSetup -Message $message -ErrorId 'Unknown' | Should -BeFalse
+    }
+    Test-RetryableDefenderSetup -Message 'access denied' -ErrorId 'HRESULT 0x80070005,Update-MpSignature' | Should -BeFalse
+  }
 }
