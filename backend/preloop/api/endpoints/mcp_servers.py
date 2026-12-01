@@ -572,7 +572,12 @@ def suggest_mcp_server_rules(
     if plan.catalog is not None and plan.instruction is None:
         return service.curated(plan)
     if plan.model is None:
-        return service.empty(plan, NO_SUGGESTIONS)
+        return service.empty(
+            plan,
+            "No AI model is configured to revise the suggestions."
+            if plan.instruction
+            else NO_SUGGESTIONS,
+        )
     # The model call carries its own timeout (``wait_seconds``); the future's
     # deadline is only the outer guard, and the worker is not waited for.
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -581,21 +586,23 @@ def suggest_mcp_server_rules(
             timeout=request.wait_seconds
         )
         result = service.from_model(plan, answer, revision=plan.instruction is not None)
-    except (concurrent.futures.TimeoutError, SuggestionError) as exc:
+    except concurrent.futures.TimeoutError:
+        return service.empty(
+            plan,
+            "The rule author did not respond in time."
+            if plan.instruction
+            else NO_SUGGESTIONS,
+        )
+    except SuggestionError as exc:
         logger.info("No rule suggestions for a server: %s: %s", type(exc).__name__, exc)
         return service.empty(
             plan,
-            "That change could not be made. Try saying it another way."
+            f"That change could not be made. {exc}"
             if plan.instruction
             else NO_SUGGESTIONS,
         )
     finally:
         executor.shutdown(wait=False)
-    if plan.instruction and not result.rules and plan.draft:
-        result.message = (
-            "No rule in the change passed the checks, so nothing was kept. "
-            "Try saying it another way."
-        )
     return result
 
 

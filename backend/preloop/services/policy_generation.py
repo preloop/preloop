@@ -48,12 +48,14 @@ from preloop.services.rule_edit import (
     EditScope,
     RuleEditError,
     assemble,
+    check_amount_omissions,
     describe_concerned,
     describe_edit,
     edit_scope,
     parse_proposal,
     render_scope_block,
     run_examples,
+    same_rule,
     tool_key,
 )
 from preloop.services.policy_references import (
@@ -409,6 +411,10 @@ class PolicyGenerationService:
                 )
                 if problems:
                     raise PolicyReferenceError(problems)
+                for (source, tool), conditions in result.added.items():
+                    server, _ = plan.inventory.find(source, tool)
+                    if server:
+                        check_amount_omissions(server, tool, conditions)
                 checks = run_examples(
                     current, result.document, scope, proposal.expected, result
                 )
@@ -533,16 +539,21 @@ class PolicyGenerationService:
     def reference_checker(
         inventory: ToolInventory, current: Optional[PolicyDocument]
     ) -> Callable[[str], None]:
-        """Return a check that raises when YAML names unknown tools or args.
+        """Check tool references and catalog amount semantics in generated YAML.
 
         Args:
             inventory: The account's MCP tool inventory.
             current: The current policy; unchanged tools are not checked.
 
         Returns:
-            A callable taking policy YAML. It raises
-            :class:`PolicyReferenceError` with every unresolved reference.
+            A callable taking policy YAML. It raises :class:`PolicyReferenceError`
+            for unresolved references and :class:`PolicyGenerationError` for an
+            unsafe amount threshold.
         """
+        existing = {
+            tool_key(tool): tool.conditions or []
+            for tool in (current.tools or [] if current else [])
+        }
 
         def _check(yaml_text: str) -> None:
             try:
@@ -552,6 +563,22 @@ class PolicyGenerationService:
             problems = find_reference_problems(document, current, inventory)
             if problems:
                 raise PolicyReferenceError(problems)
+            for tool in document.tools or []:
+                key = tool_key(tool)
+                server, _ = inventory.find(*key)
+                if server is None:
+                    continue
+                added = [
+                    condition
+                    for condition in tool.conditions or []
+                    if not any(
+                        same_rule(condition, old) for old in existing.get(key, [])
+                    )
+                ]
+                try:
+                    check_amount_omissions(server, tool.name, added)
+                except RuleEditError as exc:
+                    raise PolicyGenerationError(str(exc)) from exc
 
         return _check
 

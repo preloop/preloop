@@ -81,15 +81,37 @@ class CatalogAmount(BaseModel):
     argument: str
     minor_units: int = 100
     units_label: str = "minor units"
+    omission_examples: List[str] = Field(default_factory=list)
+
+    def missing_tests(self) -> List[str]:
+        """CEL presence checks from the first parent to the amount itself."""
+        parts = self.argument.split(".")
+        return [
+            f"!has(args.{'.'.join(parts[:end])})" for end in range(1, len(parts) + 1)
+        ]
 
     def prompt_line(self) -> str:
         """Tell the rule author how to turn "over 50 dollars" into a number."""
         example = 50 * self.minor_units
-        return (
+        comparison = f"args.{self.argument} > {example}"
+        line = (
             f"Amounts: `args.{self.argument}` is in the smallest currency unit "
             f'({self.minor_units} per main unit). "over 50 dollars" means '
-            f"`args.{self.argument} > {example}`."
+            f"`{comparison}`."
         )
+        if self.omission_examples:
+            missing = self.missing_tests()
+            guard = " || ".join([*missing, comparison])
+            present = " && ".join(test.removeprefix("!") for test in missing)
+            cases = ", ".join(self.omission_examples)
+            line += (
+                f" Omitting this amount means the full amount in these cases: {cases}. "
+                "For an over or at-least threshold, gate those calls too. "
+                f"Keep the operation filter and use `({guard})` for the amount test. "
+                "For an under or at-most threshold, check that the amount is present "
+                f"with `{present}` before comparing."
+            )
+        return line
 
 
 class CatalogExample(BaseModel):
@@ -98,6 +120,7 @@ class CatalogExample(BaseModel):
     label: str
     tool: str
     args: Dict[str, Any] = Field(default_factory=dict)
+    requires_arguments: List[str] = Field(default_factory=list)
 
 
 class CatalogStarterRule(BaseModel):

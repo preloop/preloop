@@ -13,9 +13,9 @@ Either way every rule goes through the same checks before it is shown:
    model rule whose example comes out differently from what the model said,
    or that no example exercises, is dropped.
 
-A rule that fails a check is dropped, never shown for a person to fix. A
-plain-words change ("only refunds over 50 dollars need approval") revises the
-whole set through the model and the same checks.
+Model suggestions that fail a check are dropped. Catalog revisions use the
+scoped rule author's draft and example calls, and a failed check leaves the
+draft intact.
 """
 
 from __future__ import annotations
@@ -25,13 +25,13 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, cast
 
 import yaml
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from preloop.models.models.ai_model import AIModel
+from preloop.models import models
 from preloop.services.mcp_catalog import CatalogServer
 from preloop.services.policy.schema import (
     PolicyDocument,
@@ -48,6 +48,18 @@ from preloop.services.policy_references import (
     describe_rule,
     find_reference_problems,
     render_inventory_block,
+)
+from preloop.services.rule_edit import (
+    OUTCOME_WORDS,
+    SCOPED_SYSTEM_PROMPT,
+    EditScope,
+    RuleEditError,
+    assemble,
+    check_amount_omissions,
+    concerns_example,
+    edit_scope,
+    parse_proposal,
+    render_scope_block,
 )
 
 logger = logging.getLogger(__name__)
@@ -147,7 +159,7 @@ class RuleSuggestions(BaseModel):
         None, description="Approval workflow approval rules use"
     )
     message: Optional[str] = Field(
-        None, description="Why there is nothing (new) to show"
+        None, description="Why a suggestion or revision is unavailable"
     )
     dropped: List[str] = Field(
         default_factory=list,
@@ -279,7 +291,7 @@ def rule_problem(
     """
     tool = server.tools.get(rule.tool)
     if tool is None:
-        return f'there is no tool "{rule.tool}" on {server.name}'
+        return f'There is no tool "{rule.tool}" on {server.name}.'
     document = PolicyDocument(
         version=PolicyVersion.V1_0,
         metadata=PolicyMetadata(name="suggestion"),
@@ -298,7 +310,9 @@ def rule_problem(
     problems = find_reference_problems(document, None, inventory)
     if problems:
         return problems[0].message
-    return type_problem(rule.expression, tool.input_schema)
+    if problem := type_problem(rule.expression, tool.input_schema):
+        return f'For "{rule.tool}", {problem}.'
+    return None
 
 
 def _example_problem(example: ExampleCall, server: InventoryServer) -> Optional[str]:
@@ -335,7 +349,7 @@ def _matches(
                 action = str(getattr(condition.action, "value", condition.action))
                 found.append(CheckMatch(rule="existing", action=action))  # type: ignore[arg-type]
         except ValueError:
-            continue
+            found.append(CheckMatch(rule="existing", action="require_approval"))
     for rule in _sorted(rules):
         if rule.tool != example.tool:
             continue
@@ -343,7 +357,7 @@ def _matches(
             if _evaluates(rule.expression, example.args):
                 found.append(CheckMatch(rule=rule.id, action=rule.action))
         except ValueError:
-            continue
+            found.append(CheckMatch(rule=rule.id, action="require_approval"))
     return found
 
 
@@ -384,7 +398,7 @@ def check_suggestions(
     for rule in rules:
         problem = rule_problem(rule, server, inventory)
         if problem:
-            dropped.append(f"{rule.tool}: {problem}")
+            dropped.append(problem)
         else:
             kept.append(rule)
 
@@ -515,7 +529,8 @@ examples:
 - Give at least one example call per rule that the rule decides, and one
   read that runs (expected: allow). Example arguments must fit the schema.
 - Only use tools and `args.` paths listed under MCP TOOLS THIS ACCOUNT HAS.
-  When a "Known intent" line matches, use its condition exactly.
+  When a "Known intent" line matches, use its condition as the operation
+  filter and combine it with any requested amount or other tests using `&&`.
 - Conditions use CEL: `args.x in ['A', 'B']`, `&&`, `||`, `>`, `==`.
 - When nothing on this server needs a rule, output `rules: []`.
 - When a CURRENT DRAFT and a CHANGE are given, output the complete revised
@@ -605,13 +620,14 @@ class SuggestionPlan:
     inventory: ToolInventory
     existing: Dict[str, List[ToolCondition]]
     workflow: Optional[str]
-    model: Optional[AIModel]
+    model: Optional[models.AIModel]
     model_name: Optional[str]
     call_kwargs: Optional[Dict[str, Any]]
     provider: Optional[str]
     catalog: Optional[CatalogServer]
     draft: List[DraftRule]
     instruction: Optional[str]
+    edit: Optional[Tuple[PolicyDocument, EditScope]] = None
 
 
 class RuleSuggestionService:
@@ -661,13 +677,7 @@ class RuleSuggestionService:
             self.db, account_id=self.account_id
         )
         model = self._model()
-        call_kwargs = None
-        if model is not None and server is not None and server.tools:
-            call_kwargs = self._call_kwargs(
-                model, server, inventory, draft, instruction
-            )
-            call_kwargs["timeout"] = wait_seconds
-        return SuggestionPlan(
+        plan = SuggestionPlan(
             server_id=str(server_row.id),
             server=server,
             inventory=inventory,
@@ -675,14 +685,49 @@ class RuleSuggestionService:
             workflow=workflow.name if workflow else None,
             model=model,
             model_name=model.name if model else None,
-            call_kwargs=call_kwargs,
+            call_kwargs=None,
             provider=getattr(model, "provider_name", None) if model else None,
             catalog=server.catalog if server else None,
             draft=list(draft or []),
             instruction=(instruction or "").strip() or None,
         )
+        if model is not None and server is not None and server.tools:
+            if plan.instruction and server.catalog and server.catalog.examples:
+                plan.edit = self._draft_edit(plan, server, plan.instruction)
+            plan.call_kwargs = self._call_kwargs(model, server, plan)
+            plan.call_kwargs["timeout"] = wait_seconds
+        return plan
 
-    def _model(self) -> Optional[AIModel]:
+    @staticmethod
+    def _draft_edit(
+        plan: SuggestionPlan, server: InventoryServer, instruction: str
+    ) -> Optional[Tuple[PolicyDocument, EditScope]]:
+        """Use the rule author's edit scope with the unsaved draft as input."""
+        tools: Dict[str, ToolDefinition] = {}
+        for rule in sorted(plan.draft, key=lambda rule: _ORDER[rule.action]):
+            tool = tools.setdefault(
+                rule.tool,
+                ToolDefinition(name=rule.tool, source=server.name, conditions=[]),
+            )
+            assert tool.conditions is not None
+            tool.conditions.append(
+                ToolCondition(
+                    expression=rule.expression or "true",
+                    action=rule.action,
+                    description=rule.description,
+                )
+            )
+        current = PolicyDocument(
+            version=PolicyVersion.V1_0,
+            metadata=PolicyMetadata(name="starter rules"),
+            tools=list(tools.values()),
+        )
+        scope = edit_scope(
+            instruction, current, plan.inventory, scope_server=server.name
+        )
+        return (current, scope) if scope is not None else None
+
+    def _model(self) -> Optional[models.AIModel]:
         """The model the rule author uses, or ``None`` when there is none."""
         from preloop.services.policy_generation import (
             PolicyGenerationError,
@@ -698,11 +743,9 @@ class RuleSuggestionService:
 
     def _call_kwargs(
         self,
-        model: AIModel,
+        model: models.AIModel,
         server: InventoryServer,
-        inventory: ToolInventory,
-        draft: Optional[Sequence[DraftRule]],
-        instruction: Optional[str],
+        plan: SuggestionPlan,
     ) -> Dict[str, Any]:
         """Build the model call here, so the worker thread never reads the DB."""
         from preloop.services.litellm_routing import to_litellm_model
@@ -711,24 +754,47 @@ class RuleSuggestionService:
             resolve_model_call_credentials,
         )
 
-        scoped = ToolInventory(servers={server.name: server})
-        context = render_inventory_block(scoped, scope_server=server.name)
-        user = f"Suggest starter rules for the MCP server `{server.name}`."
-        change = (instruction or "").strip()
-        if change:
-            user = (
-                _draft_block(list(draft or []))
-                + f"\nCHANGE (in the user's words): {change}\n"
-                + "Output the complete revised set."
+        context = render_inventory_block(plan.inventory, scope_server=server.name)
+        if plan.edit is not None:
+            current, scope = plan.edit
+            system = (
+                SCOPED_SYSTEM_PROMPT
+                + context
+                + render_scope_block(current, scope, [])
+                + f"\nOnly propose rules for these tools: {', '.join(name for _, name in scope.tools)}."
             )
-        user += _examples_block(_catalog_examples(server))
+            if plan.existing:
+                saved = [
+                    DraftRule(
+                        tool=tool,
+                        expression=c.expression,
+                        action=cast(Action, c.action),
+                    )
+                    for tool, conditions in plan.existing.items()
+                    for c in conditions
+                ]
+                system += (
+                    "\nSaved rules evaluate before this draft and cannot be changed here."
+                    + _draft_block(saved).replace("CURRENT DRAFT", "SAVED RULES")
+                )
+            user = plan.instruction
+        else:
+            system = SUGGEST_SYSTEM_PROMPT + context
+            user = f"Suggest starter rules for the MCP server `{server.name}`."
+            if plan.instruction:
+                user = (
+                    _draft_block(plan.draft)
+                    + f"\nCHANGE (in the user's words): {plan.instruction}\n"
+                    + "Output the complete revised set."
+                )
+            user += _examples_block(_catalog_examples(server))
         return build_aux_kwargs(
             model,
             resolve_model_call_credentials(model, db=self.db),
             call_site_kwargs={
                 "model": to_litellm_model(model),
                 "messages": [
-                    {"role": "system", "content": SUGGEST_SYSTEM_PROMPT + context},
+                    {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
                 "temperature": 0.2,
@@ -757,9 +823,7 @@ class RuleSuggestionService:
             response = litellm.completion(**kwargs)
             check_reasoning_model_empty_content(response)
         except Exception as exc:
-            raise SuggestionError(
-                f"The model call failed: {type(exc).__name__}: {exc}"
-            ) from exc
+            raise SuggestionError("The AI model could not answer.") from exc
         return response.choices[0].message.content or ""
 
     # -- checks (request thread) ----------------------------------------
@@ -822,7 +886,7 @@ class RuleSuggestionService:
             )
             for rule in entry.starter_rules
         ]
-        return self._finish(
+        result = self._finish(
             plan,
             candidates,
             _catalog_examples(plan.server),
@@ -830,6 +894,14 @@ class RuleSuggestionService:
             origin_line=f"Curated for {entry.name}",
             require_examples=False,
         )
+        unavailable = [r for r in candidates if r not in result.rules]
+        if unavailable:
+            names = ", ".join(r.description or r.tool for r in unavailable)
+            result.message = (
+                f"Unavailable from the catalog for this connection: {names}. "
+                "The server's tool schema does not support these rules."
+            )
+        return result
 
     def from_model(
         self, plan: SuggestionPlan, answer: str, *, revision: bool
@@ -840,6 +912,8 @@ class RuleSuggestionService:
         had keeps its tick and a rule the change adds is ticked: the person
         asked for it in their own words.
         """
+        if revision and plan.edit is not None:
+            return self._revise_catalog(plan, answer)
         rules, examples, dropped = parse_model_answer(answer)
         before = {
             (d.tool, (d.expression or "true").strip(), d.action): d.ticked
@@ -875,11 +949,98 @@ class RuleSuggestionService:
             require_examples=True,
         )
         result.dropped = dropped + result.dropped
+        if revision and not result.rules:
+            result.message = (
+                f"That change could not be made. {result.dropped[0].rstrip('.')}."
+                if result.dropped
+                else "The change returned no starter rules."
+            )
         if not result.rules and not revision:
             return self.empty(plan, NO_SUGGESTIONS).model_copy(
                 update={"dropped": result.dropped}
             )
         return result
+
+    def _revise_catalog(self, plan: SuggestionPlan, answer: str) -> RuleSuggestions:
+        """Apply and check a scoped proposal against the catalog's own calls."""
+        assert plan.server is not None and plan.edit is not None
+        server = plan.server
+        current, scope = plan.edit
+        answer = answer.strip()
+        if answer.startswith("UNSUPPORTED:"):
+            reason = answer.removeprefix("UNSUPPORTED:").strip()[:300]
+            return self.empty(plan, f"A rule cannot check this request: {reason}")
+        if answer.startswith("```"):
+            answer = answer.partition("\n")[2].removesuffix("```")
+        try:
+            proposal = parse_proposal(answer, scope)
+            for rule in proposal.rules:
+                if rule.source.lower() != server.name.lower():
+                    raise RuleEditError(
+                        f'The rule must use this server, "{server.name}".'
+                    )
+            edit = assemble(current, scope, proposal)
+            for (_, tool), conditions in edit.added.items():
+                check_amount_omissions(server, tool, conditions)
+            before = [self._suggested(plan, r, r.ticked) for r in plan.draft]
+            ticks = {(r.tool, r.expression, r.action): r.ticked for r in before}
+            candidates = [
+                self._suggested(
+                    plan,
+                    DraftRule(
+                        tool=tool.name,
+                        expression=c.expression,
+                        action=cast(Action, c.action),
+                        description=c.description,
+                    ),
+                    ticked=ticks.get(
+                        (
+                            tool.name,
+                            None if c.expression == "true" else c.expression,
+                            str(c.action),
+                        ),
+                        True,
+                    ),
+                )
+                for tool in edit.document.tools or []
+                for c in tool.conditions or []
+            ]
+            examples = _catalog_examples(server)
+            examples.sort(key=lambda e: not concerns_example(scope, e.tool, e.args))
+            result = self._finish(
+                plan,
+                candidates,
+                examples,
+                origin="revision",
+                origin_line=(
+                    f"Revised by {plan.model_name} from your words; "
+                    "checked against example calls"
+                ),
+                require_examples=False,
+            )
+            if result.dropped:
+                raise RuleEditError(result.dropped[0].rstrip(".") + ".")
+            for example, check in zip(examples, result.checks, strict=True):
+                actual = outcome(check.matches)
+                if concerns_example(scope, example.tool, example.args):
+                    expected = proposal.expected.get(check.label)
+                    if expected and actual != expected:
+                        raise RuleEditError(
+                            f'The example "{check.label}" {OUTCOME_WORDS[actual]}. '
+                            f"The proposal expected that it {OUTCOME_WORDS[expected]}."
+                        )
+                else:
+                    previous = outcome(_matches(example, before, plan.existing))
+                    if actual != previous:
+                        raise RuleEditError(
+                            f'The example "{check.label}" currently {OUTCOME_WORDS[previous]}. '
+                            f"This change would alter that outcome."
+                        )
+            if not result.rules:
+                result.message = "This change would remove every starter rule."
+            return result
+        except RuleEditError as exc:
+            return self.empty(plan, f"That change could not be made. {exc}")
 
     def _finish(
         self,
@@ -927,13 +1088,9 @@ class RuleSuggestionService:
 
 def _catalog_examples(server: Optional[InventoryServer]) -> List[ExampleCall]:
     """The catalog's example calls under the tool names agents see."""
-    if server is None or server.catalog is None:
-        return []
-    by_upstream = {t.upstream_name: n for n, t in server.tools.items()}
     return [
-        ExampleCall(label=e.label, tool=by_upstream[e.tool], args=dict(e.args))
-        for e in server.catalog.examples
-        if e.tool in by_upstream
+        ExampleCall(label=e.label, tool=e.tool, args=dict(e.args))
+        for e in (server.examples() if server is not None else [])
     ]
 
 
@@ -1016,7 +1173,7 @@ def save_rules(
     for rule in rules:
         problem = rule_problem(rule, server, scoped)
         if problem:
-            raise ValueError(f"A rule was not saved: {problem}.")
+            raise ValueError(f"A rule was not saved: {problem.rstrip('.')}.")
 
     workflow = None
     if approval_workflow_id:

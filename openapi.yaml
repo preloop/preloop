@@ -62642,7 +62642,7 @@ components:
           - type: string
           - type: 'null'
           title: Message
-          description: Why there is nothing (new) to show
+          description: Why a suggestion or revision is unavailable
         dropped:
           items:
             type: string

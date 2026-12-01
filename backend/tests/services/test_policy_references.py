@@ -23,6 +23,7 @@ from preloop.services.mcp_catalog import (
 )
 from preloop.services.policy.schema import PolicyDocument
 from preloop.services.policy_generation import (
+    PolicyGenerationError,
     PolicyGenerationService,
     PolicyNotExpressibleError,
     PolicyReferenceError,
@@ -363,11 +364,33 @@ class TestGenerateWithFakeModel:
 # ---------------------------------------------------------------------------
 
 AMOUNT_RULE_YAML = REFUND_RULE_YAML.replace(
-    REFUND_CONDITION, REFUND_CONDITION + " && args.parameters.amount > 5000"
+    REFUND_CONDITION,
+    REFUND_CONDITION + " && (!has(args.parameters) || !has(args.parameters.amount) "
+    "|| args.parameters.amount > 5000)",
 )
 
 
 class TestAmounts:
+    def test_whole_document_checks_only_new_thresholds(self) -> None:
+        unguarded = REFUND_RULE_YAML.replace(
+            REFUND_CONDITION, REFUND_CONDITION + " && args.parameters.amount > 5000"
+        )
+        draft = {
+            "version": "1.0",
+            "metadata": {"name": "Example"},
+            **yaml.safe_load(unguarded),
+        }
+        current = PolicyDocument.model_validate(draft)
+        check = PolicyGenerationService.reference_checker(stripe_inventory(), current)
+        condition = draft["tools"][0]["conditions"][0]
+        condition["description"] = "Review large refunds"
+        condition["condition_type"] = "cel"
+        check(yaml.safe_dump(draft))
+
+        condition["expression"] = condition["expression"].replace("5000", "6000")
+        with pytest.raises(PolicyGenerationError, match="full refund"):
+            check(yaml.safe_dump(draft))
+
     def test_prompt_says_amounts_are_in_minor_units(self) -> None:
         block = render_inventory_block(stripe_inventory())
         assert "`args.parameters.amount` is in the smallest currency unit" in block
@@ -391,7 +414,8 @@ class TestAmounts:
         [change] = result["changes"]
         assert change["sentences"] == [
             "When any agent calls Stripe stripe_api_write for a refund when the "
-            "amount is over 50.00 in the payment's currency (5000 cents): ask for approval using "
+            "amount is over 50.00 in the payment's currency (5000 cents) or "
+            "when no amount is provided: ask for approval using "
             "Default Approval Workflow."
         ]
 

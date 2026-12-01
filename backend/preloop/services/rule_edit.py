@@ -21,6 +21,7 @@ the account's tool rules and not others. This module decides which, in code:
 
 from __future__ import annotations
 
+import copy
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -30,7 +31,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import yaml
 
-from preloop.services.mcp_catalog import CatalogAmount, CatalogExample, CatalogHint
+from preloop.services.mcp_catalog import CatalogAmount, CatalogHint
 from preloop.services.policy.schema import (
     ConditionAction,
     PolicyDocument,
@@ -42,6 +43,7 @@ from preloop.services.policy_references import (
     InventoryServer,
     ToolInventory,
     describe_rule,
+    split_guarded_amount,
 )
 
 #: ``args.x in [...]`` or ``args.x == value`` inside a condition.
@@ -275,8 +277,8 @@ def parse_proposal(text: str, scope: EditScope) -> Proposal:
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise RuleEditError(f"The answer is not YAML: {exc}") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("rules", []), list):
+        raise RuleEditError("The answer is not valid YAML.") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
         raise RuleEditError("The answer must be a mapping with a `rules` list.")
     default_source = scope.server.name if scope.server else "mcp"
     rules: List[ProposedRule] = []
@@ -326,7 +328,8 @@ def _action(condition: ToolCondition) -> str:
     return str(getattr(condition.action, "value", condition.action))
 
 
-def _same_rule(a: ToolCondition, b: ToolCondition) -> bool:
+def same_rule(a: ToolCondition, b: ToolCondition) -> bool:
+    """Compare the expression and action independently of rule metadata."""
     return " ".join(a.expression.split()) == " ".join(b.expression.split()) and (
         _action(a) == _action(b)
     )
@@ -437,20 +440,20 @@ def assemble(
         for rule in rules:
             clash = next((k for k in kept if _same_test(k, rule.condition)), None)
             if clash is not None:
-                if not _same_rule(clash, rule.condition):
+                if not same_rule(clash, rule.condition):
                     result.repairs.append(
                         f"Kept the rule on {key[1]} for `{clash.expression}` "
                         "unchanged: the request is not about it."
                     )
                 continue
-            if any(_same_rule(n, rule.condition) for n in new):
+            if any(same_rule(n, rule.condition) for n in new):
                 continue
             # A concerned rule the answer repeats stays exactly as it was.
             original = next(
                 (
                     c
                     for i, c in enumerate(old)
-                    if i in concerned and _same_rule(c, rule.condition)
+                    if i in concerned and same_rule(c, rule.condition)
                 ),
                 None,
             )
@@ -484,10 +487,10 @@ def assemble(
             for condition in new:
                 _insert_new(final, condition)
         result.removed[key] = [
-            c for c in removed if not any(_same_rule(c, n) for n in new)
+            c for c in removed if not any(same_rule(c, n) for n in new)
         ]
         result.added[key] = [
-            n for n in new if not any(_same_rule(n, c) for c in removed)
+            n for n in new if not any(same_rule(n, c) for c in removed)
         ]
         if tool is None:
             if not new:
@@ -545,10 +548,10 @@ def check_unrelated_kept(
         # rule that is stricter than it.
         after_rules = list(new_tool.conditions or [])
         for index, c in enumerate(after_rules):
-            if any(_same_rule(c, w) for w in wanted):
+            if any(same_rule(c, w) for w in wanted):
                 continue
             for later in after_rules[index + 1 :]:
-                if any(_same_rule(later, w) for w in wanted) and (
+                if any(same_rule(later, w) for w in wanted) and (
                     _STRICTNESS[_action(later)] > _STRICTNESS[_action(c)]
                 ):
                     raise RuleEditError(
@@ -558,7 +561,7 @@ def check_unrelated_kept(
         position = 0
         remaining = list(new_tool.conditions or [])
         for condition in wanted:
-            while position < len(remaining) and not _same_rule(
+            while position < len(remaining) and not same_rule(
                 remaining[position], condition
             ):
                 position += 1
@@ -660,16 +663,63 @@ class ExampleCheck:
         }
 
 
-def examples_for(scope: EditScope) -> List[CatalogExample]:
-    """Example calls of the scope's server whose tool the account has."""
-    if scope.server is None or scope.server.catalog is None:
-        return []
-    by_upstream = {t.upstream_name: name for name, t in scope.server.tools.items()}
-    return [
-        example.model_copy(update={"tool": by_upstream[example.tool]})
-        for example in scope.server.catalog.examples
-        if example.tool in by_upstream
-    ]
+def check_amount_omissions(
+    server: InventoryServer, tool: str, conditions: Sequence[ToolCondition]
+) -> None:
+    """Require a generated lower bound to cover a qualifying full-amount call.
+
+    The catalog identifies operations where omission means the full amount.
+    Test each such call with a value that satisfies the comparison and again
+    with the amount omitted. An evaluation error is not an explicit match.
+    """
+    from preloop.services.policy.loader import _detect_condition_type
+    from preloop.services.policy_evaluator import _evaluate_rule_condition
+
+    if server.catalog is None:
+        return
+    for amount in server.amounts_for(tool):
+        examples = [
+            e for e in server.catalog.examples if e.label in amount.omission_examples
+        ]
+        if not examples:
+            continue
+        comparison = re.compile(
+            rf"\bargs\.{re.escape(amount.argument)}\s*(?:>=|>)\s*(-?\d+(?:\.\d+)?)\b"
+        )
+        for condition in conditions:
+            expression = condition.expression
+            comparisons = comparison.findall(expression)
+            if _action(condition) == "allow" or not comparisons:
+                continue
+            kind = _detect_condition_type(expression)
+            for example in examples:
+                for literal in comparisons:
+                    value = float(literal) if "." in literal else int(literal)
+                    priced = copy.deepcopy(example.args)
+                    target = priced
+                    *parents, field = amount.argument.split(".")
+                    for parent in parents:
+                        target = target.setdefault(parent, {})
+                    target[field] = value + 1
+                    try:
+                        covered = _evaluate_rule_condition(expression, kind, priced, {})
+                    except ValueError:
+                        continue
+                    if not covered:
+                        continue
+                    try:
+                        full = _evaluate_rule_condition(
+                            expression, kind, example.args, {}
+                        )
+                    except ValueError:
+                        full = False
+                    if not full:
+                        raise RuleEditError(
+                            f'The amount check missed "{example.label}". '
+                            f"Cover it when {amount.argument} is absent, by checking "
+                            "for a missing amount within the same operation filter."
+                        )
+                    break
 
 
 def _touches(conditions: Sequence[ToolCondition], args: Dict[str, Any]) -> bool:
@@ -691,6 +741,21 @@ def _touches(conditions: Sequence[ToolCondition], args: Dict[str, Any]) -> bool:
     return False
 
 
+def concerns_example(scope: EditScope, tool: str, args: Dict[str, Any]) -> bool:
+    """True for an example on an editable tool whose intent the user named."""
+    source = scope.server.name.lower() if scope.server else "mcp"
+    return (source, tool) in scope.tools and (
+        scope.broad
+        or _touches(
+            [
+                ToolCondition(expression=h.condition(), action=ConditionAction.DENY)
+                for h in scope.hints
+            ],
+            args,
+        )
+    )
+
+
 def run_examples(
     current: PolicyDocument,
     proposed: PolicyDocument,
@@ -710,18 +775,12 @@ def run_examples(
     """
     checks: List[ExampleCheck] = []
     source = scope.server.name.lower() if scope.server else "mcp"
-    for example in examples_for(scope):
+    for example in scope.server.examples() if scope.server else []:
         key = (source, example.tool)
         before = _decide(current, key, example.args)
         after = _decide(proposed, key, example.args)
         default = before
-        about_request = scope.broad or _touches(
-            [
-                ToolCondition(expression=h.condition(), action=ConditionAction.DENY)
-                for h in scope.hints
-            ],
-            example.args,
-        )
+        about_request = concerns_example(scope, example.tool, example.args)
         if (
             edit is not None
             and about_request
@@ -760,6 +819,13 @@ def _amount_part(
     expression: str, amounts: Sequence[CatalogAmount]
 ) -> Tuple[List[str], Optional[Tuple[str, float, CatalogAmount]]]:
     """Split a condition into its other parts and one money comparison."""
+    for amount in amounts:
+        guarded = split_guarded_amount(expression, amount)
+        if guarded is not None:
+            prefix, comparison = guarded
+            match = _AMOUNT_RE.fullmatch(comparison)
+            assert match is not None
+            return _parts(prefix) if prefix else [], (match[2], float(match[3]), amount)
     others: List[str] = []
     found = None
     for part in _parts(expression):
@@ -912,7 +978,7 @@ def describe_edit(result: EditResult, inventory: ToolInventory) -> List[Dict[str
                 "approval_workflow": workflow
                 if _action(c) == "require_approval"
                 else None,
-                "new": any(_same_rule(c, a) for a in added),
+                "new": any(same_rule(c, a) for a in added),
                 "summary": sentence(c),
             }
             for c in (tool.conditions or [] if tool else [])
@@ -994,7 +1060,7 @@ def render_scope_block(
             if index not in concerned:
                 lines.append(f"- tool {key[1]}: {_rule_line(condition)}")
     lines.append("--- END OTHER RULES ---")
-    examples = examples_for(scope)
+    examples = scope.server.examples() if scope.server else []
     if examples:
         lines.append("\n--- EXAMPLE CALLS ---")
         for example in examples:
@@ -1028,13 +1094,14 @@ expected:
 - `rules` is the complete replacement for the RULES THIS REQUEST CONCERNS:
   repeat a concerned rule unchanged when it should stay, leave it out when
   the request removes it, edit it when the request narrows or widens it
-  (for example add `&& args.parameters.amount > 5000` to narrow refunds to
-  those over 50). Do NOT repeat OTHER RULES; they are kept as they are.
+  (for example keep the refund operation filter and add the amount test
+  from the catalog). Do NOT repeat OTHER RULES; they are kept as they are.
 - When nothing should change, output the concerned rules unchanged.
 - Calls no rule matches run without approval, so "smaller ones are fine"
   needs no rule of its own.
 - Only use tools and `args.` paths listed under MCP TOOLS THIS ACCOUNT HAS.
-  When a "Known intent" line matches, use its condition exactly.
+  When a "Known intent" line matches, use its condition as the operation
+  filter and combine it with any requested amount or other tests using `&&`.
 - Conditions use CEL: `args.x in ['A', 'B']`, `&&`, `||`, `>`, `==`.
 - `expected` says, for each example call this request decides, what should
   happen to it under the edited rules. Leave out example calls the request

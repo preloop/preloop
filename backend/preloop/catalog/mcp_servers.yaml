@@ -34,7 +34,8 @@
 #
 # Amount fields (`amounts`): an argument holding money in the smallest
 # currency unit. `minor_units` is how many make one main unit (100 for
-# cents); `units_label` names them in sentences.
+# cents); `units_label` names them in sentences. `omission_examples` lists
+# example calls where an absent amount means the full amount.
 
 servers:
   - id: stripe
@@ -74,6 +75,7 @@ servers:
         argument: parameters.amount
         minor_units: 100
         units_label: cents
+        omission_examples: [refund with no amount (full refund)]
     examples:
       # Calls the rule author evaluates every proposal against, so the
       # preview can show what the rules would do with them.
@@ -86,11 +88,16 @@ servers:
       - label: an $80.00 refund
         tool: stripe_api_write
         args: {stripe_api_operation_id: PostRefunds, livemode: false, parameters: {amount: 8000}}
+      - label: refund with no amount (full refund)
+        tool: stripe_api_write
+        args: {stripe_api_operation_id: PostRefunds, livemode: false, parameters: {charge: ch_example}}
       - label: a live-mode write
         tool: stripe_api_write
+        requires_arguments: [livemode]
         args: {stripe_api_operation_id: PostCustomers, livemode: true, parameters: {email: jane@example.com}}
       - label: a $5.00 live-mode refund
         tool: stripe_api_write
+        requires_arguments: [livemode]
         args: {stripe_api_operation_id: PostRefunds, livemode: true, parameters: {amount: 500}}
       - label: a $100.00 payout
         tool: stripe_api_write

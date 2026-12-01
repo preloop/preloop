@@ -424,6 +424,11 @@ export class ServerRuleSuggestions extends LitElement {
             `
           )}
         </ul>
+        ${
+          data.origin === 'catalog' && data.message
+            ? html`<p class="note">${data.message}</p>`
+            : nothing
+        }
         <ul class="covers" data-testid="suggestions-covers">
           ${data.reads_line ? html`<li>${data.reads_line}</li>` : nothing}
           <li>${data.otherwise_line}</li>
@@ -458,6 +463,7 @@ export class ServerRuleSuggestions extends LitElement {
               this._revisionNote
                 ? html`<span
                     class="note"
+                    role="status"
                     data-testid="suggestions-revision-note"
                     >${this._revisionNote}</span
                   >`
