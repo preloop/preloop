@@ -27805,6 +27805,52 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/chat/connections/{connection_id}/approval-notifications:
+    put:
+      tags:
+      - Chat
+      summary: Set Approval Notifications
+      description: Update a member's preference or issue their private pairing instruction.
+      operationId: set_approval_notifications_api_v1_chat_connections__connection_id__approval_notifications_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalPreference'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Set Approval Notifications Api V1 Chat Connections  Connection
+                  Id  Approval Notifications Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/chat/connections/{connection_id}/identity:
     delete:
       tags:
@@ -35621,6 +35667,16 @@ components:
       - id
       title: ApprovalFlowExecutionSummary
       description: The flow run the gated call belonged to.
+    ApprovalPreference:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+      type: object
+      required:
+      - enabled
+      title: ApprovalPreference
+      description: The member's private approval delivery choice.
     ApprovalReadiness:
       properties:
         enforced:

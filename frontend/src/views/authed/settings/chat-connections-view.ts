@@ -24,6 +24,7 @@ import {
   confirmSlackLink,
   testSlackDelivery,
   listChatConnections,
+  linkCommand,
   listChatDeliveries,
   setChatConnectionEnabled,
   setChatDefaultFlow,
@@ -319,9 +320,7 @@ export class ChatConnectionsView extends LitElement {
       .href;
     const code =
       this.linkCode?.connectionId === connection.id ? this.linkCode : null;
-    const linkingCommand = code
-      ? `${connection.provider === 'mattermost' ? (connection.transport === 'direct_message' ? 'link' : '/preloop /link') : connection.provider === 'discord' ? '/preloop message:/link' : 'link'} ${code.code}`
-      : '';
+    const linkingCommand = code ? linkCommand(connection, code) : '';
     return html`<article aria-label=${connection.name}>
       <div class="heading">
         <h2>${connection.name}</h2>

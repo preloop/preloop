@@ -403,6 +403,7 @@ async def test_send_and_token_payloads() -> None:
             },
         )
 
+    receipt: dict[str, str] = {}
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handle), trust_env=False
     ) as client:
@@ -414,10 +415,12 @@ async def test_send_and_token_payloads() -> None:
                 delivery_id="job",
                 client=client,
                 service_url=SERVICE,
+                receipt=receipt,
             )
             == "sent-1"
         )
         assert await auth.bot_token(CONFIG, client) == "synthetic-access"
+    assert receipt == {"service_url": SERVICE, "conversation_id": "a:conversation/one"}
     assert len(requests) == 3
     assert (
         str(requests[0].url)

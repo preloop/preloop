@@ -61,6 +61,45 @@ channel’s **About** tab. **Test approval** posts a sample using the account’
 default human approval workflow. Its voters, quorum, expiry and audit work
 normally. No agent or tool is waiting on the answer.
 
+## Personal approval notifications
+
+Open **Settings → Notifications** and turn on the connection you want under
+**Channels**. Each enabled account connection has a switch. If you have not
+paired this identity yet, follow the private linking instruction beside the
+switch, then select **Check link status**. Members paired before the preference
+was introduced keep their previous private delivery.
+
+Your bot sends a private message for requests you can decide, including the
+default workflow. **Quiet duplicate alerts** gives mobile push a one-minute
+head start when push is available. If you vote, the request closes, or you turn
+the switch off before delivery, the personal reminder is skipped. Turning it
+off keeps your chat pairing. A workflow can still explicitly send to its
+selected Slack channel or DM destination.
+
+### Slack
+
+Use **Approve** or **Decline** in the DM. Slack shows a reason dialog for a
+decline and updates the message with quorum progress and the final outcome.
+
+### Mattermost
+
+Follow the command in the private bot message. With the direct-message
+connection, send `approve REQUEST_ID` or `deny REQUEST_ID`. A slash-command
+installation uses `/preloop /approve REQUEST_ID` or `/preloop /deny REQUEST_ID`.
+The original DM updates when the request closes or expires.
+
+### Discord
+
+The bot sends a DM. Use the registered `/preloop` command with the message
+`/approve REQUEST_ID` or `/deny REQUEST_ID`. The bot edits its original DM
+with the final status.
+
+### Microsoft Teams
+
+Open the Preloop app in personal chat and send `approve REQUEST_ID` or
+`deny REQUEST_ID` as shown in the message. The bot updates the original
+activity when the request closes or expires.
+
 ## Decide an approval
 
 Open **Tools → Workflows**, create or edit a human approval workflow and select

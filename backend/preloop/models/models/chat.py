@@ -51,6 +51,9 @@ class ChatConnection(Base):
 
 class ChatIdentity(Base):
     __tablename__ = "chat_identity"
+    approval_notifications: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
     __table_args__ = (
         UniqueConstraint("connection_id", "external_user_id"),
         UniqueConstraint("connection_id", "user_id"),
@@ -70,6 +73,9 @@ class ChatIdentity(Base):
 
 class ChatLinkCode(Base):
     __tablename__ = "chat_link_code"
+    approval_notifications: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
     account_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE")
     )

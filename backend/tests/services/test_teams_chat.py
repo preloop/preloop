@@ -429,6 +429,9 @@ async def test_proactive_approval(
     from sqlalchemy.orm import sessionmaker
 
     f = teams_db
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+    )
     crud_chat.remember_delivery_state(
         f.db,
         f.connection.id,
