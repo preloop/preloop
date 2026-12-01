@@ -2,7 +2,7 @@
 
 from preloop.schemas.resource_share import SharedResourceRead
 
-import asyncio
+import concurrent.futures
 import logging
 import os
 import secrets
@@ -524,7 +524,7 @@ class SaveSuggestedRulesResponse(BaseModel):
     summary="Suggested rules for a server, checked before they are shown",
 )
 @require_permission("view_tools")
-async def suggest_mcp_server_rules(
+def suggest_mcp_server_rules(
     server_id: UUID,
     request: RuleSuggestionsRequest,
     current_user: User = Depends(get_current_active_user),
@@ -553,36 +553,42 @@ async def suggest_mcp_server_rules(
         HTTPException: 404 for an unknown server.
     """
     account_id = str(current_user.account_id)
-    server = await run_db_off_loop(
-        lambda: crud_mcp_server.get(db, id=server_id, account_id=account_id)
-    )
+    # Sync route: FastAPI runs it in a worker thread, so neither the session
+    # nor the model call sits on the event loop.
+    server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
     if not server:
         raise HTTPException(status_code=404, detail="MCP server not found")
     service = RuleSuggestionService(db, account_id)
-    plan = await run_db_off_loop(
-        lambda: service.plan(
-            server, draft=request.draft, instruction=request.instruction
-        )
+    plan = service.plan(
+        server,
+        draft=request.draft,
+        instruction=request.instruction,
+        wait_seconds=request.wait_seconds,
     )
     if plan.server is None or not plan.server.tools:
         return service.empty(plan, None)
     if plan.catalog is not None and plan.instruction is None:
-        return await run_db_off_loop(lambda: service.curated(plan))
+        return service.curated(plan)
     if plan.model is None:
         return service.empty(plan, NO_SUGGESTIONS)
+    # The model call carries its own timeout (``wait_seconds``); the future's
+    # deadline is only the outer guard, and the worker is not waited for.
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        answer = await asyncio.wait_for(
-            asyncio.to_thread(service.ask_model, plan), request.wait_seconds
+        answer = executor.submit(service.ask_model, plan).result(
+            timeout=request.wait_seconds
         )
         result = service.from_model(plan, answer, revision=plan.instruction is not None)
-    except (asyncio.TimeoutError, SuggestionError) as exc:
-        logger.info("No rule suggestions for a server: %s", type(exc).__name__)
+    except (concurrent.futures.TimeoutError, SuggestionError) as exc:
+        logger.info("No rule suggestions for a server: %s: %s", type(exc).__name__, exc)
         return service.empty(
             plan,
             "That change could not be made. Try saying it another way."
             if plan.instruction
             else NO_SUGGESTIONS,
         )
+    finally:
+        executor.shutdown(wait=False)
     if plan.instruction and not result.rules and plan.draft:
         result.message = (
             "No rule in the change passed the checks, so nothing was kept. "

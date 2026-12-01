@@ -20,6 +20,7 @@ whole set through the model and the same checks.
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 import uuid
@@ -43,6 +44,7 @@ from preloop.services.policy_references import (
     InventoryServer,
     ToolInventory,
     build_tool_inventory,
+    condition_arguments,
     describe_rule,
     find_reference_problems,
     render_inventory_block,
@@ -62,6 +64,10 @@ _READ_RE = re.compile(
     re.IGNORECASE,
 )
 
+OTHERWISE_WITH_EXISTING = (
+    "Everything else: as your existing rules say; calls no rule covers run "
+    "without approval."
+)
 NO_SUGGESTIONS = "No suggestions. You can describe a rule at any time."
 OTHERWISE_LINE = (
     "Everything else: allowed. Calls no rule above covers run without approval."
@@ -218,12 +224,50 @@ def type_problem(expression: Optional[str], schema: Dict[str, Any]) -> Optional[
         celpy.Environment().compile(text)
     except Exception as exc:
         return f"the condition does not parse ({type(exc).__name__})"
+    from preloop.services.policy_evaluator import _evaluate_cel_condition
+
     sample = _sample(schema)
-    try:
-        _evaluates(text, sample if isinstance(sample, dict) else {})
-    except Exception:
-        return "the condition does not fit the tool's argument types"
-    return None
+    base = sample if isinstance(sample, dict) else {}
+    # A path below a free-form object (``parameters.amount`` when
+    # ``parameters`` lists no properties) is valid; the schema says nothing
+    # about its type, so it passes when any plain value type fits.
+    free = [
+        path.split(".")
+        for path in condition_arguments(text)
+        if not _has_path(base, path.split("."))
+    ]
+    for value in [None] if not free else [1, "x", False]:
+        args = copy.deepcopy(base)
+        for parts in free:
+            _put(args, parts, value)
+        try:
+            # CEL, not the simple evaluator: the simple one answers False
+            # where CEL reports a type mismatch (``livemode > 5``).
+            _evaluate_cel_condition(text, args, {})
+            return None
+        except Exception:
+            continue
+    return "the condition does not fit the tool's argument types"
+
+
+def _has_path(args: Dict[str, Any], parts: Sequence[str]) -> bool:
+    node: Any = args
+    for part in parts:
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return True
+
+
+def _put(args: Dict[str, Any], parts: Sequence[str], value: Any) -> None:
+    node = args
+    for part in parts[:-1]:
+        child = node.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            node[part] = child
+        node = child
+    node.setdefault(parts[-1], value)
 
 
 def rule_problem(
@@ -585,8 +629,13 @@ class RuleSuggestionService:
         *,
         draft: Optional[Sequence[DraftRule]] = None,
         instruction: Optional[str] = None,
+        wait_seconds: float = 8.0,
     ) -> SuggestionPlan:
-        """Read the server's tools, current rules, workflow and model."""
+        """Read the server's tools, current rules, workflow and model.
+
+        The model call is bounded by ``wait_seconds`` itself, so it does not
+        keep running after the caller has given up on it.
+        """
         from preloop.models.crud import crud_approval_workflow
         from preloop.services.policy import export_current_policy
 
@@ -617,6 +666,7 @@ class RuleSuggestionService:
             call_kwargs = self._call_kwargs(
                 model, server, inventory, draft, instruction
             )
+            call_kwargs["timeout"] = wait_seconds
         return SuggestionPlan(
             server_id=str(server_row.id),
             server=server,
@@ -695,7 +745,6 @@ class RuleSuggestionService:
         """
         import litellm
 
-        from preloop.services.aux_model_retry import call_with_aux_retry
         from preloop.services.model_credentials import (
             check_reasoning_model_empty_content,
         )
@@ -704,15 +753,12 @@ class RuleSuggestionService:
             raise SuggestionError("No AI model is configured.")
         kwargs = plan.call_kwargs
         try:
-            response = call_with_aux_retry(
-                lambda: litellm.completion(**kwargs),
-                operation_name="rule_suggestions",
-                provider=plan.provider,
-            )
+            # One call, no retry: the add flow waits a few seconds at most.
+            response = litellm.completion(**kwargs)
             check_reasoning_model_empty_content(response)
         except Exception as exc:
             raise SuggestionError(
-                f"The model call failed: {type(exc).__name__}"
+                f"The model call failed: {type(exc).__name__}: {exc}"
             ) from exc
         return response.choices[0].message.content or ""
 
@@ -870,7 +916,10 @@ class RuleSuggestionService:
             origin_line=origin_line,
             rules=kept,
             checks=checks,
-            reads_line=_reads_line(plan.server, kept),
+            reads_line=_reads_line(plan.server, kept, plan.existing),
+            otherwise_line=OTHERWISE_WITH_EXISTING
+            if any(plan.existing.values())
+            else OTHERWISE_LINE,
             workflow=plan.workflow,
             dropped=dropped,
         )
@@ -889,10 +938,19 @@ def _catalog_examples(server: Optional[InventoryServer]) -> List[ExampleCall]:
 
 
 def _reads_line(
-    server: InventoryServer, rules: Sequence[SuggestedRule]
+    server: InventoryServer,
+    rules: Sequence[SuggestedRule],
+    existing: Dict[str, List[ToolCondition]],
 ) -> Optional[str]:
-    """``Reads run without approval: a, b and 2 more``, when that holds."""
-    gated = {r.tool for r in rules if r.action != "allow"}
+    """``Reads run without approval: a, b and 2 more``, when that holds.
+
+    A read tool that a suggested or an existing rule can stop is left out.
+    """
+    gated = {r.tool for r in rules if r.action != "allow"} | {
+        tool
+        for tool, conditions in existing.items()
+        if any(str(getattr(c.action, "value", c.action)) != "allow" for c in conditions)
+    }
     reads = [
         name
         for name, tool in server.tools.items()

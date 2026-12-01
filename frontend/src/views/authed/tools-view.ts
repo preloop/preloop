@@ -24,7 +24,6 @@ import {
   updateAccessRule,
   deleteAccessRule,
   fetchWithAuth,
-  generatePolicy,
   getAccountGovernanceDefaults,
   updateAccountGovernanceDefaults,
   getAccountAgent,

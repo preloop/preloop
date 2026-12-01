@@ -10741,16 +10741,6 @@ export interface CatalogServer {
   amounts?: import('./utils/rule-words').RuleAmount[] | null;
 }
 
-export interface StarterRuleResult {
-  id: string;
-  label: string;
-  tool: string;
-  action: string;
-  condition?: string | null;
-  status: 'created' | 'exists' | 'missing_tool';
-  summary: string;
-}
-
 export async function getMcpServerCatalog(): Promise<CatalogServer[]> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/mcp-servers/catalog'
@@ -10769,27 +10759,6 @@ export async function getMcpServerCatalogEntry(
   );
   if (!response.ok) return null;
   return response.json();
-}
-
-export async function applyStarterRules(
-  serverId: string,
-  ruleIds: string[]
-): Promise<StarterRuleResult[]> {
-  const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/starter-rules`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rule_ids: ruleIds }),
-    }
-  );
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'The starter rules could not be saved.')
-    );
-  }
-  return (await response.json()).results;
 }
 
 export type RuleAction = 'allow' | 'require_approval' | 'deny';

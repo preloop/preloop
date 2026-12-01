@@ -465,3 +465,50 @@ def test_saving_rejects_a_rule_that_fails_the_checks(
     )
     assert response.status_code == 400
     assert "reason" in response.json()["detail"]
+
+
+def test_condition_on_a_free_form_object_key_is_kept(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """``parameters`` is a free-form object: ``parameters.amount`` is valid."""
+    server = _server(
+        db_session,
+        test_user,
+        name="payments",
+        url="https://payments.example.com/mcp",
+        tools=STRIPE_TOOLS,
+    )
+    rule = {
+        "tool": "stripe_api_write",
+        "expression": "args.parameters.amount > 5000",
+        "action": "require_approval",
+    }
+    response = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={"rules": [rule]},
+    )
+    assert response.status_code == 200, response.text
+    # A genuine type error on a typed argument is still refused.
+    bad = {**rule, "expression": "args.stripe_context > 5"}
+    response = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={"rules": [bad]},
+    )
+    assert response.status_code == 400
+
+
+def test_coverage_lines_count_the_rules_the_server_already_has(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    saved = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={
+            "rules": [{"tool": "list_invoices", "expression": None, "action": "deny"}]
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    with patch(ASK, return_value=GOOD_REFUND_RULE.split("  - label: a read")[0]):
+        body = _suggest(client, server)
+    assert body["reads_line"] is None
+    assert "existing rules" in body["otherwise_line"]

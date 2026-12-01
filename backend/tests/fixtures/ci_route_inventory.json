@@ -547,6 +547,8 @@
   "POST /api/v1/mcp-servers": "deny",
   "POST /api/v1/mcp-servers/{server_id}/oauth/authorize-token": "deny",
   "POST /api/v1/mcp-servers/{server_id}/oauth/disconnect": "deny",
+  "POST /api/v1/mcp-servers/{server_id}/rule-suggestions": "deny",
+  "POST /api/v1/mcp-servers/{server_id}/rule-suggestions/save": "deny",
   "POST /api/v1/mcp-servers/{server_id}/scan": "deny",
   "POST /api/v1/mcp-servers/{server_id}/starter-rules": "deny",
   "POST /api/v1/notification-preferences/me/register-device": "deny",
