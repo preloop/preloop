@@ -2,11 +2,127 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
 from preloop.api.endpoints.anthropic_gateway import get_anthropic_gateway_auth_context
-from preloop.models.crud import crud_account, crud_ai_model, crud_api_key
+from preloop.models.crud import (
+    crud_account,
+    crud_ai_model,
+    crud_api_key,
+    crud_managed_agent_ai_model_binding,
+)
+from preloop.models import models
 from preloop.models.models.api_usage import ApiUsage
 from preloop.models.models.runtime_session import RuntimeSession
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+from preloop.services.secret_service import CredentialRefreshError
+from tests.endpoints.test_account_agents import _seed_pauseable_agent
+
+
+@pytest.mark.parametrize("grant", ["valid", "rejected", "access_only"])
+def test_onboarded_claude_renews_expired_subscription(
+    client: TestClient, db_session: Session, test_user: models.User, grant: str
+) -> None:
+    """An API-key-authenticated Claude client never renews its native login."""
+    agent_id, api_key = _seed_pauseable_agent(
+        client, db_session, test_user, source_id="subscription-renewal"
+    )
+    model = crud_ai_model.create_with_account(
+        db=db_session,
+        obj_in={
+            "name": "Subscription model",
+            "provider_name": "anthropic",
+            "model_identifier": "claude-sonnet-4-5",
+            "credential_type": "oauth_anthropic_claude_code",
+            "credential_payload": {
+                "access": "synthetic-expired",
+                "expires": 1,
+                **({"refresh": "synthetic-refresh"} if grant != "access_only" else {}),
+            },
+            "meta_data": {
+                "gateway": {
+                    "enabled": True,
+                    "provider_adapter": "preloop",
+                    "model_alias": "anthropic/claude-sonnet-4-5",
+                },
+            },
+        },
+        account_id=test_user.account_id,
+    )
+    crud_managed_agent_ai_model_binding.replace_for_agent(
+        db_session,
+        account_id=str(test_user.account_id),
+        agent_id=agent_id,
+        bindings=[
+            {
+                "config_key": "primary",
+                "gateway_alias": "anthropic/claude-sonnet-4-5",
+                "ai_model_id": model.id,
+            }
+        ],
+    )
+    upstream = MagicMock()
+    upstream.post.return_value.status_code = 200
+    upstream.post.return_value.json.return_value = {
+        "id": "msg_example",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-5",
+        "content": [{"type": "text", "text": "OK"}],
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+    with (
+        patch(
+            "preloop.services.secret_service.SecretService._refresh_anthropic_claude_code_token",
+            return_value={
+                "access": "synthetic-renewed",
+                "refresh": "synthetic-rotated",
+                "expires": 4102444800000,
+            },
+        ) as refresh,
+        patch(
+            "preloop.services.openai_gateway._anthropic_passthrough_http_client",
+            return_value=upstream,
+        ),
+    ):
+        if grant == "rejected":
+            refresh.side_effect = CredentialRefreshError(
+                "Grant rejected",
+                provider="anthropic",
+                status_code=400,
+                code="invalid_grant",
+            )
+        for _ in range(2):
+            response = client.post(
+                "/anthropic/v1/messages",
+                headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+                json={
+                    "model": "anthropic/claude-sonnet-4-5",
+                    "messages": [{"role": "user", "content": "Hello"}],
+                    "max_tokens": 16,
+                },
+            )
+            if grant == "valid":
+                assert response.status_code == 200, response.json()["error"]["message"]
+                assert response.json()["content"][0]["text"] == "OK"
+            else:
+                assert response.status_code == 401, response.json()["error"]["message"]
+                assert response.headers["x-should-retry"] == "false"
+                message = response.json()["error"]["message"]
+                assert message == (
+                    "Model credentials could not be refreshed. "
+                    "The subscription authorization is no longer valid. "
+                    'Run `preloop agents reconnect "Claude Code"`.'
+                )
+    assert refresh.call_count == (0 if grant == "access_only" else 1)
+    assert upstream.post.call_count == (2 if grant == "valid" else 0)
+    if grant == "valid":
+        assert all(
+            call.kwargs["headers"]["authorization"] == "Bearer synthetic-renewed"
+            for call in upstream.post.call_args_list
+        )
 
 
 def test_messages_endpoint_returns_anthropic_shape(app, client, db_session, test_user):

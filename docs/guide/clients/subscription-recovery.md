@@ -1,27 +1,25 @@
 # Recover a Claude subscription enrollment
 
-If native Claude works but the gateway reports `invalid_grant`, keep the
-existing enrollment and run:
+If the gateway asks you to renew your Claude Code subscription credentials,
+run:
 
 ```sh
-preloop agents reconnect "Claude Code" --from-local
+preloop agents reconnect "Claude Code"
 ```
 
-This command exists in CLI v1.0.2. It updates the credential shared by the
-model families without changing the agent identity or policies. Make one normal
-Claude request afterwards. If a previous onboarding attempt reverted model
-routing, rerun `preloop agents onboard "Claude Code"` after reconnecting.
-
-If native Claude also cannot authenticate, run `claude auth login --claudeai`
-first. Do not repeatedly retry a rejected refresh token. Keep credential files
-private; support only needs the error message.
+This command exists in CLI v1.0.2. It opens Claude sign-in and updates the
+credential shared by the model families while preserving agent identity and
+policies. If you already have a fresh local login, add `--from-local`.
+Make one normal Claude request afterwards. If a previous onboarding attempt
+reverted model routing, rerun `preloop agents onboard "Claude Code"` after
+reconnecting.
 
 Full onboarding with a workstation login requires a current access token.
 If it has expired, open Claude Code once so it renews, then rerun onboarding.
-The gateway receives the access token and expiry. Claude keeps the refresh
-token. Hooks or `preloop agents sync-credentials "Claude Code"` publish
-subsequent access tokens. A separately issued gateway grant supports
-unattended use.
+The gateway receives the access token and expiry. Updated Preloop hooks copy
+newer local logins, request renewal from the gateway before expiry, and install
+rotated bundles in the active local store. A separately issued gateway grant
+supports unattended use.
 
 A server receiving only a reference to a failed shared credential cannot import
 the fresh local login. It rejects that link with the reconnect command. A client

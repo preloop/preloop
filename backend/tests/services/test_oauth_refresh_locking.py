@@ -1,6 +1,8 @@
 """OAuth refresh locks observe committed rotations and own only their savepoint."""
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 from typing import Any
 from uuid import UUID, uuid4
 import json
@@ -36,7 +38,6 @@ def oauth_model(db_engine: Engine, request: pytest.FixtureRequest) -> Iterator[U
                 "credential_payload": {
                     "access": "synthetic-old",
                     "refresh": "synthetic-old",
-                    "refresh_owner": "gateway",
                     "expires": 1,
                 },
             },
@@ -143,27 +144,51 @@ def test_missing_refresh_token_releases_only_owned_lock(
         reader.rollback()
 
 
-def test_expired_local_login_releases_refresh_lock(
-    db_engine: Engine, oauth_model: UUID
+def test_concurrent_requests_refresh_the_same_copy_once(
+    db_engine: Engine, oauth_model: UUID, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Waiting for a native renewal leaves the secret available for sync."""
+    """Two request sessions start from the same expired Claude or Codex copy."""
     service = SecretService()
-    with Session(db_engine) as db:
-        model = db.get(models.AIModel, oauth_model)
-        if model.provider_name != "anthropic":
-            pytest.skip(
-                "Only Claude assigns renewal of a workstation login to its native client"
+    both_loaded = Barrier(2, timeout=5)
+    refreshing = Event()
+    release_provider = Event()
+    calls = []
+
+    def provider_refresh(refresh_token: str) -> dict[str, Any]:
+        calls.append(True)
+        refreshing.set()
+        assert release_provider.wait(timeout=5)
+        return {
+            "access": "synthetic-renewed",
+            "refresh": "synthetic-rotated",
+            "expires": 4102444800000,
+            "account_id": "example-account",
+        }
+
+    def resolve_request() -> None:
+        with Session(db_engine) as db:
+            model = db.get(models.AIModel, oauth_model)
+            assert model is not None and model.credentials_secret is not None
+            db.refresh(model.credentials_secret)
+            both_loaded.wait()
+            result = service.resolve_ai_model_credentials(
+                model, db=db, allow_refresh=True
             )
-        secret = model.credentials_secret
-        secret.encrypted_value = encrypt_value(
-            json.dumps(
-                {"access": "synthetic-old", "refresh": "synthetic-old", "expires": 1}
-            )
-        )
-        db.commit()
-        with pytest.raises(CredentialRefreshError, match="Open Claude Code"):
-            refresh_method(service, model)(model, {"expires": 1}, db=db)
-        assert_secret_unlocked(db_engine, secret.id)
+            assert result is not None and result.value == "synthetic-renewed"
+
+    monkeypatch.setattr(service, "_refresh_openai_codex_token", provider_refresh)
+    monkeypatch.setattr(
+        service, "_refresh_anthropic_claude_code_token", provider_refresh
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(resolve_request) for _ in range(2)]
+        try:
+            assert refreshing.wait(timeout=5)
+        finally:
+            release_provider.set()
+        for request in requests:
+            request.result(timeout=5)
+    assert calls == [True]
 
 
 def test_needed_refresh_keeps_exclusion_until_rotated_bundle_commits(

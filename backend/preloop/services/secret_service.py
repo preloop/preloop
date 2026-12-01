@@ -125,14 +125,14 @@ class CredentialRefreshError(ValueError):
         code = self.code or "unknown"
         return f"{self.provider} refresh failed (status={status}, code={code})"
 
-    def recovery_message(self) -> str:
+    def recovery_message(self, *, access_rejected: bool = False) -> str:
         """Explain provider re-authorization separately from transient failures."""
-        if self.code == "local_renewal_required":
-            return (
-                "Open Claude Code to renew its login, then run "
-                '`preloop agents sync-credentials "Claude Code"`.'
-            )
         prefix = "Model credentials could not be refreshed. "
+        if self.claude_reconnect_required and not access_rejected:
+            return (
+                prefix + "The subscription authorization is no longer valid. "
+                'Run `preloop agents reconnect "Claude Code"`.'
+            )
         if self.code not in TERMINAL_OAUTH_REFRESH_CODES:
             return (
                 prefix
@@ -154,6 +154,14 @@ class CredentialRefreshError(ValueError):
             + f'"{agent}"` first. Otherwise run `{login}`, '
             + f'then `preloop agents reconnect "{agent}" --from-local` '
             + "with an updated Preloop CLI. Your enrollment is preserved."
+        )
+
+    @property
+    def claude_reconnect_required(self) -> bool:
+        """Report whether this Claude subscription needs a replacement grant."""
+        return self.provider == "anthropic" and (
+            self.code in TERMINAL_OAUTH_REFRESH_CODES
+            or self.code == "missing_refresh_token"
         )
 
 
@@ -747,6 +755,7 @@ class SecretService:
         *,
         db: Optional[Session] = None,
         allow_refresh: bool = False,
+        proactive_claude_refresh: bool = False,
     ) -> Optional[ResolvedModelCredentials]:
         """Resolve typed credentials for an AI model."""
         if ai_model.credentials_secret:
@@ -762,6 +771,7 @@ class SecretService:
                     resolved,
                     db=db,
                     allow_refresh=allow_refresh,
+                    proactive_claude_refresh=proactive_claude_refresh,
                 )
             return ResolvedModelCredentials(
                 credential_type="api_key",
@@ -786,6 +796,24 @@ class SecretService:
             secret_reference_id=resolved_credentials.secret_reference_id,
         )
 
+    def restore_claude_sync_refresh_token(
+        self,
+        db: Session,
+        *,
+        secret_ref: SecretReference,
+        payload: Dict[str, Any],
+        refresh_token: str,
+    ) -> None:
+        """Restore the matching local grant under the caller's secret row lock."""
+        value = json.dumps({**payload, "refresh": refresh_token})
+        self._validate_oauth_replacement(secret_ref, value)
+        crud_secret_reference.update(
+            db,
+            db_obj=secret_ref,
+            obj_in={"encrypted_value": encrypt_value(value)},
+            commit=False,
+        )
+
     def _resolve_structured_ai_model_credentials(
         self,
         ai_model: AIModel,
@@ -793,6 +821,7 @@ class SecretService:
         *,
         db: Optional[Session] = None,
         allow_refresh: bool = False,
+        proactive_claude_refresh: bool = False,
     ) -> Optional[ResolvedModelCredentials]:
         try:
             payload = json.loads(resolved_secret.value or "")
@@ -824,7 +853,9 @@ class SecretService:
         if (
             credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
             and allow_refresh
-            and self._anthropic_claude_code_refresh_required(payload)
+            and self._anthropic_claude_code_refresh_required(
+                payload, proactive=proactive_claude_refresh
+            )
         ):
             if db is None:
                 raise CredentialRefreshError(
@@ -835,6 +866,7 @@ class SecretService:
                 ai_model,
                 payload,
                 db=db,
+                proactive=proactive_claude_refresh,
             )
 
         if credential_type == "api_key":
@@ -885,16 +917,19 @@ class SecretService:
             + OPENAI_CODEX_REFRESH_SKEW_MS
         )
 
-    def _anthropic_claude_code_refresh_required(self, payload: Dict[str, Any]) -> bool:
+    def _anthropic_claude_code_refresh_required(
+        self, payload: Dict[str, Any], *, proactive: bool = False
+    ) -> bool:
         expires_raw = payload.get("expires")
         expires_ms = self._coerce_epoch_millis(expires_raw)
         if expires_ms is None:
             return False
-        return (
-            expires_ms
-            <= int(datetime.now(timezone.utc).timestamp() * 1000)
-            + ANTHROPIC_CLAUDE_CODE_REFRESH_SKEW_MS
+        skew = (
+            ANTHROPIC_CLAUDE_CODE_REFRESH_SKEW_MS
+            if proactive or payload.get("refresh_owner") == "gateway"
+            else 0
         )
+        return expires_ms <= int(datetime.now(timezone.utc).timestamp() * 1000) + skew
 
     def _lock_and_reload_oauth_payload(
         self,
@@ -1037,102 +1072,94 @@ class SecretService:
         payload: Dict[str, Any],
         *,
         db: Optional[Session] = None,
+        proactive: bool = False,
     ) -> Dict[str, Any]:
+        secret = ai_model.credentials_secret
         if (
-            db is not None
-            and ai_model.credentials_secret is not None
-            and ai_model.credentials_secret.backend_type == LOCAL_ENCRYPTED_BACKEND
+            db is None
+            or secret is None
+            or secret.backend_type != LOCAL_ENCRYPTED_BACKEND
         ):
-            payload = self._lock_and_reload_oauth_payload(
-                db,
-                ai_model.credentials_secret,
-                refresh_required=lambda current: (
-                    current.get("refresh_owner") == "gateway"
-                    and self._anthropic_claude_code_refresh_required(current)
-                ),
+            raise CredentialRefreshError(
+                "Claude subscription refresh requires a stored credential lock",
+                provider="anthropic",
             )
-            if not self._anthropic_claude_code_refresh_required(payload):
-                return payload
-
-            self._raise_terminal_refresh_error(ai_model.credentials_secret, "anthropic")
-
-        # Native processes may still hold any grant copied from an existing
-        # login, including enrollments made before refresh ownership was recorded.
-        if payload.get("refresh_owner") != "gateway":
-            expiry = self._coerce_epoch_millis(payload.get("expires"))
-            if expiry and expiry <= int(datetime.now(timezone.utc).timestamp() * 1000):
-                raise CredentialRefreshError(
-                    "Open Claude Code to renew its login, then sync credentials",
-                    provider="anthropic",
-                    code="local_renewal_required",
+        payload = self._lock_and_reload_oauth_payload(
+            db,
+            secret,
+            refresh_required=lambda current: (
+                self._anthropic_claude_code_refresh_required(
+                    current, proactive=proactive
                 )
+            ),
+        )
+        if not self._anthropic_claude_code_refresh_required(
+            payload, proactive=proactive
+        ):
             return payload
+        self._raise_terminal_refresh_error(secret, "anthropic")
 
         refresh_token = str(payload.get("refresh") or "").strip()
         if not refresh_token:
+            if payload.get("refresh_owner") != "gateway" and (
+                self._anthropic_claude_code_refresh_required(payload)
+            ):
+                raise CredentialRefreshError(
+                    "Stored subscription has no refresh token",
+                    provider="anthropic",
+                    code="missing_refresh_token",
+                )
             return payload
 
         try:
             refreshed = self._refresh_anthropic_claude_code_token(refresh_token)
         except CredentialRefreshError as exc:
-            if (
-                db is not None
-                and ai_model.credentials_secret is not None
-                and ai_model.credentials_secret.backend_type == LOCAL_ENCRYPTED_BACKEND
-            ):
-                ai_model.credentials_secret.status = "error"
-                ai_model.credentials_secret.meta_data = {
-                    **(
-                        ai_model.credentials_secret.meta_data
-                        if isinstance(ai_model.credentials_secret.meta_data, dict)
-                        else {}
-                    ),
-                    "credential_type": ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
-                    "last_refresh_error": exc.safe_summary(),
-                    "last_refresh_status_code": exc.status_code,
-                    "last_refresh_code": exc.code,
-                    "last_refresh_failed_at": datetime.now(timezone.utc).isoformat(),
-                }
-                db.add(ai_model.credentials_secret)
-                db.commit()
+            crud_secret_reference.update(
+                db,
+                db_obj=secret,
+                obj_in={
+                    "status": "error",
+                    "meta_data": {
+                        **(secret.meta_data or {}),
+                        "credential_type": ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
+                        "last_refresh_error": exc.safe_summary(),
+                        "last_refresh_status_code": exc.status_code,
+                        "last_refresh_code": exc.code,
+                        "last_refresh_failed_at": datetime.now(
+                            timezone.utc
+                        ).isoformat(),
+                    },
+                },
+            )
             raise
 
         next_payload = {
+            **payload,
             "type": ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
-            "refresh_owner": "gateway",
             "access": refreshed["access"],
             "refresh": refreshed["refresh"],
             "expires": refreshed["expires"],
         }
-
-        if (
-            db is not None
-            and ai_model.credentials_secret is not None
-            and ai_model.credentials_secret.backend_type == LOCAL_ENCRYPTED_BACKEND
-        ):
-            self._record_consumed_refresh(
-                ai_model.credentials_secret, refresh_token, refreshed["refresh"]
-            )
-            ai_model.credentials_secret.encrypted_value = encrypt_value(
-                json.dumps(next_payload)
-            )
-            ai_model.credentials_secret.last_verified_at = datetime.now(timezone.utc)
-            ai_model.credentials_secret.meta_data = {
-                **(
-                    ai_model.credentials_secret.meta_data
-                    if isinstance(ai_model.credentials_secret.meta_data, dict)
-                    else {}
-                ),
-                "credential_type": ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
-            }
-            ai_model.credentials_secret.status = "active"
-            self._clear_refresh_failure_metadata(ai_model.credentials_secret)
-            crud_secret_reference.record_subscription_event(
-                db, secret=ai_model.credentials_secret, action="refreshed"
-            )
-            db.add(ai_model.credentials_secret)
-            db.commit()
-            db.refresh(ai_model.credentials_secret)
+        now = datetime.now(timezone.utc)
+        self._record_consumed_refresh(secret, refresh_token, refreshed["refresh"])
+        self._mark_rotated(secret, now)
+        self._clear_refresh_failure_metadata(secret)
+        secret.status = "active"
+        crud_secret_reference.record_subscription_event(
+            db, secret=secret, action="refreshed"
+        )
+        crud_secret_reference.update(
+            db,
+            db_obj=secret,
+            obj_in={
+                "encrypted_value": encrypt_value(json.dumps(next_payload)),
+                "last_verified_at": now,
+                "meta_data": {
+                    **secret.meta_data,
+                    "credential_type": ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
+                },
+            },
+        )
 
         return next_payload
 

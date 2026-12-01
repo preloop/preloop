@@ -52,8 +52,11 @@ from preloop.schemas.ai_model import (
     AIModelUsedByResponse,
     AvailableModelsRequest,
     AvailableModelsResponse,
+    ClaudeSubscriptionSyncBundle,
 )
 from preloop.services.secret_service import (
+    ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
+    LOCAL_ENCRYPTED_BACKEND,
     PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES,
     CredentialRefreshError,
     get_secret_service,
@@ -1631,6 +1634,7 @@ def read_ai_model_credential_marker(
     status_raw = getattr(secret, "status", None) if secret else None
     return AIModelCredentialMarkerResponse(
         gateway_owned=payload.get("refresh_owner") == "gateway",
+        has_refresh_token=bool(payload.get("refresh")),
         credential_type=resolved.credential_type,
         expires=_coerce_expires_ms(payload),
         last_refresh=_credential_last_refresh(db_model),
@@ -1829,6 +1833,74 @@ def confirm_subscription_handback(
     return result
 
 
+def _renew_claude_sync_payload(
+    db: Session,
+    model: AIModel,
+    secret: models.SecretReference,
+    payload: Dict[str, Any],
+    local_bundle: ClaudeSubscriptionSyncBundle,
+) -> Dict[str, Any]:
+    """Rotate a matching copied login or return a newer, already rotated copy."""
+    stored_expiry = _coerce_expires_ms(payload)
+    if (
+        stored_expiry is not None
+        and stored_expiry > local_bundle.expires
+        and payload.get("refresh")
+    ):
+        return payload
+    if (
+        local_bundle.expires != stored_expiry
+        or local_bundle.access.get_secret_value() != payload.get("access")
+    ):
+        raise HTTPException(
+            409, detail="Local login does not match the stored access token"
+        )
+
+    service = get_secret_service()
+    if not payload.get("refresh") and local_bundle.refresh is not None:
+        refresh = local_bundle.refresh.get_secret_value().strip()
+        if not refresh:
+            raise HTTPException(400, detail="A refresh token is required")
+        try:
+            service.restore_claude_sync_refresh_token(
+                db, secret_ref=secret, payload=payload, refresh_token=refresh
+            )
+        except ValueError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
+
+    secret_id, account_id = secret.id, secret.account_id
+    try:
+        service.resolve_ai_model_credentials(
+            model, db=db, allow_refresh=True, proactive_claude_refresh=True
+        )
+    except CredentialRefreshError as exc:
+        raise HTTPException(
+            status_code=401 if exc.claude_reconnect_required else 502,
+            detail=exc.recovery_message(),
+        ) from exc
+
+    # Refresh commits the rotation. Reacquire the lock before exporting so
+    # a concurrent hand-back or credential replacement wins.
+    locked = crud_secret_reference.get_for_update(
+        db, account_id=account_id, secret_id=secret_id
+    )
+    if (
+        locked is None
+        or locked.subscription_return_started is True
+        or model.credentials_secret_id != secret_id
+    ):
+        raise HTTPException(409, detail="The subscription credential changed")
+    current = service.resolve_ai_model_credentials(model, db=db, allow_refresh=False)
+    if (
+        current is None
+        or current.credential_type != ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
+        or not current.payload
+        or current.payload.get("refresh_owner") == "gateway"
+    ):
+        raise HTTPException(409, detail="The subscription credential changed")
+    return current.payload
+
+
 @router.post(
     "/ai-models/{model_id}/credentials/export",
     response_model=AIModelCredentialExportResponse,
@@ -1838,15 +1910,17 @@ def confirm_subscription_handback(
 @require_permission("edit_ai_models")
 def export_ai_model_credentials(
     model_id: uuid.UUID,
-    purpose: Literal["sync"] | None = None,
+    purpose: Literal["sync", "renew"] | None = None,
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
+    local_bundle: ClaudeSubscriptionSyncBundle | None = None,
 ) -> AIModelCredentialExportResponse:
     """Read the subscription pair for an explicitly identified sync client.
 
     Older clients use an indistinguishable request for hook sync and offboard.
     They must upgrade before exporting. A dedicated gateway grant is delivered
-    only by hand-back. Claude access tokens are renewed by their owner.
+    only by hand-back. With purpose=renew, a hook can ask Preloop to refresh
+    a copied Claude login within its renewal window and pull the result.
     """
     ensure_permission_in_oss(db, current_user, "edit_ai_models")
     db_model = _get_account_ai_model(
@@ -1858,7 +1932,10 @@ def export_ai_model_credentials(
         raise HTTPException(
             409, detail="Update the Preloop CLI to sync or hand back a subscription"
         )
+    if purpose == "renew" and local_bundle is None:
+        raise HTTPException(400, detail="A local Claude login snapshot is required")
     # Serialize a sync export with final hand-back, even for an unexpired pair.
+    locked = None
     if db_model.is_principal_bound_oauth:
         locked = crud_secret_reference.get_for_update(
             db,
@@ -1874,7 +1951,8 @@ def export_ai_model_credentials(
         resolved = service.resolve_ai_model_credentials(
             db_model,
             db=db,
-            allow_refresh=db_model.credential_type != "oauth_anthropic_claude_code",
+            allow_refresh=purpose == "sync"
+            and db_model.credential_type != ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
         )
     except CredentialRefreshError as exc:
         raise HTTPException(
@@ -1893,6 +1971,16 @@ def export_ai_model_credentials(
     if payload.get("refresh_owner") == "gateway":
         raise HTTPException(
             409, detail="A dedicated gateway login requires offboard for transfer"
+        )
+    if purpose == "renew" and local_bundle is not None:
+        if (
+            resolved.credential_type != ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
+            or locked is None
+            or locked.backend_type != LOCAL_ENCRYPTED_BACKEND
+        ):
+            raise HTTPException(400, detail="A copied Claude Code login is required")
+        payload = _renew_claude_sync_payload(
+            db, db_model, locked, payload, local_bundle
         )
     access = str(payload.get("access") or "").strip()
     if not access:

@@ -142,25 +142,23 @@ settings files or your shell manually.
 
 Claude Code renews the login in its macOS Keychain entry
 `Claude Code-credentials` or `~/.claude/.credentials.json`. Full onboarding
-sends the current access token and expiry to the gateway. The single-use refresh
-token stays in that store. When the local token expires, open Claude Code once
-to renew it. If the gateway still needs the new access token, run:
+sends the current access token and expiry to the gateway. With model routing
+enabled, Preloop hooks publish a newer local login and pull any newer gateway
+rotation into the selected store. Within ten minutes of expiry, a hook can ask
+the gateway to renew the shared grant and return the new pair. When the gateway
+already has a refresh token, it can also renew on the first request after expiry.
+
+To sync immediately, run:
 
 ```bash
 preloop agents sync-credentials "Claude Code"
 ```
 
-With model routing enabled, Preloop hooks publish a newer local access token at
-session start, on prompts and before tool calls. The gateway needs this sync to
-keep serving requests beyond the previous token's expiry. For unattended use,
-supply a separately issued `claude setup-token` through
-`CLAUDE_CODE_OAUTH_TOKEN`.
-
 ### Recover an older enrollment
 
-Upgrade the CLI and server together. A server may hold a rotation from an
-earlier release. Sync can return that newer bundle to the store selected at
-enrollment. A file-based enrollment can use its file while Keychain is locked.
+Update Preloop CLI to let hooks renew an enrollment whose gateway copy only has
+an access token. The hook can supply the refresh token from a matching local
+login. A file-based enrollment can use its file while Keychain is locked.
 For an older enrollment without a recorded source, run the sync command to
 select the credentials file explicitly, or unlock Keychain.
 
@@ -176,15 +174,14 @@ Console.
 
 ### Reconnect after revocation
 
-If Anthropic rejects the grant with `invalid_grant` and `sync-credentials` does
-not recover it, obtain a fresh subscription authorization without rebuilding
-the enrollment:
+If the gateway asks you to renew your subscription credentials, sign in and
+update the existing enrollment with one command:
 
 ```bash
 preloop agents reconnect "Claude Code"
 ```
 
-After Claude sign-in, this publishes the new access token to the existing enrollment.
+After Claude sign-in, this publishes the new login to the existing enrollment.
 If you already signed in with `claude auth login --claudeai`, use
 `preloop agents reconnect "Claude Code" --from-local`. Identity, policy, gateway
 configuration and backups are preserved. Update the Preloop CLI if the command

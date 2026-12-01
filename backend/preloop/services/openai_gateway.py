@@ -167,6 +167,7 @@ from preloop.services.model_gateway_denials import (
     is_budget_denial,
 )
 from preloop.services.model_gateway_errors import (
+    CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,
     ORIGIN_LABELLED_UPSTREAM_STATUSES,
     GatewayProvider,
     ModelGatewayAPIError,
@@ -7241,13 +7242,16 @@ class OpenAIGatewayService:
             )
         except CredentialRefreshError as exc:
             status_code = 401
-            if exc.status_code is not None and exc.status_code >= 500:
+            reconnect = exc.claude_reconnect_required
+            if not reconnect and exc.status_code is not None and exc.status_code >= 500:
                 status_code = 502
             raise ModelGatewayAPIError(
                 provider="anthropic",
                 status_code=status_code,
                 message=exc.recovery_message(),
                 code=exc.code,
+                error_class=CLAUDE_SUBSCRIPTION_RECONNECT_ERROR if reconnect else None,
+                terminal=reconnect,
             ) from exc
         if (
             resolved is not None
@@ -7500,17 +7504,18 @@ class OpenAIGatewayService:
         status_code, message, error_type = _parse_anthropic_passthrough_error_body(
             status_code, body_text
         )
-        # A local client renewal revokes the gateway's copy at once. The raw
-        # upstream text makes the client ask for /login although the local
-        # login is fine; name the sync that recovers the shared lineage.
+        # A native renewal can invalidate the gateway's access token before
+        # the hook uploads the newer login.
         if (
             status_code == 401
             and getattr(ai_model, "credential_type", None)
             in PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES
         ):
+            # Keep the error used by CLI live validation, including its
+            # source-specific advice for setup tokens without refresh grants.
             message = CredentialRefreshError(
                 message, provider="anthropic", status_code=401, code="invalid_grant"
-            ).recovery_message()
+            ).recovery_message(access_rejected=True)
 
         class _PassthroughUpstreamError(Exception):
             """Carrier so classify_upstream_error sees status/type/message."""
