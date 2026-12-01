@@ -36,6 +36,17 @@ class TestNewApprovalRequestPayload:
         assert payload["risk_level"] == "danger"
         assert payload["aps"]["category"] == "APPROVAL_REQUEST"
 
+    def test_unmatched_hook_uses_neutral_risk_and_standard_actions(self) -> None:
+        """A missing rule does not assess risk or enable low-risk shortcuts."""
+        payload = NotificationPayloadBuilder.new_approval_request(
+            request_id="synthetic-id",
+            tool_name="Bash",
+            tool_args={"command": "ls"},
+            rule_context={"source": "agent_permission_hook"},
+        )
+        assert payload["risk_level"] == "unassessed"
+        assert payload["aps"]["category"] == "APPROVAL_REQUEST"
+
     def test_names_the_agent_in_the_subtitle_and_the_data(self):
         """A push is decided on a phone, so who asked travels with it."""
         payload = NotificationPayloadBuilder.new_approval_request(

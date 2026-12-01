@@ -97,6 +97,7 @@ type PolicyImportResult struct {
 	PoliciesCreated   int    `json:"policies_created"`
 	PoliciesUpdated   int    `json:"policies_updated"`
 	ToolsCreated      int    `json:"tools_created"`
+	ToolsRemoved      int    `json:"tools_removed"`
 	ToolsUpdated      int    `json:"tools_updated"`
 	ToolsSkipped      int    `json:"tools_skipped"`
 	// PolicyVersion is the version the server recorded for this apply. It
@@ -247,6 +248,7 @@ func init() {
 	// Flags for apply
 	policyApplyCmd.Flags().Bool("dry-run", false, "validate and show what would be applied without making changes")
 	policyApplyCmd.Flags().Bool("no-resolve-env", false, "upload variable references literally without local resolution")
+	policyApplyCmd.Flags().Bool("prune", false, "remove account-wide tool configurations and their rules omitted from the policy")
 	policyApplyCmd.Flags().BoolP("recursive", "r", false, "recursively apply policies from directory")
 	policyApplyCmd.Flags().BoolP("yes", "y", false, "apply without asking when the policy removes a tool's approval workflow or conditions")
 	policyDiffCmd.Flags().Bool("no-resolve-env", false, "compare variable references literally without local resolution")
@@ -282,9 +284,10 @@ func validatePolicyContent(client *api.Client, fileName string, content []byte) 
 	return &result, nil
 }
 
-func applyPolicyContent(client *api.Client, fileName string, content []byte, dryRun bool) (*PolicyImportResult, error) {
+func applyPolicyContent(client *api.Client, fileName string, content []byte, dryRun, prune bool) (*PolicyImportResult, error) {
 	fields := map[string]string{
 		"dry_run":     fmt.Sprintf("%t", dryRun),
+		"prune":       fmt.Sprintf("%t", prune),
 		"resolve_env": "false",
 	}
 
@@ -548,6 +551,7 @@ func runPolicyApply(cmd *cobra.Command, args []string) error {
 	// A tool entry replaces the tool's whole configuration. Preview the
 	// change so removed approval workflows and conditions are never silent.
 	yes, _ := cmd.Flags().GetBool("yes")
+	prune, _ := cmd.Flags().GetBool("prune")
 	var removals []policyRemoval
 	if diff, diffErr := diffPolicyContent(client, filepath.Base(filePath), content); diffErr != nil {
 		if !dryRun && !yes {
@@ -556,6 +560,13 @@ func runPolicyApply(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Note: could not check what the policy would remove: %v\n", diffErr)
 	} else {
 		removals = policyToolRemovals(diff)
+		if prune {
+			for _, change := range diff.Changes {
+				if change.Operation == "remove" && strings.HasPrefix(change.Path, policyToolPathPrefix) {
+					removals = append(removals, policyRemoval{Tool: strings.TrimSuffix(strings.TrimPrefix(change.Path, policyToolPathPrefix), "]"), Configuration: true})
+				}
+			}
+		}
 		printPolicyRemovals(os.Stdout, removals)
 	}
 
@@ -590,7 +601,7 @@ func runPolicyApply(cmd *cobra.Command, args []string) error {
 	// Upload and apply the policy
 	fmt.Printf("Applying policy: %s\n", filePath)
 
-	result, err := applyPolicyContent(client, filepath.Base(filePath), content, false)
+	result, err := applyPolicyContent(client, filepath.Base(filePath), content, false, prune)
 	if err != nil {
 		return fmt.Errorf("failed to apply policy: %w", err)
 	}
@@ -600,6 +611,9 @@ func runPolicyApply(cmd *cobra.Command, args []string) error {
 	fmt.Printf("  MCP servers: %d created, %d updated\n", result.MCPServersCreated, result.MCPServersUpdated)
 	fmt.Printf("  Approval workflows: %d created, %d updated\n", result.PoliciesCreated, result.PoliciesUpdated)
 	fmt.Printf("  Tools: %d created, %d updated", result.ToolsCreated, result.ToolsUpdated)
+	if result.ToolsRemoved > 0 {
+		fmt.Printf(", %d removed", result.ToolsRemoved)
+	}
 	if result.ToolsSkipped > 0 {
 		fmt.Printf(", %d skipped", result.ToolsSkipped)
 	}
@@ -691,21 +705,19 @@ func runPolicyExport(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("not authenticated - run 'preloop login' first")
 	}
 
-	var result struct {
-		Content string `json:"content"`
-	}
+	var result []byte
 
 	if err := client.Get(policiesExportPath, &result); err != nil {
 		return fmt.Errorf("failed to export policy: %w", err)
 	}
 
 	if output != "" {
-		if err := os.WriteFile(output, []byte(result.Content), 0644); err != nil {
+		if err := os.WriteFile(output, result, 0644); err != nil {
 			return fmt.Errorf("failed to write file: %w", err)
 		}
 		fmt.Printf("Policy exported to: %s\n", output)
 	} else {
-		fmt.Print(result.Content)
+		fmt.Print(string(result))
 	}
 
 	return nil

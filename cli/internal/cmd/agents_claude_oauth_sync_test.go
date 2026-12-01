@@ -75,6 +75,7 @@ func newClaudeSyncFixture(t *testing.T) *claudeSyncFixture {
 	}
 	f.writeLocal(claudeSyncLocalAccess, claudeSyncLocalRefresh, claudeSyncLocalExpires)
 	if err := saveLocalEnrollmentState(&localEnrollmentState{
+		ManagedServerURL: "https://example.com/mcp/v1", ManagedConfig: map[string]interface{}{"env": map[string]interface{}{"ANTHROPIC_BASE_URL": "https://example.com/api/v1/anthropic"}},
 		AgentName:  f.agent.Name,
 		ConfigPath: f.agent.ConfigPath,
 	}); err != nil {
@@ -782,5 +783,21 @@ func TestClaudeOAuthHookDoesNotSelectFileWhenLegacyKeychainIsLocked(t *testing.T
 	}
 	if len(f.puts) != 0 || f.exportsTaken != 0 || f.state().ClaudeOAuthCredentialSource != claudeOAuthSourceKeychain {
 		t.Fatal("unlock did not resume the original Keychain login")
+	}
+}
+
+func TestGovernanceOnlyClaudeHookSkipsLogin(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	state := f.state()
+	state.ManagedConfig = map[string]interface{}{}
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	previous := readClaudeKeychainBlobForSync
+	readClaudeKeychainBlobForSync = func() (string, error) { t.Error("governance hook opened Keychain"); return "", nil }
+	t.Cleanup(func() { readClaudeKeychainBlobForSync = previous })
+	maybeSyncClaudeOAuthFromHook()
+	if len(f.requestLog()) != 0 {
+		t.Fatal("governance hook contacted model API")
 	}
 }

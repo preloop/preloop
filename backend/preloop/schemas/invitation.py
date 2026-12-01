@@ -63,9 +63,9 @@ class InvitationResponse(BaseModel):
 class InvitationEmailDelivery(BaseModel):
     """Whether the invitation email reached the mail server.
 
-    The invitation exists either way. ``email_error`` is one fixed sentence
-    naming the setting to check; it never carries credentials, the invitation
-    token or the mail server's raw reply.
+    The invitation exists either way. ``email_error`` contains configuration
+    guidance or a bounded SMTP data rejection with configured SMTP credentials
+    and sender address redacted.
     """
 
     email_sent: bool = True

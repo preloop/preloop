@@ -159,6 +159,7 @@ class TestRegisteredToolBehaviour:
         request_id = uuid4()
         account_id = uuid4()
         approval = models.ApprovalRequest(
+            tool_configuration_id=uuid4(),
             id=request_id,
             account_id=account_id,
             status="approved",
@@ -219,6 +220,7 @@ class TestRegisteredToolBehaviour:
         request_id = uuid4()
         account_id = uuid4()
         approval = models.ApprovalRequest(
+            tool_configuration_id=uuid4(),
             id=request_id,
             account_id=account_id,
             status="approved",
@@ -268,6 +270,7 @@ class TestRegisteredToolBehaviour:
         account_id = uuid4()
         internal = f"account_{str(account_id).replace('-', '_')}_deploy"
         approval = models.ApprovalRequest(
+            tool_configuration_id=uuid4(),
             id=request_id,
             account_id=account_id,
             status="approved",
@@ -321,6 +324,7 @@ class TestRegisteredToolBehaviour:
         request_id = uuid4()
         account_id = uuid4()
         approval = models.ApprovalRequest(
+            tool_configuration_id=uuid4(),
             id=request_id,
             account_id=account_id,
             status="approved",
@@ -391,6 +395,7 @@ class TestRegisteredToolBehaviour:
         request_id = uuid4()
         account_id = uuid4()
         approval = models.ApprovalRequest(
+            tool_configuration_id=uuid4(),
             id=request_id,
             account_id=account_id,
             status="approved",
@@ -439,6 +444,7 @@ class TestRegisteredToolBehaviour:
         request_id = uuid4()
         account_id = uuid4()
         approval = models.ApprovalRequest(
+            tool_configuration_id=uuid4(),
             id=request_id,
             account_id=account_id,
             status="approved",
@@ -1012,6 +1018,7 @@ async def test_approval_replay_carries_the_original_call_correlation_id(
     request_id = uuid4()
     account_id = uuid4()
     approval = models.ApprovalRequest(
+        tool_configuration_id=uuid4(),
         id=request_id,
         account_id=account_id,
         status="approved",

@@ -931,6 +931,9 @@ export class AuditView extends AuthedElement {
   }
 
   private _formatActorLabel(event: AuditLog | SubEvent): string {
+    if (event.action === 'tool_call' && event.details?.runtime_principal_name) {
+      return event.details.runtime_principal_name;
+    }
     const actor =
       'user_id' in event ? this._getUserDisplay(event.user_id) : 'System';
     const apiKeyName = event.details?.api_key_name;

@@ -195,7 +195,9 @@ class PolicyVersionService:
         )
 
         # Compute diff (from current to snapshot, showing what would change)
-        diff = compute_policy_diff(current_policy, snapshot_policy)
+        diff = compute_policy_diff(
+            current_policy, snapshot_policy, include_tool_removals=False
+        )
 
         return diff, None
 

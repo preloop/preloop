@@ -89,8 +89,9 @@ for (const handoff of [
         assert.equal(await page.locator('#decline-btn').isVisible(), true);
       }
     } else {
+      data.execution_notice = 'Approved, not executed: agent stopped.';
       await page.locator('#approve-btn').click();
-      await page.locator('#status').filter({ hasText: 'approved' }).waitFor();
+      await page.locator('#status').filter({ hasText: data.execution_notice }).waitFor();
       assert.equal(decisions.length, 1);
     }
   });

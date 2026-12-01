@@ -259,6 +259,9 @@ func syncClaudeOAuthCredentials(
 		}
 		state = loaded
 	}
+	if state.ModelRoutingDisabled || !urlPointsAtPreloop(lookupString(state.ManagedConfig, "env", "ANTHROPIC_BASE_URL"), state.ManagedServerURL) {
+		return claudeOAuthSyncOutcome{Unchanged: true}, nil
+	}
 	// Back-off first, so a persistent local read error (for example a
 	// Keychain failure) logs once a minute rather than on every hook.
 	if !force && claudeOAuthSyncBackoffActive(state) {

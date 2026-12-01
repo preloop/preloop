@@ -10,7 +10,7 @@ This module provides API endpoints for declarative policy-as-code management:
 
 import logging
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Literal, Optional
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
 from uuid import UUID
 
 from fastapi import (
@@ -647,6 +647,9 @@ async def upload_policy(
             "literal; 'preloop policy apply' resolves them locally before upload."
         ),
     ),
+    prune: Annotated[
+        bool, Form(description="Remove omitted tool configurations and their rules")
+    ] = False,
     skip_missing_servers: bool = Form(
         False,
         description=(
@@ -742,6 +745,7 @@ async def upload_policy(
     result = await run_in_threadpool(
         applier.apply,
         policy,
+        **({"prune": True} if prune else {}),
         dry_run=dry_run,
         resolve_env=False,
         skip_missing_servers=skip_missing_servers,
@@ -1149,6 +1153,16 @@ def remove_model_io_rule(
 @router.get(
     "/policies/export",
     summary="Export current configuration as policy",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Policy file in the requested format (YAML by default)",
+            "content": {
+                "application/x-yaml": {"schema": {"type": "string"}},
+                "application/json": {"schema": {"type": "object"}},
+            },
+        }
+    },
     description=(
         "Export your current MCP servers, approval workflows, and tool "
         "configurations as a YAML or JSON policy file."

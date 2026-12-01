@@ -85,10 +85,12 @@ class RegistrationDecision:
     Attributes:
         allowed: Whether the registration may proceed.
         reason: Denial reason (``REASON_*`` constant) when not allowed.
+        claims_instance: Whether an unclaimed instance accepted the setup token.
     """
 
     allowed: bool
     reason: Optional[str] = None
+    claims_instance: bool = False
 
 
 def evaluate_registration(
@@ -105,7 +107,7 @@ def evaluate_registration(
     """
     if not users_exist(db) and bootstrap_token_configured():
         if bootstrap_token_valid(bootstrap_token):
-            return RegistrationDecision(allowed=True)
+            return RegistrationDecision(allowed=True, claims_instance=True)
         return RegistrationDecision(
             allowed=False, reason=REASON_BOOTSTRAP_TOKEN_REQUIRED
         )

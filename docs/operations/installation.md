@@ -36,6 +36,12 @@ Default local ports:
 
 If you skipped first-user creation, use the **setup link** the installer prints at the end (`<PRELOOP_URL>/register#bootstrap=<token>`). While the instance has zero users, registration requires this token, so a freshly exposed instance cannot be claimed by whoever finds it first; the token is ignored once any user exists. The token travels in the URL fragment and is printed only to the terminal, never written to `install.log`. Invite teammates from the console afterwards.
 
+The owner who claims a self-hosted instance with the setup link becomes its
+administrator. If you already have a self-hosted owner who needs administrator
+access, run `docker compose exec api python scripts/manage_superusers.py promote <username>`
+from the installation directory. For a native install, run the Python script
+directly in the server environment.
+
 ### Unattended installs
 
 Every prompt has an environment variable, so the whole install can run non-interactively:
@@ -89,22 +95,20 @@ accepted through `extraEnv`; remove or disable both entries to opt back in.
 
 ## 2. Connect the CLI to your instance
 
-Set `PRELOOP_URL` to the URL you use to open your console. For a local
-installation on port 3000, run the following commands.
+Download the CLI from the URL you use to open your console. For example,
+on a local installation:
 
 ```bash
-export PRELOOP_URL=http://localhost:3000
-curl -fsSL "$PRELOOP_URL/install/cli" | sh
-preloop login
-preloop agents discover
+curl -fsSL http://localhost:3000/install/cli | sh
 ```
 
-The installer defaults to the version your instance accepts. To select a
-published release explicitly, append `?version=<version>` to the installer URL.
+On first install, the script saves the instance URL and offers sign-in
+and agent onboarding through the terminal. To finish later, run
+`preloop login` followed by `preloop agents onboard`.
 
-The CLI stores the instance URL in `~/.preloop/config.yaml`, so every later
-command targets your deployment. You can also set it per-command:
-`PRELOOP_URL=http://localhost:3000 preloop login`.
+The installer defaults to the version your instance accepts. An explicit
+`?version=<version>` redirects to the published release script. Pass
+`PRELOOP_URL=http://localhost:3000` to that script to select your instance.
 
 !!! info "Windows"
     The CLI runs natively on Windows (`amd64` and `arm64` binaries ship with

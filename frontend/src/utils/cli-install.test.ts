@@ -7,7 +7,7 @@ describe('cliInstallCommand', () => {
       'curl -fsSL https://preloop.ai/install/cli | sh'
     );
     expect(cliInstallCommand('http://localhost:8080')).to.equal(
-      `export PRELOOP_URL='http://localhost:8080' && curl -fsSL "$PRELOOP_URL/install/cli" | sh`
+      `curl -fsSL 'http://localhost:8080/install/cli' | sh`
     );
   });
 });

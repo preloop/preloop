@@ -5,7 +5,10 @@ Regression: an upstream ``isError`` result lost ``isError`` and
 ``executed`` for upstream errors, raised HTTP 401s and approval declines.
 """
 
+import asyncio
 import json
+from typing import Any
+from uuid import UUID
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -105,7 +108,9 @@ def _setup(monkeypatch, user_context, *, upstream=None, raises=None, approve=Tru
         tool_name="safe_tool",
         account_id=user_context.account_id,
         description="Safe tool",
-        input_schema={"properties": {"ok": {"type": "string"}}},
+        input_schema={
+            "properties": {"ok": {"type": "string"}, "amount": {"type": "integer"}}
+        },
     )
     internal = f"account_{user_context.account_id.replace('-', '_')}_safe_tool"
     mcp.tool()(wrapper)
@@ -332,8 +337,9 @@ async def test_pending_approval_is_not_audited_as_declined(
         ),
     )
 
-    await mcp.call_tool("safe_tool", {"ok": "yes"})
+    result = await mcp.call_tool("safe_tool", {"ok": "yes"})
 
+    assert not result.is_error
     client.call_tool.assert_not_called()
     assert _audit_kwargs(audit_service)["result"] == "pending_approval"
 
@@ -582,3 +588,144 @@ async def test_dispatcher_exports_onboarded_tool_span_with_agent_session(
     )
     emit.assert_called_once()
     assert emit.call_args.kwargs["runtime_session_id"] == str(session_id)
+
+
+async def test_cancelled_approval_wait_records_cancelled(
+    monkeypatch: pytest.MonkeyPatch, user_context: UserContext
+) -> None:
+    mcp, client, audit_service, _ = _setup(monkeypatch, user_context)
+    waiting = asyncio.Event()
+
+    async def wait(**kwargs: object) -> tuple[bool, str]:
+        waiting.set()
+        await asyncio.Future()
+        raise AssertionError("wait should be cancelled")
+
+    monkeypatch.setattr("preloop.services.approval_helper.require_approval", wait)
+    task = asyncio.create_task(mcp.call_tool("safe_tool", {"ok": "yes"}))
+    await asyncio.wait_for(waiting.wait(), timeout=10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    client.call_tool.assert_not_called()
+    assert _audit_kwargs(audit_service)["result"] == "cancelled"
+
+
+async def test_proxy_caller_stops_and_repeats_expired_request(
+    monkeypatch: pytest.MonkeyPatch, user_context: UserContext, db_engine: Any
+) -> None:
+    """Persist the original arguments, cancellation and retry through the MCP wrapper."""
+    from sqlalchemy.orm import Session
+    from preloop.models import models
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services.approval_helper import require_approval
+    from preloop.services.approval_service import ApprovalService
+
+    mcp, upstream, audit, server = _setup(monkeypatch, user_context, upstream=[])
+    server.id = uuid4()
+    account_id = UUID(user_context.account_id)
+    workflow_id = uuid4()
+    with Session(db_engine) as db:
+        db.add(models.Account(id=account_id, organization_name="Example"))
+        db.flush()
+        db.add(
+            models.MCPServer(
+                id=server.id,
+                account_id=account_id,
+                name="example",
+                url="https://example.com/mcp",
+                transport="http",
+            )
+        )
+        db.add(
+            models.ApprovalWorkflow(
+                id=workflow_id,
+                account_id=account_id,
+                name="Review",
+                workflow_type="simple",
+                async_approval_enabled=False,
+            )
+        )
+        db.commit()
+
+    opened: asyncio.Queue[UUID] = asyncio.Queue()
+
+    async def opened_request(
+        service: ApprovalService, request: models.ApprovalRequest
+    ) -> None:
+        opened.put_nowait(request.id)
+
+    monkeypatch.setattr(
+        "preloop.models.db.session.get_async_db_session", get_async_db_session
+    )
+    monkeypatch.setattr(
+        "preloop.services.approval_helper.require_approval", require_approval
+    )
+    monkeypatch.setattr(
+        "preloop.services.policy_evaluator.evaluate_policy_async",
+        AsyncMock(return_value=("require_approval", workflow_id, "Review")),
+    )
+    monkeypatch.setattr(ApprovalService, "send_notifications", AsyncMock())
+    monkeypatch.setattr(ApprovalService, "_broadcast_pending", opened_request)
+    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", AsyncMock())
+    monkeypatch.setattr(
+        "litellm.completion",
+        MagicMock(side_effect=AssertionError("unexpected model call")),
+    )
+    args = {"amount": 50}
+
+    async def open_call() -> tuple[asyncio.Task, UUID]:
+        task = asyncio.create_task(mcp.call_tool("safe_tool", args))
+        notification = asyncio.create_task(opened.get())
+        done, _ = await asyncio.wait(
+            [notification, task], timeout=10, return_when=asyncio.FIRST_COMPLETED
+        )
+        if notification not in done:
+            notification.cancel()
+            if task.done():
+                pytest.fail(f"call ended before opening an approval: {task.result()}")
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            pytest.fail("no approval created")
+        return task, notification.result()
+
+    try:
+        call, first = await open_call()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        with Session(db_engine) as db:
+            request = db.get(models.ApprovalRequest, first)
+            assert request.rule_context["caller_stopped_at"]
+            assert request.summary == "Allow safe_tool with amount=50?"
+            assert request.status == "pending"
+            assert "Approving will not run" in request.execution_notice
+        async with get_async_db_session() as db:
+            service = ApprovalService(db, "https://example.com")
+            decided = await service.approve_request(first, channel="console")
+            assert decided.status == "approved"
+            assert decided.execution_notice == "Approved, not executed: agent stopped."
+        assert _audit_kwargs(audit)["result"] == "cancelled"
+
+        call, expired = await open_call()
+        with Session(db_engine) as db:
+            request = db.get(models.ApprovalRequest, expired)
+            request.status = "expired"
+            db.commit()
+        result = await asyncio.wait_for(call, timeout=15)
+        assert result.is_error
+        assert "not approved in time" in result.content[0].text
+        assert "unless the user asks" in result.content[0].text
+
+        call, retry = await open_call()
+        call.cancel()
+        await asyncio.gather(call, return_exceptions=True)
+        with Session(db_engine) as db:
+            request = db.get(models.ApprovalRequest, retry)
+            assert retry != expired
+            assert request.rule_context["previous_expired_request_id"] == str(expired)
+        upstream.call_tool.assert_not_awaited()
+    finally:
+        with Session(db_engine) as db:
+            db.delete(db.get(models.Account, account_id))
+            db.commit()

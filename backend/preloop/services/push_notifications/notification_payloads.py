@@ -262,7 +262,7 @@ class NotificationPayloadBuilder:
         # each id back to the label in `question_options`. iOS shows at most 4
         # actions, so cap at 4 options; beyond that the client falls back to
         # opening the app / inline text answer.
-        risk_level = classify_approval_risk(tool_name, args)
+        risk_level = classify_approval_risk(tool_name, args, rule_context)
         category = "APPROVAL_REQUEST"
         if is_question:
             option_count = len(question_options)

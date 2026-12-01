@@ -17,6 +17,7 @@ import logging
 from typing import Any
 from uuid import UUID
 
+from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -36,7 +37,10 @@ from preloop.schemas.issue_triage import (
 )
 from preloop.services.issue_triage import apply_triage, get_context, scope_revision
 from preloop.services.issue_intake import IssuePayloadError, issue_values_from_payload
-from preloop.services.issue_triage_provider import IssueTriageProvider
+from preloop.services.issue_triage_provider import (
+    IssueTriageProvider,
+    TriageProviderError,
+)
 from preloop.sync.exceptions import TrackerError
 
 logger = logging.getLogger(__name__)
@@ -66,6 +70,11 @@ RETRYABLE_STATUSES = {"FAILED", "CANCELLED", "STOPPED", "TIMED_OUT", "ABORTED"}
 
 class TriageControllerError(ValueError):
     """A rejected triage scope or revision, safe to report to its caller."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+        logger.warning("Triage rejected: %s", reason)
 
 
 @asynccontextmanager
@@ -239,13 +248,22 @@ async def authorized_provider(
     actor = current_user or models.User(
         account_id=account_id, username="triage-controller"
     )
-    client = await get_tracker_client(project.organization_id, project.id, db, actor)
+    try:
+        client = await get_tracker_client(
+            project.organization_id, project.id, db, actor
+        )
+    except HTTPException as exc:
+        raise TriageControllerError(
+            f"triage_tracker_unavailable (HTTP {exc.status_code})"
+        ) from exc
     try:
         return IssueTriageProvider(
             client, str(issue.key or issue.external_id).rsplit("#", 1)[-1]
         )
-    except ValueError as exc:
-        raise TriageControllerError("triage_provider_scope_unsupported") from exc
+    except TriageProviderError as exc:
+        raise TriageControllerError(
+            f"triage_provider_scope_unsupported: {exc}"
+        ) from exc
 
 
 def _intake_from_delivery(
@@ -261,7 +279,11 @@ def _intake_from_delivery(
     Returns:
         Whether a row was written.
     """
-    if subject.get("id") is None or not subject.get("title"):
+    fields = subject.get("fields")
+    title = subject.get("title") or (
+        fields.get("summary") if isinstance(fields, dict) else None
+    )
+    if subject.get("id") is None or not title:
         return False
     if crud_issue.get_by_external_id(
         db, project_id=project.id, external_id=str(subject["id"])
@@ -329,7 +351,13 @@ async def reserve_triage_execution(
         try:
             async with asyncio.timeout(90):
                 context = await get_context(provider)
-        except (ValueError, TrackerError, TimeoutError) as exc:
+        except TriageProviderError as exc:
+            raise TriageControllerError(f"triage_context_unavailable: {exc}") from exc
+        except TimeoutError as exc:
+            raise TriageControllerError(
+                "triage_context_unavailable: request timed out"
+            ) from exc
+        except (ValueError, TrackerError) as exc:
             raise TriageControllerError("triage_context_unavailable") from exc
         identity = context_identity(flow, project)
         revision = fingerprint([context.expected_revision, identity])

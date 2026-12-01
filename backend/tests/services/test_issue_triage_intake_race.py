@@ -95,3 +95,94 @@ async def test_racing_triggers_reserve_one_execution_for_unsynced_issue(
             if row.kind == "triage"
         ]
         assert len(triage) == 1
+
+
+@pytest.mark.asyncio
+async def test_jira_delivery_reserves_triage_before_issue_sync(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reserve a Jira preset run from the webhook's nested issue fields."""
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+
+    from preloop.models.crud import (
+        crud_organization,
+        crud_tracker,
+        crud_tracker_scope_rule,
+    )
+    from preloop.sync.trackers.jira import JiraTracker
+    from preloop.sync.webhook_payloads import JIRA_ISSUE_CREATED
+    from tests.services.test_issue_triage_controller_review import _rig
+
+    authorized_provider = controller.authorized_provider
+    rig = _rig(db_session, monkeypatch)
+    monkeypatch.setattr(controller, "authorized_provider", authorized_provider)
+    site = "https://your-domain.atlassian.net"
+    tracker = rig.project.organization.tracker
+    crud_tracker.update(
+        db_session,
+        db_obj=tracker,
+        obj_in={
+            "tracker_type": "jira",
+            "url": site,
+            "connection_details": {"username": "jane.doe@example.com"},
+        },
+    )
+    crud_organization.update(
+        db_session,
+        db_obj=rig.project.organization,
+        obj_in={"identifier": "your-domain.atlassian.net"},
+    )
+    payload = deepcopy(JIRA_ISSUE_CREATED)
+    subject = payload["issue"]
+    fields = subject["fields"]
+    project = fields["project"]
+    crud_project.update(
+        db_session,
+        db_obj=rig.project,
+        obj_in={"slug": project["key"], "identifier": project["id"]},
+    )
+    crud_tracker_scope_rule.create(
+        db_session,
+        obj_in={
+            "tracker_id": tracker.id,
+            "scope_type": "PROJECT",
+            "rule_type": "INCLUDE",
+            "identifier": project["id"],
+        },
+    )
+    raw = deepcopy(subject)
+    raw["fields"]["status"]["statusCategory"] = {"key": "new"}
+    transport = AsyncMock(return_value=raw)
+
+    async def factory(**kwargs: Any) -> JiraTracker:
+        jira = JiraTracker(
+            kwargs["tracker_id"],
+            "",
+            kwargs["connection_details"],
+            initialize_client=False,
+        )
+        jira._make_request = transport
+        return jira
+
+    monkeypatch.setattr("preloop.api.common.create_tracker_client", factory)
+    event = {
+        "source": "jira",
+        "type": "issue_opened",
+        "project_id": str(rig.project.id),
+        "payload": payload,
+    }
+    execution, coalesced = await controller.reserve_triage_execution(
+        db_session, flow=rig.flow, event=event
+    )
+
+    stored = crud_issue.get_by_external_id(
+        db_session, project_id=rig.project.id, external_id=subject["id"]
+    )
+    assert stored is not None
+    assert stored.key == subject["key"]
+    assert execution.status == "PENDING" and not coalesced
+    assert execution.trigger_event_details["triage_context"]["issue_id"] == str(
+        stored.id
+    )
+    assert transport.await_args.args == ("GET", "issue/TEST-1")

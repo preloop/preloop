@@ -342,20 +342,15 @@ func TestClaudeSettingsBearerTokenFallback(t *testing.T) {
 	if err := os.MkdirAll(claudeDir, 0700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	settings := `{"servers":{"preloop":{"headers":{"Authorization":"Bearer agt_durable"}}}}`
-	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(settings), 0644); err != nil {
+	settings := `{"mcpServers":{"preloop":{"url":"https://example.com/mcp/v1","headers":{"Authorization":"Bearer agt_durable"}}}}`
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(settings), 0644); err != nil {
 		t.Fatalf("write settings: %v", err)
 	}
-	token, ok := claudeSettingsBearerToken()
-	if !ok || token != "agt_durable" {
-		t.Errorf("expected agt_durable, got %q (ok=%v)", token, ok)
-	}
-
 	cred, err := resolvePermissionHookCredential(permissionSourceClaudeCode)
 	if err != nil {
 		t.Fatalf("resolvePermissionHookCredential: %v", err)
 	}
-	if cred.Token != "agt_durable" {
+	if cred.Token != "agt_durable" || cred.BaseURL != "https://example.com" {
 		t.Errorf("expected fallback token, got %q", cred.Token)
 	}
 }
@@ -1755,6 +1750,42 @@ func TestRemoveNativeGatesDisablesPluginApprovalSettings(t *testing.T) {
 			}
 			if control["native_tool_approvals"] != "off" || control["remote_control_enabled"] != true {
 				t.Fatalf("gate must be off while control survives: %#v", control)
+			}
+		})
+	}
+}
+
+func TestClaudeDiscoveryAndMCPPermissionRules(t *testing.T) {
+	home := testenv.SetTempHome(t)
+	overrideManagedSettingsPath(t, filepath.Join(home, "absent"))
+	settings := `{"permissions":{"allow":["mcp__catalog","mcp__docs__read*"],"deny":["mcp__catalog__delete*"]}}`
+	mustWriteRecoveryFile(t, filepath.Join(home, ".claude", "settings.json"), settings)
+	for tool, want := range map[string]string{
+		"ToolSearch": "allow", "mcp__catalog__list": "allow", "mcp__catalog__delete_record": "deny",
+		"mcp__docs__read_file": "allow", "mcp__catalogue__list": "ask", "mcp__docs__write": "ask",
+	} {
+		raw := []byte(`{"session_id":"sess-1","hook_event_name":"PreToolUse","tool_name":` + jsonString(tool) + `,"tool_input":{}}`)
+		req, err := buildPermissionRequest(permissionSourceClaudeCode, raw, permissionHookCredential{})
+		if err != nil || req.ClientDecision != want {
+			t.Errorf("%s: got %q, %v; want %q", tool, req.ClientDecision, err, want)
+		}
+	}
+}
+
+func TestLegacyClaudeHookRegistrationFallback(t *testing.T) {
+	for _, container := range []string{"servers", "mcpServers"} {
+		t.Run(container, func(t *testing.T) {
+			home := testenv.SetTempHome(t)
+			path := filepath.Join(home, ".claude", "settings.json")
+			original := `{"` + container + `":{"preloop":{"headers":{"authorization":"bearer agt_legacy"}}}}`
+			mustWriteRecoveryFile(t, path, original)
+			cred, err := resolvePermissionHookCredential(permissionSourceClaudeCode)
+			if err != nil || cred.Token != "agt_legacy" {
+				t.Fatal("missing legacy hook credential")
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != original {
+				t.Fatal("legacy settings changed")
 			}
 		})
 	}

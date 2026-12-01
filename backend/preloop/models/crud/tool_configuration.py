@@ -135,8 +135,9 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
         db: Session,
         account_id: str,
         skip: int = 0,
-        limit: int = 100,
+        limit: Optional[int] = 100,
         enabled_only: bool = False,
+        account_wide_only: bool = False,
     ) -> List[models.ToolConfiguration]:
         """Retrieve tool configurations for a specific account.
 
@@ -152,6 +153,8 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
         """
         query = db.query(self.model).filter(self.model.account_id == account_id)
 
+        if account_wide_only:
+            query = query.filter(self.model.managed_agent_id.is_(None))
         if enabled_only:
             query = query.filter(self.model.enabled)
 
@@ -635,3 +638,26 @@ async def get_tool_config_for_route_async(
     """Read an exact route asynchronously, failing closed on ambiguity."""
     result = await db.execute(_route_query(**identity))
     return result.scalar_one_or_none()
+
+
+def prune_policy_tools(
+    db: Session, account_id: str, kept: set[tuple[str, str]], *, dry_run: bool
+) -> int:
+    """Remove omitted account-wide routes in the policy apply transaction."""
+    config = models.ToolConfiguration
+    rows = db.execute(
+        select(config, models.MCPServer.name)
+        .outerjoin(models.MCPServer, models.MCPServer.id == config.mcp_server_id)
+        .where(config.account_id == account_id, config.managed_agent_id.is_(None))
+        .with_for_update(of=config)
+    )
+    removed = 0
+    for row, server_name in rows:
+        source = (
+            server_name if row.tool_source == "mcp" and server_name else row.tool_source
+        )
+        if (row.tool_name, source) not in kept:
+            removed += 1
+            if not dry_run:
+                db.delete(row)
+    return removed

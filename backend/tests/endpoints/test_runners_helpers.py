@@ -297,6 +297,7 @@ async def test_completion_confirms_stop_only_on_terminal_owner_ack(
     execution = SimpleNamespace(
         id=execution_id,
         flow_id=uuid4(),
+        runtime_attempt_id=uuid4(),
         status="RUNNING",
         trigger_event_details=None,
     )
@@ -342,6 +343,12 @@ async def test_completion_confirms_stop_only_on_terminal_owner_ack(
 
     if status in {"SUCCEEDED", "FAILED", "STOPPED"}:
         confirm.assert_called_once()
+        assert (
+            runners.crud_api_key.deactivate_runtime_keys_for_flow_execution.call_args.kwargs[
+                "attempt_id"
+            ]
+            == execution.runtime_attempt_id
+        )
         assert runner.assignments == []
     else:
         confirm.assert_not_called()
@@ -366,6 +373,7 @@ async def test_invalid_cra_completion_keeps_original_error_and_contract(
     execution = SimpleNamespace(
         id=execution_id,
         flow_id=uuid4(),
+        runtime_attempt_id=uuid4(),
         status="RUNNING",
         trigger_event_details=None,
     )

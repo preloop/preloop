@@ -1864,7 +1864,13 @@ class FlowBase(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
     icon: Optional[str] = None
-    trigger_event_source: Optional[str] = None
+    trigger_event_source: Optional[str] = Field(
+        None,
+        description=(
+            "For Jira and Bitbucket Cloud triggers, use the tracker UUID from "
+            "GET /api/v1/trackers."
+        ),
+    )
     # Event types that trigger this flow (e.g., ['pull_request_created', 'pull_request_updated'])
     trigger_event_types: Optional[List[str]] = None
     trigger_organization_id: Optional[UUID] = None

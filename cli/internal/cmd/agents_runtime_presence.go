@@ -17,8 +17,8 @@ package cmd
 //	         warning.
 //	unknown  presence is not reliably detectable for this agent type/platform
 //	         (e.g. GUI apps outside macOS, VS Code's many variants). Unknown
-//	         is treated as present everywhere — a working agent must never be
-//	         falsely excluded.
+//	         can be named explicitly for onboarding and is
+//	         excluded from the default selection.
 
 import (
 	"fmt"
@@ -246,16 +246,23 @@ func agentRuntimeListingLabel(agent AgentConfig) string {
 }
 
 // splitRuntimeMissingCandidates partitions onboarding candidates into usable
-// agents and config-only agents (runtime reliably missing).
+// agents and those whose runtime has not been confirmed.
 func splitRuntimeMissingCandidates(candidates []AgentConfig) (usable, configOnly []AgentConfig) {
 	for _, agent := range candidates {
-		if agentRuntimeMissing(agent) {
+		if resolvedAgentRuntimeState(agent) != agentRuntimeStatePresent {
 			configOnly = append(configOnly, agent)
 			continue
 		}
 		usable = append(usable, agent)
 	}
 	return usable, configOnly
+}
+
+func onboardingRuntimeReason(agent AgentConfig) string {
+	if agentRuntimeMissing(agent) {
+		return runtimeMissingListingLabel
+	}
+	return "could not verify that the agent is installed"
 }
 
 // printRuntimeMissingOnboardingSkips explains why config-only agents are left
@@ -266,7 +273,7 @@ func printRuntimeMissingOnboardingSkips(writer io.Writer, configOnly []AgentConf
 			writer,
 			"  Skipping %s: %s — run `preloop agents onboard %s` to onboard it anyway.\n",
 			resolveAgentDisplayName(agent),
-			runtimeMissingListingLabel,
+			onboardingRuntimeReason(agent),
 			shellQuoteAgentName(resolveAgentDisplayName(agent)),
 		)
 	}

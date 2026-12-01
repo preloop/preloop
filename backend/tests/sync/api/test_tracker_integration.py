@@ -223,7 +223,7 @@ class TestTrackerApiIntegration(IsolatedAsyncioTestCase):
         # Verify the project_id from connection_details was used
         tracker._make_request.assert_any_call(mock_gl_instance.projects.get, "123")
 
-    async def test_jira_tracker_get_issue_api_integration(self):
+    async def test_jira_tracker_get_issue_api_integration(self) -> None:
         """Test Jira tracker get_issue method works with API connection details format."""
         # Arrange - simulate how get_tracker_client creates connection_details for Jira
         connection_details = {
@@ -232,7 +232,9 @@ class TestTrackerApiIntegration(IsolatedAsyncioTestCase):
             "username": "test@example.com",
         }
 
-        tracker = JiraTracker("tracker-1", "api-token", connection_details)
+        tracker = JiraTracker(
+            "tracker-1", "api-token", connection_details, initialize_client=False
+        )
         tracker.base_url = "https://test.atlassian.net"
 
         issue_data = {
@@ -270,7 +272,7 @@ class TestTrackerApiIntegration(IsolatedAsyncioTestCase):
             "GET", "issue/TEST-123", api_version="3"
         )
 
-    async def test_jira_tracker_get_comments_api_integration(self):
+    async def test_jira_tracker_get_comments_api_integration(self) -> None:
         """Test Jira tracker get_comments method works with API connection details format."""
         # Arrange
         connection_details = {
@@ -279,7 +281,9 @@ class TestTrackerApiIntegration(IsolatedAsyncioTestCase):
             "username": "test@example.com",
         }
 
-        tracker = JiraTracker("tracker-1", "api-token", connection_details)
+        tracker = JiraTracker(
+            "tracker-1", "api-token", connection_details, initialize_client=False
+        )
         tracker.base_url = "https://test.atlassian.net"
 
         comments_data = {
@@ -313,7 +317,7 @@ class TestTrackerApiIntegration(IsolatedAsyncioTestCase):
             "GET", "issue/TEST-123/comment", api_version="3"
         )
 
-    async def test_tracker_get_projects_method_name_consistency(self):
+    async def test_tracker_get_projects_method_name_consistency(self) -> None:
         """Test that all trackers have get_projects method (not list_projects)."""
         # This test ensures the API fix we made is correct
 
@@ -337,11 +341,12 @@ class TestTrackerApiIntegration(IsolatedAsyncioTestCase):
             "tracker-1",
             "api-key",
             {"url": "https://test.atlassian.net", "username": "test@example.com"},
+            initialize_client=False,
         )
         self.assertTrue(hasattr(jira_tracker, "get_projects"))
         self.assertFalse(hasattr(jira_tracker, "list_projects"))
 
-    async def test_all_trackers_have_required_methods(self):
+    async def test_all_trackers_have_required_methods(self) -> None:
         """Test that all trackers implement the required get_issue and get_comments methods."""
         # Test GitHub tracker
         github_tracker = GitHubTracker(
@@ -367,6 +372,7 @@ class TestTrackerApiIntegration(IsolatedAsyncioTestCase):
             "tracker-1",
             "api-key",
             {"url": "https://test.atlassian.net", "username": "test@example.com"},
+            initialize_client=False,
         )
         self.assertTrue(hasattr(jira_tracker, "get_issue"))
         self.assertTrue(hasattr(jira_tracker, "get_comments"))

@@ -283,6 +283,12 @@ verdict is not mistaken for a person's.
 
 ## MCP tools
 
+`create_pull_request` opens a Bitbucket Cloud pull request for a synced
+repository identified by `workspace/repo` or its repository URL. Push the
+source branch to Bitbucket before calling it. Pass reviewer account IDs or
+UUIDs in `reviewers` and use `extra_options.close_source_branch` to request
+branch deletion on merge.
+
 `get_pull_request`, `add_comment`, `update_pull_request` and `update_comment`
 accept a Bitbucket pull request URL
 (`https://bitbucket.org/<workspace>/<repo>/pull-requests/<id>`) or

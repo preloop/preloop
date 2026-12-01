@@ -225,8 +225,9 @@ def service() -> FlowTriggerService:
 def enriched_event(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Mirror ``process_webhook_event``: normalize, then merge filter fields."""
     payload = copy.deepcopy(payload)
-    event_type = normalize_event_type("jira", "jira:issue_updated", payload)
-    fields = extract_filter_fields("jira", "jira:issue_updated", payload)
+    raw_event_type = payload["webhookEvent"]
+    event_type = normalize_event_type("jira", raw_event_type, payload)
+    fields = extract_filter_fields("jira", raw_event_type, payload)
     return {
         "source": "jira",
         "type": event_type,
@@ -439,3 +440,33 @@ class TestProcessEventFiltersEachFlowAsItsType:
 
         assert event["type"] == "issue_labeled"
         assert passed == [(updated_flow, "issue_updated")]
+
+
+def test_jira_creation_with_labels_starts_label_flows_once(
+    service: FlowTriggerService,
+) -> None:
+    """A new Jira issue carries its initial labels in the one create delivery."""
+    from preloop.sync.webhook_payloads import JIRA_ISSUE_CREATED
+
+    payload = copy.deepcopy(JIRA_ISSUE_CREATED)
+    payload["issue"]["fields"]["labels"] = ["agent-ready"]
+    event = enriched_event(payload)
+    assert event["type"] == "issue_opened"
+    assert event["payload"].get("added_labels") == ["agent-ready"]
+    opened_and_labeled = flow_with({"labels": ["agent-ready"]})
+    labeled = flow_with({"labels": ["agent-ready"]})
+    with patch(
+        "preloop.services.flow_trigger_service.crud_flow.get_by_trigger",
+        return_value=[opened_and_labeled, labeled],
+    ):
+        flows, types = service._add_secondary_event_flows(
+            event,
+            [opened_and_labeled],
+            query_source="tracker-1",
+            project_id=None,
+            account_id=event["account_id"],
+        )
+    assert flows == [opened_and_labeled, labeled]
+    assert types == {labeled.id: "issue_labeled"}
+    label_event = {**event, "type": "issue_labeled"}
+    assert service.matches_trigger_config(labeled, label_event)

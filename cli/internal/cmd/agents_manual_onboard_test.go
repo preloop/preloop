@@ -1076,6 +1076,9 @@ func TestResumeMCPOnlyWithReplacementKey(t *testing.T) {
 			}
 
 			applyRigResult(t, home, func(s string) string { return strings.ReplaceAll(s, syntheticAgentKey, key) })
+			if err := updateClaudeUserMCPRegistration(home.agent, rig.server.URL, key); err != nil {
+				t.Fatal(err)
+			}
 			var out bytes.Buffer
 			err = resumeManualEnrollment(rig.client(), state, manualResumeOptions{SkipLiveValidate: true}, &out)
 			valid := key == "agt_SYNTHETICCONSOLE"
@@ -1152,7 +1155,8 @@ func TestSideFileOnlyMCPReplacement(t *testing.T) {
 				}
 				var out bytes.Buffer
 				err = resumeManualEnrollment(rig.client(), state, manualResumeOptions{}, &out)
-				if (err == nil) != tc.valid || (len(rig.sent(http.MethodPost, "/validate")) == 1) != tc.valid || rig.probeCalls != 0 {
+				wantApplied := tc.valid && !(tc.key == "" && role == writeRoleUserConfig)
+				if (err == nil) != wantApplied || (len(rig.sent(http.MethodPost, "/validate")) == 1) != wantApplied || rig.probeCalls != 0 {
 					t.Fatalf("unexpected enrollment result: success=%t, model probes=%d", err == nil, rig.probeCalls)
 				}
 				if tc.key == "" {

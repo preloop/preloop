@@ -1668,6 +1668,39 @@ class FlowTriggerService:
                 decision.reason or "Flow denied by account access policy"
             )
 
+    def _record_triage_start_failure(
+        self, flow: Flow, event_data: Dict[str, Any], reason: str
+    ) -> FlowExecution:
+        """Record a rejected triage trigger without reserving an issue revision."""
+        now = datetime.now(timezone.utc)
+        delivery_key = delivery_key_for_event(event_data)
+        try:
+            execution = crud_flow_execution.create(
+                self.db,
+                obj_in=FlowExecutionCreate(
+                    flow_id=flow.id,
+                    status="FAILED",
+                    start_time=now,
+                    end_time=now,
+                    trigger_event_details=event_data,
+                    error_message=f"Issue triage could not start: {reason}",
+                    failure_category=FAILURE_CATEGORY_RUNNER_ERROR,
+                ),
+            )
+            if delivery_key:
+                execution.webhook_delivery_key = delivery_key
+            self.db.commit()
+            return execution
+        except IntegrityError as exc:
+            self.db.rollback()
+            if delivery_key and is_delivery_key_conflict(exc):
+                existing = find_execution_for_delivery(
+                    self.db, flow_id=flow.id, delivery_key=delivery_key
+                )
+                if existing is not None:
+                    return existing
+            raise
+
     async def _start_flow_execution(
         self,
         flow: Flow,
@@ -1696,9 +1729,9 @@ class FlowTriggerService:
             dispatch_execute,
             flow_execution_worker_enabled,
         )
-        from preloop.services.flow_execution_runner import run_existing_execution
         from preloop.services.flow_orchestrator import _make_json_serializable
         from preloop.services.issue_triage_controller import (
+            TriageControllerError,
             is_triage_flow,
             reserve_triage_execution,
         )
@@ -1755,12 +1788,19 @@ class FlowTriggerService:
                     event_data["_session_thread_id"] = str(uuid.uuid4())
                 attach_trigger_subject(event_data)
                 attach_workspace_file_paths(event_data)
-                precreated_execution, _ = await reserve_triage_execution(
-                    self.db,
-                    flow=flow,
-                    event=event_data,
-                    retry_of_execution_id=retry_of_execution_id,
-                )
+                try:
+                    precreated_execution, _ = await reserve_triage_execution(
+                        self.db,
+                        flow=flow,
+                        event=event_data,
+                        retry_of_execution_id=retry_of_execution_id,
+                    )
+                except TriageControllerError as exc:
+                    if exc.reason == "triage_operation_in_progress":
+                        raise
+                    return self._record_triage_start_failure(
+                        flow, event_data, exc.reason
+                    )
                 event_data = precreated_execution.trigger_event_details
                 if precreated_execution.status != "PENDING":
                     return precreated_execution
@@ -1857,36 +1897,20 @@ class FlowTriggerService:
             logger.info("Created flow execution: %s", execution_id)
 
         async def _local_run() -> None:
-            from preloop.models.crud import crud_issue_lifecycle
             from preloop.services.flow_execution_runner import claim_and_run_execution
+            from preloop.services.execution_concurrency import (
+                ACCOUNT_CAP_NAK_DELAY_SECONDS,
+            )
 
-            orchestrator_db = self._create_orchestrator_session()
-            try:
-                if crud_issue_lifecycle.has_triage_execution(
-                    orchestrator_db, execution_id=execution_id
-                ):
-                    # A repeated PENDING delivery may queue this callback again.
-                    # Use the worker's exclusive durable claim before starting
-                    # any local triage orchestration, just as broker delivery does.
-                    orchestrator_db.close()
-                    await claim_and_run_execution(str(execution_id))
-                    return
-                exec_row = crud_flow_execution.get(orchestrator_db, id=execution_id)
-                if not exec_row:
-                    raise ValueError(f"Failed to load execution {execution_id}")
-                flow_id = flow.id
-                if isinstance(flow_id, str):
-                    flow_id = uuid.UUID(flow_id)
-                orchestrator = FlowExecutionOrchestrator(
-                    orchestrator_db,
-                    flow_id=flow_id,
-                    trigger_event_data=exec_row.trigger_event_details or event_data,
+            while True:
+                result = await claim_and_run_execution(
+                    str(execution_id),
+                    session_factory=self._create_orchestrator_session,
                     nats_client=nats_client,
                 )
-                orchestrator.execution_log = exec_row
-                await run_existing_execution(orchestrator)
-            finally:
-                orchestrator_db.close()
+                if result["status"] != "account_cap_queued":
+                    return
+                await asyncio.sleep(ACCOUNT_CAP_NAK_DELAY_SECONDS)
 
         if flow_execution_worker_enabled():
             await dispatch_execute(execution_id)
@@ -3080,14 +3104,17 @@ class FlowTriggerService:
                         if decision.binding is not None
                         else None
                     )
-                    await self._start_flow_execution(
+                    execution = await self._start_flow_execution(
                         flow=flow,
                         event_data=event_copy,
                         nats_client=nats_client,
                         source_execution=source_execution,
                         ci_review_binding=binding_document,
                     )
-                    logger.info(f"Flow '{flow.name}' ({flow.id}) execution initiated")
+                    if getattr(execution, "status", None) != "FAILED":
+                        logger.info(
+                            "Flow '%s' (%s) execution initiated", flow.name, flow.id
+                        )
                 except ModelRoutingError:
                     if source_execution is not None:
                         crud_flow_execution.append_log(

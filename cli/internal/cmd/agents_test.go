@@ -1477,6 +1477,9 @@ func TestEnrichDiscoveredAgentMarksManagedConfigDrift(t *testing.T) {
 		t.Fatalf("failed to seed local enrollment state: %v", err)
 	}
 
+	if err := updateClaudeUserMCPRegistration(AgentConfig{Name: "Claude Code", ConfigPath: configPath}, "https://preloop.example", "synthetic-token"); err != nil {
+		t.Fatal(err)
+	}
 	enriched, err := enrichDiscoveredAgent(
 		AgentConfig{Name: "Claude Code", ConfigPath: configPath},
 		nil,
@@ -1522,6 +1525,9 @@ func TestEnrichDiscoveredAgentMarksManagedConfigDrift(t *testing.T) {
 	}
 
 	if err := os.WriteFile(configPath, []byte(strings.Replace(currentConfig, "preloop.example/mcp/v1", "example.com/other", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateClaudeUserMCPRegistration(AgentConfig{Name: "Claude Code", ConfigPath: configPath}, "https://example.com/other", "synthetic-token"); err != nil {
 		t.Fatal(err)
 	}
 	broken, err := enrichDiscoveredAgentWithRemote(AgentConfig{Name: "Claude Code", ConfigPath: configPath}, nil)
@@ -1639,13 +1645,20 @@ func TestPrepareAgentForEnrollment_AllowsEditingAgentName(t *testing.T) {
 	}
 }
 
+func TestOnboardingPlanRedactsFilesystemError(t *testing.T) {
+	err := fmt.Errorf("read editor settings: %w", &os.PathError{Op: "open", Path: "/private/missing", Err: os.ErrNotExist})
+	if got := onboardingPlanReason(err); got != "the local configuration could not be accessed" {
+		t.Fatalf("unexpected review reason %q", got)
+	}
+}
+
 func TestInferAgentDisplayNameFromIdentityFile(t *testing.T) {
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, ".openclaw")
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		t.Fatalf("failed to create config dir: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "IDENTITY.md"), []byte("# Octavia\n\nMission details"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "IDENTITY.md"), []byte("# IDENTITY.md - Who Am I?\n\n- **Name:** Octavia"), 0644); err != nil {
 		t.Fatalf("failed to write identity file: %v", err)
 	}
 	agent := AgentConfig{
@@ -1655,6 +1668,13 @@ func TestInferAgentDisplayNameFromIdentityFile(t *testing.T) {
 	if got := inferAgentDisplayName(agent); got != "Octavia" {
 		t.Fatalf("expected inferred name Octavia, got %q", got)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "IDENTITY.md"), []byte("# IDENTITY.md - Who Am I?"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := inferAgentDisplayName(agent); got != "" {
+		t.Fatalf("document title became an agent name: %q", got)
+	}
+
 }
 
 func TestPrepareAgentForRemoteServerSync_RestoresDiscoveredServersFromLocalState(t *testing.T) {
@@ -4350,4 +4370,17 @@ func TestOpenClawAdapterValidateManagedConfig(t *testing.T) {
 		t.Fatalf("adding a direct server should not invalidate the managed route: %v", failed)
 	}
 
+}
+
+func TestGovernanceClaudeSettingsOmitMCPToken(t *testing.T) {
+	home := testenv.SetTempHome(t)
+	agent := AgentConfig{Name: "Claude Code", ConfigPath: filepath.Join(home, ".claude", "settings.json")}
+	mustWriteRecoveryFile(t, agent.ConfigPath, `{"servers":{"preloop":{"url":"https://example.com/mcp/v1"}}}`)
+	plan, err := buildMCPEnrollmentPlan(agent, "https://example.com", "synthetic-token", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lookupValue(plan.ManagedDocument, "servers", "preloop") != nil {
+		t.Error("settings contain a duplicate MCP entry")
+	}
 }

@@ -1630,6 +1630,7 @@ def _stored_policy_row(audit_kwargs: dict[str, Any]) -> dict[str, Any]:
 async def _run_native_hook(
     *,
     tool_config: Any,
+    tool_name: str = "Bash",
     scoped_rules: list[Any] | None = None,
     access_rules: list[Any] | None = None,
     db: Any | None = None,
@@ -1675,6 +1676,10 @@ async def _run_native_hook(
             "get_tool_config_by_name_and_source_async",
             new=AsyncMock(return_value=tool_config),
         ),
+        patch(
+            "preloop.models.crud.tool_configuration.get_tool_config_for_route_async",
+            new=AsyncMock(return_value=tool_config),
+        ),
         patch("preloop.services.approval_service.ApprovalService") as service_cls,
         patch(
             "preloop.services.policy_evaluator.get_meta_data_async",
@@ -1706,7 +1711,7 @@ async def _run_native_hook(
             **_permission_kwargs(
                 account_id=account_id,
                 source="codex_cli",
-                tool_name="Bash",
+                tool_name=tool_name,
                 tool_input={"command": "git status"},
                 client_decision=client_decision,
                 **(
@@ -1718,6 +1723,18 @@ async def _run_native_hook(
             evaluation_phase=evaluation_phase,
         )
     return result, audit_calls, service
+
+
+@pytest.mark.asyncio
+async def test_proxy_hook_unmatched_allow_is_provisional() -> None:
+    """The gateway owns the outcome once the permission hook passes a call."""
+    result, calls, _ = await _run_native_hook(
+        tool_config=_bash_config(workflow_id=None),
+        tool_name="mcp__preloop__example",
+        client_decision="allow",
+    )
+    assert result[0] == "allow"
+    assert calls == []
 
 
 def _scoped_shell_meta(agent_id: uuid.UUID, *, source: str) -> dict[str, Any]:
@@ -2438,3 +2455,34 @@ def test_hook_tool_origin(
     from preloop.services.agent_permission_service import hook_tool_origin
 
     assert hook_tool_origin(tool_name, tool_origin) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required", [False, True])
+async def test_tool_discovery_never_creates_a_human_request(required: bool) -> None:
+    outcome = ("require_approval", "Discovery rule", None, None) if required else None
+    with (
+        patch(
+            "preloop.services.agent_permission_service.get_async_db_session"
+        ) as session,
+        patch(
+            "preloop.models.crud.tool_configuration.get_tool_config_by_name_and_source_async",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "preloop.services.agent_permission_service.apply_native_access_rules",
+            new=AsyncMock(return_value=outcome),
+        ),
+        patch("preloop.services.approval_service.ApprovalService") as service,
+    ):
+        session.return_value.__aenter__.return_value = AsyncMock()
+        decision, _, request_id, _ = await request_agent_permission(
+            **_permission_kwargs(
+                tool_name="ToolSearch",
+                tool_input={"query": "select:example"},
+                client_decision="ask",
+            )
+        )
+    assert decision == ("deny" if required else "allow")
+    assert request_id is None
+    service.assert_not_called()

@@ -344,7 +344,7 @@ def load_policy_from_string(
             if requires_approval and not tool.approval_workflow:
                 warnings.append(
                     f"Tool '{tool.name}' has a 'require_approval' condition but no "
-                    "approval_workflow set. That condition will have no effect."
+                    "approval_workflow set. It uses the account default workflow; without one the call is blocked."
                 )
 
     if policy.model_io:
@@ -518,12 +518,15 @@ def export_policy_to_json(policy: PolicyDocument, indent: int = 2) -> str:
 def compute_policy_diff(
     current: PolicyDocument,
     incoming: PolicyDocument,
+    *,
+    include_tool_removals: bool = True,
 ) -> PolicyDiffResult:
     """Compute the diff between two policy documents.
 
     Args:
         current: The current/existing policy.
         incoming: The incoming/new policy.
+        include_tool_removals: Include configurations removed by explicit pruning.
 
     Returns:
         PolicyDiffResult with list of changes.
@@ -539,18 +542,20 @@ def compute_policy_diff(
         *,
         replace: bool = True,
     ) -> None:
-        current_map = {
-            getattr(item, name_field): item for item in (current_items or [])
-        }
-        incoming_map = {
-            getattr(item, name_field): item for item in (incoming_items or [])
-        }
+        def item_path(item: Any) -> str:
+            name = getattr(item, name_field)
+            if path == "$.tools":
+                return f"{path}[name={name},source={item.source}]"
+            return f"{path}[name={name}]"
+
+        current_map = {item_path(item): item for item in current_items or []}
+        incoming_map = {item_path(item): item for item in incoming_items or []}
 
         # Removed items
         for name in (set(current_map) - set(incoming_map)) if replace else ():
             changes.append(
                 PolicyDiffItem(
-                    path=f"{path}[name={name}]",
+                    path=name,
                     operation="remove",
                     old_value=current_map[name].model_dump(exclude_none=True),
                     new_value=None,
@@ -561,7 +566,7 @@ def compute_policy_diff(
         for name in set(incoming_map.keys()) - set(current_map.keys()):
             changes.append(
                 PolicyDiffItem(
-                    path=f"{path}[name={name}]",
+                    path=name,
                     operation="add",
                     old_value=None,
                     new_value=incoming_map[name].model_dump(exclude_none=True),
@@ -575,7 +580,7 @@ def compute_policy_diff(
             if current_dict != incoming_dict:
                 changes.append(
                     PolicyDiffItem(
-                        path=f"{path}[name={name}]",
+                        path=name,
                         operation="modify",
                         old_value=current_dict,
                         new_value=incoming_dict,
@@ -611,7 +616,9 @@ def compute_policy_diff(
     )
 
     # Compare tools
-    diff_named_lists("$.tools", current.tools, incoming.tools, replace=False)
+    diff_named_lists(
+        "$.tools", current.tools, incoming.tools, replace=include_tool_removals
+    )
     diff_named_lists(
         "$.access_rules",
         current.access_rules,
@@ -876,6 +883,7 @@ class PolicyApplier:
         dry_run: bool = False,
         resolve_env: bool = False,
         skip_missing_servers: bool = False,
+        prune: bool = False,
     ) -> PolicyImportResult:
         """Apply a policy document to the database.
 
@@ -940,6 +948,14 @@ class PolicyApplier:
 
             if policy.tools:
                 self._apply_tools(policy.tools, dry_run, skip_missing_servers)
+
+            if prune:
+                from preloop.models.crud.tool_configuration import prune_policy_tools
+
+                kept = {(tool.name, tool.source) for tool in policy.tools or []}
+                self._result.tools_removed = prune_policy_tools(
+                    self.db, self.account_id, kept, dry_run=dry_run
+                )
 
             if policy.model_io is not None:
                 self._apply_model_io(policy.model_io, dry_run)
@@ -1549,8 +1565,8 @@ class PolicyApplier:
             skip_missing_servers: If True, skip tools that reference
                 missing MCP servers (they were validated in pre-check).
         """
-        from preloop.models.crud import crud_tool_configuration
         from preloop.models.crud.tool_configuration import (
+            get_tool_config_for_route,
             get_or_create_tool_configuration_sync,
         )
 
@@ -1618,8 +1634,9 @@ class PolicyApplier:
                         )
 
             # Check if tool config exists
-            existing = crud_tool_configuration.get_by_tool_name_and_source(
+            existing = get_tool_config_for_route(
                 self.db,
+                mcp_server_id=mcp_server_id,
                 account_id=self.account_id,
                 tool_name=tool_def.name,
                 tool_source=tool_source,
@@ -1938,17 +1955,15 @@ def export_current_policy(
                     auth_config=auth_config,
                 )
             )
-        server_name_map = {str(s.id): s.name for s in mcp_servers}
-    else:
-        # Still need to build the server name map for tool source references
-        mcp_servers = crud_mcp_server.get_active_by_account(
-            db, account_id=account_id_str
-        )
-        server_name_map = {str(s.id): s.name for s in mcp_servers}
+    # Inactive servers still own tool configurations and retain their route names.
+    server_name_map = {
+        str(server.id): server.name
+        for server in crud_mcp_server.get_all_by_account(db, account_id=account_id_str)
+    }
 
     # Export approval workflows
     policies = crud_approval_workflow.get_multi_by_account(
-        db, account_id=account_id_str
+        db, account_id=account_id_str, limit=None
     )
 
     # Build workflow name lookup first (needed for escalation workflow resolution)
@@ -2006,7 +2021,7 @@ def export_current_policy(
 
     # Export tool configurations
     tool_configs = crud_tool_configuration.get_multi_by_account(
-        db, account_id=account_id_str
+        db, account_id=account_id_str, limit=None, account_wide_only=True
     )
     tool_defs = []
 

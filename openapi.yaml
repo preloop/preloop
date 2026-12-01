@@ -25622,10 +25622,14 @@ paths:
           title: Include Credentials
       responses:
         '200':
-          description: Successful Response
+          description: Policy file in the requested format (YAML by default)
           content:
+            application/x-yaml:
+              schema:
+                type: string
             application/json:
-              schema: {}
+              schema:
+                type: object
         '422':
           description: Validation Error
           content:
@@ -35520,6 +35524,11 @@ components:
           - type: string
           - type: 'null'
           title: Approval Workflow Id
+        execution_notice:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Execution Notice
         external_reference:
           anyOf:
           - type: string
@@ -35673,10 +35682,7 @@ components:
         risk_level:
           type: string
           title: Risk Level
-          description: 'danger for destructive/spend tools, otherwise low.
-
-
-            Unknown is treated as danger so notification actions stay fail-closed.'
+          description: Display risk for the request, including unassessed hook escalations.
           readOnly: true
         was_bypassed:
           type: boolean
@@ -38188,6 +38194,11 @@ components:
           description: Accepted for compatibility and ignored. Variable references
             remain literal; 'preloop policy apply' resolves them locally before upload.
           default: true
+        prune:
+          type: boolean
+          title: Prune
+          description: Remove omitted tool configurations and their rules
+          default: false
         skip_missing_servers:
           type: boolean
           title: Skip Missing Servers
@@ -47589,6 +47600,8 @@ components:
           - type: string
           - type: 'null'
           title: Trigger Event Source
+          description: For Jira and Bitbucket Cloud triggers, use the tracker UUID
+            from GET /api/v1/trackers.
         trigger_event_types:
           anyOf:
           - items:
@@ -48829,6 +48842,8 @@ components:
           - type: string
           - type: 'null'
           title: Trigger Event Source
+          description: For Jira and Bitbucket Cloud triggers, use the tracker UUID
+            from GET /api/v1/trackers.
         trigger_event_types:
           anyOf:
           - items:
@@ -49438,6 +49453,8 @@ components:
           - type: string
           - type: 'null'
           title: Trigger Event Source
+          description: For Jira and Bitbucket Cloud triggers, use the tracker UUID
+            from GET /api/v1/trackers.
         trigger_event_types:
           anyOf:
           - items:
@@ -52486,11 +52503,11 @@ components:
       description: 'Whether the invitation email reached the mail server.
 
 
-        The invitation exists either way. ``email_error`` is one fixed sentence
+        The invitation exists either way. ``email_error`` contains configuration
 
-        naming the setting to check; it never carries credentials, the invitation
+        guidance or a bounded SMTP data rejection with configured SMTP credentials
 
-        token or the mail server''s raw reply.'
+        and sender address redacted.'
     InvitationListResponse:
       properties:
         invitations:
@@ -58155,6 +58172,11 @@ components:
           type: integer
           title: Tools Created
           description: Number of tool configs created
+          default: 0
+        tools_removed:
+          type: integer
+          title: Tools Removed
+          description: Number of tool configurations pruned
           default: 0
         tools_updated:
           type: integer

@@ -486,7 +486,7 @@ variant_no_login() {
   run_tty "$svc" '\n\nlater\n' "preloop agents onboard 'Claude Code' --no-credential-import"
   expect_status 3
   expect "Options: model routing off, approval hooks on"
-  note "Issue a replacement key through the console's credential API and fill the pending settings block."
+  note "Apply the pending hook settings and rotate the key in the native MCP registration."
   host "apply the console merge block to the read-only mount's source"
   compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" "$svc" python3 - <<'PY' | python3 -c 'import json, sys; from pathlib import Path; doc=json.load(sys.stdin); Path(sys.argv[1]).write_text(json.dumps(doc))' state/no-login/claude/settings.json
 import json
@@ -524,11 +524,19 @@ path = "/agents/" + agent["id"]
 setup = request(path + "/manual-setup")
 assert setup["pending"]
 change, = [f for f in setup["instructions"]["files"] if f["path"].endswith("/settings.json")]
-block = json.dumps(change["merge"])
-assert "<AGENT_KEY>" in block and not change.get("remove")
-key = request(path + "/credentials", {"name": "manual-setup-rig"})["token"]
+assert "<AGENT_KEY>" not in json.dumps(change["merge"]) and not change.get("remove")
 settings = json.loads(Path(change["path"]).read_text())
-merge(settings, json.loads(block.replace("<AGENT_KEY>", key).replace("<AGENT_KEY_LAST_20>", key[-20:])))
+merge(settings, change["merge"])
+assert "preloop" not in settings.get("servers", {})
+assert "preloop" not in settings.get("mcpServers", {})
+
+registration = Path.home() / ".claude.json"
+document = json.loads(registration.read_text())
+server = document["mcpServers"]["preloop"]
+assert server["url"].endswith("/mcp/v1")
+key = request(path + "/credentials", {"name": "manual-setup-rig"})["token"]
+server["headers"]["Authorization"] = "Bearer " + key
+registration.write_text(json.dumps(document))
 print(json.dumps(settings))
 PY
   run "$svc" "preloop agents onboard --resume 'Claude Code'"

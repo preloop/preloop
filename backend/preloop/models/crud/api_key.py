@@ -26,6 +26,9 @@ RUN_KEY_EXECUTION_FLUSH_GRACE = timedelta(minutes=5)
 RUN_KEY_SESSION_FLUSH_GRACE = timedelta(hours=1)
 
 
+_ALL_ATTEMPTS = object()
+
+
 class CRUDApiKey(CRUDBase[ApiKey]):
     """CRUD operations for API key."""
 
@@ -561,18 +564,21 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         *,
         account_id: Any,
         execution_id: Any,
+        attempt_id: Any = _ALL_ATTEMPTS,
         commit: bool = True,
     ) -> List[ApiKey]:
         """Deactivate runtime-scoped API keys bound to one flow execution."""
-        key_objs = (
-            db.query(ApiKey)
-            .filter(
-                ApiKey.account_id == account_id,
-                ApiKey.is_active.is_(True),
-                ApiKey.context_data.op("->>")("flow_execution_id") == str(execution_id),
-            )
-            .all()
+        query = db.query(ApiKey).filter(
+            ApiKey.account_id == account_id,
+            ApiKey.is_active.is_(True),
+            ApiKey.context_data.op("->>")("flow_execution_id") == str(execution_id),
         )
+        if attempt_id is not _ALL_ATTEMPTS:
+            query = query.filter(
+                ApiKey.context_data.op("->>")("runtime_attempt_id")
+                == (str(attempt_id) if attempt_id is not None else None)
+            )
+        key_objs = query.all()
 
         deactivated: List[ApiKey] = []
         for key_obj in key_objs:

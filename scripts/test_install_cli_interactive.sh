@@ -24,6 +24,7 @@ printf '%s | PRELOOP_URL=%s\n' "$*" "${PRELOOP_URL:-}" >> "$PRELOOP_TEST_LOG"
 case "$*" in
   'agents discover --brief --no-onboard-prompt')
     printf 'Found 1 AI agent(s):\n  Cursor  ~/.cursor/mcp.json  (not onboarded)\n' ;;
+  'accounts current') echo 'API URL: https://preloop.example.com' ;;
   'auth status')
     if [ "${FIXTURE_SIGNED_IN:-0}" = 1 ]; then
       printf 'Authenticated\n  User: Jane Doe\n'
@@ -53,7 +54,11 @@ import os, pty, select, sys, time
 answers = sys.argv[2:]
 pid, master = pty.fork()
 if pid == 0:
-    os.execvp("sh", ["sh", sys.argv[1] + "/run.sh", sys.argv[1]])
+    # The script arrives on stdin; answers are available only on /dev/tty.
+    script_fd = os.open(sys.argv[1] + "/run.sh", os.O_RDONLY)
+    os.dup2(script_fd, 0)
+    os.close(script_fd)
+    os.execvp("sh", ["sh", "-s", "--", sys.argv[1]])
 output = b""
 typed = 0
 last = time.monotonic()
@@ -128,12 +133,14 @@ echo "PASS s signs up and n stops"
 PRELOOP_URL=https://preloop.example.com python3 "$TEST_ROOT/drive.py" "$TEST_ROOT" "" > "$TEST_ROOT/output" 2>&1 || fail "installer exited non-zero"
 grep -q 'Sign in to preloop.example.com to set up these agents? \[Y\] sign in, \[s\] sign up, \[n\] not now:' "$TEST_ROOT/output" || fail "PRELOOP_URL did not shape the question"
 grep -q '^login --no-runner | PRELOOP_URL=https://preloop.example.com$' "$PRELOOP_TEST_LOG" || fail "PRELOOP_URL was not passed on"
+grep -Fxq "api_url: 'https://preloop.example.com'" "$HOME/.preloop/config.yaml" || fail "a new shell lost the instance URL"
 echo "PASS PRELOOP_URL skips the question about the URL"
 
 # 5. Already signed in: no installer question at all, straight to the review.
 : > "$PRELOOP_TEST_LOG"
 FIXTURE_SIGNED_IN=1 python3 "$TEST_ROOT/drive.py" "$TEST_ROOT" > "$TEST_ROOT/output" 2>&1 || fail "installer exited non-zero"
-expected='agents discover --brief --no-onboard-prompt
+expected='accounts current
+agents discover --brief --no-onboard-prompt
 auth status
 agents onboard'
 [ "$(calls)" = "$expected" ] || fail "a signed-in machine did not go straight to the review"

@@ -9,7 +9,11 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin
 from sqlalchemy.orm import Session
 
-from preloop.utils.tracker_scope import project_scope_identifiers
+from preloop.utils.tracker_scope import (
+    jira_scope_site,
+    organization_scope_identifier,
+    project_scope_identifiers,
+)
 
 from preloop.models.crud import (
     crud_account,
@@ -21,6 +25,7 @@ from preloop.models.crud import (
     crud_project,
     crud_comment,
     crud_tracker,
+    crud_tracker_scope_rule,
 )
 from preloop.models.crud.project import (
     REPOSITORY_ID_TRACKER_TYPES,
@@ -269,20 +274,9 @@ class TrackerClient:
         )
 
         orgs = []
-        rules = (
-            db.query(TrackerScopeRule)
-            .filter(TrackerScopeRule.tracker_id == self.tracker.id)
-            .all()
-        )
-
-        # 1. Separate rules into four sets for efficient lookup
-        org_inclusions = {
-            r.identifier
-            for r in rules
-            if r.scope_type == "ORGANIZATION" and r.rule_type == "INCLUDE"
-        }
+        rules = crud_tracker_scope_rule.get_by_tracker(db, tracker_id=self.tracker.id)
         for org_data in org_data_list:
-            if str(org_data["id"]) not in org_inclusions:
+            if not self._organization_in_scope(str(org_data["id"]), rules):
                 logger.info(
                     f"Skipping organization {org_data['name']} ({org_data['id']}) because it is not in the "
                     f"explicit inclusion list for tracker {self.tracker.id}."
@@ -303,6 +297,31 @@ class TrackerClient:
             orgs.append(org)
         return orgs
 
+    def _organization_in_scope(
+        self, identifier: str, rules: List[TrackerScopeRule]
+    ) -> bool:
+        """A project inclusion also selects the Jira tracker's single site."""
+        site = organization_scope_identifier(self.tracker_type, identifier)
+        site_rules = {
+            rule.rule_type
+            for rule in rules
+            if rule.scope_type == "ORGANIZATION"
+            and organization_scope_identifier(self.tracker_type, rule.identifier)
+            == site
+        }
+        if self.tracker_type != "jira":
+            return "INCLUDE" in site_rules
+        return "EXCLUDE" not in site_rules and (
+            "INCLUDE" in site_rules
+            or (
+                site == jira_scope_site(self.tracker)
+                and any(
+                    rule.scope_type == "PROJECT" and rule.rule_type == "INCLUDE"
+                    for rule in rules
+                )
+            )
+        )
+
     async def scan_projects(
         self, db: Session, organization: Organization
     ) -> List[Project]:
@@ -322,18 +341,8 @@ class TrackerClient:
             )
             return []
 
-        rules = (
-            db.query(TrackerScopeRule)
-            .filter(TrackerScopeRule.tracker_id == self.tracker.id)
-            .all()
-        )
+        rules = crud_tracker_scope_rule.get_by_tracker(db, tracker_id=self.tracker.id)
 
-        # 1. Separate rules into four sets for efficient lookup
-        org_inclusions = {
-            r.identifier
-            for r in rules
-            if r.scope_type == "ORGANIZATION" and r.rule_type == "INCLUDE"
-        }
         project_inclusions = {
             r.identifier
             for r in rules
@@ -344,8 +353,7 @@ class TrackerClient:
             for r in rules
             if r.scope_type == "PROJECT" and r.rule_type == "EXCLUDE"
         }
-        # 2. Check if the organization is explicitly included. This is a precondition for scanning any projects.
-        if organization.identifier not in org_inclusions:
+        if not self._organization_in_scope(organization_identifier, rules):
             logger.info(
                 f"Skipping organization {organization.name} ({organization.identifier}) because it is not in the "
                 f"explicit inclusion list for tracker {self.tracker.id}."

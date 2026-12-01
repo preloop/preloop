@@ -127,7 +127,7 @@ def test_agent_hook_explanation_does_not_claim_a_preloop_rule():
         source=SOURCE_AGENT_PERMISSION_HOOK,
         decision="require_approval",
     )
-    assert "No Preloop access rule was evaluated" in context["explanation"]
+    assert "No Preloop access rule matched" in context["explanation"]
 
 
 def test_build_rejects_an_unknown_source():
@@ -430,7 +430,7 @@ def test_fail_closed_on_a_broken_rule_says_so_rather_than_claiming_a_match(
 
 
 @pytest.mark.asyncio
-async def test_agent_permission_hook_records_that_no_rule_was_evaluated(
+async def test_agent_permission_hook_records_that_no_rule_matched(
     monkeypatch,
 ):
     """Claude Code style escalation: state the hook, do not name a rule."""
@@ -507,7 +507,7 @@ async def test_agent_permission_hook_records_that_no_rule_was_evaluated(
     context = captured["rule_context"]
     assert context["source"] == SOURCE_AGENT_PERMISSION_HOOK
     assert "expression" not in context
-    assert "No Preloop access rule was evaluated" in context["explanation"]
+    assert "No Preloop access rule matched" in context["explanation"]
 
 
 # --------------------------------------------------------------------------

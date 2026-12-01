@@ -1066,3 +1066,57 @@ async def test_scan_issues_records_key_prefixes_once(
         mock_crud_issue.record_key_prefixes.assert_called_once_with(
             mock_db_session, project=mock_project
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identifier", ["TEST", "10000"])
+async def test_jira_project_include_implies_site(
+    mock_db_session: Session, mock_tracker: Tracker, identifier: str
+) -> None:
+    """A Jira project rule brings in its site and only the selected project."""
+    from copy import deepcopy
+
+    from preloop.sync.webhook_payloads import JIRA_ISSUE_CREATED
+
+    site = "your-domain.atlassian.net"
+    mock_tracker.tracker_type = "jira"
+    mock_tracker.url = f"https://{site}"
+    mock_tracker.connection_details = {}
+    project = deepcopy(JIRA_ISSUE_CREATED["issue"]["fields"]["project"])
+    client = TrackerClient.__new__(TrackerClient)
+    client.tracker = mock_tracker
+    client.tracker_type = "jira"
+    client.client = AsyncMock()
+    client.client.get_organizations.return_value = [{"id": site, "name": site}]
+    client.client.get_projects.return_value = [
+        project,
+        {**project, "id": "20000", "key": "OTHER", "name": "Other"},
+    ]
+    client.client.transform_organization = MagicMock(
+        side_effect=lambda org: {"identifier": org["id"], "name": org["name"]}
+    )
+    client.client.transform_project = MagicMock(
+        side_effect=lambda entry, org_id: {
+            "organization_id": org_id,
+            "identifier": entry["id"],
+            "slug": entry["key"],
+            "name": entry["name"],
+        }
+    )
+    mock_db_session.query.return_value.filter.return_value.all.return_value = [
+        TrackerScopeRule(
+            scope_type="PROJECT", rule_type="INCLUDE", identifier=identifier
+        )
+    ]
+    org = Organization(identifier=site, name=site, tracker=Tracker(tracker_type="jira"))
+    with (
+        patch("preloop.sync.scanner.core.crud_organization") as organizations,
+        patch("preloop.sync.scanner.core.crud_project") as projects,
+    ):
+        organizations.get_by_identifier_and_tracker.return_value = None
+        organizations.create.return_value = org
+        projects.get_by_slug_or_identifier.return_value = None
+        assert await client.scan_organizations(mock_db_session) == [org]
+        await client.scan_projects(mock_db_session, org)
+        projects.create.assert_called_once()
+        assert projects.create.call_args.kwargs["obj_in"]["identifier"] == project["id"]

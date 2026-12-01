@@ -4081,3 +4081,76 @@ async def test_update_checks_merged_native_result_configuration(
     assert error.value.status_code == 422
     assert "native_result requires an enabled result_schema" in error.value.detail
     crud.update.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["jira", "bitbucket"])
+async def test_tracker_type_rejected_as_trigger_source(
+    mock_account: Account, mocker: MockerFixture, source: str
+) -> None:
+    """A saved trigger must identify the account's tracker."""
+    tracker = models.Tracker(id=uuid.uuid4(), name="Example tracker")
+    mocker.patch("preloop.models.crud.crud_tracker.get_by_type", return_value=[tracker])
+    mocker.patch.object(flows.crud_flow, "get_by_name_and_account", return_value=None)
+    flow_in = schemas.FlowCreate(
+        name="Pilot",
+        agent_config={},
+        prompt_template="Review the event.",
+        trigger_event_source=source,
+        trigger_event_types=["issue_opened"],
+    )
+    with pytest.raises(HTTPException) as rejected:
+        await maybe_await(
+            flows.create_flow(
+                db=MagicMock(), flow_in=flow_in, current_user=mock_account
+            )
+        )
+    assert rejected.value.status_code == 422
+    assert str(tracker.id) in rejected.value.detail
+    assert tracker.name in rejected.value.detail
+
+    existing = MagicMock(is_preset=False, trigger_event_source=source)
+    existing.name = "Existing pilot"
+    existing.account_id = mock_account.account_id
+    existing.agent_config = {}
+    existing.ai_model_id = None
+    existing.agent_type = "opencode"
+    mocker.patch.object(flows.crud_flow, "get", return_value=existing)
+    with pytest.raises(HTTPException) as rejected_update:
+        await maybe_await(
+            flows.update_flow(
+                db=MagicMock(),
+                flow_id=uuid.uuid4(),
+                flow_in=schemas.FlowUpdate(trigger_event_source=source),
+                current_user=mock_account,
+            )
+        )
+    assert rejected_update.value.status_code == 422
+    assert str(tracker.id) in rejected_update.value.detail
+
+
+def test_existing_tracker_type_trigger_has_config_warning(
+    mock_account: Account, mocker: MockerFixture
+) -> None:
+    """Reading a legacy flow tells the operator how to restore delivery."""
+    from preloop.services.flow_config_warnings import flow_config_warnings
+
+    tracker = models.Tracker(id=uuid.uuid4(), name="Example Jira")
+    mocker.patch("preloop.models.crud.crud_tracker.get_by_type", return_value=[tracker])
+    flow = models.Flow(
+        account_id=mock_account.account_id,
+        trigger_event_source="jira",
+        trigger_event_types=["issue_opened"],
+    )
+    eligibility = MagicMock(eligible=True)
+    warnings = flow_config_warnings(
+        MagicMock(),
+        flow,
+        account_id=mock_account.account_id,
+        executor_eligibility=eligibility,
+    )
+    assert any(
+        warning["code"] == "invalid_tracker_trigger_source"
+        and str(tracker.id) in warning["message"]
+        for warning in warnings
+    )

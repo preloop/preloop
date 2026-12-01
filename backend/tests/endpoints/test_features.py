@@ -601,3 +601,43 @@ def test_sso_login_requires_a_configured_connection(
     assert result["features"]["sso_login"] is expected
     if plugin_flag is not True:
         connections.login_configured.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("flag", "prefix"),
+    [
+        ("bitbucket_cloud_oauth", "BITBUCKET_OAUTH"),
+        ("jira_cloud_oauth", "ATLASSIAN_OAUTH"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("client_id", "client_secret", "enabled"),
+    [
+        (" ", "example-client-secret", False),
+        ("example-client-id", " ", False),
+        ("example-client-id", "example-client-secret", True),
+    ],
+)
+def test_atlassian_oauth_advertised_only_with_client_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str,
+    prefix: str,
+    client_id: str,
+    client_secret: str,
+    enabled: bool,
+) -> None:
+    """The public capability requires both OAuth credentials and a plugin."""
+    from preloop.api.endpoints.features import get_features
+
+    manager = MagicMock()
+    manager.get_enabled_features.return_value = {
+        "plugins": [],
+        "features": {flag: True},
+    }
+    monkeypatch.setenv(f"{prefix}_CLIENT_ID", client_id)
+    monkeypatch.setenv(f"{prefix}_CLIENT_SECRET", client_secret)
+    with patch(
+        "preloop.api.endpoints.features.get_plugin_manager", return_value=manager
+    ):
+        result = get_features(db=MagicMock())
+    assert result["features"][flag] is enabled

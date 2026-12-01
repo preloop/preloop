@@ -2371,6 +2371,14 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         }
                     )
 
+                if approval_request.status == "pending":
+                    from preloop.services.approval_service import ApprovalService
+
+                    service = ApprovalService(db, "")
+                    expired = await service.expire_if_overdue(approval_request)
+                    if expired is not None:
+                        approval_request = expired
+
                 # Fetch events for this request
                 from preloop.models.models.approval_event import ApprovalEvent
 
@@ -2428,6 +2436,18 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 if external_reference:
                     response["external_reference"] = external_reference
 
+                if approval_request.status == "expired":
+                    from preloop.services.approval_helper import (
+                        EXPIRED_APPROVAL_MESSAGE,
+                    )
+
+                    response["message"] = EXPIRED_APPROVAL_MESSAGE
+                if scope_context.get("caller_stopped_at"):
+                    response["execution"] = "not_executed_agent_stopped"
+                    response["caller_stopped_at"] = scope_context["caller_stopped_at"]
+                    response.setdefault("message", approval_request.execution_notice)
+                    return json.dumps(response)
+
                 # Add remaining time for pending requests
                 if approval_request.status == "pending" and approval_request.expires_at:
                     from datetime import datetime
@@ -2457,7 +2477,12 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     # ToolSearch) is a decision for the harness, not a call
                     # Preloop can run: report it, and leave tool_result
                     # untouched so a native grant can still be claimed (#2595).
-                    if hook_origin is not None:
+                    if (
+                        scope_context.get("mcp_execution") == "inline"
+                        and not approval_request.execution_id
+                    ):
+                        response["execution"] = "handled_by_original_call"
+                    elif hook_origin is not None:
                         response["execution"] = "not_run_hook_recorded"
                         response["tool_origin"] = hook_origin
                         response["hook_call_note"] = hook_recorded_approval_note(
@@ -2496,6 +2521,12 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         response["tool_execution_error"] = (
                             f"Tool '{approval_request.tool_name}' is not in this "
                             "flow's allowed tools; the approved call was not run."
+                        )
+
+                    elif approval_request.tool_configuration_id is None:
+                        response["execution"] = "not_executed_route_removed"
+                        response["message"] = (
+                            "The original tool configuration was removed."
                         )
 
                     else:

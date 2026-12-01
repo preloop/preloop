@@ -60,6 +60,23 @@ def test_instance_installer_default(
         assert result.stdout.strip() == expected
 
 
+def test_cli_installer_carries_instance_to_a_fresh_shell(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The downloaded script carries the public origin even without an export."""
+    monkeypatch.delenv("PRELOOP_URL", raising=False)
+    response = client.get("/install/cli", headers={"host": "example.com:8443"})
+    assert response.status_code == 200
+    assert "installer_instance_url=http://example.com:8443\n" in response.text
+    monkeypatch.setenv("PRELOOP_URL", "https://example.com/service/")
+    assert (
+        "installer_instance_url=https://example.com/service\n"
+        in client.get("/install/cli").text
+    )
+    monkeypatch.setenv("PRELOOP_URL", "https://user:secret@example.com")
+    assert client.get("/install/cli").status_code == 400
+
+
 def test_explicit_installer_release_redirect(client: TestClient) -> None:
     """Keep versioned links targeting their original published installer."""
     response = client.get("/install/cli?version=1.0.2", follow_redirects=False)

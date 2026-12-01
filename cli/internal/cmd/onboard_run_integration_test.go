@@ -524,6 +524,32 @@ func TestRunnerFromTheReviewAsksNothing(t *testing.T) {
 	}
 }
 
+func TestClaudeOnboardingCreatesMissingSettings(t *testing.T) {
+	f := newClaudeSubscriptionFixture(t)
+	for _, path := range []string{f.home.settings, filepath.Join(f.home.home, ".claude", ".credentials.json")} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
+	t.Setenv("ANTHROPIC_MODEL", "claude-sonnet-4-5")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api03-synthetic-onboarding")
+	sel := defaultOnboardSelection()
+	sel.AgentControl = false
+	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "", true)
+	real.run.single = true
+	if err := real.run.execute(); err != nil {
+		t.Fatalf("%v\n%s", err, real.out.String())
+	}
+	doc, err := loadJSONDocument(f.home.settings)
+	if err != nil {
+		t.Fatalf("read applied settings: %v\n%s", err, real.out.String())
+	}
+	if lookupNested(doc, "env", "ANTHROPIC_BASE_URL") == nil {
+		t.Fatal("new settings file has no gateway route")
+	}
+}
+
 func TestClaudeBuiltInPreviewMatchesAppliedFamilyPins(t *testing.T) {
 	f := newClaudeSubscriptionFixture(t)
 	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)

@@ -45,6 +45,7 @@ from preloop.api.auth.email_verification import (
     enforce_verified_email,
 )
 from preloop.services.authentication_policy import require_account_step_up
+from preloop.services.instance_service import is_hosted_instance
 
 from preloop.api.auth.jwt import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
@@ -774,6 +775,7 @@ async def register(
             "hashed_password": hashed_password,
             "full_name": user_data.full_name,
             "is_active": True,
+            "is_superuser": decision.claims_instance and not is_hosted_instance(),
             "email_verified": False,
             "user_source": "local",
             # Somebody who arrived from the pricing page already answered the
@@ -847,6 +849,7 @@ async def register(
             "email": new_user.email,
             "full_name": new_user.full_name,
             "email_verified": new_user.email_verified,
+            "is_superuser": new_user.is_superuser,
             # Echoed rather than left to the schema default, which is "yes"
             # on purpose so that an older server never provokes the question.
             # Here the answer is known, so it is told.

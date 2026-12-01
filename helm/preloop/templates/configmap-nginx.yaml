@@ -87,6 +87,11 @@ data:
             proxy_read_timeout 930s;
         }
 
+        # Backend diagnostic paths are outside the console's API proxy.
+        location ~ ^/(docs|metrics|openapi\.json)(/|$) {
+            return 404;
+        }
+
         # API proxy configuration
         location /api/ {
             # Proxy to Preloop backend service
@@ -145,7 +150,7 @@ data:
         location ^~ /install/ {
             proxy_pass http://{{ include "preloop.fullname" . }}-api:80;
             proxy_http_version 1.1;
-            proxy_set_header Host $host;
+            proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto $scheme;

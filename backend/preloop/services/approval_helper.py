@@ -23,6 +23,11 @@ from preloop.tools.builtin_defs import TOOL_NAME_ALIASES
 
 logger = logging.getLogger(__name__)
 
+EXPIRED_APPROVAL_MESSAGE = (
+    "Approval timeout: the request was not approved in time. "
+    "Do not retry the tool call unless the user asks."
+)
+
 #: Audit metadata of the most recent approval request this task created and
 #: saw resolved. ``ask_user`` consumes it to stamp the platform approval id
 #: (and the approver identity captured by the approval workflow) into its
@@ -767,6 +772,7 @@ async def require_approval(
             )
             logger.info("Approval window for %s: %s", tool_name, window.describe())
 
+            waiting_request_id = uuid.uuid4()
             try:
                 # Create approval request and send notification
                 registry_request_id = (rule_context or {}).get(
@@ -785,7 +791,15 @@ async def require_approval(
                     ) != str(account_id):
                         return False, "Registry approval is unavailable"
                 else:
+                    if tool_source == "mcp":
+                        rule_context = {
+                            **(rule_context or {}),
+                            "mcp_execution": "poll"
+                            if getattr(workflow, "async_approval_enabled", False)
+                            else "inline",
+                        }
                     approval_request = await approval_service.create_and_notify(
+                        request_id=waiting_request_id,
                         account_id=account_id,
                         tool_configuration_id=config.id,
                         approval_workflow=workflow,
@@ -816,6 +830,7 @@ async def require_approval(
                 # attribute access after a commit can silently re-begin a
                 # transaction on this session.
                 approval_request_id = approval_request.id
+                waiting_request_id = approval_request_id
                 approval_request_expires_at = approval_request.expires_at
                 resolved_workflow_id = workflow.id
                 from types import SimpleNamespace
@@ -983,7 +998,7 @@ async def require_approval(
                             f"Poll the approval status by calling get_approval_status(request_id='{approval_request_id}') "
                             f"every {poll_interval} seconds for up to {workflow_timeout_seconds} seconds. "
                             f"When the status is 'approved', the response will include the tool execution result. "
-                            f"When the status is 'declined' or 'expired', stop polling and inform the user."
+                            f"When the status is 'declined' or 'expired', stop polling and inform the user. Do not retry the original call unless the user asks."
                         ),
                         "approval_console_url": console_url,
                         "approval_mobile_link": mobile_link,
@@ -1025,75 +1040,30 @@ async def require_approval(
                     if parked_payload is not None:
                         return (False, parked_payload)
 
-                # Send initial notification via Context (FastMCP streaming)
+                from fastmcp.server.dependencies import get_context
+
+                from preloop.services.ask_user_inband import approval_console_url
+
+                if ctx is None:
+                    # Result-policy gates run outside the registered tool wrapper.
+                    try:
+                        ctx = get_context()
+                    except RuntimeError:
+                        pass  # A non-MCP caller has no progress channel.
+
+                waiting_message = (
+                    "Waiting for approval in Preloop: "
+                    + approval_console_url(base_url, approval_request_id)
+                )
                 if ctx:
                     try:
-                        logger.debug(
-                            f"Context: has report_progress={hasattr(ctx, 'report_progress')}"
-                        )
-                        # Report progress at 0% with status message. Include
-                        # the token-free console deep link so an interactive
-                        # user watching the stream can answer without
-                        # switching devices (issue #130).
-                        from preloop.services.ask_user_inband import (
-                            approval_console_url,
-                        )
-
-                        status_message = (
-                            f"Approval request sent via {channels_display} — "
-                            f"answer at "
-                            f"{approval_console_url(base_url, approval_request_id)}"
-                        )
-                        # Check if progressToken is available (do not log - sensitive)
-                        progress_token = None
-                        try:
-                            progress_token = (
-                                ctx.request_context.meta.get("progressToken")
-                                if ctx.request_context.meta
-                                else None
-                            )
-                        except Exception as e:
-                            logger.error(
-                                f"Error getting progressToken: {type(e).__name__}"
-                            )
-
-                        # Only send progress notification if we have a valid progressToken
-                        if progress_token is not None:
-                            # Try to send directly via session to debug
-                            try:
-                                await ctx.session.send_progress_notification(
-                                    progress_token=progress_token,
-                                    progress=0.0,
-                                    total=100.0,
-                                    message=status_message,
-                                    related_request_id=ctx.request_id,
-                                )
-                                logger.info(
-                                    "✅ DIRECT send_progress_notification succeeded"
-                                )
-                            except Exception as e:
-                                logger.error(
-                                    f"❌ DIRECT send_progress_notification failed: {type(e).__name__}"
-                                )
-
-                        result = await ctx.report_progress(
-                            progress=0, total=100, message=status_message
-                        )
-                        logger.info(
-                            "Initial approval progress sent: request_id=%s",
-                            approval_request_id,
-                        )
-                        logger.debug(
-                            "Approval progress context: request_id=%s", ctx.request_id
+                        await ctx.report_progress(
+                            progress=0, total=100, message=waiting_message
                         )
                     except Exception as e:
-                        logger.error(
-                            f"Could not send progress via Context: {type(e).__name__}"
+                        logger.debug(
+                            "Approval progress unavailable: %s", type(e).__name__
                         )
-                else:
-                    logger.warning(
-                        "❌ No Context available - cannot send progress notifications!"
-                    )
 
                 # Polling loop with progress updates. Every poll uses a fresh
                 # short-lived session; no session is held across the sleep.
@@ -1364,7 +1334,7 @@ async def require_approval(
                             _set_last_approval_meta(approval_request_id, "expired")
                             return (
                                 False,
-                                f"Approval timeout: request expired after {timeout_seconds}s",
+                                EXPIRED_APPROVAL_MESSAGE,
                             )
 
                     # Check if escalation timeout expired (after escalation was triggered)
@@ -1394,27 +1364,17 @@ async def require_approval(
                         _set_last_approval_meta(approval_request_id, "expired")
                         return (
                             False,
-                            f"Approval timeout: request expired after {total_timeout}s (including escalation)",
+                            EXPIRED_APPROVAL_MESSAGE,
                         )
 
                     # Send progress update every 10 seconds via Context
                     if ctx and int(elapsed) % 10 == 0 and elapsed > 0:
                         try:
                             progress_pct = int((elapsed / timeout_seconds) * 100)
-                            remaining = timeout_seconds - elapsed
-
-                            # Create meaningful status message
-                            status_message = (
-                                f"Waiting for approval via {channels_display} "
-                                f"({int(remaining)}s remaining)"
-                            )
-
-                            # Use Context.report_progress for streaming
                             await ctx.report_progress(
-                                progress=progress_pct, total=100, message=status_message
-                            )
-                            logger.info(
-                                f"[Polling] Sent progress: {progress_pct}% - {status_message}"
+                                progress=progress_pct,
+                                total=100,
+                                message=waiting_message,
                             )
                         except Exception as e:
                             # Ignore ClosedResourceError - client may have disconnected
@@ -1467,6 +1427,8 @@ async def require_approval(
                     logger.warning(f"Tool {tool_name} execution declined")
                     comment = f": {final_comment}" if final_comment else ""
                     return (False, f"Tool execution declined{comment}")
+                elif final_status == "expired":
+                    return False, EXPIRED_APPROVAL_MESSAGE
                 elif final_status == "cancelled":
                     logger.warning(f"Tool {tool_name} execution cancelled")
                     return (False, "Tool execution cancelled")
@@ -1490,6 +1452,25 @@ async def require_approval(
                     return await approved_result(final_comment or "", fresh=True)
                 return await approved_result(fresh=True)
 
+            except asyncio.CancelledError:
+                if tool_source == "mcp" and not registry_request_id:
+                    import anyio
+                    from preloop.models.crud.approval_request import mark_caller_stopped
+
+                    with anyio.CancelScope(shield=True):
+                        # Release any locks taken before cancellation before the
+                        # independent transaction records the stopped waiter.
+                        await db.rollback()
+                        async with get_async_db_session() as stopped_db:
+                            stopped = await mark_caller_stopped(
+                                stopped_db, waiting_request_id
+                            )
+                            if stopped:
+                                service = ApprovalService(stopped_db, base_url)
+                                await service._broadcast_approval_update(
+                                    stopped, "updated", webhook=False
+                                )
+                raise
             except NoteApprovalLimitError as exc:
                 return False, json.dumps(
                     {

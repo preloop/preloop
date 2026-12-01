@@ -425,3 +425,94 @@ async def test_gitlab_issue_url_for_another_issue_is_refused(
     )
     with pytest.raises(TriageProviderError, match=code):
         await IssueTriageProvider(tracker, "7").read_issue()
+
+
+@pytest.mark.asyncio
+async def test_jira_triage_applies_assessment_and_atomic_label_deltas() -> None:
+    """A Jira issue keeps its wiki description and unrelated labels."""
+    from preloop.schemas.issue_triage import IssueTriageApply
+    from preloop.services.issue_triage import apply_triage, get_context
+    from preloop.sync.webhook_payloads import JIRA_ISSUE_CREATED
+
+    raw = deepcopy(JIRA_ISSUE_CREATED["issue"])
+    fields = raw["fields"]
+    fields["status"]["statusCategory"] = {"key": "new"}
+    fields["description"] = "See [the guide|https://example.com/guide]."
+    fields["labels"] = ["human-label", "complexity:high"]
+
+    async def request(
+        method: str,
+        path: str,
+        params: Any = None,
+        json_data: Any = None,
+        api_version: str = "2",
+    ) -> Any:
+        assert path == "issue/TEST-1"
+        assert api_version == "2"
+        if method == "GET":
+            return deepcopy(raw)
+        assert method == "PUT"
+        fields.update(json_data.get("fields", {}))
+        for change in json_data.get("update", {}).get("labels", []):
+            if "add" in change:
+                fields["labels"].append(change["add"])
+            else:
+                fields["labels"].remove(change["remove"])
+
+    transport = AsyncMock(side_effect=request)
+    client = SimpleNamespace(
+        tracker_type="jira",
+        connection_details={"project_key": "TEST"},
+        jira_url="https://your-domain.atlassian.net",
+        _make_request=transport,
+    )
+    provider = IssueTriageProvider(client, raw["key"])
+    context = await get_context(provider)
+    result = await apply_triage(
+        provider,
+        IssueTriageApply(
+            expected_revision=context.expected_revision,
+            assessment="Add a regression test for this behavior.",
+            complexity_label="complexity:low",
+            readiness_label="readiness:ready",
+        ),
+        record_intent=lambda _: None,
+        dispatch_label="agent-ready",
+    )
+
+    assert result.status == "updated", result.reason
+    assert result.issue.url == "https://your-domain.atlassian.net/browse/TEST-1"
+    assert fields["description"].startswith(
+        "See [the guide|https://example.com/guide]."
+    )
+    assert "Add a regression test" in fields["description"]
+    assert set(fields["labels"]) == {
+        "human-label",
+        "complexity:low",
+        "readiness:ready",
+        "agent-ready",
+    }
+    writes = [
+        call.kwargs["json_data"]
+        for call in transport.await_args_list
+        if call.args[0] == "PUT"
+    ]
+    assert len(writes) == 2
+    assert {"remove": "complexity:high"} in writes[1]["update"]["labels"]
+
+
+@pytest.mark.asyncio
+async def test_jira_triage_refuses_an_issue_in_a_different_project() -> None:
+    """A forged same-key response must still match the configured project."""
+    from preloop.sync.webhook_payloads import JIRA_ISSUE_CREATED
+
+    raw = deepcopy(JIRA_ISSUE_CREATED["issue"])
+    raw["fields"]["project"]["key"] = "OTHER"
+    client = SimpleNamespace(
+        tracker_type="jira",
+        connection_details={"project_key": "TEST"},
+        jira_url="https://your-domain.atlassian.net",
+        _make_request=AsyncMock(return_value=raw),
+    )
+    with pytest.raises(TriageProviderError, match="issue_project_mismatch"):
+        await IssueTriageProvider(client, "TEST-1").read_issue()

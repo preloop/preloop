@@ -475,6 +475,13 @@ class ToolDefinition(BaseModel):
             "or an MCP server name"
         ),
     )
+
+    @field_validator("source")
+    @classmethod
+    def normalize_tool_source(cls, value: str) -> str:
+        """Canonicalize built-in source types while preserving MCP server names."""
+        return value.lower() if is_known_tool_source(value) else value
+
     enabled: bool = Field(True, description="Whether the tool is enabled")
     approval_workflow: Optional[str] = Field(
         None, description="Name of approval workflow to use"
@@ -1478,6 +1485,7 @@ class PolicyImportResult(BaseModel):
     policies_created: int = Field(0, description="Number of approval workflows created")
     policies_updated: int = Field(0, description="Number of approval workflows updated")
     tools_created: int = Field(0, description="Number of tool configs created")
+    tools_removed: int = Field(0, description="Number of tool configurations pruned")
     tools_updated: int = Field(0, description="Number of tool configs updated")
     tools_skipped: int = Field(
         0,

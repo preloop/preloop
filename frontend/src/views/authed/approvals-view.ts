@@ -216,7 +216,7 @@ export class ApprovalsView extends AuthedElement {
 
   /** Bumped per list load; a slower, older response is dropped. */
   private loadSeq = 0;
-  private lifecycle = 0;
+  private refreshTimer?: number;
   private loadController?: AbortController;
   private statsController?: AbortController;
 
@@ -603,14 +603,16 @@ export class ApprovalsView extends AuthedElement {
 
   async connectedCallback() {
     super.connectedCallback();
-    const lifecycle = ++this.lifecycle;
     this.readFilterLocation();
     window.addEventListener('popstate', this.onFilterPopState);
     this.addEventListener('keydown', this.onKeyDown);
     void this.loadFlowGrants();
+    this.connectWebSocket();
+    this.refreshTimer = window.setInterval(() => {
+      if (!document.hidden && !this.loadController)
+        void this.loadApprovalRequests();
+    }, 15000);
     await this.loadApprovalRequests();
-    if (this.isConnected && lifecycle === this.lifecycle)
-      this.connectWebSocket();
   }
 
   /** Standing "always allow this flow on this runner" grants of this owner. */
@@ -663,7 +665,7 @@ export class ApprovalsView extends AuthedElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    ++this.lifecycle;
+    window.clearInterval(this.refreshTimer);
     ++this.loadSeq;
     this.loadController?.abort();
     this.statsController?.abort();
@@ -926,6 +928,7 @@ export class ApprovalsView extends AuthedElement {
         // row explains itself the same way a fetched one does. Null when the
         // approval was raised without rule evaluation.
         rule_context: message.rule_context || null,
+        execution_notice: message.execution_notice,
         status: 'pending',
         requested_at: message.requested_at || new Date().toISOString(),
         resolved_at: null,
@@ -958,9 +961,25 @@ export class ApprovalsView extends AuthedElement {
         return;
       }
       // Add to the beginning of the list
-      this.approvalRequests = [newApproval, ...this.approvalRequests];
+      this.approvalRequests = [
+        newApproval,
+        ...this.approvalRequests.filter((row) => row.id !== newApproval.id),
+      ];
       this.applyFilters();
       this.calculateStats();
+    }
+
+    if (message.type === 'approval_updated') {
+      this.approvalRequests = this.approvalRequests.map((r) =>
+        r.id === message.approval_request_id
+          ? {
+              ...r,
+              execution_notice: message.execution_notice,
+              rule_context: message.rule_context ?? r.rule_context,
+            }
+          : r
+      );
+      this.applyFilters();
     }
 
     // Handle status updates
@@ -983,6 +1002,7 @@ export class ApprovalsView extends AuthedElement {
           {
             ...this.approvalRequests[index],
             status,
+            execution_notice: message.execution_notice,
             resolved_at: message.resolved_at || new Date().toISOString(),
           },
           ...this.approvalRequests.slice(index + 1),
@@ -1139,7 +1159,10 @@ export class ApprovalsView extends AuthedElement {
         ? `Couldn't load approval requests. ${detail}`
         : "Couldn't load approval requests.";
     } finally {
-      if (seq === this.loadSeq) this.loading = false;
+      if (seq === this.loadSeq) {
+        this.loading = false;
+        this.loadController = undefined;
+      }
     }
   }
 
@@ -2250,6 +2273,11 @@ export class ApprovalsView extends AuthedElement {
                   : ''
               }
             </div>
+            ${
+              request.execution_notice
+                ? html`<p>${request.execution_notice}</p>`
+                : ''
+            }
             ${
               request.summary
                 ? html`

@@ -1066,25 +1066,8 @@ def _prepare_shared_jira_webhook(
         rules = crud_tracker_scope_rule.get_by_tracker(
             db, tracker_id=tracker.id, account_id=tracker.account_id
         )
-        orgs = {
-            r.identifier
-            for r in rules
-            if r.scope_type == "ORGANIZATION" and r.rule_type == "INCLUDE"
-        }
-        includes = {
-            r.identifier
-            for r in rules
-            if r.scope_type == "PROJECT" and r.rule_type == "INCLUDE"
-        }
-        excludes = {
-            r.identifier
-            for r in rules
-            if r.scope_type == "PROJECT" and r.rule_type == "EXCLUDE"
-        }
-        if (
-            project.organization.identifier not in orgs
-            or identities.intersection(excludes)
-            or (includes and not identities.intersection(includes))
+        if project_scope_denial(
+            db, tracker, project.organization, project, scope_rules=rules
         ):
             continue
         eligible[str(project.organization_id)] = project.organization
