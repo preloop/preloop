@@ -3,7 +3,42 @@ import sinon from 'sinon';
 
 import './mcp-server-form';
 import { normalizeToolPrefix, type MCPServerForm } from './mcp-server-form';
-import { pendingStarterRules } from '../utils/pending-starter-rules';
+import { pendingRuleSuggestions } from '../utils/pending-rule-suggestions';
+
+const CURATED = {
+  server_id: 'srv-new',
+  server_label: 'Example',
+  has_tools: true,
+  origin: 'catalog',
+  origin_line: 'Curated for Example',
+  rules: [
+    {
+      id: 'r1',
+      tool: 'stripe_api_write',
+      expression: "args.stripe_api_operation_id in ['PostRefunds']",
+      action: 'require_approval',
+      description: 'Refunds need approval',
+      ticked: true,
+      sentence:
+        'When any agent calls Example stripe_api_write for a refund: ask for approval using Default Approval Workflow.',
+    },
+    {
+      id: 'r2',
+      tool: 'stripe_api_read',
+      expression: null,
+      action: 'allow',
+      description: 'Reads run without approval',
+      ticked: false,
+      sentence:
+        'When any agent calls Example stripe_api_read: let it run without approval.',
+    },
+  ],
+  checks: [],
+  reads_line: null,
+  otherwise_line: 'Everything else: allowed.',
+  workflow: 'Default Approval Workflow',
+  message: null,
+};
 
 const STRIPE = {
   id: 'stripe',
@@ -45,11 +80,13 @@ const TOKEN_SERVER = {
 describe('MCPServerForm catalog', () => {
   let fetchStub: sinon.SinonStub;
   let requests: { url: string; method: string; body: any }[];
+  let suggestions: any;
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-access-token');
     sessionStorage.clear();
     requests = [];
+    suggestions = CURATED;
     fetchStub = sinon
       .stub(window, 'fetch')
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -62,13 +99,11 @@ describe('MCPServerForm catalog', () => {
             status: 200,
           });
         }
-        if (url.endsWith('/starter-rules')) {
+        if (url.endsWith('/rule-suggestions/save')) {
           return new Response(
             JSON.stringify({
               results: [
                 {
-                  id: 'refunds-need-approval',
-                  label: 'Refunds need approval',
                   tool: 'stripe_api_write',
                   action: 'require_approval',
                   status: 'created',
@@ -78,6 +113,9 @@ describe('MCPServerForm catalog', () => {
             }),
             { status: 200 }
           );
+        }
+        if (url.endsWith('/rule-suggestions')) {
+          return new Response(JSON.stringify(suggestions), { status: 200 });
         }
         if (url.endsWith('/mcp-servers') && method === 'POST') {
           return new Response(JSON.stringify({ id: 'srv-new', ...body }), {
@@ -114,7 +152,7 @@ describe('MCPServerForm catalog', () => {
     ).click();
   }
 
-  it('fills the form from one click and offers the starter rules', async () => {
+  it('fills the form from one click, without rules before the server exists', async () => {
     const el = await form();
     pick(el, 'stripe');
     await el.updateComplete;
@@ -131,16 +169,10 @@ describe('MCPServerForm catalog', () => {
     expect(
       root.querySelector('.catalog-note a')!.getAttribute('href')
     ).to.equal('https://docs.stripe.com/mcp');
-    const boxes = Array.from(
-      root.querySelectorAll('[data-testid="starter-rules"] sl-checkbox')
-    ) as any[];
-    expect(boxes.map((b) => [b.textContent.trim(), b.checked])).to.deep.equal([
-      ['Refunds need approval', true],
-      ['Reads run without approval', false],
-    ]);
+    expect(root.querySelector('sl-checkbox')).to.equal(null);
   });
 
-  it('shows only how to connect and the rules; the rest under Advanced', async () => {
+  it('shows only how to connect; the rest under Advanced', async () => {
     const el = await form();
     pick(el, 'stripe');
     await el.updateComplete;
@@ -152,72 +184,85 @@ describe('MCPServerForm catalog', () => {
       root.querySelector('[data-testid="catalog-connect"]')!.textContent
     ).to.contain('sign in to Stripe');
     expect(root.textContent).to.not.contain('Disconnected');
-    const rules = root.querySelector('[data-testid="starter-rules"]')!;
-    expect(
-      rules.compareDocumentPosition(advanced) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).to.not.equal(0);
   });
 
-  it('keeps ticked rules for after the OAuth sign-in', async () => {
+  it('offers the suggested rules after the OAuth sign-in', async () => {
     const el = await form();
     pick(el, 'stripe');
     await el.updateComplete;
     await el.handleSave();
-    expect(pendingStarterRules()).to.deep.equal({
-      'srv-new': ['refunds-need-approval'],
-    });
+    expect(pendingRuleSuggestions()).to.equal('srv-new');
+    expect(requests.some((r) => r.url.includes('/rule-suggestions'))).to.be
+      .false;
   });
 
-  it('applies ticked rules right after adding a token server', async () => {
-    const el = await form();
+  async function addTokenServer(el: MCPServerForm) {
     pick(el, 'example');
     await el.updateComplete;
     (el as any).bearerToken = 'example-token';
-    const added = oneEvent(el, 'server-added');
     await el.handleSave();
+    await el.updateComplete;
+  }
+
+  function block(el: MCPServerForm) {
+    return el.shadowRoot!.querySelector('server-rule-suggestions') as any;
+  }
+
+  it('offers the suggested rules inside the add dialog and saves the ticked ones with one action', async () => {
+    const el = await form();
+    const added = oneEvent(el, 'server-added');
+    await addTokenServer(el);
+    await waitUntil(
+      () =>
+        block(el)?.shadowRoot?.querySelector(
+          '[data-testid="rule-suggestions"]'
+        ),
+      'suggestions never shown'
+    );
+    const root = block(el).shadowRoot!;
+    expect(el.shadowRoot!.textContent).to.contain('was added');
+    expect(root.textContent).to.contain('Suggested rules for Example');
+    expect(root.textContent).to.contain('Curated for Example');
+
+    (
+      root.querySelector('[data-testid="suggestions-save"]') as HTMLElement
+    ).click();
     const event = await added;
-    const call = requests.find((r) => r.url.endsWith('/starter-rules'))!;
-    expect(call.body).to.deep.equal({ rule_ids: ['refunds-need-approval'] });
-    expect(event.detail.catalogId).to.equal('example');
-    expect(event.detail.starterRules[0].status).to.equal('created');
+    const save = requests.find((r) =>
+      r.url.endsWith('/rule-suggestions/save')
+    )!;
+    expect(save.body.rules.map((r: any) => r.tool)).to.deep.equal([
+      'stripe_api_write',
+    ]);
+    expect(event.detail.savedRules[0].status).to.equal('created');
+    expect(event.detail.suggestionNote).to.equal(null);
   });
 
-  it('keeps the ticked rules and says so when they fail to save', async () => {
-    fetchStub.restore();
-    fetchStub = sinon
-      .stub(window, 'fetch')
-      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        const method = (init?.method || 'GET').toUpperCase();
-        if (url.endsWith('/mcp-servers/catalog')) {
-          return new Response(JSON.stringify([STRIPE, TOKEN_SERVER]), {
-            status: 200,
-          });
-        }
-        if (url.endsWith('/starter-rules')) {
-          return new Response(JSON.stringify({ detail: 'Not allowed' }), {
-            status: 403,
-          });
-        }
-        if (url.endsWith('/mcp-servers') && method === 'POST') {
-          return new Response(JSON.stringify({ id: 'srv-token' }), {
-            status: 200,
-          });
-        }
-        return new Response('{}', { status: 200 });
-      });
+  it('completes the add flow with a note when nothing is suggested', async () => {
+    suggestions = {
+      ...CURATED,
+      origin: 'none',
+      origin_line: null,
+      rules: [],
+      message: 'No suggestions. You can describe a rule at any time.',
+    };
     const el = await form();
-    pick(el, 'example');
-    await el.updateComplete;
-    (el as any).bearerToken = 'example-token';
     const added = oneEvent(el, 'server-added');
-    await el.handleSave();
+    await addTokenServer(el);
     const event = await added;
-    expect(event.detail.starterRules).to.equal(null);
-    expect(event.detail.starterError).to.be.a('string');
-    expect(pendingStarterRules()).to.deep.equal({
-      'srv-token': ['refunds-need-approval'],
-    });
+    expect(event.detail.savedRules).to.deep.equal([]);
+    expect(event.detail.suggestionNote).to.equal(
+      'No suggestions. You can describe a rule at any time.'
+    );
+  });
+
+  it('completes the add flow quietly when the server has no tools yet', async () => {
+    suggestions = { ...CURATED, has_tools: false, rules: [], message: null };
+    const el = await form();
+    const added = oneEvent(el, 'server-added');
+    await addTokenServer(el);
+    const event = await added;
+    expect(event.detail.suggestionNote).to.equal(null);
   });
 
   it('shows the resulting tool name and never doubles the separator', async () => {

@@ -251,10 +251,7 @@ class PolicyGenerationService:
         inventory = self.inventory()
         current = self._current_policy()
         scope = None
-        # A whole-server starter policy is a document of its own; a rule
-        # request is a minimal edit of the current rules.
-        starter = bool(self._STARTER_POLICY_SERVER_RE.search(prompt or ""))
-        if include_current_config and current is not None and not starter:
+        if include_current_config and current is not None:
             scope = edit_scope(
                 prompt,
                 current,
@@ -671,27 +668,20 @@ class PolicyGenerationService:
         return sorted(all_models, key=lambda m: m.created_at, reverse=True)[0]
 
     _REMOVAL_RE = re.compile(r"\b(remove|delete|drop|without)\b", re.IGNORECASE)
-    _STARTER_POLICY_SERVER_RE = re.compile(
-        r'starter policy(?: update)? for the MCP server ["\']([^"\']+)["\']',
-        re.IGNORECASE,
-    )
 
     def _starter_policy_server_name(
         self,
         prompt: str,
         scope_mcp_server_name: Optional[str] = None,
     ) -> Optional[str]:
-        """Return the MCP server a starter-policy request targets, if any.
+        """Return the MCP server a whole-document request is scoped to, if any.
 
-        Prefers an explicit ``scope_mcp_server_name`` from the API. Falls
-        back to sniffing the prompt text so older clients still work.
+        Only an explicit ``scope_mcp_server_name`` from the API scopes a
+        request; the prompt text is not read for a server name.
         """
         if scope_mcp_server_name and scope_mcp_server_name.strip():
             return scope_mcp_server_name.strip()
-        if not prompt:
-            return None
-        match = self._STARTER_POLICY_SERVER_RE.search(prompt)
-        return match.group(1) if match else None
+        return None
 
     @staticmethod
     def _source_belongs_to_mcp_server(source: str, server_name: str) -> bool:

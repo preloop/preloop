@@ -1,0 +1,449 @@
+"""Suggested rules for a newly added server: checked before they are shown.
+
+The model is faked: ``RuleSuggestionService.ask_model`` is patched, so no
+provider is called.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any, Dict, List
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.services.policy_evaluator import evaluate_policy
+from preloop.services.server_rule_suggestions import NO_SUGGESTIONS
+
+FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "stripe_mcp_tools.json"
+STRIPE_TOOLS: List[Dict[str, Any]] = json.loads(FIXTURE.read_text())["tools"]
+
+ASK = "preloop.services.server_rule_suggestions.RuleSuggestionService.ask_model"
+
+BILLING_TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "create_refund",
+        "description": "Refund a payment.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "payment_id": {"type": "string"},
+                "amount": {"type": "integer"},
+            },
+            "required": ["payment_id", "amount"],
+        },
+    },
+    {
+        "name": "delete_customer",
+        "description": "Delete a customer.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"customer_id": {"type": "string"}},
+            "required": ["customer_id"],
+        },
+    },
+    {
+        "name": "list_invoices",
+        "description": "List invoices.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer"}},
+        },
+    },
+]
+
+
+def _server(
+    db: Session,
+    user: Any,
+    *,
+    name: str = "billing",
+    url: str = "https://billing.example.com/mcp",
+    tools: List[Dict[str, Any]] = BILLING_TOOLS,
+    model: bool = True,
+) -> Any:
+    server = models.MCPServer(
+        name=name,
+        url=url,
+        transport="http-streaming",
+        auth_type="none",
+        account_id=user.account_id,
+        status="active",
+    )
+    db.add(server)
+    db.flush()
+    for tool in tools:
+        db.add(
+            models.MCPTool(
+                mcp_server_id=server.id,
+                name=tool["name"],
+                description=tool["description"],
+                input_schema=tool["input_schema"],
+                discovered_at="2026-12-01T00:00:00Z",
+            )
+        )
+    db.add(
+        models.ApprovalWorkflow(
+            account_id=user.account_id,
+            name="Default Approval Workflow",
+            is_default=True,
+        )
+    )
+    if model:
+        db.add(
+            models.AIModel(
+                account_id=user.account_id,
+                name="Example Model",
+                provider_name="openai",
+                model_identifier="example-model",
+                is_default=True,
+            )
+        )
+    db.commit()
+    db.refresh(server)
+    return server
+
+
+GOOD_REFUND_RULE = """
+rules:
+  - tool: create_refund
+    expression: "args.amount > 5000"
+    action: require_approval
+    description: large refunds
+examples:
+  - label: a 80.00 refund
+    tool: create_refund
+    args: {payment_id: pay_1, amount: 8000}
+    expected: require_approval
+  - label: a 5.00 refund
+    tool: create_refund
+    args: {payment_id: pay_1, amount: 500}
+    expected: allow
+  - label: a read
+    tool: list_invoices
+    args: {limit: 5}
+    expected: allow
+"""
+
+
+def _suggest(client: TestClient, server: Any, **body: Any) -> Dict[str, Any]:
+    response = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions", json=body
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_model_rule_that_passes_every_check_is_offered_unticked(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    with patch(ASK, return_value=GOOD_REFUND_RULE):
+        body = _suggest(client, server)
+    assert body["origin"] == "model"
+    assert body["origin_line"] == (
+        "Suggested by Example Model from this server's tools; "
+        "checked against example calls"
+    )
+    assert [r["tool"] for r in body["rules"]] == ["create_refund"]
+    rule = body["rules"][0]
+    assert rule["ticked"] is False
+    assert rule["sentence"] == (
+        "When any agent calls billing create_refund when amount is over 5000: "
+        "ask for approval using Default Approval Workflow."
+    )
+    outcomes = {
+        c["label"]: (c["matches"][0]["action"] if c["matches"] else "allow")
+        for c in body["checks"]
+    }
+    assert outcomes == {
+        "a 80.00 refund": "require_approval",
+        "a 5.00 refund": "allow",
+        "a read": "allow",
+    }
+    assert body["reads_line"] == "Reads run without approval: list_invoices"
+    assert body["otherwise_line"].startswith("Everything else: allowed")
+
+
+def test_unknown_tool_or_argument_is_dropped(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    answer = (
+        GOOD_REFUND_RULE
+        + """
+  - label: a deletion
+    tool: delete_customer
+    args: {customer_id: cus_1}
+    expected: require_approval
+"""
+    ).replace(
+        "rules:\n",
+        """rules:
+  - tool: refund_everything
+    expression: "true"
+    action: deny
+  - tool: delete_customer
+    expression: "args.reason == 'fraud'"
+    action: require_approval
+""",
+    )
+    with patch(ASK, return_value=answer):
+        body = _suggest(client, server)
+    assert [r["tool"] for r in body["rules"]] == ["create_refund"]
+    assert any("refund_everything" in d for d in body["dropped"])
+    assert any("reason" in d for d in body["dropped"])
+    assert "rules:" not in json.dumps(body["rules"])
+
+
+def test_condition_that_does_not_type_check_is_dropped(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    answer = GOOD_REFUND_RULE.replace("args.amount > 5000", "args.amount > 'fifty'")
+    with patch(ASK, return_value=answer):
+        body = _suggest(client, server)
+    assert body["rules"] == []
+    assert body["message"] == NO_SUGGESTIONS
+
+
+def test_rule_that_fails_its_example_calls_is_dropped(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    # The model says a 5.00 refund waits for approval; the rule says it runs.
+    answer = GOOD_REFUND_RULE.replace(
+        "amount: 500}\n    expected: allow",
+        "amount: 500}\n    expected: require_approval",
+    )
+    with patch(ASK, return_value=answer):
+        body = _suggest(client, server)
+    assert body["rules"] == []
+    assert body["message"] == NO_SUGGESTIONS
+    assert any("a 5.00 refund" in d for d in body["dropped"])
+
+
+def test_rule_no_example_checks_is_dropped(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    answer = GOOD_REFUND_RULE.replace(
+        "rules:\n",
+        """rules:
+  - tool: delete_customer
+    expression: "true"
+    action: require_approval
+""",
+    )
+    with patch(ASK, return_value=answer):
+        body = _suggest(client, server)
+    assert [r["tool"] for r in body["rules"]] == ["create_refund"]
+    assert any("no example call checks it" in d for d in body["dropped"])
+
+
+def test_model_allow_rule_that_changes_nothing_is_dropped(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    answer = GOOD_REFUND_RULE.replace(
+        "rules:\n",
+        """rules:
+  - tool: list_invoices
+    expression: "true"
+    action: allow
+""",
+    )
+    with patch(ASK, return_value=answer):
+        body = _suggest(client, server)
+    assert [r["tool"] for r in body["rules"]] == ["create_refund"]
+    assert any("changes nothing" in d for d in body["dropped"])
+
+
+def test_slow_model_completes_without_suggestions(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+
+    def slow(_plan: Any) -> str:
+        time.sleep(3)
+        return GOOD_REFUND_RULE
+
+    started = time.monotonic()
+    with patch(ASK, side_effect=slow):
+        body = _suggest(client, server, wait_seconds=1)
+    assert time.monotonic() - started < 2.5
+    assert body["rules"] == []
+    assert body["origin"] == "none"
+    assert body["message"] == NO_SUGGESTIONS
+
+
+def test_no_model_means_no_suggestions(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user, model=False)
+    with patch(ASK) as ask:
+        body = _suggest(client, server)
+    ask.assert_not_called()
+    assert body["rules"] == []
+    assert body["message"] == NO_SUGGESTIONS
+
+
+def test_server_without_tools_gets_no_block(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user, tools=[])
+    with patch(ASK) as ask:
+        body = _suggest(client, server)
+    ask.assert_not_called()
+    assert body["has_tools"] is False
+    assert body["rules"] == []
+    assert body["message"] is None
+
+
+def test_server_with_catalog_tools_added_manually_gets_curated_rules(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(
+        db_session,
+        test_user,
+        name="payments",
+        url="https://payments.example.com/mcp",
+        tools=STRIPE_TOOLS,
+    )
+    with patch(ASK) as ask:
+        body = _suggest(client, server)
+    ask.assert_not_called()
+    assert body["origin"] == "catalog"
+    assert body["origin_line"] == "Curated for Stripe"
+    assert {r["description"] for r in body["rules"]} == {
+        "Refunds need approval",
+        "Any live-mode write needs approval",
+        "Reads run without approval",
+    }
+    assert all(r["ticked"] for r in body["rules"])
+    refund = next(
+        r for r in body["rules"] if r["description"] == "Refunds need approval"
+    )
+    assert refund["sentence"].startswith("When any agent calls Stripe")
+    assert refund["sentence"].endswith(
+        "ask for approval using Default Approval Workflow."
+    )
+    by_label = {c["label"]: c for c in body["checks"]}
+    assert by_label["an 80.00 refund"]["matches"][0]["action"] == "require_approval"
+
+
+def test_plain_words_revision_keeps_ticks_and_ticks_what_it_adds(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    draft = [
+        {
+            "tool": "create_refund",
+            "expression": "args.amount > 5000",
+            "action": "require_approval",
+            "ticked": False,
+        }
+    ]
+    revised = GOOD_REFUND_RULE.replace(
+        "rules:\n",
+        """rules:
+  - tool: delete_customer
+    expression: "true"
+    action: require_approval
+    description: deletions
+""",
+    ) + (
+        "  - label: a deletion\n    tool: delete_customer\n"
+        "    args: {customer_id: cus_1}\n    expected: require_approval\n"
+    )
+    with patch(ASK, return_value=revised):
+        body = _suggest(
+            client, server, draft=draft, instruction="also ask before deleting"
+        )
+    assert body["origin"] == "revision"
+    assert body["origin_line"].startswith("Revised by Example Model")
+    ticks = {r["tool"]: r["ticked"] for r in body["rules"]}
+    assert ticks == {"create_refund": False, "delete_customer": True}
+
+
+def test_failed_revision_says_so(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    with patch(ASK, return_value="not: [valid"):
+        body = _suggest(client, server, instruction="only big refunds")
+    assert body["rules"] == []
+    assert "could not be made" in body["message"]
+
+
+def test_saving_creates_the_rules_the_evaluator_then_applies(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    response = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={
+            "rules": [
+                {
+                    "tool": "create_refund",
+                    "expression": "args.amount > 5000",
+                    "action": "require_approval",
+                }
+            ]
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert [r["status"] for r in response.json()["results"]] == ["created"]
+
+    def decide(args: Dict[str, Any]) -> str:
+        return evaluate_policy(
+            db_session,
+            tool_name="create_refund",
+            tool_args=args,
+            account_id=test_user.account_id,
+            mcp_server_id=server.id,
+            tool_source="mcp",
+            server_name=server.name,
+            record=False,
+        ).action
+
+    assert decide({"payment_id": "pay_1", "amount": 8000}) == "require_approval"
+    assert decide({"payment_id": "pay_1", "amount": 500}) == "allow"
+
+    again = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={
+            "rules": [
+                {
+                    "tool": "create_refund",
+                    "expression": "args.amount > 5000",
+                    "action": "require_approval",
+                }
+            ]
+        },
+    )
+    assert [r["status"] for r in again.json()["results"]] == ["exists"]
+
+
+def test_saving_rejects_a_rule_that_fails_the_checks(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    server = _server(db_session, test_user)
+    response = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={
+            "rules": [
+                {
+                    "tool": "create_refund",
+                    "expression": "args.reason == 'x'",
+                    "action": "deny",
+                }
+            ]
+        },
+    )
+    assert response.status_code == 400
+    assert "reason" in response.json()["detail"]

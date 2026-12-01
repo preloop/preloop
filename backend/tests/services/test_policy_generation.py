@@ -802,8 +802,12 @@ tools:
                 "preloop.services.policy_generation.export_current_policy",
                 return_value=current,
             ),
+            # A server the inventory does not list: the whole-document author.
+            patch("preloop.services.policy_generation.edit_scope", return_value=None),
         ):
-            result = service.generate_from_prompt(prompt)
+            result = service.generate_from_prompt(
+                prompt, scope_mcp_server_name="Example MCP Server"
+            )
 
         document = PolicyDocument(**__import__("yaml").safe_load(result["yaml"]))
         tools_by_name = {tool.name: tool for tool in (document.tools or [])}
@@ -890,7 +894,8 @@ tools:
         assert (rule.expression, str(rule.action)) == ("true", "require_approval")
         assert result["unchanged_elsewhere"] is True
 
-    def test_starter_policy_context_block_scopes_to_target_server(self, service):
+    def test_prompt_text_alone_does_not_scope_context_block(self, service):
+        """Only ``scope_mcp_server_name`` scopes; the prompt is not sniffed."""
         from preloop.services.policy.schema import (
             MCPServerDefinition,
             PolicyDocument,
@@ -937,8 +942,8 @@ tools:
             context = service._build_context_block(prompt)
 
         assert "list_issues" in context
-        assert "Bash" not in context
-        assert "other_search" not in context
+        assert "Bash" in context
+        assert "other_search" in context
 
     def test_explicit_scope_mcp_server_name_scopes_context_block(self, service):
         from preloop.services.policy.schema import (
