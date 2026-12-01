@@ -5,6 +5,8 @@ PAT embedded in a git remote URL, surfacing through ``git remote -v`` output
 captured into flow execution logs.
 """
 
+import re
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from preloop.utils.secret_scrubbing import (
@@ -237,7 +239,8 @@ class TestQueryParameterSecrets:
     rotate.
     """
 
-    GEMINI_KEY = "AIzaSyD-1234567890abcdefghijklmnopqrstu"
+    # Split so this file is not itself a Google API key literal.
+    GEMINI_KEY = "AIza" + "SyD-1234567890abcdefghijklmnopqr" + "stu"
 
     def test_gemini_key_query_param(self) -> None:
         line = (
@@ -333,3 +336,20 @@ def test_scrub_with_rule_counts_names_each_mask() -> None:
     assert counts == {"url_userinfo": 1}
     assert "Authorization: Bearer ***REDACTED***" in text
     assert scrub_with_rule_counts("plain text") == ("plain text", {})
+
+
+def test_scrubber_fixtures_are_not_google_api_key_literals() -> None:
+    """A sample key is assembled in memory. The source file stays clear.
+
+    GitHub secret scanning treats a contiguous ``AIza`` plus 35 key
+    characters as a Google API key, including fixtures.
+    """
+    pattern = re.compile(r"AIza[0-9A-Za-z\-_]{35}")
+    backend = Path(__file__).resolve().parents[2]
+    paths = (
+        Path(__file__),
+        backend / "tests/services/test_execution_tool_evidence.py",
+    )
+    for path in paths:
+        match = pattern.search(path.read_text())
+        assert match is None, f"{path.name} contains {match.group(0) if match else ''}"
