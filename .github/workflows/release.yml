@@ -576,7 +576,8 @@ jobs:
         if: matrix.goos == 'windows'
         run: |
           chmod +x scripts/embed_windows_versioninfo.sh
-          VERSION=${GITHUB_REF_NAME#v}
+          VERSION=$(cat VERSION)
+          test "$GITHUB_REF_NAME" = "v$VERSION"
           ./scripts/embed_windows_versioninfo.sh "$VERSION" "${{ matrix.goarch }}"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -593,7 +594,8 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: |
-          VERSION=${GITHUB_REF_NAME#v}
+          VERSION=$(cat ../VERSION)
+          test "$GITHUB_REF_NAME" = "v$VERSION"
           COMMIT=$(git rev-parse --short HEAD)
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           EXT=""

@@ -123,7 +123,6 @@ def test_release_guard_checks_listing_versions(
     stale = tmp_path / "root"
     for name in (
         "VERSION",
-        "pyproject.toml",
         "openapi.yaml",
         "cli/internal/version/check.go",
         "frontend/package.json",
@@ -141,8 +140,10 @@ def test_release_guard_checks_listing_versions(
         (stale / name).write_text(json.dumps(data))
     monkeypatch.setattr(release, "ROOT_DIR", stale)
 
-    with pytest.raises(SystemExit, match="server.json, codemeta.json"):
+    with pytest.raises(SystemExit) as error:
         release.ensure_version_metadata(plan)
+    assert "server.json" in str(error.value)
+    assert "codemeta.json" in str(error.value)
 
 
 def test_citation_and_codemeta_track_the_release() -> None:

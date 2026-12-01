@@ -1,3 +1,3 @@
 """SpaceModels - SQLAlchemy ORM models for Preloop ecosystem."""
 
-__version__ = "0.1.0"
+from preloop import __version__ as __version__

@@ -23,7 +23,7 @@ by moving an existing tag.
 ### Versioning and packaging
 
 - [ ] `./scripts/release.sh <version>` was run for the target version.
-- [ ] `VERSION`, Python package version, frontend version, and Helm chart version all match.
+- [ ] `./scripts/release.sh --check-versions` passes. The Python package builds its version from `VERSION`.
 - [ ] `server.json`, `CITATION.cff` and `codemeta.json` carry the same version (`scripts/release.py` bumps them; the MCP registry refuses to re-publish a version).
 - [ ] Docker, Helm, and GitHub release docs point to the same canonical image names and install paths.
 - [ ] GitHub release notes do not advertise artifacts or commands that are not actually published.
