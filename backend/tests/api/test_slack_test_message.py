@@ -17,7 +17,7 @@ URL = "https://hooks.slack.com/services/T000/B000/XXXX"
 
 
 class _FakeClient:
-    """Stands in for httpx.AsyncClient; records what would be posted."""
+    """Stands in for httpx.Client; records what would be posted."""
 
     sent: List[dict[str, Any]] = []
     status = 200
@@ -25,13 +25,13 @@ class _FakeClient:
     def __init__(self, **kwargs: Any) -> None:
         assert kwargs.get("follow_redirects") is False
 
-    async def __aenter__(self) -> "_FakeClient":
+    def __enter__(self) -> "_FakeClient":
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
+    def __exit__(self, *exc: Any) -> None:
         return None
 
-    async def post(self, url: str, json: dict[str, Any]) -> httpx.Response:
+    def post(self, url: str, json: dict[str, Any]) -> httpx.Response:
         _FakeClient.sent.append({"url": url, "json": json})
         return httpx.Response(
             _FakeClient.status, text="ok" if self.status == 200 else "invalid_token"
@@ -42,7 +42,7 @@ class _FakeClient:
 def fake_slack(monkeypatch: pytest.MonkeyPatch) -> None:
     _FakeClient.sent = []
     _FakeClient.status = 200
-    monkeypatch.setattr(tools_endpoints.httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setattr(tools_endpoints.httpx, "Client", _FakeClient)
 
 
 def test_sends_one_message_to_slack(client: TestClient) -> None:

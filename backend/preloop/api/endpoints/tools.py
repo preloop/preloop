@@ -1506,7 +1506,7 @@ def _is_slack_webhook_url(url: str) -> bool:
 
 @router.post("/approval-workflows/slack-test", response_model=SlackTestResponse)
 @require_permission("manage_approval_workflows")
-async def send_slack_test_message(
+def send_slack_test_message(
     request: SlackTestRequest = Depends(_slack_test_target),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -1539,10 +1539,10 @@ async def send_slack_test_message(
         )
     }
     try:
-        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+        with httpx.Client(timeout=5.0, follow_redirects=False) as client:
             # Rebuilt from the fixed host so only the validated path comes
             # from the request.
-            response = await client.post(
+            response = client.post(
                 SLACK_WEBHOOK_ORIGIN + _slack_webhook_path(request.webhook_url),
                 json=payload,
             )
