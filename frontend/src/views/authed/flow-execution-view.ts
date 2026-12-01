@@ -32,7 +32,11 @@ import {
   retryFlowExecution,
 } from '../../api';
 import type { HostExecSessionsResponse } from '../../api';
-import type { FlowGatewayEvent, GatewayTokenUsage } from '../../types';
+import type {
+  FlowGatewayEvent,
+  GatewayTokenUsage,
+  GitCloneConfig,
+} from '../../types';
 import {
   formatLocalTime,
   formatRelativeTime,
@@ -177,6 +181,7 @@ interface FlowExecution {
   trigger_event_id?: string;
   agent_session_reference?: string;
   error_message?: string;
+  queued_reason?: string | null;
   /**
    * Why an automatic stop ended this run, e.g. its pull request was merged
    * (#1032). Absent on a run an operator stopped and on older servers.
@@ -247,6 +252,7 @@ interface FlowExecutionLimits {
 }
 
 interface Flow {
+  git_clone_config?: GitCloneConfig | null;
   id: string;
   name: string;
   description?: string;
@@ -2568,6 +2574,18 @@ export class FlowExecutionView extends LitElement {
   }
 
   private renderWaitingLine(execution: FlowExecution) {
+    if (
+      execution.status === 'PENDING' &&
+      execution.queued_reason === 'account_concurrency_cap'
+    ) {
+      return html`<div class="waiting-line" data-testid="waiting-line">
+        <sl-icon name="hourglass-split"></sl-icon>
+        <span
+          >Queued because the account has reached its running execution
+          limit.</span
+        >
+      </div>`;
+    }
     if (isWaitingForRunnerOwner(execution)) {
       return html`<div class="waiting-line" data-testid="waiting-line">
         <sl-icon name="hourglass-split"></sl-icon>
@@ -4674,6 +4692,8 @@ ${execution.resolved_input_prompt}</pre>
         <resource-actions
           .actions=${actionsFor('flow-execution', execution, {
             includeViewFlow: true,
+            readOnlyReview:
+              this.flow?.git_clone_config?.publication_mode === 'read_only',
             busy: this.isRetrying,
             onCancel: () => void this.stopExecution(),
             onRetry: () => void this.retryExecution(),
@@ -5176,13 +5196,17 @@ ${log.payload.content}</pre>
   /** The retry predicate lives with the actions; this is the page's view of it. */
   canRetry(): boolean {
     if (!this.execution) return false;
-    return canRetryExecution(this.execution);
+    return canRetryExecution(
+      this.execution,
+      this.flow?.git_clone_config?.publication_mode === 'read_only'
+    );
   }
 
   async retryExecution() {
     if (!this.executionId) return;
 
     const confirmed = await confirmRetryExecution({
+      status: this.execution?.status,
       flow_name: this.flow?.name ?? this.execution?.flow_name ?? undefined,
       agent_type: this.flow?.agent_type,
       model_name: this.flow?.ai_model_name,

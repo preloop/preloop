@@ -574,15 +574,27 @@ class TestProcessEvent:
         mock_has_commit.return_value = MagicMock()  # an existing execution
         mock_nats.return_value = AsyncMock()
         mock_crud.get_by_trigger.return_value = [sample_flow]
+        existing = mock_has_commit.return_value
+        existing.id = uuid.uuid4()
+        existing.status = "RUNNING"
 
         # Add a commit SHA so the dedup path is triggered
         sample_github_pr_event["payload"]["pull_request"]["head"] = {
             "sha": "abc123def456"
         }
 
-        await flow_trigger_service.process_event(sample_github_pr_event)
+        with patch("preloop.models.crud.crud_event.log_event") as record:
+            await flow_trigger_service.process_event(sample_github_pr_event)
 
         mock_create_task.assert_not_called()
+        data = record.call_args.kwargs["event_data"]
+        assert data["reason"] == "execution_already_exists_for_commit"
+        assert data["commit_sha"] == "abc123def456"
+        assert data["flow_id"] == str(sample_flow.id)
+        assert data["existing_execution_id"] == str(existing.id)
+        assert (
+            data["existing_execution_url"] == f"/console/flows/executions/{existing.id}"
+        )
 
     @patch("preloop.services.flow_trigger_service.asyncio.create_task")
     @patch("preloop.services.flow_trigger_service.get_nats_client")
@@ -2163,6 +2175,7 @@ async def test_bitbucket_unchanged_successful_head_is_not_reviewed_again(
             "_find_active_execution_for_tracker_object",
             return_value=None,
         ),
+        patch("preloop.models.crud.crud_event.log_event") as record,
     ):
         flows.get_by_trigger.return_value = [sample_flow]
         executions.get_successful_for_bitbucket_head.return_value = (
@@ -2177,3 +2190,8 @@ async def test_bitbucket_unchanged_successful_head_is_not_reviewed_again(
             head_sha="head",
         )
         assert launch.call_count == (0 if already_reviewed else 1)
+        assert record.call_count == int(already_reviewed)
+        if already_reviewed:
+            assert (
+                record.call_args.kwargs["event_data"]["existing_status"] == "SUCCEEDED"
+            )

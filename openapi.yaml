@@ -23595,10 +23595,11 @@ paths:
       tags:
       - Flows
       summary: Retry Flow Execution
-      description: "Retry a failed, stopped, or cancelled flow execution.\n\nCreates\
-        \ a new execution with the same trigger event data as the original.\nThe new\
-        \ execution is linked to the original via retry_of_execution_id.\n\nArgs:\n\
-        \    execution_id: The execution to retry\n\nReturns:\n    New execution details"
+      description: "Run a finished flow execution again, including a successful one.\n\
+        \nCreates a new execution with the same trigger event data as the original.\n\
+        The new execution is linked via retry_of_execution_id and may post its\nresults\
+        \ again. Account concurrency and spend limits still apply.\n\nArgs:\n    execution_id:\
+        \ The execution to retry\n\nReturns:\n    New execution details"
       operationId: retry_flow_execution_api_v1_flows_executions__execution_id__retry_post
       security:
       - bearerAuth: []
@@ -23615,7 +23616,11 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Retry Flow Execution Api V1 Flows Executions  Execution
+                  Id  Retry Post
         '422':
           description: Validation Error
           content:
@@ -37478,6 +37483,13 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        park_resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Park Resume Of
+          description: ID of the paused execution this run continued.
         failure_category:
           anyOf:
           - type: string
@@ -44510,6 +44522,13 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        park_resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Park Resume Of
+          description: ID of the paused execution this run continued.
         failure_category:
           anyOf:
           - type: string
@@ -47163,6 +47182,39 @@ components:
         A separate pool from session artifacts: this is what a checkpoint or
 
         evidence capture is admitted against.'
+    FlowCommitTriggerSkip:
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        reason:
+          type: string
+          const: execution_already_exists_for_commit
+          title: Reason
+        commit_sha:
+          type: string
+          title: Commit Sha
+        existing_execution_id:
+          type: string
+          format: uuid
+          title: Existing Execution Id
+        existing_execution_url:
+          type: string
+          title: Existing Execution Url
+        existing_status:
+          type: string
+          title: Existing Status
+      type: object
+      required:
+      - timestamp
+      - reason
+      - commit_sha
+      - existing_execution_id
+      - existing_execution_url
+      - existing_status
+      title: FlowCommitTriggerSkip
+      description: A trigger skipped because an execution already covers its commit.
     FlowConfigWarning:
       properties:
         code:
@@ -47582,6 +47634,13 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        park_resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Park Resume Of
+          description: ID of the paused execution this run continued.
         failure_category:
           anyOf:
           - type: string
@@ -48745,6 +48804,11 @@ components:
             type: object
           - type: 'null'
           title: Execution Stats
+        recent_commit_trigger_skips:
+          items:
+            $ref: '#/components/schemas/FlowCommitTriggerSkip'
+          type: array
+          title: Recent Commit Trigger Skips
         schedule_state:
           anyOf:
           - additionalProperties: true

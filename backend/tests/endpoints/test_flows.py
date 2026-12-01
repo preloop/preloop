@@ -129,6 +129,23 @@ async def test_read_flow(mock_account: Account, mocker: MockerFixture):
         updated_at=datetime.now(ZoneInfo("UTC")),
         account_id=mock_account.account_id,
     )
+    execution_id = uuid.uuid4()
+    skipped = mocker.patch.object(
+        flows.crud.crud_event,
+        "recent_flow_commit_skips",
+        return_value=[
+            MagicMock(
+                timestamp=datetime.now(ZoneInfo("UTC")),
+                event_data={
+                    "reason": "execution_already_exists_for_commit",
+                    "commit_sha": "abc123",
+                    "existing_status": "RUNNING",
+                    "existing_execution_id": str(execution_id),
+                    "existing_execution_url": f"/console/flows/executions/{execution_id}",
+                },
+            )
+        ],
+    )
 
     # Act
     result = await maybe_await(
@@ -137,6 +154,12 @@ async def test_read_flow(mock_account: Account, mocker: MockerFixture):
 
     # Assert
     assert result.id == flow_id
+    skipped.assert_called_once_with(
+        mocker.ANY, account_id=mock_account.account_id, flow_id=flow_id
+    )
+    assert result.recent_commit_trigger_skips[0]["existing_execution_id"] == str(
+        execution_id
+    )
     mock_crud_flow.get.assert_called_once_with(
         db=mocker.ANY, id=flow_id, account_id=mock_account.account_id
     )
@@ -2457,10 +2480,11 @@ async def test_retry_flow_execution_not_found(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["PENDING", "INITIALIZING", "STARTING", "RUNNING"])
 async def test_retry_flow_execution_non_retryable_status(
-    mock_account: Account, mocker: MockerFixture
-):
-    """Tests that retrying an execution in a non-retryable status raises 400."""
+    mock_account: Account, mocker: MockerFixture, status: str
+) -> None:
+    """In-flight work must finish before it can be repeated."""
     # Arrange
     execution_id = uuid.uuid4()
     flow_id = uuid.uuid4()
@@ -2468,7 +2492,7 @@ async def test_retry_flow_execution_non_retryable_status(
     mock_execution = MagicMock()
     mock_execution.id = execution_id
     mock_execution.flow_id = flow_id
-    mock_execution.status = "RUNNING"  # Not retryable
+    mock_execution.status = status
 
     mock_crud_flow_execution = mocker.patch(
         "preloop.api.endpoints.flows.crud_flow_execution",
@@ -2485,31 +2509,27 @@ async def test_retry_flow_execution_non_retryable_status(
         )
 
     assert exc_info.value.status_code == 400
-    assert "cannot be retried" in str(exc_info.value.detail).lower()
-    assert "RUNNING" in str(exc_info.value.detail)
+    assert "still running" in str(exc_info.value.detail).lower()
 
 
 @pytest.mark.asyncio
-async def test_retry_flow_execution_succeeded_not_retryable(
-    mock_account: Account, mocker: MockerFixture
-):
-    """Tests that retrying a succeeded execution raises 400."""
-    # Arrange
-    execution_id = uuid.uuid4()
-    flow_id = uuid.uuid4()
-
-    mock_execution = MagicMock()
-    mock_execution.id = execution_id
-    mock_execution.flow_id = flow_id
-    mock_execution.status = "SUCCEEDED"  # Not retryable
-
-    mock_crud_flow_execution = mocker.patch(
-        "preloop.api.endpoints.flows.crud_flow_execution",
-        new_callable=MagicMock,
+@pytest.mark.parametrize("key", ["_answers", "_children"])
+async def test_retry_flow_execution_points_park_resumes_to_the_original(
+    mock_account: Account, mocker: MockerFixture, key: str
+) -> None:
+    """A completed continuation points the operator back to the parked run."""
+    parked_id, execution_id, flow_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    mocker.patch.object(
+        flows.crud_flow_execution,
+        "get",
+        return_value=MagicMock(
+            id=execution_id,
+            flow_id=flow_id,
+            status="SUCCEEDED",
+            trigger_event_details={key: {"resumed_from_execution_id": str(parked_id)}},
+        ),
     )
-    mock_crud_flow_execution.get.return_value = mock_execution
-
-    # Act & Assert
+    mocker.patch.object(flows.crud_flow, "get", return_value=MagicMock(id=flow_id))
     with pytest.raises(HTTPException) as exc_info:
         await maybe_await(
             flows.retry_flow_execution(
@@ -2517,8 +2537,8 @@ async def test_retry_flow_execution_succeeded_not_retryable(
             )
         )
 
-    assert exc_info.value.status_code == 400
-    assert "cannot be retried" in str(exc_info.value.detail).lower()
+    assert exc_info.value.status_code == 409
+    assert f"Retry the original execution {parked_id}" in exc_info.value.detail
 
 
 @pytest.mark.asyncio
@@ -2683,10 +2703,23 @@ async def test_triage_entry_conflicts_are_client_errors_without_hiding_bugs(
 
 
 @pytest.mark.asyncio
-async def test_retry_flow_execution_success_failed(
-    mock_account: Account, mocker: MockerFixture
-):
-    """Tests that retrying a failed execution works correctly."""
+@pytest.mark.parametrize(
+    "status",
+    [
+        "FAILED",
+        "SUCCEEDED",
+        "SKIPPED",
+        "TIMED_OUT",
+        "ABORTED",
+        "CANCELED",
+        "COMPLETED",
+        "ERROR",
+    ],
+)
+async def test_retry_flow_execution_success_finished(
+    mock_account: Account, mocker: MockerFixture, status: str
+) -> None:
+    """A finished run repeats its trigger and records the requesting user."""
     # Arrange
     execution_id = uuid.uuid4()
     flow_id = uuid.uuid4()
@@ -2695,7 +2728,7 @@ async def test_retry_flow_execution_success_failed(
     mock_execution = MagicMock()
     mock_execution.id = execution_id
     mock_execution.flow_id = flow_id
-    mock_execution.status = "FAILED"
+    mock_execution.status = status
     mock_execution.trigger_event_details = {"event": "test", "data": {"pr": 123}}
 
     mock_crud_flow_execution = mocker.patch(
@@ -2725,6 +2758,7 @@ async def test_retry_flow_execution_success_failed(
         "preloop.services.flow_trigger_service.FlowTriggerService",
         return_value=mock_trigger_service,
     )
+    audit = mocker.patch.object(flows, "log_config_change")
 
     # Act
     result = await maybe_await(
@@ -2746,6 +2780,10 @@ async def test_retry_flow_execution_success_failed(
     assert call_kwargs["retry_of_execution_id"] == execution_id
     # A retry is attributed to whoever pressed retry, not to the original run.
     assert call_kwargs["triggered_by"] == mock_account.email
+    assert audit.call_args.kwargs["user"] is mock_account
+    assert audit.call_args.kwargs["new_value"]["retry_of_execution_id"] == str(
+        execution_id
+    )
 
 
 @pytest.mark.asyncio

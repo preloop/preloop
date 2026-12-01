@@ -28,10 +28,17 @@ export const STOPPABLE_EXECUTION_STATUSES: ReadonlySet<string> =
 
 /** Statuses the retry endpoint accepts. */
 export const RETRYABLE_EXECUTION_STATUSES = new Set([
+  'SUCCEEDED',
+  'COMPLETED',
   'FAILED',
+  'ERROR',
   'STOPPED',
   'TIMEOUT',
+  'TIMED_OUT',
+  'ABORTED',
   'CANCELLED',
+  'CANCELED',
+  'SKIPPED',
 ]);
 
 export interface FlowExecutionActionResource {
@@ -43,6 +50,7 @@ export interface FlowExecutionActionResource {
   runtime_session_id?: string | null;
   trigger_event_details?: Record<string, unknown> | null;
   resume_of?: string | null;
+  park_resume_of?: string | null;
 }
 
 export interface FlowExecutionActionContext extends ActionContext {
@@ -51,6 +59,7 @@ export interface FlowExecutionActionContext extends ActionContext {
   includeOpen?: boolean;
   /** Offered on the execution page, which knows which flow it belongs to. */
   includeViewFlow?: boolean;
+  readOnlyReview?: boolean;
   /**
    * Where "Open session" goes. The execution page sends the operator to the
    * session record in the sessions list; a list row sends them to the run's
@@ -100,6 +109,7 @@ export function confirmStopExecution(execution: {
  * States the model and harness the retry will use (re-resolved from current flow).
  */
 export interface RetryConfirmOptions {
+  status?: string;
   flow_name?: string | null;
   agent_type?: string | null;
   model_name?: string | null;
@@ -122,6 +132,9 @@ export const NON_TRANSIENT_FAILURE_CATEGORIES: ReadonlySet<string> = new Set([
 
 /** The body of the retry confirmation. */
 export function retryConfirmDetail(options: RetryConfirmOptions): string {
+  if (executionSucceeded(options.status)) {
+    return 'This will run the flow again on the same trigger. It may post its results again, such as a second review or comment.';
+  }
   const harness = options.agent_type || 'default harness';
   const model = options.model_name || 'default model';
   const base = `The retry will run with ${harness} using ${model}, re-resolved from the current flow definition.`;
@@ -137,30 +150,71 @@ export function retryConfirmDetail(options: RetryConfirmOptions): string {
 export function confirmRetryExecution(
   options: RetryConfirmOptions
 ): Promise<boolean> {
+  const label = retryLabel(options.status);
   return confirmDialog({
-    title: 'Retry run',
-    message: `Retry the run of "${options.flow_name || 'this flow'}"?`,
+    title: label,
+    message: executionSucceeded(options.status)
+      ? `Run "${options.flow_name || 'this flow'}" again?`
+      : `Retry the run of "${options.flow_name || 'this flow'}"?`,
     detail: retryConfirmDetail(options),
-    confirmLabel: 'Retry run',
+    confirmLabel: label,
     cancelLabel: 'Cancel',
     variant: 'primary',
   });
 }
 
+function retryLabel(status?: string): string {
+  return executionSucceeded(status) ? 'Run again' : 'Retry run';
+}
+
+function executionSucceeded(status?: string): boolean {
+  return status === 'SUCCEEDED' || status === 'COMPLETED';
+}
+
 export function canRetryExecution(
-  execution: FlowExecutionActionResource
+  execution: FlowExecutionActionResource,
+  readOnlyReview?: boolean
 ): boolean {
+  return !retryUnavailableReason(execution, readOnlyReview);
+}
+
+function retryUnavailableReason(
+  execution: FlowExecutionActionResource,
+  readOnlyReview?: boolean
+): string | undefined {
+  if (!RETRYABLE_EXECUTION_STATUSES.has(execution.status)) {
+    return execution.status.startsWith('WAITING_')
+      ? 'This execution is waiting. Let it finish before retrying.'
+      : 'This execution is still running.';
+  }
   const resume = execution.trigger_event_details?._resume;
-  const controllerOwned =
-    resume &&
-    typeof resume === 'object' &&
-    'thread_id' in resume &&
-    resume.thread_id;
-  return (
-    RETRYABLE_EXECUTION_STATUSES.has(execution.status) &&
-    !controllerOwned &&
-    !execution.resume_of
-  );
+  if (
+    execution.resume_of ||
+    (resume &&
+      typeof resume === 'object' &&
+      'thread_id' in resume &&
+      resume.thread_id)
+  ) {
+    return 'The review and CI controller owns this continuation. Open the publishing execution and use its follow-up preview.';
+  }
+  if (
+    execution.park_resume_of ||
+    ['_answers', '_children'].some((key) => {
+      const park = execution.trigger_event_details?.[key];
+      return (
+        park &&
+        typeof park === 'object' &&
+        'resumed_from_execution_id' in park &&
+        park.resumed_from_execution_id
+      );
+    })
+  ) {
+    return 'This run continued a paused execution using its saved decision or child results. Run the original execution again to start fresh.';
+  }
+  if (readOnlyReview) {
+    return 'This read-only review requires its restricted CI identity or a new event from its configured tracker.';
+  }
+  return undefined;
 }
 
 export function executionDetailUrl(
@@ -190,6 +244,7 @@ export function flowExecutionActions(
   ctx: FlowExecutionActionContext = {}
 ): ResourceAction[] {
   const busy = ctx.busy === true;
+  const retryReason = retryUnavailableReason(execution, ctx.readOnlyReview);
   return defineActions(
     execution,
     [
@@ -203,10 +258,12 @@ export function flowExecutionActions(
         : null,
       {
         id: 'retry',
-        label: 'Retry run',
+        label: retryLabel(execution.status),
         icon: 'arrow-repeat',
         loading: busy,
-        available: canRetryExecution,
+        available: () => !retryReason,
+        visibleWhenUnavailable: true,
+        unavailableTooltip: retryReason,
         onClick: ctx.onRetry ? () => ctx.onRetry!(execution) : undefined,
       },
       {

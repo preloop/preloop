@@ -1388,8 +1388,8 @@ describe('FlowExecutionsView', () => {
 
       expect(menus.length).to.equal(2);
       const finished = menus[0].actions.map((action) => action.id);
-      expect(finished).to.eql(['open', 'open-session']);
-      expect(menus[0].actions[1].href).to.contain('?tab=transcript');
+      expect(finished).to.eql(['open', 'retry', 'open-session']);
+      expect(menus[0].actions[2].href).to.contain('?tab=transcript');
       const running = menus[1].actions.map((action) => action.id);
       expect(running).to.contain('cancel');
     });
@@ -1553,7 +1553,7 @@ describe('FlowExecutionsView', () => {
       expect(el.shadowRoot?.querySelectorAll('tbody tr').length).to.equal(2);
     });
 
-    it('omits Retry for a controller continuation in the lightweight list response', async () => {
+    it('explains the disabled retry for a controller continuation in the list', async () => {
       fetchStub = sinon.stub(window, 'fetch').resolves(
         new Response(
           JSON.stringify([
@@ -1571,7 +1571,9 @@ describe('FlowExecutionsView', () => {
       );
       const el = await render();
       expect(el.shadowRoot?.querySelectorAll('tbody tr').length).to.equal(1);
-      expect(() => actionById(el, 'retry')).to.throw('no "retry" action');
+      const action = actionById(el, 'retry');
+      expect(action.disabled).to.be.true;
+      expect(action.tooltip).to.contain('follow-up preview');
     });
 
     it('asks before it cancels a run and does nothing when the answer is no', async () => {

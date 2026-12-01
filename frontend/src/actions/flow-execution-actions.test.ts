@@ -1,6 +1,7 @@
 import { expect } from '@open-wc/testing';
 import {
   confirmRetryExecution,
+  canRetryExecution,
   retryConfirmDetail,
   executionSessionUrl,
   flowExecutionActions,
@@ -14,11 +15,14 @@ const ctx = {
 };
 
 describe('flowExecutionActions', () => {
-  it('offers Cancel run while the run is going, and no retry', () => {
-    const ids = actionIds(
-      flowExecutionActions({ id: 'e1', status: 'RUNNING' }, ctx)
-    );
-    expect(ids).to.deep.equal(['open', 'cancel']);
+  it('explains why a running execution cannot be retried', () => {
+    const execution = { id: 'e1', status: 'RUNNING' };
+    const actions = flowExecutionActions(execution, ctx);
+    expect(canRetryExecution(execution)).to.be.false;
+    expect(actions.find((a) => a.id === 'retry')).to.include({
+      disabled: true,
+      tooltip: 'This execution is still running.',
+    });
   });
 
   it('offers Cancel run on a run that has not started yet', () => {
@@ -26,50 +30,63 @@ describe('flowExecutionActions', () => {
     // to call it off. The stop command accepts all four of these.
     for (const status of ['PENDING', 'INITIALIZING', 'STARTING', 'RUNNING']) {
       const ids = actionIds(flowExecutionActions({ id: 'e1', status }, ctx));
-      expect(ids, status).to.deep.equal(['open', 'cancel']);
+      expect(ids, status).to.deep.equal(['open', 'retry', 'cancel']);
     }
   });
 
   it('offers Retry run on a failed run, and no cancel', () => {
-    for (const status of ['FAILED', 'STOPPED', 'TIMEOUT', 'CANCELLED']) {
-      const ids = actionIds(flowExecutionActions({ id: 'e1', status }, ctx));
-      expect(ids, status).to.deep.equal(['open', 'retry']);
+    for (const status of [
+      'FAILED',
+      'STOPPED',
+      'TIMEOUT',
+      'CANCELLED',
+      'TIMED_OUT',
+      'ABORTED',
+      'CANCELED',
+      'SKIPPED',
+    ]) {
+      const execution = { id: 'e1', status };
+      const actions = flowExecutionActions(execution, ctx);
+      expect(actionIds(actions), status).to.deep.equal(['open', 'retry']);
+      expect(canRetryExecution(execution), status).to.be.true;
+      expect(actions.find((a) => a.id === 'retry')?.label).to.equal(
+        'Retry run'
+      );
     }
   });
 
-  it('does not offer standalone retry for a controller-owned continuation', () => {
-    const ids = actionIds(
-      flowExecutionActions(
-        {
-          id: 'repair',
-          status: 'FAILED',
-          trigger_event_details: { _resume: { thread_id: 'native-thread' } },
-        },
-        ctx
-      )
+  it('points controller-owned continuations to the publishing run', () => {
+    const actions = flowExecutionActions(
+      {
+        id: 'repair',
+        status: 'FAILED',
+        trigger_event_details: { _resume: { thread_id: 'native-thread' } },
+      },
+      ctx
     );
-    expect(ids).to.deep.equal(['open']);
+    const retry = actions.find((a) => a.id === 'retry');
+    expect(retry?.disabled).to.be.true;
+    expect(retry?.tooltip).to.contain('follow-up preview');
   });
 
-  it('hides retry on lightweight list rows carrying resume lineage', () => {
-    expect(
-      actionIds(
-        flowExecutionActions(
-          {
-            id: 'repair',
-            status: 'FAILED',
-            resume_of: 'publisher',
-          },
-          ctx
-        )
-      )
-    ).to.deep.equal(['open']);
+  it('points a completed park continuation to the original run', () => {
+    const actions = flowExecutionActions(
+      { id: 'e1', status: 'SUCCEEDED', park_resume_of: 'original' },
+      ctx
+    );
+    const retry = actions.find((a) => a.id === 'retry');
+    expect(retry?.disabled).to.be.true;
+    expect(retry?.tooltip).to.contain('Run the original execution again');
   });
 
-  it('offers neither on a run that succeeded', () => {
-    expect(
-      actionIds(flowExecutionActions({ id: 'e1', status: 'SUCCEEDED' }, ctx))
-    ).to.deep.equal(['open']);
+  it('offers Run again and warns about duplicate results after success', () => {
+    const execution = { id: 'e1', status: 'SUCCEEDED' };
+    const actions = flowExecutionActions(execution, ctx);
+    expect(canRetryExecution(execution)).to.be.true;
+    expect(actions.find((a) => a.id === 'retry')?.label).to.equal('Run again');
+    const detail = retryConfirmDetail(execution);
+    expect(detail).to.contain('same trigger');
+    expect(detail).to.contain('may post its results again');
   });
 
   it('offers Open session only for a run that opened one', () => {
@@ -104,7 +121,7 @@ describe('flowExecutionActions', () => {
           { ...ctx, includeOpen: false, includeViewFlow: true }
         )
       )
-    ).to.deep.equal(['view-flow']);
+    ).to.deep.equal(['retry', 'view-flow']);
     expect(
       actionIds(
         flowExecutionActions(
@@ -112,7 +129,7 @@ describe('flowExecutionActions', () => {
           { ...ctx, includeOpen: false, includeViewFlow: true }
         )
       )
-    ).to.deep.equal([]);
+    ).to.deep.equal(['retry']);
   });
 
   it('offers a running and a failed run only their common actions', () => {

@@ -4482,12 +4482,13 @@ async def retry_flow_execution(
     db: Session = Depends(get_db),
     execution_id: uuid.UUID,
     current_user: User = Depends(get_current_active_user),
-):
+) -> Dict[str, Any]:
     """
-    Retry a failed, stopped, or cancelled flow execution.
+    Run a finished flow execution again, including a successful one.
 
     Creates a new execution with the same trigger event data as the original.
-    The new execution is linked to the original via retry_of_execution_id.
+    The new execution is linked via retry_of_execution_id and may post its
+    results again. Account concurrency and spend limits still apply.
 
     Args:
         execution_id: The execution to retry
@@ -4505,13 +4506,15 @@ async def retry_flow_execution(
     if not original:
         raise HTTPException(status_code=404, detail="Execution not found")
 
-    # Verify execution is in a retryable state
-    retryable_statuses = {"FAILED", "STOPPED", "TIMEOUT", "CANCELLED"}
-    if original.status not in retryable_statuses:
+    # Older execution rows can use COMPLETED or ERROR.
+    if original.status not in CRUDFlowExecution.TERMINAL_EXECUTION_STATUSES | {
+        "COMPLETED",
+        "ERROR",
+    }:
         raise HTTPException(
             status_code=400,
-            detail=f"Execution cannot be retried in status '{original.status}'. "
-            f"Only executions with status {retryable_statuses} can be retried.",
+            detail=f"This execution is still running ({original.status}). "
+            "Wait for it to finish before retrying.",
         )
 
     # Verify the flow still exists
@@ -4540,6 +4543,17 @@ async def retry_flow_execution(
                 "feedback will determine whether another repair is needed."
             ),
         )
+    for key in ("_answers", "_children"):
+        park = trigger_data.get(key)
+        if isinstance(park, dict) and (
+            parked_id := park.get("resumed_from_execution_id")
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="This run continued a paused execution using its saved "
+                f"decision or child results. Retry the original execution {parked_id} "
+                "to run the flow from the start.",
+            )
     trigger_data.pop(ROUTING_RECORD_KEY, None)
 
     trigger_service = FlowTriggerService(db)
@@ -4565,6 +4579,17 @@ async def retry_flow_execution(
     except FlowHaltActiveError:
         raise _halted_response()
 
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="flow_execution",
+        action="retried",
+        new_value={
+            "id": result["id"],
+            "flow_id": str(original.flow_id),
+            "retry_of_execution_id": str(original.id),
+        },
+    )
     return result
 
 
@@ -4628,6 +4653,12 @@ def read_flow(
         "estimated_cost": float(getattr(stat, "estimated_cost", 0.0) or 0.0),
         "token_usage": getattr(stat, "token_usage", None),
     }
+    flow.recent_commit_trigger_skips = [
+        {**event.event_data, "timestamp": event.timestamp}
+        for event in crud.crud_event.recent_flow_commit_skips(
+            db, account_id=current_user.account_id, flow_id=flow_id
+        )
+    ]
     set_flow_etag(response, getattr(flow, "config_revision", None))
     return _with_config_warnings(db, flow, account_id=current_user.account_id)
 
