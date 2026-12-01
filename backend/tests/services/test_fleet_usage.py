@@ -360,7 +360,7 @@ def test_provider_account_sharing_does_not_duplicate_ledger_rows(
 def test_gateway_indexes_support_both_aggregate_queries(
     db_session: Session, fleet: dict[str, Any]
 ) -> None:
-    """The literal gateway/replay predicates permit indexed window scans."""
+    """Both aggregates can bound a scan of the partial gateway totals index."""
     from sqlalchemy import text
 
     _usage(db_session, fleet["user"].account_id, fleet["a"])
@@ -379,14 +379,33 @@ def test_gateway_indexes_support_both_aggregate_queries(
         _read(db_session, fleet["user"])
     finally:
         event.remove(connection, "before_cursor_execute", record)
+    assert len(queries) == 2, "expected the model and provider aggregates"
+
+    # Probe index eligibility on this fixed window. On a tiny ledger, a
+    # single-column index can cost less even with sequential scans discouraged.
+    # Hide competing indexes for EXPLAIN. The test transaction restores them.
+    index_name = "ix_api_usage_gateway_totals"
     db_session.execute(text("SET LOCAL enable_seqscan = off"))
+    db_session.execute(
+        text(
+            """
+            UPDATE pg_index AS i SET indisvalid = false
+            FROM pg_class AS c
+            WHERE c.oid = i.indexrelid
+              AND i.indrelid = 'api_usage'::regclass
+              AND c.relname <> :index_name
+            """
+        ),
+        {"index_name": index_name},
+    )
     for sql, params in queries:
         plan = "\n".join(connection.exec_driver_sql("EXPLAIN " + sql, params).scalars())
-        # Small fixtures can favor the narrower gateway model/time index over
-        # a totals index. Require indexed tenant/window bounds, not one name.
-        assert "Index Scan" in plan, plan
+        assert index_name in plan, plan
         assert any(
-            "Index Cond:" in line and "account_id" in line and "timestamp" in line
+            "Index Cond:" in line
+            and "account_id" in line
+            and '"timestamp" >=' in line
+            and '"timestamp" <=' in line
             for line in plan.splitlines()
         ), plan
 
