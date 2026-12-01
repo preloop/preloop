@@ -1,4 +1,5 @@
 slug: ask-preloop
+supports_persistent: false
 name: Ask Preloop
 description: Answer account questions using the linked chat member’s authorized read tools.
 icon: chat-dots

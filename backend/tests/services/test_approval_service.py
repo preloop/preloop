@@ -1277,14 +1277,13 @@ class TestPostWebhookNotification:
 
         assert result is True
         message = captured["payload"]
-        # For Slack/Mattermost, reasoning should be in attachments fields
-        assert "attachments" in message
-        assert len(message["attachments"]) > 0
-        fields = message["attachments"][0].get("fields", [])
-        reasoning_fields = [
-            f for f in fields if "Agent Reasoning" in f.get("title", "")
-        ]
-        assert len(reasoning_fields) > 0
+        assert {
+            "type": "section",
+            "text": {
+                "type": "plain_text",
+                "text": "Reason: Need to update critical issue",
+            },
+        } in message["blocks"]
 
 
 class TestSendNotifications:
