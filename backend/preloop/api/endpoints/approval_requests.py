@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from preloop.services.authentication_policy import require_account_step_up
 from preloop.api.auth import get_current_active_user
+from preloop.api.permission_dependencies import permission_checked
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth.approval_credentials import (
     decision_endpoint,
@@ -86,6 +87,9 @@ def _decision_channel(request: Request, current_user: User) -> str:
     ``console`` (a signed-in browser). Who decided is recorded separately
     from the authenticated user.
     """
+    provider = getattr(getattr(request, "state", None), "channel_provider", None)
+    if provider in ("slack", "mattermost", "discord", "teams"):
+        return provider
     # Read the instance dict: the attribute is only set by API-key auth.
     if getattr(current_user, "__dict__", {}).get("_auth_api_key") is not None:
         return API_DECISION_CHANNEL
@@ -312,14 +316,14 @@ def _require_approval_permission(permission: str) -> Callable:
                 await run_db_off_loop(lambda: check(args, kwargs))
                 return await func(*args, **kwargs)
 
-            return async_checked
+            return permission_checked(async_checked)
 
         @functools.wraps(func)
         def sync_checked(*args: Any, **kwargs: Any) -> Any:
             check(args, kwargs)
             return func(*args, **kwargs)
 
-        return sync_checked
+        return permission_checked(sync_checked)
 
     return decorate
 

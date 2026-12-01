@@ -179,9 +179,12 @@ export class PreloopDeployWizard extends LitElement {
   private cliPollDeadline = 0;
   private cliPollHardStop = 0;
 
+  @property({ type: Boolean, attribute: 'remember-onboarding' })
+  rememberOnboarding = false;
+
   async connectedCallback() {
     super.connectedCallback();
-    this.onboardingPath = this.initialPath;
+    this.onboardingPath = this.savedOnboardingStep();
     if (this.initialPath === 'deploy') {
       this.deploySubStep = 'type';
     }
@@ -201,6 +204,13 @@ export class PreloopDeployWizard extends LitElement {
     }
   }
 
+  private savedOnboardingStep(): OnboardingPath {
+    const step = new URL(window.location.href).searchParams.get('onboard');
+    if (this.rememberOnboarding && (step === 'cli' || step === 'govern'))
+      return step;
+    return this.initialPath;
+  }
+
   disconnectedCallback() {
     super.disconnectedCallback();
     // Cancel any in-flight polling / dismiss timers so a torn-down wizard does
@@ -212,7 +222,7 @@ export class PreloopDeployWizard extends LitElement {
   updated(changedProperties: Map<string, unknown>) {
     super.updated(changedProperties);
     if (changedProperties.has('initialPath')) {
-      this.onboardingPath = this.initialPath;
+      this.onboardingPath = this.savedOnboardingStep();
       if (this.initialPath === 'deploy') {
         this.deploySubStep = 'type';
       }
@@ -223,6 +233,16 @@ export class PreloopDeployWizard extends LitElement {
     // Poll for CLI-onboarded agents only while the CLI command screen is
     // showing (same lifecycle as the custom-path first-data poll).
     if (changedProperties.has('onboardingPath')) {
+      if (this.rememberOnboarding) {
+        const url = new URL(window.location.href);
+        if (this.onboardingPath === 'cli' || this.onboardingPath === 'govern') {
+          url.searchParams.set('onboard', this.onboardingPath);
+        } else {
+          url.searchParams.delete('onboard');
+        }
+        if (url.href !== window.location.href)
+          history.replaceState(history.state, '', url);
+      }
       if (this.onboardingPath === 'cli') {
         this.startCliAgentPolling();
       } else {
@@ -1004,17 +1024,11 @@ agent.invoke(
 
   private renderCliPathState() {
     const installCommand = cliInstallCommand();
-    const loginCommand =
-      window.location.hostname === 'preloop.ai'
-        ? 'preloop login'
-        : `export PRELOOP_URL=${window.location.origin} && preloop login`;
-
     return html`
       <div class="wizard-shell">
         ${this.renderStepHeader(
           'Install the CLI and discover agents',
-          `Run these three commands on the machine where your agents live. It
-           takes about two minutes.`
+          `Run the installer on the machine where your agents live. It opens sign-in and lets you choose what to set up.`
         )}
 
         <div class="command-steps">
@@ -1023,20 +1037,13 @@ agent.invoke(
             installCommand,
             1
           )}
-          ${this.renderCommandStep('Authenticate the CLI session', loginCommand, 2)}
-          ${this.renderCommandStep(
-            'Discover and onboard local agents',
-            'preloop agents discover',
-            3
-          )}
           ${this.renderCliConnStatus()}
         </div>
 
         <p class="wizard-copy">
-          The CLI lists what it finds (Claude Code, Cursor, Codex CLI, OpenClaw,
-          Gemini CLI and more) and asks before onboarding each one. Onboarded
-          agents appear on the Agents page; their first model call shows up
-          under Sessions.
+          Full onboarding connects tools, routes supported models for budgets
+          and enables console control. You can also choose MCP with built-in
+          approval hooks or MCP only.
         </p>
 
         ${this.renderActions(!this.hideBack)}

@@ -30,8 +30,14 @@ branch name, when diagnosing a review of the wrong revision.
 The review is **stateful**. One summary comment carries HTML markers
 (`<!-- preloop-review:flow-id:pr-reviewer -->`,
 `<!-- preloop-review:reviewed-sha:SHA -->`) and is rewritten in place on each
-push; inline comments are resolved when their finding is fixed; checkboxes a
-user ticks are never re-raised.
+push. Inline comments are resolved when their finding is fixed.
+
+To dismiss a finding, tick it under **Issues Found** using an account with repository write access, then select **Run again** on the finished review or use your [CI review trigger](ci-trigger.md#review-the-same-github-pull-request-head-again).
+
+On GitHub, the reviewer verifies the checkbox edit and keeps the entry under
+**Dismissed by _login_**. GitLab, Bitbucket, and Azure DevOps use the existing
+checkbox convention where their PR comment APIs lack editor-attributed body
+revisions. Existing flows need the updated reviewer prompt to use this feature.
 
 ## Issue coverage
 

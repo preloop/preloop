@@ -68,6 +68,11 @@ services:
       nats:
         condition: service_healthy
     environment:
+      CHAT_SLACK_OAUTH_ENABLED: ${CHAT_SLACK_OAUTH_ENABLED:-true}
+      CHAT_SLACK_CLIENT_ID: ${CHAT_SLACK_CLIENT_ID:-}
+      CHAT_SLACK_CLIENT_SECRET: ${CHAT_SLACK_CLIENT_SECRET:-}
+      CHAT_SLACK_SIGNING_SECRET: ${CHAT_SLACK_SIGNING_SECRET:-}
+      CHAT_SLACK_REDIRECT_URI: ${CHAT_SLACK_REDIRECT_URI:-}
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres/preloop
       NATS_URL: nats://nats:4222
       PLUGIN_STATUS_OPERATOR_TOKEN: ${PLUGIN_STATUS_OPERATOR_TOKEN:-}
@@ -176,6 +181,27 @@ services:
       ACCESS_TOKEN_EXPIRE_MINUTES: 60
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     command: preloop-sync scheduler
+
+  chat-worker:
+    profiles: ["chat"]
+    image: ghcr.io/preloop/preloop:${PRELOOP_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      nats:
+        condition: service_healthy
+    command: ["python", "-m", "preloop.services.chat_worker"]
+    environment:
+      PRELOOP_SERVICE_ROLE: chat
+      PRELOOP_URL: ${PRELOOP_URL:-http://localhost:3000}
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres/preloop
+      NATS_URL: nats://nats:4222
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
+      SECURITY__ENCRYPTION_KEY: ${SECURITY__ENCRYPTION_KEY:-}
+      CHAT_SLACK_CLIENT_ID: ${CHAT_SLACK_CLIENT_ID:-}
+      CHAT_SLACK_CLIENT_SECRET: ${CHAT_SLACK_CLIENT_SECRET:-}
+      PRELOOP_DISABLE_TELEMETRY: ${PRELOOP_DISABLE_TELEMETRY:-}
 
   worker:
     image: ghcr.io/preloop/preloop:${PRELOOP_VERSION:-latest}

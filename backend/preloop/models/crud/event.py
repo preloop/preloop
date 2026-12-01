@@ -17,10 +17,39 @@ from .base import CRUDBase
 
 # Two-key PostgreSQL advisory namespace reserved for operator digest delivery.
 OPERATOR_DIGEST_LOCK_KEY = (190245, 1)
+FLOW_COMMIT_SKIP_EVENT = "flow_trigger_skipped_existing_commit"
 
 
 class CRUDEvent(CRUDBase[Event]):
     """CRUD operations for events."""
+
+    def log_flow_commit_skip(
+        self, db: Session, *, account_id: UUID, event_data: dict[str, Any]
+    ) -> None:
+        """Commit the skip record independently of dispatch changes."""
+        with Session(db.get_bind(), join_transaction_mode="create_savepoint") as writer:
+            self.log_event(
+                writer,
+                event_type=FLOW_COMMIT_SKIP_EVENT,
+                account_id=account_id,
+                event_data=event_data,
+            )
+
+    def recent_flow_commit_skips(
+        self, db: Session, *, account_id: UUID, flow_id: UUID
+    ) -> list[Event]:
+        """Return the five latest duplicate-commit decisions for this flow."""
+        return (
+            db.query(Event)
+            .filter(
+                Event.account_id == account_id,
+                Event.event_type == FLOW_COMMIT_SKIP_EVENT,
+                Event.event_data["flow_id"].astext == str(flow_id),
+            )
+            .order_by(Event.timestamp.desc(), Event.id.desc())
+            .limit(5)
+            .all()
+        )
 
     def report_operator_events(
         self,

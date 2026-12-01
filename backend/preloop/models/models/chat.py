@@ -10,11 +10,14 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
     Text,
     UniqueConstraint,
+    false,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from .base import Base
@@ -22,6 +25,17 @@ from .base import Base
 
 class ChatConnection(Base):
     __tablename__ = "chat_connection"
+    __table_args__ = (
+        Index(
+            "uq_chat_slack_app_workspace",
+            "workspace_id",
+            unique=True,
+            postgresql_where=text("enabled AND slack_oauth_install"),
+        ),
+    )
+    slack_oauth_install: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
     account_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE"), index=True
     )
@@ -37,6 +51,9 @@ class ChatConnection(Base):
 
 class ChatIdentity(Base):
     __tablename__ = "chat_identity"
+    approval_notifications: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
     __table_args__ = (
         UniqueConstraint("connection_id", "external_user_id"),
         UniqueConstraint("connection_id", "user_id"),
@@ -56,6 +73,9 @@ class ChatIdentity(Base):
 
 class ChatLinkCode(Base):
     __tablename__ = "chat_link_code"
+    approval_notifications: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
     account_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE")
     )

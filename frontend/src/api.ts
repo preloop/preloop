@@ -4893,7 +4893,12 @@ export async function createApiKey(
   expires_at: string | null,
   purpose?: 'mcp_client'
 ): Promise<ApiKey> {
-  const body = { name, expires_at, purpose };
+  const body = {
+    name,
+    expires_at,
+    purpose,
+    scopes: purpose === 'mcp_client' ? ['mcp:read', 'mcp:write'] : undefined,
+  };
   const response = await fetchWithAuth(REST_API_PREFIX + '/auth/api-keys', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -10741,16 +10746,6 @@ export interface CatalogServer {
   amounts?: import('./utils/rule-words').RuleAmount[] | null;
 }
 
-export interface StarterRuleResult {
-  id: string;
-  label: string;
-  tool: string;
-  action: string;
-  condition?: string | null;
-  status: 'created' | 'exists' | 'missing_tool';
-  summary: string;
-}
-
 export async function getMcpServerCatalog(): Promise<CatalogServer[]> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/mcp-servers/catalog'
@@ -10771,22 +10766,110 @@ export async function getMcpServerCatalogEntry(
   return response.json();
 }
 
-export async function applyStarterRules(
+export type RuleAction = 'allow' | 'require_approval' | 'deny';
+
+/** A rule in a suggestion draft. */
+export interface DraftRule {
+  tool: string;
+  expression?: string | null;
+  action: RuleAction;
+  description?: string | null;
+  ticked?: boolean;
+}
+
+/** A suggested rule that passed every check, in plain words. */
+export interface SuggestedRule extends DraftRule {
+  id: string;
+  sentence: string;
+  ticked: boolean;
+}
+
+/** An example call and the rules it matches, in evaluation order. */
+export interface SuggestionCheck {
+  label: string;
+  tool: string;
+  matches: { rule: string; action: RuleAction }[];
+  expected?: RuleAction | null;
+}
+
+/** Suggested rules for one server, checked before they are shown. */
+export interface RuleSuggestions {
+  server_id: string;
+  server_label: string;
+  has_tools: boolean;
+  origin: 'catalog' | 'model' | 'revision' | 'none';
+  origin_line?: string | null;
+  rules: SuggestedRule[];
+  checks: SuggestionCheck[];
+  reads_line?: string | null;
+  otherwise_line: string;
+  workflow?: string | null;
+  message?: string | null;
+}
+
+/**
+ * Suggested rules for a server, or a plain-words revision of a draft.
+ *
+ * @param waitSeconds How long the server waits for the model before it
+ *   answers with no suggestions.
+ */
+export async function suggestServerRules(
   serverId: string,
-  ruleIds: string[]
-): Promise<StarterRuleResult[]> {
+  options: {
+    instruction?: string;
+    draft?: DraftRule[];
+    waitSeconds?: number;
+    signal?: AbortSignal;
+  } = {}
+): Promise<RuleSuggestions> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/starter-rules`,
+    `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rule_ids: ruleIds }),
+      body: JSON.stringify({
+        instruction: options.instruction || null,
+        draft: options.draft || [],
+        wait_seconds: options.waitSeconds ?? 8,
+      }),
+      signal: options.signal,
     }
   );
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
-      extractErrorMessage(errorData, 'The starter rules could not be saved.')
+      extractErrorMessage(errorData, 'Suggested rules are not available.')
+    );
+  }
+  return response.json();
+}
+
+/** What saving one suggested rule did. */
+export interface SavedSuggestedRule {
+  tool: string;
+  action: RuleAction;
+  expression?: string | null;
+  status: 'created' | 'exists';
+  summary: string;
+}
+
+/** Save the suggested rules the user kept ticked. */
+export async function saveSuggestedRules(
+  serverId: string,
+  rules: DraftRule[]
+): Promise<SavedSuggestedRule[]> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rules }),
+    }
+  );
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(
+      extractErrorMessage(errorData, 'The rules could not be saved.')
     );
   }
   return (await response.json()).results;
@@ -10812,18 +10895,25 @@ export async function getRecentToolCalls(
 
 /** Post one test message to a Slack incoming webhook. */
 export async function sendSlackTestMessage(
-  webhookUrl: string
+  target: { webhook_url: string } | { workflow_id: string }
 ): Promise<{ ok: boolean; message: string }> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/approval-workflows/slack-test',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ webhook_url: webhookUrl }),
+      body: JSON.stringify(target),
     }
   );
   if (!response.ok) {
-    return { ok: false, message: 'The test message could not be sent.' };
+    const detail = await response.json().catch(() => null);
+    return {
+      ok: false,
+      message:
+        typeof detail?.detail === 'string'
+          ? detail.detail
+          : `The test message could not be sent (HTTP ${response.status}).`,
+    };
   }
   return response.json();
 }

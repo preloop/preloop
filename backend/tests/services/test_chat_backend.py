@@ -631,7 +631,15 @@ async def test_actual_default_gateway_roundtrip_and_tool_projection(
         assert "fixture-token" not in json.dumps(payload)
         assert all(
             item["function"]["name"]
-            in {"agents", "sessions", "flows", "models", "spend"}
+            in {
+                "agents",
+                "sessions",
+                "flows",
+                "models",
+                "spend",
+                "pending_approvals",
+                "recent_runs",
+            }
             for item in payload["tools"]
         )
         calls.append(json.loads(json.dumps(payload)))
@@ -711,6 +719,9 @@ async def test_approval_notifications_dedupe_and_current_eligibility(
     fixture_db, real_app, monkeypatch
 ):
     f = fixture_db
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+    )
     workflow = models.ApprovalWorkflow(
         account_id=f.account.id,
         name="Synthetic approval",

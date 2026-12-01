@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/config"
@@ -254,6 +255,44 @@ func planLocalOffboard(agent AgentConfig, state *localEnrollmentState, baseURL s
 		return plan
 	}
 	plan.Readable = true
+	if state != nil && state.Level == "tools" {
+		// Check only the entry this setup owned. An unrelated Preloop server is
+		// valid, as is a pre-existing preloop entry restored from backup.
+		if state.MCPBackupPath != "" {
+			info, err := loadJSONDocument(state.MCPBackupPath)
+			if err != nil {
+				plan.Readable = false
+				plan.ReadProblem = "could not read the MCP entry backup"
+				return plan
+			}
+			backup = map[string]interface{}{}
+			if entry, ok := info["entry"]; ok {
+				ensureObjectPath(backup, "mcpServers")["preloop"] = entry
+			}
+			plan.BackupPath = state.MCPBackupPath
+		}
+		servers := lookupMCPServerContainer(current)
+		installed, exists := servers["preloop"]
+		prior, hadPrior := lookupMCPServerContainer(backup)["preloop"]
+		plan.StillManaged = exists && (!hadPrior || !reflect.DeepEqual(installed, prior))
+		if plan.StillManaged {
+			desired, err := deepCopyMap(current)
+			if err != nil {
+				plan.Readable = false
+				plan.ReadProblem = "could not read the MCP entry"
+				return plan
+			}
+			restored := lookupMCPServerContainer(desired)
+			if hadPrior {
+				restored["preloop"] = prior
+			} else {
+				delete(restored, "preloop")
+			}
+			plan.Desired = desired
+			plan.Merge, plan.Remove = diffConfigDocuments(current, desired)
+		}
+		return plan
+	}
 	plan.StillManaged = len(preloopReferencesIn(agent, current, baseURL)) > 0
 	if !plan.StillManaged {
 		return plan

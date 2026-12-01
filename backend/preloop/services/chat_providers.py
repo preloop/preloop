@@ -28,7 +28,7 @@ class ChatProviderRetryError(ChatProviderError):
     """A definite non-delivery that can be retried by the durable worker."""
 
     def __init__(self, retry_after: float) -> None:
-        super().__init__("Teams delivery rate limited")
+        super().__init__("Provider delivery rate limited")
         self.retry_after = retry_after
 
 
@@ -76,6 +76,7 @@ class ChatIngress:
 
     acknowledgement: dict[str, Any]
     event: ChatInbound | None = None
+    interaction: dict[str, Any] | None = None
 
 
 def _timestamp(value: str, now: float) -> None:
@@ -107,6 +108,23 @@ def _string(value: Any, label: str, limit: int = 256) -> str:
     if not isinstance(value, str) or not value or len(value) > limit:
         raise ChatProviderError(f"Invalid {label}")
     return value
+
+
+def verify_slack_signature(
+    secret: str, raw: bytes, headers: Mapping[str, str], now: float
+) -> None:
+    """Authenticate the raw Slack body before decoding its workspace or payload."""
+    if not secret:
+        raise ChatProviderError("Slack signing secret unavailable")
+    timestamp = headers.get("x-slack-request-timestamp", "")
+    _timestamp(timestamp, now)
+    digest = hmac.new(
+        secret.encode(),
+        b"v0:" + timestamp.encode() + b":" + raw,
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest("v0=" + digest, headers.get("x-slack-signature", "")):
+        raise ChatProviderError("Invalid provider signature")
 
 
 def verify_ingress(
@@ -197,17 +215,21 @@ def verify_ingress(
             ),
         )
     if config.provider == "slack":
-        timestamp = headers.get("x-slack-request-timestamp", "")
-        _timestamp(timestamp, now)
-        digest = hmac.new(
-            config.verification_secret.encode(),
-            b"v0:" + timestamp.encode() + b":" + raw,
-            hashlib.sha256,
-        ).hexdigest()
-        if not hmac.compare_digest(
-            "v0=" + digest, headers.get("x-slack-signature", "")
+        verify_slack_signature(config.verification_secret, raw, headers, now)
+        if (
+            headers.get("content-type", "").split(";")[0]
+            == "application/x-www-form-urlencoded"
         ):
-            raise ChatProviderError("Invalid provider signature")
+            fields = parse_qs(raw.decode(), strict_parsing=True, max_num_fields=1)
+            values = fields.get("payload", [])
+            if len(values) != 1:
+                raise ChatProviderError("Missing interaction")
+            payload = _object(values[0].encode())
+            if _mapping(payload.get("team"), "team").get("id") != config.workspace_id:
+                raise ChatProviderError("Workspace does not match connection")
+            if payload.get("type") not in {"block_actions", "view_submission"}:
+                raise ChatProviderError("Unsupported Slack interaction")
+            return ChatIngress({}, interaction=payload)
         body = _object(raw)
         if body.get("type") == "url_verification":
             return ChatIngress(
@@ -384,6 +406,7 @@ async def send_private_reply(
     thread_id: str = "",
     service_url: str = "",
     conversation_id: str = "",
+    receipt: dict[str, str] | None = None,
 ) -> str:
     """Open a verified recipient's DM and send a bounded, unmentioned reply.
 
@@ -449,6 +472,8 @@ async def send_private_reply(
             conversation_id = _string(
                 conversation.get("id"), "Teams conversation ID", 2048
             )
+        if receipt is not None:
+            receipt.update(service_url=service_url, conversation_id=conversation_id)
         result = await teams_post(
             "/v3/conversations/" + quote(conversation_id, safe="") + "/activities",
             {"type": "message", "textFormat": "plain", "text": text},
@@ -524,6 +549,8 @@ async def send_private_reply(
         base = "https://discord.com/api/v10"
         dm = await post(base + "/users/@me/channels", {"recipient_id": user_id})
         channel = _string(dm.get("id"), "DM channel")
+        if receipt is not None:
+            receipt["channel_id"] = channel
         result = await post(
             base + f"/channels/{channel}/messages",
             {
@@ -535,6 +562,68 @@ async def send_private_reply(
         )
         return _string(result.get("id"), "message ID")
     raise ChatProviderError("Unsupported provider")
+
+
+async def edit_private_reply(
+    config: ChatProviderConfig, address: dict[str, str], message_id: str, text: str
+) -> None:
+    """Replace the original bot DM using its provider-issued message address."""
+    from preloop.services.chat_setup import provider_request
+
+    message = quote(_string(message_id, "message ID"), safe="")
+    if config.provider == "mattermost":
+        await provider_request(
+            config,
+            "PUT",
+            f"/posts/{message}/patch",
+            payload={"message": text},
+            delivery=True,
+        )
+    elif config.provider == "discord":
+        channel = quote(_string(address.get("channel_id"), "DM channel"), safe="")
+        await provider_request(
+            config,
+            "PATCH",
+            f"/channels/{channel}/messages/{message}",
+            payload={"content": text, "allowed_mentions": {"parse": []}},
+            delivery=True,
+        )
+    elif config.provider == "teams":
+        from preloop.services.teams_auth import (
+            bot_token,
+            request_json,
+            service_url_allowed,
+        )
+
+        origin = address.get("service_url", "")
+        if not service_url_allowed(origin):
+            raise ChatProviderError("Invalid Teams service URL")
+        conversation = quote(
+            _string(address.get("conversation_id"), "Teams conversation ID", 2048),
+            safe="",
+        )
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
+            token = await bot_token(config, client)
+            status, _, _ = await request_json(
+                client,
+                "PUT",
+                f"{origin.rstrip('/')}/v3/conversations/{conversation}/activities/{message}",
+                headers={"Authorization": f"Bearer {token}"},
+                json={
+                    "type": "message",
+                    "id": message_id,
+                    "textFormat": "plain",
+                    "text": text,
+                },
+            )
+            if status == 429:
+                raise ChatProviderRetryError(30)
+            if status >= 500:
+                raise httpx.HTTPError("Teams update unavailable")
+            if not 200 <= status < 300:
+                raise ChatProviderError("Teams refused the update")
+    else:
+        raise ChatProviderError("Unsupported private message update")
 
 
 def conversation_scope(

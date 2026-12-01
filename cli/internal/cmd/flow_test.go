@@ -57,6 +57,41 @@ func TestShouldWaitDefault(t *testing.T) {
 	}
 }
 
+func TestFlowRetryPostsWithoutAStatusPreflight(t *testing.T) {
+	const original = "11111111-2222-4333-8444-555555555555"
+	const retry = "22222222-3333-4444-8555-666666666666"
+	for _, running := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v1/flows/executions/"+original+"/retry" {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+				return
+			}
+			if running {
+				http.Error(w, `{"detail":"This execution is still running."}`, http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(flowTriggerResult{ID: retry, Status: "PENDING"})
+		}))
+		t.Setenv("PRELOOP_URL", server.URL)
+		t.Setenv("PRELOOP_TOKEN", "example-token")
+		var out bytes.Buffer
+		command := newFlowRetryCmd()
+		command.SetOut(&out)
+		command.SetErr(io.Discard)
+		command.SetArgs([]string{original})
+		err := command.Execute()
+		server.Close()
+		if running {
+			if err == nil || !strings.Contains(err.Error(), "still running") {
+				t.Fatalf("expected the server's rejection, got %v", err)
+			}
+		} else if err != nil || !strings.Contains(out.String(), retry) {
+			t.Fatalf("expected a new execution id, got %q, %v", out.String(), err)
+		}
+	}
+}
+
 func TestExtractAndDedupeLogLines(t *testing.T) {
 	entries := []flowLogEntry{
 		{Payload: map[string]any{"line": "one"}},

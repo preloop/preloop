@@ -66,6 +66,35 @@ describe('Discovered chat setup', () => {
     select.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
   }
+  it('offers an instance manifest before asking for Slack credentials', async () => {
+    const el = await view();
+    const select = el.shadowRoot!.querySelector('sl-select')!;
+    select.value = 'slack';
+    select.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-input[type=password]')).to.equal(
+      null
+    );
+    const yaml =
+      'settings:\n  interactivity:\n    request_url: https://preloop.example.com/api/v1/chat/ingress/example';
+    stub
+      .withArgs('/api/v1/chat/setup/slack/manifest')
+      .resolves(json({ id: 'draft', manifest_yaml: yaml }));
+    const button = [...el.shadowRoot!.querySelectorAll('sl-button')].find((b) =>
+      b.textContent?.includes('Set up with an app manifest')
+    )!;
+    button.click();
+    await waitUntil(() => el.shadowRoot!.querySelector('pre'));
+    expect(el.shadowRoot!.querySelector('pre')!.textContent).to.equal(yaml);
+    const url = new URL(
+      el.shadowRoot!.querySelector<HTMLAnchorElement>('a[href*="new_app"]')!
+        .href
+    );
+    expect(url.searchParams.get('manifest_yaml')).to.equal(yaml);
+    expect(
+      el.shadowRoot!.querySelectorAll('sl-input[type=password]').length
+    ).to.equal(2);
+  });
   it('shows Teams own-app fields and editable manifest URLs', async () => {
     const el = await view();
     await teams(el);

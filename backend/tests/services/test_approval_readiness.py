@@ -428,3 +428,31 @@ def test_native_delivery_warning_explains_unreachable_approval(
     assert bool(warning) is expected
     if warning:
         assert "Console > Approvals" in warning
+
+
+def test_joined_slack_channel_without_dm_links(
+    context: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bot channel can receive the prompt before anyone links a DM."""
+    db, account, _, workflow = context
+    connection = models.ChatConnection(id=UUID(int=4), provider="slack", enabled=True)
+    workflow.channel_configs = {
+        "slack_bot": {
+            "connection_id": str(connection.id),
+            "channel_id": "CEXAMPLE",
+            "dms": False,
+        }
+    }
+    monkeypatch.setattr(
+        readiness.crud_chat.connections, "get", lambda *a, **k: connection
+    )
+    assert readiness.describe_readiness(
+        db, account=account, workflow=workflow
+    ).destinations == ["Slack"]
+    connection.enabled = False
+    assert (
+        readiness.describe_readiness(
+            db, account=account, workflow=workflow
+        ).destinations
+        == []
+    )

@@ -24,7 +24,6 @@ import {
   updateAccessRule,
   deleteAccessRule,
   fetchWithAuth,
-  generatePolicy,
   getAccountGovernanceDefaults,
   updateAccountGovernanceDefaults,
   getAccountAgent,
@@ -34,11 +33,11 @@ import type { AccountGovernanceDefaults } from '../../types';
 import '../../components/mcp-server-form';
 import '../../components/policy-generate-dialog';
 import {
-  clearPendingStarterRules,
-  savePendingStarterRules,
-  pendingStarterRules,
-} from '../../utils/pending-starter-rules';
-import { applyStarterRules, type StarterRuleResult } from '../../api';
+  clearRuleSuggestions,
+  pendingRuleSuggestions,
+} from '../../utils/pending-rule-suggestions';
+import type { SavedSuggestedRule } from '../../api';
+import '../../components/server-rule-suggestions';
 import '../../components/tools-editor-component';
 import '../../components/mcp-setup-dialog';
 import '../../components/approval-workflow-dialog';
@@ -175,19 +174,6 @@ function selectValue(event: Event): string {
   return value || '';
 }
 
-interface StarterPolicyDiffChange {
-  path: string;
-  operation: 'add' | 'remove' | 'modify';
-  old_value?: unknown;
-  new_value?: unknown;
-}
-
-interface StarterPolicyDiff {
-  has_changes: boolean;
-  summary: string;
-  changes: StarterPolicyDiffChange[];
-}
-
 @customElement('tools-view')
 export class ToolsView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -230,22 +216,14 @@ export class ToolsView extends LitElement {
   @state() private nativeFilters: NativeFilters = { ...EMPTY_NATIVE_FILTERS };
   @state() private isExporting = false;
   @state() private oauthAlert: 'success' | 'error' | null = null;
-  /** What the starter rules of a newly added server did, until dismissed. */
-  @state() private starterNotice: {
-    created: string[];
-    waiting: string[];
+  /** The rules saved from a server's suggestions, until dismissed. */
+  @state() private starterNotice: { created: string[] } | null = null;
+  /** The server whose suggested rules are open, and how long to wait. */
+  @state() private suggestRulesFor: {
+    server: MCPServer;
+    waitSeconds: number;
   } | null = null;
   @state() private hasDefaultAIModel = false;
-  @state() private showStarterPolicyDialog = false;
-  @state() private starterPolicyServer: MCPServer | null = null;
-  @state() private starterPolicyYaml = '';
-  @state() private starterPolicyWarnings: string[] = [];
-  @state() private starterPolicyError: string | null = null;
-  @state() private isGeneratingStarterPolicy = false;
-  @state() private isApplyingStarterPolicy = false;
-  @state() private isPreviewingStarterPolicyDiff = false;
-  @state() private starterPolicyDiff: StarterPolicyDiff | null = null;
-  @state() private starterPolicyReviewConfirmed = false;
   @state() private toolUsageStats: GatewayUsageByTool[] = [];
 
   // Approval workflow dialog
@@ -448,171 +426,8 @@ export class ToolsView extends LitElement {
         padding: var(--sl-spacing-x-large);
         color: var(--console-meta-color);
       }
-
-      .starter-policy-description {
-        color: var(--sl-color-neutral-600);
-        font-size: var(--sl-font-size-small);
-        line-height: 1.5;
-        margin: 0 0 var(--sl-spacing-medium);
-      }
-
-      .starter-policy-meta {
-        color: var(--console-meta-color);
-        font-size: var(--sl-font-size-x-small);
-        margin-bottom: var(--sl-spacing-small);
-      }
-
-      .starter-policy-warnings {
-        display: flex;
-        flex-direction: column;
-        gap: var(--sl-spacing-x-small);
-        margin-bottom: var(--sl-spacing-medium);
-      }
-
-      .starter-policy-preview-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--sl-spacing-small);
-        margin-bottom: var(--sl-spacing-x-small);
-      }
-
-      .starter-policy-preview-title {
-        color: var(--sl-color-neutral-700);
-        font-size: var(--sl-font-size-small);
-        font-weight: var(--sl-font-weight-semibold);
-      }
-
-      .starter-policy-preview {
-        background: var(--sl-color-neutral-50);
-        border: 1px solid var(--sl-color-neutral-200);
-        border-radius: var(--sl-border-radius-medium);
-        max-height: 420px;
-        overflow: auto;
-        padding: var(--sl-spacing-medium);
-      }
-
-      .starter-policy-preview pre {
-        font-family: var(--sl-font-mono);
-        font-size: 0.8125rem;
-        line-height: 1.6;
-        margin: 0;
-        white-space: pre-wrap;
-        word-break: break-word;
-      }
-
-      .starter-policy-loading {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: var(--sl-spacing-small);
-        color: var(--sl-color-neutral-600);
-        padding: var(--sl-spacing-large) 0;
-      }
-
-      .starter-policy-diff-summary {
-        margin-bottom: var(--sl-spacing-medium);
-      }
-
-      .starter-policy-diff-container {
-        display: flex;
-        flex-direction: column;
-        gap: var(--sl-spacing-medium);
-        margin-bottom: var(--sl-spacing-medium);
-        max-height: 360px;
-        overflow-y: auto;
-      }
-
-      .starter-policy-diff-section {
-        display: flex;
-        flex-direction: column;
-        gap: var(--sl-spacing-x-small);
-      }
-
-      .starter-policy-diff-section-title {
-        display: flex;
-        align-items: center;
-        gap: var(--sl-spacing-small);
-        color: var(--sl-color-neutral-700);
-        font-size: var(--sl-font-size-small);
-        font-weight: var(--sl-font-weight-semibold);
-      }
-
-      .starter-policy-diff-item {
-        border-radius: var(--sl-border-radius-medium);
-        border-left: 3px solid var(--sl-color-neutral-300);
-        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
-      }
-
-      .starter-policy-diff-item.add {
-        background: var(--sl-color-success-50);
-        border-left-color: var(--sl-color-success-600);
-      }
-
-      .starter-policy-diff-item.modify {
-        background: var(--sl-color-warning-50);
-        border-left-color: var(--sl-color-warning-600);
-      }
-
-      .starter-policy-diff-item.remove {
-        background: var(--sl-color-danger-50);
-        border-left-color: var(--sl-color-danger-600);
-      }
-
-      .starter-policy-diff-path {
-        color: var(--sl-color-neutral-800);
-        font-family: var(--sl-font-mono);
-        font-size: 0.75rem;
-        line-height: 1.5;
-        word-break: break-word;
-      }
-
-      .starter-policy-diff-values {
-        display: flex;
-        flex-direction: column;
-        gap: var(--sl-spacing-x-small);
-        margin-top: var(--sl-spacing-small);
-      }
-
-      .starter-policy-diff-value-label {
-        display: inline-block;
-        color: var(--sl-color-neutral-600);
-        font-size: var(--sl-font-size-x-small);
-        font-weight: var(--sl-font-weight-semibold);
-        margin-bottom: 2px;
-        text-transform: uppercase;
-      }
-
-      .starter-policy-diff-value pre {
-        background: rgba(255, 255, 255, 0.75);
-        border: 1px solid var(--sl-color-neutral-200);
-        border-radius: var(--sl-border-radius-small);
-        font-family: var(--sl-font-mono);
-        font-size: 0.75rem;
-        line-height: 1.5;
-        margin: 0;
-        max-height: 160px;
-        overflow: auto;
-        padding: var(--sl-spacing-x-small);
-        white-space: pre-wrap;
-        word-break: break-word;
-      }
-
-      .starter-policy-review-confirm {
-        margin-bottom: var(--sl-spacing-medium);
-      }
-
-      .starter-policy-footer {
-        display: flex;
-        justify-content: flex-end;
-        gap: var(--sl-spacing-small);
-      }
     `,
   ];
-
-  private _pendingStarterPolicyServerId: string | null = null;
-  private _pendingStarterPolicyFallbackToLatest = false;
-  private _handledOauthStarterPolicy = false;
 
   connectedCallback() {
     super.connectedCallback();
@@ -758,10 +573,6 @@ export class ToolsView extends LitElement {
     this.loading = !this.hasLoadedTools;
     this.refreshing = this.hasLoadedTools;
     this.error = null;
-    let starterPolicyRequest: {
-      serverId: string | null;
-      fallbackToLatest: boolean;
-    } | null = null;
 
     // Which agent import added which server. Best effort and off the
     // critical path: without it every server reads "Added by you".
@@ -852,24 +663,6 @@ export class ToolsView extends LitElement {
       void this._loadToolUsageStats();
       // Same for the native-approvals defaults card: best-effort side data.
       void this._loadGovernanceDefaults();
-
-      if (
-        this._pendingStarterPolicyServerId ||
-        this._pendingStarterPolicyFallbackToLatest
-      ) {
-        starterPolicyRequest = {
-          serverId: this._pendingStarterPolicyServerId,
-          fallbackToLatest: this._pendingStarterPolicyFallbackToLatest,
-        };
-        this._pendingStarterPolicyServerId = null;
-        this._pendingStarterPolicyFallbackToLatest = false;
-      } else if (
-        this.oauthAlert === 'success' &&
-        !this._handledOauthStarterPolicy
-      ) {
-        starterPolicyRequest = { serverId: null, fallbackToLatest: true };
-        this._handledOauthStarterPolicy = true;
-      }
     } catch (err: any) {
       if (generation !== this.toolsLoadGeneration) return;
       this.error = err.message || 'Failed to load data';
@@ -881,18 +674,7 @@ export class ToolsView extends LitElement {
         this.toolsContextLoading = false;
       }
       if (generation === this.toolsLoadGeneration) {
-        const applied = await this._applyPendingStarterRules();
-        if (applied.size) {
-          // The server got its catalog rules; reload so they show, and do
-          // not ask the AI for a second set.
-          starterPolicyRequest = null;
-          void this.loadData();
-        }
-      }
-      if (starterPolicyRequest) {
-        void this._openStarterPolicySuggestion(starterPolicyRequest.serverId, {
-          fallbackToLatest: starterPolicyRequest.fallbackToLatest,
-        });
+        this._offerPendingRuleSuggestions();
       }
     }
   }
@@ -1140,321 +922,31 @@ export class ToolsView extends LitElement {
     );
   }
 
-  private _queueStarterPolicySuggestion(
-    serverId: string | null,
-    options: { fallbackToLatest?: boolean } = {}
-  ) {
-    this._pendingStarterPolicyServerId = serverId;
-    this._pendingStarterPolicyFallbackToLatest =
-      options.fallbackToLatest ?? false;
-  }
-
-  private _resolveStarterPolicyServer(
-    serverId: string | null,
-    options: { fallbackToLatest?: boolean } = {}
-  ): MCPServer | null {
-    if (serverId) {
-      const matchingServer = this.mcpServers.find(
-        (server) => server.id === serverId
-      );
-      if (matchingServer) {
-        return matchingServer;
-      }
-    }
-
-    if (!options.fallbackToLatest || this.mcpServers.length === 0) {
-      return null;
-    }
-
-    return [...this.mcpServers].sort((a, b) => {
-      const aTime = Date.parse(a.updated_at || a.created_at || '') || 0;
-      const bTime = Date.parse(b.updated_at || b.created_at || '') || 0;
-      return bTime - aTime;
-    })[0];
-  }
-
-  private _buildStarterPolicyPrompt(
-    server: MCPServer,
-    tools: ToolWithRules[]
-  ): string {
-    const toolLines = tools
-      .map((tool) => {
-        const description = tool.description?.trim()
-          ? `: ${tool.description.trim()}`
-          : '';
-        return `- ${tool.name}${description}`;
-      })
-      .join('\n');
-
-    return `Generate a conservative starter policy update for the MCP server "${server.name}" (${server.url}).
-
-Preserve the existing configuration and only add or adjust policy rules for this MCP server and its discovered tools.
-Do not change rules for unrelated MCP servers, built-in tools, or HTTP tools.
-
-Discovered tools:
-${toolLines}
-
-Policy intent:
-- Allow clearly read-only, lookup, search, or otherwise low-risk tools without approval.
-- Require approval for mutating, write, admin, destructive, irreversible, security-sensitive, or otherwise high-impact tools.
-- If a tool's impact is ambiguous, prefer require_approval instead of allow.
-- Do not add deny rules unless absolutely necessary.
-
-Return valid Preloop policy YAML only.`;
-  }
-
-  private _starterPolicyFileName() {
-    return this.starterPolicyServer
-      ? `${this.starterPolicyServer.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-starter-policy.yaml`
-      : 'starter-policy.yaml';
-  }
-
-  private _getStarterPolicyDiffChanges(
-    operation: StarterPolicyDiffChange['operation']
-  ) {
-    return (
-      this.starterPolicyDiff?.changes.filter(
-        (change) => change.operation === operation
-      ) || []
-    );
-  }
-
-  private _formatStarterPolicyDiffValue(value: unknown): string {
-    if (value === undefined || value === null) {
-      return '';
-    }
-    if (typeof value === 'string') {
-      return value;
-    }
-    try {
-      return JSON.stringify(value, null, 2);
-    } catch {
-      return String(value);
-    }
-  }
-
-  private _renderStarterPolicyDiffSection(
-    title: string,
-    operation: StarterPolicyDiffChange['operation'],
-    icon: string
-  ) {
-    const changes = this._getStarterPolicyDiffChanges(operation);
-    if (changes.length === 0) {
-      return html``;
-    }
-
-    return html`
-      <div class="starter-policy-diff-section">
-        <div class="starter-policy-diff-section-title">
-          <sl-icon name=${icon}></sl-icon>
-          <span>${title} (${changes.length})</span>
-        </div>
-        ${changes.map(
-          (change) => html`
-            <div class="starter-policy-diff-item ${operation}">
-              <div class="starter-policy-diff-path">${change.path}</div>
-              ${
-                change.old_value !== undefined || change.new_value !== undefined
-                  ? html`
-                      <div class="starter-policy-diff-values">
-                        ${
-                          change.old_value !== undefined
-                            ? html`
-                                <div class="starter-policy-diff-value">
-                                  <span class="starter-policy-diff-value-label"
-                                    >Current</span
-                                  >
-                                  <pre>
-${this._formatStarterPolicyDiffValue(change.old_value)}</pre>
-                                </div>
-                              `
-                            : ''
-                        }
-                        ${
-                          change.new_value !== undefined
-                            ? html`
-                                <div class="starter-policy-diff-value">
-                                  <span class="starter-policy-diff-value-label"
-                                    >Generated</span
-                                  >
-                                  <pre>
-${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
-                                </div>
-                              `
-                            : ''
-                        }
-                      </div>
-                    `
-                  : ''
-              }
-            </div>
-          `
-        )}
-      </div>
-    `;
-  }
-
-  private async _previewStarterPolicyDiff(yaml: string) {
-    this.isPreviewingStarterPolicyDiff = true;
-    this.starterPolicyDiff = null;
-    this.starterPolicyReviewConfirmed = false;
-
-    try {
-      const formData = new FormData();
-      formData.append(
-        'file',
-        new File([yaml], this._starterPolicyFileName(), {
-          type: 'application/x-yaml',
-        })
-      );
-
-      const response = await fetchWithAuth(REST_API_PREFIX + '/policies/diff', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        throw new Error(
-          error.detail?.message ||
-            error.detail ||
-            'Failed to preview starter policy changes'
-        );
-      }
-
-      this.starterPolicyDiff = (await response.json()) as StarterPolicyDiff;
-    } finally {
-      this.isPreviewingStarterPolicyDiff = false;
-    }
-  }
-
-  private async _generateStarterPolicy(
-    server: MCPServer,
-    tools: ToolWithRules[]
-  ) {
-    this.isGeneratingStarterPolicy = true;
-    this.starterPolicyError = null;
-    this.starterPolicyYaml = '';
-    this.starterPolicyWarnings = [];
-    this.starterPolicyDiff = null;
-    this.starterPolicyReviewConfirmed = false;
-
-    try {
-      const result = await generatePolicy({
-        prompt: this._buildStarterPolicyPrompt(server, tools),
-        includeCurrentConfig: true,
-        scopeMcpServerName: server.name,
-      });
-      this.starterPolicyYaml = result.yaml;
-      this.starterPolicyWarnings = result.warnings || [];
-      await this._previewStarterPolicyDiff(result.yaml);
-    } catch (err: any) {
-      this.starterPolicyError =
-        err.message || 'Failed to generate starter policy suggestion';
-    } finally {
-      this.isGeneratingStarterPolicy = false;
-    }
-  }
-
-  private async _openStarterPolicySuggestion(
-    serverId: string | null,
-    options: { fallbackToLatest?: boolean; manual?: boolean } = {}
-  ) {
-    const server = this._resolveStarterPolicyServer(serverId, options);
-    if (!server) {
-      if (options.manual) {
-        this.error = 'Could not determine which MCP server to use.';
-      }
+  /**
+   * Offer the suggested rules of a server added through an OAuth sign-in,
+   * once the page sees it connected (its tools are known then).
+   */
+  private _offerPendingRuleSuggestions() {
+    const serverId = pendingRuleSuggestions();
+    if (!serverId) return;
+    const server = this.mcpServers.find((s) => s.id === serverId);
+    if (!server) return;
+    if (server.auth_type === 'oauth' && server.connection_state !== 'connected')
       return;
-    }
-
-    if (!this.hasDefaultAIModel) {
-      if (options.manual) {
-        this.error =
-          'Set a default AI model in Settings > AI Models before generating a starter policy.';
-      }
-      return;
-    }
-
-    const serverTools = this._getServerTools(server.id);
-    if (serverTools.length === 0) {
-      if (options.manual) {
-        this.error =
-          'No MCP tools have been discovered for this server yet. Scan the server first.';
-      }
-      return;
-    }
-
-    this.showStarterPolicyDialog = true;
-    this.starterPolicyServer = server;
-    await this._generateStarterPolicy(server, serverTools);
+    clearRuleSuggestions();
+    this.suggestRulesFor = { server, waitSeconds: 8 };
   }
 
-  private _closeStarterPolicyDialog() {
-    this.showStarterPolicyDialog = false;
-    this.starterPolicyServer = null;
-    this.starterPolicyYaml = '';
-    this.starterPolicyWarnings = [];
-    this.starterPolicyError = null;
-    this.isGeneratingStarterPolicy = false;
-    this.isApplyingStarterPolicy = false;
-    this.isPreviewingStarterPolicyDiff = false;
-    this.starterPolicyDiff = null;
-    this.starterPolicyReviewConfirmed = false;
+  /** "Suggest rules" from a server's row: the user asked, so wait longer. */
+  private _openRuleSuggestions(serverId: string) {
+    const server = this.mcpServers.find((s) => s.id === serverId);
+    if (!server) return;
+    this.suggestRulesFor = { server, waitSeconds: 45 };
   }
 
-  private async _handleApplyStarterPolicy() {
-    if (
-      !this.starterPolicyYaml.trim() ||
-      !this.starterPolicyDiff?.has_changes ||
-      !this.starterPolicyReviewConfirmed
-    ) {
-      return;
-    }
-
-    this.isApplyingStarterPolicy = true;
-    this.starterPolicyError = null;
-
-    try {
-      const formData = new FormData();
-      formData.append(
-        'file',
-        new File([this.starterPolicyYaml], this._starterPolicyFileName(), {
-          type: 'application/x-yaml',
-        })
-      );
-
-      const response = await fetchWithAuth(
-        REST_API_PREFIX + '/policies/upload',
-        {
-          method: 'POST',
-          body: formData,
-        }
-      );
-
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        throw new Error(
-          error.detail?.message ||
-            error.detail ||
-            'Failed to apply starter policy'
-        );
-      }
-
-      await this.loadData();
-      this._closeStarterPolicyDialog();
-      this.dispatchEvent(
-        new CustomEvent('show-toast', {
-          bubbles: true,
-          composed: true,
-          detail: { message: 'Starter policy applied.' },
-        })
-      );
-    } catch (err: any) {
-      this.starterPolicyError = err.message || 'Failed to apply starter policy';
-    } finally {
-      this.isApplyingStarterPolicy = false;
-    }
+  private _closeRuleSuggestions(results: SavedSuggestedRule[] = []) {
+    this.suggestRulesFor = null;
+    if (this._reportSavedRules(results)) void this.loadData();
   }
 
   // ─── Event handlers ──────────────────────────────────
@@ -1673,88 +1165,30 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
 
   private async _handleServerAdded(e: CustomEvent) {
     this.isAddingMCPServer = false;
-    // A catalog server comes with its own starter rules; the AI suggestion
-    // is for servers the catalog does not know.
-    if (!e.detail?.catalogId) {
-      this._queueStarterPolicySuggestion(e.detail?.server?.id || null);
-    }
-    if (e.detail?.starterRules && e.detail?.server?.id) {
-      this._reportStarterRules(e.detail.server.id, e.detail.starterRules);
-    }
-    if (e.detail?.starterError) {
-      showToast(
-        `The server was added, but its starter rules were not saved: ${e.detail.starterError} They will be tried again when you reload the Tools page.`,
-        'warning'
-      );
+    this._reportSavedRules(e.detail?.savedRules || []);
+    if (e.detail?.suggestionNote) {
+      showToast(`Server added. ${e.detail.suggestionNote}`, 'primary');
     }
     await this.loadData();
   }
 
   /**
-   * Say what the starter rules did, one sentence per rule, in a notice that
-   * stays until dismissed. Rules whose tool the server has not listed yet
-   * stay pending and are saved on a later load.
+   * Say what the saved rules are, one sentence per rule, in a notice that
+   * stays until dismissed.
    *
-   * @returns True when every rule was saved (nothing is left pending).
+   * @returns True when a rule was created.
    */
-  private _reportStarterRules(
-    serverId: string,
-    results: StarterRuleResult[]
-  ): boolean {
-    const saved = results.filter((r) => r.status !== 'missing_tool');
-    const missing = results.filter((r) => r.status === 'missing_tool');
-    if (missing.length) {
-      savePendingStarterRules(
-        serverId,
-        missing.map((r) => r.id)
-      );
-    } else {
-      clearPendingStarterRules(serverId);
-    }
-    if (saved.length || missing.length) {
+  private _reportSavedRules(results: SavedSuggestedRule[]): boolean {
+    const created = results.filter((r) => r.status === 'created');
+    if (created.length) {
       this.starterNotice = {
         created: [
           ...(this.starterNotice?.created ?? []),
-          ...saved.map((r) => r.summary),
+          ...created.map((r) => r.summary),
         ],
-        waiting: [...new Set(missing.map((r) => r.label))],
       };
     }
-    return missing.length === 0;
-  }
-
-  /**
-   * Apply starter rules ticked before an OAuth sign-in, once the server is
-   * connected and its tools are known.
-   *
-   * @returns Server ids whose rules were applied.
-   */
-  private async _applyPendingStarterRules(): Promise<Set<string>> {
-    const applied = new Set<string>();
-    for (const [serverId, ruleIds] of Object.entries(pendingStarterRules())) {
-      const server = this.mcpServers.find((s) => s.id === serverId);
-      if (!server) continue;
-      if (
-        server.auth_type === 'oauth' &&
-        server.connection_state !== 'connected'
-      ) {
-        continue;
-      }
-      try {
-        const results = await applyStarterRules(serverId, ruleIds);
-        // Nothing saved yet (tools not listed): wait quietly for a later load.
-        if (results.every((r) => r.status === 'missing_tool')) continue;
-        // Only forget the ticked rules once they are saved.
-        this._reportStarterRules(serverId, results);
-        applied.add(serverId);
-      } catch (err: any) {
-        showToast(
-          err.message || 'The starter rules could not be saved.',
-          'danger'
-        );
-      }
-    }
-    return applied;
+    return created.length > 0;
   }
 
   private async _handleServerUpdated() {
@@ -2883,10 +2317,8 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
           e.stopPropagation();
           this._describeScope = e.detail;
         }}
-        @suggest-starter-policy=${(e: CustomEvent) =>
-          this._openStarterPolicySuggestion(e.detail, {
-            manual: true,
-          })}
+        @suggest-rules=${(e: CustomEvent) =>
+          this._openRuleSuggestions(e.detail)}
         @edit-server=${this._handleServerEdit}
         @delete-server=${(e: CustomEvent) =>
           this._handleDeleteMCPServer(e.detail)}
@@ -3096,9 +2528,6 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
   }
 
   render() {
-    const removedStarterPolicyChanges =
-      this._getStarterPolicyDiffChanges('remove');
-
     return html`
       <policy-generate-dialog
         .open=${this._describeScope !== null}
@@ -3188,32 +2617,17 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
           ${
             this.starterNotice
               ? html`<sl-alert
-                  variant=${this.starterNotice.created.length ? 'success' : 'primary'}
+                  variant="success"
                   open
                   closable
                   data-testid="starter-notice"
                   @sl-after-hide=${() => (this.starterNotice = null)}
                 >
                   <sl-icon slot="icon" name="check2-circle"></sl-icon>
-                  ${
-                    this.starterNotice.created.length
-                      ? html`<strong>Starter rules created.</strong>
-                          <ul class="starter-notice-list">
-                            ${this.starterNotice.created.map(
-                              (s) => html`<li>${s}</li>`
-                            )}
-                          </ul>`
-                      : ''
-                  }
-                  ${
-                    this.starterNotice.waiting.length
-                      ? html`<div>
-                          Waiting for the server's tools:
-                          ${this.starterNotice.waiting.join(', ')}. These rules
-                          are saved as soon as the tools are found.
-                        </div>`
-                      : ''
-                  }
+                  <strong>Rules added.</strong>
+                  <ul class="starter-notice-list">
+                    ${this.starterNotice.created.map((s) => html`<li>${s}</li>`)}
+                  </ul>
                 </sl-alert>`
               : ''
           }
@@ -3277,199 +2691,36 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
       ></approval-workflow-dialog>
 
       <sl-dialog
-        label=${
-          this.starterPolicyServer
-            ? `Starter Policy Suggestion: ${this.starterPolicyServer.name}`
-            : 'Starter Policy Suggestion'
-        }
-        ?open=${this.showStarterPolicyDialog}
-        @sl-request-close=${this._closeStarterPolicyDialog}
-        @sl-after-hide=${this._closeStarterPolicyDialog}
+        label="Suggest rules"
+        data-testid="suggest-rules-dialog"
+        ?open=${this.suggestRulesFor !== null}
+        @sl-request-close=${(e: CustomEvent) => {
+          if (e.target === e.currentTarget) this._closeRuleSuggestions();
+        }}
       >
-        <p class="starter-policy-description">
-          Review the generated YAML before applying it. This suggestion
-          preserves current configuration context and only targets the selected
-          MCP server.
-        </p>
-
         ${
-          this.starterPolicyServer
-            ? html`<div class="starter-policy-meta">
-                Server: <code>${this.starterPolicyServer.name}</code>
-                (${this._getServerTools(this.starterPolicyServer.id).length}
-                tools)
-              </div>`
-            : ''
-        }
-        ${
-          this.starterPolicyError
-            ? html`<sl-alert variant="danger" open>
-                <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
-                ${this.starterPolicyError}
-              </sl-alert>`
-            : ''
-        }
-        ${
-          this.starterPolicyWarnings.length > 0
-            ? html`<div class="starter-policy-warnings">
-                ${this.starterPolicyWarnings.map(
-                  (warning) =>
-                    html`<sl-alert variant="warning" open>
-                      <sl-icon
-                        slot="icon"
-                        name="exclamation-triangle"
-                      ></sl-icon>
-                      ${warning}
-                    </sl-alert>`
-                )}
-              </div>`
-            : ''
-        }
-        ${
-          this.isPreviewingStarterPolicyDiff
-            ? html`<div class="starter-policy-loading">
-                <sl-spinner></sl-spinner>
-                <span>Comparing generated policy against current state…</span>
-              </div>`
-            : this.starterPolicyDiff
-              ? html`
-                  <div class="starter-policy-diff-summary">
-                    <sl-alert
-                      variant=${
-                        this.starterPolicyDiff.has_changes
-                          ? 'primary'
-                          : 'success'
-                      }
-                      open
-                    >
-                      <sl-icon
-                        slot="icon"
-                        name=${
-                          this.starterPolicyDiff.has_changes
-                            ? 'eye'
-                            : 'check2-circle'
-                        }
-                      ></sl-icon>
-                      ${
-                        this.starterPolicyDiff.summary ||
-                        (this.starterPolicyDiff.has_changes
-                          ? 'Review these changes before applying.'
-                          : 'No changes detected against the current policy.')
-                      }
-                    </sl-alert>
-                  </div>
-                  ${
-                    removedStarterPolicyChanges.length > 0
-                      ? html`<sl-alert variant="danger" open>
-                          <sl-icon
-                            slot="icon"
-                            name="exclamation-octagon"
-                          ></sl-icon>
-                          This generated policy removes
-                          ${removedStarterPolicyChanges.length} existing
-                          configuration
-                          item${
-                            removedStarterPolicyChanges.length === 1 ? '' : 's'
-                          }.
-                        </sl-alert>`
-                      : ''
+          this.suggestRulesFor
+            ? html`<server-rule-suggestions
+                server-id=${this.suggestRulesFor.server.id}
+                server-name=${this.suggestRulesFor.server.name}
+                wait-seconds=${this.suggestRulesFor.waitSeconds}
+                @suggestions-done=${(e: CustomEvent) =>
+                  this._closeRuleSuggestions(e.detail.results)}
+                @suggestions-loaded=${(e: CustomEvent) => {
+                  if (!e.detail.offered) {
+                    this._closeRuleSuggestions();
+                    showToast(
+                      e.detail.hasTools
+                        ? e.detail.message ||
+                            'No suggestions. You can describe a rule at any time.'
+                        : 'This server has not listed any tools yet. Scan it first.',
+                      'primary'
+                    );
                   }
-                  ${
-                    this.starterPolicyDiff.has_changes
-                      ? html`
-                          <div class="starter-policy-diff-container">
-                            ${this._renderStarterPolicyDiffSection(
-                              'Added',
-                              'add',
-                              'plus-circle-fill'
-                            )}
-                            ${this._renderStarterPolicyDiffSection(
-                              'Modified',
-                              'modify',
-                              'pencil-fill'
-                            )}
-                            ${this._renderStarterPolicyDiffSection(
-                              'Removed',
-                              'remove',
-                              'dash-circle-fill'
-                            )}
-                          </div>
-                          <sl-checkbox
-                            class="starter-policy-review-confirm"
-                            ?checked=${this.starterPolicyReviewConfirmed}
-                            @sl-change=${(e: Event) =>
-                              (this.starterPolicyReviewConfirmed = (
-                                e.target as any
-                              ).checked)}
-                          >
-                            I reviewed this diff and want to apply these changes
-                            to the current policy.
-                          </sl-checkbox>
-                        `
-                      : ''
-                  }
-                `
-              : html``
+                }}
+              ></server-rule-suggestions>`
+            : nothing
         }
-        ${
-          this.isGeneratingStarterPolicy
-            ? html`<div class="starter-policy-loading">
-                <sl-spinner></sl-spinner>
-                <span>Generating starter policy…</span>
-              </div>`
-            : this.starterPolicyYaml
-              ? html`
-                  <div class="starter-policy-preview-header">
-                    <span class="starter-policy-preview-title"
-                      >Generated YAML</span
-                    >
-                    <sl-copy-button
-                      .value=${this.starterPolicyYaml}
-                    ></sl-copy-button>
-                  </div>
-                  <div class="starter-policy-preview">
-                    <pre>${this.starterPolicyYaml}</pre>
-                  </div>
-                `
-              : html``
-        }
-
-        <div slot="footer" class="starter-policy-footer">
-          <sl-button variant="default" @click=${this._closeStarterPolicyDialog}>
-            Close
-          </sl-button>
-          <sl-button
-            variant="default"
-            ?disabled=${
-              !this.starterPolicyServer || this.isApplyingStarterPolicy
-            }
-            ?loading=${this.isGeneratingStarterPolicy}
-            @click=${() =>
-              this.starterPolicyServer &&
-              this._generateStarterPolicy(
-                this.starterPolicyServer,
-                this._getServerTools(this.starterPolicyServer.id)
-              )}
-          >
-            <sl-icon slot="prefix" name="magic"></sl-icon>
-            Regenerate
-          </sl-button>
-          <sl-button
-            variant="primary"
-            ?disabled=${
-              !this.starterPolicyYaml ||
-              this.isGeneratingStarterPolicy ||
-              this.isPreviewingStarterPolicyDiff ||
-              !this.starterPolicyDiff?.has_changes ||
-              !this.starterPolicyReviewConfirmed
-            }
-            ?loading=${this.isApplyingStarterPolicy}
-            @click=${this._handleApplyStarterPolicy}
-          >
-            <sl-icon slot="prefix" name="check-lg"></sl-icon>
-            Apply Reviewed Changes
-          </sl-button>
-        </div>
       </sl-dialog>
     `;
   }

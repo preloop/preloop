@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta
 from typing import Any
@@ -11,6 +12,7 @@ from fastapi import HTTPException
 
 from preloop.api.auth.permissions import has_permission
 from preloop.config import settings
+from preloop.plugins.account_hooks import VISIBLE_MANAGED_AGENT
 from preloop.models import models
 from preloop.models.crud import crud_chat, crud_approval_request, crud_flow_execution
 from preloop.services.chat_assistant import ChatBroker
@@ -153,11 +155,55 @@ async def start_or_help(broker: ChatBroker, row: models.ChatWork) -> str:
         return "Unknown or unavailable chat flow. Use help to list flows you may run."
     if not question.strip():
         return "Use ask ALIAS TEXT, or ask TEXT when a default flow is configured."
+    if (flow.agent_config or {}).get("chat_account_assistant"):
+        answer = await asyncio.wait_for(broker.answer(question.strip()), timeout=90)
+        crud_chat.transition(
+            broker.db,
+            row,
+            "processing",
+            payload={
+                **row.payload,
+                "private_account_answer": True,
+                "read_proofs": broker.read_proofs,
+                "read_windows": broker.read_windows,
+                "required_permission": "view_ai_models",
+                "resource_proofs": [
+                    {"kind": "flow", "id": str(flow.id), "permission": permission}
+                    for permission in ("view_flows", "execute_flows")
+                ],
+            },
+        )
+        return answer
     if ((flow.agent_config or {}).get("interactive") or {}).get("enabled"):
         return await broker.start_conversation(row, flow, question.strip())
     user = crud_chat.principal(broker.db, broker.connection, row.external_user_id)
     if user is None:
         raise HTTPException(403, "Identity revoked")
+    config = flow.agent_config or {}
+    if config.get("chat_agent_relay"):
+        target = str(config.get("target_agent_id") or "")
+        try:
+            broker.authorize_resource(
+                VISIBLE_MANAGED_AGENT, target, "control_managed_agent"
+            )
+        except (HTTPException, ValueError):
+            return "This agent is unavailable or you do not have permission to send it a question."
+        crud_chat.transition(
+            broker.db,
+            row,
+            "processing",
+            payload={
+                **row.payload,
+                "relay_target": target,
+                "resource_proofs": [
+                    {
+                        "kind": VISIBLE_MANAGED_AGENT,
+                        "id": target,
+                        "permission": "control_managed_agent",
+                    }
+                ],
+            },
+        )
     revision = flow.config_revision
     denied = crud_chat.reserve_run(broker.db, row, flow.id)
     if denied:
@@ -265,6 +311,16 @@ async def watch_run(broker: ChatBroker, row: models.ChatWork) -> bool:
         return False
     if status != "SUCCEEDED":
         text = f"Flow {status.lower()}."
+    elif (
+        row.payload.get("relay_target")
+        and (execution.trigger_event_details or {})
+        .get("_agent_control", {})
+        .get("managed_agent_id")
+        == row.payload["relay_target"]
+        and data.get("model_output_summary")
+    ):
+        # Agent Control puts the managed agent's final reply in this field.
+        text = data["model_output_summary"]
     elif data.get("result_schema_validation") is not None:
         validation = data["result_schema_validation"]
         result = data.get("result") or {}

@@ -160,8 +160,7 @@ func TestPrintRuntimeMissingOnboardingWarning(t *testing.T) {
 		RuntimeDetail: "looked for `agy` on PATH or known install locations",
 	})
 	rendered := output.String()
-	if !strings.Contains(rendered, runtimeMissingListingLabel) ||
-		!strings.Contains(rendered, "reinstalled") {
+	if !strings.Contains(rendered, "install the runtime") || strings.Contains(rendered, "PATH") {
 		t.Fatalf("expected config-only warning, got %q", rendered)
 	}
 

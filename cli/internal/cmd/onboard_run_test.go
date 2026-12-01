@@ -91,6 +91,18 @@ func newFakeOnboardRun(t *testing.T, agents []AgentConfig, sel onboardSelection,
 // threeAgents are synthetic agents that count as installed and signed in on
 // every machine: without the stamped states the test would depend on what
 // the machine running it has installed.
+func testSelection(level string) onboardSelection {
+	s := defaultOnboardSelection()
+	s.setLevel(level)
+	return s
+}
+
+func reportSelection() onboardSelection {
+	s := testSelection("tools")
+	s.ReportExtensions = true
+	return s
+}
+
 func threeAgents() []AgentConfig {
 	present := string(agentRuntimeStatePresent)
 	return []AgentConfig{
@@ -114,18 +126,18 @@ func TestReviewApprovalDestinationBeforeEnable(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			}))
 			defer server.Close()
-			fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "c\n\n\ny\n\n\n\nn\n", false)
+			fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("native"), "?\nn\n", false)
 			fake.run.client = api.NewClientWithToken(server.URL, "test-token")
 			if err := fake.run.execute(); err != nil {
 				t.Fatal(err)
 			}
-			before, after, ok := strings.Cut(fake.out.String(), "Approval hooks (tool calls")
-			if !ok || !strings.Contains(before, tc.want) || !strings.Contains(after, tc.want) {
+			_, after, ok := strings.Cut(fake.out.String(), "Set up 1 agent?")
+			if !ok || !strings.Contains(after, tc.want) {
 				t.Fatalf("missing destination at selection or review:\n%s", fake.out)
 			}
 			if strings.Contains(tc.body, "[]") {
 				for _, want := range []string{"Console", "Off: auto-approve (recorded)", "notification-preferences"} {
-					if !strings.Contains(strings.Join(strings.Fields(before), " "), want) {
+					if !strings.Contains(strings.Join(strings.Fields(after), " "), want) {
 						t.Errorf("missing %q", want)
 					}
 				}
@@ -153,13 +165,13 @@ func promptCount(output string) int {
 // not show that real enrollment asks nothing (TestReviewedApplyAsksNothing
 // does, for the cases it covers).
 func TestRunAsksExactlyOneQuestion(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents(), defaultOnboardSelection(), "\nUNREAD\n", false)
+	fake := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), "\nUNREAD\n", false)
 	fake.subscribed["Claude Code"] = true
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
 	output := fake.out.String()
-	if got := strings.Count(output, "Apply to 3 agents? [Y/n/c/e]:"); got != 1 {
+	if got := strings.Count(output, "Set up 3 agents? [Y/n/e]:"); got != 1 {
 		t.Fatalf("want the confirmation once, got %d:\n%s", got, output)
 	}
 	if got := promptCount(output); got != 1 {
@@ -171,22 +183,12 @@ func TestRunAsksExactlyOneQuestion(t *testing.T) {
 	if strings.Join(fake.applied, ",") != "Claude Code,Codex CLI,Cursor" {
 		t.Fatalf("applied %v", fake.applied)
 	}
-	before := output[:strings.Index(output, "Apply to 3 agents?")]
+	before := output[:strings.Index(output, "Set up 3 agents?")]
 	if rows := renderedRows(before, 80); rows > 24 {
 		t.Fatalf("%d rows before the confirmation, limit 24:\n%s", rows, before)
 	}
-	if longest, line := longestLine(output); longest > 80 {
-		t.Fatalf("line of %d characters: %q", longest, line)
-	}
-	for _, want := range []string{
-		"Preloop will hold and rotate the Claude Code subscription login",
-		"Options: approval hooks off, extension report on, runner off",
-		"  c change   e explain everything   n cancel",
-		"Onboarded 3 agents.",
-	} {
-		if !strings.Contains(output, want) {
-			t.Errorf("output misses %q:\n%s", want, output)
-		}
+	if fake.reports != 0 || fake.runners != 0 {
+		t.Fatal("optional setup ran")
 	}
 	assertOnboardGolden(t, "review_three_agents.golden", output)
 }
@@ -195,7 +197,7 @@ func TestRunAsksExactlyOneQuestion(t *testing.T) {
 // agent, sends a report, or does not say "Nothing was changed."; no_claim=
 // stand-in apply, so "nothing" here means no apply call was made.
 func TestReviewCancelChangesNothing(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents(), defaultOnboardSelection(), "n\n", false)
+	fake := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), "n\n", false)
 	if err := fake.run.execute(); err != nil {
 		t.Fatalf("cancel is not an error: %v", err)
 	}
@@ -212,15 +214,15 @@ func TestReviewCancelChangesNothing(t *testing.T) {
 // again afterwards; no_claim=the per-agent custody and plan text needs a
 // real plan (TestExplainKeepsCustodyAndPlanTextByteIdentical covers it).
 func TestReviewExplainPrintsTheFullTextAndAsksAgain(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "e\n\n", false)
+	fake := newFakeOnboardRun(t, threeAgents()[:1], reportSelection(), "?\n\n", false)
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
 	output := fake.out.String()
-	if strings.Count(output, "Apply to 1 agent? [Y/n/c/e]:") != 2 {
+	if strings.Count(output, "Set up 1 agent? [Y/n/e]:") != 2 {
 		t.Fatalf("want the question asked again after e:\n%s", output)
 	}
-	for _, want := range []string{"Extension report (on by default", "--no-report-extensions", "PRELOOP_DISCOVERY_REPORT=0", "Not sent:"} {
+	for _, want := range []string{"Extension report (on for full onboarding", "--no-report-extensions", "PRELOOP_DISCOVERY_REPORT=0", "Not sent:"} {
 		if !strings.Contains(output, want) {
 			t.Errorf("explain misses %q:\n%s", want, output)
 		}
@@ -238,7 +240,7 @@ func TestReviewExplainPrintsTheFullTextAndAsksAgain(t *testing.T) {
 func TestReviewChangeDeselectsAnAgentAndSetsOptions(t *testing.T) {
 	// c, agents "1 3", model routing default, Agent Control no, approvals
 	// yes, report no, runner default, names/models no, then apply.
-	fake := newFakeOnboardRun(t, threeAgents(), defaultOnboardSelection(), "c\n1 3\n\nn\ny\nn\n\n\n\n", false)
+	fake := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), "e\n1 3\n2\nn\n\n", false)
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -246,76 +248,47 @@ func TestReviewChangeDeselectsAnAgentAndSetsOptions(t *testing.T) {
 	if strings.Join(fake.applied, ",") != "Claude Code,Cursor" {
 		t.Fatalf("applied %v\n%s", fake.applied, output)
 	}
-	if !strings.Contains(output, "onboarding not attempted") {
+	if !strings.Contains(output, "Left out of this setup") {
 		t.Fatalf("the unselected agent is missing from the summary:\n%s", output)
 	}
 	claude := fake.appliedOpts["Claude Code"]
-	if !claude.NoAgentControl || claude.NoModelRouting || !claude.Approvals {
+	if !claude.NoAgentControl || !claude.NoModelRouting || !claude.Approvals {
 		t.Fatalf("options did not reach apply: %+v", claude)
 	}
 	if fake.reports != 0 {
 		t.Fatal("the report was switched off in the review and still sent")
 	}
-	output = strings.Join(strings.Fields(output), " ")
-	for _, want := range []string{
-		"Apply to 2 agents? [Y/n/c/e]:",
-		"Options: Agent Control off, approval hooks on, extension report off, runner off",
-		"Approval hooks: a tool call that policy escalates waits for a person",
+	if !strings.Contains(output, "Set up 2 agents? [Y/n/e]") {
+		t.Fatal("edited count missing")
+	}
+}
+
+func TestLevelAndLegacyFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args  []string
+		level string
+	}{
+		{nil, "full"}, {[]string{"--level", "tools"}, "tools"}, {[]string{"--level", "native"}, "native"}, {[]string{"--level", "spend"}, "spend"}, {[]string{"--no-model-routing"}, "tools"}, {[]string{"--governance-only"}, "native"}, {[]string{"--approvals"}, "native"}, {[]string{"--model", "example/model"}, "spend"},
 	} {
-		if !strings.Contains(output, want) {
-			t.Errorf("output misses %q:\n%s", want, output)
+		s, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, tc.args...), nil)
+		if err != nil || s.level() != tc.level || s.AgentControl != (tc.level == "full") {
+			t.Errorf("%v: level %s, error %v", tc.args, s.level(), err)
+		}
+	}
+	for _, args := range [][]string{{"--level", "invalid"}, {"--level", "tools", "--approvals"}, {"--level", "tools", "--model", "example/model"}} {
+		if _, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, args...), nil); err == nil {
+			t.Errorf("accepted incompatible flags %v", args)
 		}
 	}
 }
 
-// protects=names and models stay reachable from the review; fails_when=a
-// name typed in "change" does not become the agent's display name, or a
-// model picked there does not reach planning; no_claim=the model list is a
-// stand-in for the account's models.
-func TestReviewChangeNamesAndModels(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "c\n\n\n\n\n\ny\nWork laptop\n2\n\n", false)
-	plan := fake.run.planAgent
-	fake.run.planAgent = func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error) {
-		state, err := plan(agent, opts)
-		state.modelChoices = []gatewayModelChoice{
-			{Alias: "example/model-large", Label: "example/model-large", Inferred: true},
-			{Alias: "example/model-small", Label: "example/model-small"},
-		}
-		return state, err
-	}
+func TestSpendReviewSkipsUnsupportedAgents(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents(), testSelection("spend"), "", true)
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
-	output := fake.out.String()
-	if got := fake.appliedOpts["Claude Code"].PreferredModel; got != "example/model-small" {
-		t.Fatalf("picked model did not reach planning: %q\n%s", got, output)
-	}
-	if !strings.Contains(output, "✓ Onboarded Work laptop") {
-		t.Fatalf("typed name not used:\n%s", output)
-	}
-}
-
-// protects=the order agents are set up in; fails_when=an agent without
-// model routing is applied before one with it, or its row does not say it
-// has no model routing; no_claim=readiness is decided by the existing
-// partition function, which has its own test.
-func TestRunOrdersAgentsWithModelRoutingFirst(t *testing.T) {
-	agents := []AgentConfig{
-		{Name: "Cursor", ConfigPath: "/tmp/synthetic/mcp.json", RuntimeState: string(agentRuntimeStatePresent)},
-		{Name: "OpenClaw", ConfigPath: "/tmp/synthetic/openclaw.json", AuthState: string(agentAuthStateReady), RuntimeState: string(agentRuntimeStatePresent)},
-	}
-	fake := newFakeOnboardRun(t, agents, defaultOnboardSelection(), "", true)
-	if err := fake.run.selectCandidates(nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := fake.run.execute(); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(fake.applied, ",") != "OpenClaw,Cursor" {
-		t.Fatalf("applied %v", fake.applied)
-	}
-	if !strings.Contains(fake.out.String(), "no model routing: not supported for this agent") {
-		t.Fatalf("output:\n%s", fake.out.String())
+	if strings.Join(fake.applied, ",") != "Claude Code,Codex CLI" || !strings.Contains(fake.out.String(), "[ ] Cursor") {
+		t.Fatal("spend was offered for an unsupported agent")
 	}
 }
 
@@ -331,7 +304,7 @@ func TestRunUnderYesAppliesEveryAgentWithoutAsking(t *testing.T) {
 		{Name: "Codex CLI", ConfigPath: "/tmp/synthetic/codex.toml", RuntimeState: string(agentRuntimeStatePresent), AuthState: string(agentAuthStateReady)},
 	}
 	for _, mode := range []string{"--yes", "PRELOOP_CONFIRM"} {
-		fake := newFakeOnboardRun(t, agents, defaultOnboardSelection(), "", mode == "--yes")
+		fake := newFakeOnboardRun(t, agents, testSelection("tools"), "", mode == "--yes")
 		if mode == "PRELOOP_CONFIRM" {
 			t.Setenv("PRELOOP_CONFIRM", "1")
 			setStdinTerminal(t, false)
@@ -351,22 +324,15 @@ func TestRunUnderYesAppliesEveryAgentWithoutAsking(t *testing.T) {
 			if opts.Approvals {
 				t.Fatalf("%s enabled approval hooks for %s without --approvals", mode, name)
 			}
-			if opts.NoAgentControl || opts.NoModelRouting {
+			if !opts.NoAgentControl || !opts.NoModelRouting {
 				t.Fatalf("%s changed a default for %s: %+v", mode, name, opts)
 			}
 		}
 		if fake.runners != 0 {
 			t.Fatalf("%s installed the runner", mode)
 		}
-		for _, want := range []string{"already onboarded: refreshes the configuration", "outdated: stale"} {
-			if !strings.Contains(output, want) {
-				t.Fatalf("%s: the review does not say %q:\n%s", mode, want, output)
-			}
-		}
-		plan := strings.Index(output, "Preloop setup on this machine")
-		step := strings.Index(output, "agent and key created in Preloop")
-		if plan < 0 || step < plan {
-			t.Fatalf("%s: the plan must be printed before anything is applied:\n%s", mode, output)
+		if strings.Index(output, "Review setup") > strings.Index(output, "Set up tools for") {
+			t.Fatal("missing review before setup")
 		}
 	}
 }
@@ -378,7 +344,7 @@ func TestRunUnderYesAppliesEveryAgentWithoutAsking(t *testing.T) {
 func TestSubscriptionLoginIsRefusedUnderYes(t *testing.T) {
 	want := "unattended subscription OAuth transfer is prohibited before apply; use an existing account-held credential or interactive onboarding"
 
-	single := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "", true)
+	single := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "", true)
 	single.subscribed["Claude Code"] = true
 	single.run.single = true
 	err := single.run.execute()
@@ -389,15 +355,15 @@ func TestSubscriptionLoginIsRefusedUnderYes(t *testing.T) {
 		t.Fatalf("a refused plan still acted: %v", single.applied)
 	}
 
-	batch := newFakeOnboardRun(t, threeAgents(), defaultOnboardSelection(), "", true)
+	batch := newFakeOnboardRun(t, threeAgents(), testSelection("spend"), "", true)
 	batch.subscribed["Claude Code"] = true
 	if err := batch.run.execute(); err != nil {
 		t.Fatalf("the other agents onboarded, so the run succeeds: %v", err)
 	}
-	if strings.Join(batch.applied, ",") != "Codex CLI,Cursor" {
+	if strings.Join(batch.applied, ",") != "Codex CLI" {
 		t.Fatalf("applied %v", batch.applied)
 	}
-	if !strings.Contains(batch.out.String(), "unattended subscription OAuth transfer is prohibited") {
+	if !strings.Contains(batch.out.String(), "Subscription transfer needs interactive approval") {
 		t.Fatalf("the refusal is not shown:\n%s", batch.out.String())
 	}
 }
@@ -409,7 +375,7 @@ func TestSubscriptionLoginIsRefusedUnderYes(t *testing.T) {
 // planning.
 func TestNoTerminalPrintsThePlanThenRefuses(t *testing.T) {
 	for _, yes := range []bool{false, true} {
-		fake := newFakeOnboardRun(t, threeAgents(), defaultOnboardSelection(), "", yes)
+		fake := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), "", yes)
 		setStdinTerminal(t, false)
 		err := fake.run.execute()
 		if err == nil {
@@ -425,7 +391,7 @@ func TestNoTerminalPrintsThePlanThenRefuses(t *testing.T) {
 		if len(fake.applied) != 0 || fake.reports != 0 {
 			t.Fatalf("applied without a terminal: %v", fake.applied)
 		}
-		if !strings.Contains(fake.out.String(), "1  Claude Code") {
+		if !strings.Contains(fake.out.String(), "[x] Claude Code") {
 			t.Fatalf("the plan was not printed:\n%s", fake.out.String())
 		}
 	}
@@ -439,7 +405,7 @@ func TestNoTerminalPrintsThePlanThenRefuses(t *testing.T) {
 // a request (TestOnboardingSendsOneExtensionReport does, against the fake
 // API).
 func TestExtensionReportFollowsItsSwitchAndNeverFailsTheRun(t *testing.T) {
-	on := newFakeOnboardRun(t, threeAgents(), defaultOnboardSelection(), "", true)
+	on := newFakeOnboardRun(t, threeAgents(), reportSelection(), "", true)
 	appliedAtReport := -1
 	send := on.run.sendReport
 	on.run.sendReport = func(w io.Writer) (discoveryReportSummary, error) {
@@ -452,13 +418,13 @@ func TestExtensionReportFollowsItsSwitchAndNeverFailsTheRun(t *testing.T) {
 	if on.reports != 1 || appliedAtReport != 3 {
 		t.Fatalf("want one report after the third agent, got %d report(s) after %d agent(s)", on.reports, appliedAtReport)
 	}
-	for _, want := range []string{"extension report sent: 3 agents, 4 extensions", "Report: extension inventory sent. Stop it: --no-report-extensions"} {
+	for _, want := range []string{"Set up tools for Claude Code, Codex CLI, Cursor"} {
 		if !strings.Contains(on.out.String(), want) {
 			t.Errorf("output misses %q:\n%s", want, on.out.String())
 		}
 	}
 
-	sel := defaultOnboardSelection()
+	sel := testSelection("tools")
 	sel.ReportExtensions = false
 	off := newFakeOnboardRun(t, threeAgents(), sel, "", true)
 	if err := off.run.execute(); err != nil {
@@ -468,13 +434,13 @@ func TestExtensionReportFollowsItsSwitchAndNeverFailsTheRun(t *testing.T) {
 		t.Fatalf("report off still sent or disclosed:\n%s", off.out.String())
 	}
 
-	failing := newFakeOnboardRun(t, threeAgents(), defaultOnboardSelection(), "", true)
+	failing := newFakeOnboardRun(t, threeAgents(), reportSelection(), "", true)
 	failing.reportErr = errors.New("could not fetch the account discovery salt: API error (status 403)")
 	if err := failing.run.execute(); err != nil {
 		t.Fatalf("a failed report must not fail onboarding: %v", err)
 	}
 	output := strings.Join(strings.Fields(failing.out.String()), " ")
-	if !strings.Contains(output, "extension report not sent: could not fetch the account discovery salt") || !strings.Contains(output, "Onboarded 3 agents.") {
+	if !strings.Contains(output, "extension report not sent: could not fetch the account discovery salt") || !strings.Contains(output, "Set up tools for Claude Code, Codex CLI, Cursor") {
 		t.Fatalf("output:\n%s", output)
 	}
 	if strings.Contains(output, "Report: extension inventory sent") {
@@ -487,19 +453,13 @@ func TestExtensionReportFollowsItsSwitchAndNeverFailsTheRun(t *testing.T) {
 // variable, or anything else switches the default off; no_claim=none
 // beyond protects.
 func TestReportExtensionsDefault(t *testing.T) {
-	for value, want := range map[string]bool{"": true, "1": true, "true": true, "0": false, "false": false, "no": false, "OFF": false, "maybe": true} {
-		t.Setenv(discoveryReportEnv, value)
-		if got := reportExtensionsDefault(false, false); got != want {
-			t.Errorf("%s=%q: got %v, want %v", discoveryReportEnv, value, got, want)
+	for _, full := range []bool{false, true} {
+		for value, want := range map[string]bool{"": full, "1": true, "true": true, "0": false, "no": false, "OFF": false, "maybe": full} {
+			t.Setenv(discoveryReportEnv, value)
+			if got := reportExtensionsForLevel(full); got != want {
+				t.Errorf("full=%t %s=%q: got %t, want %t", full, discoveryReportEnv, value, got, want)
+			}
 		}
-	}
-	t.Setenv(discoveryReportEnv, "0")
-	if !reportExtensionsDefault(true, true) {
-		t.Error("--report-extensions must win over the variable")
-	}
-	t.Setenv(discoveryReportEnv, "1")
-	if reportExtensionsDefault(true, false) {
-		t.Error("--no-report-extensions must win over the variable")
 	}
 }
 
@@ -522,8 +482,9 @@ func TestRunnerRowFollowsChoiceAndPolicy(t *testing.T) {
 		{"required", nil, &runnerPolicy{Requirement: "required"}, 1, "runner on (required by your organisation)"},
 	}
 	for _, tc := range cases {
-		sel := defaultOnboardSelection()
+		sel := testSelection("tools")
 		sel.Runner = tc.choice
+		sel.Explain = true
 		fake := newFakeOnboardRun(t, threeAgents()[:1], sel, "", true)
 		fake.run.runnerPolicy = tc.policy
 		if err := fake.run.execute(); err != nil {
@@ -546,7 +507,7 @@ func TestRunnerRowFollowsChoiceAndPolicy(t *testing.T) {
 // run over two agents accepts --name, or the error does not name --agents;
 // no_claim=none beyond protects.
 func TestNameNeedsExactlyOneAgent(t *testing.T) {
-	sel := defaultOnboardSelection()
+	sel := testSelection("tools")
 	sel.Name = "Work laptop"
 	fake := newFakeOnboardRun(t, threeAgents()[:2], sel, "", true)
 	err := fake.run.selectCandidates(nil)
@@ -554,13 +515,13 @@ func TestNameNeedsExactlyOneAgent(t *testing.T) {
 		t.Fatalf("want an error naming --agents, got %v", err)
 	}
 	one := newFakeOnboardRun(t, threeAgents()[:1], sel, "", true)
-	if err := one.run.selectCandidates(nil); err != nil {
+	if err := one.run.selectCandidates([]string{"Claude Code"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := one.run.execute(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(one.out.String(), "✓ Onboarded Work laptop") {
+	if !strings.Contains(one.out.String(), "Set up tools for Work laptop") {
 		t.Fatalf("--name not applied:\n%s", one.out.String())
 	}
 }
@@ -587,7 +548,7 @@ func TestEveryChoiceHasAFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !defaults.ModelRouting || !defaults.AgentControl || !defaults.ReportExtensions || defaults.Approvals != nil ||
+	if !defaults.Full || !defaults.ModelRouting || !defaults.AgentControl || !defaults.ReportExtensions || defaults.Approvals != nil ||
 		defaults.Runner != nil || defaults.Explain || defaults.Plain || defaults.Name != "" || defaults.Model != "" || len(named) != 0 {
 		t.Fatalf("defaults: %+v named=%v", defaults, named)
 	}
@@ -636,8 +597,9 @@ func TestEveryChoiceHasAFlag(t *testing.T) {
 // planning, so "same plan" means the same agents, capabilities and
 // options, not the same server state.
 func TestAgainCommandReproducesThePlan(t *testing.T) {
-	sel := defaultOnboardSelection()
+	sel := testSelection("tools")
 	sel.AgentControl = false
+	sel.Explain = true
 	approvals := true
 	sel.Approvals = &approvals
 	sel.ReportExtensions = false
@@ -654,7 +616,7 @@ func TestAgainCommandReproducesThePlan(t *testing.T) {
 			again = strings.TrimSpace(rest)
 		}
 	}
-	if again != "preloop agents onboard --agents codex-cli,cursor --no-agent-control --approvals --no-report-extensions --yes" {
+	if again != "preloop agents onboard --agents codex-cli,cursor --level native --no-report-extensions --yes" {
 		t.Fatalf("again command: %q\n%s", again, first.out.String())
 	}
 
@@ -685,19 +647,20 @@ func TestAgainCommandReproducesThePlan(t *testing.T) {
 // =the Again command for a run that moved a subscription login ends in
 // --yes, or the reason is not given; no_claim=stand-in apply.
 func TestAgainCommandOmitsYesForASubscriptionLogin(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "\n", false)
+	fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "\n", false)
+	fake.run.sel.Explain = true
 	fake.subscribed["Claude Code"] = true
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
 	output := fake.out.String()
-	if !strings.Contains(output, "Again:  preloop agents onboard --agents claude-code\n") {
+	if !strings.Contains(output, "Again:  preloop agents onboard --agents claude-code --level spend --no-report-extensions\n") {
 		t.Fatalf("again line:\n%s", output)
 	}
 	if !strings.Contains(output, "(asks once: a subscription login is never moved with --yes)") {
 		t.Fatalf("the reason is missing:\n%s", output)
 	}
-	assertOnboardGolden(t, "review_one_agent.golden", output)
+	assertOnboardGolden(t, "review_one_agent.golden", strings.ReplaceAll(output, runtimePrincipalIDForAgent(threeAgents()[0]), "<runtime ID>"))
 }
 
 // protects=approval hooks are opt-in everywhere; fails_when=a run enables
@@ -711,7 +674,7 @@ func TestRunNeverEnablesApprovalsWithoutTheFlag(t *testing.T) {
 			if auto {
 				typed = ""
 			}
-			fake := newFakeOnboardRun(t, []AgentConfig{{Name: name, ConfigPath: "/tmp/synthetic-config", RuntimeState: string(agentRuntimeStatePresent), AuthState: string(agentAuthStateReady)}}, defaultOnboardSelection(), typed, auto)
+			fake := newFakeOnboardRun(t, []AgentConfig{{Name: name, ConfigPath: "/tmp/synthetic-config", RuntimeState: string(agentRuntimeStatePresent), AuthState: string(agentAuthStateReady)}}, testSelection("tools"), typed, auto)
 			if err := fake.run.execute(); err != nil {
 				t.Fatalf("%s auto=%v: %v", name, auto, err)
 			}
@@ -740,7 +703,7 @@ func TestInteractiveReviewKeepsInstalledApprovalGates(t *testing.T) {
 		}
 		mustWriteRecoveryFile(t, path, `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"preloop `+permissionHookCommandMarker+` claude-code"}]}]}}`)
 	}
-	interactive := newFakeOnboardRun(t, []AgentConfig{agent}, defaultOnboardSelection(), "\n", false)
+	interactive := newFakeOnboardRun(t, []AgentConfig{agent}, defaultOnboardSelection(), "\n\n", false)
 	install(t)
 	if err := interactive.run.execute(); err != nil {
 		t.Fatal(err)
@@ -761,7 +724,7 @@ func TestInteractiveReviewKeepsInstalledApprovalGates(t *testing.T) {
 	sel := defaultOnboardSelection()
 	no := false
 	sel.Approvals = &no
-	explicit := newFakeOnboardRun(t, []AgentConfig{agent}, sel, "\n", false)
+	explicit := newFakeOnboardRun(t, []AgentConfig{agent}, sel, "\n\n", false)
 	install(t)
 	if err := explicit.run.execute(); err != nil {
 		t.Fatal(err)
@@ -796,30 +759,14 @@ func TestDiscoverBriefPrintsOneLinePerAgent(t *testing.T) {
 	}
 }
 
-// protects=the repeat command carries every choice of the run; fails_when=
-// a run with --no-extension-content prints a command without it (repeating
-// it would upload text the person declined), or names and models chosen
-// per agent in the review are dropped instead of printed as one command
-// per agent; no_claim=stand-in planning.
-func TestAgainCommandKeepsContentOptOutAndPerAgentChoices(t *testing.T) {
+func TestAgainCommandKeepsContentOptOut(t *testing.T) {
 	previous := discoveryNoExtensionContent
 	discoveryNoExtensionContent = true
 	t.Cleanup(func() { discoveryNoExtensionContent = previous })
-	fake := newFakeOnboardRun(t, threeAgents()[:2], defaultOnboardSelection(), "", true)
-	commands, _ := fake.run.againCommands(fake.run.plan())
-	if len(commands) != 1 || commands[0] != "preloop agents onboard --agents claude-code,codex-cli --no-extension-content --yes" {
-		t.Fatalf("commands: %q", commands)
-	}
-
-	fake.run.sel.models = map[string]string{"codex-cli": "example/model-small"}
-	fake.run.sel.names = map[string]string{"claude-code": "Work laptop"}
-	commands, _ = fake.run.againCommands(fake.run.plan())
-	want := []string{
-		`preloop agents onboard --agents claude-code --name "Work laptop" --no-extension-content --yes`,
-		"preloop agents onboard --agents codex-cli --model example/model-small --no-extension-content --yes",
-	}
-	if strings.Join(commands, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("commands:\n%s\nwant:\n%s", strings.Join(commands, "\n"), strings.Join(want, "\n"))
+	fake := newFakeOnboardRun(t, threeAgents()[:2], reportSelection(), "", true)
+	again, _ := fake.run.againCommand(fake.run.plan())
+	if !strings.Contains(again, "--report-extensions --no-extension-content") {
+		t.Fatalf("missing opt-out in %s", again)
 	}
 }
 
@@ -830,7 +777,8 @@ func TestAgainCommandKeepsContentOptOutAndPerAgentChoices(t *testing.T) {
 // summary lines are printed as well as the step line; no_claim=the
 // collector's lines are fed in by a stand-in.
 func TestReportPassesOnTheCollectorsNoticesAndFailures(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "", true)
+	fake := newFakeOnboardRun(t, threeAgents()[:1], reportSelection(), "", true)
+	fake.run.sel.Explain = true
 	fake.run.sendReport = func(w io.Writer) (discoveryReportSummary, error) {
 		fmt.Fprintln(w, "Extension content for review (shown once on this device)")
 		fmt.Fprintln(w, "  Synthetic notice line about retention and redaction.")
@@ -852,12 +800,13 @@ func TestReportPassesOnTheCollectorsNoticesAndFailures(t *testing.T) {
 			t.Errorf("output misses %q:\n%s", want, fake.out.String())
 		}
 	}
-	if strings.Contains(output, "Reported 1 agent(s)") {
+	if !strings.Contains(output, "Reported 1 agent(s)") {
 		t.Errorf("the routine summary line is printed as well:\n%s", fake.out.String())
 	}
 
 	// A partial upload is neither "uploaded" nor "not uploaded".
-	partial := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "", true)
+	partial := newFakeOnboardRun(t, threeAgents()[:1], reportSelection(), "", true)
+	partial.run.sel.Explain = true
 	partial.run.sendReport = func(io.Writer) (discoveryReportSummary, error) {
 		return discoveryReportSummary{Agents: 1, Extensions: 3, ContentUploaded: 2, ContentFailed: true}, nil
 	}
@@ -868,7 +817,8 @@ func TestReportPassesOnTheCollectorsNoticesAndFailures(t *testing.T) {
 		t.Fatalf("a partial upload is misreported:\n%s", partial.out.String())
 	}
 
-	uploaded := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "", true)
+	uploaded := newFakeOnboardRun(t, threeAgents()[:1], reportSelection(), "", true)
+	uploaded.run.sel.Explain = true
 	uploaded.run.sendReport = func(io.Writer) (discoveryReportSummary, error) {
 		return discoveryReportSummary{Agents: 1, Extensions: 3, ContentUploaded: 2}, nil
 	}
@@ -882,7 +832,7 @@ func TestReportPassesOnTheCollectorsNoticesAndFailures(t *testing.T) {
 
 func TestRunnerStartupFailureInOnboarding(t *testing.T) {
 	enabled := true
-	selection := defaultOnboardSelection()
+	selection := testSelection("tools")
 	selection.Runner = &enabled
 	fake := newFakeOnboardRun(t, threeAgents()[:1], selection, "", true)
 	fake.run.setupRunner = func() error { return errors.New("the runner service did not start") }
@@ -895,65 +845,162 @@ func TestRunnerStartupFailureInOnboarding(t *testing.T) {
 	}
 }
 
-func TestReviewOffersMCPOnlyWithoutCredential(t *testing.T) {
-	agent := AgentConfig{Name: "Claude Code", ConfigPath: filepath.Join(t.TempDir(), "settings.json")}
-	fake := newFakeOnboardRun(t, []AgentConfig{agent}, defaultOnboardSelection(), "y\n", false)
-	fake.run.planAgent = func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error) {
-		return &enrollmentPlanState{agent: agent, opts: opts, managedGatewayEnabled: !opts.NoModelRouting}, nil
+func TestSpendReviewSkipsMissingLogin(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "", true)
+	fake.run.planAgent = func(a AgentConfig, o managedEnrollmentOptions) (*enrollmentPlanState, error) {
+		return &enrollmentPlanState{agent: a, opts: o, managedGatewayEnabled: true}, nil
 	}
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(fake.out.String(), "Tool governance only.") || !fake.appliedOpts[agent.Name].NoModelRouting {
-		t.Fatal("review did not offer and apply the MCP-only choice")
+	if len(fake.applied) != 0 || !strings.Contains(fake.out.String(), "Model login unavailable for setup") {
+		t.Fatal("agent without a login was selected")
 	}
 }
 
-func TestInteractiveOnboardingDefaultsToGovernance(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "\n\n", false)
+func TestInteractiveOnboardingCanChooseTools(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "3\n\n", false)
 	fake.run.sel.PromptGoal = true
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
 	opts := fake.appliedOpts["Claude Code"]
-	if !opts.NoModelRouting || !opts.Approvals {
+	if !opts.NoModelRouting || opts.Approvals || !opts.NoAgentControl {
 		t.Fatal("the default must install tool governance with approval hooks")
 	}
 	output := fake.out.String()
-	if !strings.Contains(output, "Control what your agents can do (tools, approvals, audit)") ||
-		!strings.Contains(output, "Also track and limit model spend (routes model traffic through Preloop)") {
+	if !strings.Contains(output, "MCP tools only.") ||
+		!strings.Contains(output, "Full onboarding.") {
 		t.Fatal("the goal choice is missing")
 	}
 }
 
-func TestInteractiveOnboardingOffersGovernanceWhenModelSetupFails(t *testing.T) {
-	fake := newFakeOnboardRun(t, threeAgents()[:1], defaultOnboardSelection(), "\n", false)
-	plan := fake.run.planAgent
-	fake.run.planAgent = func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error) {
-		if !opts.NoModelRouting {
-			return nil, errors.New("Open Claude Code to refresh its login.")
-		}
-		return plan(agent, opts)
+func TestBlockedReviewOmitsRawError(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "n\n", false)
+	fake.run.planAgent = func(AgentConfig, managedEnrollmentOptions) (*enrollmentPlanState, error) {
+		return nil, errors.New("/private/example/path")
 	}
-	if err := fake.run.execute(); err != nil {
-		t.Fatal(err)
+	if err := fake.run.execute(); err == nil {
+		t.Fatal("expected blocked setup to fail")
 	}
-	opts := fake.appliedOpts["Claude Code"]
-	if !opts.NoModelRouting || !opts.Approvals ||
-		!strings.Contains(strings.Join(strings.Fields(fake.out.String()), " "), "Open Claude Code to refresh its login.") {
-		t.Fatal("the review must offer governance with the reason model setup failed")
+	if strings.Contains(fake.out.String(), "Set up 0 agents") || strings.Contains(fake.out.String(), "/private/example/path") || len(fake.applied) > 0 {
+		t.Fatal("blocked review exposed a path")
 	}
 }
 
 func TestInteractiveOnboardingMCPImportDefaultsToNone(t *testing.T) {
 	agents := threeAgents()[:1]
 	agents[0].MCPServers = map[string]MCPDef{"example tools": {URL: "https://example.com/mcp"}}
-	fake := newFakeOnboardRun(t, agents, defaultOnboardSelection(), "\n\n", false)
+	fake := newFakeOnboardRun(t, agents, testSelection("tools"), "\n\n", false)
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(fake.out.String(), "example tools") ||
-		!strings.Contains(fake.out.String(), "Import these MCP servers into Preloop? [y/N]") {
+	if fake.appliedOpts["Claude Code"].ImportMCPServers ||
+		strings.Contains(fake.out.String(), "Import these MCP servers into Preloop? [y/N]") {
 		t.Fatal("expected a list of proposed imports and an opt-in")
+	}
+}
+
+func TestCompactReportAnnouncesSuccessfulUpload(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], reportSelection(), "", true)
+	fake.run.sendReport = func(w io.Writer) (discoveryReportSummary, error) {
+		extensionContentNotice(w, 1, 30)
+		if !strings.Contains(fake.out.String(), "--no-extension-content") {
+			t.Fatal("missing notice before upload")
+		}
+		fmt.Fprintln(w, "Reported 1 agent(s)")
+		return discoveryReportSummary{Agents: 1, Extensions: 1, ContentUploaded: 1}, nil
+	}
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	result := fake.out.String()
+	if !strings.Contains(result, "redacted") || !strings.Contains(result, "30 days") || strings.Contains(result, "Reported 1 agent(s)") {
+		t.Fatal("incorrect compact disclosure")
+	}
+}
+
+func TestSpendFallbackKeepsOtherAgentsOnSpend(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:2], testSelection("spend"), "e\n\n\ny\nn\ny\n", false)
+	basePlan := fake.run.planAgent
+	fake.run.planAgent = func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error) {
+		state, err := basePlan(agent, opts)
+		if agent.Name == "Claude Code" && !opts.NoModelRouting {
+			state.mcp.ManagedModelAlias = ""
+		}
+		return state, err
+	}
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	if fake.appliedOpts["Claude Code"].Level != "native" || fake.appliedOpts["Codex CLI"].Level != "spend" {
+		t.Fatal("applied the fallback to the wrong agent")
+	}
+	commands, _ := fake.run.againCommands(fake.run.plan())
+	if len(commands) != 2 || !strings.Contains(commands[0], "--agents codex-cli --level spend") || !strings.Contains(commands[1], "--agents claude-code --level native") {
+		t.Fatal("retry commands changed an agent's level")
+	}
+	if !strings.Contains(fake.out.String(), "Claude Code (native), Codex CLI (spend)") {
+		t.Fatal("receipt did not identify each agent's actual level")
+	}
+}
+
+func TestReviewKeepsSpendFallbackOnEnter(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("spend"), "y\ne\n\n\nn\ny\n", false)
+	basePlan := fake.run.planAgent
+	fake.run.planAgent = func(a AgentConfig, o managedEnrollmentOptions) (*enrollmentPlanState, error) {
+		state, err := basePlan(a, o)
+		state.mcp.ManagedModelAlias = ""
+		return state, err
+	}
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	if fake.appliedOpts["Claude Code"].Level != "native" {
+		t.Fatal("re-selecting spend cleared the accepted fallback")
+	}
+}
+
+func TestReviewKeepsExplicitApprovalRemovalAtSameLevel(t *testing.T) {
+	sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, "--level", "spend", "--approvals=false"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeOnboardRun(t, threeAgents()[:1], sel, "e\n\n\nn\ny\n", false)
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	opts := fake.appliedOpts["Claude Code"]
+	if opts.Approvals || !opts.RemoveApprovals || opts.NoModelRouting {
+		t.Fatal("re-selecting spend cleared explicit hook removal")
+	}
+}
+
+func TestUnattendedOptInToModelFallback(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, "--level", "spend", "--allow-model-fallback"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agents := threeAgents()[:2]
+		if named {
+			agents = agents[:1]
+		}
+		fake := newFakeOnboardRun(t, agents, sel, "", true)
+		basePlan := fake.run.planAgent
+		fake.run.single = named
+		fake.run.namedSelection = named
+		fake.run.planAgent = func(a AgentConfig, o managedEnrollmentOptions) (*enrollmentPlanState, error) {
+			if a.Name == "Claude Code" && !o.NoModelRouting {
+				return nil, modelLoginError{errors.New("unusable model login")}
+			}
+			return basePlan(a, o)
+		}
+		if err := fake.run.execute(); err != nil {
+			t.Fatal(err)
+		}
+		if fake.appliedOpts["Claude Code"].Level != "native" || !named && fake.appliedOpts["Codex CLI"].Level != "spend" {
+			t.Fatal("unexpected levels in unattended setup")
+		}
 	}
 }

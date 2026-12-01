@@ -130,6 +130,39 @@ nothing is offered to save: the box lists what was not understood.
 
 ---
 
+### Suggested rules when a server is added
+
+After an MCP server is added and its tools are known, the add dialog shows
+"Suggested rules for <server>" (the same block opens later from the
+server's **Suggest rules** action):
+
+- A catalog server, recognised by its host or its tool names, offers its
+  curated starter rules ("Curated for Stripe"), ticked as the catalog says.
+- Any other server gets rules the account's AI model proposes from the
+  server's tools ("Suggested by <model> from this server's tools; checked
+  against example calls"). They are not ticked. Without a model, or when
+  the model fails or takes longer than a few seconds, the server is added
+  with "No suggestions. You can describe a rule at any time."
+- Every suggested rule is checked before it is shown: the tool and every
+  argument the condition reads exist on that server; the condition parses
+  and evaluates without a type error against arguments shaped like the
+  tool's input schema; and the rule set is run through the policy evaluator
+  against example calls (the catalog's, or the model's, which must fit the
+  tool's schema). A proposed rule whose example comes out differently from
+  what the model said, that no example exercises, or that only allows what
+  already runs, is dropped, never shown as YAML to fix.
+- Each rule is a sentence with a checkbox, followed by what is not covered
+  ("Reads run without approval", "Everything else: allowed") and the example
+  calls with their outcome under the ticked rules.
+- "Change these in your own words" revises the whole set through the model
+  and the same checks. One **Add rules** action saves the ticked rules;
+  unticking everything is fine. The exact rules and YAML stay folded away.
+
+`POST /api/v1/mcp-servers/{id}/rule-suggestions` returns the checked
+suggestions (with `instruction` and `draft` it revises a draft), and
+`POST /api/v1/mcp-servers/{id}/rule-suggestions/save` checks the chosen rules
+again and saves them.
+
 ## API Endpoints
 
 ### Generate from Prompt
@@ -262,9 +295,8 @@ A proposal that names an unknown server, tool or argument returns `422`:
    folded away, the exact rule and the YAML, before saving
 
 Requests that are not about an MCP server (model I/O rules, sensitive data,
-defaults, native tools) and the server-wide starter policy still ask the
-model for a whole document; anything it leaves out is restored before the
-preview.
+defaults, native tools) still ask the model for a whole document; anything
+it leaves out is restored before the preview.
 
 For audit-log generation:
 1. **Pattern analysis**: Historical tool calls are summarised (frequency, users, outcomes)

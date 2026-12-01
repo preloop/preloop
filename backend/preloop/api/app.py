@@ -1891,12 +1891,6 @@ def create_app() -> FastAPI:
                             item[key] = value.isoformat()
         return encoded
 
-    # Patch FastAPI's jsonable_encoder
-    import fastapi.encoders
-
-    app.state.original_jsonable_encoder = fastapi.encoders.jsonable_encoder
-    fastapi.encoders.jsonable_encoder = custom_jsonable_encoder
-
     # Normalize the small tracker response before outer middleware encodes it.
     app.add_middleware(CliCheckinReleaseMiddleware)
 
@@ -2202,4 +2196,13 @@ def create_app() -> FastAPI:
     if is_gateway_role:
         _register_gateway_routes(app)
 
+    from preloop.api.permission_dependencies import validate_permission_routes
+
+    validate_permission_routes(app)
+
+    # Install the process-wide encoder only after app construction succeeds.
+    import fastapi.encoders
+
+    app.state.original_jsonable_encoder = fastapi.encoders.jsonable_encoder
+    fastapi.encoders.jsonable_encoder = custom_jsonable_encoder
     return app

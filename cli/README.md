@@ -309,9 +309,9 @@ preloop agents discover                 # Interactive discovery; can prompt to o
 preloop agents discover --json          # Emit safe discovery summaries as JSON
 preloop agents discover --inventory     # Offline known-app inventory JSON
 preloop agents discover --no-onboard-prompt
-preloop agents discover --yes           # Auto-onboard newly discovered agents
+preloop agents onboard --all --yes      # Explicitly onboard every runnable agent
 preloop agents discover --report        # Opt in: report salted hashes to Preloop (or PRELOOP_DISCOVERY_REPORT=1)
-preloop agents onboard                  # One review of every agent found, one confirmation
+preloop agents onboard                  # Choose agents, then confirm one review
 preloop agents onboard --no-report-extensions   # Onboarding sends that report by default; this turns it off
 preloop agents enroll openclaw        # Apply managed enrollment for OpenClaw
 preloop agents enroll openclaw --dry-run
@@ -421,7 +421,7 @@ partial, even when MCP onboarding succeeded.
 
 Managed OpenClaw and Hermes onboarding creates a durable managed credential, backs up the local config, adds or replaces the local MCP config with a managed `preloop` entry, writes a `preloop.control.control_ws_url` contract plus the standalone runtime plugin package name (`preloop-hermes-plugin` or `@preloop-ai/openclaw-plugin`), and may also import existing MCP servers plus rewrite supported model settings to Preloop's OpenAI-compatible gateway. Use `--dry-run` to preview changes first. `preloop agents onboard --all -y` also ensures every discovered OpenClaw/Hermes runtime plugin available to the CLI is installed and verified, including agents that were already onboarded locally.
 
-Re-running `preloop agents onboard` (or `preloop agents discover`) without an agent name covers every discovered agent, not only new ones. Already-onboarded agents are labelled current or outdated (MCP config drift, missing or stale Agent Control plugin) and you are asked per agent whether to update and re-test them; `-y` re-onboards all of them in a terminal. Without a terminal, use explicit `PRELOOP_CONFIRM=1` with `onboard`. The summary lists every agent, including agents Preloop recorded as enrolled from this host that discovery no longer finds.
+Interactive `preloop agents onboard` and the handoff from `preloop agents discover` start with an empty agent picker. A named agent or `--agents <id,id>` limits setup to those targets. To enroll all runnable agents in a terminal, use `preloop agents onboard --all --yes`. With closed or piped stdin, set `PRELOOP_CONFIRM=1` and specify the targets on `onboard`. The summary also lists agents previously enrolled from this host that discovery no longer finds.
 
 `install-runtime hermes` and `install-runtime openclaw` use their official
 publisher installers to obtain the current runtime and its dependencies. They

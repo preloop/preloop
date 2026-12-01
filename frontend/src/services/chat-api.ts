@@ -11,6 +11,7 @@ export interface ChatConnection {
   enabled: boolean;
   default_flow_id?: string | null;
   linked: boolean;
+  approval_notifications?: boolean;
   external_user_id: string | null;
   ingress_url: string;
   configured?: boolean;
@@ -74,6 +75,27 @@ export const listChatConnections = () =>
     '/connections'
   );
 
+export function linkCommand(
+  connection: ChatConnection,
+  code: ChatLinkCode
+): string {
+  const prefix =
+    connection.provider === 'discord'
+      ? '/preloop message:/link'
+      : connection.provider === 'mattermost' &&
+          connection.transport !== 'direct_message'
+        ? '/preloop /link'
+        : 'link';
+  return `${prefix} ${code.code}`;
+}
+
+export const setChatApprovalNotifications = (id: string, enabled: boolean) =>
+  chatRequest<{ enabled: boolean; link?: ChatLinkCode }>(
+    `/connections/${encodeURIComponent(id)}/approval-notifications`,
+    'PUT',
+    { enabled }
+  );
+
 export const createChatConnection = (body: ChatConnectionCreate) =>
   chatRequest<ChatConnection>('/connections', 'POST', body);
 
@@ -109,4 +131,33 @@ export const setChatDefaultFlow = (
     `/connections/${encodeURIComponent(id)}`,
     'PATCH',
     { default_flow_id }
+  );
+
+export const confirmSlackLink = (
+  id: string,
+  slack_user_id: string,
+  proof: string
+) =>
+  chatRequest(`/connections/${encodeURIComponent(id)}/slack-link`, 'POST', {
+    proof,
+    slack_user_id,
+  });
+
+export const testSlackDelivery = (
+  id: string,
+  channel: string,
+  approval: boolean
+) =>
+  chatRequest<{ message: string }>(
+    `/setup/slack/${encodeURIComponent(id)}/test`,
+    'POST',
+    { channel_id: channel, approval }
+  );
+
+export const listSlackChannels = (id: string, cursor: string) =>
+  chatRequest<{
+    channels: { id: string; name: string }[];
+    next_cursor: string;
+  }>(
+    `/connections/${encodeURIComponent(id)}/slack-channels?cursor=${encodeURIComponent(cursor)}`
   );

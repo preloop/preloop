@@ -8461,8 +8461,9 @@ paths:
       - MCP Servers
       summary: List Mcp Server Catalog
       description: "List well-known remote MCP servers that can be added in one click.\n\
-        \nArgs:\n    current_user: The signed-in user.\n\nReturns:\n    Catalog entries\
-        \ with URL, transport, auth type, suggested prefix and\n    starter rules."
+        \nArgs:\n    current_user: The signed-in user.\n    db: Database session for\
+        \ the permission check.\n\nReturns:\n    Catalog entries with URL, transport,\
+        \ auth type, suggested prefix and\n    starter rules."
       operationId: list_mcp_server_catalog_api_v1_mcp_servers_catalog_get
       responses:
         '200':
@@ -8564,6 +8565,109 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StarterRulesResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/rule-suggestions:
+    post:
+      tags:
+      - MCP Servers
+      summary: Suggested rules for a server, checked before they are shown
+      description: "Suggest rules for one server, or revise a draft in plain words.\n\
+        \nA catalog server gets its curated starter rules. Any other server gets\n\
+        rules the account's model proposes from the server's tools. Every rule\nis\
+        \ checked first: the tool and its arguments exist, the condition\ntype-checks\
+        \ against the tool's input schema, and example calls through\nthe policy evaluator\
+        \ come out as proposed. A rule that fails is left\nout. When the model is\
+        \ missing, fails or takes longer than\n``wait_seconds``, the answer has no\
+        \ rules and a message.\n\nArgs:\n    server_id: The account's MCP server id.\n\
+        \    request: An optional plain-words change and the current draft.\n    current_user:\
+        \ The signed-in user.\n    db: Database session.\n\nReturns:\n    The checked\
+        \ suggestions in plain words.\n\nRaises:\n    HTTPException: 404 for an unknown\
+        \ server."
+      operationId: suggest_mcp_server_rules_api_v1_mcp_servers__server_id__rule_suggestions_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleSuggestionsRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleSuggestions'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/rule-suggestions/save:
+    post:
+      tags:
+      - MCP Servers
+      summary: Save the suggested rules the user kept
+      description: "Save the ticked suggestions as access rules, after checking them\
+        \ again.\n\nArgs:\n    server_id: The account's MCP server id.\n    request:\
+        \ The rules and an optional approval workflow.\n    current_user: The signed-in\
+        \ user.\n    db: Database session.\n\nReturns:\n    One result per rule: created\
+        \ or already there.\n\nRaises:\n    HTTPException: 404 for an unknown server,\
+        \ 400 for a rule that names\n        something the server does not have or\
+        \ does not type-check."
+      operationId: save_mcp_server_suggested_rules_api_v1_mcp_servers__server_id__rule_suggestions_save_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveSuggestedRulesRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SaveSuggestedRulesResponse'
         '422':
           description: Validation Error
           content:
@@ -9438,14 +9542,18 @@ paths:
       description: "Post one test message to a Slack incoming webhook.\n\nOnly Slack's\
         \ own webhook host is accepted, so this cannot be pointed at\nanother address.\
         \ Redirects are not followed.\n\nArgs:\n    request: The webhook URL from\
-        \ the approval workflow form.\n    current_user: The signed-in user.\n\nReturns:\n\
-        \    Whether Slack accepted the message, in words for the form."
+        \ the approval workflow form.\n    current_user: The signed-in user.\n   \
+        \ db: Database session for the permission check.\n\nReturns:\n    Whether\
+        \ Slack accepted the message, in words for the form."
       operationId: send_slack_test_message_api_v1_approval_workflows_slack_test_post
       requestBody:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/SlackTestRequest'
+              anyOf:
+              - $ref: '#/components/schemas/SlackTestRequest'
+              - $ref: '#/components/schemas/SavedSlackTestRequest'
+              title: Payload
         required: true
       responses:
         '200':
@@ -23819,10 +23927,11 @@ paths:
       tags:
       - Flows
       summary: Retry Flow Execution
-      description: "Retry a failed, stopped, or cancelled flow execution.\n\nCreates\
-        \ a new execution with the same trigger event data as the original.\nThe new\
-        \ execution is linked to the original via retry_of_execution_id.\n\nArgs:\n\
-        \    execution_id: The execution to retry\n\nReturns:\n    New execution details"
+      description: "Run a finished flow execution again, including a successful one.\n\
+        \nCreates a new execution with the same trigger event data as the original.\n\
+        The new execution is linked via retry_of_execution_id and may post its\nresults\
+        \ again. Account concurrency and spend limits still apply.\n\nArgs:\n    execution_id:\
+        \ The execution to retry\n\nReturns:\n    New execution details"
       operationId: retry_flow_execution_api_v1_flows_executions__execution_id__retry_post
       security:
       - bearerAuth: []
@@ -23839,7 +23948,11 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Retry Flow Execution Api V1 Flows Executions  Execution
+                  Id  Retry Post
         '422':
           description: Validation Error
           content:
@@ -27666,6 +27779,102 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/chat/connections/{connection_id}/slack-channels:
+    get:
+      tags:
+      - Chat
+      summary: Slack Channels
+      description: List a page of channels the installed bot belongs to for workflow
+        routing.
+      operationId: slack_channels_api_v1_chat_connections__connection_id__slack_channels_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 1024
+          default: ''
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Slack Channels Api V1 Chat Connections  Connection
+                  Id  Slack Channels Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/chat/connections/{connection_id}/slack-link:
+    post:
+      tags:
+      - Chat
+      summary: Accept Slack Link
+      description: Consume an ephemeral Slack offer after explicit console confirmation.
+      operationId: accept_slack_link_api_v1_chat_connections__connection_id__slack_link_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlackLink'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Accept Slack Link Api V1 Chat Connections  Connection
+                  Id  Slack Link Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/chat/connections/{connection_id}/link-code:
     post:
       tags:
@@ -27693,6 +27902,52 @@ paths:
                   type: string
                 title: Response Create Link Code Api V1 Chat Connections  Connection
                   Id  Link Code Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/chat/connections/{connection_id}/approval-notifications:
+    put:
+      tags:
+      - Chat
+      summary: Set Approval Notifications
+      description: Update a member's preference or issue their private pairing instruction.
+      operationId: set_approval_notifications_api_v1_chat_connections__connection_id__approval_notifications_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalPreference'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Set Approval Notifications Api V1 Chat Connections  Connection
+                  Id  Approval Notifications Put
         '422':
           description: Validation Error
           content:
@@ -27777,6 +28032,32 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/chat/slack/events:
+    post:
+      tags:
+      - Chat
+      summary: Slack App Ingress
+      description: Route the centrally operated Slack app using the verified workspace
+        ID.
+      operationId: slack_app_ingress_api_v1_chat_slack_events_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Slack App Ingress Api V1 Chat Slack Events Post
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/chat/ingress/{connection_id}:
     post:
       tags:
@@ -27835,6 +28116,33 @@ paths:
                   type: boolean
                 type: object
                 title: Response Setup Options Api V1 Chat Setup Options Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/chat/setup/slack/manifest:
+    post:
+      tags:
+      - Chat
+      summary: Reserve Slack Manifest
+      description: Reserve the eventual callback before the administrator creates
+        the app.
+      operationId: reserve_slack_manifest_api_v1_chat_setup_slack_manifest_post
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Reserve Slack Manifest Api V1 Chat Setup Slack Manifest
+                  Post
         '401':
           description: Invalid or expired credential
         '403':
@@ -28072,6 +28380,54 @@ paths:
                 type: object
                 additionalProperties: true
                 title: Response Finish Setup Api V1 Chat Setup  Draft Id  Finish Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/chat/setup/slack/{connection_id}/test:
+    post:
+      tags:
+      - Chat
+      summary: Test Slack Delivery
+      description: Send a diagnostic message or queue a real decision with no waiting
+        tool.
+      operationId: test_slack_delivery_api_v1_chat_setup_slack__connection_id__test_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlackTest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Test Slack Delivery Api V1 Chat Setup Slack  Connection
+                  Id  Test Post
         '422':
           description: Validation Error
           content:
@@ -35421,6 +35777,16 @@ components:
       - id
       title: ApprovalFlowExecutionSummary
       description: The flow run the gated call belonged to.
+    ApprovalPreference:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+      type: object
+      required:
+      - enabled
+      title: ApprovalPreference
+      description: The member's private approval delivery choice.
     ApprovalReadiness:
       properties:
         enforced:
@@ -37702,6 +38068,13 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        park_resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Park Resume Of
+          description: ID of the paused execution this run continued.
         failure_category:
           anyOf:
           - type: string
@@ -39348,6 +39721,25 @@ components:
       - checkpoints_verified
       title: ChainVerifyRead
       description: Verdict of a server side walk over a range of the chain.
+    CheckMatch:
+      properties:
+        rule:
+          type: string
+          title: Rule
+          description: A suggested rule id, or `existing`
+        action:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          - deny
+          title: Action
+      type: object
+      required:
+      - rule
+      - action
+      title: CheckMatch
+      description: A rule an example call matches, in evaluation order.
     CiAction:
       type: string
       enum:
@@ -43897,6 +44289,39 @@ components:
       - retention_days
       title: DiscoverySaltResponse
       description: The per-account salt the CLI keys its hashes with.
+    DraftRule:
+      properties:
+        tool:
+          type: string
+          title: Tool
+        expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expression
+          description: Condition over args; empty for every call
+        action:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          - deny
+          title: Action
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        ticked:
+          type: boolean
+          title: Ticked
+          default: false
+      type: object
+      required:
+      - tool
+      - action
+      title: DraftRule
+      description: 'A rule as the client holds it: a suggestion or the user''s revision.'
     DraftToolRule:
       properties:
         action:
@@ -44893,6 +45318,13 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        park_resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Park Resume Of
+          description: ID of the paused execution this run continued.
         failure_category:
           anyOf:
           - type: string
@@ -47546,6 +47978,39 @@ components:
         A separate pool from session artifacts: this is what a checkpoint or
 
         evidence capture is admitted against.'
+    FlowCommitTriggerSkip:
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        reason:
+          type: string
+          const: execution_already_exists_for_commit
+          title: Reason
+        commit_sha:
+          type: string
+          title: Commit Sha
+        existing_execution_id:
+          type: string
+          format: uuid
+          title: Existing Execution Id
+        existing_execution_url:
+          type: string
+          title: Existing Execution Url
+        existing_status:
+          type: string
+          title: Existing Status
+      type: object
+      required:
+      - timestamp
+      - reason
+      - commit_sha
+      - existing_execution_id
+      - existing_execution_url
+      - existing_status
+      title: FlowCommitTriggerSkip
+      description: A trigger skipped because an execution already covers its commit.
     FlowConfigWarning:
       properties:
         code:
@@ -47965,6 +48430,13 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        park_resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Park Resume Of
+          description: ID of the paused execution this run continued.
         failure_category:
           anyOf:
           - type: string
@@ -49128,6 +49600,11 @@ components:
             type: object
           - type: 'null'
           title: Execution Stats
+        recent_commit_trigger_skips:
+          items:
+            $ref: '#/components/schemas/FlowCommitTriggerSkip'
+          type: array
+          title: Recent Commit Trigger Skips
         schedule_state:
           anyOf:
           - additionalProperties: true
@@ -56230,8 +56707,8 @@ components:
         stagger_email:
           type: boolean
           title: Stagger Email
-          description: When True and push is enabled, delay approval email until the
-            request is still pending after one minute
+          description: When approval push is available, delay approval email and personal
+            chat until the request is still pending after one minute
           default: true
         notify_when_needed:
           type: boolean
@@ -56295,8 +56772,8 @@ components:
           - type: boolean
           - type: 'null'
           title: Stagger Email
-          description: Delay approval email when push is also enabled and the request
-            is still pending
+          description: Delay approval email and personal chat when push is available
+            and the request is still pending
         notify_when_needed:
           anyOf:
           - type: boolean
@@ -61876,6 +62353,102 @@ components:
       - matched
       title: RuleCheck
       description: Condition result in evaluation order, including fail-closed errors.
+    RuleSuggestions:
+      properties:
+        server_id:
+          type: string
+          title: Server Id
+        server_label:
+          type: string
+          title: Server Label
+        has_tools:
+          type: boolean
+          title: Has Tools
+        origin:
+          type: string
+          enum:
+          - catalog
+          - model
+          - revision
+          - none
+          title: Origin
+        origin_line:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Origin Line
+          description: Where the suggestion comes from, in one line
+        rules:
+          items:
+            $ref: '#/components/schemas/SuggestedRule'
+          type: array
+          title: Rules
+        checks:
+          items:
+            $ref: '#/components/schemas/SuggestionCheck'
+          type: array
+          title: Checks
+        reads_line:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reads Line
+        otherwise_line:
+          type: string
+          title: Otherwise Line
+          default: 'Everything else: allowed. Calls no rule above covers run without
+            approval.'
+        workflow:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow
+          description: Approval workflow approval rules use
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+          description: Why there is nothing (new) to show
+        dropped:
+          items:
+            type: string
+          type: array
+          title: Dropped
+          description: Rules that failed a check and were not shown, and why
+      type: object
+      required:
+      - server_id
+      - server_label
+      - has_tools
+      - origin
+      title: RuleSuggestions
+      description: Suggested rules for one server.
+    RuleSuggestionsRequest:
+      properties:
+        instruction:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+          title: Instruction
+          description: A change to the draft in the user's words
+        draft:
+          items:
+            $ref: '#/components/schemas/DraftRule'
+          type: array
+          title: Draft
+          description: The rules the user is looking at
+        wait_seconds:
+          type: number
+          maximum: 60.0
+          minimum: 1.0
+          title: Wait Seconds
+          description: How long to wait for the model; past it there are no suggestions
+          default: 8.0
+      type: object
+      title: RuleSuggestionsRequest
+      description: Ask for suggested rules, or revise a draft in plain words.
     RuleType:
       type: string
       enum:
@@ -64635,6 +65208,80 @@ components:
       - turn
       title: RuntimeTurnUpdate
       description: Execution-bound snapshot, safe to retry without duplicating text.
+    SaveSuggestedRulesRequest:
+      properties:
+        rules:
+          items:
+            $ref: '#/components/schemas/DraftRule'
+          type: array
+          maxItems: 50
+          minItems: 1
+          title: Rules
+        approval_workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval Workflow Id
+          description: Workflow for approval rules; the default when omitted
+      type: object
+      required:
+      - rules
+      title: SaveSuggestedRulesRequest
+      description: The suggested rules the user kept ticked.
+    SaveSuggestedRulesResponse:
+      properties:
+        results:
+          items:
+            $ref: '#/components/schemas/SavedRule'
+          type: array
+          title: Results
+      type: object
+      required:
+      - results
+      title: SaveSuggestedRulesResponse
+      description: What each saved rule did.
+    SavedRule:
+      properties:
+        tool:
+          type: string
+          title: Tool
+        action:
+          type: string
+          title: Action
+        expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expression
+        status:
+          type: string
+          enum:
+          - created
+          - exists
+          title: Status
+        summary:
+          type: string
+          title: Summary
+      type: object
+      required:
+      - tool
+      - action
+      - status
+      - summary
+      title: SavedRule
+      description: What saving one rule did.
+    SavedSlackTestRequest:
+      properties:
+        workflow_id:
+          type: string
+          format: uuid
+          title: Workflow Id
+      type: object
+      required:
+      - workflow_id
+      title: SavedSlackTestRequest
+      description: Test the existing destination without disclosing its credential.
     ScanFinding:
       properties:
         advisory_id:
@@ -66577,6 +67224,17 @@ components:
           maxLength: 2048
           title: Base Url
           default: ''
+        slack_draft_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Slack Draft Id
+        slack_workspace_id:
+          type: string
+          maxLength: 256
+          title: Slack Workspace Id
+          default: ''
         team_hint:
           type: string
           maxLength: 2048
@@ -67072,6 +67730,36 @@ components:
       - source
       title: SkillsSource
       description: Policy-only skills-directory marker.
+    SlackLink:
+      properties:
+        slack_user_id:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Slack User Id
+        proof:
+          type: string
+          maxLength: 64
+          minLength: 40
+          title: Proof
+      type: object
+      required:
+      - slack_user_id
+      - proof
+      title: SlackLink
+    SlackTest:
+      properties:
+        channel_id:
+          type: string
+          pattern: ^([CG][A-Z0-9]{2,30})?$
+          title: Channel Id
+          default: ''
+        approval:
+          type: boolean
+          title: Approval
+          default: false
+      type: object
+      title: SlackTest
     SlackTestRequest:
       properties:
         webhook_url:
@@ -68038,6 +68726,80 @@ components:
         ``billed_available`` false until an authoritative reconciliation source
 
         exists. They are never derived from token totals (#1401).'
+    SuggestedRule:
+      properties:
+        tool:
+          type: string
+          title: Tool
+        expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expression
+          description: Condition over args; empty for every call
+        action:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          - deny
+          title: Action
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        ticked:
+          type: boolean
+          title: Ticked
+          default: false
+        id:
+          type: string
+          title: Id
+        sentence:
+          type: string
+          title: Sentence
+          description: The rule in plain words
+      type: object
+      required:
+      - tool
+      - action
+      - id
+      - sentence
+      title: SuggestedRule
+      description: A suggested rule that passed every check, in plain words.
+    SuggestionCheck:
+      properties:
+        label:
+          type: string
+          title: Label
+          description: The call in plain words
+        tool:
+          type: string
+          title: Tool
+        matches:
+          items:
+            $ref: '#/components/schemas/CheckMatch'
+          type: array
+          title: Matches
+          description: 'Rules the call matches in evaluation order; the first one
+            that is kept decides. No match: the call runs.'
+        expected:
+          anyOf:
+          - type: string
+            enum:
+            - allow
+            - require_approval
+            - deny
+          - type: 'null'
+          title: Expected
+          description: What the suggestion said should happen
+      type: object
+      required:
+      - label
+      - tool
+      title: SuggestionCheck
+      description: An example call and the rules it matches, through the evaluator.
     SupportedReleaseCreate:
       properties:
         product_key:

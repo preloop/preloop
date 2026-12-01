@@ -12,6 +12,7 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 from uuid import UUID
 
+import yaml
 import httpx
 from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -31,7 +32,12 @@ from preloop.models import models
 from preloop.models.crud import crud_chat
 from preloop.models.db.session import get_db_session
 from preloop.services.chat_providers import ChatProviderConfig, ChatProviderError
-from preloop.services.chat_setup import discover, install_discord, slack_manifest
+from preloop.services.chat_setup import (
+    discover,
+    install_discord,
+    slack_manifest,
+    SLACK_BOT_SCOPES,
+)
 from preloop.utils.encryption import encrypt_value, decrypt_value
 from preloop.utils.permissions import ensure_permission_in_oss
 
@@ -43,6 +49,8 @@ class SetupStart(BaseModel):
     bot_token: str = Field(default="", max_length=4096)
     verification_secret: str = Field(default="", max_length=1024)
     base_url: str = Field(default="", max_length=2048)
+    slack_draft_id: UUID | None = None
+    slack_workspace_id: str = Field(default="", max_length=256)
     team_hint: str = Field(default="", max_length=2048)
     teams_app_id: UUID | None = None
     teams_app_tenant_id: UUID | None = None
@@ -108,11 +116,17 @@ def get_draft(db: Session, draft_id: UUID, user: models.User) -> models.ChatSetu
 def public_draft(draft: models.ChatSetupDraft) -> dict[str, Any]:
     state = json.loads(decrypt_value(draft.state_encrypted))
     info = state.get("discovery", {})
+    url = callback(draft.id)
+    if state.get("slack_oauth_install"):
+        from preloop.config import settings
+
+        url = str(settings.preloop_url).rstrip("/") + "/api/v1/chat/slack/events"
+    manifest = slack_manifest(url) if draft.provider == "slack" else None
     return {
         "id": str(draft.id),
         "provider": draft.provider,
         "expires_at": draft.expires_at.isoformat() + "Z",
-        "callback_url": callback(draft.id),
+        "callback_url": url,
         "name": info.get("name", ""),
         "bot_username": info.get("bot_username", ""),
         "workspaces": info.get("workspaces", []),
@@ -121,9 +135,10 @@ def public_draft(draft: models.ChatSetupDraft) -> dict[str, Any]:
             info.get("interactions_endpoint_url")
             and info["interactions_endpoint_url"] != callback(draft.id)
         ),
-        "manifest": slack_manifest(callback(draft.id))
-        if draft.provider == "slack"
+        "manifest_yaml": yaml.safe_dump(manifest, sort_keys=False)
+        if manifest and not state.get("slack_oauth_install")
         else None,
+        "manifest": manifest,
         "signing_secret_required": draft.provider == "slack"
         and not state.get("verification_secret"),
     }
@@ -137,7 +152,8 @@ def oauth_configured() -> bool:
         str(settings.preloop_url).rstrip("/") + "/api/v1/chat/setup/slack/callback"
     )
     return (
-        redirect.startswith("https://")
+        os.getenv("CHAT_SLACK_OAUTH_ENABLED", "true").lower() in {"true", "1", "yes"}
+        and redirect.startswith("https://")
         and redirect == expected
         and all(
             os.getenv(key)
@@ -155,6 +171,24 @@ def setup_options(user: models.User = Depends(manager)) -> dict[str, bool]:
     return {"slack_oauth": oauth_configured()}
 
 
+@router.post("/slack/manifest", status_code=201)
+def reserve_slack_manifest(
+    db: Session = Depends(get_db_session), user: models.User = Depends(manager)
+) -> dict[str, Any]:
+    """Reserve the eventual callback before the administrator creates the app."""
+    draft = crud_chat.drafts.create(
+        db,
+        obj_in={
+            "account_id": user.account_id,
+            "user_id": user.id,
+            "provider": "slack",
+            "state_encrypted": encrypt_value('{"manual":true}'),
+            "expires_at": datetime.utcnow() + timedelta(minutes=30),
+        },
+    )
+    return public_draft(draft)
+
+
 @router.post("", status_code=201)
 def start_setup(
     payload: SetupStart,
@@ -163,7 +197,22 @@ def start_setup(
 ) -> dict[str, Any]:
     if not payload.bot_token:
         raise HTTPException(422, "A bot token is required")
-    state = payload.model_dump(mode="json", exclude={"provider"}, exclude_none=True)
+    reserve = None
+    if payload.slack_draft_id:
+        reserve = get_draft(db, payload.slack_draft_id, user)
+        if (
+            reserve.provider != "slack"
+            or payload.provider != "slack"
+            or not payload.verification_secret
+        ):
+            raise HTTPException(
+                422, "A reserved Slack app and Signing Secret are required"
+            )
+    state = payload.model_dump(
+        mode="json",
+        exclude={"provider", "slack_draft_id", "slack_workspace_id"},
+        exclude_none=True,
+    )
     if payload.provider == "teams":
         from preloop.services.teams_package import teams_manifest
         from preloop.config import settings
@@ -194,6 +243,16 @@ def start_setup(
     if payload.provider == "discord":
         state["verification_secret"] = info.pop("verification_secret")
     state["discovery"] = info
+    if reserve:
+        if payload.slack_workspace_id not in {w["id"] for w in info["workspaces"]}:
+            raise HTTPException(422, "The bot token belongs to a different workspace")
+        return public_draft(
+            crud_chat.drafts.update(
+                db,
+                db_obj=reserve,
+                obj_in={"state_encrypted": encrypt_value(json.dumps(state))},
+            )
+        )
     draft = crud_chat.drafts.create(
         db,
         obj_in={
@@ -388,6 +447,7 @@ def finish_setup(
                 user.id,
                 {
                     "provider": provider,
+                    "slack_oauth_install": bool(state.get("slack_oauth_install")),
                     "workspace_id": payload.workspace_id,
                     "name": payload.name.strip()
                     or info["name"]
@@ -420,6 +480,110 @@ async def _install_discord(
     config: ChatProviderConfig, app_id: str, url: str, replace: bool
 ) -> None:
     await install_discord(config, app_id, url, replace_callback=replace)
+
+
+class SlackTest(BaseModel):
+    channel_id: str = Field(default="", pattern=r"^([CG][A-Z0-9]{2,30})?$")
+    approval: bool = False
+
+
+@router.post("/slack/{connection_id}/test")
+def test_slack_delivery(
+    connection_id: UUID,
+    payload: SlackTest,
+    db: Session = Depends(get_db_session),
+    user: models.User = Depends(manager),
+) -> dict[str, str]:
+    """Send a diagnostic message or queue a real decision with no waiting tool."""
+    from preloop.api.endpoints.chat import get_connection, provider_config
+    from preloop.models.crud import crud_approval_request, crud_approval_workflow
+    from preloop.services.slack_approvals import slack_post
+
+    connection = get_connection(db, connection_id, user)
+    if not connection.enabled or connection.provider != "slack":
+        raise HTTPException(409, "Connect Slack before testing")
+    identity = crud_chat.identity(db, connection.id, user_id=user.id)
+    if not payload.channel_id and not identity:
+        raise HTTPException(
+            422, "Link your account for a DM or enter a Slack channel ID"
+        )
+    if not payload.approval:
+
+        async def send() -> None:
+            config = provider_config(connection)
+            channel = payload.channel_id
+            if not channel:
+                dm = await slack_post(
+                    config, "conversations.open", users=identity.external_user_id
+                )
+                channel = dm["channel"]["id"]
+            await slack_post(
+                config,
+                "chat.postMessage",
+                channel=channel,
+                text="Slack is connected to Preloop.",
+            )
+
+        try:
+            from_thread.run(send)
+        except ChatProviderError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise HTTPException(422, "Could not reach Slack. Try again.") from exc
+        return {"message": "Test message sent."}
+    workflow = crud_approval_workflow.get_default(db, str(user.account_id))
+    if not workflow:
+        raise HTTPException(
+            409, "Set a default human approval workflow to test its approvers"
+        )
+    from preloop.services.external_approval import uses_external_link
+
+    if uses_external_link(workflow):
+        raise HTTPException(
+            409, "A native default approval workflow is required for a button test"
+        )
+    from preloop.api.auth.approval_credentials import requester_fields
+
+    request = crud_approval_request.create(
+        db,
+        commit=False,
+        obj_in={
+            "account_id": user.account_id,
+            "approval_workflow_id": workflow.id,
+            "managed_agent_name": "Setup test",
+            "tool_name": "send_refund",
+            "tool_args": {"refund_amount_usd": 125},
+            **requester_fields(user),
+            "rule_context": {
+                "rule_name": "Review refunds above 100 USD. This sample will not issue a refund.",
+                "expression": "args.refund_amount_usd > 100",
+                "referenced_args": ["refund_amount_usd"],
+            },
+            "expires_at": datetime.utcnow() + timedelta(minutes=10),
+        },
+    )
+    if not payload.channel_id and (
+        not has_permission(user, "decide_approvals", db)
+        or not crud_chat.eligible_approver(db, user, request.id)
+    ):
+        # The sample is still uncommitted. Closing the request session discards it.
+        raise HTTPException(
+            422,
+            "Your account is not an eligible approver of the default workflow. "
+            "Enter a Slack channel ID to test delivery to its approvers.",
+        )
+    crud_chat.receive(
+        db,
+        connection=connection,
+        event_id=f"slack-test:{request.id}",
+        external_user_id=identity.external_user_id if identity else "",
+        payload={
+            "slack_approval": str(request.id),
+            "channel_id": payload.channel_id,
+            **({} if payload.channel_id else {"actor_id": str(user.id)}),
+        },
+    )
+    return {"message": "Test approval queued for the chat worker."}
 
 
 @router.post("/slack/oauth")
@@ -462,7 +626,7 @@ def slack_oauth(
         + urlencode(
             {
                 "client_id": os.environ["CHAT_SLACK_CLIENT_ID"],
-                "scope": "chat:write,im:write,im:history,app_mentions:read",
+                "scope": ",".join(SLACK_BOT_SCOPES),
                 "state": state,
                 "redirect_uri": os.environ["CHAT_SLACK_REDIRECT_URI"],
             }
@@ -495,6 +659,7 @@ def slack_callback(
     try:
         data = from_thread.run(_exchange_slack, code)
         values: dict[str, Any] = {
+            "slack_oauth_install": True,
             "bot_token": data["access_token"],
             "verification_secret": os.environ["CHAT_SLACK_SIGNING_SECRET"],
         }

@@ -263,6 +263,8 @@ var openCodeDefaultEndpointByProvider = map[string]string{
 }
 
 type managedEnrollmentOptions struct {
+	RemoveApprovals        bool
+	Level                  string
 	AcceptClaudePolicyLoss bool
 	NoCredentialImport     bool
 	Client                 *api.Client
@@ -403,6 +405,7 @@ type aiModelResponse struct {
 	ReadOnly                  bool                   `json:"read_only"`
 	ID                        string                 `json:"id"`
 	Name                      string                 `json:"name"`
+	Description               string                 `json:"description"`
 	ProviderName              string                 `json:"provider_name"`
 	ModelIdentifier           string                 `json:"model_identifier"`
 	ModelKind                 string                 `json:"model_kind"`
@@ -1242,7 +1245,9 @@ func resolveManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstream, 
 	return resolveManagedGatewayUpstreamWithHints(agent, managedGatewayResolutionHints{})
 }
 
-func resolveManagedGatewayUpstreamWithHints(
+var resolveManagedGatewayUpstreamWithHints = readManagedGatewayUpstream
+
+func readManagedGatewayUpstream(
 	agent AgentConfig,
 	hints managedGatewayResolutionHints,
 ) (*managedGatewayUpstream, error) {
@@ -3534,6 +3539,9 @@ func buildOpenClawManagedMCPEnrollmentPlan(
 	baseURL string,
 	token string,
 ) (managedMCPEnrollmentPlan, error) {
+	return buildOpenClawPlan(agent, baseURL, token, true)
+}
+func buildOpenClawPlan(agent AgentConfig, baseURL, token string, control bool) (managedMCPEnrollmentPlan, error) {
 	parsed, err := parseOpenClawConfig(agent.ConfigPath)
 	if err != nil {
 		return managedMCPEnrollmentPlan{}, fmt.Errorf(
@@ -3552,12 +3560,16 @@ func buildOpenClawManagedMCPEnrollmentPlan(
 	mcp["servers"] = map[string]interface{}{
 		"preloop": openClawManagedMCPAdapter{}.BuildManagedServer(baseURL, token),
 	}
-	applyAgentControlConfigToDocument(
-		agent,
-		managedDoc,
-		buildManagedAgentControlConfig(agent, baseURL, token, nil, nil, nil),
-	)
+	controlURL := ""
+	if control {
+		controlURL = managedAgentControlWebSocketURL(baseURL)
+		applyAgentControlConfigToDocument(
+			agent,
+			managedDoc,
+			buildManagedAgentControlConfig(agent, baseURL, token, nil, nil, nil),
+		)
 
+	}
 	managedModelRef := ""
 	providerModels, gatewayURL, gatewayAPI, providerNotes := selectOpenClawManagedProviderModels(parsed, baseURL)
 	notes := append([]string{}, parsed.Notes...)
@@ -3618,7 +3630,7 @@ func buildOpenClawManagedMCPEnrollmentPlan(
 		ManagedServerName:   "preloop",
 		ManagedServerURL:    managedServerURL,
 		MCPRoutes:           inventoryRoutesForDocument(managedDoc),
-		ManagedControlWSURL: managedAgentControlWebSocketURL(baseURL),
+		ManagedControlWSURL: controlURL,
 		ManagedModelAlias:   managedModelAlias,
 		ManagedProviderName: openClawManagedProviderID,
 		Notes:               notes,
@@ -3750,6 +3762,7 @@ func applyManagedAgentControlConfig(
 		// The plugin reads preloop.control from OpenCode's user config
 		// (opencode.json), not from the legacy config.json that carries the
 		// MCP entry, so the block goes there.
+		control["remote_control_enabled"] = true
 		if err := writeOpenCodePreloopControl(control); err != nil {
 			return plan, err
 		}
@@ -5533,6 +5546,9 @@ func syncSingleOpenClawAIModel(
 		return target, notes, nil
 	}
 
+	if managedAgent != nil {
+		metaData["onboarding_model_owner"] = managedAgent.ID
+	}
 	create := aiModelCreateRequest{
 		Name:            fmt.Sprintf("OpenClaw %s", managedModelAlias),
 		Description:     "Imported from OpenClaw managed onboarding",
@@ -5996,6 +6012,9 @@ func syncManagedGatewayAIModel(
 		return target, notes, nil
 	}
 
+	if managedAgent != nil {
+		metaData["onboarding_model_owner"] = managedAgent.ID
+	}
 	create := aiModelCreateRequest{
 		Name:            fmt.Sprintf("%s %s", resolveAgentDisplayName(agent), upstream.ManagedModelAlias),
 		Description:     fmt.Sprintf("Imported from %s managed onboarding", resolveAgentDisplayName(agent)),
@@ -6882,7 +6901,7 @@ func allowsSynthesizedEmptyConfig(agent AgentConfig) bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(agent.Name)) {
-	case "opencode", "openclaw", "copilot cli", "devin", "cursor", "claude code":
+	case "opencode", "openclaw", "copilot cli", "devin", "cursor", "claude code", "codex cli", "gemini cli", "vscode / copilot":
 		return true
 	case "hermes":
 		return true

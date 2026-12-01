@@ -22,6 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   durations as `1m 42s` and who decided an approval and after how long.
   Rule pills read "1 rule: deny" or the rule's own description; the
   approvals summary says "1 of 1 decisions by a person approved".
+- Adding an MCP server no longer opens a second "Starter Policy Suggestion"
+  dialog with a raw YAML diff. The add dialog itself shows "Suggested rules
+  for <server>": each rule as a plain-words sentence with a checkbox, what is
+  not covered, and example calls with their outcome. Catalog servers offer
+  their curated starter rules (now after the server is added, not as
+  checkboxes before); other servers get model-proposed rules, unticked, only
+  when every rule passes the reference, type and example-call checks within
+  a few seconds. A text box revises the set in plain words, one action saves
+  the ticked rules, and the exact rules and YAML are folded away. The same
+  block opens later from a server's **Suggest rules** action. New endpoints:
+  `POST /api/v1/mcp-servers/{id}/rule-suggestions` and
+  `POST /api/v1/mcp-servers/{id}/rule-suggestions/save`.
+- A rule on a numeric argument outside the catalog now reads "when amount is
+  over 5000" instead of repeating the raw condition.
 
 - The flow summary's windowed `runs` count no longer includes executions a
   pre-check skipped; they are counted in `skipped_count`.

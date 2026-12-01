@@ -13,7 +13,12 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 import './capability-extension';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
-import { savePendingStarterRules } from '../utils/pending-starter-rules';
+import { rememberRuleSuggestions } from '../utils/pending-rule-suggestions';
+import './server-rule-suggestions';
+import type {
+  SuggestionsDoneDetail,
+  SuggestionsLoadedDetail,
+} from './server-rule-suggestions';
 
 /**
  * The tool names agents will see for a prefix, as the server stores it: the
@@ -69,8 +74,11 @@ export class MCPServerForm extends LitElement {
   /** Well-known servers that can be added in one click. */
   @state() private _catalog: api.CatalogServer[] = [];
   @state() private _catalogEntry: api.CatalogServer | null = null;
-  /** Starter rules the user keeps ticked for the chosen catalog server. */
-  @state() private _starterRuleIds: string[] = [];
+  /**
+   * The server just added: the dialog then offers its suggested rules
+   * before it closes.
+   */
+  @state() private _added: any = null;
 
   static styles = [
     consoleDialogStyles,
@@ -119,19 +127,9 @@ export class MCPServerForm extends LitElement {
       .catalog-note a {
         color: var(--console-link-color, var(--sl-color-primary-600));
       }
-      .starter-rules {
-        border: none;
-        padding: 0;
+      .added {
+        font-size: var(--console-text-body, 14px);
         margin: 0 0 1rem;
-      }
-      .starter-rules legend {
-        font-size: var(--sl-input-label-font-size-medium);
-        margin-bottom: 0.5rem;
-        padding: 0;
-      }
-      .starter-rules sl-checkbox {
-        display: block;
-        margin-bottom: 0.25rem;
       }
       .prefix-preview code {
         font-family: var(--sl-font-mono);
@@ -183,6 +181,7 @@ export class MCPServerForm extends LitElement {
   }
 
   render() {
+    if (this._added) return this._renderSuggestionsStep();
     return html`
       <sl-dialog
         label="${this.server ? 'Edit' : 'Add'} MCP Server"
@@ -192,11 +191,11 @@ export class MCPServerForm extends LitElement {
         ${this._renderCatalog()}
         ${
           this._catalogEntry && !this.server
-            ? html`${this._renderCatalogConnect()} ${this._renderStarterRules()}
+            ? html`${this._renderCatalogConnect()}
                 <sl-details class="advanced" summary="Advanced">
                   ${this._renderFields()}
                 </sl-details>`
-            : html`${this._renderFields()} ${this._renderStarterRules()}`
+            : html`${this._renderFields()}`
         }
         ${
           this.errorMessage
@@ -444,9 +443,6 @@ export class MCPServerForm extends LitElement {
     this.transport = entry.transport;
     this.authType = entry.auth_type;
     this.toolPrefix = entry.suggested_prefix || '';
-    this._starterRuleIds = entry.starter_rules
-      .filter((rule) => rule.default)
-      .map((rule) => rule.id);
     this.errorMessage = '';
   }
 
@@ -479,33 +475,59 @@ export class MCPServerForm extends LitElement {
       Changing it later renames the tools agents see.`;
   }
 
-  /** Starter rules of the chosen catalog server, as checkboxes. */
-  private _renderStarterRules() {
-    const entry = this._catalogEntry;
-    if (this.server || !entry || entry.starter_rules.length === 0) return '';
+  /**
+   * After the server is added: its suggested rules, in the same dialog.
+   * With no tools yet, or nothing to suggest, the dialog closes as before.
+   */
+  private _renderSuggestionsStep() {
+    const server = this._added;
     return html`
-      <fieldset class="starter-rules" data-testid="starter-rules">
-        <legend>Rules to start with</legend>
-        ${entry.starter_rules.map(
-          (rule) =>
-            html`<sl-checkbox
-              value=${rule.id}
-              ?checked=${this._starterRuleIds.includes(rule.id)}
-              @sl-change=${(e: any) => {
-                const on = e.target.checked;
-                this._starterRuleIds = on
-                  ? [...new Set([...this._starterRuleIds, rule.id])]
-                  : this._starterRuleIds.filter((id) => id !== rule.id);
-              }}
-              >${rule.label}</sl-checkbox
-            >`
-        )}
-        <div class="help-text">
-          Approvals go to your default approval workflow. You can change any
-          rule later on the Tools page.
-        </div>
-      </fieldset>
+      <sl-dialog
+        label="Add MCP Server"
+        ?open=${this.opened}
+        @sl-request-close=${(e: CustomEvent) => {
+          // Closing here is "not now": the server is added either way.
+          if (e.target === e.currentTarget) this._finishAdd([], null);
+        }}
+      >
+        <p class="added" data-testid="server-added-note">
+          ${server.name} was added.
+        </p>
+        <server-rule-suggestions
+          server-id=${server.id}
+          server-name=${server.name}
+          skip-label="Not now"
+          @suggestions-loaded=${(e: CustomEvent<SuggestionsLoadedDetail>) => {
+            if (!e.detail.offered) {
+              this._finishAdd([], e.detail.hasTools ? e.detail.message : null);
+            }
+          }}
+          @suggestions-done=${(e: CustomEvent<SuggestionsDoneDetail>) =>
+            this._finishAdd(e.detail.results, null)}
+        ></server-rule-suggestions>
+      </sl-dialog>
     `;
+  }
+
+  /** Tell the page the server was added (and what was saved), then close. */
+  private _finishAdd(
+    savedRules: api.SavedSuggestedRule[],
+    suggestionNote: string | null
+  ) {
+    const server = this._added;
+    if (!server) return;
+    this._added = null;
+    this.dispatchEvent(
+      new CustomEvent('server-added', {
+        detail: {
+          server,
+          catalogId: this._catalogEntry?.id || null,
+          savedRules,
+          suggestionNote,
+        },
+      })
+    );
+    this.closeModal(true);
   }
 
   async handleSave(connect = false) {
@@ -603,42 +625,17 @@ export class MCPServerForm extends LitElement {
         );
       } else {
         const newServer = await this._api.createMCPServer(serverData);
-        const starterRuleIds = this._catalogEntry ? this._starterRuleIds : [];
         // For new OAuth servers, redirect immediately (keep modal open). The
-        // tools are known only after sign-in, so ticked rules wait for it.
+        // tools are known only after sign-in, so the suggested rules are
+        // offered when the Tools page sees the server connected.
         if (this.authType === 'oauth') {
-          if (this._catalogEntry) {
-            savePendingStarterRules(newServer.id, starterRuleIds);
-          }
+          rememberRuleSuggestions(newServer.id);
           this._startOAuthFlow(newServer.id);
           return;
         }
-        let starterRules: api.StarterRuleResult[] | null = null;
-        let starterError: string | null = null;
-        if (starterRuleIds.length) {
-          try {
-            starterRules = await this._api.applyStarterRules(
-              newServer.id,
-              starterRuleIds
-            );
-          } catch (error: any) {
-            // The server is added; keep the ticked rules so the Tools page
-            // can say what failed and try them again.
-            savePendingStarterRules(newServer.id, starterRuleIds);
-            starterError =
-              error?.message || 'The starter rules could not be saved.';
-          }
-        }
-        this.dispatchEvent(
-          new CustomEvent('server-added', {
-            detail: {
-              server: newServer,
-              catalogId: this._catalogEntry?.id || null,
-              starterRules,
-              starterError,
-            },
-          })
-        );
+        // Offer the suggested rules in this dialog; it closes after.
+        this._added = newServer;
+        return;
       }
       this.closeModal(true);
     } catch (error: any) {

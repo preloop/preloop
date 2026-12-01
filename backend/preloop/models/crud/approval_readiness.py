@@ -162,6 +162,7 @@ def chat_destinations(
                 models.ChatConnection.account_id == account_id,
                 models.ChatIdentity.account_id == account_id,
                 models.ChatIdentity.user_id.in_(user_ids),
+                models.ChatIdentity.approval_notifications.is_(True),
                 models.ChatConnection.enabled.is_(True),
             )
         ).unique()

@@ -1457,6 +1457,28 @@ export class FlowView extends LitElement {
             }
           </sl-card>
 
+          ${
+            this.flow.recent_commit_trigger_skips?.length
+              ? html`<sl-card>
+                  <div slot="header">Skipped triggers</div>
+                  <ul>
+                    ${this.flow.recent_commit_trigger_skips.map(
+                      (skip) => html`
+                        <li title=${formatLocalDateTime(skip.timestamp)}>
+                          A run already exists for commit
+                          <code>${skip.commit_sha.slice(0, 8)}</code>.
+                          <a
+                            href=${`/console/flows/executions/${encodeURIComponent(skip.existing_execution_id)}`}
+                            >Open existing run</a
+                          >
+                        </li>
+                      `
+                    )}
+                  </ul>
+                </sl-card>`
+              : nothing
+          }
+
           <!-- #1692: the definition follows the runs. -->
           <!-- Flow Info Card -->
           <sl-card data-flow-details>

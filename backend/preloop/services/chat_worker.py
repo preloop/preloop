@@ -59,6 +59,87 @@ def defer_stored_response(db: Session, row: models.ChatWork) -> None:
         logger.warning("Stored chat response %s exhausted revalidation retries", row.id)
 
 
+def _watch_approval(db: Session, row: models.ChatWork, **values: Any) -> None:
+    """Check a delivered private message again until its request is terminal."""
+    crud_chat.transition(
+        db,
+        row,
+        "pending",
+        attempts=0,
+        lease_until=None,
+        next_attempt_at=datetime.utcnow() + timedelta(seconds=10),
+        **values,
+    )
+
+
+async def _personal_approval_due(
+    db: Session, connection: models.ChatConnection, row: models.ChatWork, app: Any
+) -> bool:
+    """Recheck delivery consent and reconcile an existing provider message."""
+    from preloop.models.crud import crud_approval_request, crud_account_halt
+    from preloop.services.chat_providers import edit_private_reply
+
+    request_id = UUID(
+        row.payload.get("slack_approval") or row.payload["approval_request_id"]
+    )
+    user = crud_chat.principal(db, connection, row.external_user_id)
+    identity = crud_chat.identity(
+        db, connection.id, external_user_id=row.external_user_id
+    )
+    if (
+        user is None
+        or str(user.id) != row.payload["actor_id"]
+        or not identity
+        or (not row.provider_message_id and not identity.approval_notifications)
+        or not has_permission(user, "decide_approvals", db)
+    ):
+        crud_chat.transition(db, row, "cancelled")
+        return False
+    broker = ChatBroker(db, connection, row.external_user_id, app)
+    broker.authorize_resource("approval_request", str(request_id), "view_approvals")
+    request = crud_approval_request.get(
+        db, id=request_id, account_id=str(connection.account_id)
+    )
+    if not request:
+        crud_chat.transition(db, row, "cancelled")
+        return False
+    status = request.status
+    if (
+        status == "pending"
+        and request.expires_at
+        and request.expires_at <= datetime.utcnow()
+        and not crud_account_halt.approval_frozen(
+            db, request.account_id, request.expires_at
+        )
+    ):
+        status = "expired"
+    if not row.provider_message_id:
+        voted = any(
+            str(vote.get("user_id")) == str(user.id) for vote in request.responses or []
+        )
+        if (
+            status != "pending"
+            or voted
+            or not crud_chat.eligible_approver(db, user, request_id)
+        ):
+            crud_chat.transition(db, row, "cancelled")
+            return False
+        return True
+    if connection.provider == "slack":
+        return True
+    if status == "pending":
+        _watch_approval(db, row)
+    else:
+        await edit_private_reply(
+            provider_config(connection),
+            row.payload["delivery_address"],
+            row.provider_message_id,
+            f"Preloop approval {request_id}: {status}.",
+        )
+        crud_chat.transition(db, row, "delivered", last_error=None)
+    return False
+
+
 async def process_one(db: Session, app: Any) -> bool:
     """Claim one durable item; uncertain writes require operator inspection."""
     row = crud_chat.claim(db)
@@ -87,6 +168,20 @@ async def process_one(db: Session, app: Any) -> bool:
         return True
     text = str(row.payload.get("text", ""))
     try:
+        if row.payload.get("personal_approval") and (
+            row.provider_message_id or connection.provider == "slack"
+        ):
+            if not await _personal_approval_due(db, connection, row, app):
+                return True
+        if connection.provider == "slack":
+            from preloop.services.slack_approvals import deliver_approval, decide
+
+            if row.payload.get("slack_approval"):
+                await deliver_approval(db, connection, config, row, app)
+                return True
+            if row.payload.get("slack_decision"):
+                await decide(db, connection, config, row, app)
+                return True
         if row.reply is None:
             if row.payload.get("link_digest") or text.startswith("/link "):
                 # Linking proof itself must stay private. Slack supports DM;
@@ -430,6 +525,11 @@ async def process_one(db: Session, app: Any) -> bool:
                 "conversation_id": row.payload.get("provider_conversation_id")
                 or stored.get("conversation_id", ""),
             }
+        address: dict[str, str] = {}
+        if row.payload.get("personal_approval"):
+            if not await _personal_approval_due(db, connection, row, app):
+                return True
+            delivery_state["receipt"] = address
         crud_chat.transition(db, row, "sending")
         async with httpx.AsyncClient(
             trust_env=False, verify=ssl.create_default_context()
@@ -447,6 +547,7 @@ async def process_one(db: Session, app: Any) -> bool:
                         "thread_id": row.payload.get("thread_id") or "",
                     }
                     if connection.provider == "slack"
+                    and not row.payload.get("private_account_answer")
                     and (
                         row.payload.get("flow_conversation")
                         or row.payload.get("flow_notice")
@@ -454,9 +555,17 @@ async def process_one(db: Session, app: Any) -> bool:
                     else {}
                 ),
             )
-        crud_chat.transition(
-            db, row, "delivered", provider_message_id=message_id, last_error=None
-        )
+        if row.payload.get("personal_approval"):
+            _watch_approval(
+                db,
+                row,
+                provider_message_id=message_id,
+                payload={**row.payload, "delivery_address": address},
+            )
+        else:
+            crud_chat.transition(
+                db, row, "delivered", provider_message_id=message_id, last_error=None
+            )
     except ChatReadDeferredError:
         return True
     except ChatProviderRetryError as exc:
@@ -464,8 +573,9 @@ async def process_one(db: Session, app: Any) -> bool:
             db,
             row,
             "failed" if row.attempts >= 3 else "pending",
+            lease_until=None,
             next_attempt_at=datetime.utcnow() + timedelta(seconds=exc.retry_after),
-            last_error="Teams delivery rate limited",
+            last_error=f"{connection.provider.title()} delivery rate limited",
         )
     except TeamsInstallRequiredError:
         crud_chat.transition(db, row, "failed", last_error=TEAMS_INSTALL_ERROR)
@@ -514,41 +624,86 @@ async def process_one(db: Session, app: Any) -> bool:
 
 
 def enqueue_approval_notifications(
-    account_id: UUID, request_id: UUID, user_ids: list[UUID]
+    account_id: UUID,
+    request_id: UUID,
+    user_ids: list[UUID],
+    *,
+    destination: dict[str, Any] | None = None,
+    include_workspace_approvers: bool = False,
+    push_delivered: bool = False,
 ) -> int:
     """Hook called by existing approval notification service after recipients resolve."""
     count = 0
     with get_session_factory()() as db:
-        for user_id in set(user_ids):
-            identities = crud_chat.identities.get_multi(
-                db, account_id=str(account_id), user_id=user_id, limit=100
+        workflow_dm_connection = None
+        if destination:
+            connection = crud_chat.connections.get(
+                db, UUID(destination["connection_id"]), account_id=str(account_id)
             )
-            for identity in identities:
-                connection = crud_chat.connections.get(
-                    db, identity.connection_id, account_id=str(account_id)
+            if connection and connection.enabled and connection.provider == "slack":
+                if channel := destination.get("channel_id"):
+                    crud_chat.receive(
+                        db,
+                        connection=connection,
+                        event_id=f"approval:{request_id}:channel",
+                        external_user_id="",
+                        payload={
+                            "slack_approval": str(request_id),
+                            "channel_id": channel,
+                        },
+                    )
+                    count += 1
+                if destination.get("dms"):
+                    workflow_dm_connection = connection.id
+        recipients = None if include_workspace_approvers else set(user_ids)
+        identities = crud_chat.approval_identities(db, account_id, recipients)
+        for identity, connection in identities:
+            workflow_dm = connection.id == workflow_dm_connection
+            if not workflow_dm and not identity.approval_notifications:
+                continue
+            user = crud_chat.principal(db, connection, identity.external_user_id)
+            if (
+                user is None
+                or user.id != identity.user_id
+                or not has_permission(user, "view_approvals", db)
+                or not has_permission(user, "decide_approvals", db)
+                or not crud_chat.eligible_approver(db, user, request_id)
+            ):
+                continue
+            due = datetime.utcnow()
+            if push_delivered and not workflow_dm:
+                from preloop.models.crud import notification_preferences
+                from preloop.services.approval_service import (
+                    APPROVAL_EMAIL_STAGGER_SECONDS,
                 )
-                if connection is None or not connection.enabled:
-                    continue
-                user = crud_chat.principal(db, connection, identity.external_user_id)
+
+                prefs = notification_preferences.get_by_user(db, user.id)
                 if (
-                    user is None
-                    or not has_permission(user, "view_approvals", db)
-                    or not has_permission(user, "decide_approvals", db)
-                    or not crud_chat.eligible_approver(db, user, request_id)
+                    prefs
+                    and prefs.stagger_email
+                    and prefs.enable_mobile_push
+                    and prefs.notify_when_needed
+                    and prefs.get_device_tokens()
                 ):
-                    continue
-                row = crud_chat.receive(
-                    db,
-                    connection=connection,
-                    event_id=f"approval:{request_id}:{user_id}",
-                    external_user_id=identity.external_user_id,
-                    payload={
-                        "approval_request_id": str(request_id),
-                        "actor_id": str(user_id),
-                    },
-                )
-                crud_chat.work.update(db, db_obj=row, obj_in={"user_id": user_id})
-                count += 1
+                    due += timedelta(seconds=APPROVAL_EMAIL_STAGGER_SECONDS)
+            crud_chat.receive(
+                db,
+                connection=connection,
+                event_id=f"approval:{request_id}:{user.id}",
+                external_user_id=identity.external_user_id,
+                user_id=user.id,
+                next_attempt_at=due,
+                payload={
+                    (
+                        "slack_approval"
+                        if connection.provider == "slack"
+                        else "approval_request_id"
+                    ): str(request_id),
+                    "actor_id": str(user.id),
+                    "personal_approval": not workflow_dm,
+                },
+            )
+            count += 1
     return count
 
 

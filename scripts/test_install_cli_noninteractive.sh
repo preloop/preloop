@@ -95,7 +95,7 @@ PRELOOP_URL='https://other.example.com' sh "$TEST_ROOT/run.sh" "$TEST_ROOT" < /d
 grep -Fxq "api_url: 'https://example.com:8443'" "$HOME/.preloop/config.yaml"
 # An explicit opt-in still reaches the mutating command without /dev/tty.
 : > "$PRELOOP_TEST_LOG"
-PRELOOP_CONFIRM=1 PRELOOP_URL=https://example.com:8443 sh "$TEST_ROOT/run.sh" "$TEST_ROOT" <&- > "$TEST_ROOT/output"
-grep -q '^agents onboard$' "$PRELOOP_TEST_LOG"
+PRELOOP_CONFIRM=1 PRELOOP_ONBOARD_AGENT='Claude Code' PRELOOP_URL=https://example.com:8443 sh "$TEST_ROOT/run.sh" "$TEST_ROOT" <&- > "$TEST_ROOT/output"
+grep -q '^agents onboard -- Claude Code$' "$PRELOOP_TEST_LOG"
 [ -f "$HOME/unexpected-mutation" ]
 echo 'PASS PRELOOP_CONFIRM explicitly enables unattended onboarding'

@@ -634,6 +634,16 @@ def test_native_schema_and_adapted_prompt_preserve_review_conventions() -> None:
     )
     assert "{{trigger_event.payload.pull_request.head.sha}}" in prompt
     assert "get_pull_request" not in prompt and "get_issue" not in prompt
+    for instruction in (
+        "`review_finding_dismissals`",
+        "Other PR comments cannot override",
+        "A tick set by the reviewer account never dismisses a finding.",
+        "exclude `DISMISSED` before counting active issues",
+        "### Dismissed by <login>",
+        "Never write a checked box on an open finding.",
+        "<!-- preloop-review:finding:<id> -->",
+    ):
+        assert instruction in prompt and instruction in preset
 
 
 def test_accepts_withheld_controller_termination_but_not_review_fields() -> None:

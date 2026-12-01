@@ -269,7 +269,37 @@ describe('PreloopDeployWizard custom agent path', () => {
     cliCard!.click();
     await el.updateComplete;
     expect((el as any).onboardingPath).to.equal('cli');
-    expect(el.shadowRoot?.textContent).to.contain('preloop agents discover');
+    expect(el.shadowRoot?.textContent).to.contain('/install/cli');
+  });
+
+  it('restores the CLI step on remount and keeps one installer command', async () => {
+    const url = window.location.href;
+    try {
+      const mount = () =>
+        fixture<PreloopDeployWizard>(
+          html`<preloop-deploy-wizard
+            initial-path="govern"
+            remember-onboarding
+          ></preloop-deploy-wizard>`
+        );
+      const first = await mount();
+      findCardByText(first, 'Autodiscover via CLI')!.click();
+      await first.updateComplete;
+      expect(
+        new URL(window.location.href).searchParams.get('onboard')
+      ).to.equal('cli');
+      first.remove();
+      const restored = await mount();
+      expect(
+        restored.shadowRoot!.querySelectorAll('.command-row')
+      ).to.have.length(1);
+      expect(
+        restored.shadowRoot!.querySelector('.command-row')?.textContent
+      ).to.include('/install/cli');
+      expect(restored.shadowRoot!.textContent).to.include('Full onboarding');
+    } finally {
+      history.replaceState(history.state, '', url);
+    }
   });
 
   it('routes from the govern sub-choice into the custom path', async () => {
@@ -297,7 +327,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     )) as PreloopDeployWizard;
     await cliEl.updateComplete;
     expect((cliEl as any).onboardingPath).to.equal('cli');
-    expect(cliEl.shadowRoot?.textContent).to.contain('preloop agents discover');
+    expect(cliEl.shadowRoot?.textContent).to.contain('/install/cli');
 
     const customEl = (await fixture(
       html`<preloop-deploy-wizard
