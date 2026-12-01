@@ -12,6 +12,32 @@ import pytest
 from preloop.services import runner_model_proxy as proxy
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
 
+# One simulated millisecond. Keepalive frames have to land inside the idle
+# window, or a quiet runner times out before the case can finish.
+TICK_SECONDS = 0.001
+FRAME_EVERY = 15
+
+
+def _stop_tick(after: float, before: float) -> int:
+    """Return a keepalive tick strictly after ``after`` and before ``before``.
+
+    The midpoint of that window is snapped onto the frame cadence so a
+    retuned deadline moves the stop with it instead of leaving a stale
+    millisecond constant.
+    """
+    earliest = int(after / TICK_SECONDS) + 1
+    latest = int(before / TICK_SECONDS) - 1
+    target = earliest + (latest - earliest) // 2
+    snapped = target - (target % FRAME_EVERY)
+    if snapped < earliest:
+        snapped += FRAME_EVERY
+    if snapped > latest:
+        raise AssertionError(
+            f"no keepalive tick between {after}s and {before}s "
+            f"(frame every {FRAME_EVERY} ticks)"
+        )
+    return snapped
+
 
 def model() -> SimpleNamespace:
     """Build a synthetic registered model."""
@@ -33,9 +59,17 @@ async def test_request_deadlines(monkeypatch: pytest.MonkeyPatch, outcome: str) 
     clock = SimpleNamespace(now=loop.time())
     monkeypatch.setattr(loop, "time", lambda: clock.now)
     monkeypatch.setattr(proxy, "time", SimpleNamespace(monotonic=loop.time))
-    monkeypatch.setattr(proxy.settings, "runner_model_idle_seconds", 0.04)
-    monkeypatch.setattr(proxy.settings, "runner_model_silent_seconds", 0.16)
-    monkeypatch.setattr(proxy.settings, "runner_model_total_seconds", 0.3)
+    idle = 0.04
+    silent = 0.16
+    total = 0.3
+    monkeypatch.setattr(proxy.settings, "runner_model_idle_seconds", idle)
+    monkeypatch.setattr(proxy.settings, "runner_model_silent_seconds", silent)
+    monkeypatch.setattr(proxy.settings, "runner_model_total_seconds", total)
+    assert FRAME_EVERY * TICK_SECONDS < idle
+    # success finishes after idle has passed and before silent; activity
+    # finishes after silent has passed and before total.
+    success_stop = _stop_tick(idle, silent)
+    activity_stop = _stop_tick(silent, total)
     socket = SimpleNamespace(send_json=AsyncMock())
     connection = proxy.RunnerModelConnection(socket, "account-1", "runner-1")
     monkeypatch.setattr(connection, "_authorized", lambda raw: True)
@@ -43,7 +77,7 @@ async def test_request_deadlines(monkeypatch: pytest.MonkeyPatch, outcome: str) 
         "operation": "start",
         "request_id": "one",
         "base_url": "http://localhost:11434/v1",
-        "timeouts": {"total_seconds": 0.09 if outcome == "total" else 0.3},
+        "timeouts": {"total_seconds": 0.09 if outcome == "total" else total},
     }
     message = SimpleNamespace(
         data=json.dumps(request).encode(), reply="inbox", respond=AsyncMock()
@@ -52,10 +86,11 @@ async def test_request_deadlines(monkeypatch: pytest.MonkeyPatch, outcome: str) 
     async def runner() -> None:
         while not socket.send_json.called:
             await asyncio.sleep(0)
-        for tick in range(1, 401):
-            clock.now += 0.001
+        horizon = int(total / TICK_SECONDS) + 100
+        for tick in range(1, horizon + 1):
+            clock.now += TICK_SECONDS
             await asyncio.sleep(0)
-            if outcome != "legacy" and tick % 15 == 0:
+            if outcome != "legacy" and tick % FRAME_EVERY == 0:
                 connection.response(
                     {
                         "request_id": "one",
@@ -63,8 +98,8 @@ async def test_request_deadlines(monkeypatch: pytest.MonkeyPatch, outcome: str) 
                         "model_activity": outcome == "activity",
                     }
                 )
-            if (outcome == "success" and tick == 90) or (
-                outcome == "activity" and tick == 210
+            if (outcome == "success" and tick == success_stop) or (
+                outcome == "activity" and tick == activity_stop
             ):
                 break
         connection.response({"request_id": "one", "data": "ok", "done": True})
