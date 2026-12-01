@@ -251,7 +251,7 @@ func TestRunnerDiscoveryMeasuredCost(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	_, content, err := sendInventoryReportWithContent(api.NewClientWithToken(server.URL, "measurement-token"), io.Discard, report, "measurement-salt", false, nil)
+	_, content, err := sendInventoryReportWithContent(api.NewClientWithToken(server.URL, "measurement-token"), io.Discard, report, "measurement-salt", false, nil, nil)
 	if err != nil || content.Failed {
 		t.Fatalf("measurement report failed: %v", err)
 	}

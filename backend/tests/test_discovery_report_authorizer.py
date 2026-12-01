@@ -13,13 +13,17 @@ from preloop.schemas.agent_discovery import DiscoveryReportRequest
 
 def test_no_envelope_report_is_authorized_before_candidate_write() -> None:
     """A legacy payload must not bypass the report identity extension."""
-    account = SimpleNamespace(id=uuid4())
+    account = SimpleNamespace(id=uuid4(), meta_data={})
     user = SimpleNamespace(id=uuid4(), account_id=account.id)
     payload = DiscoveryReportRequest(workstation_fingerprint="a" * 64)
     authorizer = MagicMock()
     authorizer.authorize_report.side_effect = HTTPException(403, "device mismatch")
     with (
         patch("preloop.api.endpoints.agent_discovery._require_report_access"),
+        patch(
+            "preloop.api.endpoints.agent_discovery.crud_account.lock_for_update",
+            return_value=account,
+        ),
         patch("preloop.api.endpoints.agent_discovery.get_plugin_manager") as manager,
         patch(
             "preloop.api.endpoints.agent_discovery.crud_discovered_agent_candidate"
@@ -42,11 +46,15 @@ def test_bound_report_cannot_fall_back_when_authorizer_is_missing(
     context: dict,
 ) -> None:
     """Persisted restrictions remain fail closed even during plugin outages."""
-    account = SimpleNamespace(id=uuid4())
+    account = SimpleNamespace(id=uuid4(), meta_data={})
     user = SimpleNamespace(_auth_api_key=SimpleNamespace(context_data=context))
     db = MagicMock()
     with (
         patch("preloop.api.endpoints.agent_discovery._require_report_access"),
+        patch(
+            "preloop.api.endpoints.agent_discovery.crud_account.lock_for_update",
+            return_value=account,
+        ),
         patch("preloop.api.endpoints.agent_discovery.get_plugin_manager") as manager,
         patch(
             "preloop.api.endpoints.agent_discovery.crud_discovered_agent_candidate"
@@ -68,8 +76,13 @@ def test_bound_report_cannot_fall_back_when_authorizer_is_missing(
 def test_unbound_report_keeps_legacy_behavior_without_plugin() -> None:
     """The optional hook does not make unbound core reporting require EE."""
     db = MagicMock()
+    account = SimpleNamespace(id=uuid4(), meta_data={})
     with (
         patch("preloop.api.endpoints.agent_discovery._require_report_access"),
+        patch(
+            "preloop.api.endpoints.agent_discovery.crud_account.lock_for_update",
+            return_value=account,
+        ),
         patch("preloop.api.endpoints.agent_discovery.get_plugin_manager") as manager,
         patch(
             "preloop.api.endpoints.agent_discovery.crud_discovered_agent_candidate"
@@ -79,7 +92,7 @@ def test_unbound_report_keeps_legacy_behavior_without_plugin() -> None:
         candidates.record_report.return_value = []
         result = create_discovery_report(
             DiscoveryReportRequest(workstation_fingerprint="a" * 64),
-            SimpleNamespace(id=uuid4()),
+            account,
             SimpleNamespace(),
             db,
         )

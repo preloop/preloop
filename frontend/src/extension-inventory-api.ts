@@ -1,8 +1,39 @@
 import { fetchWithAuth, getUserProfile, onApiCachesInvalidated } from './api';
 import { REST_API_PREFIX } from './api-path';
 import { hasFleetPermission } from './device-fleet-api';
+import { hasPermission } from './permissions';
 
 export type ExtensionApprovalState = 'approved' | 'unapproved' | 'unknown';
+
+export interface ExtensionInventoryCollection {
+  collect_enabled: boolean;
+}
+
+const SETTINGS_PATH = `${REST_API_PREFIX}/account/extension-inventory/settings`;
+
+export async function getExtensionInventorySettings(): Promise<ExtensionInventoryCollection> {
+  const response = await fetchWithAuth(SETTINGS_PATH);
+  if (!response.ok) throw new Error('Could not load inventory settings.');
+  return response.json();
+}
+
+export async function updateExtensionInventorySettings(
+  enabled: boolean
+): Promise<ExtensionInventoryCollection> {
+  const response = await fetchWithAuth(SETTINGS_PATH, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ collect_enabled: enabled }),
+  });
+  if (!response.ok) throw new Error('Could not save inventory settings.');
+  return response.json();
+}
+
+export async function canManageExtensionInventorySettings(): Promise<boolean> {
+  const user = await getUserProfile();
+  return hasPermission(user.permissions, 'manage_account');
+}
+
 /** Per-device state once content pins are applied (#2321). */
 export type ExtensionEffectiveState =
   ExtensionApprovalState | 'content_changed' | 'content_unverified';

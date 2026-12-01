@@ -49,6 +49,7 @@ import '../../components/list-selection.ts';
 import '../../components/talk-button.ts';
 import '../../components/confirm-dialog.ts';
 import '../../components/discovered-agents-panel.ts';
+import '../../components/extension-inventory-settings';
 import '../../components/extension-inventory';
 import { totalTokensOf } from '../../components/token-figures';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
@@ -5129,7 +5130,12 @@ export class AgentsView extends LitElement {
                 this.extensionsOpen = false;
             }}
           >
-            ${this.extensionsMounted ? html`<extension-inventory></extension-inventory>` : nothing}
+            ${
+              this.extensionsMounted
+                ? html`<extension-inventory-settings></extension-inventory-settings>
+                    <extension-inventory></extension-inventory>`
+                : nothing
+            }
           </sl-dialog>
           <list-toolbar
             .search=${this.searchQuery}

@@ -14,26 +14,29 @@ without a token that could do anything else in the account.
 
 from __future__ import annotations
 
-import logging
 import hmac
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status, Header
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.auth.key_scopes import DISCOVERY_REPORT_SCOPE
 from preloop.api.common import get_account_for_user
-from preloop.services.fleet_findings import evaluate_fleet_findings
 from preloop.models import models
 from preloop.models.crud import (
-    crud_account_discovery_salt,
     crud_account,
+    crud_account_discovery_salt,
+    crud_audit_log,
+    crud_discovered_agent_candidate,
+    crud_discovered_extension,
+    crud_discovery_observation,
     crud_flow_runner,
     crud_user,
-    crud_discovery_observation,
-    crud_discovered_extension,
-    crud_discovered_agent_candidate,
 )
 from preloop.models.crud.discovered_agent_candidate import (
     CANDIDATE_RETENTION_DAYS,
@@ -41,6 +44,7 @@ from preloop.models.crud.discovered_agent_candidate import (
 )
 from preloop.models.crud.discovery_observation import ObservationConflictError
 from preloop.models.db.session import get_db_session
+from preloop.plugins.account_hooks import resolve_runner_policy
 from preloop.plugins.base import get_plugin_manager
 from preloop.schemas.agent_discovery import (
     DiscoveredAgentCandidateList,
@@ -49,14 +53,14 @@ from preloop.schemas.agent_discovery import (
     DiscoveryReportRequest,
     DiscoveryReportResponse,
     DiscoverySaltResponse,
+    ExtensionInventorySettings,
 )
+from preloop.services import extension_content
 from preloop.services.event_webhooks.emitters import emit_agent_discovered
+from preloop.services.fleet_findings import evaluate_fleet_findings
+from preloop.services.runner_service import hash_runner_token
 from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
-from sqlalchemy.orm import Session
-from pydantic import BaseModel, Field
-from preloop.plugins.account_hooks import resolve_runner_policy
-from preloop.services.runner_service import hash_runner_token
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +68,27 @@ router = APIRouter()
 runner_router = APIRouter()
 
 REPORT_PERMISSION = "report_discovery"
+INVENTORY_SETTINGS_KEY = "extension_inventory"
+INVENTORY_DISABLED = "extension_inventory_disabled"
+
+
+def inventory_collection_enabled(account: models.Account) -> bool:
+    """Read the account setting, with collection on for existing accounts."""
+    return (account.meta_data or {}).get(INVENTORY_SETTINGS_KEY) is not False
+
+
+def lock_inventory_collection(db: Session, account_id: UUID) -> models.Account:
+    """Serialize inventory writes with changes to the account switch."""
+    account = crud_account.lock_for_update(db, account_id=account_id)
+    if not inventory_collection_enabled(account):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": INVENTORY_DISABLED,
+                "message": "This account does not collect extension inventory.",
+            },
+        )
+    return account
 
 
 def _require_report_access(db: Session, current_user: Any) -> None:
@@ -114,13 +139,19 @@ def get_discovery_salt(
     """Return the account's discovery salt, issuing it on first use."""
     _require_report_access(db, current_user)
     salt = crud_account_discovery_salt.get_or_create(db, account_id=account.id)
-    return DiscoverySaltResponse(salt=salt, retention_days=CANDIDATE_RETENTION_DAYS)
+    return DiscoverySaltResponse(
+        salt=salt,
+        retention_days=CANDIDATE_RETENTION_DAYS,
+        inventory_enabled=inventory_collection_enabled(account),
+        extension_content_enabled=extension_content.is_enabled(account),
+    )
 
 
 @router.post(
     "/agents/discovery-reports",
     response_model=DiscoveryReportResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    responses={403: {"description": "Caller or account may not report inventory"}},
 )
 @require_permission(REPORT_PERMISSION)
 def create_discovery_report(
@@ -135,6 +166,7 @@ def create_discovery_report(
     known rows only get a fresh ``last_seen_at``.
     """
     _require_report_access(db, current_user)
+    account = lock_inventory_collection(db, account.id)
     return record_discovery_report(db, payload, account, current_user)
 
 
@@ -402,6 +434,7 @@ def get_runner_discovery_configuration(
     """Return automatic reporting controls using only the runner credential."""
     _, account, _ = context
     policy = _runner_discovery_policy(account)
+    policy.enabled = policy.enabled and inventory_collection_enabled(account)
     salt = (
         crud_account_discovery_salt.get_or_create(db, account_id=account.id)
         if policy.enabled
@@ -414,6 +447,7 @@ def get_runner_discovery_configuration(
     "/runners/{runner_id}/discovery-reports",
     response_model=DiscoveryReportResponse,
     status_code=202,
+    responses={403: {"description": "Runner or account may not report inventory"}},
 )
 def create_runner_discovery_report(
     payload: DiscoveryReportRequest,
@@ -425,6 +459,7 @@ def create_runner_discovery_report(
 ) -> DiscoveryReportResponse:
     """Accept the runner's device report with no enrollment or read authority."""
     runner, account, user = context
+    account = lock_inventory_collection(db, account.id)
     if not _runner_discovery_policy(account).enabled:
         raise HTTPException(status_code=403, detail="Automatic discovery disabled")
     if not crud_flow_runner.bind_discovery_fingerprint(
@@ -434,6 +469,63 @@ def create_runner_discovery_report(
             status_code=403, detail="Report must describe this runner's device"
         )
     return record_discovery_report(db, payload, account, user, source_ref=runner.id)
+
+
+@router.get("/account/extension-inventory/settings")
+@require_permission("view_agents")
+def get_extension_inventory_settings(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> ExtensionInventorySettings:
+    """Read the inventory switch alongside the reported fleet."""
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    return ExtensionInventorySettings(
+        collect_enabled=inventory_collection_enabled(account)
+    )
+
+
+@router.put(
+    "/account/extension-inventory/settings",
+    responses={403: {"description": "Caller may not manage account settings"}},
+)
+@require_permission("manage_account")
+def update_extension_inventory_settings(
+    payload: ExtensionInventorySettings,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> ExtensionInventorySettings:
+    """Change and audit collection policy, leaving stored inventory to expire."""
+    ensure_permission_in_oss(db, current_user, "manage_account")
+    account = crud_account.lock_for_update(db, account_id=account.id)
+    before = inventory_collection_enabled(account)
+    if before != payload.collect_enabled:
+        crud_account.save_metadata(
+            db,
+            account=account,
+            meta_data={
+                **(account.meta_data or {}),
+                INVENTORY_SETTINGS_KEY: payload.collect_enabled,
+            },
+        )
+        crud_audit_log.log_action(
+            db,
+            account_id=account.id,
+            user_id=current_user.id,
+            action="extension_inventory.settings_updated",
+            resource_type="account_settings",
+            resource_id=INVENTORY_SETTINGS_KEY,
+            status="success",
+            details={
+                "changed": {
+                    "collect_enabled": {"from": before, "to": payload.collect_enabled}
+                }
+            },
+            commit=False,
+        )
+        db.commit()
+    return payload
 
 
 @router.get("/account/runner-discovery", response_model=RunnerDiscoveryPolicy)

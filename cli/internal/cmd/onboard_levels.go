@@ -84,8 +84,11 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 	if r.sel.AgentControl && hasControl {
 		fmt.Fprintln(r.output, "  Also enable prompts from the console.")
 	}
-	if r.reportEnabled() {
-		fmt.Fprintln(r.output, "  "+extensionReportDisclosure().Short)
+	for _, d := range plan.Disclosures {
+		if d.ID == disclosureExtensionReport {
+			fmt.Fprintln(r.output, "  "+d.Short)
+			fmt.Fprintln(r.output, "  "+d.DocsURL)
+		}
 	}
 	if rs := r.runnerState(); rs == capabilityStateOn || rs == capabilityStateLocked {
 		fmt.Fprintln(r.output, "  Install the runner to run flows on this machine.")
@@ -103,7 +106,7 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		r.skippedLine(agent.Name, reason)
 	}
 	if r.interactive() {
-		fmt.Fprintln(r.output, "  e edit agents, level or extension report   ? explain")
+		fmt.Fprintln(r.output, "  e edit setup   ? explain")
 	}
 }
 

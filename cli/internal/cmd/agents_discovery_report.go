@@ -13,9 +13,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -47,9 +49,26 @@ var (
 var readMachineID = defaultReadMachineID
 
 type discoverySaltResponse struct {
-	Salt          string `json:"salt"`
-	Algorithm     string `json:"algorithm"`
-	RetentionDays int    `json:"retention_days"`
+	Salt                    string `json:"salt"`
+	Algorithm               string `json:"algorithm"`
+	RetentionDays           int    `json:"retention_days"`
+	InventoryEnabled        *bool  `json:"inventory_enabled"`
+	ExtensionContentEnabled *bool  `json:"extension_content_enabled"`
+}
+
+const inventoryDisabledNotice = "Your organisation has turned off the extension inventory. Nothing was sent."
+
+var errInventoryDisabled = errors.New(inventoryDisabledNotice)
+
+func inventoryDisabledByServer(err error) bool {
+	var apiErr *api.APIError
+	var response struct {
+		Detail struct {
+			Code string `json:"code"`
+		} `json:"detail"`
+	}
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden &&
+		json.Unmarshal([]byte(apiErr.Body), &response) == nil && response.Detail.Code == "extension_inventory_disabled"
 }
 
 type discoveryReportCandidate struct {
@@ -160,15 +179,34 @@ func buildDiscoveryReport(salt, machineID, home string, agents []AgentConfig) di
 	return report
 }
 
-func fetchDiscoverySalt(client *api.Client) (string, error) {
+func fetchDiscoverySettings(client *api.Client) (discoverySaltResponse, error) {
 	var resp discoverySaltResponse
 	if err := client.Get(discoverySaltPath, &resp); err != nil {
-		return "", fmt.Errorf("could not fetch the account discovery salt: %w", err)
+		return resp, fmt.Errorf("could not fetch the account discovery salt: %w", err)
 	}
-	if len(strings.TrimSpace(resp.Salt)) < 32 {
+	return resp, nil
+}
+
+func fetchDiscoverySalt(client *api.Client) (string, error) {
+	settings, err := fetchDiscoverySettings(client)
+	if err != nil {
+		return "", err
+	}
+	return settings.validatedSalt()
+}
+
+func (s discoverySaltResponse) saltForReporting() (string, error) {
+	if s.InventoryEnabled != nil && !*s.InventoryEnabled {
+		return "", errInventoryDisabled
+	}
+	return s.validatedSalt()
+}
+
+func (s discoverySaltResponse) validatedSalt() (string, error) {
+	if len(strings.TrimSpace(s.Salt)) < 32 {
 		return "", errors.New("server returned an unusable discovery salt")
 	}
-	return resp.Salt, nil
+	return s.Salt, nil
 }
 
 // discoveryReportSummary counts what one report carried.
@@ -183,40 +221,93 @@ type discoveryReportSummary struct {
 	ContentFailed bool
 }
 
-// sendDiscoveryReport fetches the salt and posts the report. Called only
-// after the user opted in, or from onboarding with the report row on.
-func sendDiscoveryReport(client *api.Client, agents []AgentConfig, w io.Writer, deviceRef string, projects ...string) error {
-	_, err := sendDiscoveryReportSummary(client, agents, w, deviceRef, projects...)
+// sendDiscoveryReport handles an explicit report from agents discover.
+func sendDiscoveryReport(client *api.Client, w io.Writer, deviceRef string, projects ...string) error {
+	prepared, err := prepareDiscoveryReport(client, deviceRef, false, projects...)
+	if err == nil {
+		_, err = prepared.send(client, w)
+	}
+	if errors.Is(err, errInventoryDisabled) {
+		fmt.Fprintln(w, inventoryDisabledNotice) //nolint:errcheck
+		return nil
+	}
 	return err
 }
 
-// sendDiscoveryReportSummary is sendDiscoveryReport that also says how much
-// was sent.
-func sendDiscoveryReportSummary(client *api.Client, agents []AgentConfig, w io.Writer, deviceRef string, projects ...string) (summary discoveryReportSummary, err error) {
+// preparedDiscoveryReport holds the same inventory that is shown at review
+// and uploaded after confirmation. Onboarding also previews eligible text
+// without consulting the server about any local hashes.
+type preparedDiscoveryReport struct {
+	report       discoveryReportRequest
+	salt         string
+	projects     []string
+	preview      *contentCapture
+	previewCount int
+}
+
+func prepareDiscoveryReport(client *api.Client, deviceRef string, review bool, projects ...string) (preparedDiscoveryReport, error) {
+	var prepared preparedDiscoveryReport
 	if client == nil {
-		return summary, errors.New("discovery reporting needs a Preloop login or token (PRELOOP_TOKEN); run 'preloop login' or pass --token")
+		return prepared, errors.New("discovery reporting needs a Preloop login or token (PRELOOP_TOKEN); run 'preloop login' or pass --token")
 	}
-	salt, err := fetchDiscoverySalt(client)
+	settings, err := fetchDiscoverySettings(client)
 	if err != nil {
-		return summary, err
+		return prepared, err
+	}
+	salt, err := settings.saltForReporting()
+	if err != nil {
+		return prepared, err
 	}
 	report, _, err := collectDiscoveryInventoryReport(salt, deviceRef, false, projects...)
 	if err != nil {
-		return summary, err
+		return prepared, err
 	}
-	summary.Agents = len(report.Candidates)
-	for _, candidate := range report.Candidates {
+	prepared = preparedDiscoveryReport{report: report, salt: salt, projects: projects}
+	if review {
+		// An empty preview prevents text uploads even if content collection
+		// becomes enabled between the review and the send.
+		prepared.preview = &contentCapture{}
+		pairs := reportedContentPairs(report)
+		disabled, _ := extensionContentDisabled()
+		if !disabled && len(pairs) > 0 && (settings.ExtensionContentEnabled == nil || *settings.ExtensionContentEnabled) {
+			if home, err := inventoryProbes.Home(); err == nil {
+				prepared.preview = captureReportedExtensionContent(report, salt, home, projects, pairs, false)
+				if prepared.preview.err == nil {
+					items, _ := prepared.preview.itemsForUpload(pairs)
+					for _, item := range items {
+						if item.hasText() {
+							prepared.previewCount++
+						}
+					}
+				}
+			}
+		}
+	}
+	return prepared, nil
+}
+
+func (p preparedDiscoveryReport) summary() discoveryReportSummary {
+	summary := discoveryReportSummary{Agents: len(p.report.Candidates)}
+	for _, candidate := range p.report.Candidates {
 		if candidate.Extensions != nil {
 			summary.Extensions += len(*candidate.Extensions)
 		}
 	}
-	resp, content, err := sendInventoryReportWithContent(client, w, report, salt, false, projects)
+	return summary
+}
+
+func (p preparedDiscoveryReport) send(client *api.Client, w io.Writer) (discoveryReportSummary, error) {
+	summary := p.summary()
+	resp, content, err := sendInventoryReportWithContent(client, w, p.report, p.salt, false, p.projects, p.preview)
 	if err != nil {
+		if inventoryDisabledByServer(err) {
+			return summary, errInventoryDisabled
+		}
 		return summary, fmt.Errorf("failed to send discovery report: %w", err)
 	}
 	summary.Extensions -= resp.MCPServersOmitted
 	disclosure := "inventory metadata, extension identifiers, descriptions and hashes"
-	deps, _ := discoveryInventoryProbes(projects)
+	deps, _ := discoveryInventoryProbes(p.projects)
 	if resp.DetailsOmitted || deps.NoExtensionDetails {
 		disclosure = "inventory metadata, extension identifiers and hashes"
 	}
@@ -252,9 +343,7 @@ func discoveryLinkFields(client *api.Client, agent AgentConfig) map[string]strin
 		return nil
 	}
 	discoveryLinkOnce.Do(func() {
-		if salt, err := fetchDiscoverySalt(client); err == nil {
-			discoveryLinkSalt = salt
-		}
+		discoveryLinkSalt, _ = fetchDiscoverySalt(client)
 	})
 	if discoveryLinkSalt == "" {
 		return nil

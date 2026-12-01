@@ -4,9 +4,14 @@ Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this pa
 
 Run the installer on the machine where your agents run. After sign-in, choose how much to set up.
 
-1. **Full onboarding** (default) connects tools, imports eligible existing remote MCP servers, routes supported models for budgets, enables supported live console control, and reports extensions. Fresh approval gates start off. Use the review editor to enable them. Cursor gets usage hooks. The optional runner question defaults to No.
+1. **Full onboarding** (default) connects tools, imports eligible existing remote MCP servers, routes supported models for budgets, and enables supported live console control. Fresh approval gates start off. Use the review editor to enable them. Cursor gets usage hooks. The optional runner question defaults to No.
 2. **Tools and approval hooks** (`--level native`) connects MCP tools and checks built-in actions such as shell commands and file edits.
 3. **MCP tools only** (`--level tools`) adds the Preloop MCP server. Configure its tools and rules in **Console → Tools**.
+
+Every level reports the agents and extensions found on the machine by default.
+The review shows the counts before setup. Skip with `--no-report-extensions`,
+or turn collection off for the account in **Console → Agents → Extensions**.
+See [agent discovery reporting](agent-discovery-reporting.md).
 
 For MCP access without installing Preloop, open **Tools → Connect an agent** in the console, choose your agent, create a tool-scoped key and run its command.
 

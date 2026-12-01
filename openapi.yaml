@@ -2641,6 +2641,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DiscoveryReportResponse'
+        '403':
+          description: Caller or account may not report inventory
         '422':
           description: Validation Error
           content:
@@ -2649,8 +2651,6 @@ paths:
                 $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
       security:
@@ -2743,6 +2743,64 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/extension-inventory/settings:
+    get:
+      tags:
+      - Agent discovery
+      summary: Get Extension Inventory Settings
+      description: Read the inventory switch alongside the reported fleet.
+      operationId: get_extension_inventory_settings_api_v1_account_extension_inventory_settings_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExtensionInventorySettings'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Agent discovery
+      summary: Update Extension Inventory Settings
+      description: Change and audit collection policy, leaving stored inventory to
+        expire.
+      operationId: update_extension_inventory_settings_api_v1_account_extension_inventory_settings_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExtensionInventorySettings'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExtensionInventorySettings'
+        '403':
+          description: Caller may not manage account settings
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/account/runner-discovery:
     get:
@@ -3472,6 +3530,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ContentUploadResponse'
+        '403':
+          description: Caller or account may not report inventory
         '409':
           description: 'extension_content_disabled: the account opted out'
         '413':
@@ -3484,8 +3544,6 @@ paths:
                 $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
       security:
@@ -3689,6 +3747,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DiscoveryReportResponse'
+        '403':
+          description: Runner or account may not report inventory
         '422':
           description: Validation Error
           content:
@@ -3697,8 +3757,6 @@ paths:
                 $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
       security:
@@ -44388,12 +44446,20 @@ components:
         retention_days:
           type: integer
           title: Retention Days
+        inventory_enabled:
+          type: boolean
+          title: Inventory Enabled
+          default: true
+        extension_content_enabled:
+          type: boolean
+          title: Extension Content Enabled
+          default: true
       type: object
       required:
       - salt
       - retention_days
       title: DiscoverySaltResponse
-      description: The per-account salt the CLI keys its hashes with.
+      description: The per-account hash salt and current inventory collection settings.
     DraftRule:
       properties:
         tool:
@@ -46619,6 +46685,16 @@ components:
       - commands
       title: ExtensionHookMatcher
       description: One matcher and the commands bound to it.
+    ExtensionInventorySettings:
+      properties:
+        collect_enabled:
+          type: boolean
+          title: Collect Enabled
+      type: object
+      required:
+      - collect_enabled
+      title: ExtensionInventorySettings
+      description: Whether the account collects workstation inventory.
     ExtensionMetadata:
       properties:
         kind:

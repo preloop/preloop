@@ -25,8 +25,7 @@ Preloop setup on this machine
   ! Claude Code: Approval readiness could not be checked. Review Tools &
     governance in https://preloop.example.com/console/agents.
 
-  Options: Agent Control off, approval hooks on, extension report off, runner
-  off
+  Options: Agent Control off, approval hooks on, runner off
   e edit   ? explain   n cancel
 Set up 1 agent? [Y/n/e]:
 

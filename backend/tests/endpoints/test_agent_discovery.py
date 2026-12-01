@@ -14,16 +14,21 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from starlette.requests import Request
 from fastapi import HTTPException
-
+from fastapi.testclient import TestClient
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.auth.key_scopes import (
     api_key_allowed_on_channel,
     enforce_api_key_route_scope,
     is_device_scoped_api_key,
 )
-from preloop.models.crud import crud_api_key, crud_discovered_agent_candidate, crud_user
+from preloop.models import models
+from preloop.models.crud import (
+    crud_api_key,
+    crud_audit_log,
+    crud_discovered_agent_candidate,
+    crud_user,
+)
 from preloop.models.crud.discovered_agent_candidate import (
     CONSOLE_LIST_LIMIT,
     ReportedCandidate,
@@ -35,6 +40,7 @@ from preloop.models.models.webhook_endpoint import (
     WebhookDelivery,
     WebhookEndpoint,
 )
+from preloop.plugins import account_hooks
 from preloop.services.event_webhooks.events import (
     EVENT_AGENT_DISCOVERED,
     EVENT_TYPES_V1,
@@ -42,10 +48,13 @@ from preloop.services.event_webhooks.events import (
 )
 from preloop.services.event_webhooks.signing import generate_secret, secret_hint
 from preloop.utils.encryption import encrypt_value
+from sqlalchemy.orm import Session
+from starlette.requests import Request
 
 REPORTS = "/api/v1/agents/discovery-reports"
 SALT = "/api/v1/agents/discovery-salt"
 CANDIDATES = "/api/v1/agents/discovery-candidates"
+INVENTORY_SETTINGS = "/api/v1/account/extension-inventory/settings"
 
 
 def _hmac(salt: str, value: str) -> str:
@@ -109,6 +118,80 @@ def test_salt_is_issued_once_and_stable(client):
     assert body["algorithm"] == "hmac-sha256"
     assert body["retention_days"] == 90
     assert client.get(SALT).json()["salt"] == body["salt"]
+
+
+def test_inventory_switch_blocks_old_collectors_and_keeps_history(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Existing accounts collect by default and opt-out is audited once."""
+    assert client.get(INVENTORY_SETTINGS).json() == {"collect_enabled": True}
+    assert client.get(SALT).json()["inventory_enabled"] is True
+    previous = _report("b" * 64, _candidate())
+    assert client.post(REPORTS, json=previous).status_code == 202
+    observed = client.get(CANDIDATES).json()
+
+    for _ in range(2):
+        response = client.put(INVENTORY_SETTINGS, json={"collect_enabled": False})
+        assert response.status_code == 200
+        assert response.json() == {"collect_enabled": False}
+    assert client.get(SALT).json()["inventory_enabled"] is False
+    denied = client.post(REPORTS, json=previous)
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "extension_inventory_disabled"
+    content = "/api/v1/agents/extension-content"
+    for path, body in (
+        (content + "/missing", {"items": []}),
+        (
+            content,
+            {
+                "workstation_fingerprint": "b" * 64,
+                "redaction_rules": "fixture",
+                "items": [
+                    {
+                        "extension_kind": "skill",
+                        "content_hash": "sha256:" + "a" * 64,
+                        "withheld": "excluded",
+                    }
+                ],
+            },
+        ),
+    ):
+        denied = client.post(path, json=body)
+        assert denied.status_code == 403
+        assert denied.json()["detail"]["code"] == "extension_inventory_disabled"
+    assert client.get(CANDIDATES).json() == observed
+
+    logs = crud_audit_log.get_multi(
+        db_session,
+        account_id=test_user.account_id,
+        action="extension_inventory.settings_updated",
+    )
+    assert len(logs) == 1
+    assert logs[0].user_id == test_user.id
+    assert logs[0].details == {
+        "changed": {"collect_enabled": {"from": True, "to": False}}
+    }
+    assert client.put(INVENTORY_SETTINGS, json={"collect_enabled": True}).is_success
+    assert client.post(REPORTS, json=previous).status_code == 202
+
+
+def test_inventory_switch_requires_manage_account(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The account authorizer may allow inventory reads and deny changes."""
+
+    def authorize(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: object
+    ) -> account_hooks.Decision:
+        return account_hooks.Decision("deny" if action == "manage_account" else "allow")
+
+    monkeypatch.setattr(account_hooks, "_authorizer", authorize)
+    assert client.get(INVENTORY_SETTINGS).json() == {"collect_enabled": True}
+    assert (
+        client.put(INVENTORY_SETTINGS, json={"collect_enabled": False}).status_code
+        == 403
+    )
+    assert client.get(INVENTORY_SETTINGS).json() == {"collect_enabled": True}
 
 
 def test_new_candidate_emits_agent_discovered_once(

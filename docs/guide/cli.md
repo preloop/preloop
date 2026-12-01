@@ -156,7 +156,7 @@ preloop agents onboard --unattended \
 
 | Level | What changes |
 | --- | --- |
-| **Full onboarding** (`full`, default) | Connects MCP, imports eligible remote MCP servers and routes supported models for costs, budgets and model rules. Enables console control for supported agents and sends the extension report. Fresh native approval gates start off. An interactive re-enrollment keeps installed gates. Cursor gets usage hooks. |
+| **Full onboarding** (`full`, default) | Connects MCP, imports eligible remote MCP servers and routes supported models for costs, budgets and model rules. Enables console control for supported agents. Fresh native approval gates start off. An interactive re-enrollment keeps installed gates. Cursor gets usage hooks. |
 | **Tools and approval hooks** (`native`) | Adds MCP and hooks for built-in tools such as shell commands and file edits. With no matching rule, a client denial stands, recognized reads and client-allowed calls proceed, and other calls ask for approval. |
 | **MCP tools only** (`tools`) | Adds the Preloop MCP entry with an undo backup. The servers, rules, approvals and audit in your console apply to calls through that entry. |
 
@@ -165,6 +165,8 @@ with an agent name or `--agents` reviews that selection directly. Otherwise,
 enter agent numbers. Pressing Enter at an empty selection ends setup.
 The full path asks about the optional runner (default No). At the review,
 press Enter to confirm, `n` to cancel, `e` to edit or `?` for details.
+Every level includes the [machine's extension inventory](agent-discovery-reporting.md)
+unless the account or machine opts out.
 
 When a model login cannot be used, full onboarding offers to continue for
 that agent without model routing. For scripts, `--allow-model-fallback`
@@ -180,7 +182,7 @@ backups, offboarding and the full setup path.
 | `--level full` | Restore the full setup defaults. Use `--approvals` with this level to enable built-in approval gates. |
 | `--level tools`, `--no-model-routing` | MCP entry only |
 | `--level native`, `--governance-only`, `--approvals` | MCP entry and built-in tool checks |
-| `--level spend`, `--model <alias>` | Explicit model-and-hooks setup for compatibility. Console control and reporting can be added separately. Pass `--approvals=false` to remove native approval gates explicitly. |
+| `--level spend`, `--model <alias>` | Explicit model-and-hooks setup for compatibility. Console control can be added separately. Pass `--approvals=false` to remove native approval gates explicitly. |
 | `--agents <id,id>`, or one positional agent | Limit the selection. `--all` selects runnable agents. With explicit `--agent-control` it also refreshes outdated console control for previously connected agents whose executable could not be verified. |
 | `--name <text>` | Choose the display name for a single agent |
 | `--import-mcp` | Import supported existing remote MCP servers. Full onboarding does this by default; use `--import-mcp=false` to skip. |

@@ -17,7 +17,6 @@ from cryptography.fernet import InvalidToken
 from sqlalchemy import and_, delete, exists, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import flag_modified
 
 from preloop.models import models
 from preloop.models.crud.history_policy import (
@@ -123,33 +122,6 @@ class CRUDExtensionContent:
             .distinct()
         ).all()
         return {(row[0], row[1]) for row in found}
-
-    def lock_account(self, db: Session, *, account_id: UUID) -> models.Account:
-        """Read the account under a row lock, with its current settings.
-
-        Uploads and the account switch both take this lock first. An upload
-        that started before an opt-out therefore either commits before the
-        opt-out deletes, or sees the switch off and stores nothing.
-        """
-        return db.execute(
-            select(models.Account)
-            .where(models.Account.id == account_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).scalar_one()
-
-    def save_settings(
-        self, db: Session, *, account: models.Account, meta_data: dict[str, Any]
-    ) -> None:
-        """Write the account's metadata with the content setting applied.
-
-        The caller holds the account lock from :meth:`lock_account` and owns
-        the commit, so the switch, the deletion and the audit rows stay one
-        transaction.
-        """
-        account.meta_data = meta_data
-        flag_modified(account, "meta_data")
-        db.add(account)
 
     def account_bytes(self, db: Session, *, account_id: UUID) -> int:
         """Stored text bytes of one account."""

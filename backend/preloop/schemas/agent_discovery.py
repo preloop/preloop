@@ -12,9 +12,10 @@ from datetime import datetime
 from typing import Literal, Optional
 from uuid import UUID
 
-from preloop.schemas.discovery_evidence import DiscoveryEvidence
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 from preloop.schemas.discovered_extension import ExtensionMetadata
+from preloop.schemas.discovery_evidence import DiscoveryEvidence
 
 HEX_SHA256_PATTERN = r"^[0-9a-f]{64}$"
 AGENT_KIND_PATTERN = r"^[a-z0-9][a-z0-9_\-]{0,63}$"
@@ -29,11 +30,19 @@ CandidateStatus = Literal["new", "onboarded", "ignored"]
 
 
 class DiscoverySaltResponse(BaseModel):
-    """The per-account salt the CLI keys its hashes with."""
+    """The per-account hash salt and current inventory collection settings."""
 
     salt: str
     algorithm: Literal["hmac-sha256"] = "hmac-sha256"
     retention_days: int
+    inventory_enabled: bool = True
+    extension_content_enabled: bool = True
+
+
+class ExtensionInventorySettings(BaseModel):
+    """Whether the account collects workstation inventory."""
+
+    collect_enabled: bool
 
 
 class DiscoveryReportCandidate(BaseModel):

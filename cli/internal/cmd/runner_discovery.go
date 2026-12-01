@@ -253,7 +253,7 @@ func runRunnerDiscoveryReport(client runnerDiscoveryClient, salt, deviceRef stri
 	// server still has the old fingerprint, this attempt fails closed and the
 	// retry follows the heartbeat, without using an operator login.
 	runnerFingerprint.Store(report.WorkstationFingerprint)
-	_, content, err := sendInventoryReportWithContent(client, os.Stderr, report, salt, allUsers, nil)
+	_, content, err := sendInventoryReportWithContent(client, os.Stderr, report, salt, allUsers, nil, nil)
 	if err == nil && content.Failed {
 		return errors.New("extension content incomplete; retry scheduled")
 	}

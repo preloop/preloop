@@ -128,8 +128,16 @@ func sendAllUsersInventory(w io.Writer, deviceRefs ...string) error {
 	if err := checkInstanceCompatibility(client.BaseURL()); err != nil {
 		return err
 	}
-	salt, err := fetchDiscoverySalt(client)
+	settings, err := fetchDiscoverySettings(client)
 	if err != nil {
+		return err
+	}
+	salt, err := settings.saltForReporting()
+	if err != nil {
+		if errors.Is(err, errInventoryDisabled) {
+			fmt.Fprintln(os.Stderr, inventoryDisabledNotice) //nolint:errcheck
+			return runAllUsersInventory(w, false)
+		}
 		return err
 	}
 	deviceRef := ""
@@ -140,8 +148,10 @@ func sendAllUsersInventory(w io.Writer, deviceRefs ...string) error {
 	if err != nil {
 		return err
 	}
-	response, _, err := sendInventoryReportWithContent(client, os.Stderr, report, salt, true, nil)
-	if err != nil {
+	response, _, err := sendInventoryReportWithContent(client, os.Stderr, report, salt, true, nil, nil)
+	if inventoryDisabledByServer(err) {
+		fmt.Fprintln(os.Stderr, inventoryDisabledNotice) //nolint:errcheck
+	} else if err != nil {
 		return fmt.Errorf("failed to send profile inventory: %w", err)
 	}
 	if response.LegacyEvidence {

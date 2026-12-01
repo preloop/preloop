@@ -62,13 +62,17 @@ type onboardRun struct {
 	runnerPolicy    *runnerPolicy
 	runnerInstalled bool
 	approvalRoutes  map[string]string
+	inventory       preparedDiscoveryReport
+	inventoryReady  bool
+	inventoryErr    error
 
 	// Seams for tests.
-	planAgent   func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error)
-	applyAgent  func(state *enrollmentPlanState, ui *enrollmentUI) error
-	sendReport  func(w io.Writer) (discoveryReportSummary, error)
-	setupRunner func() error
-	probeAgents func(agents []AgentConfig, w io.Writer) []deferredLiveValidationResult
+	planAgent     func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error)
+	applyAgent    func(state *enrollmentPlanState, ui *enrollmentUI) error
+	prepareReport func() (preparedDiscoveryReport, error)
+	sendReport    func(w io.Writer) (discoveryReportSummary, error)
+	setupRunner   func() error
+	probeAgents   func(agents []AgentConfig, w io.Writer) []deferredLiveValidationResult
 }
 
 // runnerConsentForOnboarding resolves the flow-run choice a runner installed
@@ -122,8 +126,11 @@ func newOnboardRun(
 	run.applyAgent = func(state *enrollmentPlanState, ui *enrollmentUI) error {
 		return applyManagedEnrollment(state, input, ui)
 	}
+	run.prepareReport = func() (preparedDiscoveryReport, error) {
+		return prepareDiscoveryReport(client, "", true)
+	}
 	run.sendReport = func(w io.Writer) (discoveryReportSummary, error) {
-		return sendDiscoveryReportSummary(client, discovered, w, "")
+		return run.inventory.send(client, w)
 	}
 	run.setupRunner = func() error {
 		// The review was the question. The runner's own questions (whether
@@ -340,7 +347,7 @@ func (r *onboardRun) namedAgent(agent AgentConfig) AgentConfig {
 
 // reportEnabled reports whether the run sends the extension report.
 func (r *onboardRun) reportEnabled() bool {
-	return r.sel.ReportExtensions
+	return r.sel.ReportExtensions && !r.base.DryRun && r.inventoryErr == nil
 }
 
 // runnerState is whether the runner row is shown and what it says.
@@ -365,30 +372,34 @@ func onOff(on bool) string {
 	return "off"
 }
 
-// extensionReportDisclosure says what the report sends. The wording follows
-// the collector (agents_discovery_report.go, agents_inventory_extensions.go,
-// agents_extension_content.go) and is checked against it by a test.
-func extensionReportDisclosure() disclosure {
-	short := "Extension report: sends the names, versions, content hashes, descriptions and authors of installed plugins, skills, hooks and commands"
-	if disabled, _ := extensionContentDisabled(); disabled {
-		short += ". No file text. Off: --no-report-extensions"
-	} else {
-		short += ", then their redacted text for review. Off: --no-report-extensions"
+func (p preparedDiscoveryReport) disclosure() disclosure {
+	summary := p.summary()
+	text := "text of 0, redacted"
+	if p.previewCount > 0 {
+		// The server may already have the text for some of these hashes.
+		text = fmt.Sprintf("text of up to %d, redacted", p.previewCount)
 	}
+	extensions := "extensions"
+	if summary.Extensions == 1 {
+		extensions = "extension"
+	}
+	short := fmt.Sprintf("Also sends an inventory of the %s and %d %s found on this machine (%s) for review in the console. Skip: --no-report-extensions", agentCountLabel(summary.Agents), summary.Extensions, extensions, text)
 	return disclosure{ID: disclosureExtensionReport, Short: short, DocsURL: discoveryReportDocsURL}
 }
 
 // extensionReportFullText is what `e` and --explain print about the report.
 func extensionReportFullText() string {
 	lines := []string{
-		"Extension report (on for full onboarding; turn off with --no-report-extensions or PRELOOP_DISCOVERY_REPORT=0):",
+		"Extension report (on by default; turn off with --no-report-extensions or PRELOOP_DISCOVERY_REPORT=0):",
 		"  Sent once per run, after the agents are set up, to your Preloop account:",
+		"  Includes every agent found on the machine, including agents you did not select for onboarding.",
 		"  - a fingerprint of this machine and a hash of each agent's configuration path, both keyed with a salt only your account has;",
 		"  - per agent: its kind, the number of MCP servers it has, and whether it is onboarded;",
 		"  - for Claude Code: recognized organization settings keys, blocked capabilities and policy-excluded hooks and MCP servers;",
 		"  - per installed plugin, skill, hook and command: its name, version, scope, whether it is enabled, a content hash, and its description, author, and for hooks the matcher and the name of the program each one runs;",
+		"  - for supported standalone MCP servers: their names, hashes, transport and safe details such as the host of a remote URL;",
 		"  - the CLI version and the operating system family.",
-		"  Not sent: user names, host names, paths in clear, MCP server names, URLs or arguments, hook arguments, environment values, credential files.",
+		"  Inventory metadata excludes user names, workstation host names, paths in clear, full MCP server URLs and arguments, hook arguments, environment values and credential files.",
 	}
 	if disabled, reason := extensionContentDisabled(); disabled {
 		lines = append(lines, "  Extension text is not uploaded from this machine ("+reason+").")
@@ -506,7 +517,7 @@ func (r *onboardRun) plan() onboardPlan {
 	if !r.sel.AgentControl {
 		options = append(options, "Agent Control off")
 	}
-	options = append(options, "approval hooks "+onOff(approvalsOn), "extension report "+onOff(r.reportEnabled()))
+	options = append(options, "approval hooks "+onOff(approvalsOn))
 	switch r.runnerState() {
 	case capabilityStateOn:
 		options = append(options, "runner on")
@@ -516,8 +527,14 @@ func (r *onboardRun) plan() onboardPlan {
 		options = append(options, "runner off")
 	}
 	plan.OptionsLine = "Options: " + strings.Join(options, ", ")
-	if r.reportEnabled() {
-		plan.Disclosures = append(plan.Disclosures, extensionReportDisclosure())
+	if r.sel.ReportExtensions && !r.base.DryRun && applicableAgents(plan) > 0 {
+		if !r.inventoryReady {
+			r.inventory, r.inventoryErr = r.prepareReport()
+			r.inventoryReady = true
+		}
+		if r.reportEnabled() {
+			plan.Disclosures = append(plan.Disclosures, r.inventory.disclosure())
+		}
 	}
 	if state := r.runnerState(); state == capabilityStateOn || state == capabilityStateLocked {
 		plan.Disclosures = append(plan.Disclosures, disclosure{
@@ -635,12 +652,12 @@ func (r *onboardRun) repeatCommand(plan onboardPlan) (commands []string, asksOnc
 		options = append(options, "--import-mcp=false")
 	}
 
-	if !r.reportEnabled() {
+	if !r.sel.ReportExtensions {
 		options = append(options, "--no-report-extensions")
 	} else {
 		options = append(options, "--report-extensions")
 	}
-	if r.reportEnabled() && discoveryNoExtensionContent {
+	if r.sel.ReportExtensions && discoveryNoExtensionContent {
 		// A device opt-out given as a flag lasts one run; repeat it.
 		options = append(options, "--no-extension-content")
 	}
@@ -689,7 +706,7 @@ func (r *onboardRun) againCommand(plan onboardPlan) (string, bool) {
 // chooseGoal runs before checking model logins.
 func (r *onboardRun) chooseGoal() error {
 	fmt.Fprintln(r.output, "What do you want to set up?")
-	fmt.Fprintln(r.output, "  1. Full onboarding. Connect tools, route supported models for budgets, enable console control and report extensions.")
+	fmt.Fprintln(r.output, "  1. Full onboarding. Connect tools, route supported models for budgets and enable console control.")
 	fmt.Fprintln(r.output, "  2. Tools and approval hooks. Check MCP and built-in tools such as shell and file edits.")
 	fmt.Fprintln(r.output, "  3. MCP tools only. Apply console rules and audit to tools called through Preloop.")
 	current := map[string]string{"full": "default 1", "native": "default 2", "tools": "default 3", "spend": "Enter keeps spend"}[r.sel.level()]
@@ -728,9 +745,6 @@ func (s *onboardSelection) setLevel(level string) bool {
 	}
 	if !s.importChosen {
 		s.ImportMCPServers = s.Full
-	}
-	if !s.reportChosen {
-		s.ReportExtensions = reportExtensionsForLevel(s.Full)
 	}
 	return true
 }
@@ -782,6 +796,9 @@ func (r *onboardRun) execute() error {
 	}
 
 	plan := r.plan()
+	if errors.Is(r.inventoryErr, errInventoryDisabled) {
+		fmt.Fprintln(r.output, inventoryDisabledNotice) //nolint:errcheck
+	}
 	if r.interactive() && (r.sel.Full || applicableAgents(plan) == 0) {
 		changed, err := reviewer.offerModelFallback(plan)
 		if err != nil {
@@ -1094,7 +1111,7 @@ func (r *onboardRun) finish(plan onboardPlan, outcomes []agentOnboardingOutcome,
 		}
 	}
 	var closing []string
-	if r.reportEnabled() && applied > 0 {
+	if r.sel.ReportExtensions && applied > 0 && !errors.Is(r.inventoryErr, errInventoryDisabled) {
 		closing = append(closing, r.report()...)
 	}
 	if state := r.runnerState(); applied > 0 && (state == capabilityStateOn || state == capabilityStateLocked) {
@@ -1160,26 +1177,23 @@ func (r *onboardRun) finish(plan onboardPlan, outcomes []agentOnboardingOutcome,
 
 type onboardContentNotice struct {
 	*bytes.Buffer
-	output io.Writer
 }
 
-func (n onboardContentNotice) showExtensionNotice(count, days int) {
-	fmt.Fprintf(n.output, "Uploading redacted text from %d extensions for console review. Retained %d days after the last report. Opt out with --no-extension-content.\n", count, days)
-}
+// The review has already disclosed the planned text upload and linked its details.
+func (onboardContentNotice) showExtensionNotice(int, int) {}
 
 // report sends the extension report. It never fails the run: a failure is
-// one line. What the collector says about the upload of extension text (the
-// notice it shows once per device, and any reason the text was not sent) is
-// always passed on; only its two routine summary lines are replaced by the
-// step line.
+// one line. Reasons text was skipped are preserved alongside the summary.
 func (r *onboardRun) report() []string {
+	var summary discoveryReportSummary
+	err := r.inventoryErr
 	var detail bytes.Buffer
-	var out io.Writer = r.output
-	if !r.sel.Explain {
-		out = onboardContentNotice{&detail, r.output}
+	if err == nil {
+		summary, err = r.sendReport(onboardContentNotice{&detail})
 	}
-	summary, err := r.sendReport(out)
-	if strings.TrimSpace(detail.String()) != "" {
+	if r.sel.Explain {
+		fmt.Fprint(r.output, detail.String()) //nolint:errcheck
+	} else if strings.TrimSpace(detail.String()) != "" {
 		for _, line := range strings.Split(strings.TrimRight(detail.String(), "\n"), "\n") {
 			if strings.HasPrefix(line, "Reported ") || strings.HasPrefix(line, "Extension content: uploaded for ") {
 				continue
@@ -1191,6 +1205,10 @@ func (r *onboardRun) report() []string {
 			indent := "  " + line[:len(line)-len(strings.TrimLeft(line, " "))]
 			writeWrapped(r.output, indent, indent, line, r.caps.Width)
 		}
+	}
+	if errors.Is(err, errInventoryDisabled) {
+		fmt.Fprintln(r.output, inventoryDisabledNotice) //nolint:errcheck
+		return nil
 	}
 	if err != nil {
 		// One line: a server's refusal can carry a long body.
@@ -1476,13 +1494,7 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 			}
 		}
 	}
-	question := "Upload device and extension details plus redacted extension text for console review?"
-	if disabled, _ := extensionContentDisabled(); disabled {
-		question = "Upload device and extension details without file text for console review?"
-	}
-	enabled, err := p.askYesNo(question, r.sel.ReportExtensions)
-	r.sel.ReportExtensions = enabled
-	return err
+	return nil
 }
 
 // nativeApprovalGatesInstalled reports whether Preloop's approval hooks are
@@ -1520,13 +1532,11 @@ func nativeApprovalGatesInstalled(agent AgentConfig) bool {
 	return false
 }
 
-// Explicit flags win over the environment, then the setup level decides.
-func reportExtensionsForLevel(full bool) bool {
+// Explicit flags win over the environment. Reporting defaults to on.
+func reportExtensionsDefault() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(discoveryReportEnv))) {
-	case "1", "true", "yes", "on":
-		return true
 	case "0", "false", "no", "off":
 		return false
 	}
-	return full
+	return true
 }

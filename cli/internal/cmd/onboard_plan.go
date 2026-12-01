@@ -83,7 +83,6 @@ type onboardSelection struct {
 
 	// Explicit flags take precedence when an interactive level changes.
 	controlChosen bool
-	reportChosen  bool
 	importChosen  bool
 	// AgentControl is false under --no-agent-control.
 	AgentControl bool
@@ -93,7 +92,7 @@ type onboardSelection struct {
 	RemoveApprovals bool
 	All             bool
 	// ReportExtensions sends the extension report after the agents are set
-	// up. Full onboarding follows the release reporting default.
+	// up, unless the device or account has opted out.
 	ReportExtensions bool
 	// Runner is nil when not chosen: off unless account policy requires it.
 	Runner *bool
@@ -114,7 +113,7 @@ type onboardSelection struct {
 
 // defaultOnboardSelection is what a run does when nothing was chosen.
 func defaultOnboardSelection() onboardSelection {
-	var sel onboardSelection
+	sel := onboardSelection{ReportExtensions: reportExtensionsDefault()}
 	sel.setLevel("full")
 	return sel
 }
