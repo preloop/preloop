@@ -2202,4 +2202,7 @@ def create_app() -> FastAPI:
     if is_gateway_role:
         _register_gateway_routes(app)
 
+    from preloop.api.permission_dependencies import validate_permission_routes
+
+    validate_permission_routes(app)
     return app

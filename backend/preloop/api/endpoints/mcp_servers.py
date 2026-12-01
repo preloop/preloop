@@ -343,6 +343,7 @@ def _catalog_read(entry: CatalogServer) -> CatalogServerRead:
 @require_permission("view_mcp_servers")
 def list_mcp_server_catalog(
     current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
 ) -> List[CatalogServerRead]:
     """List well-known remote MCP servers that can be added in one click.
 
