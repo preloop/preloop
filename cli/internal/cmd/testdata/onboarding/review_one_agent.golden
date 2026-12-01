@@ -1,25 +1,37 @@
+Details: https://docs.preloop.ai/guide/cli
+  Credential custody (metadata only):
+    Apply issues a durable agent credential stored in local managed configuration; offboard revokes it.
+    subscription OAuth:  -> ; import required: true
+    Preloop holds and rotates the live subscription refresh-token lineage. A config backup alone cannot restore subscription login. Offboard must write back the latest live lineage before cleanup; recovery failure stops cleanup. Run preloop agents offboard for the enrolled app while credential recovery is available.
+Apply managed MCP onboarding for Claude Code
+  Agent type: Claude Code
+  Config: /tmp/synthetic/claude/settings.json
+  Managed server:  ->
+  Configured MCP routes: managed=0, direct remote=0, direct local stdio=0, unknown=0 (). Existing direct entries are preserved; they bypass Preloop MCP policy. Only calls through the managed entry are checked. Configured routes do not establish observed usage.
+  Runtime principal: <runtime ID>
+Claude Code: Approval readiness could not be checked. Review Tools & governance in https://preloop.example.com/console/agents.
+
 Preloop setup on this machine
 
-  1  Claude Code   model routing, MCP, Agent Control
+  1  Claude Code   model routing, MCP, approval hooks
                    model: example/model-large (subscription login)
 
   ! Preloop will hold and rotate the Claude Code subscription login. Offboard
     returns it.
   ! While routed, Claude Code does not fetch organisation-managed settings or
     claude.ai connectors.
-  ! Extension report: sends the names, versions, content hashes, descriptions
-    and authors of installed plugins, skills, hooks and commands, then their
-    redacted text for review. Off: --no-report-extensions
+  ! Approval hooks: a tool call that policy escalates waits for a person and is
+    denied if nobody answers.
+  ! Claude Code: Approval readiness could not be checked. Review Tools &
+    governance in https://preloop.example.com/console/agents.
 
-  Options: approval hooks off, extension report on, runner off
-  c change   e explain everything   n cancel
-Apply to 1 agent? [Y/n/c/e]:
-  ok  Claude Code   agent and key created in Preloop
-  ok  machine       extension report sent: 1 agent, 4 extensions
+  Options: Agent Control off, approval hooks on, extension report off, runner
+  off
+  e edit   ? explain   n cancel
+Set up 1 agent? [Y/n/e]:
 
 ✓ Onboarded Claude Code
   Status: preloop agents status "Claude Code"
   Undo:   preloop agents offboard "Claude Code"
-  Report: extension inventory sent. Stop it: --no-report-extensions
-  Again:  preloop agents onboard --agents claude-code
+  Again:  preloop agents onboard --agents claude-code --level spend --no-report-extensions
           (asks once: a subscription login is never moved with --yes)

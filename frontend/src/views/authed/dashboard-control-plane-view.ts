@@ -1,3 +1,4 @@
+import { clearOnboardingStep } from '../../utils/cli-install';
 import {
   beginOverviewLoad,
   closeOverviewShell,
@@ -2214,6 +2215,7 @@ export class DashboardView extends AuthedElement {
   private dismissWelcomeCard(
     options: { remember?: boolean; intent?: GuideIntent } = {}
   ): void {
+    clearOnboardingStep();
     const remember = options.remember ?? true;
     this.welcomeDismissedNow = true;
     if (!remember && !this.guideResolved) {
@@ -4409,6 +4411,7 @@ export class DashboardView extends AuthedElement {
           ${
             this.mountDeployWizard
               ? html`<preloop-deploy-wizard
+                  remember-onboarding
                   .aiModels=${this.aiModels}
                   .modelsFromHost=${true}
                   .computeFeatureEnabled=${this.computeFeatureEnabled}

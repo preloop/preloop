@@ -386,6 +386,9 @@ func onboardingWriteTargets(agent AgentConfig, opts managedEnrollmentOptions) []
 		Role:  writeRoleConfig,
 	}}
 	source := permissionSourceForAgent(agent)
+	if opts.Level == "tools" && !opts.RemoveApprovals && isClaudeCodeAgent(agent) && !isClaudeCodeUserMCPConfig(agent) {
+		targets = nil
+	}
 	switch {
 	case isClaudeCodeAgent(agent):
 		if userConfig := claudeUserConfigPath(agent); filepath.Clean(userConfig) != filepath.Clean(agent.ConfigPath) {
@@ -395,23 +398,27 @@ func onboardingWriteTargets(agent AgentConfig, opts managedEnrollmentOptions) []
 				Role:  writeRoleUserConfig,
 			})
 		}
-		targets = append(targets, configWriteTarget{
-			Label: "Agent Control file",
-			Path:  claudeControlConfigPath(),
-			Role:  writeRoleControl,
-		})
+		if !opts.NoAgentControl {
+			targets = append(targets, configWriteTarget{
+				Label: "Agent Control file",
+				Path:  claudeControlConfigPath(),
+				Role:  writeRoleControl,
+			})
+		}
 	case isCodexCLIAgent(agent):
-		targets = append(targets, configWriteTarget{
-			Label: "Agent Control file",
-			Path:  codexControlConfigPath(),
-			Role:  writeRoleControl,
-		})
+		if !opts.NoAgentControl {
+			targets = append(targets, configWriteTarget{
+				Label: "Agent Control file",
+				Path:  codexControlConfigPath(),
+				Role:  writeRoleControl,
+			})
+		}
 	}
 	wantsHooks := opts.Approvals ||
 		(!opts.NoUsageHooks && (source == permissionSourceCursor || source == permissionSourceCopilotCLI))
 	// Existing native gates are removed on re-onboarding without --approvals.
 	if hookPath, err := approvalHookConfigPath(source); err == nil {
-		if _, err := os.Stat(hookPath); err == nil {
+		if _, err := os.Stat(hookPath); err == nil && (opts.Level != "tools" || opts.RemoveApprovals) {
 			wantsHooks = true
 		}
 	}

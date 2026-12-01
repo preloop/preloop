@@ -32,7 +32,7 @@ case "$*" in
       echo 'Not authenticated'
     fi ;;
   'login --no-runner'|'signup --no-runner') echo 'Successfully authenticated!' ;;
-  'agents onboard') echo 'Apply to 1 agent? [Y/n/c/e]: (fixture)' ;;
+  'agents onboard'|'agents onboard -- Claude Code') echo 'Set up 1 agent? [Y/n/e]: (fixture)'; exit "${FIXTURE_ONBOARD_STATUS:-0}" ;;
   *) echo "unexpected call: $*"; exit 9 ;;
 esac
 CLI
@@ -91,7 +91,7 @@ PY
 calls() { sed -e 's/ | PRELOOP_URL=.*$//' "$PRELOOP_TEST_LOG"; }
 fail() { echo "FAIL: $*" >&2; echo "--- output"; cat "$TEST_ROOT/output"; echo "--- calls"; cat "$PRELOOP_TEST_LOG"; exit 1; }
 
-unset PRELOOP_CONFIRM PRELOOP_URL FIXTURE_SIGNED_IN
+unset PRELOOP_CONFIRM PRELOOP_URL PRELOOP_ONBOARD_AGENT FIXTURE_SIGNED_IN
 
 # 1. Enter at the sign-in question: sign in, then the review. A second Enter
 #    is offered for the review, which the fixture CLI does not read.
@@ -146,3 +146,22 @@ agents onboard'
 [ "$(calls)" = "$expected" ] || fail "a signed-in machine did not go straight to the review"
 grep -q '^\[prompts answered: 0\]$' "$TEST_ROOT/output" || fail "a signed-in machine was asked an installer question"
 echo "PASS a signed-in machine goes straight to the review"
+
+# Preserve the CLI's exit status when a piped install enters onboarding.
+status=0
+FIXTURE_SIGNED_IN=1 FIXTURE_ONBOARD_STATUS=3 python3 "$TEST_ROOT/drive.py" "$TEST_ROOT" > "$TEST_ROOT/output" 2>&1 || status=$?
+[ "$status" = 3 ] || fail "installer lost the onboarding exit status"
+echo "PASS the installer returns the onboarding exit status"
+
+
+# A selected console agent is passed as one literal argument.
+: > "$PRELOOP_TEST_LOG"
+PRELOOP_ONBOARD_AGENT='Claude Code' FIXTURE_SIGNED_IN=1 python3 "$TEST_ROOT/drive.py" "$TEST_ROOT" > "$TEST_ROOT/output" 2>&1 || fail "targeted setup failed"
+calls | grep -Fxq 'agents onboard -- Claude Code' || fail "missing selected console agent"
+grep -q '(from active CLI profile)' "$TEST_ROOT/output" || fail "active profile was mislabeled"
+
+rm -f "$HOME/.preloop/config.yaml"
+sed "s|^installer_instance_url=''$|installer_instance_url='https://example.com'|" "$TEST_ROOT/post-install.sh" > "$TEST_ROOT/served.sh"
+mv "$TEST_ROOT/served.sh" "$TEST_ROOT/post-install.sh"
+python3 "$TEST_ROOT/drive.py" "$TEST_ROOT" "n" > "$TEST_ROOT/output" 2>&1 || fail "served installer failed"
+grep -Fq 'https://example.com (from installer URL)' "$TEST_ROOT/output" || fail "installer origin was mislabeled"

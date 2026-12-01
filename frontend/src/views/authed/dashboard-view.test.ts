@@ -738,6 +738,9 @@ describe('DashboardView', () => {
   });
 
   afterEach(() => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('onboard');
+    history.replaceState(history.state, '', url);
     fetchStub.restore();
     connectStub.restore();
     subscribeStub.restore();

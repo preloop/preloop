@@ -8,32 +8,22 @@ the machine: it only reads `GET /api/v1/agents` to mark which agents are
 already enrolled. Discovery reporting tells Preloop which agent tools exist on
 a workstation, including ones that were never onboarded, so they show up in
 the console under **Agents > Not yet governed**. A manual `agents discover`
-reports only when asked to. `agents onboard` sends the same report by default,
-and an installed resident runner also reports automatically.
+reports only when asked to. Full CLI onboarding includes the report by default.
+An installed resident runner reports on its own schedule.
 
-## Reporting during onboarding (on by default)
+## Reporting during onboarding
 
-When `preloop agents onboard` has set up at least one agent, it sends one
-report for the machine: the same request, with the same contents and limits,
-as `preloop agents discover --report`. The review says so before you confirm,
-in one line, and lists "extension report on" among the options:
-
-```text
-  ! Extension report: sends the names, versions, content hashes, descriptions
-    and authors of installed plugins, skills, hooks and commands, then their
-    redacted text for review. Off: --no-report-extensions
-```
+Full onboarding includes the report. Choose `e` to change it in the review.
+The narrower levels report only when explicitly enabled. With reporting enabled, the CLI sends the same device
+and extension inventory as `preloop agents discover --report`, once after setup.
+The console uses it for discovered agents, device inventory and extension
+review. Basic MCP access, native hooks and model spend work without it.
 
 | To | Use |
 | --- | --- |
-| Turn the report off for one run | `preloop agents onboard --no-report-extensions`, or answer `c` in the review |
-| Turn it off for every run on a machine | `PRELOOP_DISCOVERY_REPORT=0` (also `false`, `no`, `off`) in the environment |
-| Keep the report and not upload extension text | `--no-extension-content`, `PRELOOP_NO_EXTENSION_CONTENT=1`, or the account setting (see [Extension content](#extension-content)) |
-
-The default also applies under `--yes` and `PRELOOP_CONFIRM=1`; the plan and
-the line above are printed before anything is applied. `--unattended`
-enrollment does not send the report: it holds an enrollment token, not a
-login, and cannot call the report endpoints.
+| Enable for a narrower level | `--report-extensions` or `PRELOOP_DISCOVERY_REPORT=1` |
+| Skip during onboarding | `--no-report-extensions` or `PRELOOP_DISCOVERY_REPORT=0` |
+| Send metadata without redacted extension text | `--no-extension-content`, `PRELOOP_NO_EXTENSION_CONTENT=1`, or the account setting (see [Extension content](#extension-content)) |
 
 The report needs the `report_discovery` permission. When the signed-in role
 does not have it, or the request fails for any other reason, onboarding prints

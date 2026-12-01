@@ -10,4 +10,9 @@ describe('cliInstallCommand', () => {
       `curl -fsSL 'http://localhost:8080/install/cli' | sh`
     );
   });
+  it('passes the chosen agent to the piped installer', () => {
+    expect(cliInstallCommand('https://preloop.ai', 'Claude Code')).to.equal(
+      "curl -fsSL https://preloop.ai/install/cli | PRELOOP_ONBOARD_AGENT='Claude Code' sh"
+    );
+  });
 });

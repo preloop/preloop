@@ -531,6 +531,10 @@ func extensionContentDisabled() (bool, string) {
 }
 
 func extensionContentNotice(w io.Writer, count, retentionDays int) {
+	if compact, ok := w.(interface{ showExtensionNotice(int, int) }); ok {
+		compact.showExtensionNotice(count, retentionDays)
+		return
+	}
 	fmt.Fprintf(w, `Extension content for review (shown once on this device)
   This report also uploads the text of %d extension(s) so that an approver can
   read what they approve: SKILL.md and the text files beside it, command files,
