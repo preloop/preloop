@@ -22,6 +22,23 @@ from preloop.services.approval_service import ApprovalService
 pytestmark = pytest.mark.asyncio
 
 
+async def test_watch_key_labels_the_decision_channel() -> None:
+    """A paired watch is identified in history while generic API keys stay API."""
+    from starlette.requests import Request
+
+    from preloop.api.endpoints.approval_requests import _decision_channel
+
+    user = models.User()
+    user._auth_api_key = object()
+    watch = Request(
+        {"type": "http", "headers": [(b"user-agent", b"Preloop Watch /1.8")]}
+    )
+    other = Request({"type": "http", "headers": [(b"user-agent", b"example-client")]})
+
+    assert _decision_channel(watch, user) == "watch"
+    assert _decision_channel(other, user) == "api"
+
+
 def _events_added_to(db) -> list[ApprovalEvent]:
     """Collect ApprovalEvent instances passed to a mock session's add()."""
     events = []

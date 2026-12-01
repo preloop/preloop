@@ -26,6 +26,36 @@ from preloop.services.push_notifications.fcm_service import (
 VALID_TOKEN = "cXqNs9TgQ1mR2vB3nK4pLd:APA91b" + ("Z" * 134)
 
 
+def test_question_delivery_lets_android_render_its_options() -> None:
+    """FCM delivers exact choice values for app-rendered actions."""
+    from preloop.services.push_notifications.notification_payloads import (
+        NotificationPayloadBuilder,
+    )
+
+    payload = NotificationPayloadBuilder.new_approval_request(
+        request_id="request-id",
+        account_id="account-id",
+        tool_name="ask_user",
+        tool_args={
+            "question": "Which team?",
+            "options": ["Blue", "Dark green"],
+            "allow_free_text": False,
+        },
+    )
+    with patch("firebase_admin.messaging.send", return_value="message-id") as send:
+        result = _send_fcm_sync(
+            VALID_TOKEN, "Agent question", "Which team?", payload["data"]
+        )
+
+    assert result["success"] is True
+    message = send.call_args.args[0]
+    assert message.notification is None
+    assert message.android.priority == "high"
+    assert message.data["approval_request_id"] == "request-id"
+    assert message.data["question_options"] == '["Blue", "Dark green"]'
+    assert message.data["allow_free_text"] == "False"
+
+
 class TestLooksLikeFcmToken:
     """Local shape validation catches non-FCM tokens without a round-trip."""
 

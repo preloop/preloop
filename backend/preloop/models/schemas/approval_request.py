@@ -337,7 +337,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     @computed_field
     def is_question(self) -> bool:
         """True when this request is an ask_user question, not a gate."""
-        return bool(
+        return self.tool_name == "ask_user" or bool(
             isinstance(self.tool_args, dict) and self.tool_args.get("is_question")
         )
 

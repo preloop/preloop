@@ -57,8 +57,6 @@ def payload_size(payload: Dict[str, Any]) -> int:
 
 
 _MIN_TEXT = 20
-_MAX_QUESTION_OPTIONS = 4
-_OPTION_TEXT = 40
 _FALLBACK_BODY = "Open Preloop to decide."
 
 
@@ -85,8 +83,8 @@ def _fit_payload(payload: Dict[str, Any], budget: int) -> Dict[str, Any]:
     """Trim a push payload until it fits ``budget`` bytes.
 
     Steps, each taken only while the payload is still too large: drop
-    descriptive custom keys; shorten and cap question options (the buttons
-    map back by position, so the first options are kept); halve alert text
+    descriptive custom keys; shorten alert text; drop the option list as a
+    unit if it still cannot fit. Decision values must stay exact. Halve alert text
     down to a floor; finally replace the body with a fixed prompt and keep
     only routing keys. Every loop strictly shrinks its text, so it ends.
 
@@ -105,13 +103,6 @@ def _fit_payload(payload: Dict[str, Any], budget: int) -> Dict[str, Any]:
         if fits():
             return payload
         _drop_custom(payload, key)
-    options = payload.get("question_options")
-    if not fits() and isinstance(options, list):
-        _set_custom(
-            payload,
-            "question_options",
-            [_clip(str(o), _OPTION_TEXT) for o in options[:_MAX_QUESTION_OPTIONS]],
-        )
     if not fits() and isinstance(payload.get("question"), str):
         _set_custom(payload, "question", _clip(payload["question"], 200))
     alert = payload.get("aps", {}).get("alert", {})
@@ -122,6 +113,11 @@ def _fit_payload(payload: Dict[str, Any], budget: int) -> Dict[str, Any]:
                 break
             alert[key] = _clip(text, max(_MIN_TEXT + 1, len(text) // 2))
             _set_custom(payload, key, alert[key])
+    if not fits() and "question_options" in payload:
+        _drop_custom(payload, "question_options")
+        _set_custom(payload, "requires_open", True)
+    if not fits() and "question" in payload:
+        _drop_custom(payload, "question")
     if not fits():
         # Last resort: a deliverable prompt beats a rejected push.
         for key in ("question", "question_options", "external_url"):
@@ -191,6 +187,7 @@ class NotificationPayloadBuilder:
         agent_name: Optional[str] = None,
         runtime_session_id: Optional[str] = None,
         external_url: Optional[str] = None,
+        account_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Build payload for new approval request.
 
@@ -212,22 +209,25 @@ class NotificationPayloadBuilder:
                 a phone with no page to open, so who asked belongs in the
                 notification rather than only behind a tap.
             runtime_session_id: Authenticated runtime session for non-native calls.
+            external_url: Destination for external decisions.
+            account_id: Account in which the request can be opened.
 
         Returns:
             APNs payload dictionary.
         """
-        # An `ask_user` call is a QUESTION, not a permission request: the
-        # operator picks an option or types an answer rather than approving.
-        # Clients branch on `is_question` (and on the aps category) to render
-        # the right UI, including option buttons directly in the notification.
         args = tool_args or {}
-        is_question = bool(args.get("is_question"))
-        question_options = [
-            str(option)
-            for option in (args.get("options") or args.get("question_options") or [])
-            if str(option).strip()
-        ]
+        is_question = tool_name == "ask_user" or bool(args.get("is_question"))
+        options = args.get("options", args.get("question_options"))
+        question_options = (
+            [option for option in options if isinstance(option, str) and option.strip()]
+            if isinstance(options, list)
+            else []
+        )
         allow_free_text = bool(args.get("allow_free_text", True))
+        schema = args.get("input_schema")
+        has_answer_form = isinstance(schema, dict) and isinstance(
+            schema.get("properties"), dict
+        )
 
         # Customize alert based on priority
         if is_question:
@@ -256,26 +256,19 @@ class NotificationPayloadBuilder:
             sound = "default"
             interruption_level = "active"
 
-        # iOS notification categories are STATIC (registered at app launch), so
-        # option buttons are exposed via pre-registered per-arity categories
-        # whose action ids are positional (OPTION_0..OPTION_N). The client maps
-        # each id back to the label in `question_options`. iOS shows at most 4
-        # actions, so cap at 4 options; beyond that the client falls back to
-        # opening the app / inline text answer.
         risk_level = classify_approval_risk(tool_name, args, rule_context)
         category = "APPROVAL_REQUEST"
         if is_question:
-            option_count = len(question_options)
-            if 2 <= option_count <= 4:
-                category = f"QUESTION_{option_count}_OPTIONS"
-            else:
-                category = "QUESTION_REQUEST"
-        elif risk_level == "low":
+            category = "QUESTION_REQUEST"
+        elif not has_answer_form and risk_level == "low":
             category = "LOW_RISK_APPROVAL"
 
         # Format tool name nicely
-        tool_display = tool_name.replace("_", " ").title()
-        ask_text = (summary or "").strip() or None
+        tool_display = (
+            "Question" if is_question else tool_name.replace("_", " ").title()
+        )
+        question = args.get("question") if is_question else None
+        ask_text = str(question or summary or "").strip() or None
         asker = (agent_name or "").strip() or None
         # The subtitle is the "what and who" line. Without a name it stays the
         # tool alone, which is what every notification said before.
@@ -338,10 +331,18 @@ class NotificationPayloadBuilder:
         custom_data = {
             "type": "question" if is_question else "new_approval_request",
             "approval_request_id": request_id,
+            "request_path": f"/console/approval/{request_id}",
+            "request_kind": "question" if is_question else "approval",
+            "has_answer_form": has_answer_form,
+            "requires_open": bool(external_url)
+            or has_answer_form
+            or (is_question and not 1 <= len(question_options) <= 4),
             "tool_name": tool_name,
             "priority": priority,
             "risk_level": risk_level,
         }
+        if account_id:
+            custom_data["account_id"] = account_id
         if external_url:
             custom_data["external_url"] = external_url
             custom_data["external_decision"] = True
@@ -365,8 +366,6 @@ class NotificationPayloadBuilder:
         if expires_at:
             custom_data["expires_at"] = expires_at.isoformat()
         if is_question:
-            # Clients render option buttons (positional OPTION_i actions map
-            # back to these labels) and an inline dictated answer.
             custom_data["is_question"] = True
             custom_data["question"] = str(args.get("question") or ask_text or "")
             custom_data["question_options"] = question_options

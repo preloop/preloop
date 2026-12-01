@@ -3828,6 +3828,7 @@ class ApprovalService:
                 else {}
             ),
             agent_name=approval_request.managed_agent_name,
+            account_id=str(approval_request.account_id),
             runtime_session_id=(
                 str(approval_request.runtime_session_id)
                 if approval_request.runtime_session_id
@@ -4506,6 +4507,7 @@ class ApprovalService:
             summary=approval_request.summary,
             rule_context=approval_request.rule_context,
             agent_name=approval_request.managed_agent_name,
+            account_id=str(approval_request.account_id),
             runtime_session_id=(
                 str(approval_request.runtime_session_id)
                 if approval_request.runtime_session_id

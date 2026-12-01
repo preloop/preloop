@@ -566,6 +566,70 @@ describe('console-header bell approvals', () => {
     expect(unreadCount(el), 'stored notifications').to.equal(0);
   });
 
+  it('answers a question with the exact option from the pending list', async () => {
+    approvals = [
+      {
+        ...APPROVAL,
+        tool_name: 'ask_user',
+        question: 'Which rollout color?',
+        question_options: ['Blue', 'Dark green'],
+        allow_free_text: false,
+      },
+    ];
+    restoreFetch();
+    const original = window.fetch;
+    let sent: unknown;
+    window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input.toString();
+      if (url.endsWith('/approve')) {
+        sent = JSON.parse(String(init?.body));
+        return Response.json({ status: 'approved' });
+      }
+      return Response.json(url.includes('/approval-requests') ? approvals : []);
+    }) as typeof window.fetch;
+    restoreFetch = () => {
+      window.fetch = original;
+    };
+    const el = await header();
+    const buttons = [
+      ...el.shadowRoot!.querySelectorAll<HTMLElement>(
+        '.approval-actions sl-button'
+      ),
+    ];
+    expect(names(el)).to.deep.equal(['Which rollout color?']);
+    expect(buttons.map((button) => button.textContent?.trim())).to.deep.equal([
+      'Blue',
+      'Dark green',
+    ]);
+    buttons[1].click();
+    await waitUntil(
+      () => names(el).length === 0,
+      'answered question stayed in the bell'
+    );
+    expect(sent).to.include({ approved: true, selected_option: 'Dark green' });
+  });
+
+  it('opens a form question from a live event without showing approval buttons', async () => {
+    const el = await header();
+    emit({
+      type: 'approval_created',
+      approval_request_id: 'form-1',
+      tool_name: 'ask_user',
+      tool_args: {
+        question: 'Which records should we keep?',
+        options: ['None'],
+        input_schema: { properties: { records: { type: 'array' } } },
+      },
+    });
+    await el.updateComplete;
+    const row = el.shadowRoot!.querySelector('.approval-item')!;
+    expect(row.textContent).to.contain('Which records should we keep?');
+    expect(row.querySelectorAll('sl-button')).to.have.lengthOf(0);
+    expect(
+      row.querySelector('.approval-actions a')?.getAttribute('href')
+    ).to.equal('/console/approval/form-1');
+  });
+
   it('says nothing about a decision made in this bell', async () => {
     const el = await header();
     const approve = el.shadowRoot!.querySelector<HTMLElement>(

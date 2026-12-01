@@ -26,6 +26,13 @@ import {
   formatRelativeTime,
   parseUTCDate,
 } from '../utils/date';
+import {
+  approvalDetailUrl,
+  hasExternalDecision,
+  isApprovalQuestion,
+  requestNeedsForm,
+} from '../actions/approval-actions';
+import type { ApprovalRequest } from '../types';
 import { approvalRequesterName } from '../utils/approval-identity';
 import {
   IN_FLIGHT_EXECUTION_STATUSES,
@@ -43,7 +50,7 @@ import { showToast } from './confirm-dialog';
 /** The sentence for a failed bell decision: the server's words when it sent any. */
 function decisionErrorMessage(
   error: unknown,
-  action: 'approve' | 'decline'
+  action: 'approve' | 'decline' | 'answer'
 ): string {
   const message = error instanceof Error ? error.message.trim() : '';
   return message || `Could not ${action} the request. Try again.`;
@@ -74,20 +81,6 @@ interface FlowExecution {
   status: string;
   start_time: string;
   end_time: string | null;
-}
-
-interface ApprovalRequest {
-  id: string;
-  tool_name: string;
-  tool_args?: Record<string, unknown>;
-  status: 'pending' | 'approved' | 'declined' | 'expired' | 'cancelled';
-  requested_at: string;
-  expires_at?: string;
-  execution_id?: string;
-  agent_reasoning?: string;
-  managed_agent_name?: string | null;
-  /** The signed-in user's own vote; set means it no longer waits on them. */
-  my_decision?: 'approved' | 'declined' | null;
 }
 
 interface UserNotification {
@@ -248,7 +241,7 @@ export class ConsoleHeader extends LitElement {
 
   // Track notification IDs to prevent duplicates
   private shownExecutionNotifications: Set<string> = new Set();
-  private shownApprovalNotifications: Set<string> = new Set();
+  private shownApprovalNotifications = new Map<string, Notification>();
 
   /**
    * Approvals known to be resolved, each stamped with the number of pending
@@ -472,6 +465,7 @@ export class ConsoleHeader extends LitElement {
     }
     .approval-actions {
       display: flex;
+      flex-wrap: wrap;
       gap: 0.5rem;
       margin-top: 0.5rem;
     }
@@ -670,30 +664,17 @@ export class ConsoleHeader extends LitElement {
       do {
         this.pendingApprovalsReload = false;
         const startedAt = ++this.approvalFetchesStarted;
-        const approvals = await api.listApprovalRequests({
+        const approvals: ApprovalRequest[] = await api.listApprovalRequests({
           status: 'pending',
           awaiting_me: true,
         });
         if (!this.isConnected) return;
-        this._pendingApprovals = approvals
-          .map((approval: any) => ({
-            id: approval.id,
-            tool_name: approval.tool_name,
-            tool_args: approval.tool_args || {},
-            status: approval.status,
-            requested_at: approval.requested_at,
-            expires_at: approval.expires_at,
-            execution_id: approval.execution_id,
-            agent_reasoning: approval.agent_reasoning,
-            managed_agent_name: approval.managed_agent_name,
-            my_decision: approval.my_decision ?? null,
-          }))
-          .filter(
-            (approval: ApprovalRequest) =>
-              this.isUnexpiredPendingApproval(approval) &&
-              !approval.my_decision &&
-              !this.resolvedApprovals.has(approval.id)
-          );
+        this._pendingApprovals = approvals.filter(
+          (approval) =>
+            this.isUnexpiredPendingApproval(approval) &&
+            !approval.my_decision &&
+            !this.resolvedApprovals.has(approval.id)
+        );
         this.forgetApprovalsSettledBefore(startedAt);
       } while (this.pendingApprovalsReload && this.isConnected);
     } catch (error) {
@@ -706,17 +687,33 @@ export class ConsoleHeader extends LitElement {
     }
   }
 
-  private async handleApprove(approvalId: string, event: Event) {
+  private async handleApprove(
+    approvalId: string,
+    event: Event,
+    selectedOption?: string
+  ) {
     event.stopPropagation();
     this._processingApproval = approvalId;
     try {
-      await api.approveRequest(approvalId);
-      this.markApprovalResolved(approvalId);
+      const response =
+        selectedOption === undefined
+          ? await api.approveRequest(approvalId)
+          : await api.approveRequest(approvalId, {
+              selected_option: selectedOption,
+            });
+      if (response?.status !== 'pending') this.markApprovalResolved(approvalId);
+      else this.refreshPendingApprovals();
     } catch (error) {
       console.error('Failed to approve request:', error);
       // An expired request, a missing permission or a quorum rule all fail
       // here. A row that silently stays put looks like a broken button.
-      showToast(decisionErrorMessage(error, 'approve'), 'danger');
+      showToast(
+        decisionErrorMessage(
+          error,
+          selectedOption === undefined ? 'approve' : 'answer'
+        ),
+        'danger'
+      );
     } finally {
       this._processingApproval = null;
     }
@@ -753,6 +750,8 @@ export class ConsoleHeader extends LitElement {
    */
   private markApprovalResolved(approvalId: string | undefined): void {
     if (!approvalId) return;
+    this.shownApprovalNotifications.get(approvalId)?.close();
+    this.shownApprovalNotifications.delete(approvalId);
     this.resolvedApprovals.set(approvalId, this.approvalFetchesStarted);
     const remaining = this._pendingApprovals.filter(
       (approval) => approval.id !== approvalId
@@ -904,8 +903,19 @@ export class ConsoleHeader extends LitElement {
         if (message.type === 'approval_created') {
           const newApproval: ApprovalRequest = {
             id: message.approval_request_id,
+            account_id: message.account_id,
+            tool_configuration_id: message.tool_configuration_id ?? null,
+            approval_workflow_id: message.approval_workflow_id,
+            resolved_at: null,
+            approver_comment: null,
             tool_name: message.tool_name,
             tool_args: message.tool_args || {},
+            is_question: message.is_question,
+            question: message.question,
+            question_options: message.question_options,
+            allow_free_text: message.allow_free_text,
+            question_schema: message.question_schema,
+            has_answer_form: message.has_answer_form,
             status: 'pending',
             requested_at: message.requested_at || new Date().toISOString(),
             expires_at: message.expires_at,
@@ -918,7 +928,11 @@ export class ConsoleHeader extends LitElement {
           const exists = this._pendingApprovals.some(
             (approval) => approval.id === newApproval.id
           );
-          if (!exists && this.isUnexpiredPendingApproval(newApproval)) {
+          if (
+            !exists &&
+            !this.resolvedApprovals.has(newApproval.id) &&
+            this.isUnexpiredPendingApproval(newApproval)
+          ) {
             this._pendingApprovals = [newApproval, ...this._pendingApprovals];
             // Show desktop notification for new approval request
             this.showApprovalNotification(newApproval);
@@ -1132,23 +1146,29 @@ export class ConsoleHeader extends LitElement {
     if (this.shownApprovalNotifications.has(approval.id)) {
       return;
     }
-    this.shownApprovalNotifications.add(approval.id);
 
     try {
-      const body = approval.agent_reasoning
-        ? `${approvalRequesterName(approval)}: ${approval.tool_name}: ${approval.agent_reasoning.substring(0, 100)}${approval.agent_reasoning.length > 100 ? '...' : ''}`
-        : `${approvalRequesterName(approval)} requests approval for ${approval.tool_name}`;
+      const question = isApprovalQuestion(approval);
+      const body = question
+        ? this.questionPrompt(approval)
+        : approval.agent_reasoning
+          ? `${approvalRequesterName(approval)}: ${approval.tool_name}: ${approval.agent_reasoning.substring(0, 100)}${approval.agent_reasoning.length > 100 ? '...' : ''}`
+          : `${approvalRequesterName(approval)} requests approval for ${approval.tool_name}`;
 
-      const notification = new Notification('Approval Required', {
-        body,
-        icon: '/images/logos/preloop_logo_dark.svg',
-        tag: `approval-${approval.id}`,
-        requireInteraction: true, // Stay until dismissed
-      });
+      const notification = new Notification(
+        question ? 'Agent question' : 'Approval Required',
+        {
+          body,
+          icon: '/images/logos/preloop_logo_dark.svg',
+          tag: `approval-${approval.id}`,
+          requireInteraction: true, // Stay until dismissed
+        }
+      );
 
+      this.shownApprovalNotifications.set(approval.id, notification);
       notification.onclick = () => {
         window.focus();
-        Router.go(`/console/approval/${approval.id}`);
+        Router.go(approvalDetailUrl(approval));
         notification.close();
       };
     } catch (error) {
@@ -1300,7 +1320,7 @@ export class ConsoleHeader extends LitElement {
         <div class="section-header">
           <div class="section-title">
             <sl-icon name="shield-check"></sl-icon>
-            Pending approvals
+            Pending requests
             <span class="section-count">(${pending.length})</span>
           </div>
           <a class="section-link" href="/console/approvals">View all</a>
@@ -1323,7 +1343,7 @@ export class ConsoleHeader extends LitElement {
                 }}
               >
                 <a class="approval-name" href="/console/approval/${approval.id}"
-                  >${approval.tool_name}</a
+                  >${isApprovalQuestion(approval) ? this.questionPrompt(approval) : approval.tool_name}</a
                 >
                 <div class="approval-time">
                   ${approvalRequesterName(approval)} •
@@ -1336,32 +1356,85 @@ export class ConsoleHeader extends LitElement {
                   }
                 </div>
                 <div class="approval-actions">
-                  <sl-button
-                    size="small"
-                    variant="success"
-                    ?loading=${this._processingApproval === approval.id}
-                    ?disabled=${this._processingApproval !== null}
-                    @click=${(e: Event) => this.handleApprove(approval.id, e)}
-                  >
-                    <sl-icon slot="prefix" name="check-lg"></sl-icon>
-                    Approve
-                  </sl-button>
-                  <sl-button
-                    size="small"
-                    variant="danger"
-                    ?loading=${this._processingApproval === approval.id}
-                    ?disabled=${this._processingApproval !== null}
-                    @click=${(e: Event) => this.handleDecline(approval.id, e)}
-                  >
-                    <sl-icon slot="prefix" name="x-lg"></sl-icon>
-                    Decline
-                  </sl-button>
+                  ${this.renderApprovalActions(approval)}
                 </div>
               </div>
             `
           )}
         </div>
       </div>
+    `;
+  }
+
+  private questionPrompt(approval: ApprovalRequest): string {
+    const prompt = approval.question ?? approval.tool_args?.question;
+    return typeof prompt === 'string' && prompt.trim()
+      ? prompt
+      : 'Agent question';
+  }
+
+  private renderApprovalActions(approval: ApprovalRequest) {
+    if (hasExternalDecision(approval) || requestNeedsForm(approval)) {
+      return html`<a href=${approvalDetailUrl(approval)}
+        >${isApprovalQuestion(approval) ? 'Answer' : 'Open request'}</a
+      >`;
+    }
+    if (isApprovalQuestion(approval)) {
+      const rawOptions =
+        approval.question_options ?? approval.tool_args?.options;
+      const options: string[] = Array.isArray(rawOptions)
+        ? rawOptions.filter(
+            (option): option is string => typeof option === 'string'
+          )
+        : [];
+      const allowFreeText =
+        approval.allow_free_text ?? approval.tool_args?.allow_free_text;
+      const needsPage =
+        options.length > 4 || options.length === 0 || allowFreeText !== false;
+      return html`
+        ${
+          options.length <= 4
+            ? options.map(
+                (option) => html`
+                  <sl-button
+                    size="small"
+                    ?disabled=${this._processingApproval !== null}
+                    @click=${(event: Event) => this.handleApprove(approval.id, event, option)}
+                    >${option}</sl-button
+                  >
+                `
+              )
+            : nothing
+        }
+        ${options.length > 4 ? html`<span>${options.join(' · ')}</span>` : nothing}
+        ${
+          needsPage
+            ? html`<a href=${approvalDetailUrl(approval)}>Answer</a>`
+            : nothing
+        }
+      `;
+    }
+    return html`
+      <sl-button
+        size="small"
+        variant="success"
+        ?loading=${this._processingApproval === approval.id}
+        ?disabled=${this._processingApproval !== null}
+        @click=${(e: Event) => this.handleApprove(approval.id, e)}
+      >
+        <sl-icon slot="prefix" name="check-lg"></sl-icon>
+        Approve
+      </sl-button>
+      <sl-button
+        size="small"
+        variant="danger"
+        ?loading=${this._processingApproval === approval.id}
+        ?disabled=${this._processingApproval !== null}
+        @click=${(e: Event) => this.handleDecline(approval.id, e)}
+      >
+        <sl-icon slot="prefix" name="x-lg"></sl-icon>
+        Decline
+      </sl-button>
     `;
   }
 

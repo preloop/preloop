@@ -28,7 +28,11 @@ export interface ApprovalActionContext extends ActionContext {
 
 /** A question is answered in its own panel, not approved or denied. */
 export function isApprovalQuestion(request: ApprovalRequest): boolean {
-  return request.is_question === true;
+  return (
+    request.is_question === true ||
+    request.tool_name === 'ask_user' ||
+    request.tool_args?.is_question === true
+  );
 }
 
 /**
@@ -41,7 +45,10 @@ export function isApprovalQuestion(request: ApprovalRequest): boolean {
 export function requestNeedsForm(request: ApprovalRequest): boolean {
   if (request.has_answer_form === true) return true;
   const schema = request.question_schema;
-  return Boolean(schema && Object.keys(schema.properties ?? {}).length > 0);
+  return (
+    Boolean(schema && Object.keys(schema.properties ?? {}).length > 0) ||
+    Boolean(request.tool_args?.input_schema?.properties)
+  );
 }
 
 /** Pending, unexpired and not a question: the requests a person can decide. */
