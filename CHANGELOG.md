@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The Pi harness install resolves `minimatch` 11.0.10 instead of 11.0.3.
+  11.0.0 through 11.0.7 are GHSA-cf2h-pxjq-68xw (a long wildcard pattern
+  compiles in quadratic time), GHSA-hqmv-qgp3-jx75 (the pattern cache
+  keeps large expansions), and GHSA-c859-jr93-m5j4 (`minimatch.escape()`
+  can match a different path than the literal text). The published Pi CLI
+  still inlines its own copy of minimatch; that copy changes only when Pi
+  ships a build on 11.0.10 or newer.
+- The DeepSeek harness install resolves `ws` 8.23.1 instead of 8.21.3,
+  and the frontend dev server resolves `ws` 7.5.14 instead of 7.5.13.
+  Those releases are GHSA-37g9-w4hg-h9qr: a peer that sends pings and
+  stops reading can exhaust memory with the automatic pong replies.
+- The ClawHub publish CLI resolves `tar` 8.0.4 instead of 7.5.22.
+  7.5.22 through 7.5.24 are GHSA-25mm-r35j-6hgm: after one failing
+  entry, synchronous stream extraction never finishes. Plugin Inspector
+  0.3.20 awaits the file-based extract API, which tar 8 still provides.
 - Approving or declining a request now needs a credential other than the one
   that made the request, and an API key used to decide needs the approval
   scope. A signed-in user can still approve requests from their own agent.
