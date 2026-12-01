@@ -115,6 +115,8 @@ Installed extension inventory, including standalone MCP servers, uses bounded v5
 metadata with a derived capability list per row. A separate content pass uploads
 redacted text under account, device and per-extension opt-outs, shared by manual
 reports and resident runners.
+An audited account setting gates inventory and content ingress for CLI and runner
+collectors. Switching it off leaves existing data under its retention rules.
 Content is encrypted per account and hash; reads require approval permission and
 are audited. See [discovery architecture](docs/architecture/discovery.md) for
 inventory reconciliation, approval pins and content storage, and the

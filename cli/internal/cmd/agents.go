@@ -1108,7 +1108,7 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		if asJSON {
 			reportOut = os.Stderr
 		}
-		if err := sendDiscoveryReport(client, discovered, reportOut, deviceRef, projects...); err != nil {
+		if err := sendDiscoveryReport(client, reportOut, deviceRef, projects...); err != nil {
 			return err
 		}
 	}
@@ -1570,10 +1570,7 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 	if flags.Changed("report-extensions") && noReport && report {
 		return selection, nil, errors.New("--report-extensions and --no-report-extensions cannot be combined")
 	}
-	if flags.Changed("report-extensions") || noReport {
-		selection.reportChosen = true
-		selection.ReportExtensions = report && !noReport
-	}
+	selection.ReportExtensions = report && !noReport && (flags.Changed("report-extensions") || reportExtensionsDefault())
 	runner, _ := flags.GetBool("runner")
 	noRunner, _ := flags.GetBool("no-runner")
 	if runner && noRunner {

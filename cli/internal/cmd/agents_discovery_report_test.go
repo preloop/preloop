@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -258,8 +259,48 @@ func TestDiscoverReportEnvEnablesReporting(t *testing.T) {
 	assertReportIsPrivate(t, home, rec.report)
 }
 
+func TestDiscoverReportHonorsAccountInventorySwitch(t *testing.T) {
+	setupDiscoveryHome(t)
+	for _, tc := range []struct {
+		name       string
+		salt       string
+		wantReport bool
+	}{
+		{name: "off before collection", salt: `{"inventory_enabled":false}`},
+		{name: "turned off after the salt fetch", salt: `{"salt":"` + testDiscoverySalt + `","inventory_enabled":true}`, wantReport: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posted bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case discoverySaltPath:
+					fmt.Fprintln(w, tc.salt)
+				case discoveryReportPath:
+					posted = true
+					w.WriteHeader(http.StatusForbidden)
+					fmt.Fprintln(w, `{"detail":{"code":"extension_inventory_disabled"}}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			var out bytes.Buffer
+			if err := sendDiscoveryReport(api.NewClientWithToken(server.URL, "fixture-token"), &out, "fixture-device"); err != nil {
+				t.Fatal(err)
+			}
+			if posted != tc.wantReport {
+				t.Fatalf("posted = %t, want %t", posted, tc.wantReport)
+			}
+			if want := "Your organisation has turned off the extension inventory. Nothing was sent.\n"; out.String() != want {
+				t.Fatalf("output = %q, want %q", out.String(), want)
+			}
+		})
+	}
+}
+
 func TestDiscoverReportWithoutLoginFails(t *testing.T) {
-	err := sendDiscoveryReport(nil, nil, io.Discard, "")
+	err := sendDiscoveryReport(nil, io.Discard, "")
 	if err == nil || !strings.Contains(err.Error(), "login") {
 		t.Fatalf("expected a login error, got %v", err)
 	}
@@ -312,7 +353,7 @@ func TestDiscoveryReportDisclosesAcceptedEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			var output bytes.Buffer
-			if err := sendDiscoveryReport(client, nil, &output, ""); err != nil {
+			if err := sendDiscoveryReport(client, &output, ""); err != nil {
 				t.Fatal(err)
 			}
 			text := output.String()

@@ -42,6 +42,7 @@ type manualRigServer struct {
 	identityKeys    []string
 	// reportStatus, when set, is the status the discovery report gets.
 	reportStatus int
+	inventoryOff bool
 	// onMutation, when set, is called before each request that is not a GET.
 	onMutation func(request string)
 	// allowedModels, when set, is the agent governance's allowed models.
@@ -261,7 +262,7 @@ func (r *manualRigServer) handle(w http.ResponseWriter, req *http.Request) {
 		}
 		reply(200, map[string]interface{}{"subject_type": "agent", "config": map[string]interface{}{"allowed_models": allowed}})
 	case req.Method == http.MethodGet && path == prefix+"/agents/discovery-salt":
-		reply(200, map[string]interface{}{"salt": "synthetic-discovery-salt-0123456789abcdef", "algorithm": "hmac-sha256"})
+		reply(200, map[string]interface{}{"salt": "synthetic-discovery-salt-0123456789abcdef", "algorithm": "hmac-sha256", "inventory_enabled": !r.inventoryOff})
 	case req.Method == http.MethodPost && path == prefix+"/agents/discovery-reports":
 		if r.reportStatus != 0 {
 			reply(r.reportStatus, map[string]interface{}{"detail": "synthetic report failure"})

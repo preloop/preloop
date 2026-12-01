@@ -33,9 +33,10 @@ from preloop.api.endpoints.agent_discovery import (
     _require_report_access,
     _runner_discovery_policy,
     _runner_report_context,
+    lock_inventory_collection,
 )
 from preloop.models import models
-from preloop.models.crud import crud_audit_log, crud_extension_content
+from preloop.models.crud import crud_account, crud_audit_log, crud_extension_content
 from preloop.models.crud.history_policy import (
     longest_history_promise,
     subscription_history_retention,
@@ -167,6 +168,7 @@ def query_collected_content(
     payload: ContentQuery, account: models.Account, db: Session
 ) -> ContentQueryResponse:
     """Negotiate content after the caller has verified reporting authority."""
+    account = lock_inventory_collection(db, account.id)
     retention = _retention_days(db, account)
     if not policy.is_enabled(account):
         return ContentQueryResponse(
@@ -195,6 +197,7 @@ def query_collected_content(
     "/agents/extension-content",
     response_model=ContentUploadResponse,
     responses={
+        403: {"description": "Caller or account may not report inventory"},
         409: {"description": "extension_content_disabled: the account opted out"},
         413: {"description": "The batch holds more text than one upload may"},
     },
@@ -221,7 +224,7 @@ def store_collected_content(
     """Validate and store content after reporting and device authorization."""
     # Under the account lock: an opt-out cannot slip in between this check and
     # the commit, so nothing is stored for an account that turned it off.
-    account = crud_extension_content.lock_account(db, account_id=account.id)
+    account = lock_inventory_collection(db, account.id)
     if not policy.is_enabled(account):
         raise HTTPException(
             status_code=409,
@@ -478,7 +481,7 @@ def update_content_settings(
     Collectors are told on their next report and send nothing.
     """
     ensure_permission_in_oss(db, current_user, SETTINGS_PERMISSION)
-    account = crud_extension_content.lock_account(db, account_id=account.id)
+    account = crud_account.lock_for_update(db, account_id=account.id)
     before = policy.resolve(account.meta_data)
     now = datetime.now(UTC)
     updated = policy.apply_update(
@@ -496,7 +499,7 @@ def update_content_settings(
     )
     if not switched and not acknowledged:
         return _settings_response(db, account)
-    crud_extension_content.save_settings(db, account=account, meta_data=updated)
+    crud_account.save_metadata(db, account=account, meta_data=updated)
     if switched:
         deleted = 0
         if not after.collect_enabled:

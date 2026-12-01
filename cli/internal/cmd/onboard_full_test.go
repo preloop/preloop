@@ -61,7 +61,7 @@ func TestSpendEditorCanSelectFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	sel := fake.run.sel
-	if !sel.Full || !sel.AgentControl || !sel.ReportExtensions || !sel.ImportMCPServers {
+	if !sel.Full || !sel.AgentControl || sel.ReportExtensions || !sel.ImportMCPServers {
 		t.Fatal("choosing option 1 from spend must select full setup")
 	}
 }

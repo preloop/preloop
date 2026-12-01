@@ -4,8 +4,9 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import func, text
-from sqlalchemy.orm import Session
 from sqlalchemy.future import select
+from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from ..models.account import Account
 from .base import CRUDBase
@@ -14,18 +15,28 @@ from .base import CRUDBase
 class CRUDAccount(CRUDBase[Account]):
     """CRUD operations for Account model."""
 
-    def set_runner_discovery_policy(
-        self, db: Session, *, account_id: Any, policy: dict[str, Any]
-    ) -> None:
-        """Serialize policy updates and preserve unrelated account metadata."""
-        account = db.scalar(
+    def lock_for_update(self, db: Session, *, account_id: Any) -> Account:
+        """Reload an account under a row lock held until the transaction ends."""
+        return db.execute(
             select(Account)
             .where(Account.id == account_id)
             .with_for_update()
             .execution_options(populate_existing=True)
-        )
-        if account is None:
-            raise ValueError("Account not found")
+        ).scalar_one()
+
+    def save_metadata(
+        self, db: Session, *, account: Account, meta_data: dict[str, Any]
+    ) -> None:
+        """Stage metadata on a locked account for the caller's transaction."""
+        account.meta_data = meta_data
+        flag_modified(account, "meta_data")
+        db.add(account)
+
+    def set_runner_discovery_policy(
+        self, db: Session, *, account_id: Any, policy: dict[str, Any]
+    ) -> None:
+        """Serialize policy updates and preserve unrelated account metadata."""
+        account = self.lock_for_update(db, account_id=account_id)
         account.meta_data = {**(account.meta_data or {}), "runner_discovery": policy}
         db.commit()
 

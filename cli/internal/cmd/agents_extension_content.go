@@ -113,6 +113,20 @@ type contentItem struct {
 	withheld   int
 }
 
+func (item *contentItem) hasText() bool {
+	for _, file := range item.Files {
+		if file.Text != nil {
+			return true
+		}
+	}
+	for _, hook := range item.Hooks {
+		if hook.Command != nil {
+			return true
+		}
+	}
+	return false
+}
+
 type contentPair struct {
 	Kind        string `json:"extension_kind"`
 	ContentHash string `json:"content_hash"`
@@ -608,9 +622,30 @@ type contentOutcome struct {
 	Failed   bool
 }
 
+func (c *contentCapture) itemsForUpload(wanted []contentPair) (sendable []*contentItem, deferred int) {
+	items := make([]*contentItem, 0, min(len(wanted), len(c.items)))
+	for _, pair := range wanted {
+		if item := c.items[pair]; item != nil {
+			items = append(items, item)
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].bytes < items[j].bytes })
+	total := 0
+	sendable = items[:0]
+	for _, item := range items {
+		if total+item.bytes > contentReportLimit {
+			deferred++
+			continue
+		}
+		total += item.bytes
+		sendable = append(sendable, item)
+	}
+	return sendable, deferred
+}
+
 // sendExtensionContent runs after a discovery report was accepted. It never
 // fails the report: every problem becomes one line on w.
-func sendExtensionContent(client inventoryReportClient, w io.Writer, report discoveryReportRequest, salt, home string, projects []string, allProfiles ...bool) contentOutcome {
+func sendExtensionContent(client inventoryReportClient, w io.Writer, report discoveryReportRequest, salt, home string, projects []string, allProfiles bool, capture *contentCapture) contentOutcome {
 	outcome := contentOutcome{}
 	pairs := reportedContentPairs(report)
 	if len(pairs) == 0 {
@@ -639,31 +674,17 @@ func sendExtensionContent(client inventoryReportClient, w io.Writer, report disc
 	if len(query.Missing) == 0 {
 		return outcome
 	}
-	capture := captureReportedExtensionContent(report, salt, home, projects, query.Missing, len(allProfiles) > 0 && allProfiles[0])
+	if capture == nil {
+		capture = captureReportedExtensionContent(report, salt, home, projects, query.Missing, allProfiles)
+	}
 	if capture.err != nil {
 		outcome.Failed = true
 		fmt.Fprintln(w, "Extension content was not sent: the redaction rules could not be loaded.") //nolint:errcheck
 		return outcome
 	}
-	items := make([]*contentItem, 0, len(capture.items))
-	for _, pair := range query.Missing {
-		if item := capture.items[pair]; item != nil {
-			items = append(items, item)
-		}
-	}
-	if len(items) == 0 {
+	sendable, deferred := capture.itemsForUpload(query.Missing)
+	if len(sendable) == 0 {
 		return outcome
-	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i].bytes < items[j].bytes })
-	total, deferred := 0, 0
-	sendable := items[:0]
-	for _, item := range items {
-		if total+item.bytes > contentReportLimit {
-			deferred++
-			continue
-		}
-		total += item.bytes
-		sendable = append(sendable, item)
 	}
 	retention := query.RetentionDays
 	if retention <= 0 {
@@ -795,7 +816,7 @@ func captureReportedExtensionContent(report discoveryReportRequest, salt, home s
 // sendInventoryReportWithContent is the reporting entry point for both manual
 // discovery and the resident runner. Every content opt-out and the one-time
 // notice are enforced by the shared content pass after inventory is accepted.
-func sendInventoryReportWithContent(client inventoryReportClient, w io.Writer, report discoveryReportRequest, salt string, allUsers bool, projects []string) (discoveryReportResponse, contentOutcome, error) {
+func sendInventoryReportWithContent(client inventoryReportClient, w io.Writer, report discoveryReportRequest, salt string, allUsers bool, projects []string, preview *contentCapture) (discoveryReportResponse, contentOutcome, error) {
 	var response discoveryReportResponse
 	if err := postInventoryReport(client, report, &response); err != nil {
 		return response, contentOutcome{}, err
@@ -816,6 +837,6 @@ func sendInventoryReportWithContent(client inventoryReportClient, w io.Writer, r
 	if err != nil && !allUsers {
 		return response, contentOutcome{Failed: true}, nil
 	}
-	outcome := sendExtensionContent(client, w, report, salt, home, projects, allUsers)
+	outcome := sendExtensionContent(client, w, report, salt, home, projects, allUsers, preview)
 	return response, outcome, nil
 }

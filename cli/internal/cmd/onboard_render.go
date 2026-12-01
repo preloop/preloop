@@ -368,6 +368,11 @@ func (r *plainRenderer) Plan(w io.Writer, plan onboardPlan, sel onboardSelection
 	if len(disclosures) > 0 {
 		fmt.Fprintln(w) //nolint:errcheck
 		for _, item := range disclosures {
+			if item.ID == disclosureExtensionReport {
+				fmt.Fprintln(w, "  ! "+item.Short)   //nolint:errcheck
+				fmt.Fprintln(w, "    "+item.DocsURL) //nolint:errcheck
+				continue
+			}
 			writeWrapped(w, "  ! ", "    ", item.Short, width)
 		}
 	}

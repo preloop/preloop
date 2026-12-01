@@ -1,18 +1,17 @@
 """Runner discovery has reporting authority without account read authority."""
 
 from types import SimpleNamespace
-from sqlalchemy.orm import Session
-from preloop.models import models
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
 from preloop.api.endpoints import agent_discovery
+from preloop.models import models
 from preloop.models.db.session import get_db_session
 from preloop.services.runner_service import hash_runner_token
+from sqlalchemy.orm import Session
 
 
 @pytest.fixture
@@ -43,6 +42,11 @@ def runner_api(monkeypatch: pytest.MonkeyPatch) -> tuple:
         ),
     )
     monkeypatch.setattr(agent_discovery.crud_account, "get", lambda db, id: account)
+    monkeypatch.setattr(
+        agent_discovery.crud_account,
+        "lock_for_update",
+        lambda db, account_id: account,
+    )
     monkeypatch.setattr(agent_discovery.crud_user, "get", lambda db, id: user)
     monkeypatch.setattr(
         agent_discovery,
@@ -113,6 +117,27 @@ def test_account_opt_out_refuses_runner_reports(runner_api: tuple) -> None:
     assert response.status_code == 403
 
 
+def test_inventory_switch_overrides_runner_reporting_policy(runner_api: tuple) -> None:
+    """The account switch wins even when automatic discovery is on."""
+    client, runner, account = runner_api
+    account.meta_data = {
+        "runner_discovery": {"enabled": True},
+        "extension_inventory": False,
+    }
+    headers = {"Authorization": "Bearer synthetic-runner-token"}
+    base = f"/api/v1/runners/{runner.id}"
+    policy = client.get(base + "/discovery-policy", headers=headers).json()
+    assert policy["enabled"] is False
+    assert policy["salt"] is None
+    response = client.post(
+        base + "/discovery-reports",
+        headers=headers,
+        json={"workstation_fingerprint": "a" * 64, "candidates": []},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "extension_inventory_disabled"
+
+
 def test_revoked_token_and_missing_inventory_capability(
     runner_api: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -154,6 +179,7 @@ def test_runner_reports_preserve_first_seen_and_evaluate_findings(
 ) -> None:
     """A later installed agent is new; an old agent keeps its first observation."""
     from datetime import datetime, timedelta
+
     from preloop.models.crud import crud_discovered_agent_candidate, crud_flow_runner
     from preloop.models.crud import discovered_agent_candidate as candidate_crud
 

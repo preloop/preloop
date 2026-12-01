@@ -292,6 +292,19 @@ func TestOnboardingSendsOneExtensionReport(t *testing.T) {
 		t.Fatalf("a report was sent with the report off: %d", len(got))
 	}
 
+	accountOff, accountOffAgents := newThreeAgentFixture(t)
+	accountOff.rig.inventoryOff = true
+	noInventory := newRealOnboardRun(t, accountOff, accountOffAgents[1:], reportSelection(), "\n", false)
+	if err := noInventory.run.execute(); err != nil {
+		t.Fatalf("an account opt-out failed onboarding: %v", err)
+	}
+	if got := accountOff.rig.sent(http.MethodPost, "/agents/discovery-reports"); len(got) != 0 {
+		t.Fatalf("reported to an opted-out account: %d", len(got))
+	}
+	if transcript := noInventory.out.String(); strings.Count(transcript, inventoryDisabledNotice) != 1 || strings.Contains(transcript, "Also sends an inventory") {
+		t.Fatalf("onboarding transcript:\n%s", transcript)
+	}
+
 	failing, failingAgents := newThreeAgentFixture(t)
 	failing.rig.reportStatus = http.StatusForbidden
 	realFailing := newRealOnboardRun(t, failing, failingAgents[1:], reportSelection(), "", true)
@@ -325,6 +338,15 @@ func TestExtensionReportDisclosureMatchesThePayload(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	testenv.SetHome(t, home)
 	t.Setenv("PATH", t.TempDir())
+	// Avoid discovering app bundles installed on the developer's host.
+	previousStat := inventoryProbes.Stat
+	inventoryProbes.Stat = func(path string) (os.FileInfo, error) {
+		if !strings.HasPrefix(path, home+string(os.PathSeparator)) {
+			return nil, os.ErrNotExist
+		}
+		return previousStat(path)
+	}
+	t.Cleanup(func() { inventoryProbes.Stat = previousStat })
 	f := onboardFixture{rig: rig, home: manualRigHome{home: home, settings: filepath.Join(home, ".claude", "settings.json")}}
 	mustWriteRecoveryFile(t, filepath.Join(home, ".claude", "skills", "release-notes", "SKILL.md"),
 		"---\nname: release-notes\ndescription: Drafts release notes from merged changes.\n---\nBody kept on this machine.\n")
@@ -335,12 +357,22 @@ func TestExtensionReportDisclosureMatchesThePayload(t *testing.T) {
   "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "audit-hook --secret-flag synthetic-argument"}]}]},
   "mcpServers": {"internal-tracker": {"command": "tracker-mcp", "args": ["--workspace", "synthetic-workspace"]}}
 }`)
-	agent := AgentConfig{Name: "Claude Code", ConfigPath: f.home.settings, MCPServers: map[string]MCPDef{"internal-tracker": {Command: "tracker-mcp"}}}
 	var detail bytes.Buffer
 	previous := discoveryNoExtensionContent
 	discoveryNoExtensionContent = true
 	t.Cleanup(func() { discoveryNoExtensionContent = previous })
-	if _, err := sendDiscoveryReportSummary(f.rig.client(), []AgentConfig{agent}, &detail, "synthetic-device"); err != nil {
+	prepared, err := prepareDiscoveryReport(f.rig.client(), "synthetic-device", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := prepared.disclosure().Short
+	if !strings.Contains(line, "1 agent and 3 extensions found on this machine (text of 0, redacted)") {
+		t.Fatalf("inventory disclosure: %s", line)
+	}
+	if got := f.rig.sent(http.MethodPost, "/agents/discovery-reports"); len(got) != 0 {
+		t.Fatal("preview sent the inventory before confirmation")
+	}
+	if _, err := prepared.send(f.rig.client(), &detail); err != nil {
 		t.Fatal(err)
 	}
 	sent := f.rig.sent(http.MethodPost, "/agents/discovery-reports")
@@ -349,12 +381,6 @@ func TestExtensionReportDisclosureMatchesThePayload(t *testing.T) {
 	}
 	payload := compactJSON(sent[0])
 
-	line := extensionReportDisclosure().Short
-	for _, named := range []string{"names", "versions", "content hashes", "descriptions", "authors", "plugins", "skills", "hooks", "commands"} {
-		if !strings.Contains(line, named) {
-			t.Errorf("the disclosure no longer names %q: %s", named, line)
-		}
-	}
 	for _, want := range []string{`"kind":"skill"`, `"kind":"command"`, `"kind":"hook"`, `"release-notes"`, `"content_hash"`, "Drafts release notes from merged changes.", `"executable":"audit-hook"`, `"mcp_server_count":1`} {
 		if !strings.Contains(payload, want) {
 			t.Errorf("the report misses %s, which the disclosure describes:\n%s", want, payload)
@@ -366,7 +392,7 @@ func TestExtensionReportDisclosureMatchesThePayload(t *testing.T) {
 		}
 	}
 	full := extensionReportFullText()
-	for _, want := range []string{"--no-report-extensions", "PRELOOP_DISCOVERY_REPORT=0", "MCP server names", "hook arguments", discoveryReportDocsURL} {
+	for _, want := range []string{"--no-report-extensions", "PRELOOP_DISCOVERY_REPORT=0", "standalone MCP servers", "hook arguments", discoveryReportDocsURL} {
 		if !strings.Contains(full, want) {
 			t.Errorf("the full text misses %q", want)
 		}

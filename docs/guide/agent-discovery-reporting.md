@@ -8,20 +8,26 @@ the machine: it only reads `GET /api/v1/agents` to mark which agents are
 already enrolled. Discovery reporting tells Preloop which agent tools exist on
 a workstation, including ones that were never onboarded, so they show up in
 the console under **Agents > Not yet governed**. A manual `agents discover`
-reports only when asked to. Full CLI onboarding includes the report by default.
+reports only when asked to. CLI onboarding includes the report by default.
 An installed resident runner reports on its own schedule.
 
 ## Reporting during onboarding
 
-Full onboarding includes the report. Choose `e` to change it in the review.
-The narrower levels report only when explicitly enabled. With reporting enabled, the CLI sends the same device
-and extension inventory as `preloop agents discover --report`, once after setup.
-The console uses it for discovered agents, device inventory and extension
-review. Basic MCP access, native hooks and model spend work without it.
+At every onboarding level, the CLI sends the same inventory as `preloop agents
+discover --report` once after setup. It includes every agent and extension the
+collector finds on the machine, including agents you did not select for setup.
+The review counts the agents and extensions before you confirm. For example:
+
+```text
+Also sends an inventory of the 2 agents and 3 extensions found on this machine (text of up to 2, redacted) for review in the console. Skip: --no-report-extensions
+```
+
+The text count is the number eligible for upload within the report's size
+limit. After confirmation, the CLI checks which text the server already has
+and sends only what is needed. Press `?` or pass `--explain` for the full disclosure.
 
 | To | Use |
 | --- | --- |
-| Enable for a narrower level | `--report-extensions` or `PRELOOP_DISCOVERY_REPORT=1` |
 | Skip during onboarding | `--no-report-extensions` or `PRELOOP_DISCOVERY_REPORT=0` |
 | Send metadata without redacted extension text | `--no-extension-content`, `PRELOOP_NO_EXTENSION_CONTENT=1`, or the account setting (see [Extension content](#extension-content)) |
 
@@ -30,9 +36,28 @@ does not have it, or the request fails for any other reason, onboarding prints
 one line ("extension report not sent: ...") and finishes normally. A failed
 report never fails onboarding and is not retried.
 
-There is no account-wide switch for the report itself. An account can turn off
-the upload of extension text; the collector asks before uploading and honours
-that.
+### Turn off collection for the account
+
+In **Console → Agents → Extensions**, use **Collect an inventory of agents and
+extensions from onboarded machines**. It is on by default. Where account RBAC
+is enabled, owners and admins have the `manage_account` permission that controls
+changes. In OSS without RBAC, account members have full account access. Each
+change records who made it and the previous and new value in the audit log.
+
+Turning collection off stops onboarding, manual discovery and automatic runner
+inventory reports, including extension text. The server refuses uploads from
+older collectors. Onboarding and manual discovery print `Your organisation has
+turned off the extension inventory. Nothing was sent.` when reporting would
+otherwise run. Enrolling an agent still records that managed agent and its
+device link.
+
+Previously collected inventory and extension text stay under their existing
+retention rules. Source observations and their extension inventory expire after
+90 days. Unlinked discovery candidates become eligible for deletion 90 days
+after last sighting, while a candidate linked to a managed agent remains as its
+device link. Redacted text follows the [extension content retention rules](#storage-retention-and-who-can-read).
+The separate **Collect extension content for review** setting still lets you
+collect inventory while opting out of and deleting stored extension text.
 
 For the per-OS distinction between installed, configured, observed active and
 governed, read the [coverage guide](endpoint-coverage.md#platform-scope).
@@ -258,8 +283,14 @@ status: `new`, `onboarded` or `ignored`.
 | `POST /api/v1/runners/{id}/extension-content/missing` | Runner token, own reported hashes only |
 | `POST /api/v1/runners/{id}/extension-content` | Runner token, own device only |
 | `GET` / `PUT /api/v1/account/runner-discovery` | `manage_policies` |
+| `GET /api/v1/account/extension-inventory/settings` | `view_agents` |
+| `PUT /api/v1/account/extension-inventory/settings` (`{"collect_enabled": false}`) | `manage_account` |
 | `GET /api/v1/agents/discovery-candidates?status=new` | `view_agents` |
 | `PATCH /api/v1/agents/discovery-candidates/{id}` (`{"status": "ignored"}`) | `manage_agents` |
+
+The discovery salt response includes `inventory_enabled` and
+`extension_content_enabled`. When inventory is off, report and content upload
+requests receive HTTP 403 with `extension_inventory_disabled`.
 
 `GET /api/v1/agents/discovery-candidates` returns `{items, total, truncated}`.
 `items` is the newest 500 matching rows. `total` counts every match, and

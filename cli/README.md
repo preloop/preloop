@@ -310,7 +310,7 @@ preloop agents discover --json          # Emit safe discovery summaries as JSON
 preloop agents discover --inventory     # Offline known-app inventory JSON
 preloop agents discover --no-onboard-prompt
 preloop agents onboard --all --yes      # Explicitly onboard every runnable agent
-preloop agents discover --report        # Opt in: report salted hashes to Preloop (or PRELOOP_DISCOVERY_REPORT=1)
+preloop agents discover --report        # Report agent and extension inventory (or PRELOOP_DISCOVERY_REPORT=1)
 preloop agents onboard                  # Choose agents, then confirm one review
 preloop agents onboard --no-report-extensions   # Onboarding sends that report by default; this turns it off
 preloop agents enroll openclaw        # Apply managed enrollment for OpenClaw

@@ -223,7 +223,7 @@ func contentReport(t *testing.T, home string) discoveryReportRequest {
 func runContent(t *testing.T, server *contentServer, home string, report discoveryReportRequest) (contentOutcome, string) {
 	t.Helper()
 	var out bytes.Buffer
-	outcome := sendExtensionContent(server.client(), &out, report, "synthetic-salt", home, nil)
+	outcome := sendExtensionContent(server.client(), &out, report, "synthetic-salt", home, nil, false, nil)
 	return outcome, out.String()
 }
 
@@ -436,7 +436,7 @@ func TestExtensionContentNoticeComesBeforeTheFirstUpload(t *testing.T) {
 		}
 		return out.Write(p)
 	})
-	sendExtensionContent(server.client(), writer, report, "synthetic-salt", home, nil)
+	sendExtensionContent(server.client(), writer, report, "synthetic-salt", home, nil, false, nil)
 	if uploadsAtNotice != 0 || len(server.uploads) == 0 {
 		t.Fatalf("notice printed after %d upload(s); uploads=%d", uploadsAtNotice, len(server.uploads))
 	}
@@ -655,8 +655,7 @@ func TestDiscoveryReportSendsContentAfterTheReport(t *testing.T) {
 	}))
 	defer server.Close()
 	var out bytes.Buffer
-	agents := []AgentConfig{{Name: "Claude Code", ConfigPath: filepath.Join(home, ".claude", "settings.json")}}
-	if err := sendDiscoveryReport(api.NewClientWithToken(server.URL, "synthetic-token"), agents, &out, ""); err != nil {
+	if err := sendDiscoveryReport(api.NewClientWithToken(server.URL, "synthetic-token"), &out, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(order) < 4 || order[1] != discoveryReportPath || order[2] != contentMissingPath || order[3] != contentUploadPath {
@@ -775,7 +774,7 @@ func TestExtensionContentOneBadItemDoesNotBlockTheRest(t *testing.T) {
 	}))
 	defer picky.Close()
 	var out bytes.Buffer
-	result := sendExtensionContent(api.NewClientWithToken(picky.URL, "synthetic-token"), &out, report, "synthetic-salt", home, nil)
+	result := sendExtensionContent(api.NewClientWithToken(picky.URL, "synthetic-token"), &out, report, "synthetic-salt", home, nil, false, nil)
 	if stored < 4 || result.Uploaded != stored || calls != stored+2 {
 		t.Fatalf("stored=%d uploaded=%d calls=%d output=%s", stored, result.Uploaded, calls, out.String())
 	}
@@ -866,7 +865,7 @@ func TestExtensionContentSummaryNeverGoesNegative(t *testing.T) {
 	writeInventoryFixture(t, home, ".preloop/config.yaml", "discovery:\n  extension_content_exclude:\n    - \"hook:Pre*\"\n    - \"command:release\"\n")
 	report := contentReport(t, home)
 	var out bytes.Buffer
-	outcome := sendExtensionContent(keptMarkerClient{}, &out, report, "synthetic-salt", home, nil)
+	outcome := sendExtensionContent(keptMarkerClient{}, &out, report, "synthetic-salt", home, nil, false, nil)
 	if outcome.Uploaded == 0 {
 		t.Fatalf("nothing uploaded: %s", out.String())
 	}

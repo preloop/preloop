@@ -2,7 +2,7 @@ Review setup (tools)
   [x] Claude Code
   [x] Codex CLI
   [x] Cursor
-  e edit agents, level or extension report   ? explain
+  e edit setup   ? explain
 Set up 3 agents? [Y/n/e]:
 Set up tools for Claude Code, Codex CLI, Cursor.
 Undo: preloop agents offboard --agents claude-code,codex-cli,cursor
