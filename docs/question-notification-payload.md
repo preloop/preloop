@@ -24,9 +24,13 @@ question messages are data-only on FCM so the app can add the actual choices.
   offering one-step decisions. Read `question_items` and `question_schema`
   on the authenticated request. Form data does not travel in push.
 - APNs question alerts use the base category `QUESTION_REQUEST` (Answer).
-  The expanded notification can supply option actions on platforms
-  that support per-notification actions. Clients should use the locally supported action count and
-  open the request when the full set cannot be offered.
+  Short lists of two to four exact options keep the legacy
+  `QUESTION_<n>_OPTIONS` category so installed clients can still resolve
+  positional quick actions. Expanded notifications can display the actual
+  option labels. Forms and lists dropped for size use the base category.
+- The push proxy receives `data_only: true` for questions destined for Android
+  and the APNs `category` for iOS. The proxy must preserve the data fields
+  and use the requested delivery mode and category.
 - Taps fetch `GET /api/v1/approval-requests/<id>` even when the request is
   already cached. Use the same authenticated resource for pending, answered,
   declined and expired requests. The detail includes `structured_answer` and

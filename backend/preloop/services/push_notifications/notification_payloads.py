@@ -116,6 +116,7 @@ def _fit_payload(payload: Dict[str, Any], budget: int) -> Dict[str, Any]:
     if not fits() and "question_options" in payload:
         _drop_custom(payload, "question_options")
         _set_custom(payload, "requires_open", True)
+        payload["aps"]["category"] = "QUESTION_REQUEST"
     if not fits() and "question" in payload:
         _drop_custom(payload, "question")
     if not fits():
@@ -259,7 +260,10 @@ class NotificationPayloadBuilder:
         risk_level = classify_approval_risk(tool_name, args, rule_context)
         category = "APPROVAL_REQUEST"
         if is_question:
-            category = "QUESTION_REQUEST"
+            if not has_answer_form and 2 <= len(question_options) <= 4:
+                category = f"QUESTION_{len(question_options)}_OPTIONS"
+            else:
+                category = "QUESTION_REQUEST"
         elif not has_answer_form and risk_level == "low":
             category = "LOW_RISK_APPROVAL"
 

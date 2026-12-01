@@ -145,7 +145,10 @@ tools:
         action: deny                      # new
 ```
 
-`preloop policy export` prints the current entries to start from.
+`preloop policy export` prints the current entries to start from. Exported
+workflows mask Slack incoming webhook URLs. When applying the file to a new
+environment or recreating a workflow, supply its webhook URL privately. Applying
+a masked value to the same workflow keeps its saved URL.
 `preloop policy diff` and `preloop policy apply` list every workflow or
 condition a file would remove (`! REMOVES ...`). On a terminal `apply` then
 asks for confirmation; without a terminal it stops without applying unless

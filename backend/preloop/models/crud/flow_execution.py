@@ -540,6 +540,18 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             query = query.join(Flow).filter(Flow.account_id == account_id)
         return query.first()
 
+    @staticmethod
+    def _park_resume_projection() -> Any:
+        """Project park lineage without reading the full trigger payload."""
+        details = FlowExecution.trigger_event_details
+        return with_expression(
+            FlowExecution.park_resume_of,
+            func.coalesce(
+                details["_answers"]["resumed_from_execution_id"].astext,
+                details["_children"]["resumed_from_execution_id"].astext,
+            ),
+        )
+
     def get_without_workspace(
         self, db: Session, id: Any, *, account_id: Any, refresh: bool = False
     ) -> Optional[models.FlowExecution]:
@@ -2782,6 +2794,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "resume_root"
                     ].astext,
                 ),
+                self._park_resume_projection(),
                 joinedload(FlowExecution.flow).load_only(Flow.id, Flow.name),
             )
             .join(Flow)
@@ -3275,6 +3288,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "resume_root"
                     ].astext,
                 ),
+                self._park_resume_projection(),
             )
 
         # Eagerly load flow relationship to avoid N+1 queries

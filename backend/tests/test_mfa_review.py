@@ -166,10 +166,11 @@ async def test_enrolled_channel_approval_reaches_decision(
     def decide(request: Request) -> dict[str, str]:
         claims = decode_token(request.headers["authorization"].split()[1]).claims
         assert claims["amr"] == ["chat"]
+        assert claims["channel_provider"] == "slack"
         return {"status": "approved"}
 
     broker = chat_assistant.ChatBroker(
-        db_session, SimpleNamespace(), "synthetic-user", app
+        db_session, SimpleNamespace(provider="slack"), "synthetic-user", app
     )
     monkeypatch.setattr(broker, "authorize_resource", lambda *a: None)
     result = await broker.request(

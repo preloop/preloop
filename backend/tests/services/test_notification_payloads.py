@@ -2,6 +2,8 @@
 
 from datetime import datetime, UTC
 
+import pytest
+
 from preloop.services.push_notifications.notification_payloads import (
     NotificationPayloadBuilder,
 )
@@ -373,9 +375,9 @@ class TestQuestionPayloads:
             summary="Which rollout color?",
         )
 
-    def test_question_uses_question_category_and_title(self):
+    def test_question_uses_compatible_category_and_title(self) -> None:
         payload = self._question_payload()
-        assert payload["aps"]["category"] == "QUESTION_REQUEST"
+        assert payload["aps"]["category"] == "QUESTION_2_OPTIONS"
         assert payload["aps"]["alert"]["title"] == "Agent question"
         assert payload["aps"]["alert"]["body"] == "Which rollout color?"
 
@@ -507,14 +509,15 @@ def test_oversized_summary_is_clipped_to_budget() -> None:
     assert payload["aps"]["alert"]["body"]
 
 
-def test_oversized_question_options_require_opening_the_request() -> None:
+@pytest.mark.parametrize("count", [2, 100])
+def test_oversized_question_options_require_opening_the_request(count: int) -> None:
     """ask_user pushes with many long options still fit the APNs limit."""
     from preloop.services.push_notifications.notification_payloads import (
         APNS_MAX_PAYLOAD_BYTES,
         payload_size,
     )
 
-    options = [f"Option {i} " + "x" * 40 for i in range(100)]
+    options = [f"Option {i} " + "x" * 2000 for i in range(count)]
     payload = NotificationPayloadBuilder.new_approval_request(
         request_id="00000000-0000-0000-0000-0000000000cc",
         tool_name="ask_user",
@@ -522,6 +525,7 @@ def test_oversized_question_options_require_opening_the_request() -> None:
     )
 
     assert payload_size(payload) < APNS_MAX_PAYLOAD_BYTES
+    assert payload["aps"]["category"] == "QUESTION_REQUEST"
     assert "question_options" not in payload["data"]
     assert payload["data"]["requires_open"] is True
     assert payload["data"]["is_question"] is True

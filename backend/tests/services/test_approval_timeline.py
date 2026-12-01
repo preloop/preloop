@@ -6,6 +6,7 @@ opened, voted, resolved/expired.
 """
 
 import asyncio
+import json
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,35 @@ async def test_watch_key_labels_the_decision_channel() -> None:
 
     assert _decision_channel(watch, user) == "watch"
     assert _decision_channel(other, user) == "api"
+
+
+async def test_live_request_publishes_question_choices_and_form() -> None:
+    """Live readers receive the same question context as the request API."""
+    request = make_request()
+    request.tool_name = "ask_user"
+    request.tool_args = {
+        "question": "Which team?",
+        "options": ["Blue", "Green"],
+        "allow_free_text": False,
+        "items": [{"id": "blue", "title": "Blue"}],
+        "input_schema": {"type": "object", "properties": {"team": {"type": "string"}}},
+    }
+    publish = AsyncMock()
+    service, _ = make_service()
+    with patch(
+        "preloop.services.approval_service.get_task_publisher",
+        new=AsyncMock(return_value=MagicMock(nc=MagicMock(publish=publish))),
+    ):
+        await service._broadcast_approval_update(request, "created", webhook=False)
+
+    snapshot = json.loads(publish.call_args.args[1])
+    assert snapshot["is_question"] is True
+    assert snapshot["question"] == "Which team?"
+    assert snapshot["question_options"] == ["Blue", "Green"]
+    assert snapshot["allow_free_text"] is False
+    assert snapshot["question_items"] == request.tool_args["items"]
+    assert snapshot["question_schema"] == request.tool_args["input_schema"]
+    assert snapshot["has_answer_form"] is True
 
 
 def _events_added_to(db) -> list[ApprovalEvent]:

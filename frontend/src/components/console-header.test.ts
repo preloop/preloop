@@ -630,6 +630,44 @@ describe('console-header bell approvals', () => {
     ).to.equal('/console/approval/form-1');
   });
 
+  it('closes the old browser question notification when a console answer settles it', async () => {
+    const close = sinon.spy();
+    const FakeNotification = Object.assign(sinon.stub(), {
+      permission: 'granted',
+    });
+    FakeNotification.prototype.close = close;
+    const notification = sinon
+      .stub(window, 'Notification')
+      .value(FakeNotification);
+    try {
+      const el = await header();
+      emit({
+        type: 'approval_created',
+        approval_request_id: 'question-2',
+        tool_name: 'ask_user',
+        question: 'Which rollout color?',
+        question_options: ['Blue', 'Dark green'],
+        allow_free_text: false,
+      });
+      await el.updateComplete;
+      expect(FakeNotification.firstCall.args[0]).to.equal('Agent question');
+
+      emit({
+        type: 'approval_approved',
+        approval_request_id: 'question-2',
+        tool_name: 'ask_user',
+      });
+      await el.updateComplete;
+      expect(close.calledOnce).to.equal(true);
+      expect(names(el)).not.to.include('Which rollout color?');
+      expect(el['shownApprovalNotifications'].has('question-2')).to.equal(
+        false
+      );
+    } finally {
+      notification.restore();
+    }
+  });
+
   it('says nothing about a decision made in this bell', async () => {
     const el = await header();
     const approve = el.shadowRoot!.querySelector<HTMLElement>(

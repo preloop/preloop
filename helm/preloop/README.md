@@ -1072,6 +1072,10 @@ chatWorker:
   enabled: true
 ```
 
+For a centrally installed Slack app, set `slackOAuth.enabled` and name the Secret in
+`slackOAuth.existingSecret`. Register the events, interactivity and OAuth callback URLs
+under the chart’s public origin. [Slack operator setup](../../docs/guide/approvals/slack.md#operator-configuration)
+
 The optional `-chat-worker` Deployment runs
 `python -m preloop.services.chat_worker` using the API image and shared database,
 signing/encryption secrets, NATS, service account, and execution configuration.

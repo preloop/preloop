@@ -551,6 +551,7 @@ async def _send_android_push_transport(
             body=body,
             data=data,
             priority=priority,
+            **({"data_only": True} if data.get("request_kind") == "question" else {}),
         )
     return {"success": False, "error": "no_push_transport_configured"}
 
@@ -632,7 +633,12 @@ class ApprovalService:
                 logger.warning("NATS not available for broadcasting approval update")
                 return
 
+            from preloop.models.schemas.approval_request import (
+                approval_question_context,
+            )
             from preloop.utils.redaction import redact_dict
+
+            display_args = redact_dict(approval_request.tool_args or {})
 
             # Prepare update message (redact tool_args for broadcast/display)
             update_data = {
@@ -647,7 +653,8 @@ class ApprovalService:
                 "execution_id": approval_request.execution_id,
                 "tool_name": approval_request.tool_name,
                 "summary": approval_request.summary,
-                "tool_args": redact_dict(approval_request.tool_args or {}),
+                "tool_args": display_args,
+                **approval_question_context(approval_request.tool_name, display_args),
                 "agent_reasoning": approval_request.agent_reasoning,
                 "managed_agent_name": approval_request.managed_agent_name,
                 # Attribution ids, so a live console row can link the caller
@@ -1248,18 +1255,8 @@ class ApprovalService:
         from preloop.models.crud import crud_account_halt
 
         try:
-            halt = await self.db.run_sync(
-                lambda db: crud_account_halt.get_for_scope(
-                    db, account_id=account_id, scope="tools"
-                )
-            )
-            return bool(
-                halt is not None
-                and halt.is_active
-                and (
-                    expires_at is None
-                    or expires_at >= halt.activated_at.replace(tzinfo=None)
-                )
+            return await self.db.run_sync(
+                lambda db: crud_account_halt.approval_frozen(db, account_id, expires_at)
             )
         except Exception:
             logger.error(
@@ -2298,9 +2295,36 @@ class ApprovalService:
                     ),
                 )
                 return False
-        elif channel in ["slack", "mattermost"] and not uses_external_link(
-            approval_workflow
-        ):
+        elif channel == "slack" and not uses_external_link(approval_workflow):
+            from preloop.services.slack_approvals import plain
+
+            sections = [f"Tool: {approval_request.tool_name}"]
+            if approval_request.agent_reasoning:
+                sections.append(f"Reason: {approval_request.agent_reasoning}")
+            sections.append(f"Arguments:\n{tool_args_formatted}")
+            notice = "Open Preloop for the current status. This webhook message will not update."
+            message = {
+                "text": "An approval needs review. " + notice,
+                "blocks": [
+                    {"type": "header", "text": plain(headline[:150])},
+                    *[
+                        {"type": "section", "text": plain(value[:3000])}
+                        for value in sections
+                    ],
+                    {"type": "context", "elements": [plain(notice)]},
+                    {
+                        "type": "actions",
+                        "elements": [
+                            {
+                                "type": "button",
+                                "text": plain("Review"),
+                                "url": review_url,
+                            }
+                        ],
+                    },
+                ],
+            }
+        elif channel == "mattermost" and not uses_external_link(approval_workflow):
             # Build message text with all details: summary first when present
             if ask_text:
                 message_text = f"⚠️ **{ask_text}**\n\n"
@@ -3084,12 +3108,29 @@ class ApprovalService:
         try:
             from preloop.services.chat_worker import enqueue_approval_notifications
 
+            # Private owner consent supplies a narrowed notification workflow.
+            # Only the effective workflow may authorize a channel broadcast.
+            configs = getattr(approval_workflow, "channel_configs", None)
+            destination = (
+                configs.get("slack_bot") if isinstance(configs, dict) else None
+            )
+            routing = {}
+            if destination:
+                routing = {
+                    "destination": destination,
+                    "include_workspace_approvers": (
+                        recipient_user_ids is None
+                        and not approval_workflow.approver_user_ids
+                        and not approval_workflow.approver_team_ids
+                    ),
+                }
             results["chat"] = {
                 "queued": await asyncio.to_thread(
                     enqueue_approval_notifications,
                     approval_request.account_id,
                     approval_request.id,
                     approver_user_ids,
+                    **routing,
                 )
             }
         except Exception:
@@ -3988,6 +4029,7 @@ class ApprovalService:
                         data=notification_data,
                         priority="high" if apns_priority == 10 else "normal",
                         apns_environment=apns_env,
+                        category=payload["aps"].get("category"),
                     )
 
                     if result.get("success"):
@@ -4558,6 +4600,7 @@ class ApprovalService:
                         body=notification_body,
                         data=notification_data,
                         apns_environment=apns_env,
+                        category=payload["aps"].get("category"),
                     )
                     if result.get("success"):
                         sent_count += 1

@@ -83,6 +83,8 @@ def _decision_channel(request: Request, current_user: User) -> str:
     API keys otherwise report ``api``; an authenticated browser reports
     ``console``. These labels carry no authorization.
     """
+    if getattr(getattr(request, "state", None), "channel_provider", None) == "slack":
+        return "slack"
     headers = getattr(request, "headers", None) or {}
     user_agent = headers.get("user-agent")
     normalized = user_agent.lower() if isinstance(user_agent, str) else ""

@@ -110,7 +110,13 @@ async def test_slack_discovers_workspace_and_bot_without_scopes_for_display_look
         transport=httpx.MockTransport(
             lambda request: httpx.Response(
                 200,
-                json={"ok": True, "team_id": "T123", "user_id": "U123", "team": "Team"},
+                json={
+                    "ok": True,
+                    "team_id": "T123",
+                    "user_id": "U123",
+                    "bot_id": "B123",
+                    "team": "Team",
+                },
             )
         )
     ) as client:
@@ -394,3 +400,28 @@ async def test_mattermost_lifecycle_commands_require_exact_text(
     if expected == "/link":
         assert "plain_text" not in result["payload"]
         assert "link_digest" in result["payload"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind", ["TLS certificate", "DNS", "timed out", "refused the bot token"]
+)
+async def test_slack_discovery_explains_safe_failures(kind: str) -> None:
+    """Distinguish installation problems from transport failures without leaking secrets."""
+    import socket
+    import ssl
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        if kind == "TLS certificate":
+            raise httpx.ConnectError("socket") from ssl.SSLCertVerificationError(
+                "fixture"
+            )
+        if kind == "DNS":
+            raise httpx.ConnectError("socket") from socket.gaierror("fixture")
+        if kind == "timed out":
+            raise httpx.ConnectTimeout("fixture")
+        return httpx.Response(200, json={"ok": False, "error": "invalid_auth"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        with pytest.raises(ChatProviderError, match=kind):
+            await discover(config("slack"), client=client)

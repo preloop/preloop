@@ -6,7 +6,7 @@ and the backend neither pruned nor correctly classified them.
 """
 
 from typing import Any, Dict
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -54,6 +54,31 @@ def test_question_delivery_lets_android_render_its_options() -> None:
     assert message.data["approval_request_id"] == "request-id"
     assert message.data["question_options"] == '["Blue", "Dark green"]'
     assert message.data["allow_free_text"] == "False"
+
+
+@pytest.mark.asyncio
+async def test_android_proxy_receives_a_data_only_question() -> None:
+    """Self-hosted question pushes pass the same delivery mode to the proxy."""
+    from preloop.services.approval_service import _send_android_push_transport
+
+    data = {"request_kind": "question", "question_options": ["Blue", "Green"]}
+    with patch(
+        "preloop.services.push_proxy.send_push_via_proxy",
+        new=AsyncMock(return_value={"success": True}),
+    ) as proxy:
+        result = await _send_android_push_transport(
+            token=VALID_TOKEN,
+            title="Agent question",
+            body="Which team?",
+            data=data,
+            priority="high",
+            fcm_available=False,
+            use_proxy=True,
+        )
+
+    assert result["success"] is True
+    assert proxy.call_args.kwargs["data_only"] is True
+    assert proxy.call_args.kwargs["data"] == data
 
 
 class TestLooksLikeFcmToken:

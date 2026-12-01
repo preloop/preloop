@@ -126,9 +126,11 @@ def test_execution_page_uses_index_without_sort(
     finally:
         event.remove(bind, "before_cursor_execute", capture)
     statement, parameters = statements[0]
-    # Tiny test tables normally favor a sequential scan. Disable it locally
-    # to verify index eligibility and ordering, rather than planner cost guesses.
+    # Tiny test tables can favor a sequential scan or a cheaper status index
+    # followed by a sort. Discourage both to test whether the ordered index
+    # can serve the real query without a sort.
     db_session.execute(text("SET LOCAL enable_seqscan = off"))
+    db_session.execute(text("SET LOCAL enable_sort = off"))
     plan = "\n".join(
         row[0]
         for row in db_session.connection().exec_driver_sql(

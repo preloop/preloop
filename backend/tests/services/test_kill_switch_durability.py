@@ -244,12 +244,17 @@ def test_unpolled_deadlines_recover_once_preserving_original_remaining_time(
 
 
 @pytest.mark.asyncio
-async def test_expired_before_halt_is_not_actionable():
+async def test_expired_before_halt_is_not_actionable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     start = datetime.now(timezone.utc)
+    monkeypatch.setattr(
+        crud_account_halt,
+        "get_for_scope",
+        MagicMock(return_value=SimpleNamespace(is_active=True, activated_at=start)),
+    )
     db = MagicMock(
-        run_sync=AsyncMock(
-            return_value=SimpleNamespace(is_active=True, activated_at=start)
-        )
+        run_sync=AsyncMock(side_effect=lambda callback: callback(MagicMock()))
     )
     service = ApprovalService(db, "https://test.invalid")
     assert not await service._approvals_frozen(
