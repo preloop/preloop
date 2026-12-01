@@ -71,6 +71,15 @@ describe('tools-organisation', () => {
       ]);
     });
 
+    it('sorts names in natural order', () => {
+      const numbered = [tool('tool_10'), tool('tool_2'), tool('tool_1')];
+      expect(sortTools(numbered, 'name').map((t) => t.name)).to.deep.equal([
+        'tool_1',
+        'tool_2',
+        'tool_10',
+      ]);
+    });
+
     it('sorts by name only', () => {
       expect(sortTools(tools, 'name').map((t) => t.name)).to.deep.equal([
         'alpha',

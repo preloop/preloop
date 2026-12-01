@@ -2812,8 +2812,9 @@ ${this._formatStarterPolicyDiffValue(change.new_value)}</pre>
                   html`<sl-option value=${policy.id}>${policy.name}</sl-option>`
               )}
             </sl-select>
+            ${this._renderSortSelect('mcp')}
           </div>
-          ${this._renderSortSelect('mcp')} ${this._renderWorkflowsMenu()}
+          ${this._renderWorkflowsMenu()}
           <span slot="count"
             >${this._resultsLabel(filtered.length, total)}</span
           >

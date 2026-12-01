@@ -91,7 +91,8 @@ export function searchRank(
 export const DESCRIPTION_ONLY_RANK = 3;
 
 function byName(a: OrganisedTool, b: OrganisedTool): number {
-  return a.name.localeCompare(b.name);
+  // Natural order: tool_2 before tool_10.
+  return a.name.localeCompare(b.name, undefined, { numeric: true });
 }
 
 /**
@@ -250,6 +251,6 @@ export function orderServers<T extends OriginServer>(
     (a, b) =>
       tier(a) - tier(b) ||
       (b.created_at || '').localeCompare(a.created_at || '') ||
-      a.name.localeCompare(b.name)
+      a.name.localeCompare(b.name, undefined, { numeric: true })
   );
 }

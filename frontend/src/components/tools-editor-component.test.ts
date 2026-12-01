@@ -747,10 +747,12 @@ describe('ToolsEditorComponent – organisation', () => {
         .mcpServers=${[own]}
       ></tools-editor-component>
     `);
-    const header = groupFor(el, 'payments').querySelector('.section-header')!;
-    expect(header.textContent).to.contain('Added by you');
-    expect(header.textContent).to.contain('1 deny');
-    expect(header.textContent).to.contain('1 require approval');
+    const header = groupFor(el, 'payments')
+      .querySelector('.section-header')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(header).to.contain('Added by you');
+    expect(header).to.contain('1 deny');
+    expect(header).to.contain('1 require approval');
     expect(groupFor(el, 'Built-in').textContent).to.contain('Built in');
   });
 
