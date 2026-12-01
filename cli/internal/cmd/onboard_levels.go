@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,7 +55,13 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		for _, d := range agent.Disclosures {
 			switch d.ID {
 			case disclosureSubscriptionCustody:
-				fmt.Fprintln(r.output, "      Preloop will store and refresh this subscription login.")
+				if agent.state != nil && agent.state.upstream != nil && agent.state.upstream.CredentialSource == claudeOAuthSourceEnv {
+					fmt.Fprintln(r.output, "      Preloop will store the access token from "+claudeOAuthTokenEnvName+".")
+				} else if isClaudeCodeAgent(agent.Agent) {
+					fmt.Fprintln(r.output, "      Preloop will store the access token. Claude Code keeps its refresh token.")
+				} else {
+					fmt.Fprintln(r.output, "      Preloop will store and refresh this subscription login.")
+				}
 			case disclosureManagedSettingsLoss:
 				fmt.Fprintln(r.output, "      Claude Code stops fetching organization settings while model calls use the gateway.")
 			}
@@ -63,6 +70,9 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 	for _, agent := range plan.Agents {
 		if agent.Blocked != "" {
 			reason := "Setup requires attention before continuing"
+			if errors.Is(agent.planErr, errClaudeLoginExpired) {
+				reason = agent.Blocked
+			}
 			if agent.state != nil && agent.state.blocked != nil {
 				if r.autoApprove && strings.Contains(agent.Blocked, "unattended subscription OAuth transfer") {
 					reason = "Subscription transfer needs interactive approval"

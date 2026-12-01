@@ -97,6 +97,7 @@ CONTROLS = [
         f"/ai-models/{MODEL_ID}/credentials/export",
         "edit_ai_models",
         "export",
+        kwargs={"params": {"purpose": "sync"}},
     ),
     Control(
         copilot_usage,

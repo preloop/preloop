@@ -160,7 +160,7 @@ func TestCodexOffboardRestoresPriorPreloopBaseline(t *testing.T) {
 		t.Errorf("successful revoke and restore must exit zero: %v", err)
 	}
 	got, readErr := os.ReadFile(f.agent.ConfigPath)
-	if readErr != nil || string(got) != baseline || f.archives != 1 || f.modelDeleted {
+	if readErr != nil || string(got) != baseline || f.archives != 1 || !f.modelDeleted {
 		t.Fatal("offboard must revoke and restore the original bytes")
 	}
 	if strings.Contains(out, "NOT changed") || !strings.Contains(out, "Restored config:") || !strings.Contains(out, "pre-existing Preloop") || !strings.Contains(out, "route has not been validated") || !strings.Contains(out, "✓ Offboarded Codex CLI") {

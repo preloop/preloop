@@ -1797,17 +1797,15 @@ func parseClaudeManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstre
 		claudeSubscriptionOAuthDetected = true
 		credentialType = "oauth_anthropic_claude_code"
 		credentialPayload = map[string]interface{}{"access": apiKey}
-		oauthCredential, oauthNote := resolveClaudeOAuthCredential()
 		envToken := claudeEnvOAuthToken(document)
-		if envToken != "" && envToken == strings.TrimSpace(apiKey) &&
-			(oauthCredential == nil || strings.TrimSpace(oauthCredential.AccessToken) != envToken) {
+		if envToken != "" && envToken == strings.TrimSpace(apiKey) {
 			// Claude Code itself prefers CLAUDE_CODE_OAUTH_TOKEN over a
 			// stored login. A credentials file that is also visible (often a
 			// stale copy mounted into a container) must not replace it.
 			credentialSource = claudeOAuthSourceEnv
 			notes = append(notes, "Importing the Claude subscription token from "+claudeOAuthTokenEnvName+" (a stored login that is also present is ignored, as Claude Code does).")
-		} else if oauthCredential != nil {
-			credentialPayload = oauthCredential.Payload()
+		} else if oauthCredential, oauthNote := resolveClaudeOAuthCredential(); oauthCredential != nil {
+			credentialPayload = oauthCredential.gatewayPayload()
 			credentialSource = oauthCredential.Source
 			if oauthNote != "" {
 				apiKeyNote = oauthNote
@@ -2620,13 +2618,15 @@ func resolveClaudePrimaryAPIKey() string {
 	return strings.TrimSpace(lookupString(document, "primaryApiKey"))
 }
 
+var readClaudeCredentialFile = os.ReadFile
+
 func resolveClaudeCredentialFileToken() (string, string) {
 	_, err := os.UserHomeDir()
 	if err != nil {
 		return "", ""
 	}
 	path := filepath.Join(claudeConfigHome(), ".credentials.json")
-	data, err := os.ReadFile(path)
+	data, err := readClaudeCredentialFile(path)
 	if err != nil {
 		return "", ""
 	}
@@ -2697,6 +2697,13 @@ func (c *claudeOAuthCredential) Payload() map[string]interface{} {
 	if expires := oauthPayloadEpochMillis(c.ExpiresAtMS); expires > 0 {
 		payload["expires"] = expires
 	}
+	return payload
+}
+
+// gatewayPayload leaves the single-use grant with the native client.
+func (c *claudeOAuthCredential) gatewayPayload() map[string]interface{} {
+	payload := c.Payload()
+	delete(payload, "refresh")
 	return payload
 }
 
@@ -2788,7 +2795,7 @@ func resolveClaudeCredentialFileOAuthCredential() (*claudeOAuthCredential, strin
 		return nil, ""
 	}
 	path := filepath.Join(claudeConfigHome(), ".credentials.json")
-	data, err := os.ReadFile(path)
+	data, err := readClaudeCredentialFile(path)
 	if err != nil {
 		return nil, ""
 	}
@@ -6762,53 +6769,38 @@ func syncClaudeCodeManagedMCPServer(agent AgentConfig, baseURL, token string) er
 	if strings.TrimSpace(token) == "" {
 		return fmt.Errorf("missing Claude Code MCP token")
 	}
-	claudePath, err := exec.LookPath("claude")
-	if err != nil {
-		return updateClaudeUserMCPRegistration(agent, baseURL, token)
-	}
-
-	url := strings.TrimRight(baseURL, "/") + "/mcp/v1"
-	for _, scope := range []string{"local", "project", "user"} {
-		_ = runClaudeMCPCommand(
-			claudePath,
-			[]string{"mcp", "remove", "preloop", "--scope", scope},
-		)
-	}
-	if err := runClaudeMCPCommand(
-		claudePath,
-		[]string{
-			"mcp",
-			"add",
-			"--scope",
-			"user",
-			"--transport",
-			"http",
-			"preloop",
-			url,
-			"--header",
-			"Authorization: Bearer " + token,
-		},
-	); err != nil {
-		return fmt.Errorf("failed to configure Claude Code MCP server: %w", err)
-	}
-	return nil
+	return updateClaudeUserMCPRegistration(agent, baseURL, token)
 }
 
-// Update the native user-scoped registration when the Claude binary is absent.
+// Update the native user-scoped registration without starting Claude Code.
 func updateClaudeUserMCPRegistration(agent AgentConfig, baseURL, token string) error {
 	if !isClaudeCodeUserMCPConfig(agent) {
 		agent.ConfigPath = claudeUserConfigPath(agent)
 	}
-	doc, exists, err := loadJSONDocumentIfExists(agent.ConfigPath)
-	if err != nil || (!exists && token == "") {
+	doc, _, err := loadJSONDocumentIfExists(agent.ConfigPath)
+	if err != nil {
 		return err
 	}
+	// Local scope lives under the current project in the user document.
+	// Project scope uses .mcp.json at the same root used by Claude's CLI.
+	root, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	if data, err := exec.Command("git", "-C", root, "rev-parse", "--show-toplevel").Output(); err == nil {
+		root = strings.TrimSpace(string(data))
+	}
+	projectPath := filepath.Join(root, ".mcp.json")
+	if err := cleanClaudeProjectRegistration(projectPath); err != nil {
+		fmt.Fprintln(os.Stderr, "Warning: unable to remove the project-scoped Preloop MCP entry. Check .mcp.json in this project.") //nolint:errcheck
+	}
+	projects, _ := asObjectMap(doc["projects"])
+	local, _ := asObjectMap(projects[root])
+	changed := removePreloopMCPEntry(local)
 	if token == "" {
-		servers, ok := asObjectMap(doc["mcpServers"])
-		if !ok || servers["preloop"] == nil {
+		if !removePreloopMCPEntry(doc) && !changed {
 			return nil
 		}
-		delete(servers, "preloop")
 	} else {
 		adapter := managedMCPAdapterForAgent(agent)
 		servers, err := adapter.EnsureServerContainer(doc)
@@ -6820,60 +6812,41 @@ func updateClaudeUserMCPRegistration(agent AgentConfig, baseURL, token string) e
 	return writeJSONDocument(agent.ConfigPath, doc)
 }
 
+func cleanClaudeProjectRegistration(path string) error {
+	project, exists, err := loadJSONDocumentIfExists(path)
+	if err != nil || !exists || !removePreloopMCPEntry(project) {
+		return err
+	}
+	// Atomic replacement would bypass the file's read-only mode on Unix.
+	if info, err := os.Stat(path); err != nil {
+		return err
+	} else if info.Mode().Perm()&0222 == 0 {
+		return os.ErrPermission
+	}
+	return writeJSONDocument(path, project)
+}
+
+func removePreloopMCPEntry(doc map[string]interface{}) bool {
+	servers, _ := asObjectMap(doc["mcpServers"])
+	if _, exists := servers["preloop"]; !exists {
+		return false
+	}
+	delete(servers, "preloop")
+	return true
+}
+
 func removeClaudeCodeManagedMCPServer(agent AgentConfig) error {
 	if !strings.EqualFold(strings.TrimSpace(agent.Name), "claude code") {
 		return nil
 	}
-	claudePath, err := exec.LookPath("claude")
-	if err != nil {
-		err := updateClaudeUserMCPRegistration(agent, "", "")
-		var syntaxErr *json.SyntaxError
-		var typeErr *json.UnmarshalTypeError
-		if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
-			fmt.Fprintln(os.Stderr, "Warning: Claude Code's user config is invalid. Check its Preloop MCP entry after repairing the file.")
-			return nil
-		}
-		return err
+	err := updateClaudeUserMCPRegistration(agent, "", "")
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+		fmt.Fprintln(os.Stderr, "Warning: Claude Code's user config is invalid. Check its Preloop MCP entry after repairing the file.")
+		return nil
 	}
-	for _, scope := range []string{"local", "project", "user"} {
-		_ = runClaudeMCPCommand(
-			claudePath,
-			[]string{"mcp", "remove", "preloop", "--scope", scope},
-		)
-	}
-	return nil
-}
-
-func runClaudeMCPCommand(claudePath string, args []string) error {
-	cmd := exec.Command(claudePath, args...)
-	if wd := claudeMCPWorkingDirectory(); strings.TrimSpace(wd) != "" {
-		cmd.Dir = wd
-	}
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		message := strings.TrimSpace(string(output))
-		if message == "" {
-			return err
-		}
-		return fmt.Errorf("%w: %s", err, message)
-	}
-	return nil
-}
-
-func claudeMCPWorkingDirectory() string {
-	wd, err := os.Getwd()
-	if err != nil || strings.TrimSpace(wd) == "" {
-		return ""
-	}
-	cmd := exec.Command("git", "rev-parse", "--show-toplevel")
-	cmd.Dir = wd
-	output, err := cmd.Output()
-	if err == nil {
-		if root := strings.TrimSpace(string(output)); root != "" {
-			return root
-		}
-	}
-	return wd
+	return err
 }
 
 func loadJSON5Document(path string) (map[string]interface{}, error) {

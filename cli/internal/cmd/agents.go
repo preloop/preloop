@@ -1004,7 +1004,7 @@ func init() {
 	agentsOffboardCmd.Flags().Bool("all", false, "offboard all enrolled agents")
 	agentsOffboardCmd.Flags().BoolVar(&offboardServerOnly, "server-only", false, "remove the Preloop side even when the local configuration is read-only and still holds the Preloop block (reported as not offboarded locally)")
 	agentsOffboardCmd.Flags().BoolVar(&offboardNoLoginRestore, "no-login-restore", false, "do not write the live subscription login back to this machine (for read-only or shared credential files; sign in again afterwards)")
-	agentsOffboardCmd.Flags().String("remove-model", offboardCleanupAsk, "remove models from Preloop: ask, yes, or no (models created by onboarding and their unused credentials are removed by default)")
+	agentsOffboardCmd.Flags().String("remove-model", offboardCleanupAsk, "remove other models from Preloop: ask, yes, or no (subscription hand-back always removes models sharing the login)")
 	agentsOffboardCmd.Flags().String("remove-mcp-servers", offboardCleanupAsk, "whether to remove eligible MCP servers from Preloop as part of offboarding: ask, yes, or no")
 	agentsRemoveCmd.Flags().BoolP("yes", "y", false, "skip the permanent-delete confirmation prompt")
 	agentsRemoveCmd.Flags().Bool("force", false, "allow deleting an agent that has recorded usage history")
@@ -2545,6 +2545,9 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	var detail *managedAgentDetailResponse
 	detail, detailErr := getManagedAgentDetailForDiscovered(client, agent)
 	if detailErr != nil {
+		if !errors.Is(detailErr, errManagedAgentNotFound) && (isClaudeCodeAgent(agent) || isCodexCLIAgent(agent)) {
+			return errors.New("cannot verify subscription bindings; retry offboard when the account is reachable")
+		}
 		tried := strings.Join(runtimePrincipalIDCandidates(agent), ", ")
 		if tried == "" {
 			tried = "(none)"
@@ -2592,15 +2595,6 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		// A console removal must not strand a partially completed local restore.
 		state.OffboardArchived = false
 	}
-	hasModelBinding := false
-	if detail != nil {
-		for _, binding := range detail.Agent.ConfiguredModels {
-			if strings.TrimSpace(binding.AIModelID) != "" {
-				hasModelBinding = true
-				break
-			}
-		}
-	}
 	recovery := subscriptionRestoreNotApplicable
 	partial := func(err error) error {
 		return fmt.Errorf("offboard partially completed; enrollment retry state retained: %w", err)
@@ -2621,6 +2615,9 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	// Also on a retry after --server-only: the Preloop side is gone by then,
 	// but the file is offboarded only once it no longer points at Preloop.
 	if localPlan.needsManualRemoval() {
+		if _, err := handleSubscriptionLoginOnOffboard(client, agent, detail, os.Stdout, true); err != nil {
+			return err
+		}
 		if offboardServerOnly {
 			fmt.Print(renderManualRemoval(resolveAgentDisplayName(agent), configAgent, localPlan, "", detectTermCaps(os.Stdout, false).Width))
 			local = localOffboardOutcome{Line: fmt.Sprintf(
@@ -2643,15 +2640,13 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	archivedByEarlierRun := state != nil && state.OffboardArchived
 	if state == nil || !state.OffboardArchived {
 		switch {
-		case !hasModelBinding || state != nil && state.ModelRoutingDisabled:
-			// A tools-only setup has no login to restore.
-		case isClaudeCodeAgent(agent) && claudeLoginIsEnvSourced(agent):
-			fmt.Printf("  Subscription login: imported from %s and never rotated by Preloop; nothing to write back.\n", claudeOAuthTokenEnvName)
-		case offboardNoLoginRestore:
-			fmt.Println("  Subscription login: not written back (--no-login-restore). The login Preloop holds is discarded; sign in again with `claude auth login --claudeai` if this agent needs its own login.")
+		case detail == nil:
+			// No server enrollment was found.
 		default:
-			if err := preflightClaudeOffboardStore(client, agent, detail); err != nil {
-				return fmt.Errorf("%w. If this machine cannot hold the login (a read-only or shared credentials file), rerun with --no-login-restore and sign in again afterwards", err)
+			if (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore && !(isClaudeCodeAgent(agent) && claudeLoginIsEnvSourced(agent)) {
+				if err := preflightClaudeOffboardStore(client, agent, detail); err != nil {
+					return fmt.Errorf("%w. If this machine cannot hold the login (a read-only or shared credentials file), rerun with --no-login-restore and sign in again afterwards", err)
+				}
 			}
 			var recoveryErr error
 			recovery, recoveryErr = restoreSubscriptionLoginOnOffboard(client, agent, detail, os.Stdout)
@@ -2829,7 +2824,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	} else {
 		printMutatingCommandUndo(os.Stdout, fmt.Sprintf("preloop agents onboard %s", shellQuoteAgentName(resolveAgentDisplayName(agent))))
 	}
-	if recovery == subscriptionRestoreNotApplicable && !offboardNoLoginRestore &&
+	if recovery == subscriptionRestoreNotApplicable && (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore &&
 		isClaudeCodeAgent(agent) && detail != nil && detail.Agent.ModelGatewayConfigured {
 		printClaudeCodeOAuthOffboardNote(os.Stdout)
 	}
@@ -3084,7 +3079,7 @@ func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSu
 
 	for _, model := range modelIndex {
 		owner, _ := model.MetaData["managed_agent_id"].(string)
-		if !model.editableForOnboarding() || strings.TrimSpace(owner) != current.ID {
+		if !model.editableForOnboarding() || (strings.TrimSpace(owner) != current.ID && !subscriptionOwnedByAgent(model, current.ID)) {
 			continue
 		}
 		alias := gatewayAliasForAIModel(model)
@@ -5565,15 +5560,26 @@ func extractBearerToken(server MCPDef) string {
 	return ""
 }
 
+var errManagedAgentNotFound = errors.New("managed agent not found after bootstrap")
+
 func getManagedAgentForDiscovered(client *api.Client, agent AgentConfig) (*managedAgentSummary, error) {
-	var response managedAgentListResponse
-	if err := client.Get(api.RESTPrefix+"/agents?limit=100", &response); err != nil {
-		return nil, fmt.Errorf("failed to list managed agents: %w", err)
+	for offset := 0; ; offset += 100 {
+		var response managedAgentListResponse
+		path := api.RESTPrefix + "/agents?limit=100"
+		if offset > 0 {
+			path += fmt.Sprintf("&offset=%d", offset)
+		}
+		if err := client.Get(path, &response); err != nil {
+			return nil, fmt.Errorf("failed to list managed agents: %w", err)
+		}
+		if matched := findManagedAgentForDiscovered(response.Items, agent); matched != nil {
+			return matched, nil
+		}
+		if len(response.Items) < 100 {
+			break
+		}
 	}
-	if matched := findManagedAgentForDiscovered(response.Items, agent); matched != nil {
-		return matched, nil
-	}
-	return nil, fmt.Errorf("managed agent not found after bootstrap for %s", agent.Name)
+	return nil, fmt.Errorf("%w for %s", errManagedAgentNotFound, agent.Name)
 }
 
 func resolveManagedAgentAfterBootstrap(
@@ -6231,9 +6237,9 @@ func runtimePrincipalIDCandidates(agent AgentConfig) []string {
 
 func createDurableManagedCredential(client *api.Client, agent *managedAgentSummary) (*managedAgentCredentialCreateResponse, error) {
 	credentialName := fmt.Sprintf(
-		"%s-mcp-%s",
+		"%.81s-mcp-%.14s",
 		slugifyAgentName(agent.DisplayName),
-		time.Now().UTC().Format("20060102150405"),
+		rand.Text(),
 	)
 	request := managedAgentCredentialCreateRequest{
 		Name:          credentialName,

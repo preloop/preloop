@@ -73,6 +73,7 @@ async def test_export_returns_live_claude_bundle(
     mock_user: User, mocker: MockerFixture
 ):
     model = _mock_model(mock_user.account_id)
+    model.credential_type = ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
     _patch_model_lookup(mocker, model)
     service = _patch_secret_service(mocker)
     service.resolve_ai_model_credentials.return_value = _resolved(
@@ -87,7 +88,7 @@ async def test_export_returns_live_claude_bundle(
 
     response = await maybe_await(
         ai_models.export_ai_model_credentials(
-            model_id=model.id, db=MagicMock(), current_user=mock_user
+            purpose="sync", model_id=model.id, db=MagicMock(), current_user=mock_user
         )
     )
 
@@ -96,9 +97,9 @@ async def test_export_returns_live_claude_bundle(
     assert response.refresh == "live-refresh"
     assert response.expires == 1789000000000
     assert response.account_id is None
-    # The bundle must be refreshed if stale, so the exported copy is live.
+    # A sync read cannot consume a workstation refresh token.
     _, kwargs = service.resolve_ai_model_credentials.call_args
-    assert kwargs["allow_refresh"] is True
+    assert kwargs["allow_refresh"] is False
 
 
 @pytest.mark.asyncio
@@ -119,7 +120,7 @@ async def test_export_returns_codex_account_id(mock_user: User, mocker: MockerFi
 
     response = await maybe_await(
         ai_models.export_ai_model_credentials(
-            model_id=model.id, db=MagicMock(), current_user=mock_user
+            purpose="sync", model_id=model.id, db=MagicMock(), current_user=mock_user
         )
     )
 
@@ -141,7 +142,10 @@ async def test_export_refuses_api_key_credentials(
     with pytest.raises(HTTPException) as exc_info:
         await maybe_await(
             ai_models.export_ai_model_credentials(
-                model_id=model.id, db=MagicMock(), current_user=mock_user
+                purpose="sync",
+                model_id=model.id,
+                db=MagicMock(),
+                current_user=mock_user,
             )
         )
     assert exc_info.value.status_code == 400
@@ -159,7 +163,10 @@ async def test_export_refuses_models_without_credentials(
     with pytest.raises(HTTPException) as exc_info:
         await maybe_await(
             ai_models.export_ai_model_credentials(
-                model_id=model.id, db=MagicMock(), current_user=mock_user
+                purpose="sync",
+                model_id=model.id,
+                db=MagicMock(),
+                current_user=mock_user,
             )
         )
     assert exc_info.value.status_code == 400
@@ -176,7 +183,10 @@ async def test_export_hides_other_account_models(
     with pytest.raises(HTTPException) as exc_info:
         await maybe_await(
             ai_models.export_ai_model_credentials(
-                model_id=model.id, db=MagicMock(), current_user=mock_user
+                purpose="sync",
+                model_id=model.id,
+                db=MagicMock(),
+                current_user=mock_user,
             )
         )
     assert exc_info.value.status_code == 404
@@ -197,7 +207,10 @@ async def test_export_maps_refresh_failure_to_502(
     with pytest.raises(HTTPException) as exc_info:
         await maybe_await(
             ai_models.export_ai_model_credentials(
-                model_id=model.id, db=MagicMock(), current_user=mock_user
+                purpose="sync",
+                model_id=model.id,
+                db=MagicMock(),
+                current_user=mock_user,
             )
         )
     assert exc_info.value.status_code == 502
@@ -218,7 +231,10 @@ async def test_export_rejects_bundle_without_access_token(
     with pytest.raises(HTTPException) as exc_info:
         await maybe_await(
             ai_models.export_ai_model_credentials(
-                model_id=model.id, db=MagicMock(), current_user=mock_user
+                purpose="sync",
+                model_id=model.id,
+                db=MagicMock(),
+                current_user=mock_user,
             )
         )
     assert exc_info.value.status_code == 409
@@ -250,7 +266,10 @@ async def test_export_returns_last_refresh_and_writes_audit_line(
     with caplog.at_level(logging.INFO, logger="preloop.api.endpoints.ai_models"):
         response = await maybe_await(
             ai_models.export_ai_model_credentials(
-                model_id=model.id, db=MagicMock(), current_user=mock_user
+                purpose="sync",
+                model_id=model.id,
+                db=MagicMock(),
+                current_user=mock_user,
             )
         )
 
@@ -289,6 +308,7 @@ async def test_marker_returns_rotation_fields_without_tokens(
 
     body = response.model_dump(mode="json")
     assert body == {
+        "gateway_owned": False,
         "credential_type": OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,
         "expires": 1789000000000,
         "last_refresh": "2026-09-27T08:35:17Z",

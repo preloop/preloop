@@ -3450,11 +3450,21 @@ async def delete_account_managed_agent(
         lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
     )
     agent = crud_managed_agent.get_for_account(
-        db, account_id=str(account.id), agent_id=agent_id
+        db, account_id=str(account.id), agent_id=agent_id, for_update=True
     )
     if agent is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
+        )
+
+    if crud_ai_model.agent_subscription_model_ids(
+        db, account_id=account.id, agent_id=agent.id
+    ):
+        raise HTTPException(
+            409,
+            detail="This agent holds a subscription login. Run preloop agents "
+            "offboard on the enrolled machine before removing the agent. "
+            "Its local login can only be restored on that machine.",
         )
 
     display_name = agent.display_name

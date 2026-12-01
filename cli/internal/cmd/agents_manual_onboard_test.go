@@ -1209,3 +1209,17 @@ func TestLegacyManualResumeRejectsUnsupportedAgent(t *testing.T) {
 		t.Fatal("a setup without a manual adapter must remain pending")
 	}
 }
+
+func TestManualCleanupReportsRetainedSubscriptionModels(t *testing.T) {
+	var response onboardingCleanupResponse
+	var output bytes.Buffer
+	if response.reportRetainedSubscriptions(&output) || output.Len() != 0 {
+		t.Fatal("reported a retained login for an empty cleanup response")
+	}
+	if err := json.Unmarshal([]byte(`{"removed":{"retained_subscription_models":["example-model"]}}`), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.reportRetainedSubscriptions(&output) || !strings.Contains(output.String(), "example-model") || !strings.Contains(output.String(), "agents offboard") {
+		t.Fatal("missing recovery guidance for the retained model")
+	}
+}

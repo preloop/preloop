@@ -16,13 +16,12 @@ If native Claude also cannot authenticate, run `claude auth login --claudeai`
 first. Do not repeatedly retry a rejected refresh token. Keep credential files
 private; support only needs the error message.
 
-Claude onboarding requires a current native login before importing credentials.
-An expired access token can still have a valid refresh grant, but onboarding
-does not consume that single-use native grant to establish its validity: sign
-in locally first. Stored gateway grants continue to refresh normally. Healthy
-account-held model selections do not require a local subscription import. Discovery cannot verify a login from Keychain entry presence
-alone. A pending or failed gateway probe is not successful onboarding. Unpinned
-Claude family defaults do not require a custom-model menu entry for validation.
+Full onboarding with a workstation login requires a current access token.
+If it has expired, open Claude Code once so it renews, then rerun onboarding.
+The gateway receives the access token and expiry. Claude keeps the refresh
+token. Hooks or `preloop agents sync-credentials "Claude Code"` publish
+subsequent access tokens. A separately issued gateway grant supports
+unattended use.
 
 A server receiving only a reference to a failed shared credential cannot import
 the fresh local login. It rejects that link with the reconnect command. A client
@@ -32,8 +31,11 @@ tokens cannot replace the live lineage.
 
 Offboard must recover the current credential before deleting enrollment state.
 Use a CLI that records the selected local credential store. An explicitly selected
-file login can be restored over SSH while Keychain is locked. An unknown or
-unavailable store stops offboard before credential export and server cleanup;
-unlock Keychain or explicitly select the file with
-`preloop agents sync-credentials "Claude Code"`, then retry. Configuration backups
+file login can be restored over SSH while Keychain is locked. If the store is unavailable, unlock Keychain or explicitly select the file with
+`preloop agents sync-credentials "Claude Code"`. If local installation fails
+after the server has sealed the grant, retry offboard on the same machine. Configuration backups
 alone do not restore a refresh token that has already rotated.
+
+Use offboard on the enrolled machine before removing a subscription model or
+replacing its credential with a different one. The console keeps the model and
+login available until hand-back completes.

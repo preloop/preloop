@@ -36,6 +36,7 @@ def oauth_model(db_engine: Engine, request: pytest.FixtureRequest) -> Iterator[U
                 "credential_payload": {
                     "access": "synthetic-old",
                     "refresh": "synthetic-old",
+                    "refresh_owner": "gateway",
                     "expires": 1,
                 },
             },
@@ -120,7 +121,9 @@ def test_missing_refresh_token_releases_only_owned_lock(
     with Session(db_engine) as setup:
         model = setup.get(models.AIModel, oauth_model)
         model.credentials_secret.encrypted_value = encrypt_value(
-            json.dumps({"access": "synthetic-old", "expires": 1})
+            json.dumps(
+                {"access": "synthetic-old", "expires": 1, "refresh_owner": "gateway"}
+            )
         )
         setup.commit()
     with Session(db_engine) as reader:
@@ -138,6 +141,29 @@ def test_missing_refresh_token_releases_only_owned_lock(
         with Session(db_engine) as observer:
             assert observer.get(models.Account, unrelated_id) is None
         reader.rollback()
+
+
+def test_expired_local_login_releases_refresh_lock(
+    db_engine: Engine, oauth_model: UUID
+) -> None:
+    """Waiting for a native renewal leaves the secret available for sync."""
+    service = SecretService()
+    with Session(db_engine) as db:
+        model = db.get(models.AIModel, oauth_model)
+        if model.provider_name != "anthropic":
+            pytest.skip(
+                "Only Claude assigns renewal of a workstation login to its native client"
+            )
+        secret = model.credentials_secret
+        secret.encrypted_value = encrypt_value(
+            json.dumps(
+                {"access": "synthetic-old", "refresh": "synthetic-old", "expires": 1}
+            )
+        )
+        db.commit()
+        with pytest.raises(CredentialRefreshError, match="Open Claude Code"):
+            refresh_method(service, model)(model, {"expires": 1}, db=db)
+        assert_secret_unlocked(db_engine, secret.id)
 
 
 def test_needed_refresh_keeps_exclusion_until_rotated_bundle_commits(
@@ -249,6 +275,7 @@ def test_credential_import_observes_rotation_before_rejecting_consumed_token(
                 secret_value=json.dumps(
                     {
                         "type": credential_type,
+                        "refresh_owner": "gateway",
                         "access": "synthetic-old",
                         "refresh": "synthetic-old",
                         "expires": 4102444800000,

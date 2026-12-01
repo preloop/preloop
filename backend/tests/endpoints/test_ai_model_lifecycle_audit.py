@@ -205,7 +205,7 @@ async def test_credential_export_refresh_is_audited_without_oauth_material(
         service.return_value.resolve_ai_model_credentials.side_effect = refresh
         await maybe_await(
             ai_models.export_ai_model_credentials(
-                model_id=model.id, db=db_session, current_user=test_user
+                purpose="sync", model_id=model.id, db=db_session, current_user=test_user
             )
         )
     rows = crud.crud_audit_log.get_by_account(

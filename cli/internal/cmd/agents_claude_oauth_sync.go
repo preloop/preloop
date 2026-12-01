@@ -1,19 +1,7 @@
 package cmd
 
-// Keep the laptop's Claude Code subscription login and Preloop's copy on one
-// refresh lineage.
-//
-// Onboarding with --from-local copies the Claude Code OAuth bundle (macOS
-// Keychain "Claude Code-credentials", or ~/.claude/.credentials.json) into
-// Preloop and leaves the local login signed in. Both holders refresh on their
-// own, and the provider's refresh token is single-use with reuse detection:
-// whichever holder refreshes second with the consumed token gets invalid_grant.
-// The hooks reconcile both directions, exactly like the Codex reconciler:
-// push the local bundle when it is newer than the stamp in the enrollment
-// state, pull Preloop's bundle into the local login when Preloop's rotation
-// marker is newer. When both changed, the later access-token expiry wins (the
-// Claude bundle has no last_refresh field). Failures are logged once, never
-// change a hook decision, and never write to stdout.
+// Push access tokens renewed by Claude Code. Enrollments made by older
+// versions can still recover a server rotation that predates local ownership.
 
 import (
 	"errors"
@@ -259,7 +247,7 @@ func syncClaudeOAuthCredentials(
 		}
 		state = loaded
 	}
-	if state.ModelRoutingDisabled || !urlPointsAtPreloop(lookupString(state.ManagedConfig, "env", "ANTHROPIC_BASE_URL"), state.ManagedServerURL) {
+	if state.ModelRoutingDisabled || state.ClaudeOAuthCredentialSource == claudeOAuthSourceEnv || !urlPointsAtPreloop(lookupString(state.ManagedConfig, "env", "ANTHROPIC_BASE_URL"), state.ManagedServerURL) {
 		return claudeOAuthSyncOutcome{Unchanged: true}, nil
 	}
 	// Back-off first, so a persistent local read error (for example a
@@ -346,6 +334,11 @@ func reconcileClaudeOAuthBundle(
 	if len(ids) > 1 {
 		return recordClaudeOAuthSyncFailure(state, errClaudeOAuthSplitSecrets)
 	}
+	for _, marker := range markers {
+		if marker.GatewayOwned {
+			return claudeOAuthSyncOutcome{Unchanged: true}, nil
+		}
+	}
 	best := newestClaudeOAuthMarker(markers)
 	serverNewer := best != nil && claudeServerMarkerNewer(*best, state, bundle.Credential.ExpiresAtMS)
 	conflict := serverNewer && bundle.Newer
@@ -390,7 +383,7 @@ func pullClaudeOAuthBundle(
 ) (claudeOAuthSyncOutcome, error) {
 	modelID := strings.TrimSpace(marker.ModelID)
 	var exported exportedModelCredential
-	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(modelID) + "/credentials/export"
+	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(modelID) + "/credentials/export?purpose=sync"
 	if err := client.Post(path, nil, &exported); err != nil {
 		return claudeOAuthSyncOutcome{}, fmt.Errorf("claude code oauth sync: credential export failed for model %s", modelID)
 	}
@@ -442,7 +435,7 @@ func pushClaudeOAuthGroups(
 		client,
 		groups,
 		anthropicClaudeCodeOAuthCredentialType,
-		bundle.Credential.Payload(),
+		bundle.Credential.gatewayPayload(),
 	)
 	if err != nil {
 		outcome, failErr := recordClaudeOAuthSyncFailure(state, fmt.Errorf("claude code oauth sync: %w", err))

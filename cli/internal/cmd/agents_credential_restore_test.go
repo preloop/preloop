@@ -9,8 +9,14 @@ package cmd
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"runtime"
 
 	"net/http"
@@ -36,6 +42,43 @@ func isolateOffboardKeychains(t *testing.T) {
 	})
 }
 
+func sealTestDelivery(t *testing.T, r *http.Request, bundle exportedModelCredential) subscriptionDelivery {
+	t.Helper()
+	var request struct {
+		DeliveryKey string `json:"delivery_key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		t.Error(err)
+		return subscriptionDelivery{}
+	}
+	key, err := hex.DecodeString(request.DeliveryKey)
+	if err != nil {
+		t.Error(err)
+		return subscriptionDelivery{}
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Error(err)
+		return subscriptionDelivery{}
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Error(err)
+		return subscriptionDelivery{}
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		t.Error(err)
+		return subscriptionDelivery{}
+	}
+	data, err := json.Marshal(bundle)
+	if err != nil {
+		t.Error(err)
+		return subscriptionDelivery{}
+	}
+	return subscriptionDelivery{SecretID: bundle.SecretID, Sealed: aead.Seal(nonce, nonce, data, []byte(bundle.SecretID))}
+}
+
 func exportServerForTest(
 	t *testing.T,
 	statusCode int,
@@ -56,13 +99,18 @@ func exportServerForTest(
 			return
 		}
 		if r.Method == http.MethodPost &&
-			strings.HasSuffix(r.URL.Path, "/credentials/export") {
+			strings.HasSuffix(r.URL.Path, "/credentials/prepare-hand-back") {
+			bundle.SecretID = "synthetic-secret"
 			w.WriteHeader(statusCode)
 			if statusCode == http.StatusOK {
-				_ = json.NewEncoder(w).Encode(bundle)
+				_ = json.NewEncoder(w).Encode(sealTestDelivery(t, r, bundle))
 			} else {
 				_ = json.NewEncoder(w).Encode(map[string]string{"detail": "nope"})
 			}
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/credentials/hand-back") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"removed_models": []string{"Subscription"}})
 			return
 		}
 		http.NotFound(w, r)
@@ -305,6 +353,26 @@ func TestRestoreSubscriptionLoginRejectsMismatchedCredentialType(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude", ".credentials.json")); !os.IsNotExist(err) {
 		t.Errorf("credential file should not have been created, stat err: %v", err)
+	}
+}
+
+func TestHandbackPreservesIndependentAndNewerLocalLogins(t *testing.T) {
+	isolateOffboardKeychains(t)
+	home := testenv.SetTempHome(t)
+	path := filepath.Join(home, ".claude", ".credentials.json")
+	original := `{"claudeAiOauth":{"accessToken":"local","refreshToken":"local-refresh","expiresAt":1900000000000}}`
+	mustWriteRecoveryFile(t, path, original)
+	for _, bundle := range []exportedModelCredential{
+		{SecretID: "example", Access: "older", Refresh: "older-refresh", Expires: 1800000000000},
+		{SecretID: "example", Access: "dedicated", Refresh: "dedicated-refresh", Expires: 2000000000000, GatewayOwned: true},
+	} {
+		if _, err := writeClaudeSubscriptionCredentialToSource(bundle, claudeOAuthSourceFile); !errors.Is(err, errNewerLocalSubscription) {
+			t.Fatal("hand-back did not preserve the active login")
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != original {
+		t.Fatal("the local credential store changed")
 	}
 }
 

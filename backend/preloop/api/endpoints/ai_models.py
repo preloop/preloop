@@ -1,9 +1,12 @@
+import base64
+import os
 import json
 import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import (
     APIRouter,
     Depends,
@@ -18,9 +21,16 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.utils.audit import log_config_change
-from preloop.models.crud import crud_account
+from preloop.models import models
+from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
+from preloop.models.crud import crud_account, crud_flow, crud_secret_reference
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.schemas.ai_model import (
+    SubscriptionHandbackBundle,
+    SubscriptionHandbackDelivery,
+    SubscriptionHandbackEnvelope,
+    SubscriptionHandbackReceipt,
+    SubscriptionHandbackResult,
     AIModelCatalogSyncProviderResult,
     AIModelCatalogSyncRequest,
     AIModelCatalogSyncResponse,
@@ -982,6 +992,8 @@ def update_ai_model(
             db_obj=db_model,
             obj_in=obj_in,
         )
+    except SubscriptionCredentialConflictError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1233,7 +1245,10 @@ def delete_ai_model(
             {"id": str(flow.id), "name": flow.name} for flow in consumers
         ]
         crud_flow.mark_model_orphaned(db, flows=consumers, model=model)
-    crud_ai_model.remove(db=db, id=model_id)
+    try:
+        crud_ai_model.remove(db=db, id=model_id)
+    except SubscriptionCredentialConflictError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
     log_config_change(
         db,
         user=current_user,
@@ -1547,7 +1562,10 @@ def remove_ai_model_credential(
     ensure_permission_in_oss(db, current_user, "edit_ai_models")
     model = _get_account_ai_model(db=db, model_id=model_id, current_user=current_user)
     previous = _credential_audit_state(db, model)
-    crud_ai_model.remove_credential(db, db_obj=model)
+    try:
+        crud_ai_model.remove_credential(db, db_obj=model)
+    except SubscriptionCredentialConflictError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
     log_config_change(
         db,
         user=current_user,
@@ -1592,6 +1610,10 @@ def read_ai_model_credential_marker(
     db_model = _get_account_ai_model(
         db=db, model_id=model_id, current_user=current_user, view=True
     )
+    if db_model.credentials_status in {"return_pending", "handed_back"}:
+        raise HTTPException(
+            409, detail="Run offboard again to finish the subscription hand-back"
+        )
     service = get_secret_service()
     resolved = service.resolve_ai_model_credentials(
         db_model, db=db, allow_refresh=False
@@ -1608,12 +1630,203 @@ def read_ai_model_credential_marker(
     secret = getattr(db_model, "credentials_secret", None)
     status_raw = getattr(secret, "status", None) if secret else None
     return AIModelCredentialMarkerResponse(
+        gateway_owned=payload.get("refresh_owner") == "gateway",
         credential_type=resolved.credential_type,
         expires=_coerce_expires_ms(payload),
         last_refresh=_credential_last_refresh(db_model),
         credentials_status=status_raw if isinstance(status_raw, str) else None,
         account_id=str(payload.get("account_id") or "").strip() or None,
     )
+
+
+def _handback_family(
+    db: Session, user: User, model_id: uuid.UUID, agent_id: uuid.UUID | None
+) -> tuple[models.SecretReference, list[AIModel]]:
+    """Lock the subscription against rotation and check all affected flows."""
+    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
+    from preloop.services.ai_model_usage_links import flow_links
+
+    model = _get_account_ai_model(
+        db=db, current_user=user, model_id=model_id, view=True
+    )
+    if not model.is_principal_bound_oauth:
+        raise HTTPException(400, detail="A subscription credential is required")
+    secret = crud_secret_reference.get_for_update(
+        db, account_id=user.account_id, secret_id=model.credentials_secret_id
+    )
+    if secret is None or secret.status == "handed_back":
+        raise HTTPException(409, detail="The subscription credential is unavailable")
+    family = crud_ai_model.list_sharing_secret(
+        db, account_id=user.account_id, secret_id=secret.id, for_update=True
+    )
+    if model_id not in {row.id for row in family}:
+        raise HTTPException(409, detail="The model credential changed; retry offboard")
+    if len(filter_viewable(db, user, VISIBLE_AI_MODEL, family)) != len(family):
+        raise HTTPException(403, detail="Permission is required for every shared model")
+    flows = {
+        flow.id: flow
+        for row in family
+        for flow in crud_flow.list_configured_for_model(
+            db, account_id=str(user.account_id), model_id=str(row.id), limit=None
+        )
+    }
+    if flows:
+        raise HTTPException(
+            409,
+            detail=AIModelInUseDetail(
+                message="Change the model selected by these flows before offboarding.",
+                flow_count=len(flows),
+                disabled_flow_count=sum(not flow.is_enabled for flow in flows.values()),
+                flows=flow_links(db, user=user, flows=list(flows.values())),
+            ).model_dump(mode="json"),
+        )
+    from preloop.models.crud import crud_managed_agent_ai_model_binding
+
+    owner_tags = {
+        row.id: {
+            str(value)
+            for key in ("managed_agent_id", "onboarding_subscription_owner")
+            if (value := (row.meta_data or {}).get(key))
+        }
+        for row in family
+    }
+    if agent_id is not None:
+        from preloop.models.crud import crud_managed_agent
+
+        agent = crud_managed_agent.get_for_account(
+            db, account_id=str(user.account_id), agent_id=str(agent_id)
+        )
+        if agent is None or (agent.owner_user_id and agent.owner_user_id != user.id):
+            raise HTTPException(
+                403, detail="Hand back this subscription as the enrolled agent's owner"
+            )
+        bindings = crud_managed_agent_ai_model_binding.list_for_agent(
+            db,
+            account_id=str(user.account_id),
+            agent_id=str(agent_id),
+            include_inactive=True,
+        )
+        if str(agent_id) not in owner_tags[model_id] and not any(
+            binding.ai_model_id == model_id for binding in bindings
+        ):
+            raise HTTPException(
+                409, detail="The specified agent does not use this model"
+            )
+    if any(
+        owner_tags[row.id] - {str(agent_id)}
+        or crud_managed_agent_ai_model_binding.model_bound_to_other_agent(
+            db,
+            account_id=str(user.account_id),
+            ai_model_id=str(row.id),
+            agent_id=str(agent_id) if agent_id else None,
+        )
+        for row in family
+    ):
+        raise HTTPException(
+            409,
+            detail={
+                "code": "other_agent",
+                "message": "Another agent uses this subscription. Change its model before offboarding.",
+            },
+        )
+    return secret, family
+
+
+@router.post("/ai-models/{model_id}/credentials/prepare-hand-back", tags=["AI Models"])
+@require_permission("delete_ai_models")
+@require_permission("edit_ai_models")
+def prepare_subscription_handback(
+    model_id: uuid.UUID,
+    delivery: SubscriptionHandbackDelivery,
+    agent_id: uuid.UUID | None = None,
+    db: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_active_user),
+) -> SubscriptionHandbackEnvelope:
+    """Replace the grant atomically with a single sealed delivery for this machine."""
+    ensure_permission_in_oss(db, current_user, "edit_ai_models")
+    ensure_permission_in_oss(db, current_user, "delete_ai_models")
+    secret, _ = _handback_family(db, current_user, model_id, agent_id)
+    if secret.status == "return_pending":
+        # A retry obtains the original ciphertext. No refresh grant remains
+        # decryptable with the server's at-rest key, even through an alias.
+        return SubscriptionHandbackEnvelope(
+            secret_id=secret.id, sealed=secret.encrypted_value
+        )
+    if get_secret_service().oauth_repair_required(secret):
+        raise HTTPException(
+            409, detail="Repair the subscription login before offboarding"
+        )
+    # Read the locked pair without consuming a refresh token. The client can
+    # renew it after transfer even when its access token has already expired.
+    payload = json.loads(get_secret_service().resolve_secret_reference(secret).value)
+    bundle = SubscriptionHandbackBundle(
+        secret_id=secret.id,
+        credential_type=payload["type"],
+        access=payload["access"],
+        refresh=payload.get("refresh"),
+        expires=_coerce_expires_ms(payload),
+        account_id=payload.get("account_id"),
+        last_refresh=secret.last_verified_at,
+        gateway_owned=payload.get("refresh_owner") == "gateway",
+    )
+    nonce = os.urandom(12)
+    encrypted = AESGCM(bytes.fromhex(delivery.delivery_key)).encrypt(
+        nonce, bundle.model_dump_json().encode(), str(secret.id).encode()
+    )
+    sealed = base64.b64encode(nonce + encrypted).decode("ascii")
+    crud_secret_reference.freeze_for_handback(
+        db, secret=secret, user_id=current_user.id, sealed=sealed
+    )
+    return SubscriptionHandbackEnvelope(secret_id=secret.id, sealed=sealed)
+
+
+@router.post("/ai-models/{model_id}/credentials/hand-back", tags=["AI Models"])
+@require_permission("delete_ai_models")
+@require_permission("edit_ai_models")
+def confirm_subscription_handback(
+    model_id: uuid.UUID,
+    receipt: SubscriptionHandbackReceipt,
+    agent_id: uuid.UUID | None = None,
+    db: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_active_user),
+) -> SubscriptionHandbackResult:
+    """Remove the frozen credential and every family row after local delivery."""
+    ensure_permission_in_oss(db, current_user, "edit_ai_models")
+    ensure_permission_in_oss(db, current_user, "delete_ai_models")
+    secret, family = _handback_family(db, current_user, model_id, agent_id)
+    if secret.id != receipt.secret_id or (
+        receipt.mode == "installed" and secret.status != "return_pending"
+    ):
+        raise HTTPException(
+            409, detail="The subscription hand-back is no longer current"
+        )
+    if receipt.mode == "check":
+        return SubscriptionHandbackResult(secret_id=secret.id, removed_models=[])
+    if receipt.mode == "access_only":
+        if secret.subscription_return_started:
+            raise HTTPException(409, detail="Finish the pending subscription hand-back")
+        payload = json.loads(
+            get_secret_service().resolve_secret_reference(secret).value
+        )
+        if payload.get("refresh"):
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "rotating_login",
+                    "message": "A rotating subscription requires local recovery",
+                },
+            )
+    result = SubscriptionHandbackResult(
+        secret_id=secret.id, removed_models=[row.name for row in family]
+    )
+    crud_ai_model.remove_subscription_family(
+        db,
+        secret=secret,
+        family=family,
+        user_id=current_user.id,
+        discarded=receipt.mode == "discard",
+    )
+    return result
 
 
 @router.post(
@@ -1625,34 +1838,43 @@ def read_ai_model_credential_marker(
 @require_permission("edit_ai_models")
 def export_ai_model_credentials(
     model_id: uuid.UUID,
+    purpose: Literal["sync"] | None = None,
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
 ) -> AIModelCredentialExportResponse:
-    """Export the live subscription-OAuth bundle for an account AI model.
+    """Read the subscription pair for an explicitly identified sync client.
 
-    Only principal-bound subscription OAuth credentials (Claude Code, Codex)
-    are exportable: their provider refresh tokens are single-use and rotate on
-    every server-side refresh, so once imported the Preloop copy is the only
-    live lineage. The CLI calls this at offboard time to restore the agent's
-    local login before the Preloop-held credential is removed, and from the
-    Codex permission hook and ``preloop agents sync-credentials`` to pull
-    Preloop's copy back into the local login when
-    ``GET /ai-models/{model_id}/credentials/marker`` shows it is newer. A
-    stored bundle that is about to expire is refreshed before it is returned.
-    ``last_refresh`` is when Preloop last wrote the bundle. Every export is
-    written to the audit log without token material. API-key credentials are
-    never exportable.
+    Older clients use an indistinguishable request for hook sync and offboard.
+    They must upgrade before exporting. A dedicated gateway grant is delivered
+    only by hand-back. Claude access tokens are renewed by their owner.
     """
     ensure_permission_in_oss(db, current_user, "edit_ai_models")
     db_model = _get_account_ai_model(
         db=db, model_id=model_id, current_user=current_user, view=True
     )
+    if db_model.credentials_status in {"return_pending", "handed_back"}:
+        raise HTTPException(409, detail="Subscription login is being handed back")
+    if purpose is None:
+        raise HTTPException(
+            409, detail="Update the Preloop CLI to sync or hand back a subscription"
+        )
+    # Serialize a sync export with final hand-back, even for an unexpired pair.
+    if db_model.is_principal_bound_oauth:
+        locked = crud_secret_reference.get_for_update(
+            db,
+            account_id=current_user.account_id,
+            secret_id=db_model.credentials_secret_id,
+        )
+        if locked is None or locked.subscription_return_started is True:
+            raise HTTPException(409, detail="Subscription login is being handed back")
     previous_credential = _credential_audit_state(db, db_model)
     previous_refresh = _credential_last_refresh(db_model)
     service = get_secret_service()
     try:
         resolved = service.resolve_ai_model_credentials(
-            db_model, db=db, allow_refresh=True
+            db_model,
+            db=db,
+            allow_refresh=db_model.credential_type != "oauth_anthropic_claude_code",
         )
     except CredentialRefreshError as exc:
         raise HTTPException(
@@ -1668,6 +1890,10 @@ def export_ai_model_credentials(
             detail="Only subscription OAuth credentials can be exported",
         )
     payload = resolved.payload or {}
+    if payload.get("refresh_owner") == "gateway":
+        raise HTTPException(
+            409, detail="A dedicated gateway login requires offboard for transfer"
+        )
     access = str(payload.get("access") or "").strip()
     if not access:
         raise HTTPException(

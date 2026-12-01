@@ -127,6 +127,11 @@ class CredentialRefreshError(ValueError):
 
     def recovery_message(self) -> str:
         """Explain provider re-authorization separately from transient failures."""
+        if self.code == "local_renewal_required":
+            return (
+                "Open Claude Code to renew its login, then run "
+                '`preloop agents sync-credentials "Claude Code"`.'
+            )
         prefix = "Model credentials could not be refreshed. "
         if self.code not in TERMINAL_OAUTH_REFRESH_CODES:
             return (
@@ -314,7 +319,8 @@ class VaultKVV2SecretBackend:
 class SecretService:
     """Secret storage and resolution service."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, claude_token_url: str | None = None) -> None:
+        self._claude_token_url = claude_token_url
         self._backends: dict[str, SecretBackend] = {
             LOCAL_ENCRYPTED_BACKEND: LocalEncryptedSecretBackend(),
         }
@@ -347,6 +353,8 @@ class SecretService:
                 db, secret_id=existing_secret_id, account_id=account_id
             )
             if secret_ref:
+                if secret_ref.subscription_return_started is True:
+                    raise ValueError("Subscription login is being handed back")
                 if preserve_healthy_oauth and not self.oauth_repair_required(
                     secret_ref
                 ):
@@ -474,6 +482,19 @@ class SecretService:
             return []
         history = self._consumed_refresh_hashes(secret_ref)
         refresh = str(incoming.get("refresh") or "").strip()
+        if secret_ref.encrypted_value:
+            try:
+                stored = json.loads(decrypt_value(secret_ref.encrypted_value))
+            except (TypeError, ValueError):
+                stored = {}
+            if (
+                isinstance(stored, dict)
+                and stored.get("refresh_owner") == "gateway"
+                and incoming.get("refresh_owner") != "gateway"
+            ):
+                raise ValueError(
+                    "Hand back the dedicated gateway login before replacing it with a local login"
+                )
         if not refresh:
             return history
         fingerprint = self._refresh_token_fingerprint(refresh)
@@ -567,6 +588,8 @@ class SecretService:
                 db, secret_id=existing_secret_id, account_id=account_id
             )
             if secret_ref:
+                if secret_ref.subscription_return_started is True:
+                    raise ValueError("Subscription login is being handed back")
                 secret_ref.name = name
                 secret_ref.backend_type = backend_type
                 secret_ref.secret_kind = secret_kind
@@ -727,6 +750,8 @@ class SecretService:
     ) -> Optional[ResolvedModelCredentials]:
         """Resolve typed credentials for an AI model."""
         if ai_model.credentials_secret:
+            if ai_model.credentials_secret.subscription_return_started is True:
+                return None
             resolved = self.resolve_secret_reference(ai_model.credentials_secret)
             secret_kind = (
                 (ai_model.credentials_secret.secret_kind or "").strip().lower()
@@ -786,6 +811,10 @@ class SecretService:
             and allow_refresh
             and self._openai_codex_refresh_required(payload)
         ):
+            if db is None:
+                raise CredentialRefreshError(
+                    "Subscription refresh requires a database lock", provider="openai"
+                )
             payload = self._refresh_openai_codex_ai_model_credentials(
                 ai_model,
                 payload,
@@ -797,6 +826,11 @@ class SecretService:
             and allow_refresh
             and self._anthropic_claude_code_refresh_required(payload)
         ):
+            if db is None:
+                raise CredentialRefreshError(
+                    "Subscription refresh requires a database lock",
+                    provider="anthropic",
+                )
             payload = self._refresh_anthropic_claude_code_ai_model_credentials(
                 ai_model,
                 payload,
@@ -866,7 +900,6 @@ class SecretService:
         self,
         db: Session,
         secret_ref: SecretReference,
-        fallback: Dict[str, Any],
         *,
         refresh_required: Callable[[Dict[str, Any]], bool],
     ) -> Dict[str, Any]:
@@ -881,20 +914,22 @@ class SecretService:
         """
 
         def inspect(locked: Optional[SecretReference]) -> tuple[Dict[str, Any], bool]:
-            payload = fallback
-            if locked is not None and locked.encrypted_value:
-                try:
-                    decoded = json.loads(decrypt_value(locked.encrypted_value))
-                    if isinstance(decoded, dict):
-                        payload = decoded
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    # Keep the caller's fallback when the locked row is not
-                    # valid JSON (corrupt ciphertext or a non-object payload).
-                    pass
+            if locked is None or locked.subscription_return_started is True:
+                raise CredentialRefreshError(
+                    "Subscription login unavailable", provider="subscription"
+                )
+            try:
+                payload = json.loads(decrypt_value(locked.encrypted_value or ""))
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid stored subscription")
+            except (TypeError, ValueError):
+                raise CredentialRefreshError(
+                    "Subscription login unavailable", provider="subscription"
+                ) from None
             needs_refresh = refresh_required(payload) and bool(
                 str(payload.get("refresh") or "").strip()
             )
-            if locked is not None and locked.status == "error":
+            if locked.status == "error":
                 metadata = locked.meta_data or {}
                 if metadata.get("last_refresh_code") in TERMINAL_OAUTH_REFRESH_CODES:
                     needs_refresh = False
@@ -919,7 +954,6 @@ class SecretService:
             payload = self._lock_and_reload_oauth_payload(
                 db,
                 ai_model.credentials_secret,
-                payload,
                 refresh_required=self._openai_codex_refresh_required,
             )
             if not self._openai_codex_refresh_required(payload):
@@ -988,6 +1022,9 @@ class SecretService:
             }
             ai_model.credentials_secret.status = "active"
             self._clear_refresh_failure_metadata(ai_model.credentials_secret)
+            crud_secret_reference.record_subscription_event(
+                db, secret=ai_model.credentials_secret, action="refreshed"
+            )
             db.add(ai_model.credentials_secret)
             db.commit()
             db.refresh(ai_model.credentials_secret)
@@ -1009,13 +1046,27 @@ class SecretService:
             payload = self._lock_and_reload_oauth_payload(
                 db,
                 ai_model.credentials_secret,
-                payload,
-                refresh_required=self._anthropic_claude_code_refresh_required,
+                refresh_required=lambda current: (
+                    current.get("refresh_owner") == "gateway"
+                    and self._anthropic_claude_code_refresh_required(current)
+                ),
             )
             if not self._anthropic_claude_code_refresh_required(payload):
                 return payload
 
             self._raise_terminal_refresh_error(ai_model.credentials_secret, "anthropic")
+
+        # Native processes may still hold any grant copied from an existing
+        # login, including enrollments made before refresh ownership was recorded.
+        if payload.get("refresh_owner") != "gateway":
+            expiry = self._coerce_epoch_millis(payload.get("expires"))
+            if expiry and expiry <= int(datetime.now(timezone.utc).timestamp() * 1000):
+                raise CredentialRefreshError(
+                    "Open Claude Code to renew its login, then sync credentials",
+                    provider="anthropic",
+                    code="local_renewal_required",
+                )
+            return payload
 
         refresh_token = str(payload.get("refresh") or "").strip()
         if not refresh_token:
@@ -1048,6 +1099,7 @@ class SecretService:
 
         next_payload = {
             "type": ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
+            "refresh_owner": "gateway",
             "access": refreshed["access"],
             "refresh": refreshed["refresh"],
             "expires": refreshed["expires"],
@@ -1075,6 +1127,9 @@ class SecretService:
             }
             ai_model.credentials_secret.status = "active"
             self._clear_refresh_failure_metadata(ai_model.credentials_secret)
+            crud_secret_reference.record_subscription_event(
+                db, secret=ai_model.credentials_secret, action="refreshed"
+            )
             db.add(ai_model.credentials_secret)
             db.commit()
             db.refresh(ai_model.credentials_secret)
@@ -1096,7 +1151,7 @@ class SecretService:
             }
         ).encode("utf-8")
         req = urllib_request.Request(
-            ANTHROPIC_CLAUDE_CODE_TOKEN_URL,
+            self._claude_token_url or ANTHROPIC_CLAUDE_CODE_TOKEN_URL,
             data=body,
             headers={
                 "Content-Type": "application/json",
@@ -1155,8 +1210,8 @@ class SecretService:
                 payload = nested
             for key in ("code", "error_code", "error"):
                 value = payload.get(key)
-                if value is not None:
-                    return str(value)
+                if isinstance(value, str) and value in TERMINAL_OAUTH_REFRESH_CODES:
+                    return value
         return None
 
     def _refresh_openai_codex_token(self, refresh_token: str) -> Dict[str, Any]:

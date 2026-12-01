@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 from uuid import UUID
@@ -41,6 +41,7 @@ from preloop.models.crud import (
     crud_managed_agent_enrollment,
     crud_runtime_session,
 )
+from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
 from preloop.models.crud.billing import billing
 from preloop.models.crud.managed_agent_enrollment import (
     ENROLLMENT_STATUS_EXPIRED,
@@ -202,6 +203,7 @@ class OnboardingCleanupResult:
 
     credentials: int = 0
     ai_models: int = 0
+    retained_subscription_models: list[str] = field(default_factory=list)
     agent: str = AGENT_KEPT
     agent_id: str = ""
     session_source_type: Optional[str] = None
@@ -213,6 +215,11 @@ class OnboardingCleanupResult:
             "credentials": self.credentials,
             "ai_models": self.ai_models,
             "agent": self.agent,
+            **(
+                {"retained_subscription_models": self.retained_subscription_models}
+                if self.retained_subscription_models
+                else {}
+            ),
         }
 
 
@@ -379,7 +386,10 @@ def _remove_created_model(
         db, account_id=account_id, model_id=model_id, limit=1
     ):
         return False
-    crud_ai_model.remove(db, id=model.id, commit=False)
+    try:
+        crud_ai_model.remove(db, id=model.id, commit=False)
+    except SubscriptionCredentialConflictError:
+        return False
     return True
 
 
@@ -567,13 +577,20 @@ def cleanup_onboarding_resources(
         model_ids=resources.ai_model_ids,
         created_no_earlier_than=models_created_no_earlier_than,
     )
-    result.agent = _settle_agent(
-        db,
-        agent=agent,
-        resources=resources,
-        revoked_credentials=result.credentials,
-        reason=reason,
-    )
+    result.retained_subscription_models = [
+        str(model_id)
+        for model_id in crud_ai_model.agent_subscription_model_ids(
+            db, account_id=agent.account_id, agent_id=agent.id
+        )
+    ]
+    if not result.retained_subscription_models:
+        result.agent = _settle_agent(
+            db,
+            agent=agent,
+            resources=resources,
+            revoked_credentials=result.credentials,
+            reason=reason,
+        )
     crud_audit_log.log_action(
         db,
         account_id=account_key,

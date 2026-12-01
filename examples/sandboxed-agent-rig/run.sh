@@ -228,7 +228,7 @@ JSON
   run_tty "$svc" '\n' "preloop agents onboard 'Claude Code' --level spend"
   expect_status 0
   expect "Review setup (spend)"
-  expect "Preloop will store and refresh this subscription login."
+  expect "Preloop will store the access token. Claude Code keeps its refresh token."
   expect "Set up 1 agent? [Y/n/e]:"
   expect "Set up spend for Claude Code."
   expect "See model spend:"
@@ -390,7 +390,7 @@ variant_ro_everything() {
   expect_status 3
   expect ">>  Claude Code   your turn: 3 files to change"
   expect "Also create /home/agent/.claude.json from the prepared file:"
-  expect "Preloop will store and refresh this subscription login."
+  expect "Preloop will store the access token from CLAUDE_CODE_OAUTH_TOKEN."
   expect_key_blocks 1
   expect "Resume token (not a secret; keep it, ~/.preloop is not writable)"
   expect "--resume-token"
@@ -406,7 +406,8 @@ variant_ro_everything() {
   run "$svc" "preloop agents offboard 'Claude Code' --yes --remove-model yes --remove-mcp-servers no"
   expect_status 0
   expect "✓ Offboarded Claude Code"
-  expect "never rotated by Preloop; nothing to write back"
+  expect "Environment subscription token retained on this machine."
+  expect "Removed subscription secret"
   server_state | tee -a "$TRANSCRIPT"
 }
 

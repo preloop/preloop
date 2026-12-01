@@ -52,11 +52,9 @@ func preflightClaudeOffboardStore(client *api.Client, agent AgentConfig, detail 
 		if err == nil && strings.TrimSpace(blob) != "" {
 			var document map[string]interface{}
 			if json.Unmarshal([]byte(blob), &document) == nil && document != nil {
-				// Rewriting the identical value checks the existing item's ACL
-				// without importing or rotating a different credential.
-				if err := writeClaudeOffboardKeychain(blob); err == nil {
-					return nil
-				}
+				// A write probe could overwrite a native rotation between read and write.
+				// The sealed delivery remains recoverable if installation is denied.
+				return nil
 			}
 		}
 		if err == nil && marker.Source == "" && strings.TrimSpace(blob) == "" {

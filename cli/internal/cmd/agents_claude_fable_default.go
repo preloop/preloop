@@ -21,9 +21,12 @@ package cmd
 //     agent cannot use yet. The custom model option follows the moved pin.
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/api"
@@ -33,9 +36,9 @@ import (
 // model catalog carries a built-in fable default.
 const claudeCodeFirstBuiltinFableVersion = "2.1.321"
 
-// claudeCodeInstalledVersion is a seam for tests. Production runs
-// `claude --version` and returns the version token, or "" when Claude Code is
-// not on PATH or the probe fails.
+// Native installs point claude at a versioned binary. npm installs expose
+// the version in the package manifest adjacent to cli.js. A custom wrapper
+// has unknown version and uses the existing conservative catalog default.
 var claudeCodeInstalledVersion = probeClaudeCodeInstalledVersion
 
 func probeClaudeCodeInstalledVersion() string {
@@ -43,7 +46,23 @@ func probeClaudeCodeInstalledVersion() string {
 	if err != nil {
 		return ""
 	}
-	return probeHarnessVersion(path)
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return ""
+	}
+	name := filepath.Base(target)
+	if version := parseHarnessVersion(name); version != "" && version == name {
+		return version
+	}
+	manifest, err := os.ReadFile(filepath.Join(filepath.Dir(target), "package.json"))
+	if err != nil {
+		return ""
+	}
+	var pkg struct{ Name, Version string }
+	if json.Unmarshal(manifest, &pkg) == nil && pkg.Name == "@anthropic-ai/claude-code" {
+		return pkg.Version
+	}
+	return ""
 }
 
 // claudeCodeVersionHasBuiltinFable reports whether a Claude Code version

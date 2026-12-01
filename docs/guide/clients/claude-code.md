@@ -140,60 +140,39 @@ settings files or your shell manually.
 
 ## Subscription credential recovery
 
-Preloop refreshes an onboarded Claude subscription automatically. Re-onboarding
-reuses a working server credential even when the local access token has not yet
-expired: access-token expiry does not prove a rotating refresh token is usable.
-The server also rejects re-imports of refresh tokens it has recently consumed.
-
-### One refresh lineage, two holders
-
-Onboarding with `--from-local` copies the Claude Code login (the macOS Keychain
-entry `Claude Code-credentials`, or `~/.claude/.credentials.json`) into
-Preloop and leaves the local login signed in. Both copies sit on one
-single-use refresh lineage: a long-running Claude Code process can renew its
-login on its own, and the Preloop gateway renews its stored copy. Whichever
-holder refreshes second with the already-consumed token gets `invalid_grant`.
-
-Onboarding records which local credential store it selected. Sync and offboard
-write back to that store. File-based enrollment works while Keychain is locked.
-For older enrollments without a recorded source, the manual `sync-credentials`
-command can select a valid credentials file when Keychain is unavailable.
-Automatic hooks stop and ask you to unlock Keychain or select the file explicitly;
-a temporary lock must not switch the enrollment to a stale or unrelated file.
-An explicitly enrolled Keychain login still requires Keychain access; unlock it
-or reconnect the subscription.
-
-Claude Code displays "API billing" for the gateway token after onboarding;
-model calls still use your Anthropic subscription and appear at $0 spend in
-the Preloop Console. If routing fails, try subscription sync or reconnect
-before choosing a separately billed Anthropic API key.
-
-The Preloop hooks keep both copies aligned. At `SessionStart`, on each
-`UserPromptSubmit`, and before tool calls (`PreToolUse`/`PermissionRequest`),
-the hook pushes the local login when its `expiresAt` is newer than the stamp in
-the local enrollment state, so the gateway holds the live token before the
-first model call. About every two minutes it also reads Preloop's rotation
-marker (no token material) and, when Preloop's copy is newer and a local login
-exists, writes it back into the same store, preserving fields Preloop does not
-hold. When both changed, the copy that expires later wins. Each attempt is
-bounded to 3 seconds and backs off for a minute after a failure; a failure is
-logged once and never changes a hook decision. Flow runs with an
-execution-scoped credential are skipped. The gateway refreshes 10 minutes
-before expiry, ahead of the client's own refresh window, so a pulled bundle
-normally reaches the local login before Claude Code would refresh it.
-
-To reconcile by hand (no hooks installed, or after a gateway refresh error):
+Claude Code renews the login in its macOS Keychain entry
+`Claude Code-credentials` or `~/.claude/.credentials.json`. Full onboarding
+sends the current access token and expiry to the gateway. The single-use refresh
+token stays in that store. When the local token expires, open Claude Code once
+to renew it. If the gateway still needs the new access token, run:
 
 ```bash
 preloop agents sync-credentials "Claude Code"
 ```
 
-It prints which direction ran and never prints tokens. If the enrollment's
-Claude Code models point at more than one stored credential, the sync refuses
-(one rotating token must live in one place) and asks you to run
-`preloop agents reconnect "Claude Code" --from-local`, which merges them. Sync cannot revive a
-lineage that the provider has already revoked on both sides: if the local login
-is also signed out, sign in again and reconnect as below.
+With model routing enabled, Preloop hooks publish a newer local access token at
+session start, on prompts and before tool calls. The gateway needs this sync to
+keep serving requests beyond the previous token's expiry. For unattended use,
+supply a separately issued `claude setup-token` through
+`CLAUDE_CODE_OAUTH_TOKEN`.
+
+### Recover an older enrollment
+
+Upgrade the CLI and server together. A server may hold a rotation from an
+earlier release. Sync can return that newer bundle to the store selected at
+enrollment. A file-based enrollment can use its file while Keychain is locked.
+For an older enrollment without a recorded source, run the sync command to
+select the credentials file explicitly, or unlock Keychain.
+
+Offboard checks every model sharing the grant. If a saved flow uses one, move
+the flow to another model and retry. A server-held grant is sealed for delivery
+to the enrolled machine before local installation. Retry a failed transfer on
+that machine. The server removes the model family and credential together.
+Console removal requires this hand-back while the agent holds a subscription.
+
+Claude Code displays "API billing" for the gateway token after onboarding.
+Model calls still use the subscription and appear at $0 spend in the Preloop
+Console.
 
 ### Reconnect after revocation
 
@@ -205,7 +184,7 @@ the enrollment:
 preloop agents reconnect "Claude Code"
 ```
 
-This opens Claude's subscription sign-in and replaces only the server credential.
+After Claude sign-in, this publishes the new access token to the existing enrollment.
 If you already signed in with `claude auth login --claudeai`, use
 `preloop agents reconnect "Claude Code" --from-local`. Identity, policy, gateway
 configuration and backups are preserved. Update the Preloop CLI if the command
@@ -347,7 +326,7 @@ preloop agents restore "claude code"    # restore the most recent local backup
 preloop agents offboard "claude code"   # restore config and remove managed enrollment
 ```
 
-`offboard` removes the approval hooks and their Preloop key. It removes the model rows holding the copied Claude login by default. Pass `--remove-model=no` to keep them. If a saved flow still uses a model, change the flow before removing the model. Use `--remove-mcp-servers` to clean up imported MCP servers.
+`offboard` removes the approval hooks and their Preloop key. Hand-back removes every model sharing the subscription login. Pass `--remove-model=no` to keep other models. If a saved flow still uses a model, change the flow before removing the model. Use `--remove-mcp-servers` to clean up imported MCP servers.
 
 When the settings file is read-only, `offboard` prints the exact removal, changes nothing in Preloop until the block is gone, and reports `Offboarded` only for a file that no longer points at Preloop. See [offboarding a sandboxed agent](sandboxed-agents.md#offboarding).
 
@@ -355,8 +334,7 @@ Before cleanup, offboard restores the live subscription credential held by
 Preloop. The ordinary four Claude model families share one credential and need
 one recovery. If export or local write-back fails, offboard stops with the
 local login and enrollment intact so you can retry. Distinct subscriptions
-cannot replace one local login: recover them separately, or reconnect this
-enrollment to one subscription before retrying offboard. A configuration backup
+require separate recovery destinations. Recover each one before retrying offboard. A configuration backup
 alone cannot recover a refresh token that has rotated.
 
 The CLI prints the effective approval wait separately from the host hook
