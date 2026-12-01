@@ -2288,9 +2288,36 @@ class ApprovalService:
                     ),
                 )
                 return False
-        elif channel in ["slack", "mattermost"] and not uses_external_link(
-            approval_workflow
-        ):
+        elif channel == "slack" and not uses_external_link(approval_workflow):
+            from preloop.services.slack_approvals import plain
+
+            sections = [f"Tool: {approval_request.tool_name}"]
+            if approval_request.agent_reasoning:
+                sections.append(f"Reason: {approval_request.agent_reasoning}")
+            sections.append(f"Arguments:\n{tool_args_formatted}")
+            notice = "Open Preloop for the current status. This webhook message will not update."
+            message = {
+                "text": "An approval needs review. " + notice,
+                "blocks": [
+                    {"type": "header", "text": plain(headline[:150])},
+                    *[
+                        {"type": "section", "text": plain(value[:3000])}
+                        for value in sections
+                    ],
+                    {"type": "context", "elements": [plain(notice)]},
+                    {
+                        "type": "actions",
+                        "elements": [
+                            {
+                                "type": "button",
+                                "text": plain("Review"),
+                                "url": review_url,
+                            }
+                        ],
+                    },
+                ],
+            }
+        elif channel == "mattermost" and not uses_external_link(approval_workflow):
             # Build message text with all details: summary first when present
             if ask_text:
                 message_text = f"⚠️ **{ask_text}**\n\n"

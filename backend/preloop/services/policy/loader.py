@@ -15,6 +15,8 @@ import re
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, Union
 from uuid import UUID, uuid4
 
+from preloop.models.schemas.webhook_urls import workflow_urls
+
 import yaml
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
@@ -1483,7 +1485,12 @@ class PolicyApplier:
             data["approval_mode"] = item.approval_type
             data["async_approval_enabled"] = item.async_approval
             if item.channel_configs is not None:
-                data["channel_configs"] = item.channel_configs
+                data["channel_configs"] = workflow_urls(
+                    item.channel_configs,
+                    channels=True,
+                    writing=True,
+                    stored=existing.channel_configs if existing else None,
+                )
             data.update(
                 crud_approval_workflow.resolve_import_recipients(
                     self.db,
@@ -1997,7 +2004,7 @@ def export_current_policy(
             is_default=policy.is_default,
             workflow_type=policy.workflow_type,
             approvals_required=policy.approvals_required,
-            channel_configs=policy.channel_configs,
+            channel_configs=workflow_urls(policy.channel_configs, channels=True),
             **{
                 key: (policy.approval_config or {}).get(key)
                 for key in (

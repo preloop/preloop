@@ -526,10 +526,10 @@ def test_slack_delivery(
 
         try:
             from_thread.run(send)
-        except (ChatProviderError, httpx.HTTPError, TimeoutError) as exc:
-            raise HTTPException(
-                422, "Slack refused delivery. Check the channel ID and invite the bot."
-            ) from exc
+        except ChatProviderError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise HTTPException(422, "Could not reach Slack. Try again.") from exc
         return {"message": "Test message sent."}
     workflow = crud_approval_workflow.get_default(db, str(user.account_id))
     if not workflow:

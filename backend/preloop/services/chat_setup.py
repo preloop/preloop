@@ -115,6 +115,12 @@ async def provider_request(
                         raise ChatProviderError(
                             "Slack refused the bot token. Install the app and copy its current Bot User OAuth Token."
                         )
+                if config.provider == "slack" and delivery:
+                    code = data.get("error")
+                    if isinstance(code, str) and re.fullmatch(
+                        r"[a-z][a-z0-9_]{0,79}", code
+                    ):
+                        raise ChatProviderError(f"Slack refused delivery ({code}).")
                 raise ChatProviderError(
                     "Provider refused request. Check the bot token and permissions."
                 )

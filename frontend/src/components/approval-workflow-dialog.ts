@@ -40,6 +40,7 @@ export interface ApprovalWorkflow {
   channel?: string;
   user?: string;
   channel_configs?: {
+    slack?: { url?: string; webhook_url?: string };
     slack_bot?: { connection_id: string; channel_id?: string; dms: boolean };
     [key: string]: unknown;
   };
@@ -350,7 +351,12 @@ export class ApprovalWorkflowDialog extends LitElement {
       const rawType = this.policy.approval_type || 'standard';
       const policyType = rawType === 'manual' ? 'standard' : rawType;
       const destination = this.policy.channel_configs?.slack_bot;
-      this._approvalType = destination ? 'slack_bot' : policyType;
+      const slackWebhook = this.policy.channel_configs?.slack;
+      this._approvalType = destination
+        ? 'slack_bot'
+        : slackWebhook?.url || slackWebhook?.webhook_url
+          ? 'slack'
+          : policyType;
       this._slackId = destination?.connection_id || '';
       this._slackChannel = destination?.channel_id || '';
       this._slackDms = destination?.dms ?? true;
@@ -372,7 +378,11 @@ export class ApprovalWorkflowDialog extends LitElement {
 
       // Slack/Mattermost/Webhook
       this._channel = this.policy.channel || '';
-      this._webhookUrl = this.policy.approval_config?.webhook_url || '';
+      this._webhookUrl =
+        slackWebhook?.url ||
+        slackWebhook?.webhook_url ||
+        this.policy.approval_config?.webhook_url ||
+        '';
     } else {
       this._resetForm();
     }
@@ -465,6 +475,7 @@ export class ApprovalWorkflowDialog extends LitElement {
 
       const channels = { ...this.policy?.channel_configs };
       if (this._approvalType === 'slack_bot') {
+        delete channels.slack;
         channels.slack_bot = {
           connection_id: this._selectedSlackId(),
           channel_id: this._slackChannel,
@@ -505,6 +516,16 @@ export class ApprovalWorkflowDialog extends LitElement {
           break;
 
         case 'slack':
+          if (channels.slack) {
+            const field = channels.slack.url ? 'url' : 'webhook_url';
+            policyData.channel_configs = {
+              ...channels,
+              slack: { ...channels.slack, [field]: this._webhookUrl.trim() },
+            };
+            policyData.channel = this._channel.trim();
+            break;
+          }
+        // Legacy workflows store their webhook in approval_config.
         case 'mattermost':
         case 'teams':
           policyData.approval_config = {
@@ -842,18 +863,27 @@ DENY if:
     return html`
       <ol class="slack-steps" data-testid="slack-steps">
         <li>
-          Open
           <a
-            href="https://api.slack.com/messaging/webhooks"
+            href=${
+              'https://api.slack.com/apps?new_app=1&manifest_json=' +
+              encodeURIComponent(
+                JSON.stringify({
+                  display_information: { name: 'Preloop approval notices' },
+                  oauth_config: { scopes: { bot: ['incoming-webhook'] } },
+                  features: { bot_user: { display_name: 'Preloop' } },
+                })
+              )
+            }
             target="_blank"
             rel="noopener"
-            >Slack's incoming webhooks page</a
+            >Create the Slack app from the incoming-webhook manifest</a
           >
-          and click <strong>Create New App</strong>, then pick your workspace.
+          and choose your workspace.
         </li>
         <li>
-          In the app, open <strong>Incoming Webhooks</strong> and turn on
-          <strong>Activate Incoming Webhooks</strong>.
+          If creating it manually, choose <strong>Pick features</strong> and add
+          the <code>incoming-webhook</code> scope under OAuth &amp; Permissions.
+          Open <strong>Incoming Webhooks</strong>.
         </li>
         <li>
           Click <strong>Add New Webhook to Workspace</strong>, pick the channel
@@ -882,6 +912,11 @@ DENY if:
     this._slackTestResult = null;
     try {
       this._slackTestResult = await sendSlackTestMessage(this._webhookUrl);
+    } catch {
+      this._slackTestResult = {
+        ok: false,
+        message: 'Could not reach Preloop. Try again.',
+      };
     } finally {
       this._slackTesting = false;
     }
@@ -907,7 +942,8 @@ DENY if:
           <label class="form-label required">Incoming Webhook URL</label>
           <sl-input
             aria-label="Webhook URL"
-            type="url"
+            type=${this._approvalType === 'slack' ? 'password' : 'url'}
+            autocomplete="off"
             .value=${this._webhookUrl}
             @sl-input=${(e: any) => (this._webhookUrl = e.target.value)}
             placeholder=${
@@ -919,8 +955,11 @@ DENY if:
             }
           ></sl-input>
           <small style="color: var(--console-meta-color);">
-            Approval requests will be posted to this ${typeName} incoming
-            webhook.
+            ${
+              this._webhookUrl === '••••••••'
+                ? 'Saved webhook. Paste a replacement URL to test or change it.'
+                : `Approval requests will be posted to this ${typeName} incoming webhook.`
+            }
           </small>
           ${
             this._approvalType === 'slack'
@@ -929,7 +968,7 @@ DENY if:
                     size="small"
                     data-testid="slack-test"
                     ?loading=${this._slackTesting}
-                    ?disabled=${!this._webhookUrl.trim()}
+                    ?disabled=${!this._webhookUrl.trim() || this._webhookUrl === '••••••••'}
                     @click=${this._sendSlackTest}
                     >Send test message</sl-button
                   >
@@ -1039,7 +1078,7 @@ DENY if:
               @sl-change=${(e: any) => (this._approvalType = e.target.value)}
             >
               <sl-option value="standard">Standard Human Approval</sl-option>
-              ${this._slackConnections.length || this._approvalType === 'slack_bot' ? html`<sl-option value="slack_bot">Slack</sl-option>` : ''}
+              ${this._slackConnections.length || this._approvalType === 'slack_bot' ? html`<sl-option value="slack_bot">Slack: approve from the message</sl-option>` : ''}
               <sl-option value="slack"
                 >Other / webhook · Slack incoming webhook</sl-option
               >
@@ -1056,6 +1095,7 @@ DENY if:
                   : ''
               }
             </sl-select>
+            ${this._slackConnections.length ? html`<small>Connected Slack messages have buttons and live status. An incoming webhook sends a review link.</small>` : ''}
           </div>
 
           <div class="form-field">

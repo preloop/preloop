@@ -125,8 +125,11 @@ linked Preloop user and the Slack decision channel.
 
 ### Outgoing webhook only
 
-For a link-only channel, create a Slack app with **Incoming Webhooks** enabled.
-Choose **Add New Webhook to Workspace**, pick the channel and allow the install.
+Open the incoming-webhook manifest link in the workflow form and choose your
+workspace. For manual setup, choose **Pick features** and add the
+`incoming-webhook` scope under **OAuth & Permissions**. Open **Incoming
+Webhooks → Add New Webhook to Workspace**, pick the channel and allow the install.
+The Review button opens the live request. The webhook message stays as sent.
 In the workflow select **Other / webhook · Slack incoming webhook**, paste the
 URL, select **Send test message**, then save. Treat the URL as a secret.
 [Slack incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)

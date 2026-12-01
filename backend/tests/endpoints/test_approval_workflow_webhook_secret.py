@@ -210,3 +210,31 @@ def test_token_url_decision_is_recorded_as_token_url(
 
     assert response.status_code == 200, response.text
     assert mock_service.decline_request.await_args.kwargs["channel"] == "token_url"
+
+
+@pytest.mark.parametrize("channel_config", [False, True])
+def test_slack_webhook_is_write_only(
+    client: TestClient, db_session: object, test_user: object, channel_config: bool
+) -> None:
+    """Create, edit and read a legacy or channel-based Slack destination."""
+    from preloop.models.crud import crud_approval_workflow
+    from preloop.services.event_webhooks.approval_shim import resolve_webhook_target
+
+    url = "https://hooks.slack.com/services/TEST/EXAMPLE/sample"
+    field = "channel_configs" if channel_config else "approval_config"
+    config = {"slack": {"url": url}} if channel_config else {"webhook_url": url}
+    created = client.post(
+        BASE, json={"name": "Slack", "approval_type": "slack", field: config}
+    )
+    assert created.status_code == 201
+    workflow_id = created.json()["id"]
+    assert url not in created.text
+    fetched = client.get(f"{BASE}/{workflow_id}").json()
+    assert url not in str(fetched)
+    assert url not in client.get(BASE).text
+    saved = client.put(f"{BASE}/{workflow_id}", json={field: fetched[field]})
+    assert saved.status_code == 200 and url not in saved.text
+    workflow = crud_approval_workflow.get(
+        db_session, uuid.UUID(workflow_id), str(test_user.account_id)
+    )
+    assert resolve_webhook_target(workflow) == ("slack", url)

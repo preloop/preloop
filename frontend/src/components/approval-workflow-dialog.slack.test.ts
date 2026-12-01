@@ -42,8 +42,14 @@ describe('approval-workflow-dialog Slack', () => {
     const root = el.shadowRoot!;
     const steps = root.querySelector('[data-testid="slack-steps"]')!;
     expect(steps.querySelectorAll('li').length).to.equal(4);
-    expect(steps.querySelector('a')!.getAttribute('href')).to.equal(
-      'https://api.slack.com/messaging/webhooks'
+    const manifest = new URL(steps.querySelector('a')!.href).searchParams.get(
+      'manifest_json'
+    );
+    expect(JSON.parse(manifest!).oauth_config.scopes.bot).to.deep.equal([
+      'incoming-webhook',
+    ]);
+    expect(root.querySelector('[aria-label="Webhook URL"]').type).to.equal(
+      'password'
     );
     expect(steps.textContent).to.contain('Add New Webhook to Workspace');
     expect(root.querySelector('.slack-guide a')!.getAttribute('href')).to.equal(

@@ -15,6 +15,6 @@ prompt_template: |
   Answer this chat question and return the answer as your final message.
   {{trigger_event.payload.chat.text}}
 
-  In a hosted flow workspace, record /workspace/result.json with
+  In an ephemeral flow workspace, record /workspace/result.json with
   "status": "success" | "error" and the answer in "text". In an onboarded
   agent session, reply directly. The platform records the command result.

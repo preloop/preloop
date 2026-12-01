@@ -1022,7 +1022,7 @@ class TestPostWebhookNotification:
             )
 
         assert result is True
-        assert "attachments" in captured["payload"]
+        assert "blocks" in captured["payload"]
         assert captured["subject_id"] == sample_approval_request.id
         # webhook_posted_at is stamped by the worker on real delivery, not here.
         assert not mock_update.called
@@ -1201,15 +1201,13 @@ class TestPostWebhookNotification:
             f"?token={sample_approval_request.approval_token}"
         )
 
-        text = message["text"]
-        assert f"[Review this request]({review_url})" in text
-        assert "Approve](" not in text
-        assert "Decline](" not in text
-        assert text.count(review_url) == 1
-
-        actions = message["attachments"][0]["actions"]
-        assert [action["text"] for action in actions] == ["Review"]
-        assert actions[0]["url"] == review_url
+        button = message["blocks"][-1]["elements"][0]
+        assert button["text"] == {"type": "plain_text", "text": "Review"}
+        assert button.pop("url") == review_url
+        assert sample_approval_request.approval_token not in str(message)
+        assert "will not update" in message["text"]
+        assert "PENDING" not in str(message)
+        assert all("mrkdwn" not in str(block) for block in message["blocks"])
 
     async def test_post_webhook_generic_payload_review_action_and_deprecated_aliases(
         self,

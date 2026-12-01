@@ -1566,6 +1566,23 @@ async def list_approval_workflows(
 WEBHOOK_SECRET_KEY = "webhook_secret"
 
 
+def _restore_workflow_urls(data: dict[str, Any], workflow: Any = None) -> None:
+    """Resolve redacted edit values only against the scoped workflow being edited."""
+    from preloop.models.schemas.webhook_urls import workflow_urls
+
+    for key in ("approval_config", "channel_configs"):
+        if key in data:
+            try:
+                data[key] = workflow_urls(
+                    data[key],
+                    channels=key == "channel_configs",
+                    stored=getattr(workflow, key, None),
+                    writing=True,
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+
+
 def _response_with_new_webhook_secret(db: Session, workflow: Any) -> Any:
     """Build the workflow response, generating and showing a secret once.
 
@@ -1669,6 +1686,7 @@ async def create_approval_workflow(
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+    _restore_workflow_urls(workflow_data.model_dump(exclude_unset=True))
     # Check if workflow with same name already exists
     existing_workflow = crud_approval_workflow.get_by_name(
         db, account_id=str(account.id), name=workflow_data.name
@@ -1833,6 +1851,8 @@ async def update_approval_workflow(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Approval workflow with name '{update_data['name']}' already exists",
                 )
+
+        _restore_workflow_urls(update_data, workflow)
 
         # A client that round-trips approval_config never sees the stored
         # signing secret (reads hide it), so carry it over rather than wipe it.
