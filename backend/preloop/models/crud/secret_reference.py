@@ -30,6 +30,39 @@ class CredentialRejectionOutcome:
 class CRUDSecretReference(CRUDBase[models.SecretReference]):
     """CRUD class for SecretReference operations."""
 
+    def record_subscription_event(
+        self,
+        db: Session,
+        *,
+        secret: models.SecretReference,
+        action: str,
+        user_id: Optional[UUID] = None,
+    ) -> None:
+        """Write a custody event in the same transaction as the credential change."""
+        from .audit_log import crud_audit_log
+
+        crud_audit_log.log_action(
+            db,
+            account_id=secret.account_id,
+            user_id=user_id,
+            action=f"subscription.{action}",
+            resource_type="secret_reference",
+            resource_id=str(secret.id),
+            status="success",
+            commit=False,
+        )
+
+    def freeze_for_handback(
+        self, db: Session, *, secret: models.SecretReference, user_id: UUID, sealed: str
+    ) -> None:
+        """Stop all server use while the operator durably installs the frozen pair."""
+        self.record_subscription_event(
+            db, secret=secret, action="return_prepared", user_id=user_id
+        )
+        secret.encrypted_value = sealed
+        secret.status = "return_pending"
+        db.commit()
+
     def validate_model_reuse(
         self, db: Session, *, secret: models.SecretReference, account_id: Any
     ) -> None:
@@ -44,6 +77,8 @@ class CRUDSecretReference(CRUDBase[models.SecretReference]):
         """
         if account_id is None:
             raise ValueError("Referenced credential secret requires an owning account")
+        if secret.subscription_return_started is True:
+            raise ValueError("Subscription login is being handed back")
         owner = secret.account_id
         if owner is not None and str(owner) != str(account_id):
             raise ValueError(

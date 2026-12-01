@@ -18193,38 +18193,127 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/ai-models/{model_id}/credentials/prepare-hand-back:
+    post:
+      tags:
+      - AI Models
+      - AI Models
+      summary: Prepare Subscription Handback
+      description: Replace the grant atomically with a single sealed delivery for
+        this machine.
+      operationId: prepare_subscription_handback_api_v1_ai_models__model_id__credentials_prepare_hand_back_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: model_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Model Id
+      - name: agent_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionHandbackDelivery'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionHandbackEnvelope'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/ai-models/{model_id}/credentials/hand-back:
+    post:
+      tags:
+      - AI Models
+      - AI Models
+      summary: Confirm Subscription Handback
+      description: Remove the frozen credential and every family row after local delivery.
+      operationId: confirm_subscription_handback_api_v1_ai_models__model_id__credentials_hand_back_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: model_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Model Id
+      - name: agent_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionHandbackReceipt'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionHandbackResult'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/ai-models/{model_id}/credentials/export:
     post:
       tags:
       - AI Models
       - AI Models
       summary: Export Subscription OAuth Credential
-      description: 'Export the live subscription-OAuth bundle for an account AI model.
+      description: 'Read the subscription pair for an explicitly identified sync client.
 
 
-        Only principal-bound subscription OAuth credentials (Claude Code, Codex)
+        Older clients use an indistinguishable request for hook sync and offboard.
 
-        are exportable: their provider refresh tokens are single-use and rotate on
+        They must upgrade before exporting. A dedicated gateway grant is delivered
 
-        every server-side refresh, so once imported the Preloop copy is the only
-
-        live lineage. The CLI calls this at offboard time to restore the agent''s
-
-        local login before the Preloop-held credential is removed, and from the
-
-        Codex permission hook and ``preloop agents sync-credentials`` to pull
-
-        Preloop''s copy back into the local login when
-
-        ``GET /ai-models/{model_id}/credentials/marker`` shows it is newer. A
-
-        stored bundle that is about to expire is refreshed before it is returned.
-
-        ``last_refresh`` is when Preloop last wrote the bundle. Every export is
-
-        written to the audit log without token material. API-key credentials are
-
-        never exportable.'
+        only by hand-back. Claude access tokens are renewed by their owner.'
       operationId: export_ai_model_credentials_api_v1_ai_models__model_id__credentials_export_post
       security:
       - bearerAuth: []
@@ -18236,6 +18325,15 @@ paths:
           type: string
           format: uuid
           title: Model Id
+      - name: purpose
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - const: sync
+            type: string
+          - type: 'null'
+          title: Purpose
       responses:
         '200':
           description: Successful Response
@@ -31622,10 +31720,11 @@ components:
             account_id, expires}: access, refresh and account_id are non-empty strings
             and expires is the access-token expiry as an integer in epoch milliseconds.
             For ''oauth_anthropic_claude_code'' send {access} plus optional refresh
-            (non-empty string) and expires (epoch milliseconds). The key names from
-            the tools'' own auth files (access_token, refresh_token, expires_at) are
-            rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
-            returns.'
+            (non-empty string) and expires (epoch milliseconds). Set refresh_owner
+            to gateway only for a separately issued grant held exclusively by the
+            gateway. Other Claude logins renew locally. The key names from the tools''
+            own auth files (access_token, refresh_token, expires_at) are rejected.
+            This is the same shape POST /ai-models/{model_id}/credentials/export returns.'
         credentials_backend_type:
           anyOf:
           - type: string
@@ -31736,6 +31835,11 @@ components:
           type: string
           title: Credential Type
           description: Logical credential type stored for the model
+        gateway_owned:
+          type: boolean
+          title: Gateway Owned
+          description: A dedicated grant renewed exclusively by the gateway.
+          default: false
         expires:
           anyOf:
           - type: integer
@@ -32624,10 +32728,11 @@ components:
             account_id, expires}: access, refresh and account_id are non-empty strings
             and expires is the access-token expiry as an integer in epoch milliseconds.
             For ''oauth_anthropic_claude_code'' send {access} plus optional refresh
-            (non-empty string) and expires (epoch milliseconds). The key names from
-            the tools'' own auth files (access_token, refresh_token, expires_at) are
-            rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
-            returns.'
+            (non-empty string) and expires (epoch milliseconds). Set refresh_owner
+            to gateway only for a separately issued grant held exclusively by the
+            gateway. Other Claude logins renew locally. The key names from the tools''
+            own auth files (access_token, refresh_token, expires_at) are rejected.
+            This is the same shape POST /ai-models/{model_id}/credentials/export returns.'
         credentials_backend_type:
           anyOf:
           - type: string
@@ -57818,7 +57923,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -57835,7 +57939,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -68070,6 +68173,70 @@ components:
       - name
       title: SubscriptionAgent
       description: An active agent bound to one of the credential's models.
+    SubscriptionHandbackDelivery:
+      properties:
+        delivery_key:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Delivery Key
+      type: object
+      required:
+      - delivery_key
+      title: SubscriptionHandbackDelivery
+      description: Machine-generated transport key persisted before requesting hand-back.
+    SubscriptionHandbackEnvelope:
+      properties:
+        secret_id:
+          type: string
+          format: uuid
+          title: Secret Id
+        sealed:
+          type: string
+          title: Sealed
+      type: object
+      required:
+      - secret_id
+      - sealed
+      title: SubscriptionHandbackEnvelope
+      description: One sealed delivery, recoverable only on the requesting machine.
+    SubscriptionHandbackReceipt:
+      properties:
+        secret_id:
+          type: string
+          format: uuid
+          title: Secret Id
+        mode:
+          type: string
+          enum:
+          - installed
+          - discard
+          - access_only
+          - check
+          title: Mode
+          default: installed
+      type: object
+      required:
+      - secret_id
+      title: SubscriptionHandbackReceipt
+      description: Identity of the credential and the local disposition selected by
+        the operator.
+    SubscriptionHandbackResult:
+      properties:
+        secret_id:
+          type: string
+          format: uuid
+          title: Secret Id
+        removed_models:
+          items:
+            type: string
+          type: array
+          title: Removed Models
+      type: object
+      required:
+      - secret_id
+      - removed_models
+      title: SubscriptionHandbackResult
+      description: Family model names and the credential removed on confirmation.
     SubscriptionListResponse:
       properties:
         subscriptions:
@@ -70720,7 +70887,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

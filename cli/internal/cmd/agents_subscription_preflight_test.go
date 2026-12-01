@@ -210,7 +210,7 @@ func TestExpiredClaudeCacheDoesNotBlockUnrelatedCredentialSelection(t *testing.T
 	}
 }
 
-func TestClaudeOffboardRejectsBadKeychainBeforeExport(t *testing.T) {
+func TestClaudeOffboardPreservesLoginOnKeychainFailure(t *testing.T) {
 	for _, malformed := range []bool{false, true} {
 		t.Run(map[bool]string{true: "malformed", false: "write-denied"}[malformed], func(t *testing.T) {
 			f := newOffboardRecoveryFixture(t, "claude")
@@ -225,13 +225,17 @@ func TestClaudeOffboardRejectsBadKeychainBeforeExport(t *testing.T) {
 				if malformed {
 					t.Fatal("malformed document reached write probe")
 				}
-				if blob != `{"claudeAiOauth":{"accessToken":"synthetic"}}` {
-					t.Fatal("probe changed the credential")
+				if blob == `{"claudeAiOauth":{"accessToken":"synthetic"}}` {
+					t.Fatal("preflight overwrote a local login")
 				}
 				return os.ErrPermission
 			}
 			_, err := runRecoveryOffboard(t, f)
-			if err == nil || !strings.Contains(err.Error(), "before export") || f.exports != 0 || f.archives != 0 {
+			wantExports := 1
+			if malformed {
+				wantExports = 0
+			}
+			if err == nil || f.exports != wantExports || f.archives != 0 {
 				t.Fatalf("err=%v exports=%d archives=%d", err, f.exports, f.archives)
 			}
 		})

@@ -164,7 +164,9 @@ CREDENTIAL_PAYLOAD_DESCRIPTION = (
     "are non-empty strings and expires is the access-token expiry as an "
     "integer in epoch milliseconds. For 'oauth_anthropic_claude_code' send "
     "{access} plus optional refresh (non-empty string) and expires (epoch "
-    "milliseconds). The key names from the tools' own auth files "
+    "milliseconds). Set refresh_owner to gateway only for a separately issued "
+    "grant held exclusively by the gateway. Other Claude logins renew locally. "
+    "The key names from the tools' own auth files "
     "(access_token, refresh_token, expires_at) are rejected. This is the "
     "same shape POST /ai-models/{model_id}/credentials/export returns."
 )
@@ -242,6 +244,12 @@ def validate_credential_payload(
         raise ValueError(
             f"invalid credential_payload for {credential_type}: " + "; ".join(problems)
         )
+    if (
+        credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_TYPE
+        and "refresh_owner" in payload
+    ):
+        if payload["refresh_owner"] != "gateway" or not payload.get("refresh"):
+            raise ValueError("refresh_owner requires a dedicated gateway refresh grant")
     expires = payload.get("expires")
     # Claude imports require a current native login. Do not consume its
     # single-use refresh grant merely to establish whether a stale local
@@ -636,6 +644,40 @@ class AIModelCredentialExportResponse(BaseModel):
     )
 
 
+class SubscriptionHandbackBundle(AIModelCredentialExportResponse):
+    """Frozen subscription login awaiting local installation."""
+
+    secret_id: uuid.UUID
+    gateway_owned: bool = False
+
+
+class SubscriptionHandbackDelivery(BaseModel):
+    """Machine-generated transport key persisted before requesting hand-back."""
+
+    delivery_key: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class SubscriptionHandbackEnvelope(BaseModel):
+    """One sealed delivery, recoverable only on the requesting machine."""
+
+    secret_id: uuid.UUID
+    sealed: str
+
+
+class SubscriptionHandbackReceipt(BaseModel):
+    """Identity of the credential and the local disposition selected by the operator."""
+
+    secret_id: uuid.UUID
+    mode: Literal["installed", "discard", "access_only", "check"] = "installed"
+
+
+class SubscriptionHandbackResult(BaseModel):
+    """Family model names and the credential removed on confirmation."""
+
+    secret_id: uuid.UUID
+    removed_models: list[str]
+
+
 class AIModelCredentialRotateRequest(BaseModel):
     """New credential material for an operator rotation.
 
@@ -688,6 +730,9 @@ class AIModelCredentialMarkerResponse(BaseModel):
 
     credential_type: str = Field(
         ..., description="Logical credential type stored for the model"
+    )
+    gateway_owned: bool = Field(
+        False, description="A dedicated grant renewed exclusively by the gateway."
     )
     expires: Optional[int] = Field(
         None,

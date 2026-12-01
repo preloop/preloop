@@ -109,6 +109,7 @@ type codexOAuthSyncGroup struct {
 // codexOAuthServerMarker is Preloop's rotation marker for one stored Codex
 // bundle. It carries no token material.
 type codexOAuthServerMarker struct {
+	GatewayOwned      bool   `json:"gateway_owned"`
 	ModelID           string `json:"-"`
 	CredentialType    string `json:"credential_type"`
 	Expires           int64  `json:"expires"`
@@ -474,7 +475,7 @@ func pullCodexOAuthBundle(
 ) (codexOAuthSyncOutcome, error) {
 	modelID := strings.TrimSpace(marker.ModelID)
 	var exported exportedModelCredential
-	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(modelID) + "/credentials/export"
+	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(modelID) + "/credentials/export?purpose=sync"
 	if err := client.Post(path, nil, &exported); err != nil {
 		return codexOAuthSyncOutcome{}, fmt.Errorf("codex oauth sync: export model %s: %w", modelID, err)
 	}

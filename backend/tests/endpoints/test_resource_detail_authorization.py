@@ -237,7 +237,10 @@ def test_credential_export_is_a_resource_read(
         )
     )
     try:
-        response = client.post(f"/api/v1/ai-models/{model.id}/credentials/export")
+        response = client.post(
+            f"/api/v1/ai-models/{model.id}/credentials/export",
+            params={"purpose": "sync"},
+        )
         assert response.status_code == (404 if decision == "deny" else 200), (
             response.text
         )

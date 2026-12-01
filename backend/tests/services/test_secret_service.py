@@ -374,6 +374,7 @@ def test_resolve_ai_model_credentials_marks_anthropic_oauth_refresh_failure(
             "credential_payload": {
                 "access": "old-access",
                 "refresh": "refresh-token",
+                "refresh_owner": "gateway",
                 "expires": 1,
             },
         },
@@ -456,6 +457,7 @@ def test_refresh_reuses_bundle_already_rotated_by_another_worker(
         "type": "oauth_anthropic_claude_code",
         "access": "stale-access",
         "refresh": "stale-refresh",
+        "refresh_owner": "gateway",
         "expires": 1,
     }
     result = service._refresh_anthropic_claude_code_ai_model_credentials(
@@ -471,6 +473,7 @@ def test_refresh_reuses_bundle_already_rotated_by_another_worker(
         "type": "oauth_anthropic_claude_code",
         "access": "stale-access",
         "refresh": "stale-refresh",
+        "refresh_owner": "gateway",
         "expires": 1,
     }
     ai_model.credentials_secret.encrypted_value = encrypt_value(

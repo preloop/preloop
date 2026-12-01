@@ -1108,6 +1108,56 @@ class CRUDAIModel(CRUDBase[AIModel]):
             self._delete_unreferenced_credential_secret(db, previous_secret_id)
         db.commit()
 
+    def agent_has_subscription_login(
+        self, db: Session, *, account_id: uuid.UUID, agent_id: uuid.UUID
+    ) -> bool:
+        """Find bound and legacy imported subscriptions before removing an agent."""
+        binding = models.ManagedAgentAIModelBinding
+        bound = db.query(binding.ai_model_id).filter(
+            binding.account_id == account_id, binding.managed_agent_id == agent_id
+        )
+        return (
+            db.query(self.model.id)
+            .join(self.model.credentials_secret)
+            .filter(
+                self.model.account_id == account_id,
+                models.SecretReference.meta_data["credential_type"].astext.in_(
+                    PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES
+                ),
+                or_(
+                    self.model.id.in_(bound),
+                    self.model.meta_data["managed_agent_id"].astext == str(agent_id),
+                    self.model.meta_data["onboarding_subscription_owner"].astext
+                    == str(agent_id),
+                ),
+            )
+            .first()
+            is not None
+        )
+
+    def remove_subscription_family(
+        self,
+        db: Session,
+        *,
+        secret: models.SecretReference,
+        family: list[AIModel],
+        user_id: uuid.UUID,
+        discarded: bool = False,
+    ) -> None:
+        """Finish a verified local hand-back and collect every alias atomically."""
+        crud_secret_reference.record_subscription_event(
+            db,
+            secret=secret,
+            action="discarded" if discarded else "handed_back",
+            user_id=user_id,
+        )
+        # Erase the material even if another kind of reference prevents garbage collection.
+        secret.status = "handed_back"
+        secret.encrypted_value = None
+        for model in family:
+            self.remove(db, id=model.id, commit=False)
+        db.commit()
+
     def count_sharing_secret(
         self, db: Session, *, secret_id: uuid.UUID, account_id: uuid.UUID
     ) -> int:
@@ -1122,18 +1172,25 @@ class CRUDAIModel(CRUDBase[AIModel]):
         )
 
     def list_sharing_secret(
-        self, db: Session, *, secret_id: uuid.UUID, account_id: uuid.UUID
+        self,
+        db: Session,
+        *,
+        secret_id: uuid.UUID,
+        account_id: uuid.UUID,
+        for_update: bool = False,
     ) -> list[AIModel]:
-        """List an account's models that resolve the given credential secret."""
-        return (
+        """List the account's consumers, locking against repoints during hand-back."""
+        query = (
             db.query(self.model)
             .filter(
                 self.model.credentials_secret_id == secret_id,
                 self.model.account_id == account_id,
             )
             .order_by(self.model.name.asc(), self.model.id.asc())
-            .all()
         )
+        if for_update:
+            query = query.populate_existing().with_for_update()
+        return query.all()
 
     def _delete_unreferenced_credential_secret(
         self, db: Session, secret_id: uuid.UUID
@@ -1179,6 +1236,12 @@ class CRUDAIModel(CRUDBase[AIModel]):
             return
         secret_ref = crud_secret_reference.get(db, id=secret_id)
         if secret_ref is not None:
+            if (secret_ref.meta_data or {}).get(
+                "credential_type"
+            ) in PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES:
+                crud_secret_reference.record_subscription_event(
+                    db, secret=secret_ref, action="deleted"
+                )
             db.delete(secret_ref)
 
     def remove(

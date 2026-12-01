@@ -60,6 +60,11 @@ class SecretReference(Base):
     )
 
     @property
+    def subscription_return_started(self) -> bool:
+        """Whether refresh, reuse and ordinary exports have ended for this login."""
+        return self.status in {"return_pending", "handed_back"}
+
+    @property
     def upstream_auth_rejection(self) -> Optional[Dict[str, Any]]:
         """The provider's standing rejection of this stored API key, if any."""
         if not isinstance(self.meta_data, dict):

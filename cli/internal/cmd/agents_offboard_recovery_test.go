@@ -78,6 +78,9 @@ func newOffboardRecoveryFixture(t *testing.T, kinds ...string) *offboardRecovery
 				detail.Agent.ConfiguredModels = append(detail.Agent.ConfiguredModels, managedAgentModelBindingSummary{AIModelID: model.ID})
 			}
 		}
+		if f.modelDeleted {
+			detail.Agent.ConfiguredModels = nil
+		}
 		detail.Agent.SessionSourceID = runtimePrincipalIDForAgent(f.agent)
 		detail.Agent.SessionSourceType = "codex"
 		if isClaudeCodeAgent(f.agent) {
@@ -86,7 +89,7 @@ func newOffboardRecoveryFixture(t *testing.T, kinds ...string) *offboardRecovery
 		detail.Agent.LatestModelAlias = "managed-model"
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/credentials/export"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/credentials/prepare-hand-back"):
 			f.exports++
 			if f.dropExport {
 				conn, _, err := w.(http.Hijacker).Hijack()
@@ -102,7 +105,20 @@ func newOffboardRecoveryFixture(t *testing.T, kinds ...string) *offboardRecovery
 				t.Error("config restored before export")
 			}
 			w.WriteHeader(f.exportStatus)
-			_, _ = fmt.Fprint(w, f.exportBody)
+			var bundle exportedModelCredential
+			if json.Unmarshal([]byte(f.exportBody), &bundle) != nil {
+				_, _ = fmt.Fprint(w, f.exportBody)
+				return
+			}
+			bundle.SecretID = "synthetic-secret"
+			if len(f.models) > 0 && f.models[0].CredentialsSecretID != "" {
+				bundle.SecretID = f.models[0].CredentialsSecretID
+			}
+			_ = json.NewEncoder(w).Encode(sealTestDelivery(t, r, bundle))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/credentials/hand-back"):
+			f.modelDeleted = true
+			f.deletes += max(1, len(f.models))
+			_ = json.NewEncoder(w).Encode(map[string]any{"removed_models": []string{"Subscription"}})
 		case r.Method == http.MethodPatch:
 			f.archives++
 			data, _ := os.ReadFile(f.storePath)
@@ -323,7 +339,7 @@ func TestExecuteOffboardPartialCleanupRetainsCheckpoint(t *testing.T) {
 	if err != nil || !state.OffboardArchived {
 		t.Fatalf("retry checkpoint missing: %v", err)
 	}
-	if f.archives != 1 || f.exports != 1 || f.deletes != 0 {
+	if f.archives != 1 || f.exports != 1 || f.deletes != 1 {
 		t.Errorf("unexpected progress: %v", f.events)
 	}
 	f.cleanupStatus = 200
@@ -502,8 +518,8 @@ func TestExecuteOffboardArchiveFailureRetainsRetryState(t *testing.T) {
 	if strings.Contains(out, "✓ Offboarded") {
 		t.Error("premature success")
 	}
-	if f.deletes != 0 {
-		t.Error("cleanup ran after archive failure")
+	if f.deletes != 1 {
+		t.Error("confirmed subscription hand-back must precede archival")
 	}
 	state, err := loadLocalEnrollmentState(f.agent)
 	if err != nil || state.OffboardArchived {

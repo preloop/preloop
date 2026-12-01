@@ -252,7 +252,7 @@ func TestClaudeOAuthSyncPushesNewerLocalLoginOncePerSecret(t *testing.T) {
 		t.Fatalf("put = %v", put)
 	}
 	payload, _ := put["credential_payload"].(map[string]interface{})
-	if payload["refresh"] != claudeSyncLocalRefresh || int64(payload["expires"].(float64)) != claudeSyncLocalExpires {
+	if payload["refresh"] != nil || int64(payload["expires"].(float64)) != claudeSyncLocalExpires {
 		t.Fatalf("payload did not carry the local login")
 	}
 	state := f.state()
@@ -528,7 +528,7 @@ func TestClaudeOAuthSyncKeychainPushAndPull(t *testing.T) {
 		t.Fatalf("keychain push = %+v, %v", outcome, err)
 	}
 	payload, _ := f.puts[0]["credential_payload"].(map[string]interface{})
-	if payload["refresh"] != claudeSyncLocalRefresh {
+	if payload["refresh"] != nil {
 		t.Fatal("push did not carry the Keychain login")
 	}
 
@@ -722,7 +722,7 @@ func TestClaudeOAuthSyncCredentialSource(t *testing.T) {
 					t.Fatal("expected one shared credential update")
 				}
 				payload, _ := f.puts[0]["credential_payload"].(map[string]interface{})
-				if payload["refresh"] != claudeSyncLocalRefresh {
+				if payload["refresh"] != nil {
 					t.Fatal("pushed the wrong local login")
 				}
 			}

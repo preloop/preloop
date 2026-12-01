@@ -308,6 +308,27 @@ Before it changes anything in Preloop, `preloop agents onboard` tests whether it
 | `--server-only` | Remove the Preloop side even when the local configuration is read-only and still holds the Preloop block. The machine is reported as not offboarded and the command exits non-zero |
 | `--no-login-restore` | Do not write the live subscription login back to this machine (for read-only or shared credential files). Sign in again afterwards |
 
+For a subscription login, offboard checks every model sharing the credential.
+Move any flows listed in the refusal to another model and retry. After the
+CLI restores the login, the server removes those models and their secret,
+including when ordinary model cleanup is disabled. A failed local write
+leaves the login frozen on the server for an offboard retry. The console
+and `agents remove --force` require offboard on the enrolled machine first.
+
+Claude Code keeps the refresh token for its workstation login. Onboard and
+credential sync send its access token and expiry to the gateway. If that token
+expires while Claude is offline, open Claude Code once and run
+`preloop agents sync-credentials "Claude Code"`. A separately issued
+`claude setup-token` supplied through `CLAUDE_CODE_OAUTH_TOKEN` lets the
+gateway work independently. Tools-only onboarding leaves the login alone.
+
+Existing Claude subscriptions without recorded refresh ownership also renew
+locally. Upgrade the CLI and server together to hand back a previously imported
+login. A dedicated rotating grant provisioned through the AI models API can
+use `credential_payload.refresh_owner = "gateway"` only when the gateway holds
+the sole copy. Copying that refresh token to another client allows concurrent
+redemption and can invalidate the login.
+
 With a read-only configuration and neither flag, `agents offboard` prints the exact removal, changes nothing in Preloop until the block is gone, and prints `Offboarded` only for a file that no longer points at Preloop.
 
 ### Unattended enrollment

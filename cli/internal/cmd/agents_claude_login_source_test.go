@@ -43,7 +43,7 @@ func TestClaudeImportPrefersEnvTokenOverStaleCredentialsFile(t *testing.T) {
 	}
 }
 
-func TestClaudeImportKeepsFileBundleWhenEnvTokenIsTheSameLogin(t *testing.T) {
+func TestClaudeEnvImportNeverAddsTheFileRefreshToken(t *testing.T) {
 	home := testenv.SetTempHome(t)
 	t.Setenv("PATH", t.TempDir())
 	mustWriteRecoveryFile(t, filepath.Join(home, ".claude", "settings.json"), `{"model":"claude-sonnet-4-5"}`)
@@ -57,8 +57,8 @@ func TestClaudeImportKeepsFileBundleWhenEnvTokenIsTheSameLogin(t *testing.T) {
 	if err != nil || upstream == nil {
 		t.Fatalf("upstream: %v %v", upstream, err)
 	}
-	if upstream.CredentialSource != claudeOAuthSourceFile {
-		t.Fatalf("source = %q, want file", upstream.CredentialSource)
+	if upstream.CredentialSource != claudeOAuthSourceEnv || upstream.CredentialPayload["refresh"] != nil {
+		t.Fatal("an explicitly supplied token acquired the file refresh grant")
 	}
 }
 

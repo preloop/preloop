@@ -1,19 +1,7 @@
 package cmd
 
-// Offboard write-back of subscription OAuth credentials.
-//
-// Claude Code and Codex subscription OAuth bundles use single-use rotating
-// refresh tokens. While an agent is onboarded its model traffic flows through
-// the Preloop gateway, which refreshes the imported bundle — rotating the
-// refresh token and invalidating the copy left in the agent's local
-// credential store. Restoring the pre-onboarding config therefore cannot
-// restore a working login: the Preloop account holds the only live lineage.
-//
-// At offboard time the CLI exports that live bundle over the authenticated
-// API (POST /api/v1/ai-models/{id}/credentials/export) and writes it back to
-// the agent's local credential store, so offboarding never costs the operator
-// their subscription login. This runs BEFORE offboard cleanup can delete the
-// Preloop-held model credential.
+// Recover a server-held subscription login before decommissioning an agent.
+// Current Claude workstation enrollments retain their own refresh token.
 
 import (
 	"encoding/hex"
@@ -40,6 +28,8 @@ const (
 )
 
 type exportedModelCredential struct {
+	SecretID       string `json:"secret_id"`
+	GatewayOwned   bool   `json:"gateway_owned"`
 	CredentialType string `json:"credential_type"`
 	Access         string `json:"access"`
 	Refresh        string `json:"refresh"`
@@ -64,6 +54,10 @@ const (
 // API response bodies and credential-store errors are intentionally not included
 // in errors: either can contain credentials.
 func restoreSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, detail *managedAgentDetailResponse, writer io.Writer) (subscriptionRestoreOutcome, error) {
+	return handleSubscriptionLoginOnOffboard(client, agent, detail, writer, false)
+}
+
+func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, detail *managedAgentDetailResponse, writer io.Writer, checkOnly bool) (subscriptionRestoreOutcome, error) {
 	wantType := ""
 	switch {
 	case isClaudeCodeAgent(agent):
@@ -90,18 +84,15 @@ func restoreSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, d
 			bound[id] = true
 		}
 	}
-	if len(bound) == 0 {
-		return subscriptionRestoreNotApplicable, nil
-	}
 	// This endpoint returns safe model metadata, never the credential bundle.
 	var models []aiModelResponse
 	if err := client.Get(api.RESTPrefix+"/ai-models", &models); err != nil {
 		return fail("cannot resolve bound credential types")
 	}
-	applicable := []string{}
+	applicable := []aiModelResponse{}
 	identities := map[string]bool{}
 	for _, model := range models {
-		if !bound[model.ID] {
+		if !bound[model.ID] && !subscriptionOwnedByAgent(model, detail.Agent.ID) {
 			continue
 		}
 		delete(bound, model.ID)
@@ -114,7 +105,7 @@ func restoreSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, d
 			}
 			if !identities[identity] {
 				identities[identity] = true
-				applicable = append(applicable, model.ID)
+				applicable = append(applicable, model)
 			}
 		}
 	}
@@ -129,9 +120,39 @@ func restoreSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, d
 	if len(applicable) > 1 {
 		return fail(fmt.Sprintf("bound models use distinct or unverified subscription credentials; keep this enrollment and recover each subscription separately, or run `preloop agents reconnect %s` to sign in and consolidate this enrollment onto one subscription before retrying offboard", shellQuoteAgentName(resolveAgentDisplayName(agent))))
 	}
-	var bundle exportedModelCredential
-	if err := client.Post(api.RESTPrefix+"/ai-models/"+url.PathEscape(applicable[0])+"/credentials/export", nil, &bundle); err != nil {
-		return fail("required subscription credential export failed")
+	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(applicable[0].ID) + "/credentials/"
+	query := "?agent_id=" + url.QueryEscape(detail.Agent.ID)
+	if checkOnly {
+		if err := client.Post(path+"hand-back"+query, map[string]string{"secret_id": applicable[0].CredentialsSecretID, "mode": "check"}, nil); err != nil {
+			return fail(subscriptionHandbackError(err))
+		}
+		return subscriptionRestoreNotApplicable, nil
+	}
+	state, _ := loadLocalEnrollmentState(agent)
+	routingOff := state != nil && state.ModelRoutingDisabled
+	if offboardNoLoginRestore || routingOff || (isClaudeCodeAgent(agent) && claudeLoginIsEnvSourced(agent)) {
+		mode := "access_only"
+		if offboardNoLoginRestore {
+			mode = "discard"
+		}
+		if err := finishSubscriptionHandback(client, path, query, applicable[0].CredentialsSecretID, mode, writer); err != nil {
+			return fail(subscriptionHandbackError(err))
+		}
+		if offboardNoLoginRestore {
+			fmt.Fprintln(writer, "  Subscription login discarded (--no-login-restore).") //nolint:errcheck
+		} else if routingOff {
+			fmt.Fprintln(writer, "  Local login retained on this machine.") //nolint:errcheck
+		} else {
+			fmt.Fprintln(writer, "  Environment subscription token retained on this machine.") //nolint:errcheck
+		}
+		return subscriptionRestoreNotApplicable, nil
+	}
+	bundle, keyPath, receiveErr := receiveSubscriptionLogin(client, agent, path, applicable[0].CredentialsSecretID, query)
+	if receiveErr != nil {
+		return fail(subscriptionHandbackError(receiveErr))
+	}
+	if strings.TrimSpace(bundle.SecretID) == "" {
+		return fail("server did not identify the frozen subscription")
 	}
 	// Claude Code accepts a long-lived access-only bundle (access, no refresh or
 	// expires). Codex refreshes a single-use token, so refresh, expires, and
@@ -142,6 +163,14 @@ func restoreSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, d
 	if wantType == openaiCodexOAuthCredentialType &&
 		(strings.TrimSpace(bundle.Refresh) == "" || bundle.Expires <= 0 || strings.TrimSpace(bundle.AccountID) == "") {
 		return fail("required subscription export is incomplete or has the wrong credential type")
+	}
+	if wantType == anthropicClaudeCodeOAuthCredentialType && bundle.Refresh == "" && bundle.Expires > 0 {
+		if err := finishSubscriptionHandback(client, path, query, bundle.SecretID, "installed", writer); err != nil {
+			return fail(subscriptionHandbackError(err))
+		}
+		_ = os.Remove(keyPath)
+		fmt.Fprintln(writer, "  Claude Code retained its local subscription login.") //nolint:errcheck
+		return subscriptionRestoreSucceeded, nil
 	}
 	var destination string
 	var err error
@@ -154,12 +183,76 @@ func restoreSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, d
 	} else {
 		destination, err = writeCodexSubscriptionCredential(bundle)
 	}
+	if errors.Is(err, errNewerLocalSubscription) {
+		return fail("a different local login was preserved; verify it and run offboard --no-login-restore to keep it")
+	}
 	if err != nil {
 		return fail("required active local credential-store write failed")
 	}
 	fmt.Fprintf(writer, "  Restored subscription login: live token written back to %s.\n", destination) //nolint:errcheck
+	if err := finishSubscriptionHandback(client, path, query, bundle.SecretID, "installed", writer); err != nil {
+		return subscriptionRestoreFailed, fmt.Errorf("login restored locally; retry offboard to finish server cleanup: %s", subscriptionHandbackError(err))
+	}
+	_ = os.Remove(keyPath)
 	return subscriptionRestoreSucceeded, nil
 }
+
+func subscriptionOwnedByAgent(model aiModelResponse, agentID string) bool {
+	if agentID == "" || !isOAuthCredentialType(model.CredentialType) {
+		return false
+	}
+	if owner, ok := model.MetaData["onboarding_subscription_owner"].(string); ok && owner != "" {
+		return owner == agentID
+	}
+	return model.MetaData["managed_agent_id"] == agentID && model.MetaData["source_agent"] != "account-ai-model"
+}
+
+func finishSubscriptionHandback(client *api.Client, path, query, secretID, mode string, writer io.Writer) error {
+	var removed struct {
+		Models []string `json:"removed_models"`
+	}
+	if err := client.Post(path+"hand-back"+query, map[string]string{"secret_id": secretID, "mode": mode}, &removed); err != nil {
+		return err
+	}
+	fmt.Fprintf(writer, "  Removed subscription secret %s and models: %s.\n", secretID, strings.Join(removed.Models, ", ")) //nolint:errcheck
+	return nil
+}
+
+// Read only the documented flow names from a refusal. A proxy error body can
+// contain credential material and must never be copied into terminal output.
+func subscriptionHandbackError(err error) string {
+	if errors.Is(err, errLocalDeliveryKey) || errors.Is(err, errDeliveryMachine) {
+		return err.Error()
+	}
+	var response *api.APIError
+	if errors.As(err, &response) {
+		if response.StatusCode == 404 {
+			return "safe subscription hand-back is unavailable; update the Preloop server and retry"
+		}
+		var body struct {
+			Detail struct {
+				Code  string
+				Flows []struct{ Name string }
+			}
+		}
+		if response.StatusCode == 409 && json.Unmarshal([]byte(response.Body), &body) == nil && body.Detail.Code == "other_agent" {
+			return "another agent uses this subscription; change its model before offboarding"
+		}
+		if response.StatusCode == 409 && body.Detail.Code == "rotating_login" {
+			return "this enrollment still holds a rotating login. Restore it from a model-routing enrollment, or verify your local login before explicitly choosing --no-login-restore"
+		}
+		if response.StatusCode == 409 && body.Detail.Code == "model_in_use" {
+			names := []string{}
+			for _, flow := range body.Detail.Flows {
+				names = append(names, flow.Name)
+			}
+			return "change the models selected by these flows before offboarding: " + strings.Join(names, ", ")
+		}
+	}
+	return "required subscription credential export failed"
+}
+
+var errNewerLocalSubscription = errors.New("the local login is newer than the frozen subscription")
 
 // These seams keep tests away from actual operating-system credential stores.
 var readClaudeOffboardKeychain = defaultReadClaudeOffboardKeychain
@@ -311,6 +404,13 @@ func writeClaudeSubscriptionCredentialToSource(bundle exportedModelCredential, s
 	container, ok := asObjectMap(document["claudeAiOauth"])
 	if !ok {
 		container = map[string]interface{}{}
+	}
+	localRefresh := lookupString(container, "refreshToken")
+	localAccess := lookupString(container, "accessToken")
+	if bundle.SecretID != "" && (bundle.GatewayOwned && localAccess != "" && localAccess != bundle.Access ||
+		localRefresh != "" && localRefresh != bundle.Refresh &&
+			(bundle.Expires == 0 || coerceEpochMillis(container["expiresAt"]) >= bundle.Expires)) {
+		return "", errNewerLocalSubscription
 	}
 	// Do not rewrite an identical local login merely to change JSON formatting.
 	if lookupString(container, "accessToken") == strings.TrimSpace(bundle.Access) &&

@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Exercise local OAuth rotation against a test-owned loopback endpoint."""
+
+import json
+import os
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+
+
+def main() -> None:
+    """Refresh expired synthetic credentials and record each process start."""
+    assert os.environ["PRELOOP_DISABLE_TELEMETRY"] == "true"
+    url = os.environ["TEST_SUBSCRIPTION_TOKEN_URL"]
+    assert urlsplit(url).hostname == "127.0.0.1"
+    with Path(os.environ["TEST_CLAUDE_STARTS"]).open("a") as starts:
+        starts.write("started\n")
+    path = Path(os.environ["TEST_CLAUDE_STORE"])
+    document = json.loads(path.read_bytes())
+    login = document["claudeAiOauth"]
+    now = int(os.environ["TEST_CLAUDE_TIME_MS"])
+    if not login.get("refreshToken") or login["expiresAt"] > now:
+        return
+    request = Request(
+        url,
+        data=json.dumps(
+            {"grant_type": "refresh_token", "refresh_token": login["refreshToken"]}
+        ).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urlopen(request, timeout=5) as response:
+            pair = json.load(response)
+    except HTTPError as exc:
+        if json.load(exc).get("error") != "invalid_grant":
+            raise
+        document["claudeAiOauth"] = {}
+    else:
+        login.update(
+            accessToken=pair["access_token"],
+            refreshToken=pair["refresh_token"],
+            expiresAt=now + 1000 * pair["expires_in"],
+        )
+    path.write_text(json.dumps(document))
+
+
+if __name__ == "__main__":
+    main()

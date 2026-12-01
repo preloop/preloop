@@ -29,7 +29,17 @@ def oauth_model(request: pytest.FixtureRequest) -> models.AIModel:
         secret_kind="ai_model_credentials",
         encrypted_value=encrypt_value(
             json.dumps(
-                {"type": request.param, "access": "old", "refresh": "old", "expires": 1}
+                {
+                    "type": request.param,
+                    "access": "old",
+                    "refresh": "old",
+                    "expires": 1,
+                    **(
+                        {"refresh_owner": "gateway"}
+                        if request.param == "oauth_anthropic_claude_code"
+                        else {}
+                    ),
+                }
             )
         ),
         status="active",
@@ -67,7 +77,9 @@ def test_rotation_refuses_unexpired_consumed_token_import(
     monkeypatch.setattr(
         service,
         "_lock_and_reload_oauth_payload",
-        lambda db, secret, payload, **kw: payload,
+        lambda db, secret, **kw: json.loads(
+            service.resolve_secret_reference(secret).value
+        ),
     )
     next_bundle = {"access": "new", "refresh": "new", "expires": 4102444800000}
     monkeypatch.setattr(
@@ -86,6 +98,7 @@ def test_rotation_refuses_unexpired_consumed_token_import(
     incoming = json.dumps(
         {
             "type": secret.meta_data["credential_type"],
+            "refresh_owner": "gateway",
             "refresh": "old",
             "access": "old",
             "expires": 4102444800000,
@@ -96,7 +109,11 @@ def test_rotation_refuses_unexpired_consumed_token_import(
     assert secret.encrypted_value == before
     # A new authorization is accepted without throwing away the spent-token history.
     incoming = json.dumps(
-        {"type": secret.meta_data["credential_type"], "refresh": "fresh-login"}
+        {
+            "type": secret.meta_data["credential_type"],
+            "refresh_owner": "gateway",
+            "refresh": "fresh-login",
+        }
     )
     assert service._validate_oauth_replacement(secret, incoming) == [
         service._refresh_token_fingerprint("old")
@@ -110,7 +127,9 @@ def test_terminal_failure_is_not_retried_until_reconnected(
     monkeypatch.setattr(
         service,
         "_lock_and_reload_oauth_payload",
-        lambda db, secret, payload, **kw: payload,
+        lambda db, secret, **kw: json.loads(
+            service.resolve_secret_reference(secret).value
+        ),
     )
     calls = []
 
@@ -132,7 +151,11 @@ def test_terminal_failure_is_not_retried_until_reconnected(
     assert calls == ["old"]
     secret = oauth_model.credentials_secret
     incoming = json.dumps(
-        {"type": secret.meta_data["credential_type"], "refresh": "old"}
+        {
+            "type": secret.meta_data["credential_type"],
+            "refresh_owner": "gateway",
+            "refresh": "old",
+        }
     )
     with pytest.raises(ValueError, match="consumed or revoked"):
         service._validate_oauth_replacement(secret, incoming)
@@ -152,6 +175,12 @@ def test_terminal_failure_is_not_retried_until_reconnected(
             {
                 "type": secret.meta_data["credential_type"],
                 "refresh": "new-login",
+                **(
+                    {"refresh_owner": "gateway"}
+                    if secret.meta_data["credential_type"]
+                    == "oauth_anthropic_claude_code"
+                    else {}
+                ),
                 "access": "new",
                 "expires": 1,
             }
@@ -184,7 +213,9 @@ def test_transient_provider_failure_can_be_retried(
     monkeypatch.setattr(
         service,
         "_lock_and_reload_oauth_payload",
-        lambda db, secret, payload, **kw: payload,
+        lambda db, secret, **kw: json.loads(
+            service.resolve_secret_reference(secret).value
+        ),
     )
     calls = []
 

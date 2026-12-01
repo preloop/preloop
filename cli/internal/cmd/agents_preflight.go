@@ -157,7 +157,7 @@ func detectClaudeCodeAuthState() (agentAuthState, string) {
 		}
 		return agentAuthStateNotLoggedIn, credential.repairAdvice()
 	}
-	if data, readErr := os.ReadFile(claudeCredentialFilePath()); readErr == nil {
+	if data, readErr := readClaudeCredentialFile(claudeCredentialFilePath()); readErr == nil {
 		if extractClaudeTokenFromCredentialBlob(string(data)) != "" {
 			return agentAuthStateReady, "credential file present"
 		}
@@ -331,7 +331,8 @@ func printAgentAuthPreflightNotice(writer io.Writer, agent AgentConfig) {
 // onboarded agents that still need a caveat: a pending agent-side login, or
 // an mcp-only support level (informational, not a failure).
 func successSummaryReason(agent AgentConfig) string {
-	if resolvedAgentAuthState(agent) == agentAuthStateNotLoggedIn {
+	// Rendering a receipt must not open a credential store.
+	if agentAuthState(agent.AuthState) == agentAuthStateNotLoggedIn {
 		if loginCmd := agentLoginCommand(agent); loginCmd != "" {
 			return fmt.Sprintf(
 				"not logged in — run `%s`, then `preloop agents validate %s --live`",

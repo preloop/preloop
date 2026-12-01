@@ -198,6 +198,9 @@ func reconnectCredentialGroups(client *api.Client, groups [][]aiModelResponse, c
 	if err := validateReconnectCredential(payload); err != nil {
 		return 0, err
 	}
+	if credentialType == anthropicClaudeCodeOAuthCredentialType {
+		payload = map[string]interface{}{"access": payload["access"], "expires": payload["expires"]}
+	}
 	updated := 0
 	secretID := ""
 	for _, group := range groups {
