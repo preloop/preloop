@@ -8,6 +8,7 @@ from types import ModuleType
 from typing import Any
 from unittest.mock import Mock
 
+import fastapi.encoders
 import httpx
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
@@ -29,10 +30,10 @@ from preloop.utils import permissions
 Handler = Callable[..., Any]
 
 
-def test_registered_permission_routes_supply_dependencies() -> None:
+def test_registered_permission_routes_supply_dependencies(client: TestClient) -> None:
     """Check core and every plugin router installed in this edition."""
     checked = set()
-    for path, endpoint, _ in permission_routes(create_app()):
+    for path, endpoint, _ in permission_routes(client.app):
         assert {"current_user", "db"} <= inspect.signature(
             endpoint
         ).parameters.keys(), path
@@ -72,8 +73,10 @@ def test_startup_rejects_missing_injection(
 
     monkeypatch.setattr(PluginManager, "register_routes", register_routes)
     monkeypatch.setenv("PRELOOP_SERVICE_ROLE", "api")
+    previous_encoder = fastapi.encoders.jsonable_encoder
     with pytest.raises(TypeError, match=r"broken .*requires FastAPI dependencies: db"):
         create_app()
+    assert fastapi.encoders.jsonable_encoder is previous_encoder
 
 
 @pytest.fixture
