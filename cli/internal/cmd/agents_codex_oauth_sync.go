@@ -121,16 +121,12 @@ type codexOAuthServerMarker struct {
 var agentsSyncCredentialsCmd = &cobra.Command{
 	Use:   "sync-credentials [agent]",
 	Short: "Reconcile a local subscription login (Codex CLI, Claude Code) with Preloop's copy",
-	Long: `Keep the local subscription OAuth bundle (Codex ChatGPT login or Claude
-Code login) and Preloop's stored copy on the same lineage. The refresh token
-is single-use, so the two copies must not drift apart.
+	Long: `Publish the Claude Code access token renewed in the macOS Keychain entry
+"Claude Code-credentials" or ~/.claude/.credentials.json. Its refresh token
+stays with Claude Code. An older enrollment may still have a server rotation
+to return to its original store.
 
-For Claude Code the local login is the macOS Keychain entry
-"Claude Code-credentials" or ~/.claude/.credentials.json. Preloop's newer
-copy is written back there; otherwise the local login is pushed. When both
-changed, the copy that expires later wins.
-
-When Preloop's copy is newer (the gateway refreshed it), it is written back
+For Codex, when Preloop's copy is newer (the gateway refreshed it), it is written back
 to ~/.codex/auth.json, or to the macOS Keychain entry when that is where
 Codex keeps its login. Otherwise the local bundle is pushed onto every model
 row tagged for this enrollment. When both changed since the last sync, the

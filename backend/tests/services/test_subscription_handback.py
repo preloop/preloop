@@ -587,7 +587,14 @@ def test_cli_subscription_lifecycle(
                     else part
                     for part in onboard
                 )
-            cli(*onboard)
+            review = cli(*onboard)
+            if source == "environment":
+                assert (
+                    "Preloop will store the access token from CLAUDE_CODE_OAUTH_TOKEN."
+                    in review
+                )
+            elif source == "stored-login":
+                assert "Claude Code keeps its refresh token." in review
             rows = crud.crud_ai_model.get_by_account(
                 db_session, account_id=test_user.account_id
             )
