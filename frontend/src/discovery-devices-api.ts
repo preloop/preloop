@@ -55,6 +55,8 @@ export interface DiscoveryDevice {
 export interface DiscoveryDeviceList {
   items: DiscoveryDevice[];
   versions_visible: boolean;
+  /** More devices exist than the list carries. */
+  truncated?: boolean;
 }
 
 async function agentsRequest<T>(
@@ -85,11 +87,19 @@ export class NotFoundError extends Error {
 }
 
 export function getDiscoveryDevices(
-  options: { personId?: string; signal?: AbortSignal } = {}
+  options: {
+    personId?: string;
+    /** Only these devices; an empty list asks for nothing. */
+    fingerprints?: string[];
+    signal?: AbortSignal;
+  } = {}
 ): Promise<DiscoveryDeviceList> {
-  const query = options.personId
-    ? `?person_id=${encodeURIComponent(options.personId)}`
-    : '';
+  if (options.fingerprints && options.fingerprints.length === 0)
+    return Promise.resolve({ items: [], versions_visible: false });
+  const params = new URLSearchParams();
+  if (options.personId) params.set('person_id', options.personId);
+  for (const fp of options.fingerprints ?? []) params.append('fingerprint', fp);
+  const query = params.size ? `?${params}` : '';
   return agentsRequest(`/discovery-devices${query}`, {
     signal: options.signal,
   });
@@ -142,6 +152,16 @@ export function deviceContext(device: DiscoveryDevice): string {
     .filter(Boolean)
     .join(' · ');
 }
+
+/** Mirrors the server's label limit (DEVICE_LABEL_MAX_LENGTH). */
+export const DEVICE_LABEL_MAX_LENGTH = 80;
+
+/**
+ * A discovery fingerprint, as opposed to a runner id that stands in for a
+ * device only a runner saw; only fingerprints have a device page.
+ */
+export const isFingerprint = (key: string): boolean =>
+  /^[0-9a-f]{64}$/.test(key);
 
 export const deviceHref = (fingerprint: string): string =>
   `/console/settings/compliance/devices/${encodeURIComponent(fingerprint)}`;

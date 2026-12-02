@@ -3619,7 +3619,14 @@ paths:
       tags:
       - Agent discovery
       summary: List Discovery Devices
-      description: Return every reporting device with its best name, people and agents.
+      description: 'Return reporting devices with their best name, people and agents.
+
+
+        At most ``DEVICE_LIST_LIMIT`` devices, most recently seen first;
+
+        ``truncated`` says when more exist. Pages that show a known set of
+
+        devices pass their fingerprints instead of reading the whole account.'
       operationId: list_discovery_devices_api_v1_agents_discovery_devices_get
       security:
       - bearerAuth: []
@@ -3633,6 +3640,19 @@ paths:
             format: uuid
           - type: 'null'
           title: Person Id
+      - name: fingerprint
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+            maxItems: 1000
+          - type: 'null'
+          description: Only these devices; repeat the parameter.
+          title: Fingerprint
+        description: Only these devices; repeat the parameter.
       responses:
         '200':
           description: Successful Response
@@ -45256,6 +45276,11 @@ components:
           type: boolean
           title: Versions Visible
           description: False when runner-reported agent versions are hidden.
+        truncated:
+          type: boolean
+          title: Truncated
+          description: True when more devices exist than the list returns.
+          default: false
       type: object
       required:
       - items

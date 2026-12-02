@@ -80,6 +80,10 @@ class DiscoveryDeviceList(BaseModel):
     versions_visible: bool = Field(
         description="False when runner-reported agent versions are hidden."
     )
+    truncated: bool = Field(
+        default=False,
+        description="True when more devices exist than the list returns.",
+    )
 
 
 class DeviceLabelUpdate(BaseModel):

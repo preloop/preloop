@@ -45,6 +45,7 @@ import {
   deviceName,
   extensionHref,
   getDiscoveryDevices,
+  isFingerprint,
   indexDirectory,
   personHref,
   type DevicePerson,
@@ -1267,7 +1268,7 @@ export class ComplianceView extends LitElement {
   /** A device by name, linked to its page; runner-only keys stay short. */
   private renderDeviceCell(key: string) {
     const device = this.directory.devices.get(key);
-    if (!device && !/^[0-9a-f]{64}$/.test(key))
+    if (!device && !isFingerprint(key))
       return html`<span title=${key}>Runner ${key.slice(0, 8)}</span>`;
     const named =
       device ?? this.namedDevices({ deviceRefs: [key] } as ComplianceItem)[0];
@@ -1342,6 +1343,14 @@ export class ComplianceView extends LitElement {
         )}
       </sl-tab-group>
       ${this.renderToolbar(all)} ${this.renderBulk(items)}
+      ${
+        this.failed.includes('directory')
+          ? html`<sl-alert variant="warning" open data-testid="directory-error"
+              >Device and person names could not be loaded, so devices show by
+              their short id. Retry to load the names.</sl-alert
+            >`
+          : nothing
+      }
       ${
         this.failed.includes('list')
           ? html`<sl-alert variant="danger" open data-testid="list-error"
@@ -1532,11 +1541,17 @@ export class ComplianceView extends LitElement {
       this.namedDevices(item),
       item.devices,
       (d) =>
-        html`<a
-          href=${deviceHref(d.fingerprint)}
-          title=${[deviceName(d), deviceContext(d)].filter(Boolean).join(' · ')}
-          >${deviceName(d)}</a
-        >`
+        isFingerprint(d.fingerprint)
+          ? html`<a
+              href=${deviceHref(d.fingerprint)}
+              title=${[deviceName(d), deviceContext(d)]
+                .filter(Boolean)
+                .join(' · ')}
+              >${deviceName(d)}</a
+            >`
+          : html`<span title=${d.fingerprint}
+              >Runner ${d.fingerprint.slice(0, 8)}</span
+            >`
     );
   }
 

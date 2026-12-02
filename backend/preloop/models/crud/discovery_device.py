@@ -18,11 +18,11 @@ names devices from the same runner and onboarding records.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -454,6 +454,63 @@ class CRUDDiscoveryDevice:
         row.label_updated_by_user_id = user_id
         db.flush()
         return previous, clean
+
+    def _clear_reported(self, db: Session, *filters: Any) -> int:
+        """Erase reported machine details; drop rows left with no label."""
+        model = models.DiscoveryDevice
+        # Delete first: the update clears the columns the filters may match.
+        deleted = db.execute(delete(model).where(*filters, model.label.is_(None)))
+        cleared = db.execute(
+            update(model)
+            .where(*filters)
+            .values(
+                **{field: None for field in REPORTED_FIELDS},
+                cli_version=None,
+                reported_by_user_id=None,
+                reported_at=None,
+            )
+        )
+        return sum(int(getattr(r, "rowcount", 0) or 0) for r in (deleted, cleared))
+
+    def purge_all_expired(self, db: Session, *, now: datetime | None = None) -> int:
+        """Erase machine details not reported within the discovery window.
+
+        Runs in the always-on discovery sweeper with observations and
+        candidates. An admin label is kept: it is the account's own name for
+        the device, not data collected from it. The caller commits.
+
+        Args:
+            db: Active session.
+            now: Current time; defaults to now.
+
+        Returns:
+            Device rows whose details were erased.
+        """
+        from preloop.models.crud.discovered_agent_candidate import (
+            CANDIDATE_RETENTION_DAYS,
+        )
+
+        cutoff = (now or datetime.now(UTC)) - timedelta(days=CANDIDATE_RETENTION_DAYS)
+        model = models.DiscoveryDevice
+        return self._clear_reported(
+            db, model.reported_at.is_not(None), model.reported_at < cutoff
+        )
+
+    def clear_reported_for_account(self, db: Session, *, account_id: UUID) -> int:
+        """Erase every reported machine detail of an account; caller commits.
+
+        Used when the account turns inventory collection off: the hostname,
+        OS user and serial number go at once instead of at the end of the
+        retention window. Labels are kept.
+
+        Args:
+            db: Active session.
+            account_id: Account whose details to erase.
+
+        Returns:
+            Device rows whose details were erased.
+        """
+        return self._clear_reported(db, models.DiscoveryDevice.account_id == account_id)
 
     def people(
         self, db: Session, *, account_id: UUID, user_ids: list[UUID]

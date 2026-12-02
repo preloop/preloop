@@ -97,16 +97,17 @@ export async function loadPersonCompliance(
 ): Promise<PersonCompliance | null> {
   const access = await extensionAccess().catch(() => ({ view: false }));
   if (!access.view) return null;
-  const [devices, unknown, changed] = await Promise.all([
+  const optional = (state: 'content_changed' | 'content_unverified') =>
+    getExtensions({ person_id: userId, state }).catch(() => ({ items: [] }));
+  const [devices, unknown, changed, unverified] = await Promise.all([
     getDiscoveryDevices({ personId: userId }),
     getExtensions({ person_id: userId, state: 'unknown' }),
-    getExtensions({ person_id: userId, state: 'content_changed' }).catch(
-      () => ({ items: [] })
-    ),
+    optional('content_changed'),
+    optional('content_unverified'),
   ]);
   const seen = new Set<string>();
   const pending: ExtensionAggregate[] = [];
-  for (const row of [...unknown.items, ...changed.items]) {
+  for (const row of [...unknown.items, ...changed.items, ...unverified.items]) {
     if ('fingerprint' in row) continue;
     const key = `${row.agent_kind}/${row.extension_kind}/${row.extension_id}`;
     if (seen.has(key)) continue;

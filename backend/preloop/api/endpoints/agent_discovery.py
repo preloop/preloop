@@ -536,6 +536,10 @@ def update_extension_inventory_settings(
             },
             commit=False,
         )
+        if not payload.collect_enabled:
+            # Machine details identify a person's computer; they go at once
+            # rather than at the end of the retention window.
+            crud_discovery_device.clear_reported_for_account(db, account_id=account.id)
         db.commit()
     return payload
 

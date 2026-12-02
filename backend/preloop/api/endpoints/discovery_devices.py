@@ -9,10 +9,11 @@ needs ``manage_agents``.
 """
 
 import logging
+import re
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
@@ -36,6 +37,9 @@ from preloop.utils.permissions import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+#: Most devices one list response carries, newest first.
+DEVICE_LIST_LIMIT = 1000
 
 
 def _visible(devices: list[dict[str, Any]], *, emails: bool) -> list[dict[str, Any]]:
@@ -69,16 +73,36 @@ def _directory(
 def list_discovery_devices(
     account: Annotated[models.Account, Depends(get_account_for_user)],
     person_id: UUID | None = None,
+    fingerprint: Annotated[
+        list[str] | None,
+        Query(
+            max_length=DEVICE_LIST_LIMIT,
+            description="Only these devices; repeat the parameter.",
+        ),
+    ] = None,
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> DiscoveryDeviceList:
-    """Return every reporting device with its best name, people and agents."""
+    """Return reporting devices with their best name, people and agents.
+
+    At most ``DEVICE_LIST_LIMIT`` devices, most recently seen first;
+    ``truncated`` says when more exist. Pages that show a known set of
+    devices pass their fingerprints instead of reading the whole account.
+    """
     ensure_permission_in_oss(db, current_user, "view_agents")
+    if fingerprint is not None and any(
+        not re.fullmatch(HEX_SHA256_PATTERN, fp) for fp in fingerprint
+    ):
+        raise HTTPException(status_code=422, detail="Invalid device fingerprint")
     items, versions_visible = _directory(
-        db, current_user, account.id, person_id=person_id
+        db, current_user, account.id, person_id=person_id, fingerprints=fingerprint
     )
     return DiscoveryDeviceList.model_validate(
-        {"items": items, "versions_visible": versions_visible}
+        {
+            "items": items[:DEVICE_LIST_LIMIT],
+            "versions_visible": versions_visible,
+            "truncated": len(items) > DEVICE_LIST_LIMIT,
+        }
     )
 
 

@@ -18,6 +18,7 @@ import { displayName } from '../../../components/extension-decision';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { agentLabel, extensionKindLabel } from '../../../compliance-api';
 import {
+  DEVICE_LABEL_MAX_LENGTH,
   NotFoundError,
   deviceContext,
   deviceName,
@@ -29,6 +30,7 @@ import {
 } from '../../../discovery-devices-api';
 import {
   extensionAccess,
+  allPages,
   getExtensions,
   type ExtensionFilters,
   type ExtensionPage,
@@ -134,7 +136,7 @@ export class ComplianceDeviceView extends LitElement {
     const deps = this.deps;
     const [device, extensions, access, fleet] = await Promise.allSettled([
       deps.device(fp),
-      deps.extensions({ fingerprint: fp }),
+      allPages((cursor) => deps.extensions({ fingerprint: fp, cursor })),
       deps.access(),
       deps.fleet(),
     ]);
@@ -248,7 +250,7 @@ export class ComplianceDeviceView extends LitElement {
             >
               <sl-input
                 label="Device label"
-                maxlength="120"
+                maxlength=${DEVICE_LABEL_MAX_LENGTH}
                 .value=${this.labelDraft}
                 @sl-input=${(event: Event) =>
                   (this.labelDraft = (event.target as HTMLInputElement).value)}

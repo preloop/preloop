@@ -33,6 +33,7 @@ def _report(
     payload = report(extensions)
     payload["workstation_fingerprint"] = fingerprint
     request = DiscoveryReportRequest.model_validate(payload)
+    assert request.evidence is not None
     observation = crud_discovery_observation.record(
         db,
         account_id=account_id,
@@ -318,3 +319,60 @@ def test_inventory_switch_off_stores_no_device_details(
     denied = client.post("/api/v1/agents/discovery-reports", json=_wire_report(DEVICE))
     assert denied.status_code == 403
     assert db_session.scalar(select(models.DiscoveryDevice)) is None
+
+
+def test_device_details_expire_and_go_when_switch_is_off(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=retention of hostname, OS user and serial number;
+    fails_when=the sweeper keeps device details past the discovery window, a
+    label is lost, or turning inventory off keeps them; no_claim=candidate
+    and observation purging (tested elsewhere).
+    """
+    reports = "/api/v1/agents/discovery-reports"
+    assert client.post(reports, json=_wire_report(DEVICE)).status_code == 202
+    second = _wire_report(DEVICE)
+    second["workstation_fingerprint"] = "b" * 64
+    second["evidence"]["observation_id"] = str(uuid4())
+    assert client.post(reports, json=second).status_code == 202
+    client.put(f"{DEVICES}/{'a' * 64}/label", json={"label": "Design laptop"})
+    db_session.expire_all()
+
+    assert crud_discovery_device.purge_all_expired(db_session, now=NOW) == 0
+    later = NOW + timedelta(days=400)
+    assert crud_discovery_device.purge_all_expired(db_session, now=later) == 2
+    db_session.commit()
+    rows = db_session.scalars(select(models.DiscoveryDevice)).all()
+    assert [(r.workstation_fingerprint, r.label) for r in rows] == [
+        ("a" * 64, "Design laptop")
+    ]
+    assert rows[0].hostname is None and rows[0].serial_number is None
+
+    assert client.post(reports, json=second).status_code == 202
+    response = client.put(
+        "/api/v1/account/extension-inventory/settings",
+        json={"collect_enabled": False},
+    )
+    assert response.status_code == 200
+    db_session.expire_all()
+    remaining = db_session.scalars(select(models.DiscoveryDevice)).all()
+    assert [r.workstation_fingerprint for r in remaining] == ["a" * 64]
+
+
+def test_device_list_filters_by_fingerprint(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=pages read only the devices they show; fails_when=the
+    fingerprint filter is ignored or accepts non-fingerprints;
+    no_claim=the list cap (a constant).
+    """
+    db, account = db_session, test_user.account_id
+    _report(db, account, test_user.id, "a" * 64, [extension()])
+    _report(db, account, test_user.id, "b" * 64, [extension()])
+    db.commit()
+    body = client.get(DEVICES, params={"fingerprint": ["b" * 64]}).json()
+    assert [d["fingerprint"] for d in body["items"]] == ["b" * 64]
+    assert body["truncated"] is False
+    assert len(client.get(DEVICES).json()["items"]) == 2
+    bad = client.get(DEVICES, params={"fingerprint": ["runner-1"]})
+    assert bad.status_code == 422

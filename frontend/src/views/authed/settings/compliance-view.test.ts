@@ -772,6 +772,36 @@ describe('Compliance view', () => {
     );
   });
 
+  it('shows runner-only devices unlinked and says when names failed to load', async () => {
+    // protects=links only to device pages that exist; fails_when=a runner id
+    // is linked as a fingerprint, or a failed directory looks like unnamed
+    // devices; no_claim=runner page links.
+    const runnerId = '0f6c1c2e-1111-4222-8333-944455556666';
+    const extensions = async (state: string) => ({
+      items:
+        state === 'unknown'
+          ? [AGG('runner-skill', 'unknown', 1, { device_refs: [runnerId] })]
+          : [],
+      next_cursor: null,
+    });
+    const el = await render(
+      deps({
+        extensions,
+        agents: async () =>
+          ({ items: [], counts: {}, versions_visible: true }) as never,
+        directory: async () => {
+          throw new Error('down');
+        },
+      })
+    );
+    const cell = el.shadowRoot!.querySelector('[data-col="devices"]')!;
+    expect(cell.querySelector('a')).to.equal(null);
+    expect(cell.textContent).to.contain('Runner 0f6c1c2e');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="directory-error"]')
+    ).to.not.equal(null);
+  });
+
   it('names devices and people with links, three inline, the rest behind "N more"', async () => {
     // protects=the owner's "devices and people are only a number";
     // fails_when=a cell shows a bare count or a hash prefix where a name is

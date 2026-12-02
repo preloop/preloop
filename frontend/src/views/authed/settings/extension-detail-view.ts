@@ -35,6 +35,7 @@ import {
   deviceName,
   extensionHref,
   getDiscoveryDevices,
+  isFingerprint,
   indexDirectory,
   personHref,
   type DevicePerson,
@@ -43,6 +44,7 @@ import {
 } from '../../../discovery-devices-api';
 import {
   extensionAccess,
+  allPages,
   getExtensionDevices,
   getExtensionPins,
   getExtensions,
@@ -75,7 +77,7 @@ type Key = Pick<ExtensionKey, 'agent_kind' | 'extension_kind' | 'extension_id'>;
 export interface ExtensionDetailDeps {
   extensions: (filters: ExtensionFilters) => Promise<ExtensionPage>;
   devices: (key: ExtensionKey) => Promise<ExtensionPage>;
-  directory: () => Promise<DiscoveryDeviceList>;
+  directory: (fingerprints: string[]) => Promise<DiscoveryDeviceList>;
   decisions: (key: Key) => Promise<ExtensionDecisionEvent[]>;
   pins: (key: ExtensionKey) => Promise<ExtensionPin[]>;
   access: () => Promise<{ view: boolean; manage: boolean }>;
@@ -90,8 +92,8 @@ export interface ExtensionDetailDeps {
 
 export const DEFAULT_EXTENSION_DETAIL_DEPS: ExtensionDetailDeps = {
   extensions: getExtensions,
-  devices: (key) => getExtensionDevices(key),
-  directory: () => getDiscoveryDevices(),
+  devices: (key) => allPages((cursor) => getExtensionDevices(key, cursor)),
+  directory: (fingerprints) => getDiscoveryDevices({ fingerprints }),
   decisions: (key) => getExtensionDecisions(50, undefined, key),
   pins: getExtensionPins,
   access: extensionAccess,
@@ -256,18 +258,18 @@ export class ExtensionDetailView extends LitElement {
       return;
     }
     const asKey = { ...key, approval_state: 'unknown' } as ExtensionKey;
-    const [main, devices, directory, siblings, decisions, pins] =
-      await Promise.allSettled([
+    const [main, devices, siblings, decisions, pins] = await Promise.allSettled(
+      [
         deps.extensions({ ...key }),
         deps.devices(asKey),
-        deps.directory(),
         deps.extensions({
           extension_kind: key.extension_kind,
           extension_id: key.extension_id,
         }),
         deps.decisions(key),
         deps.pins(asKey),
-      ]);
+      ]
+    );
     if (generation !== this.generation) return;
     if (main.status === 'rejected' && decisions.status === 'rejected') {
       this.status = 'error';
@@ -288,7 +290,15 @@ export class ExtensionDetailView extends LitElement {
       this.data = null;
       return;
     }
-    const index = indexDirectory(settled(directory)?.items ?? []);
+    const wanted = new Set([
+      ...(deviceRows ?? []).map((d) => d.fingerprint),
+      ...(row?.device_refs ?? []),
+    ]);
+    const directory = await deps
+      .directory([...wanted].filter(isFingerprint).slice(0, 1000))
+      .catch(() => null);
+    if (generation !== this.generation) return;
+    const index = indexDirectory(directory?.items ?? []);
     let enforcement: ExtensionEnforcementStatus | null = null;
     if (row?.approval_state === 'unapproved')
       enforcement = (await deps.enforcement([key]).catch(() => []))[0] ?? null;

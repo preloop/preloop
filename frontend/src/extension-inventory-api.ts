@@ -443,3 +443,26 @@ export async function getExtensionDevices(
   if (cursor) params.set('cursor', cursor);
   return request<ExtensionPage>(`/discovery-extensions?${params}`);
 }
+
+/** Most pages a detail view follows before it says the list is partial. */
+export const DETAIL_PAGE_LIMIT = 10;
+
+/**
+ * Follow `next_cursor` until the list ends or `maxPages` were read. The
+ * result's `next_cursor` stays set when the cap cut the list short, so a
+ * view can say more rows exist.
+ */
+export async function allPages(
+  fetchPage: (cursor?: string) => Promise<ExtensionPage>,
+  maxPages = DETAIL_PAGE_LIMIT
+): Promise<ExtensionPage> {
+  const first = await fetchPage();
+  const items = [...first.items];
+  let cursor = first.next_cursor;
+  for (let page = 1; cursor && page < maxPages; page += 1) {
+    const next = await fetchPage(cursor);
+    items.push(...next.items);
+    cursor = next.next_cursor;
+  }
+  return { ...first, items, next_cursor: cursor };
+}
