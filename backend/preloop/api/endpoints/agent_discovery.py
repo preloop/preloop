@@ -34,6 +34,7 @@ from preloop.models.crud import (
     crud_audit_log,
     crud_discovered_agent_candidate,
     crud_discovered_extension,
+    crud_discovery_device,
     crud_discovery_observation,
     crud_flow_runner,
     crud_user,
@@ -253,6 +254,17 @@ def record_discovery_report(
             )
             for item in payload.candidates
         ],
+    )
+    crud_discovery_device.record_report(
+        db,
+        account_id=account.id,
+        fingerprint=payload.workstation_fingerprint,
+        device=payload.device.model_dump() if payload.device else None,
+        cli_version=payload.cli_version,
+        # Runner reports carry the runner as their source and name nobody.
+        reported_by_user_id=(
+            None if source_ref is not None else getattr(current_user, "id", None)
+        ),
     )
     created = 0
     for outcome in outcomes:

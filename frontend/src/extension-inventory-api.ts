@@ -159,6 +159,11 @@ export interface ExtensionAggregate extends ExtensionKey {
   first_seen_at?: string | null;
   /** People whose credentials reported it; absent on older servers. */
   people_count?: number;
+  /** Up to 20 device fingerprints carrying it, to name inline. */
+  device_refs?: string[];
+  /** Up to 20 users whose reports include it. */
+  person_ids?: string[];
+  last_seen_at?: string | null;
 }
 export interface ExtensionCoverage {
   fingerprint: string;
@@ -183,6 +188,8 @@ export interface ExtensionFilters {
   state?: ExtensionEffectiveState;
   source_kind?: ExtensionSource;
   capability?: ExtensionCapabilityKey;
+  /** Only extensions whose latest report came from this user. */
+  person_id?: string;
   cursor?: string;
 }
 export interface ExtensionDecision {

@@ -56,6 +56,9 @@ type discoverySaltResponse struct {
 	ExtensionContentEnabled *bool  `json:"extension_content_enabled"`
 }
 
+// deviceDisclosurePrefix names the device fields a report carries.
+const deviceDisclosurePrefix = "device name, OS user, OS version, hardware model and serial number, "
+
 const inventoryDisabledNotice = "Your organisation has turned off the extension inventory. Nothing was sent."
 
 var errInventoryDisabled = errors.New(inventoryDisabledNotice)
@@ -83,6 +86,7 @@ type discoveryReportRequest struct {
 	WorkstationFingerprint string                     `json:"workstation_fingerprint"`
 	CLIVersion             string                     `json:"cli_version,omitempty"`
 	OS                     string                     `json:"os"`
+	Device                 *discoveryReportDevice     `json:"device,omitempty"`
 	Candidates             []discoveryReportCandidate `json:"candidates"`
 	Evidence               *inventoryReportEvidence   `json:"evidence,omitempty"`
 }
@@ -96,6 +100,7 @@ type discoveryReportResponse struct {
 	ManagedConfigOmitted bool `json:"-"`
 	LegacyEvidence       bool `json:"-"`
 	DetailsOmitted       bool `json:"-"`
+	DeviceOmitted        bool `json:"-"`
 }
 
 // discoveryReportingRequested reports whether the user opted in, by flag or
@@ -159,6 +164,7 @@ func buildDiscoveryReport(salt, machineID, home string, agents []AgentConfig) di
 	report := discoveryReportRequest{
 		WorkstationFingerprint: workstationFingerprint(salt, machineID),
 		OS:                     discoveryOSFamily(),
+		Device:                 collectDiscoveryDevice(),
 		Candidates:             []discoveryReportCandidate{},
 	}
 	if discoveryVersionPattern.MatchString(version.Version) {
@@ -317,6 +323,9 @@ func (p preparedDiscoveryReport) send(client *api.Client, w io.Writer) (discover
 	if resp.LegacyEvidence {
 		fmt.Fprintln(w, legacyInventoryNotice)
 		disclosure = "inventory metadata"
+	}
+	if p.report.Device != nil && !resp.DeviceOmitted && !resp.LegacyEvidence {
+		disclosure = deviceDisclosurePrefix + disclosure
 	}
 	summary.ContentUploaded = content.Uploaded
 	summary.ContentFailed = content.Failed

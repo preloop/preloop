@@ -15,9 +15,10 @@ that every device is in policy.
   but not onboarded, and whether extension blocking (Claude Code) is on.
 - **Extensions and agents in use.** One row per item, never one row per
   device:
-  - each extension, once per agent it is installed for, with the number of
-    devices and people reporting it, the versions seen and when it was first
-    seen;
+  - each extension, once per agent it is installed for, with the agent as
+    its own column, the devices and people reporting it by name (three
+    inline, the rest behind **N more**), the versions seen and when it was
+    first seen;
   - each agent type (Claude Code, Codex CLI, Cursor, ...), with its devices,
     the versions in use and how many are not onboarded.
 
@@ -30,8 +31,9 @@ that every device is in policy.
   | Approved | approved | approved, every reported version allowed |
 
   Search by name, filter by kind (agent types, plugins, skills, MCP servers,
-  commands, hooks) and by agent, and sort by devices, people, name or first
-  seen. The table draws 25 rows at a time; **Show more** adds rows and reads
+  commands, hooks) and by agent (every agent on a loaded row, so the list is
+  never empty while rows exist), and sort by devices, people, name, agent or
+  first seen; the Name, Agent, Devices and People headers sort too. The table draws 25 rows at a time; **Show more** adds rows and reads
   the next page from the server when the loaded rows run out. Open a row to
   see the devices it is on: version, status, scope and last report, plus for
   an agent not yet onboarded the copyable onboard command and **Ignore**.
@@ -73,6 +75,35 @@ that every device is in policy.
   CSV** writes them. Every decision is also in the audit log
   (`extension_approval` and `agent_approval`).
 
+### Devices, people and extensions
+
+A device is named, best first, by an admin **label**, the **hostname** the
+device reported, the hostname of a runner registered from it, or the hostname
+recorded when an agent on it was onboarded. A device with none of these (an
+older CLI and no runner) reads as its owner's, for example "Jane Doe's macOS
+device". The fingerprint shows only on the device page, as a secondary
+identifier. People are shown as on the Users page: name and, for viewers who
+may see the user list, e-mail.
+
+- **Device page** (`/console/settings/compliance/devices/{fingerprint}`):
+  hostname, OS user, OS and version, hardware model, serial number, CLI
+  version, first and last seen; the label (editable with `manage_agents`);
+  its people, agents with versions, and every extension on it with its
+  status; links to agent sessions and, with the device fleet, to the Device
+  fleet page. Machine details an older CLI did not send are listed once as
+  "Not reported by this device".
+- **Extension page**
+  (`/console/settings/compliance/extensions/{agent}/{kind}/{id}`): what it is
+  (description, invocation, tools), its origin (source, publisher,
+  marketplace, repository), versions, first and last seen, the devices and
+  people it is on, the agents that load it, the decision history with
+  reasons, drift (content changed since approval, with a line diff of the
+  approved and current text) and the stored text, which needs
+  `manage_agents` and is audited on every read. Approve or mark it not
+  allowed from there, with a reason.
+- **Person page** (Users): the person's reporting devices, their agents, and
+  the extensions on their devices that need a decision.
+
 ### Versions of agents
 
 Agent versions come from two places: the discovery report, when it carries
@@ -94,7 +125,10 @@ view of open findings stays on the [Device fleet](device-fleet.md) page.
 | Route | Permission | Returns |
 |---|---|---|
 | `GET /api/v1/agents/discovery-extensions/state-counts` | `view_agents` | Present extension identities by account decision |
-| `GET /api/v1/agents/extension-decisions?limit=` | `view_agents` | Recent decisions, newest first (at most 500) |
+| `GET /api/v1/agents/extension-decisions?limit=[&agent_kind=&extension_kind=&extension_id=]` | `view_agents` | Recent decisions, newest first (at most 500); with all three keys, one extension's history |
+| `GET /api/v1/agents/discovery-devices[?person_id=]` | `view_agents` | Reporting devices with name, machine details, people (e-mail needs `view_users`) and agents |
+| `GET /api/v1/agents/discovery-devices/{fingerprint}` | `view_agents` | One device |
+| `PUT /api/v1/agents/discovery-devices/{fingerprint}/label` | `manage_agents` | Sets or clears the device label; audited (`discovery_device_label`) |
 | `GET /api/v1/agents/agent-inventory` | `view_agents` | Agent types seen or decided, each evaluated: verdict, versions, devices |
 | `PUT /api/v1/agents/agent-approvals/{agent_kind}` | `manage_agents` | Sets `approval_state`, `min_version`, `blocked_versions`, `note`; audited |
 | `GET /api/v1/agents/agent-decisions?limit=` | `view_agents` | Recent agent-type decisions, newest first (at most 500) |

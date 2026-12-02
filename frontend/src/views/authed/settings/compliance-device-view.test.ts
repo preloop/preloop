@@ -1,0 +1,172 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { NotFoundError } from '../../../discovery-devices-api';
+import './compliance-device-view';
+import {
+  sortDeviceExtensions,
+  type ComplianceDeviceView,
+  type DeviceDetailDeps,
+} from './compliance-device-view';
+
+const FP = 'c'.repeat(64);
+
+const DEVICE = {
+  fingerprint: FP,
+  name: 'jane-laptop',
+  name_source: 'reported_hostname',
+  label: null,
+  hostname: 'jane-laptop',
+  os: 'darwin',
+  os_version: '15.1',
+  os_user: null,
+  hardware_model: null,
+  serial_number: null,
+  cli_version: '0.16.0',
+  reported_at: '2026-11-28T10:00:00Z',
+  people: [{ id: 'user-1', name: 'Jane Doe', email: 'jane@example.com' }],
+  agents: [{ agent_kind: 'claude_code', version: '2.0.1', onboarded: true }],
+  extension_count: 2,
+  first_seen_at: '2026-11-01T10:00:00Z',
+  last_seen_at: '2026-11-28T10:00:00Z',
+  runner_ids: [],
+};
+
+const EXT = (id: string, state: string) => ({
+  agent_kind: 'claude_code',
+  extension_kind: 'skill',
+  extension_id: id,
+  approval_state: state === 'unknown' ? 'unknown' : state,
+  effective_state: state,
+  fingerprint: FP,
+  version: '1.0.0',
+  details: { name: id.toUpperCase() },
+});
+
+function deps(overrides: Partial<DeviceDetailDeps> = {}): DeviceDetailDeps {
+  return {
+    device: async () => DEVICE as never,
+    extensions: async () =>
+      ({
+        items: [EXT('approved-one', 'approved'), EXT('pending-one', 'unknown')],
+        next_cursor: null,
+        completeness: 'complete',
+      }) as never,
+    access: async () => ({ view: true, manage: true }),
+    fleet: async () => ({ view: false }),
+    setLabel: sinon
+      .stub()
+      .resolves({ ...DEVICE, label: 'Build box', name: 'Build box' }),
+    ...overrides,
+  };
+}
+
+async function render(d: DeviceDetailDeps): Promise<ComplianceDeviceView> {
+  const el = await fixture<ComplianceDeviceView>(
+    html`<compliance-device-view
+      .deps=${d}
+      .location=${{ params: { fingerprint: FP } }}
+    ></compliance-device-view>`
+  );
+  await waitUntil(
+    () =>
+      el.shadowRoot?.querySelector(
+        '[data-testid="device-facts"], [data-testid="not-found"]'
+      ),
+    'page renders'
+  );
+  return el;
+}
+
+const q = (el: Element, selector: string) =>
+  el.shadowRoot!.querySelector(selector) as HTMLElement | null;
+
+describe('compliance-device-view', () => {
+  it('heads the page with the device name and owner, not the hash', async () => {
+    const el = await render(deps());
+    const header = q(el, 'view-header') as HTMLElement & { headerText: string };
+    expect(header.headerText).to.equal('jane-laptop');
+    expect(header.textContent).to.contain('Jane Doe · macOS 15.1');
+    expect(q(el, '[data-testid="fingerprint"]')!.textContent).to.contain(FP);
+    expect(
+      q(el, '[data-testid="device-people"] a')!.getAttribute('href')
+    ).to.equal('/console/settings/users/user-1');
+    expect(q(el, '[data-testid="device-agents"]')!.textContent).to.contain(
+      '2.0.1'
+    );
+  });
+
+  it('collapses missing machine details to one line', async () => {
+    const el = await render(deps());
+    const lines = el.shadowRoot!.querySelectorAll(
+      '[data-testid="device-facts"] [data-testid="not-reported"]'
+    );
+    expect(lines.length).to.equal(1);
+    expect(lines[0].textContent).to.contain('Not reported by this device');
+    expect(lines[0].textContent).to.contain('serial number');
+  });
+
+  it('lists extensions needing a decision first, linked to their pages', async () => {
+    const el = await render(deps());
+    const links = [
+      ...el.shadowRoot!.querySelectorAll('[data-testid="device-extensions"] a'),
+    ];
+    expect(links.map((a) => a.textContent)).to.deep.equal([
+      'PENDING-ONE',
+      'APPROVED-ONE',
+    ]);
+    expect(links[0].getAttribute('href')).to.equal(
+      '/console/settings/compliance/extensions/claude_code/skill/pending-one'
+    );
+  });
+
+  it('lets a manager set a label; others cannot', async () => {
+    const d = deps();
+    const el = await render(d);
+    (q(el, 'sl-button.edit-label') as HTMLElement).click();
+    await el.updateComplete;
+    const input = q(el, 'sl-input') as HTMLElement & { value: string };
+    input.value = 'Build box';
+    input.dispatchEvent(new Event('sl-input'));
+    q(el, 'form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await waitUntil(() => (d.setLabel as sinon.SinonStub).called);
+    expect((d.setLabel as sinon.SinonStub).firstCall.args).to.deep.equal([
+      FP,
+      'Build box',
+    ]);
+    await waitUntil(
+      () =>
+        (q(el, 'view-header') as HTMLElement & { headerText: string })
+          .headerText === 'Build box'
+    );
+
+    const viewer = await render(
+      deps({ access: async () => ({ view: true, manage: false }) })
+    );
+    expect(q(viewer, '[data-testid="device-label"]')).to.equal(null);
+  });
+
+  it('links the fleet page only with fleet access', async () => {
+    const el = await render(deps({ fleet: async () => ({ view: true }) }));
+    expect(
+      q(el, '[data-testid="fleet-link"]')!.getAttribute('href')
+    ).to.contain(encodeURIComponent('fp:' + FP));
+    const plain = await render(deps());
+    expect(q(plain, '[data-testid="fleet-link"]')).to.equal(null);
+  });
+
+  it('shows a not-found state for an unknown device', async () => {
+    const el = await render(
+      deps({ device: async () => Promise.reject(new NotFoundError()) })
+    );
+    expect(q(el, '[data-testid="not-found"]')).to.exist;
+  });
+
+  it('sorts not allowed between needs decision and approved', () => {
+    const sorted = sortDeviceExtensions([
+      EXT('a', 'approved'),
+      EXT('b', 'unapproved'),
+      EXT('c', 'content_changed'),
+    ] as never);
+    expect(sorted.map((r) => r.extension_id)).to.deep.equal(['c', 'b', 'a']);
+  });
+});

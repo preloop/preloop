@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Agents filter on the compliance page lists every agent on the loaded
+  rows, so it is no longer empty when agent types fail to load.
+
 - The agent types section of the compliance page loads again when one agent
   type is seen both by a discovery report and by a runner; mixing their
   timestamps raised an error and left the section empty.
@@ -20,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per-member OAuth, with or without model routing.
 
 ### Added
+
+- Compliance names devices and people instead of counting them: each
+  extension row lists its devices and people by name with links (three
+  inline, the rest behind "N more"), and the agent is a sortable column.
+  New device and extension pages, and a devices, agents and extensions
+  section on each person's page. An extension page shows what it does, its
+  origin, where it is, its decision history with reasons, drift since
+  approval with a text diff, and the stored text.
+- Discovery reports carry a `device` block by default: hostname, signed-in
+  OS user, OS version, hardware model and serial number where the OS
+  exposes them without elevation. The account's inventory switch still
+  turns all collection off. Admins can label a device; the label overrides
+  the hostname in the console.
 
 - Settings > Compliance: admins decide which agent types are approved, and
   can set a minimum version and blocked versions (exact or `2.1.*`) per

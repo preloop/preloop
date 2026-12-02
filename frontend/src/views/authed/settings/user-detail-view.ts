@@ -25,6 +25,21 @@ import {
   runnerStateChip,
   type DeviceFleetDevice,
 } from '../../../device-fleet-api';
+import {
+  deviceContext,
+  deviceHref,
+  deviceName,
+  extensionHref,
+  getDiscoveryDevices,
+  type DiscoveryDevice,
+} from '../../../discovery-devices-api';
+import {
+  extensionAccess,
+  getExtensions,
+  type ExtensionAggregate,
+} from '../../../extension-inventory-api';
+import { agentLabel, extensionKindLabel } from '../../../compliance-api';
+import { displayName } from '../../../components/extension-decision';
 import type {
   ManagedAgentSummary,
   RuntimeSessionSummary,
@@ -69,6 +84,37 @@ type Section<T> =
 
 type SectionKey =
   'teams' | 'devices' | 'runners' | 'agents' | 'sessions' | 'usage';
+
+/** What the person's devices report: devices, and extensions to decide. */
+export interface PersonCompliance {
+  devices: DiscoveryDevice[];
+  pending: ExtensionAggregate[];
+}
+
+/** Reads the person's reporting devices and undecided extensions. */
+export async function loadPersonCompliance(
+  userId: string
+): Promise<PersonCompliance | null> {
+  const access = await extensionAccess().catch(() => ({ view: false }));
+  if (!access.view) return null;
+  const [devices, unknown, changed] = await Promise.all([
+    getDiscoveryDevices({ personId: userId }),
+    getExtensions({ person_id: userId, state: 'unknown' }),
+    getExtensions({ person_id: userId, state: 'content_changed' }).catch(
+      () => ({ items: [] })
+    ),
+  ]);
+  const seen = new Set<string>();
+  const pending: ExtensionAggregate[] = [];
+  for (const row of [...unknown.items, ...changed.items]) {
+    if ('fingerprint' in row) continue;
+    const key = `${row.agent_kind}/${row.extension_kind}/${row.extension_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pending.push(row);
+  }
+  return { devices: devices.items, pending };
+}
 
 /** How many sessions the page lists; the sessions page has the rest. */
 export const RECENT_SESSION_LIMIT = 10;
@@ -174,6 +220,10 @@ export class UserDetailView extends LitElement {
   @state() private agents: Section<ManagedAgentSummary[]> = LOADING;
   @state() private sessions: Section<RuntimeSessionSummary[]> = LOADING;
   @state() private usage: Section<UsageTotals & { agents: number }> = LOADING;
+  /** Null when the reader may not see agent extensions: no section. */
+  @state() private compliance: Section<PersonCompliance> | null = null;
+  /** Test seam for the Devices, agents and extensions section. */
+  @property({ attribute: false }) complianceLoader = loadPersonCompliance;
 
   /** The Overview's Usage range, so both pages state the same window. */
   private readonly range = readStoredUsageRange();
@@ -399,6 +449,7 @@ export class UserDetailView extends LitElement {
     this.sessions = LOADING;
     const first = [
       this.loadUser(),
+      this.loadCompliance(),
       ...(
         ['teams', 'devices', 'runners', 'agents', 'usage'] as SectionKey[]
       ).map((key) => this.loadSection(key)),
@@ -461,6 +512,162 @@ export class UserDetailView extends LitElement {
           error: errorText(error, 'This user could not be loaded.'),
         };
     }
+  }
+
+  private async loadCompliance(): Promise<void> {
+    const generation = this.generation;
+    this.compliance = null;
+    try {
+      const data = await this.complianceLoader(this.userId);
+      if (generation === this.generation)
+        this.compliance = data ? { status: 'ready', data } : null;
+    } catch (error) {
+      if (generation === this.generation)
+        this.compliance = {
+          status: 'error',
+          error: errorText(error, 'No reason given.'),
+        };
+    }
+  }
+
+  private renderCompliance() {
+    const section = this.compliance;
+    if (!section) return nothing;
+    const header = html`<div slot="header" class="card-title">
+      Devices, agents and extensions
+      <a class="meta" href="/console/settings/compliance">Compliance</a>
+    </div>`;
+    if (section.status !== 'ready')
+      return html`<sl-card data-testid="user-compliance">
+        ${header}
+        ${
+          section.status === 'loading'
+            ? this.skeletonRows(3)
+            : html`<p class="section-error" role="alert">
+                <span title=${section.error}
+                  >Devices and extensions could not be loaded.</span
+                >
+                <sl-button
+                  size="small"
+                  @click=${() => void this.loadCompliance()}
+                  >Retry</sl-button
+                >
+              </p>`
+        }
+      </sl-card>`;
+    const { devices, pending } = section.data;
+    const agents = new Map<string, Set<string>>();
+    for (const device of devices)
+      for (const agent of device.agents) {
+        const versions = agents.get(agent.agent_kind) ?? new Set<string>();
+        if (agent.version) versions.add(agent.version);
+        agents.set(agent.agent_kind, versions);
+      }
+    return html`<sl-card data-testid="user-compliance">
+      ${header}
+      ${
+        this.devices
+          ? html`<p class="identity-line">
+              Devices that report agents and extensions. The fleet's view of
+              this person's machines is in the Devices card.
+            </p>`
+          : nothing
+      }
+      <div class="detail-grid">
+        <div>
+          <div class="card-title">Reporting devices</div>
+          ${
+            devices.length
+              ? html`<ul class="rows" data-testid="compliance-devices">
+                  ${devices.map(
+                    (device) =>
+                      html`<li>
+                        <div class="row-main">
+                          <a href=${deviceHref(device.fingerprint)}
+                            >${deviceName(device)}</a
+                          >
+                          <span class="meta">${deviceContext(device)}</span>
+                        </div>
+                        <span class="meta"
+                          >${device.extension_count}
+                          extension${device.extension_count === 1 ? '' : 's'}</span
+                        >
+                      </li>`
+                  )}
+                </ul>`
+              : html`<p class="card-empty">
+                  No device reports for this person.
+                </p>`
+          }
+        </div>
+        <div>
+          <div class="card-title">Agents</div>
+          ${
+            agents.size
+              ? html`<ul class="rows" data-testid="compliance-agents">
+                  ${[...agents].map(
+                    ([kind, versions]) =>
+                      html`<li>
+                        <span>${agentLabel(kind)}</span>
+                        <span class="meta">${[...versions].join(', ')}</span>
+                      </li>`
+                  )}
+                </ul>`
+              : html`<p class="card-empty">No agents reported.</p>`
+          }
+        </div>
+        <div>
+          <div class="card-title">
+            Needs a decision
+            <sl-badge class="chip" variant="warning" pill
+              >${pending.length}</sl-badge
+            >
+          </div>
+          ${
+            pending.length
+              ? html`<ul class="rows" data-testid="compliance-pending">
+                  ${pending.slice(0, 8).map(
+                    (row) =>
+                      html`<li>
+                        <div class="row-main">
+                          <a href=${extensionHref(row)}>${displayName(row)}</a>
+                          <span class="meta"
+                            >${extensionKindLabel(row.extension_kind)} ·
+                            ${agentLabel(row.agent_kind)}${row.effective_state === 'content_changed' ? ' · content changed since approval' : ''}</span
+                          >
+                        </div>
+                      </li>`
+                  )}
+                  ${
+                    pending.length > 8
+                      ? html`<li>
+                          <a href="/console/settings/compliance"
+                            >${pending.length - 8} more on the Compliance
+                            page</a
+                          >
+                        </li>`
+                      : nothing
+                  }
+                </ul>`
+              : html`<p class="card-empty">Nothing waits for a decision.</p>`
+          }
+        </div>
+      </div>
+      <p class="identity-line">
+        Recent activity is in
+        <a
+          href="#recent-sessions"
+          @click=${(event: Event) => {
+            event.preventDefault();
+            this.renderRoot
+              .querySelector('#recent-sessions')
+              ?.scrollIntoView({ block: 'start' });
+          }}
+          >Recent sessions</a
+        >
+        below.
+      </p>
+    </sl-card>`;
   }
 
   /** The account's agents, shared by the Agents section and the spend. */
@@ -858,7 +1065,11 @@ export class UserDetailView extends LitElement {
   }
 
   private renderSessions() {
-    return html`<sl-card class="table-card" data-testid="user-sessions">
+    return html`<sl-card
+      class="table-card"
+      id="recent-sessions"
+      data-testid="user-sessions"
+    >
       <div slot="header" class="card-title">Recent sessions</div>
       ${this.sectionBody(
         'sessions',
@@ -970,7 +1181,8 @@ export class UserDetailView extends LitElement {
           }
           ${this.renderTeams()} ${this.renderDevices()} ${this.renderRunners()}
         </div>
-        ${this.renderAgents()} ${this.renderSessions()}
+        ${this.renderCompliance()} ${this.renderAgents()}
+        ${this.renderSessions()}
       </div>`;
   }
 }

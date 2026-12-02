@@ -2914,7 +2914,12 @@ paths:
       tags:
       - Agent discovery
       summary: List Extension Decisions
-      description: Return recent approve, unapprove and pin changes, newest first.
+      description: 'Return recent approve, unapprove and pin changes, newest first.
+
+
+        With ``agent_kind``, ``extension_kind`` and ``extension_id`` together the
+
+        list is one extension''s history; any one of them alone is rejected.'
       operationId: list_extension_decisions_api_v1_agents_extension_decisions_get
       security:
       - bearerAuth: []
@@ -2928,6 +2933,38 @@ paths:
           minimum: 1
           default: 50
           title: Limit
+      - name: agent_kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          - type: 'null'
+          title: Agent Kind
+      - name: extension_kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - plugin
+            - skill
+            - hook
+            - command
+            - mcp_server
+            type: string
+          - type: 'null'
+          title: Extension Kind
+      - name: extension_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[^\x00-\x1f\x7f/\\]{1,128}$
+          - type: 'null'
+          title: Extension Id
       responses:
         '200':
           description: Successful Response
@@ -3064,6 +3101,15 @@ paths:
             type: string
           - type: 'null'
           title: Capability
+      - name: person_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Person Id
       - name: limit
         in: query
         required: false
@@ -3555,6 +3601,125 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AgentApprovalSummary'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/discovery-devices:
+    get:
+      tags:
+      - Agent discovery
+      summary: List Discovery Devices
+      description: Return every reporting device with its best name, people and agents.
+      operationId: list_discovery_devices_api_v1_agents_discovery_devices_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: person_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Person Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscoveryDeviceList'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/discovery-devices/{fingerprint}:
+    get:
+      tags:
+      - Agent discovery
+      summary: Get Discovery Device
+      description: Return one reporting device; 404 when the account never saw it.
+      operationId: get_discovery_device_api_v1_agents_discovery_devices__fingerprint__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: fingerprint
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Fingerprint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscoveryDevice'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/discovery-devices/{fingerprint}/label:
+    put:
+      tags:
+      - Agent discovery
+      summary: Set Discovery Device Label
+      description: Name a device for everyone on the account, or clear its name.
+      operationId: set_discovery_device_label_api_v1_agents_discovery_devices__fingerprint__label_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: fingerprint
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Fingerprint
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceLabelUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscoveryDevice'
         '422':
           description: Validation Error
           content:
@@ -44442,6 +44607,25 @@ components:
         Default is ``deny`` (fail closed). Set ``allow`` to skip the timed-out
 
         rule and continue evaluation.'
+    DeviceAgent:
+      properties:
+        agent_kind:
+          type: string
+          title: Agent Kind
+        version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Version
+        onboarded:
+          type: boolean
+          title: Onboarded
+      type: object
+      required:
+      - agent_kind
+      - onboarded
+      title: DeviceAgent
+      description: An agent type seen on a device.
     DeviceDelivery:
       properties:
         workstation_fingerprint:
@@ -44499,6 +44683,18 @@ components:
       title: DeviceDelivery
       description: A stored report, marked current when it matches today's rendered
         bytes.
+    DeviceLabelUpdate:
+      properties:
+        label:
+          anyOf:
+          - type: string
+            maxLength: 80
+          - type: 'null'
+          title: Label
+      additionalProperties: false
+      type: object
+      title: DeviceLabelUpdate
+      description: An admin-given name for a device; blank clears it.
     DeviceOverlay:
       properties:
         action:
@@ -44552,6 +44748,27 @@ components:
         policy cannot be delivered automatically, leaving the file in place.
 
         ``reason`` explains ``remove`` and ``keep``.'
+    DevicePerson:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email
+          description: Present only for viewers who may see the user list.
+      type: object
+      required:
+      - id
+      - name
+      title: DevicePerson
+      description: A member linked to a device, shown as on the Users page.
     DiscoveredAgentCandidateList:
       properties:
         items:
@@ -44821,6 +45038,135 @@ components:
       - content_hash_status
       title: DiscoveredExtensionSummary
       description: Device inventory joined to its account-wide decision.
+    DiscoveryDevice:
+      properties:
+        fingerprint:
+          type: string
+          title: Fingerprint
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: Admin label, else the hostname the device reported, else a
+            runner's hostname or name, else the hostname recorded at onboarding; null
+            when the server holds none.
+        name_source:
+          anyOf:
+          - type: string
+            enum:
+            - label
+            - reported_hostname
+            - runner_hostname
+            - runner_name
+            - enrollment_hostname
+          - type: 'null'
+          title: Name Source
+        label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Label
+        hostname:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Hostname
+          description: Hostname from the latest report.
+        os:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Os
+          description: OS family.
+        os_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Os Version
+        os_user:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Os User
+          description: Signed-in OS account that ran the CLI.
+        hardware_model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Hardware Model
+        serial_number:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Serial Number
+        cli_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cli Version
+        reported_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Reported At
+          description: When the latest report arrived.
+        people:
+          items:
+            $ref: '#/components/schemas/DevicePerson'
+          type: array
+          title: People
+        agents:
+          items:
+            $ref: '#/components/schemas/DeviceAgent'
+          type: array
+          title: Agents
+        extension_count:
+          type: integer
+          title: Extension Count
+          default: 0
+        first_seen_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Seen At
+        last_seen_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Seen At
+        runner_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Runner Ids
+      type: object
+      required:
+      - fingerprint
+      - name
+      title: DiscoveryDevice
+      description: One reporting device, named from what the server already holds.
+    DiscoveryDeviceList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/DiscoveryDevice'
+          type: array
+          title: Items
+        versions_visible:
+          type: boolean
+          title: Versions Visible
+          description: False when runner-reported agent versions are hidden.
+      type: object
+      required:
+      - items
+      - versions_visible
+      title: DiscoveryDeviceList
+      description: Every reporting device on the account.
     DiscoveryEvidence:
       properties:
         schema_version:
@@ -45034,6 +45380,10 @@ components:
             - other
           - type: 'null'
           title: Os
+        device:
+          anyOf:
+          - $ref: '#/components/schemas/ReportedDevice'
+          - type: 'null'
         evidence:
           anyOf:
           - $ref: '#/components/schemas/DiscoveryEvidence'
@@ -46550,6 +46900,25 @@ components:
           title: People Count
           description: Distinct people whose credentials reported this extension
           default: 0
+        device_refs:
+          items:
+            type: string
+          type: array
+          title: Device Refs
+          description: Up to 20 device fingerprints carrying it, to name inline.
+        person_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Person Ids
+          description: Up to 20 users whose reports include it.
+        last_seen_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Seen At
       type: object
       required:
       - agent_kind
@@ -61931,6 +62300,42 @@ components:
         ``extra=''forbid''``: a misspelled key here is a document that silently
 
         lands somewhere else, or not at all.'
+    ReportedDevice:
+      properties:
+        hostname:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Hostname
+        os_user:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Os User
+        os_version:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Os Version
+        hardware_model:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Hardware Model
+        serial_number:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Serial Number
+      additionalProperties: false
+      type: object
+      title: ReportedDevice
+      description: How the machine names itself; every field optional.
     ReportedMatcher:
       properties:
         type:

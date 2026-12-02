@@ -39,6 +39,17 @@ import {
   type AgentTypeUse,
 } from '../../../agent-approval-api';
 import { SECTION_IDS } from '../../../compliance-settings';
+import {
+  deviceContext,
+  deviceHref,
+  deviceName,
+  extensionHref,
+  getDiscoveryDevices,
+  indexDirectory,
+  personHref,
+  type DevicePerson,
+  type DiscoveryDevice,
+} from '../../../discovery-devices-api';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { tableScrollStyles } from '../../../styles/table-scroll';
 import { relativeTime } from '../../../utils/relative-time';
@@ -55,6 +66,7 @@ import {
 import {
   EXTENSION_STATES,
   SORT_LABELS,
+  agentOptions,
   VERDICTS,
   agentDecisionRow,
   agentItem,
@@ -119,6 +131,8 @@ export interface ComplianceDeps {
     row: ExtensionKey
   ) => Promise<{ items: InstalledExtension[]; next_cursor: string | null }>;
   agents: () => Promise<AgentInventory>;
+  /** Every reporting device with its name and people. */
+  directory: () => Promise<DiscoveryDevice[]>;
   counts: () => Promise<ExtensionStateCounts>;
   decisions: () => Promise<DecisionRow[]>;
   enforcement: () => Promise<DeliverySummary | null>;
@@ -154,6 +168,7 @@ export const defaultDeps: ComplianceDeps = {
     };
   },
   agents: getAgentInventory,
+  directory: async () => (await getDiscoveryDevices()).items,
   counts: getExtensionStateCounts,
   decisions: async () => {
     const [extensions, agents] = await Promise.all([
@@ -199,8 +214,8 @@ const TAB_IDS: Record<Verdict, string> = {
   approved: 'approved',
 };
 
-const shortDevice = (key: string): string =>
-  key.length > 12 ? `Device ${key.slice(0, 8)}` : key;
+/** Inline names per cell before "N more". */
+const NAMES_INLINE = 3;
 
 /** The policy an agent type gets when only its state changes. */
 export function agentUpdate(
@@ -227,6 +242,11 @@ export class ComplianceView extends LitElement {
   @state() private tab: Verdict = 'needs_decision';
   @state() private filters: ItemFilters = {};
   @state() private sort: ItemSort = 'devices';
+  @state() private directory = indexDirectory([]);
+  /** Agents on any row loaded so far, so filtering keeps the other options. */
+  private seenAgents = new Set<string>();
+  /** Cells whose "N more" list is open, keyed `${item}:${devices|people}`. */
+  @state() private namesOpen = new Set<string>();
   @state() private slices: Record<string, ExtensionSlice> = {};
   @state() private listLoading = false;
   @state() private agents: AgentInventory | null = null;
@@ -235,7 +255,9 @@ export class ComplianceView extends LitElement {
   @state() private enforcement: DeliverySummary | null = null;
   @state() private fleet: FleetCoverage | null = null;
   /** Parts of the page whose request failed, so absence is not implied. */
-  @state() private failed: Array<'agents' | 'decisions' | 'list'> = [];
+  @state() private failed: Array<
+    'agents' | 'decisions' | 'list' | 'directory'
+  > = [];
   @state() private selected = new Set<string>();
   @state() private expanded: string | null = null;
   @state() private devices: Record<string, InstalledExtension[] | 'loading'> =
@@ -352,8 +374,55 @@ export class ComplianceView extends LitElement {
           font-weight: 500;
           color: var(--console-link-color);
         }
-        .toggle:focus-visible {
+        .toggle:focus-visible,
+        .sort:focus-visible,
+        .more-names:focus-visible {
           outline: var(--sl-focus-ring);
+        }
+        .name-cell {
+          min-width: 16rem;
+        }
+        .item-link {
+          font-weight: 500;
+          color: var(--console-link-color);
+          text-decoration: none;
+        }
+        .item-link:hover,
+        .names a:hover {
+          text-decoration: underline;
+        }
+        .sort {
+          all: unset;
+          cursor: pointer;
+          font: inherit;
+          color: inherit;
+          white-space: nowrap;
+        }
+        .names {
+          list-style: none;
+          margin: 0;
+          padding: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+          min-width: 9rem;
+        }
+        .names a {
+          display: inline-block;
+          max-width: 13rem;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          vertical-align: bottom;
+          color: var(--console-link-color);
+          text-decoration: none;
+        }
+        .more-names {
+          all: unset;
+          cursor: pointer;
+          color: var(--console-meta-color);
+          font-size: var(--sl-font-size-small);
+          text-decoration: underline dotted;
         }
         .toggle .caret {
           display: inline-block;
@@ -449,8 +518,8 @@ export class ComplianceView extends LitElement {
       this.canView = access.view;
       this.canManage = access.manage;
       if (access.view) {
-        const failed: Array<'agents' | 'decisions'> = [];
-        const [counts, agents, decisions, enforcement, fleet] =
+        const failed: Array<'agents' | 'decisions' | 'directory'> = [];
+        const [counts, agents, decisions, enforcement, fleet, directory] =
           await Promise.all([
             this.deps.counts(),
             this.deps.agents().catch(() => {
@@ -465,7 +534,12 @@ export class ComplianceView extends LitElement {
             team
               ? this.deps.fleetSummary().catch(() => null)
               : Promise.resolve(null),
+            this.deps.directory().catch(() => {
+              failed.push('directory');
+              return [];
+            }),
           ]);
+        this.directory = indexDirectory(directory);
         this.counts = counts;
         this.agents = agents;
         this.decisions = decisions;
@@ -505,7 +579,7 @@ export class ComplianceView extends LitElement {
         states.map((s) => this.deps.extensions(s, filters))
       );
       if (token !== this.listToken) return;
-      this.slices = Object.fromEntries(states.map((s, i) => [s, pages[i]]));
+      this.setSlices(Object.fromEntries(states.map((s, i) => [s, pages[i]])));
     } catch {
       if (token === this.listToken) this.failed = [...this.failed, 'list'];
     } finally {
@@ -534,7 +608,7 @@ export class ComplianceView extends LitElement {
             };
           })
       );
-      if (token === this.listToken) this.slices = next;
+      if (token === this.listToken) this.setSlices(next);
     } catch (error) {
       showToast(
         error instanceof Error ? error.message : 'More rows could not load.',
@@ -543,6 +617,12 @@ export class ComplianceView extends LitElement {
     } finally {
       if (token === this.listToken) this.listLoading = false;
     }
+  }
+
+  private setSlices(next: Record<string, ExtensionSlice>): void {
+    for (const slice of Object.values(next))
+      for (const row of slice.items) this.seenAgents.add(row.agent_kind);
+    this.slices = next;
   }
 
   private serverFilters(): Pick<
@@ -928,12 +1008,11 @@ export class ComplianceView extends LitElement {
   }
 
   private renderToolbar(items: ComplianceItem[]) {
-    const agentKinds = [
-      ...new Set([
-        ...(this.agents?.items ?? []).map((a) => a.agent_kind),
-        ...(this.filters.agent ? [this.filters.agent] : []),
-      ]),
-    ].sort();
+    const agents = agentOptions(
+      [...[...this.seenAgents].map((agentKind) => ({ agentKind })), ...items],
+      (this.agents?.items ?? []).map((a) => a.agent_kind),
+      this.filters.agent
+    );
     const select = (
       key: keyof ItemFilters,
       label: string,
@@ -972,11 +1051,7 @@ export class ComplianceView extends LitElement {
           `${extensionKindLabel(k)}s`,
         ]) as [string, string][]),
       ])}
-      ${select(
-        'agent',
-        'All agents',
-        agentKinds.map((k) => [k, agentLabel(k)])
-      )}
+      ${select('agent', 'All agents', agents)}
       <sl-select
         size="small"
         aria-label="Sort"
@@ -1096,9 +1171,7 @@ export class ComplianceView extends LitElement {
             ${agent.devices.map(
               (d) =>
                 html`<tr data-device=${d.device}>
-                  <td class="cell" title=${d.device}>
-                    ${shortDevice(d.device)}
-                  </td>
+                  <td class="cell">${this.renderDeviceCell(d.device)}</td>
                   <td class="cell">${d.version ?? 'Not reported'}</td>
                   <td class="cell">
                     ${itemReasonLabel(d.reason)}${
@@ -1162,6 +1235,7 @@ export class ComplianceView extends LitElement {
       <thead>
         <tr>
           <th scope="col">Device</th>
+          <th scope="col" class="hide-narrow">Owner</th>
           <th scope="col">Version</th>
           <th scope="col">Status</th>
           <th scope="col" class="hide-narrow">Scope</th>
@@ -1172,8 +1246,9 @@ export class ComplianceView extends LitElement {
         ${rows.map(
           (d) =>
             html`<tr>
-              <td class="cell" title=${d.fingerprint}>
-                ${shortDevice(d.fingerprint)}
+              <td class="cell">${this.renderDeviceCell(d.fingerprint)}</td>
+              <td class="cell hide-narrow">
+                ${this.renderOwners(d.fingerprint)}
               </td>
               <td class="cell">${d.version ?? 'Not reported'}</td>
               <td class="cell">
@@ -1187,6 +1262,31 @@ export class ComplianceView extends LitElement {
         )}
       </tbody>
     </table>`;
+  }
+
+  /** A device by name, linked to its page; runner-only keys stay short. */
+  private renderDeviceCell(key: string) {
+    const device = this.directory.devices.get(key);
+    if (!device && !/^[0-9a-f]{64}$/.test(key))
+      return html`<span title=${key}>Runner ${key.slice(0, 8)}</span>`;
+    const named =
+      device ?? this.namedDevices({ deviceRefs: [key] } as ComplianceItem)[0];
+    return html`<a href=${deviceHref(key)}>${deviceName(named)}</a>${
+        device && deviceContext(device)
+          ? html`<span class="sub">${deviceContext(device)}</span>`
+          : nothing
+      }`;
+  }
+
+  private renderOwners(key: string) {
+    const people = this.directory.devices.get(key)?.people ?? [];
+    if (!people.length) return html`<span class="meta">Unknown</span>`;
+    return people.map(
+      (p, i) =>
+        html`${i ? ', ' : ''}<a href=${personHref(p.id)} title=${p.email ?? ''}
+            >${p.name}</a
+          >`
+    );
   }
 
   private showMore(total: number): void {
@@ -1271,26 +1371,11 @@ export class ComplianceView extends LitElement {
                               </th>`
                             : nothing
                         }
-                        <th scope="col">Name</th>
+                        ${this.sortHeader('name', 'Name')}
+                        ${this.sortHeader('agent', 'Agent')}
                         <th scope="col">Why it is here</th>
-                        <th
-                          scope="col"
-                          class="num"
-                          aria-sort=${
-                            this.sort === 'devices' ? 'descending' : 'none'
-                          }
-                        >
-                          Devices
-                        </th>
-                        <th
-                          scope="col"
-                          class="num hide-narrow"
-                          aria-sort=${
-                            this.sort === 'people' ? 'descending' : 'none'
-                          }
-                        >
-                          People
-                        </th>
+                        ${this.sortHeader('devices', 'Devices')}
+                        ${this.sortHeader('people', 'People', 'hide-narrow')}
                         <th scope="col" class="hide-narrow">Versions</th>
                         <th scope="col" class="hide-narrow">First seen</th>
                         <th scope="col">
@@ -1325,10 +1410,155 @@ export class ComplianceView extends LitElement {
     </section>`;
   }
 
+  private sortHeader(key: ItemSort, label: string, extra = '') {
+    const active = this.sort === key;
+    const ascending = key === 'name' || key === 'agent';
+    return html`<th
+      scope="col"
+      class=${extra}
+      aria-sort=${active ? (ascending ? 'ascending' : 'descending') : 'none'}
+    >
+      <button
+        class="sort"
+        type="button"
+        data-sort=${key}
+        @click=${() => (this.sort = key)}
+      >
+        ${label}<span aria-hidden="true"
+          >${active ? (ascending ? ' ↑' : ' ↓') : ''}</span
+        >
+      </button>
+    </th>`;
+  }
+
+  /** Devices of an item: named and linked, three inline, the rest on demand. */
+  private namedDevices(item: ComplianceItem): DiscoveryDevice[] {
+    return item.deviceRefs.map(
+      (fp) =>
+        this.directory.devices.get(fp) ?? {
+          fingerprint: fp,
+          name: null,
+          name_source: null,
+          label: null,
+          hostname: null,
+          os: null,
+          os_version: null,
+          os_user: null,
+          hardware_model: null,
+          serial_number: null,
+          cli_version: null,
+          reported_at: null,
+          people: [],
+          agents: [],
+          extension_count: 0,
+          first_seen_at: null,
+          last_seen_at: null,
+          runner_ids: [],
+        }
+    );
+  }
+
+  private namedPeople(item: ComplianceItem): DevicePerson[] {
+    const ids = item.personIds.length
+      ? item.personIds
+      : this.namedDevices(item).flatMap((d) => d.people.map((p) => p.id));
+    const seen = new Set<string>();
+    const out: DevicePerson[] = [];
+    for (const id of ids) {
+      const person = this.directory.people.get(id);
+      if (person && !seen.has(id)) {
+        seen.add(id);
+        out.push(person);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Names in a cell: three inline, then "N more". The first click opens the
+   * rest of the names the row carries; past that sample (or with no names
+   * at all), "N more" opens the row's device list, which has every device.
+   */
+  private renderNames<T>(
+    item: ComplianceItem,
+    cell: 'devices' | 'people',
+    entries: T[],
+    total: number,
+    render: (entry: T) => unknown
+  ) {
+    const count = Math.max(total, entries.length);
+    if (count === 0) return html`<span class="meta">None</span>`;
+    const key = `${item.key}:${cell}`;
+    const shown = this.namesOpen.has(key)
+      ? entries
+      : entries.slice(0, NAMES_INLINE);
+    const hiddenNamed = entries.length - shown.length;
+    const rest = count - shown.length;
+    const noun =
+      cell === 'devices'
+        ? rest === 1
+          ? 'device'
+          : 'devices'
+        : rest === 1
+          ? 'person'
+          : 'people';
+    const more =
+      rest <= 0
+        ? nothing
+        : html`<li>
+            <button
+              class="more-names"
+              type="button"
+              data-more=${hiddenNamed > 0 ? 'names' : 'devices'}
+              aria-label=${`${rest} more ${noun} for ${item.name}`}
+              @click=${() => {
+                if (hiddenNamed > 0) {
+                  this.namesOpen = new Set(this.namesOpen).add(key);
+                } else if (this.expanded !== item.key) void this.toggle(item);
+              }}
+            >
+              ${shown.length ? `${rest} more` : `${rest} ${noun}`}
+            </button>
+          </li>`;
+    return html`<ul class="names" data-names=${cell}>
+      ${shown.map((entry) => html`<li>${render(entry)}</li>`)}${more}
+    </ul>`;
+  }
+
+  private renderDeviceNames(item: ComplianceItem) {
+    return this.renderNames(
+      item,
+      'devices',
+      this.namedDevices(item),
+      item.devices,
+      (d) =>
+        html`<a
+          href=${deviceHref(d.fingerprint)}
+          title=${[deviceName(d), deviceContext(d)].filter(Boolean).join(' · ')}
+          >${deviceName(d)}</a
+        >`
+    );
+  }
+
+  private renderPeopleNames(item: ComplianceItem) {
+    return this.renderNames(
+      item,
+      'people',
+      this.namedPeople(item),
+      item.people ?? 0,
+      (p) =>
+        html`<a
+          href=${personHref(p.id)}
+          title=${[p.name, p.email].filter(Boolean).join(' · ')}
+          >${p.name}</a
+        >`
+    );
+  }
+
   private renderRow(item: ComplianceItem) {
     const open = this.expanded === item.key;
     const drillId = `drill-${item.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-    const cols = this.canManage ? 8 : 7;
+    const cols = this.canManage ? 9 : 8;
     const versions = item.versions.slice(0, 3).join(', ');
     return html`<tr
         data-item=${item.key}
@@ -1351,19 +1581,36 @@ export class ComplianceView extends LitElement {
               </td>`
             : nothing
         }
-        <td>
+        <td class="name-cell">
           <button
             class="toggle"
             type="button"
             aria-expanded=${open ? 'true' : 'false'}
             aria-controls=${drillId}
+            aria-label=${`${open ? 'Hide' : 'Show'} devices for ${item.name}`}
             @click=${() => this.toggle(item)}
           >
-            <span class="caret" aria-hidden="true">${open ? '▾' : '▸'}</span
-            >${item.name}
+            <span class="caret" aria-hidden="true">${open ? '▾' : '▸'}</span>
           </button>
-          <span class="sub">${item.context}</span>
+          ${
+            item.extension
+              ? html`<a
+                  class="item-link"
+                  href=${extensionHref({
+                    agent_kind: item.agentKind,
+                    extension_kind: item.kind as ExtensionKey['extension_kind'],
+                    extension_id: (item.extension as ExtensionAggregate)
+                      .extension_id,
+                  })}
+                  >${item.name}</a
+                >`
+              : html`<span class="item-name">${item.name}</span>`
+          }
+          <span class="sub"
+            >${item.type === 'agent' ? 'Agent type' : extensionKindLabel(item.kind)}</span
+          >
         </td>
+        <td class="nowrap" data-col="agent">${agentLabel(item.agentKind)}</td>
         <td>
           <sl-badge
             class="chip"
@@ -1387,8 +1634,10 @@ export class ComplianceView extends LitElement {
               : nothing
           }
         </td>
-        <td class="num">${item.devices}</td>
-        <td class="num hide-narrow">${item.people || '—'}</td>
+        <td data-col="devices">${this.renderDeviceNames(item)}</td>
+        <td class="hide-narrow" data-col="people">
+          ${this.renderPeopleNames(item)}
+        </td>
         <td class="hide-narrow" title=${item.versions.join(', ')}>
           ${versions || html`<span class="meta">Not reported</span>`}${
             item.versions.length > 3

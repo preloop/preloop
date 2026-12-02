@@ -456,6 +456,15 @@ class ExtensionAggregate(BaseModel):
         default=0,
         description="Distinct people whose credentials reported this extension",
     )
+    device_refs: list[str] = Field(
+        default_factory=list,
+        description="Up to 20 device fingerprints carrying it, to name inline.",
+    )
+    person_ids: list[UUID] = Field(
+        default_factory=list,
+        description="Up to 20 users whose reports include it.",
+    )
+    last_seen_at: datetime | None = None
 
 
 class ExtensionCoverage(BaseModel):
