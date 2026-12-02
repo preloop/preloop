@@ -896,3 +896,23 @@ def test_update_refuses_introspection_without_a_forwarded_token(
     assert "introspection requires bearer or oauth" in response.text
     db_session.refresh(server)
     assert server.auth_type == "bearer"
+
+
+def test_crud_update_refuses_stranding_introspection(db_session, test_user):
+    """Writers that bypass the endpoint (the policy loader) get the same check.
+
+    It runs on the row read under the update lock, so a concurrent edit of
+    auth_type cannot slip between a check and the write.
+    """
+    from preloop.models.crud import crud_mcp_server
+    from preloop.models.crud.mcp_server import MCPServerAuthConfigError
+
+    server = _introspected_server(db_session, test_user)
+
+    with pytest.raises(MCPServerAuthConfigError):
+        crud_mcp_server.update(db_session, db_obj=server, obj_in={"auth_type": "none"})
+
+    db_session.rollback()
+    db_session.refresh(server)
+    assert server.auth_type == "bearer"
+    assert server.auth_config["introspection"] == _INTROSPECTION

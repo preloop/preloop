@@ -143,10 +143,12 @@ For a configured server, simulation requires a sample and applies the same pure 
 The firewall uses the server selected by the same prefix and first-wins routing
 as tool dispatch. It copies that server configuration before introspection and
 keeps it for policy matching, synchronous approval and forwarding, so editing a
-token, prefix or collision owner during an approval cannot switch the approved
-call to a different upstream credential. It checks the copied token again after
-approval and client-connection waits, honoring expiry and the configured cache
-TTL. An asynchronous approval replay resolves a fresh snapshot and applies the
+prefix or collision owner during an approval cannot route the approved call to
+a different server or upstream tool. An access-rule approval forwards the
+copied token and checks it again after approval and client-connection waits,
+honoring expiry and the configured cache TTL. The retry after an upstream scope
+refusal is different: it uses the token stored on the same server when the
+decision is recorded, and introspects it afresh (see below). An asynchronous approval replay resolves a fresh snapshot and applies the
 grant gate even though its access-rule approval has already been granted.
 
 ## Approval after an upstream scope refusal

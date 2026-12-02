@@ -46,9 +46,9 @@ from preloop.models.schemas.mcp_server import (
     MCPServerCreate,
     MCPServerResponse,
     MCPServerUpdate,
-    introspection_auth_error,
     merge_auth_config,
 )
+from preloop.models.crud.mcp_server import MCPServerAuthConfigError
 from preloop.models.schemas.mcp_tool import MCPToolResponse
 from preloop.services.mcp_catalog import (
     CatalogServer,
@@ -869,20 +869,6 @@ async def update_mcp_server(
 
     # Update fields
     update_data = server_update.model_dump(exclude_unset=True)
-    # Omitted fields keep their stored values, so check the server as it will
-    # be: a token-only edit must not need auth_type, and an auth_type change
-    # must not strand stored introspection.
-    invalid = introspection_auth_error(
-        update_data.get("auth_type", server.auth_type),
-        merge_auth_config(update_data["auth_config"], server.auth_config)
-        if "auth_config" in update_data
-        else server.auth_config,
-    )
-    if invalid:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=invalid
-        )
-
     try:
         old_snapshot = {
             "id": str(server.id),
@@ -895,7 +881,16 @@ async def update_mcp_server(
             exposed_tool_name(server.tool_prefix, tool.name) for tool in server.tools
         ]
 
-        server = crud_mcp_server.update(db, db_obj=server, obj_in=update_data)
+        try:
+            server = crud_mcp_server.update(db, db_obj=server, obj_in=update_data)
+        except MCPServerAuthConfigError as invalid:
+            # Checked on the merged, locked row: a token-only edit needs no
+            # auth_type, and an auth_type change cannot strand introspection.
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(invalid),
+            ) from None
         await _evict_mcp_client(server_id)
 
         log_config_change(
@@ -927,6 +922,8 @@ async def update_mcp_server(
 
         return _server_response(db, server)
 
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         logger.error(f"Error updating MCP server {server_id}: {type(e).__name__}")

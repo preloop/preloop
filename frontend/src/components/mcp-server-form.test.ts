@@ -419,6 +419,58 @@ describe('MCPServerForm', () => {
     expect(config.scope).to.equal('read write');
   });
 
+  it('keeps grant introspection and scope approval when a bearer server is saved', async () => {
+    const authConfig = {
+      token: '***REDACTED***',
+      on_insufficient_scope: 'request_approval',
+      approval_workflow: '00000000-0000-4000-8000-000000000001',
+      introspection: {
+        endpoint: 'https://auth.example.com/oauth2/introspect',
+        client_id: 'gateway-example',
+        client_secret: '***REDACTED***',
+      },
+    };
+    const server = {
+      id: 'synthetic-bearer',
+      name: 'Synthetic bearer',
+      url: 'https://resource.example.com/mcp',
+      auth_type: 'bearer',
+      auth_config: authConfig,
+    };
+    const el = await createForm(server);
+    const update = sinon.stub().resolves(server);
+    (el as any)._api = { ...(el as any)._api, updateMCPServer: update };
+
+    (el as any).serverName = 'Renamed bearer';
+    await el.handleSave();
+    expect(update.firstCall.args[1].auth_config).to.deep.equal(authConfig);
+
+    (el as any).bearerToken = 'synthetic-new-token';
+    await el.handleSave();
+    expect(update.secondCall.args[1].auth_config).to.deep.equal({
+      ...authConfig,
+      token: 'synthetic-new-token',
+    });
+  });
+
+  it("does not carry another auth type's settings into a new bearer config", async () => {
+    const server = {
+      id: 'synthetic-oauth',
+      name: 'Synthetic OAuth',
+      url: 'https://resource.example.com/mcp',
+      auth_type: 'oauth',
+      auth_config: { client_id: 'synthetic-client' },
+    };
+    const el = await createForm(server);
+    Object.assign(el, { authType: 'bearer', bearerToken: 'synthetic-token' });
+    const update = sinon.stub().resolves(server);
+    (el as any)._api = { ...(el as any)._api, updateMCPServer: update };
+    await el.handleSave();
+    expect(update.firstCall.args[1].auth_config).to.deep.equal({
+      token: 'synthetic-token',
+    });
+  });
+
   it('saves an edited OAuth client configuration before opening consent', async () => {
     const server = {
       id: 'synthetic-oauth',
