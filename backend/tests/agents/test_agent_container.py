@@ -1,6 +1,7 @@
 """Tests for ContainerAgentExecutor."""
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 from uuid import uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from unittest.mock import MagicMock, AsyncMock, patch, PropertyMock
@@ -978,6 +979,72 @@ class TestKubernetesArtifactWrapper:
         ) as tf:
             member = tf.extractfile("evidence/findings.json")
             assert member is not None and member.read() == b'[{"id": "X"}]'
+
+    @pytest.mark.parametrize("transport", ["kubernetes", "legacy", "docker"])
+    def test_consumed_launch_payloads_do_not_inflate_tool_output(
+        self, tmp_path: Path, transport: str
+    ) -> None:
+        """A child command sees runtime variables without the decoded buffers."""
+        import os
+        import subprocess
+
+        from preloop.agents.container import (
+            K8S_ARTIFACT_WRAPPER_SCRIPT,
+            K8S_INNER_SCRIPT_ENV,
+            K8S_INNER_SCRIPT_ENV_PREFIX,
+        )
+        from preloop.utils.execve_limits import (
+            CHUNK_BYTES,
+            LAUNCH_PAYLOAD_DIR,
+            build_prompt_materialization_shell,
+            chunked_env,
+            prompt_transport_env,
+        )
+
+        prompt = "Review the example change.\n" * 250
+        script = "\n".join(
+            [
+                "set -e",
+                build_prompt_materialization_shell(prompt),
+                "env | grep '^PRELOOP_' | wc -c",
+                "# " + "x" * (50_000 if transport == "legacy" else CHUNK_BYTES),
+            ]
+        ).replace(LAUNCH_PAYLOAD_DIR, str(tmp_path))
+        loader = K8S_ARTIFACT_WRAPPER_SCRIPT
+        expected_env = "PRELOOP_DISABLE_TELEMETRY=true\n"
+        if transport == "legacy":
+            script_env = {K8S_INNER_SCRIPT_ENV: script}
+        elif transport == "docker":
+            wrapped = ContainerAgentExecutor._chunk_docker_script_args(["-c", script])
+            assert wrapped is not None
+            (_, loader), script_env = wrapped
+            expected_env += (
+                f"PRELOOP_DOCKER_SCRIPT_PATH={tmp_path}/docker-agent-script.sh\n"
+            )
+        else:
+            script_env = chunked_env(K8S_INNER_SCRIPT_ENV_PREFIX, script)
+
+        proc = subprocess.run(
+            [
+                "bash",
+                "-c",
+                loader.replace(LAUNCH_PAYLOAD_DIR, str(tmp_path)).replace(
+                    "/workspace", str(tmp_path / "workspace")
+                ),
+            ],
+            env={
+                "PATH": os.defpath,
+                "PRELOOP_DISABLE_TELEMETRY": "true",
+                **prompt_transport_env(prompt),
+                **script_env,
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert (tmp_path / "prompt.txt").read_text() == prompt
+        assert int(proc.stdout.splitlines()[0]) == len(expected_env.encode())
 
     def test_wrapper_script_emits_absent_markers(self, tmp_path):
         import shutil
