@@ -155,11 +155,6 @@ nav:
       - Copilot CLI: guide/copilot-cli.md
       - Copilot cloud agent: guide/copilot-cloud-agent.md
       - VS Code Copilot Chat: guide/clients/vscode-copilot.md
-      - Chat connections (Slack, Mattermost, Discord): chat-connections.md
-      - OpenClaw: guide/integrations/openclaw.md
-      - OpenClaw policy examples: guide/examples/policies/openclaw/README.md
-      - trigger.dev: guide/integrations/trigger-dev.md
-      - Agent Control runtime adapters: guide/integrations/agent-control-runtime-adapters.md
       - herdr terminal workspaces: guide/herdr.md
       - Browser agents: guide/browser-agents.md
       - Cursor, Claude Desktop and other MCP clients: guide/clients/other-mcp-clients.md
@@ -183,7 +178,6 @@ nav:
       - Per-tool justification: guide/approvals/justification.md
       - Conditional approval (CEL): guide/approvals/cel-expressions.md
       - Multi-channel notifications: guide/approvals/notifications.md
-      - "Slack: approvals and chat": guide/approvals/slack.md
       - Teams in approval workflows: guide/approvals/teams.md
       - Built-in tools: guide/tools/builtin.md
       - External MCP tools: guide/tools/external-mcp.md
@@ -280,7 +274,10 @@ nav:
       - Trigger from CI: guide/flows/ci-trigger.md
       - GitHub Actions: guide/flows/github-actions.md
       - Restricted CI setup: guide/flows/restricted-ci.md
-      - Trackers:
+
+  - Integrations:
+      - Overview: guide/integrations/index.md
+      - Trackers and code hosts:
           - GitLab self-hosted: guide/gitlab-self-hosted.md
           - Bitbucket Cloud: guide/bitbucket-tracker.md
           - Bitbucket Data Center: guide/bitbucket-data-center.md
@@ -291,6 +288,14 @@ nav:
           - Forge reconciliation: guide/forge-reconciliation.md
           - Bitbucket and Jira quickstart: guide/bitbucket-jira-quickstart.md
           - Jira repository binding: guide/flows/jira-repository-binding.md
+      - Chat and notifications:
+          - Chat connections (Slack, Mattermost, Discord): chat-connections.md
+          - "Slack: approvals and chat": guide/approvals/slack.md
+      - Agent runtimes:
+          - OpenClaw: guide/integrations/openclaw.md
+          - OpenClaw policy examples: guide/examples/policies/openclaw/README.md
+          - trigger.dev: guide/integrations/trigger-dev.md
+          - Agent Control runtime adapters: guide/integrations/agent-control-runtime-adapters.md
 
   - Runners:
       - Your machine as a runner: guide/runners/your-machine.md
