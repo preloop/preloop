@@ -383,7 +383,7 @@ func (p preparedDiscoveryReport) disclosure() disclosure {
 	if summary.Extensions == 1 {
 		extensions = "extension"
 	}
-	short := fmt.Sprintf("Also sends an inventory of the %s and %d %s found on this machine (%s) for review in the console. Skip: --no-report-extensions", agentCountLabel(summary.Agents), summary.Extensions, extensions, text)
+	short := fmt.Sprintf("Also sends an inventory of this device (name, OS user, OS version, hardware model and serial number), the %s and %d %s found on it (%s) for review in the console. Skip: --no-report-extensions", agentCountLabel(summary.Agents), summary.Extensions, extensions, text)
 	return disclosure{ID: disclosureExtensionReport, Short: short, DocsURL: discoveryReportDocsURL}
 }
 
@@ -398,8 +398,9 @@ func extensionReportFullText() string {
 		"  - for Claude Code: recognized organization settings keys, blocked capabilities and policy-excluded hooks and MCP servers;",
 		"  - per installed plugin, skill, hook and command: its name, version, scope, whether it is enabled, a content hash, and its description, author, and for hooks the matcher and the name of the program each one runs;",
 		"  - for supported standalone MCP servers: their names, hashes, transport and safe details such as the host of a remote URL;",
+		"  - this device's name, the signed-in OS user, the OS version, the hardware model and the serial number, where they can be read without elevated rights;",
 		"  - the CLI version and the operating system family.",
-		"  Inventory metadata excludes user names, workstation host names, paths in clear, full MCP server URLs and arguments, hook arguments, environment values and credential files.",
+		"  Inventory metadata excludes paths in clear, full MCP server URLs and arguments, hook arguments, environment values and credential files.",
 	}
 	if disabled, reason := extensionContentDisabled(); disabled {
 		lines = append(lines, "  Extension text is not uploaded from this machine ("+reason+").")

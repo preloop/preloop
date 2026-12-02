@@ -535,6 +535,14 @@ export class LitApp extends LitElement {
           { path: 'settings/webhooks', component: 'webhooks-view' },
           { path: 'settings/compliance', component: 'compliance-view' },
           {
+            path: 'settings/compliance/extensions/:agentKind/:extensionKind/:extensionId',
+            component: 'extension-detail-view',
+          },
+          {
+            path: 'settings/compliance/devices/:fingerprint',
+            component: 'compliance-device-view',
+          },
+          {
             path: 'settings/api-keys/:keyId',
             component: 'api-key-view',
           },

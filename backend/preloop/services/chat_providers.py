@@ -55,6 +55,7 @@ class ChatProviderConfig:
     teams_app_tenant_id: str = ""
     slack_refresh_token: str = ""
     slack_token_expires_at: float = 0.0
+    slack_installed_at: float = 0.0
 
 
 @dataclass(frozen=True)

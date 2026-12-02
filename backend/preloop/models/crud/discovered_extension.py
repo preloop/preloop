@@ -26,6 +26,8 @@ from .extension_approval import (
 )
 
 CONTENT_HASH_BUCKETS = 20
+#: Devices and people named per extension; the rest load on demand.
+SAMPLE_LIMIT = 20
 
 
 class CRUDDiscoveredExtension:
@@ -346,8 +348,12 @@ class CRUDDiscoveredExtension:
         extension_kind: str | None = None,
         extension_id: str | None = None,
         capability: str | None = None,
+        person_id: UUID | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Return presence, raw approvals and content-pinned effective state.
+
+        ``person_id`` keeps rows whose latest report came from that user's
+        sign-in or one of their API keys.
 
         Name approval does not imply version compliance; callers evaluating a
         constraint can read version_constraint alongside observed version.
@@ -369,6 +375,19 @@ class CRUDDiscoveredExtension:
                 filters.append(column == value)
         if capability is not None:
             filters.append(model.capabilities.contains([capability]))
+        if person_id is not None:
+            sources = select(models.ApiKey.id).where(models.ApiKey.user_id == person_id)
+            filters.append(
+                model.last_observation_id.in_(
+                    select(models.DiscoveryObservation.id).where(
+                        models.DiscoveryObservation.account_id == account_id,
+                        or_(
+                            models.DiscoveryObservation.source_ref == person_id,
+                            models.DiscoveryObservation.source_ref.in_(sources),
+                        ),
+                    )
+                )
+            )
         if q and q.strip():
             term = q.strip()
             matches = or_(
@@ -429,6 +448,9 @@ class CRUDDiscoveredExtension:
                     latest_details.c.display_name,
                     func.min(model.first_seen_at),
                     func.count(func.distinct(reporter)),
+                    func.array_agg(func.distinct(model.workstation_fingerprint)),
+                    func.array_agg(func.distinct(reporter)),
+                    func.max(model.last_seen_at),
                 )
                 .outerjoin(approval, approval_join())
                 .outerjoin(observation, observation.id == model.last_observation_id)
@@ -474,6 +496,13 @@ class CRUDDiscoveredExtension:
                         capabilities=extension_capabilities(r[1], r[10]),
                         first_seen_at=r[12],
                         people_count=r[13],
+                        # Samples for naming who and where inline; the
+                        # counts above stay exact.
+                        device_refs=sorted(r[14])[:SAMPLE_LIMIT],
+                        person_ids=sorted((p for p in r[15] if p is not None), key=str)[
+                            :SAMPLE_LIMIT
+                        ],
+                        last_seen_at=r[16],
                         agent_kind=r[0],
                         extension_kind=r[1],
                         extension_id=r[2],

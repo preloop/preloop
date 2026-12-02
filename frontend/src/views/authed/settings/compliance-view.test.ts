@@ -195,6 +195,48 @@ const AGG = (
   ...extra,
 });
 
+const PERSON = (n: number) => ({
+  id: `00000000-0000-4000-8000-00000000000${n}`,
+  name: `Person ${n}`,
+  email: `person${n}@example.com`,
+});
+const DEVICE = (fp: string, extra: Record<string, unknown> = {}) => ({
+  fingerprint: fp,
+  name: null,
+  name_source: null,
+  label: null,
+  hostname: null,
+  os: 'darwin',
+  os_version: '15.1',
+  os_user: null,
+  hardware_model: null,
+  serial_number: null,
+  cli_version: null,
+  reported_at: null,
+  people: [PERSON(1)],
+  agents: [],
+  extension_count: 1,
+  first_seen_at: null,
+  last_seen_at: null,
+  runner_ids: [],
+  ...extra,
+});
+const FPS = ['1', '2', '3', '4', '5'].map((c) => c.repeat(64));
+const DIRECTORY = [
+  DEVICE(FPS[0], {
+    name: 'laptop-1.example.com',
+    name_source: 'reported_hostname',
+  }),
+  DEVICE(FPS[1], {
+    name: 'Design laptop',
+    name_source: 'label',
+    people: [PERSON(2)],
+  }),
+  DEVICE(FPS[2], { name: 'build-host.example.com' }),
+  DEVICE(FPS[3], { name: 'laptop-4.example.com' }),
+  DEVICE(FPS[4]),
+];
+
 const AGENT = (
   kind: string,
   verdict: string,
@@ -358,6 +400,7 @@ describe('Compliance view', () => {
           counts: { needs_decision: 1, approved: 1, not_allowed: 0 },
           versions_visible: true,
         }) as never,
+      directory: async () => ({ items: DIRECTORY, versions_visible: true }),
       counts: async () => ({
         approved: 10,
         unapproved: 1,
@@ -727,5 +770,175 @@ describe('Compliance view', () => {
     expect(await blobs[0].text()).to.contain(
       '# Partial: 2 rows; a page failed'
     );
+  });
+
+  it('says when the device list was capped', async () => {
+    // protects=accounts with more devices than the list carries;
+    // fails_when=names silently fall back to short ids; no_claim=the cap.
+    const el = await render(
+      deps({
+        directory: async () => ({
+          items: DIRECTORY,
+          versions_visible: true,
+          truncated: true,
+        }),
+      })
+    );
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="directory-truncated"]')
+    ).to.not.equal(null);
+  });
+
+  it('shows runner-only devices unlinked and says when names failed to load', async () => {
+    // protects=links only to device pages that exist; fails_when=a runner id
+    // is linked as a fingerprint, or a failed directory looks like unnamed
+    // devices; no_claim=runner page links.
+    const runnerId = '0f6c1c2e-1111-4222-8333-944455556666';
+    const extensions = async (state: string) => ({
+      items:
+        state === 'unknown'
+          ? [AGG('runner-skill', 'unknown', 1, { device_refs: [runnerId] })]
+          : [],
+      next_cursor: null,
+    });
+    const el = await render(
+      deps({
+        extensions,
+        agents: async () =>
+          ({ items: [], counts: {}, versions_visible: true }) as never,
+        directory: async () => {
+          throw new Error('down');
+        },
+      })
+    );
+    const cell = el.shadowRoot!.querySelector('[data-col="devices"]')!;
+    expect(cell.querySelector('a')).to.equal(null);
+    expect(cell.textContent).to.contain('Runner 0f6c1c2e');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="directory-error"]')
+    ).to.not.equal(null);
+  });
+
+  it('names devices and people with links, three inline, the rest behind "N more"', async () => {
+    // protects=the owner's "devices and people are only a number";
+    // fails_when=a cell shows a bare count or a hash prefix where a name is
+    // known, or "N more" does not reveal the rest; no_claim=visual layout.
+    const extensions = async (state: string) => ({
+      items:
+        state === 'unknown'
+          ? [
+              AGG('shared-skill', 'unknown', 7, {
+                device_refs: FPS,
+                person_ids: [PERSON(1).id, PERSON(2).id],
+              }),
+            ]
+          : [],
+      next_cursor: null,
+    });
+    const el = await render(
+      deps({
+        extensions,
+        agents: async () =>
+          ({ items: [], counts: {}, versions_visible: true }) as never,
+      })
+    );
+    const cell = el.shadowRoot!.querySelector('[data-col="devices"]')!;
+    const names = () =>
+      [...cell.querySelectorAll('a')].map((a) => a.textContent!.trim());
+    expect(names()).to.deep.equal([
+      'laptop-1.example.com',
+      'Design laptop',
+      'build-host.example.com',
+    ]);
+    expect(cell.querySelector('a')!.getAttribute('href')).to.equal(
+      `/console/settings/compliance/devices/${FPS[0]}`
+    );
+    expect(cell.textContent).not.to.match(/Device [0-9a-f]{8}/);
+    const more = cell.querySelector<HTMLButtonElement>('.more-names')!;
+    expect(more.textContent!.trim()).to.equal('4 more');
+    more.click();
+    await el.updateComplete;
+    expect(names()).to.have.length(5);
+    // The unnamed device reads as its owner's, not as a hash.
+    expect(names()[4]).to.equal("Person 1's macOS device");
+    const rest = cell.querySelector<HTMLButtonElement>('.more-names')!;
+    expect(rest.dataset.more).to.equal('devices');
+    const people = el.shadowRoot!.querySelector('[data-col="people"]')!;
+    expect(
+      [...people.querySelectorAll('a')].map((a) => a.getAttribute('href'))
+    ).to.deep.equal([
+      `/console/settings/users/${PERSON(1).id}`,
+      `/console/settings/users/${PERSON(2).id}`,
+    ]);
+    const name = el.shadowRoot!.querySelector<HTMLAnchorElement>('.item-link')!;
+    expect(name.getAttribute('href')).to.equal(
+      '/console/settings/compliance/extensions/claude_code/skill/shared-skill'
+    );
+  });
+
+  it('fills the agent filter from the rows when agent types fail to load', async () => {
+    // protects=the production bug (empty Agents dropdown); fails_when=the
+    // options come only from the agent-type inventory; no_claim=server
+    // filtering, covered by the backend tests.
+    const extensions = async (state: string) => ({
+      items:
+        state === 'unknown'
+          ? [
+              AGG('a-skill', 'unknown', 1, { agent_kind: 'codex_cli' }),
+              AGG('b-skill', 'unknown', 2),
+            ]
+          : [],
+      next_cursor: null,
+    });
+    const el = await render(
+      deps({
+        extensions,
+        agents: async () => {
+          throw new Error('agent types failed');
+        },
+      })
+    );
+    const options = [
+      ...el.shadowRoot!.querySelectorAll('[data-filter="agent"] sl-option'),
+    ].map((o) => o.getAttribute('value'));
+    expect(options).to.have.members(['claude_code', 'codex_cli']);
+  });
+
+  it('shows the agent as its own column and sorts by it', async () => {
+    // protects=agent is a sortable column, not only a subtitle;
+    // fails_when=the column is missing or sorting ignores it; no_claim=none.
+    const extensions = async (state: string) => ({
+      items:
+        state === 'unknown'
+          ? [
+              AGG('z-skill', 'unknown', 9, { agent_kind: 'codex_cli' }),
+              AGG('a-skill', 'unknown', 1, { agent_kind: 'claude_code' }),
+            ]
+          : [],
+      next_cursor: null,
+    });
+    const el = await render(
+      deps({
+        extensions,
+        agents: async () =>
+          ({ items: [], counts: {}, versions_visible: true }) as never,
+      })
+    );
+    const agentsShown = () =>
+      [...el.shadowRoot!.querySelectorAll('[data-col="agent"]')].map((c) =>
+        c.textContent!.trim()
+      );
+    expect(agentsShown()).to.deep.equal(['Codex CLI', 'Claude Code']);
+    el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-sort="agent"]'
+    )!.click();
+    await el.updateComplete;
+    expect(agentsShown()).to.deep.equal(['Claude Code', 'Codex CLI']);
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-sort="agent"]')!
+        .closest('th')!
+        .getAttribute('aria-sort')
+    ).to.equal('ascending');
   });
 });

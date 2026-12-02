@@ -283,3 +283,42 @@ def test_inventory_mixes_discovery_and_runner_timestamps(
     first = datetime.fromisoformat(claude["first_seen_at"].replace("Z", "+00:00"))
     assert last == NOW + timedelta(hours=1)
     assert first == NOW - timedelta(days=3)
+
+
+def test_inventory_dedupes_one_device_across_naive_and_aware_sightings(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=one device seen by discovery and by its runner counts once;
+    fails_when=the per-device dedupe compares a naive discovery timestamp with
+    an aware runner timestamp and raises; no_claim=version precedence (both
+    rows here report no version).
+    """
+    naive = NOW.replace(tzinfo=None)
+    _candidate(
+        db_session,
+        test_user.account_id,
+        "a",
+        None,
+        first_seen_at=naive - timedelta(days=3),
+        last_seen_at=naive,
+    )
+    db_session.add(
+        models.FlowRunner(
+            account_id=test_user.account_id,
+            registered_by_user_id=test_user.id,
+            name="runner",
+            hostname="runner.example.com",
+            token_hash=uuid4().hex,
+            status="online",
+            workstation_fingerprint="a" * 64,
+            harness_inventory={"entries": [{"harness": "claude_code"}]},
+            harness_inventory_updated_at=NOW + timedelta(hours=2),
+        )
+    )
+    db_session.commit()
+    response = client.get(INVENTORY)
+    assert response.status_code == 200, response.text
+    claude = response.json()["items"][0]
+    assert claude["device_count"] == 1
+    last = datetime.fromisoformat(claude["last_seen_at"].replace("Z", "+00:00"))
+    assert last == NOW + timedelta(hours=2)

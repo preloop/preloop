@@ -2,8 +2,14 @@
 
 The request models forbid unknown fields and constrain every string to a
 narrow alphabet. That is the privacy rule in executable form: a client that
-tries to send a hostname, user name, clear path, MCP URL or argument has
-nowhere to put it, and the request is rejected rather than stored.
+tries to send a clear path, MCP URL or argument has nowhere to put it, and
+the request is rejected rather than stored.
+
+The one exception is the optional ``device`` block, which names the machine
+(hostname, signed-in OS user, OS version, hardware model, serial number) so
+an admin can act on what is reported. It is printable text with bounded
+length, stored once per device, and refused with the rest of the report when
+the account's inventory switch is off.
 """
 
 from __future__ import annotations
@@ -58,6 +64,35 @@ class DiscoveryReportCandidate(BaseModel):
     extensions: list[ExtensionMetadata] | None = Field(default=None, max_length=200)
 
 
+def _printable(value: Optional[str]) -> Optional[str]:
+    """Trim a reported device field; control characters are refused."""
+    if value is None:
+        return None
+    value = value.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("Device fields must be printable text")
+    return value or None
+
+
+class ReportedDevice(BaseModel):
+    """How the machine names itself; every field optional."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hostname: Optional[str] = Field(default=None, max_length=255)
+    os_user: Optional[str] = Field(default=None, max_length=128)
+    os_version: Optional[str] = Field(default=None, max_length=64)
+    hardware_model: Optional[str] = Field(default=None, max_length=128)
+    serial_number: Optional[str] = Field(default=None, max_length=128)
+
+    @model_validator(mode="after")
+    def printable(self) -> "ReportedDevice":
+        """Trim each field and refuse control characters."""
+        for name in type(self).model_fields:
+            object.__setattr__(self, name, _printable(getattr(self, name)))
+        return self
+
+
 class DiscoveryReportRequest(BaseModel):
     """Body of ``POST /api/v1/agents/discovery-reports``."""
 
@@ -66,6 +101,7 @@ class DiscoveryReportRequest(BaseModel):
     workstation_fingerprint: str = Field(pattern=HEX_SHA256_PATTERN)
     cli_version: Optional[str] = Field(default=None, pattern=VERSION_PATTERN)
     os: Optional[OsFamily] = None
+    device: Optional[ReportedDevice] = None
     evidence: Optional[DiscoveryEvidence] = None
     candidates: list[DiscoveryReportCandidate] = Field(
         default_factory=list, max_length=MAX_CANDIDATES_PER_REPORT

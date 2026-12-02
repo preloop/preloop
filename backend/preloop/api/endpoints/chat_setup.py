@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import secrets
+import time
 from datetime import datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlencode
@@ -43,6 +44,7 @@ from preloop.services.chat_setup import (
     slack_manifest,
     SLACK_BOT_SCOPES,
 )
+from preloop.services.slack_oauth import slack_token_revoked
 from preloop.utils.encryption import encrypt_value, decrypt_value
 from preloop.utils.permissions import ensure_permission_in_oss
 
@@ -136,7 +138,11 @@ def public_draft(draft: models.ChatSetupDraft) -> dict[str, Any]:
         url = str(settings.preloop_url).rstrip("/") + "/api/v1/chat/slack/events"
     app_name = state.get("slack_app_name", "")
     manifest = (
-        slack_manifest(url, app_name or "Preloop")
+        slack_manifest(
+            url,
+            app_name or "Preloop",
+            managed=bool(state.get("slack_oauth_install")),
+        )
         if draft.provider == "slack"
         else None
     )
@@ -455,6 +461,7 @@ def finish_setup(
             "teams_app_tenant_id",
             "slack_refresh_token",
             "slack_token_expires_at",
+            "slack_installed_at",
         )
         if key in state
     }
@@ -694,6 +701,38 @@ async def _exchange_slack(code: str) -> dict[str, Any]:
     )
 
 
+def _release_revoked_installations(
+    db: Session, workspace_id: str, values: dict[str, Any]
+) -> None:
+    """Retire managed connections whose Slack installation has been removed.
+
+    A completed OAuth exchange proves the app is installed in the workspace
+    now. A connection that still claims the workspace keeps it unless Slack
+    definitively refuses that connection's own token: the same token, a token
+    Slack still accepts, or an inconclusive check all leave it in place, so
+    the new owner's Finish is refused until the workspace is disconnected
+    there. This covers an uninstall whose lifecycle event never arrived.
+
+    Args:
+        db: Database session.
+        workspace_id: Workspace Slack just authorized.
+        values: The new installation's draft values, including its token.
+    """
+    stale = []
+    for row in crud_chat.managed_slack_connections(db, workspace_id):
+        token = json.loads(decrypt_value(row.credentials_encrypted)).get(
+            "bot_token", ""
+        )
+        if not token or hmac.compare_digest(token, values["bot_token"]):
+            continue
+        try:
+            if from_thread.run(slack_token_revoked, token):
+                stale.append(row.id)
+        except ChatProviderError:
+            continue
+    crud_chat.retire_slack_connections(db, workspace_id, stale)
+
+
 @router.get("/slack/callback", response_class=HTMLResponse)
 def slack_callback(
     request: Request, state: str, code: str, db: Session = Depends(get_db_session)
@@ -720,14 +759,14 @@ def slack_callback(
         info = from_thread.run(discover, draft_config("slack", values))
         if info["workspaces"][0]["id"] != data.get("team", {}).get("id"):
             raise ChatProviderError("Slack workspace mismatch")
+        values["slack_installed_at"] = time.time()
         if data.get("refresh_token"):
-            import time
-
             values["slack_refresh_token"] = data["refresh_token"]
             values["slack_token_expires_at"] = time.time() + int(
                 data.get("expires_in", 43200)
             )
         values.update(bot_user_id=info["bot_user_id"], discovery=info)
+        _release_revoked_installations(db, info["workspaces"][0]["id"], values)
         crud_chat.drafts.update(
             db,
             db_obj=draft,

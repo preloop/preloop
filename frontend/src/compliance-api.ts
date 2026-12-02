@@ -62,11 +62,18 @@ export const getExtensionStateCounts = (
 
 export async function getExtensionDecisions(
   limit = 20,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  key?: { agent_kind: string; extension_kind: string; extension_id: string }
 ): Promise<ExtensionDecisionEvent[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (key) {
+    params.set('agent_kind', key.agent_kind);
+    params.set('extension_kind', key.extension_kind);
+    params.set('extension_id', key.extension_id);
+  }
   return (
     await agentsGet<{ items: ExtensionDecisionEvent[] }>(
-      `/extension-decisions?limit=${limit}`,
+      `/extension-decisions?${params}`,
       signal
     )
   ).items;
@@ -462,6 +469,8 @@ export interface ExtensionAggregateLike {
   versions: string[];
   first_seen_at?: string | null;
   details?: { name?: string } | null;
+  device_refs?: string[];
+  person_ids?: string[];
 }
 
 export interface AgentTypeLike {
@@ -472,6 +481,7 @@ export interface AgentTypeLike {
   versions: { version: string | null; verdict: Verdict; reason: string }[];
   first_seen_at: string | null;
   decision: { approval_state: string } | null;
+  devices?: { device: string }[];
 }
 
 export interface ComplianceItem {
@@ -488,6 +498,10 @@ export interface ComplianceItem {
   people: number | null;
   versions: string[];
   firstSeen: string | null;
+  /** Device fingerprints (a sample for extensions) to name inline. */
+  deviceRefs: string[];
+  /** Users (a sample) to name inline; agent rows derive them from devices. */
+  personIds: string[];
   extension?: ExtensionAggregateLike;
   agent?: AgentTypeLike;
 }
@@ -507,6 +521,8 @@ export function extensionItem(row: ExtensionAggregateLike): ComplianceItem {
     people: row.people_count ?? null,
     versions: row.versions ?? [],
     firstSeen: row.first_seen_at ?? null,
+    deviceRefs: row.device_refs ?? [],
+    personIds: row.person_ids ?? [],
     extension: row,
   };
 }
@@ -538,6 +554,8 @@ export function agentItem(row: AgentTypeLike): ComplianceItem {
       .map((v) => v.version)
       .filter((v): v is string => !!v),
     firstSeen: row.first_seen_at,
+    deviceRefs: (row.devices ?? []).map((d) => d.device),
+    personIds: [],
     agent: row,
   };
 }
@@ -565,14 +583,36 @@ export function filterItems(
   );
 }
 
-export type ItemSort = 'devices' | 'people' | 'name' | 'first_seen';
+export type ItemSort = 'devices' | 'people' | 'name' | 'agent' | 'first_seen';
 
 export const SORT_LABELS: Record<ItemSort, string> = {
   devices: 'Most devices',
   people: 'Most people',
   name: 'Name',
+  agent: 'Agent',
   first_seen: 'Newest first',
 };
+
+/**
+ * Agents to offer in the filter: every agent on a loaded row, every agent
+ * type in the inventory, and the current choice, so the list is never empty
+ * while rows exist and never loses the selected value.
+ */
+export function agentOptions(
+  items: Pick<ComplianceItem, 'agentKind'>[],
+  inventoryKinds: string[],
+  current?: string
+): [string, string][] {
+  const kinds = new Set<string>([
+    ...items.map((i) => i.agentKind),
+    ...inventoryKinds,
+    ...(current ? [current] : []),
+  ]);
+  kinds.delete('');
+  return [...kinds]
+    .map((k): [string, string] => [k, agentLabel(k)])
+    .sort((a, b) => a[1].localeCompare(b[1]));
+}
 
 export function sortItems(
   items: ComplianceItem[],
@@ -587,6 +627,9 @@ export function sortItems(
     devices: (a, b) => b.devices - a.devices || byName(a, b),
     people: (a, b) => (b.people ?? -1) - (a.people ?? -1) || byName(a, b),
     name: byName,
+    agent: (a, b) =>
+      agentLabel(a.agentKind).localeCompare(agentLabel(b.agentKind)) ||
+      byName(a, b),
     first_seen: (a, b) =>
       (Date.parse(b.firstSeen ?? '') || 0) -
         (Date.parse(a.firstSeen ?? '') || 0) || byName(a, b),

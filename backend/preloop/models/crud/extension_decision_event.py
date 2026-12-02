@@ -73,6 +73,7 @@ class CRUDExtensionDecisionEvent:
         account_id: UUID,
         limit: int = 50,
         since: datetime | None = None,
+        identity: tuple[str, str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """Return the newest decisions first, with the decider's display name.
 
@@ -81,6 +82,8 @@ class CRUDExtensionDecisionEvent:
             account_id: Account to read.
             limit: Maximum rows, capped at ``MAX_DECISION_EVENTS``.
             since: Only rows created at or after this time.
+            identity: Only one extension's history, as
+                ``(agent_kind, extension_kind, extension_id)``.
 
         Returns:
             Plain dicts ready for the response schema.
@@ -95,6 +98,13 @@ class CRUDExtensionDecisionEvent:
         )
         if since is not None:
             statement = statement.where(event.created_at >= since)
+        if identity is not None:
+            agent_kind, extension_kind, extension_id = identity
+            statement = statement.where(
+                event.agent_kind == agent_kind,
+                event.extension_kind == extension_kind,
+                event.extension_id == extension_id,
+            )
         return [
             {
                 "id": row.id,

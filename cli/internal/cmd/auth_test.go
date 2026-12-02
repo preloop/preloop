@@ -331,6 +331,8 @@ func TestMain(m *testing.M) {
 		return errAgentControlSidecarServiceUnsupported
 	}
 	runSidecarServiceManager = func(string, ...string) error { return nil }
+	// Discovery reports identify the device; never probe the real machine.
+	deviceProbes = deviceProbeDependencies{GOOS: "test"}
 	// Update lifecycle tests supply their own installed package inventory.
 	reconcileRuntimePackages = func(*cobra.Command) error { return nil }
 	runtimeBundles = fstest.MapFS{}

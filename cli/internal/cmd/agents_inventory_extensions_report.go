@@ -88,6 +88,16 @@ type inventoryReportClient interface {
 
 func postInventoryReport(client inventoryReportClient, report discoveryReportRequest, response *discoveryReportResponse) error {
 	err := client.Post(discoveryReportPath, report, response)
+	if err != nil && report.Device != nil && deviceRejected(err) {
+		// A server from before device identification forbids the field;
+		// retry once without it rather than losing the whole report.
+		report.Device = nil
+		err = postInventoryReport(client, report, response)
+		if err == nil {
+			response.DeviceOmitted = true
+		}
+		return err
+	}
 	if err == nil || report.Evidence == nil || report.Evidence.SchemaVersion < 3 {
 		return inventoryReportError(err)
 	}
@@ -210,6 +220,30 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 	return err
 }
 
+// deviceRejected reports a 422 whose validation errors include the
+// top-level "device" field as forbidden.
+func deviceRejected(err error) bool {
+	var apiErr *api.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 422 {
+		return false
+	}
+	var validation struct {
+		Detail []struct {
+			Loc  []any  `json:"loc"`
+			Type string `json:"type"`
+		} `json:"detail"`
+	}
+	if json.Unmarshal([]byte(apiErr.Body), &validation) != nil {
+		return false
+	}
+	for _, detail := range validation.Detail {
+		if len(detail.Loc) >= 2 && detail.Loc[0] == "body" && detail.Loc[1] == "device" {
+			return true
+		}
+	}
+	return false
+}
+
 // inventoryReportError distinguishes a missing evidence service from a
 // transient HTTP error. Keep the report intact instead of silently dropping it.
 func inventoryReportError(err error) error {
@@ -230,6 +264,7 @@ const candidateMismatchReason = "Evidence application must match a reported cand
 const legacyInventoryNotice = "Server accepted legacy inventory only; extension identifiers, hashes and managed configuration were not reported."
 
 func downgradeInventoryReport(report discoveryReportRequest) discoveryReportRequest {
+	report.Device = nil
 	evidence := *report.Evidence
 	evidence.SchemaVersion = 2
 	evidence.ScopeCompleteness = nil

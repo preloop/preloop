@@ -225,3 +225,15 @@ secret and signing secret under those environment variable names. The chart
 derives the redirect from the public origin. The worker also needs the client
 credentials for rotating installations. Manual apps use the per-connection URLs
 in the setup wizard and require no centrally configured credentials.
+
+The managed app also subscribes to the `app_uninstalled` and `tokens_revoked`
+bot events. When a workspace removes the app, Preloop disables the connection
+that owned it, so the workspace can be connected to another Preloop account. If
+that notice was missed, a new installation releases the workspace only after
+Slack confirms the old connection's token is revoked. While the old token still
+works, the new **Finish** is refused until the workspace is disconnected in the
+account that owns it.
+
+If you created the managed app before this release, add the `app_uninstalled`
+and `tokens_revoked` bot events under **Event Subscriptions** in the Slack app
+settings. Only newly generated manifests include them.

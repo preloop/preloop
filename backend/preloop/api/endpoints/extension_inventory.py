@@ -81,15 +81,33 @@ def count_extensions_by_state(
 def list_extension_decisions(
     account: Annotated[models.Account, Depends(get_account_for_user)],
     limit: int = Query(default=50, ge=1, le=500),
+    agent_kind: str | None = Query(default=None, pattern=AGENT_KIND_PATTERN),
+    extension_kind: ExtensionKind | None = None,
+    extension_id: str | None = Query(default=None, pattern=IDENTIFIER_PATTERN),
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> ExtensionDecisionList:
-    """Return recent approve, unapprove and pin changes, newest first."""
+    """Return recent approve, unapprove and pin changes, newest first.
+
+    With ``agent_kind``, ``extension_kind`` and ``extension_id`` together the
+    list is one extension's history; any one of them alone is rejected.
+    """
     ensure_permission_in_oss(db, current_user, "view_agents")
+    parts = (agent_kind, extension_kind, extension_id)
+    if any(parts) and not all(parts):
+        raise HTTPException(
+            status_code=422,
+            detail="agent_kind, extension_kind and extension_id go together",
+        )
+    identity = (
+        (str(agent_kind), str(extension_kind), str(extension_id))
+        if all(parts)
+        else None
+    )
     return ExtensionDecisionList.model_validate(
         {
             "items": crud_extension_decision_event.list_recent(
-                db, account_id=account.id, limit=limit
+                db, account_id=account.id, limit=limit, identity=identity
             )
         }
     )
@@ -132,6 +150,7 @@ def list_extensions(
     extension_kind: ExtensionKind | None = None,
     extension_id: str | None = Query(default=None, pattern=IDENTIFIER_PATTERN),
     capability: CapabilityKey | None = None,
+    person_id: UUID | None = None,
     limit: int = Query(default=50, ge=1, le=500),
     cursor: str | None = Query(default=None, max_length=8192),
     current_user: models.User = Depends(get_current_active_user),
@@ -152,6 +171,7 @@ def list_extensions(
             extension_kind=extension_kind,
             extension_id=extension_id,
             capability=capability,
+            person_id=person_id,
             limit=limit,
             cursor=cursor,
         )

@@ -32,6 +32,10 @@ export const consoleRouteLoaders = {
   'plan-view': () => import('../views/authed/settings/plan-view'),
   'records-view': () => import('../views/authed/settings/records-view'),
   'compliance-view': () => import('../views/authed/settings/compliance-view'),
+  'extension-detail-view': () =>
+    import('../views/authed/settings/extension-detail-view'),
+  'compliance-device-view': () =>
+    import('../views/authed/settings/compliance-device-view'),
   'emergency-view': () => import('../views/authed/settings/emergency-view'),
   'claude-organization-view': () =>
     import('../views/authed/settings/claude-organization-view'),

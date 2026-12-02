@@ -1,0 +1,541 @@
+"""Who and what stands behind a discovery device fingerprint.
+
+A discovery report keys a workstation by a salted fingerprint and, from
+current CLIs, a ``device`` block naming the machine. This module keeps the
+latest block per fingerprint and joins everything else the server holds, so
+the compliance views show a device by a name a person recognises, best
+first:
+
+* an admin-given label,
+* the hostname the device reported,
+* the hostname or name of a runner registered from the same workstation,
+* the hostname recorded when an agent on it was onboarded,
+
+and the people behind it: whoever's credential sent the reports, registered
+the runner, or owns an onboarded agent there. Device fleet (enterprise)
+names devices from the same runner and onboarding records.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud.agent_approval import HARNESS_AGENT_KINDS
+from preloop.models.models.discovery_device import (
+    DEVICE_FIELD_LENGTHS,
+    DEVICE_LABEL_MAX_LENGTH,
+)
+
+#: Where a device name came from, best first.
+NAME_SOURCES = (
+    "label",
+    "reported_hostname",
+    "runner_hostname",
+    "runner_name",
+    "enrollment_hostname",
+)
+#: Machine details a report may carry, as stored and returned.
+REPORTED_FIELDS = tuple(DEVICE_FIELD_LENGTHS)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    """Read a naive timestamp as UTC so values from every table compare."""
+    if value is None or value.tzinfo is not None:
+        return value
+    return value.replace(tzinfo=UTC)
+
+
+def _earliest(*values: datetime | None) -> datetime | None:
+    present = [v for v in (_aware(x) for x in values) if v is not None]
+    return min(present) if present else None
+
+
+def _latest(*values: datetime | None) -> datetime | None:
+    present = [v for v in (_aware(x) for x in values) if v is not None]
+    return max(present) if present else None
+
+
+def person_view(user: models.User) -> dict[str, Any]:
+    """The fields the console shows for a person, as on the Users page.
+
+    Args:
+        user: The user row.
+
+    Returns:
+        ``id``, ``name`` (full name, else username, else e-mail) and ``email``.
+    """
+    return {
+        "id": user.id,
+        "name": user.full_name or user.username or user.email,
+        "email": user.email,
+    }
+
+
+class CRUDDiscoveryDevice:
+    """Read model over the device fingerprints an account reported."""
+
+    def _new(self, fingerprint: str) -> dict[str, Any]:
+        return {
+            "fingerprint": fingerprint,
+            "label": None,
+            **{field: None for field in REPORTED_FIELDS},
+            "cli_version": None,
+            "reported_at": None,
+            "name": None,
+            "name_source": None,
+            "os": None,
+            "people": {},
+            "agents": {},
+            "extension_count": 0,
+            "first_seen_at": None,
+            "last_seen_at": None,
+            "runner_ids": [],
+        }
+
+    def directory(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        fingerprints: list[str] | None = None,
+        person_id: UUID | None = None,
+        include_runner_versions: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Return every device that reported, with its best name and people.
+
+        Args:
+            db: Active session.
+            account_id: Account to read.
+            fingerprints: Only these devices, when given.
+            person_id: Only devices this user is linked to, when given.
+            include_runner_versions: Harness versions from runners are
+                admin-only; False leaves them out.
+
+        Returns:
+            Dicts with ``fingerprint``, ``label``, ``name`` (None when the
+            server holds no name), ``name_source``, ``os``, ``people``
+            (list of :func:`person_view`), ``agents`` (``agent_kind``,
+            ``version``, ``onboarded``), ``extension_count``,
+            ``first_seen_at``, ``last_seen_at`` and ``runner_ids``; most
+            recently seen first.
+        """
+        wanted = set(fingerprints) if fingerprints is not None else None
+        if wanted is not None and not wanted:
+            return []
+        devices: dict[str, dict[str, Any]] = {}
+        user_ids: dict[str, set[UUID]] = {}
+
+        def device(fingerprint: str) -> dict[str, Any] | None:
+            if wanted is not None and fingerprint not in wanted:
+                return None
+            if fingerprint not in devices:
+                devices[fingerprint] = self._new(fingerprint)
+                user_ids[fingerprint] = set()
+            return devices[fingerprint]
+
+        def scoped(column: Any) -> list[Any]:
+            return [column.in_(wanted)] if wanted is not None else []
+
+        candidate, agent = models.DiscoveredAgentCandidate, models.ManagedAgent
+        hostnames: dict[str, str] = {}
+        for row, owner_id, enrolled_host in db.execute(
+            select(candidate, agent.owner_user_id, agent.enrollment_hostname)
+            .outerjoin(agent, agent.id == candidate.managed_agent_id)
+            .where(
+                candidate.account_id == account_id,
+                candidate.status != "ignored",
+                *scoped(candidate.workstation_fingerprint),
+            )
+        ):
+            item = device(row.workstation_fingerprint)
+            if item is None:
+                continue
+            item["os"] = item["os"] or row.os_family
+            item["first_seen_at"] = _earliest(item["first_seen_at"], row.first_seen_at)
+            item["last_seen_at"] = _latest(item["last_seen_at"], row.last_seen_at)
+            held = item["agents"].get(row.agent_kind)
+            if held is None or (row.agent_version and not held["version"]):
+                item["agents"][row.agent_kind] = {
+                    "agent_kind": row.agent_kind,
+                    "version": row.agent_version,
+                    "onboarded": row.status == "onboarded"
+                    or bool(held and held["onboarded"]),
+                }
+            elif row.status == "onboarded":
+                held["onboarded"] = True
+            if owner_id is not None:
+                user_ids[row.workstation_fingerprint].add(owner_id)
+            if enrolled_host:
+                hostnames.setdefault(row.workstation_fingerprint, enrolled_host)
+
+        extension = models.DiscoveredExtension
+        for fingerprint, count, first, last in db.execute(
+            select(
+                extension.workstation_fingerprint,
+                func.count(extension.id),
+                func.min(extension.first_seen_at),
+                func.max(extension.last_seen_at),
+            )
+            .where(
+                extension.account_id == account_id,
+                extension.present.is_(True),
+                *scoped(extension.workstation_fingerprint),
+            )
+            .group_by(extension.workstation_fingerprint)
+        ):
+            item = device(fingerprint)
+            if item is None:
+                continue
+            item["extension_count"] = int(count)
+            item["first_seen_at"] = _earliest(item["first_seen_at"], first)
+            item["last_seen_at"] = _latest(item["last_seen_at"], last)
+
+        # Reports from a person's credential name that person; runner
+        # reports use the runner id as their source and name nobody.
+        observation, api_key = models.DiscoveryObservation, models.ApiKey
+        user = models.User
+        reporter = func.coalesce(api_key.user_id, user.id)
+        for fingerprint, user_id in db.execute(
+            select(observation.workstation_fingerprint, reporter)
+            .outerjoin(api_key, api_key.id == observation.source_ref)
+            .outerjoin(user, user.id == observation.source_ref)
+            .where(
+                observation.account_id == account_id,
+                reporter.is_not(None),
+                *scoped(observation.workstation_fingerprint),
+            )
+            .distinct()
+        ):
+            if device(fingerprint) is not None:
+                user_ids[fingerprint].add(user_id)
+
+        runner = models.FlowRunner
+        runner_names: dict[str, tuple[str, str]] = {}
+        for runner_row in db.scalars(
+            select(runner).where(
+                runner.account_id == account_id,
+                runner.workstation_fingerprint.is_not(None),
+                *scoped(runner.workstation_fingerprint),
+            )
+        ):
+            fingerprint = runner_row.workstation_fingerprint or ""
+            item = device(fingerprint)
+            if item is None:
+                continue
+            item["runner_ids"].append(runner_row.id)
+            item["os"] = item["os"] or runner_row.os
+            if runner_row.registered_by_user_id is not None:
+                user_ids[fingerprint].add(runner_row.registered_by_user_id)
+            if runner_row.hostname:
+                runner_names.setdefault(
+                    fingerprint, (runner_row.hostname, "runner_hostname")
+                )
+            elif runner_row.name:
+                runner_names.setdefault(fingerprint, (runner_row.name, "runner_name"))
+            for entry in (runner_row.harness_inventory or {}).get("entries") or []:
+                if not isinstance(entry, dict):
+                    continue
+                kind = HARNESS_AGENT_KINDS.get(str(entry.get("harness") or ""))
+                if kind is None:
+                    continue
+                version = entry.get("version") if include_runner_versions else None
+                held = item["agents"].get(kind)
+                if held is None:
+                    item["agents"][kind] = {
+                        "agent_kind": kind,
+                        "version": version if isinstance(version, str) else None,
+                        "onboarded": True,
+                    }
+                else:
+                    held["onboarded"] = True
+                    if isinstance(version, str) and not held["version"]:
+                        held["version"] = version
+
+        record = models.DiscoveryDevice
+        records = {}
+        for record_row in db.scalars(
+            select(record).where(
+                record.account_id == account_id,
+                *scoped(record.workstation_fingerprint),
+            )
+        ):
+            if device(record_row.workstation_fingerprint) is None:
+                continue
+            records[record_row.workstation_fingerprint] = record_row
+            if record_row.reported_by_user_id is not None:
+                user_ids[record_row.workstation_fingerprint].add(
+                    record_row.reported_by_user_id
+                )
+
+        everyone = {uid for ids in user_ids.values() for uid in ids}
+        people = (
+            {
+                u.id: person_view(u)
+                for u in db.scalars(
+                    select(user).where(
+                        user.id.in_(everyone), user.account_id == account_id
+                    )
+                )
+            }
+            if everyone
+            else {}
+        )
+
+        out: list[dict[str, Any]] = []
+        for fingerprint, item in devices.items():
+            item["people"] = sorted(
+                (people[u] for u in user_ids[fingerprint] if u in people),
+                key=lambda p: (str(p["name"]).lower(), str(p["id"])),
+            )
+            if person_id is not None and person_id not in {
+                p["id"] for p in item["people"]
+            }:
+                continue
+            item["agents"] = sorted(
+                item["agents"].values(), key=lambda a: a["agent_kind"]
+            )
+            latest = records.get(fingerprint)
+            if latest is not None:
+                item["label"] = latest.label
+                for field in (*REPORTED_FIELDS, "cli_version"):
+                    item[field] = getattr(latest, field)
+                item["reported_at"] = _aware(latest.reported_at)
+                item["last_seen_at"] = _latest(item["last_seen_at"], latest.reported_at)
+            if item["label"]:
+                item["name"], item["name_source"] = item["label"], "label"
+            elif item["hostname"]:
+                item["name"] = item["hostname"]
+                item["name_source"] = "reported_hostname"
+            elif fingerprint in runner_names:
+                item["name"], item["name_source"] = runner_names[fingerprint]
+            elif fingerprint in hostnames:
+                item["name"] = hostnames[fingerprint]
+                item["name_source"] = "enrollment_hostname"
+            out.append(item)
+        out.sort(
+            key=lambda d: (
+                d["last_seen_at"] or datetime.min.replace(tzinfo=UTC),
+                d["fingerprint"],
+            ),
+            reverse=True,
+        )
+        return out
+
+    def known(self, db: Session, *, account_id: UUID, fingerprint: str) -> bool:
+        """Whether the account ever saw this device.
+
+        Args:
+            db: Active session.
+            account_id: Account to read.
+            fingerprint: Device fingerprint.
+
+        Returns:
+            True when a candidate, extension, observation or runner names it.
+        """
+        for model in (
+            models.DiscoveredAgentCandidate,
+            models.DiscoveredExtension,
+            models.DiscoveryObservation,
+            models.FlowRunner,
+            models.DiscoveryDevice,
+        ):
+            found = db.scalar(
+                select(model.id)
+                .where(
+                    model.account_id == account_id,
+                    model.workstation_fingerprint == fingerprint,
+                )
+                .limit(1)
+            )
+            if found is not None:
+                return True
+        return False
+
+    def _row(
+        self, db: Session, *, account_id: UUID, fingerprint: str
+    ) -> models.DiscoveryDevice | None:
+        model = models.DiscoveryDevice
+        return db.scalar(
+            select(model).where(
+                model.account_id == account_id,
+                model.workstation_fingerprint == fingerprint,
+            )
+        )
+
+    def record_report(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        fingerprint: str,
+        device: dict[str, Any] | None,
+        cli_version: str | None,
+        reported_by_user_id: UUID | None,
+        now: datetime | None = None,
+    ) -> None:
+        """Keep the latest machine details a report carried; caller commits.
+
+        A report without a ``device`` block (older CLIs) only refreshes the
+        CLI version and reporter, so known details are not erased.
+
+        Args:
+            db: Active session.
+            account_id: Reporting account.
+            fingerprint: Device fingerprint.
+            device: The validated ``device`` block, or None.
+            cli_version: CLI version from the report.
+            reported_by_user_id: User whose credential sent it; None for
+                runner reports.
+            now: Report time; defaults to the current time.
+        """
+        if reported_by_user_id is not None:
+            member = db.scalar(
+                select(models.User.id).where(
+                    models.User.id == reported_by_user_id,
+                    models.User.account_id == account_id,
+                )
+            )
+            reported_by_user_id = member
+        row = self._row(db, account_id=account_id, fingerprint=fingerprint)
+        if row is None:
+            row = models.DiscoveryDevice(
+                account_id=account_id, workstation_fingerprint=fingerprint
+            )
+            db.add(row)
+        if device:
+            for field, width in DEVICE_FIELD_LENGTHS.items():
+                value = device.get(field)
+                setattr(row, field, str(value)[:width] if value else None)
+        if cli_version:
+            row.cli_version = cli_version[:64]
+        if reported_by_user_id is not None:
+            row.reported_by_user_id = reported_by_user_id
+        row.reported_at = now or datetime.now(UTC)
+        db.flush()
+
+    def set_label(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        fingerprint: str,
+        label: str | None,
+        user_id: UUID | None,
+    ) -> tuple[str | None, str | None]:
+        """Set or clear a device's admin label; the caller commits.
+
+        Args:
+            db: Active session.
+            account_id: Account the device belongs to.
+            fingerprint: Device fingerprint.
+            label: New label; blank or None removes it.
+            user_id: The admin making the change.
+
+        Returns:
+            The previous and the new label.
+        """
+        row = self._row(db, account_id=account_id, fingerprint=fingerprint)
+        previous = row.label if row is not None else None
+        clean = (label or "").strip()[:DEVICE_LABEL_MAX_LENGTH] or None
+        if row is None:
+            if clean is None:
+                return previous, None
+            row = models.DiscoveryDevice(
+                account_id=account_id, workstation_fingerprint=fingerprint
+            )
+            db.add(row)
+        row.label = clean
+        row.label_updated_by_user_id = user_id
+        db.flush()
+        return previous, clean
+
+    def _clear_reported(self, db: Session, *filters: Any) -> int:
+        """Erase reported machine details; drop rows left with no label."""
+        model = models.DiscoveryDevice
+        # Delete first: the update clears the columns the filters may match.
+        deleted = db.execute(delete(model).where(*filters, model.label.is_(None)))
+        cleared = db.execute(
+            update(model)
+            .where(*filters)
+            .values(
+                **{field: None for field in REPORTED_FIELDS},
+                cli_version=None,
+                reported_by_user_id=None,
+                reported_at=None,
+            )
+        )
+        return sum(int(getattr(r, "rowcount", 0) or 0) for r in (deleted, cleared))
+
+    def purge_all_expired(self, db: Session, *, now: datetime | None = None) -> int:
+        """Erase machine details not reported within the discovery window.
+
+        Runs in the always-on discovery sweeper with observations and
+        candidates. An admin label is kept: it is the account's own name for
+        the device, not data collected from it. The caller commits.
+
+        Args:
+            db: Active session.
+            now: Current time; defaults to now.
+
+        Returns:
+            Device rows whose details were erased.
+        """
+        from preloop.models.crud.discovered_agent_candidate import (
+            CANDIDATE_RETENTION_DAYS,
+        )
+
+        cutoff = (now or datetime.now(UTC)) - timedelta(days=CANDIDATE_RETENTION_DAYS)
+        model = models.DiscoveryDevice
+        return self._clear_reported(
+            db, model.reported_at.is_not(None), model.reported_at < cutoff
+        )
+
+    def clear_reported_for_account(self, db: Session, *, account_id: UUID) -> int:
+        """Erase every reported machine detail of an account; caller commits.
+
+        Used when the account turns inventory collection off: the hostname,
+        OS user and serial number go at once instead of at the end of the
+        retention window. Labels are kept.
+
+        Args:
+            db: Active session.
+            account_id: Account whose details to erase.
+
+        Returns:
+            Device rows whose details were erased.
+        """
+        return self._clear_reported(db, models.DiscoveryDevice.account_id == account_id)
+
+    def people(
+        self, db: Session, *, account_id: UUID, user_ids: list[UUID]
+    ) -> dict[UUID, dict[str, Any]]:
+        """Display fields for account members, keyed by id.
+
+        Args:
+            db: Active session.
+            account_id: Account the users must belong to.
+            user_ids: Users to read.
+
+        Returns:
+            :func:`person_view` dicts for the users found in the account.
+        """
+        if not user_ids:
+            return {}
+        user = models.User
+        return {
+            u.id: person_view(u)
+            for u in db.scalars(
+                select(user).where(
+                    user.id.in_(set(user_ids)), user.account_id == account_id
+                )
+            )
+        }
+
+
+crud_discovery_device = CRUDDiscoveryDevice()

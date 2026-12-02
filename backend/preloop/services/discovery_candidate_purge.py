@@ -15,6 +15,7 @@ from typing import Optional
 
 from preloop.models.crud import (
     crud_discovered_agent_candidate,
+    crud_discovery_device,
     crud_discovery_observation,
     crud_extension_content,
 )
@@ -40,6 +41,7 @@ def run_discovery_candidate_purge_once() -> int:
     try:
         deleted = int(crud_discovered_agent_candidate.purge_stale(db))
         observations_deleted = int(crud_discovery_observation.purge_all_expired(db))
+        devices_cleared = int(crud_discovery_device.purge_all_expired(db))
         # After the inventory purge: content whose last inventory row just
         # went is deleted in the same pass.
         contents_deleted = int(crud_extension_content.purge(db))
@@ -52,7 +54,9 @@ def run_discovery_candidate_purge_once() -> int:
             )
         if deleted:
             logger.info("Purged %s stale discovery candidate(s)", deleted)
-        return deleted + observations_deleted + contents_deleted
+        if devices_cleared:
+            logger.info("Erased details of %s stale device(s)", devices_cleared)
+        return deleted + observations_deleted + contents_deleted + devices_cleared
     finally:
         db.close()
 

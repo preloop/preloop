@@ -51,6 +51,39 @@ const DEVICE = {
   users: [{ id: 'user-1', label: 'Jane Doe', source: 'runner_registrant' }],
 };
 
+const DISCOVERY_DEVICE = {
+  fingerprint: 'd'.repeat(64),
+  name: 'jane-laptop',
+  name_source: 'reported_hostname',
+  label: null,
+  hostname: 'jane-laptop',
+  os: 'darwin',
+  os_version: '15.1',
+  os_user: null,
+  hardware_model: null,
+  serial_number: null,
+  cli_version: null,
+  reported_at: null,
+  people: [{ id: 'user-1', name: 'Jane Doe', email: 'jane@example.com' }],
+  agents: [{ agent_kind: 'claude_code', version: '2.0.1', onboarded: true }],
+  extension_count: 3,
+  first_seen_at: null,
+  last_seen_at: null,
+  runner_ids: [],
+};
+
+const PENDING_EXTENSION = {
+  agent_kind: 'claude_code',
+  extension_kind: 'skill',
+  extension_id: 'pdf-tools',
+  approval_state: 'unknown',
+  effective_state: 'unknown',
+  details: { name: 'PDF tools' },
+  device_count: 1,
+  versions: [],
+  source_kinds: [],
+};
+
 interface Options {
   empty?: boolean;
   fail?: string[];
@@ -70,6 +103,8 @@ function json(data: unknown, status = 200): Response {
 
 /** Which section a request feeds, so a test can fail exactly that one. */
 function sectionOf(url: string): string {
+  if (url.includes('/discovery-') || url.includes('/extension-approvals'))
+    return 'compliance';
   if (url.includes('/fleet/')) return 'devices';
   if (url.includes('/teams')) return 'teams';
   if (url.includes('/runners')) return 'runners';
@@ -124,6 +159,22 @@ function stubFetch(options: Options = {}): sinon.SinonStub {
               { id: 'team-2', name: 'Research', description: null },
             ],
             total: 2,
+          });
+        case 'compliance':
+          if (url.includes('/extension-approvals'))
+            return json({ items: [], next_cursor: null });
+          if (url.includes('/discovery-devices'))
+            return json({
+              items: empty ? [] : [DISCOVERY_DEVICE],
+              versions_visible: true,
+            });
+          return json({
+            items:
+              empty || !url.includes('state=unknown')
+                ? []
+                : [PENDING_EXTENSION],
+            next_cursor: null,
+            completeness: 'complete',
           });
         case 'devices':
           return json({
@@ -464,6 +515,36 @@ describe('user-detail-view', () => {
     const params = new URL(call, location.origin).searchParams;
     expect(params.get('owner_user_id')).to.equal('user-1');
     expect(params.get('limit')).to.equal(String(RECENT_SESSION_LIMIT));
+  });
+
+  it('lists the person\u2019s reporting devices and extensions to decide', async () => {
+    fetchStub = stubFetch();
+    const el = await mount();
+    await waitUntil(() => card(el, 'compliance')?.querySelector('ul'));
+    const section = card(el, 'compliance')!;
+    const device = section.querySelector(
+      '[data-testid="compliance-devices"] a'
+    )!;
+    expect(device.textContent).to.equal('jane-laptop');
+    expect(device.getAttribute('href')).to.equal(
+      `/console/settings/compliance/devices/${'d'.repeat(64)}`
+    );
+    expect(section.textContent).to.contain('Jane Doe · macOS 15.1');
+    expect(
+      section.querySelector('[data-testid="compliance-agents"]')!.textContent
+    ).to.contain('Claude Code');
+    const pending = section.querySelector(
+      '[data-testid="compliance-pending"] a'
+    )!;
+    expect(pending.textContent).to.equal('PDF tools');
+    expect(pending.getAttribute('href')).to.equal(
+      '/console/settings/compliance/extensions/claude_code/skill/pdf-tools'
+    );
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('person_id=user-1'))
+    ).to.equal(true);
   });
 
   it('says one line per empty section', async () => {

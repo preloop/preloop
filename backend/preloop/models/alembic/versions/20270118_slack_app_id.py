@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270118_slack_app_id"
-down_revision = "20270118_permission_pool_idx"
+down_revision = "20270118_discovery_device"
 branch_labels = None
 depends_on = None
 
