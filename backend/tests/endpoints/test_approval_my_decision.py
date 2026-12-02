@@ -157,7 +157,11 @@ async def test_one_of_two_approvers_declining_records_a_vote() -> None:
         responses=[],
         approval_workflow=workflow,
     )
-    db = MagicMock(commit=AsyncMock(), refresh=AsyncMock())
+    db = MagicMock(
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+        run_sync=AsyncMock(return_value="approver@example.com"),
+    )
     service = ApprovalService(db, "http://localhost")
     with (
         patch.object(
@@ -172,12 +176,15 @@ async def test_one_of_two_approvers_declining_records_a_vote() -> None:
         patch.object(
             service, "_external_decision_fields", new=AsyncMock(return_value={})
         ),
-        patch.object(service, "_record_event", new=AsyncMock()),
+        patch.object(service, "_record_event", new=AsyncMock()) as record_event,
         patch.object(service, "_broadcast_approval_update", new=AsyncMock()),
         patch.object(service, "update_approval_request", new=AsyncMock()) as update,
     ):
         result = await service.decline_request(request.id, None, user_id=voter)
 
+    assert record_event.await_args.kwargs["detail"] == (
+        "Declined by approver@example.com (1 decline(s))"
+    )
     update.assert_not_called()
     db.commit.assert_awaited()
     assert result.status == "pending"

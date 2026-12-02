@@ -85,9 +85,11 @@ async def audit_chat_approval_delivery(
                 recipient_user_ids=[recipient_id] if recipient_id is not None else None,
                 correlation_id=None,
             )
-    except Exception:
+    except Exception as exc:
         record_admission_failure("notification_admission")
-        logger.error("Could not audit %s approval delivery", channel, exc_info=True)
+        logger.error(
+            "Could not audit %s approval delivery (%s)", channel, type(exc).__name__
+        )
 
 
 def _operator_present_at_machine(db, approval_request: ApprovalRequest) -> bool:

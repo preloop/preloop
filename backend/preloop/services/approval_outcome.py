@@ -57,8 +57,8 @@ def approval_user_label(
                 return (
                     user.full_name or user.username or user.email or "Unknown approver"
                 )
-    except (ValueError, SQLAlchemyError):
-        logger.debug("Could not look up the approval voter", exc_info=True)
+    except (ValueError, SQLAlchemyError) as exc:
+        logger.debug("Could not look up the approval voter (%s)", type(exc).__name__)
     return fallback
 
 
