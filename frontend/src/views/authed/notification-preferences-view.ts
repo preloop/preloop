@@ -922,6 +922,15 @@ export class NotificationPreferencesView extends AuthedElement {
                       : '—'
                   }
                 </div>
+                ${
+                  connection.approval_delivery?.last_cancelled_at
+                    ? html`<div class="preference-description">
+                        Last cancellation
+                        ${parseUTCDate(connection.approval_delivery.last_cancelled_at).toLocaleString()}
+                        · ${connection.approval_delivery.last_cancellation}
+                      </div>`
+                    : ''
+                }
                 <div class="chat-delivery-actions">
                   <sl-button
                     size="small"

@@ -16,6 +16,8 @@ export interface ChatConnection {
     last_delivered_at?: string;
     last_failed_at?: string;
     last_failure?: string;
+    last_cancelled_at?: string;
+    last_cancellation?: string;
   };
   external_user_id: string | null;
   ingress_url: string;

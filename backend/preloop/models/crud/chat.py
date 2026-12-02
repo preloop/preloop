@@ -548,7 +548,7 @@ class CRUDChat:
         user_id: uuid.UUID,
         connection_ids: list[uuid.UUID],
     ) -> dict[uuid.UUID, dict[str, Any]]:
-        """Return the member's most recent private delivery and failure per connection."""
+        """Return the latest private delivery, failure and cancellation per connection."""
         if not connection_ids:
             return {}
         work = models.ChatWork
@@ -570,14 +570,16 @@ class CRUDChat:
             .filter(delivered_at.is_not(None))
             .group_by(work.connection_id)
         }
-        ranked_failures = (
+        cancelled = work.status == "cancelled"
+        ranked_outcomes = (
             rows.with_entities(
                 work.connection_id,
                 work.updated_at,
                 work.last_error,
+                cancelled.label("cancelled"),
                 func.row_number()
                 .over(
-                    partition_by=work.connection_id,
+                    partition_by=(work.connection_id, cancelled),
                     order_by=(work.updated_at.desc(), work.id.desc()),
                 )
                 .label("rank"),
@@ -588,15 +590,19 @@ class CRUDChat:
             )
             .subquery()
         )
-        failures = db.query(
-            ranked_failures.c.connection_id,
-            ranked_failures.c.updated_at,
-            ranked_failures.c.last_error,
-        ).filter(ranked_failures.c.rank == 1)
-        for connection_id, timestamp, error in failures:
-            statuses.setdefault(connection_id, {}).update(
-                last_failed_at=timestamp.isoformat() + "Z", last_failure=error
-            )
+        outcomes = db.query(
+            ranked_outcomes.c.connection_id,
+            ranked_outcomes.c.updated_at,
+            ranked_outcomes.c.last_error,
+            ranked_outcomes.c.cancelled,
+        ).filter(ranked_outcomes.c.rank == 1)
+        for connection_id, timestamp, error, was_cancelled in outcomes:
+            status = statuses.setdefault(connection_id, {})
+            occurred_at = timestamp.isoformat() + "Z"
+            if was_cancelled:
+                status.update(last_cancelled_at=occurred_at, last_cancellation=error)
+            else:
+                status.update(last_failed_at=occurred_at, last_failure=error)
         return statuses
 
     def identity(

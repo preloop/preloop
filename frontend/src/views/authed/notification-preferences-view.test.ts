@@ -123,6 +123,8 @@ describe('NotificationPreferencesView', () => {
               approval_delivery: {
                 last_failed_at: '2026-03-01T10:00:00Z',
                 last_failure: 'Provider refused delivery',
+                last_cancelled_at: '2026-03-01T10:02:00Z',
+                last_cancellation: 'Member already responded',
                 ...(tested && { last_delivered_at: '2026-03-01T10:01:00Z' }),
               },
             },
@@ -157,6 +159,8 @@ describe('NotificationPreferencesView', () => {
     );
     expect(root.textContent).to.contain('Last delivered');
     expect(root.textContent).to.contain('Last failure');
+    expect(root.textContent).to.contain('Last cancellation');
+    expect(root.textContent).to.contain('Member already responded');
   });
 
   it('renders preferences and registered devices after loading', async () => {

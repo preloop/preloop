@@ -200,6 +200,9 @@ async def test_immediate_chat_rechecks_before_first_send(
     f.db.refresh(row)
     assert row.status == "cancelled"
     assert row.last_error
+    history = chat.list_connections(f.db, f.user)["connections"][0]["approval_delivery"]
+    assert history["last_cancellation"] == row.last_error
+    assert "last_failure" not in history
     send.assert_not_awaited()
 
 
@@ -358,9 +361,12 @@ async def test_linked_member_can_test_delivery(
     )
     send = AsyncMock(return_value="test-post")
     monkeypatch.setattr(chat_worker, "send_private_reply", send)
-    receipt = chat.send_test_approval(connection.id, f.db, f.user)
-    assert chat.send_test_approval(connection.id, f.db, f.user) == receipt
+    first = chat.send_test_approval(connection.id, f.db, f.user)
     assert await chat_worker.process_one(f.db, real_app)
+    second = chat.send_test_approval(connection.id, f.db, f.user)
+    assert second != first
+    assert await chat_worker.process_one(f.db, real_app)
+    assert send.await_count == 2
     assert send.await_args.args[1] == f.identity.external_user_id
     assert "Test approval from Preloop" in send.await_args.args[2]
     status = chat.list_connections(f.db, f.user)["connections"][0]["approval_delivery"]
@@ -427,3 +433,87 @@ async def test_mattermost_edit_refusal_uses_trusted_private_followup(
         f.identity.external_user_id,
         f"Preloop approval {request.id}: declined.",
     )
+
+
+@pytest.mark.asyncio
+async def test_revoked_approval_keeps_cancellation_reason_if_edit_is_rejected(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rejected cleanup edit keeps the reason for the revoked delivery."""
+    from preloop.services.chat_providers import ChatProviderError
+
+    f = fixture_db
+    connection = crud_chat.connections.update(
+        f.db, db_obj=f.connection, obj_in={"provider": "mattermost"}
+    )
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+    )
+    request = default_request(f)
+    monkeypatch.setattr(
+        chat_worker, "get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    send = AsyncMock(return_value="original-post")
+    monkeypatch.setattr(chat_worker, "send_private_reply", send)
+    assert chat_worker.enqueue_approval_notifications(
+        f.account.id, request.id, [f.user.id]
+    )
+    assert await chat_worker.process_one(f.db, real_app)
+    row = crud_chat.work.get_multi(f.db, connection_id=connection.id)[0]
+    crud_chat.identities.delete(f.db, id=f.identity.id)
+    crud_chat.work.update(
+        f.db, db_obj=row, obj_in={"next_attempt_at": datetime.utcnow()}
+    )
+    edit = AsyncMock(side_effect=ChatProviderError("Cannot edit post"))
+    monkeypatch.setattr("preloop.services.chat_providers.edit_private_reply", edit)
+    assert await chat_worker.process_one(f.db, real_app)
+    f.db.refresh(row)
+    assert row.status == "cancelled"
+    assert row.last_error == "Linked identity is no longer available"
+    edit.assert_awaited_once()
+    send.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reply", "expected"),
+    [
+        ({"is_question": False}, "Small", None),
+        ({"question_schema": {"type": "object"}}, "Small", None),
+        ({}, "  ", None),
+        ({}, "a" * 1001, None),
+        ({}, "3", None),
+        ({}, "Medium", None),
+        ({}, "Large", {"selected_option": "Large"}),
+        ({"allow_free_text": True}, " Medium ", {"answer_text": "Medium"}),
+    ],
+    ids=[
+        "not-question",
+        "structured-form",
+        "blank",
+        "too-long",
+        "outside-options",
+        "no-free-text",
+        "exact-option",
+        "free-text",
+    ],
+)
+def test_chat_question_answer_validation(
+    overrides: dict[str, object], reply: str, expected: dict[str, str] | None
+) -> None:
+    """Only supported and nonempty chat answers produce an approval decision."""
+    from preloop.services.chat_questions import question_decision
+
+    question = {
+        "is_question": True,
+        "question_options": ["Small", "Large"],
+        "allow_free_text": False,
+        **overrides,
+    }
+    if expected is None:
+        with pytest.raises(HTTPException) as error:
+            question_decision(question, reply)
+        assert error.value.status_code == 422
+    else:
+        assert question_decision(question, reply) == {"approved": True, **expected}

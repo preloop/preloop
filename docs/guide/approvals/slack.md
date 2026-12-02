@@ -105,8 +105,8 @@ request is ready for human review, alongside any email or mobile push delivery.
    desired connection, and follows the private linking instructions if needed.
    Select **Check link status** after the bot confirms the link.
 4. Select **Send a test approval to me**. The bot sends a private sample that
-   needs no vote. The connection shows the last delivery time and the most
-   recent failure, if any.
+   needs no vote. The connection shows the last delivery time and the reason
+   for the most recent failure or cancellation, when available.
 
 | Platform | What the bot sends and how to respond |
 | --- | --- |

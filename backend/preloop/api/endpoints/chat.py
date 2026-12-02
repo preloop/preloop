@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from anyio import from_thread
 from fastapi import (
@@ -411,7 +411,7 @@ def send_test_approval(
     row = crud_chat.receive(
         db,
         connection=connection,
-        event_id=f"approval-test:{current_user.id}:{int(time.time()) // 60}",
+        event_id=f"approval-test:{uuid4()}",
         external_user_id=identity.external_user_id,
         user_id=current_user.id,
         payload={"approval_test": True, "actor_id": str(current_user.id)},

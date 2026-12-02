@@ -143,12 +143,17 @@ async def _personal_approval_due(
 
     config = provider_config(connection)
     if reason is not None:
-        await edit_private_reply(
-            config,
-            row.payload.get("delivery_address") or row.payload,
-            row.provider_message_id,
-            "This Preloop request is no longer available to you.",
-        )
+        try:
+            await edit_private_reply(
+                config,
+                row.payload.get("delivery_address") or row.payload,
+                row.provider_message_id,
+                "This Preloop request is no longer available to you.",
+            )
+        except ChatProviderRetryError:
+            raise
+        except ChatProviderError:
+            logger.warning("Could not close cancelled private approval %s", row.id)
         crud_chat.transition(db, row, "cancelled", last_error=reason)
         return False
     if connection.provider == "slack":
