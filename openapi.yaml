@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Preloop API
   description: REST API for Preloop issue tracking management
-  version: 1.1.0-rc.7
+  version: 1.1.0-rc.8
 paths:
   /api/v1/overview/bootstrap:
     get:
@@ -6507,6 +6507,17 @@ paths:
           description: Managed agent id or display name; only that agent's sessions
           title: Agent
         description: Managed agent id or display name; only that agent's sessions
+      - name: agent_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          description: Managed agent UUID; takes precedence over agent
+          title: Agent Id
+        description: Managed agent UUID; takes precedence over agent
       - name: agent_kind
         in: query
         required: false
@@ -32162,10 +32173,11 @@ components:
             workstation login, with expires in epoch milliseconds. Claude Code renews
             it and keeps its refresh grant. For a separately issued gateway grant,
             include refresh (non-empty string) and set refresh_owner to gateway. For
-            an access-only token from claude setup-token, send setup_token=true with
-            expires and omit refresh. The key names from the tools'' own auth files
-            (access_token, refresh_token, expires_at) are rejected. This is the same
-            shape POST /ai-models/{model_id}/credentials/export returns.'
+            an access-only token from claude setup-token, send setup_token=true and
+            omit refresh. Include expires when the issuer reports an expiry. The key
+            names from the tools'' own auth files (access_token, refresh_token, expires_at)
+            are rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
+            returns.'
         credentials_backend_type:
           anyOf:
           - type: string
@@ -33184,10 +33196,11 @@ components:
             workstation login, with expires in epoch milliseconds. Claude Code renews
             it and keeps its refresh grant. For a separately issued gateway grant,
             include refresh (non-empty string) and set refresh_owner to gateway. For
-            an access-only token from claude setup-token, send setup_token=true with
-            expires and omit refresh. The key names from the tools'' own auth files
-            (access_token, refresh_token, expires_at) are rejected. This is the same
-            shape POST /ai-models/{model_id}/credentials/export returns.'
+            an access-only token from claude setup-token, send setup_token=true and
+            omit refresh. Include expires when the issuer reports an expiry. The key
+            names from the tools'' own auth files (access_token, refresh_token, expires_at)
+            are rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
+            returns.'
         credentials_backend_type:
           anyOf:
           - type: string

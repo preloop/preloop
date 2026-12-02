@@ -34,7 +34,7 @@ Use --check to print the latest version and exit without installing.
 Use --yes to skip confirmation and new setup (required when stdin is not a TTY).
 Existing runner services are always refreshed and restarted after an update.
 Interactive updates offer to refresh existing agent integrations at their current
-setup levels and offer new agents separately. --yes refreshes existing integrations.
+setup levels and offer new agents separately. --yes skips the integration refresh.
 
 The connected instance supplies the eligible releases for all selection modes.
 PRELOOP_DISABLE_TELEMETRY skips version lookup for all three modes.`,
@@ -42,7 +42,7 @@ PRELOOP_DISABLE_TELEMETRY skips version lookup for all three modes.`,
 }
 
 func init() {
-	updateCmd.Flags().BoolP("yes", "y", false, "update without prompting or installing new integrations")
+	updateCmd.Flags().BoolP("yes", "y", false, "update without prompting or refreshing agent integrations")
 	updateCmd.Flags().Bool("check", false, "print the latest version and exit")
 	updateCmd.Flags().Bool("pre", false, "include published alpha and beta releases")
 	updateCmd.Flags().String("version", "", "install this exact published release")
@@ -65,7 +65,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	pinned, _ := cmd.Flags().GetString("version")
 	if !checkOnly && !pre && pinned == "" && telemetry.Disabled() {
 		fmt.Fprintln(cmd.OutOrStdout(), "CLI version lookup disabled. Checking locally required runtime plugins.")
-		return errors.Join(reconcileRuntimePackages(cmd), repairUpdatedClaudeEnrollment(cmd))
+		return repairCurrentCLI(cmd, autoYes || !loginTerminal())
 	}
 	info, err := version.ForceCheck(pre, pinned, FlagURL)
 	if err != nil {
@@ -97,7 +97,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 			return runUpdateSetup(cmd, nil)
 		}
 		if !checkOnly {
-			return errors.Join(reconcileRuntimePackages(cmd), repairUpdatedClaudeEnrollment(cmd))
+			return repairCurrentCLI(cmd, true)
 		}
 		return nil
 	}
@@ -134,6 +134,16 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("CLI updated, but post-update setup failed: %w; retry with preloop update", err)
 	}
 	return nil
+}
+
+const unattendedUpdateIntegrationMessage = "Skipped agent integration refresh in unattended mode. Run preloop update interactively to refresh integrations."
+
+func repairCurrentCLI(cmd *cobra.Command, unattended bool) error {
+	err := errors.Join(reconcileRuntimePackages(cmd), repairUpdatedClaudeEnrollment(cmd))
+	if unattended {
+		fmt.Fprintln(cmd.OutOrStdout(), unattendedUpdateIntegrationMessage)
+	}
+	return err
 }
 
 // Use the installed release's service templates and defaults, rather than
@@ -223,8 +233,9 @@ func runUpdateSetup(cmd *cobra.Command, args []string) error {
 	runtimeErr := reconcileRuntimePackages(cmd)
 	runnerErr := errors.Join(runtimeErr, runUpdateRunner(cmd, args), repairUpdatedClaudeEnrollment(cmd))
 	yes, _ := cmd.Flags().GetBool("yes")
-	if !yes && (!loginTerminal() || strings.TrimSpace(FlagToken) != "" ||
-		strings.TrimSpace(os.Getenv(config.EnvToken)) != "") {
+	if yes || !loginTerminal() || strings.TrimSpace(FlagToken) != "" ||
+		strings.TrimSpace(os.Getenv(config.EnvToken)) != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), unattendedUpdateIntegrationMessage)
 		return runnerErr
 	}
 	return errors.Join(runnerErr, updateAgentIntegrations(cmd))

@@ -5,7 +5,8 @@ import os
 import threading
 from urllib.parse import quote, quote_plus
 from typing import Any, AsyncGenerator, Generator, Optional
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 
 from loguru import logger
 from sqlalchemy import create_engine, text
@@ -21,7 +22,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from preloop.models.migration_runtime import sqlstate_of
 
-from .pool_diagnostics import install_pool_hold_diagnostics
+from .pool_diagnostics import (
+    install_pool_hold_diagnostics,
+    install_pool_saturation_metric,
+)
 from .vector_types import check_pgvector_extension, install_pgvector_extension
 
 # Global engine instance to be reused across the application
@@ -37,6 +41,99 @@ _health_engine_lock = threading.Lock()
 _auth_session_factory = None
 _pending_async_closes: set[asyncio.Future[None]] = set()
 _auth_engine_lock = threading.Lock()
+_permission_pool = ContextVar("permission_pool", default=False)
+_permission_sync_factory: sessionmaker | None = None
+_permission_async_factory: async_sessionmaker | None = None
+_permission_pool_lock = threading.Lock()
+
+
+@contextmanager
+def permission_check_db_scope(*, enabled: bool = True) -> Generator[None, None, None]:
+    """Route database units in this request (including worker threads) to reserved pools."""
+    token = _permission_pool.set(enabled)
+    try:
+        yield
+    finally:
+        _permission_pool.reset(token)
+
+
+def in_permission_check_db_scope() -> bool:
+    """Return whether the current unit belongs to a permission decision."""
+    return _permission_pool.get()
+
+
+def _permission_pool_size(kind: str) -> int:
+    """Return the number of connections reserved for the given driver."""
+    return max(1, _env_int(f"DATABASE_PERMISSION_{kind}_POOL_SIZE", 2))
+
+
+def _permission_pool_kwargs(kind: str) -> dict[str, Any]:
+    """Use a fixed ceiling so hook concurrency cannot consume spare DB slots."""
+    return {
+        **_database_pool_kwargs(),
+        "pool_size": _permission_pool_size(kind),
+        "max_overflow": 0,
+        "pool_timeout": _env_int("DATABASE_PERMISSION_POOL_TIMEOUT", 3),
+    }
+
+
+def _request_pool_kwargs(kind: str) -> dict[str, Any]:
+    """Partition API capacity between general requests and hook decisions."""
+    pool = _database_pool_kwargs()
+    if os.getenv("PRELOOP_SERVICE_ROLE", "all").lower() in {"api", "all"}:
+        # Keep at least one steady general slot. Very small configurations
+        # must account for both minima in their connection budget.
+        if pool["pool_size"] > 0:
+            pool["pool_size"] = max(1, pool["pool_size"] - _permission_pool_size(kind))
+    return pool
+
+
+def _get_permission_sync_factory() -> sessionmaker:
+    """Build the reserved synchronous engine lazily, once per process."""
+    global _permission_sync_factory
+    with _permission_pool_lock:
+        if _permission_sync_factory is None:
+            url = os.environ["DATABASE_URL"]
+            engine = create_engine(
+                url,
+                **_permission_pool_kwargs("SYNC"),
+                connect_args={
+                    "connect_timeout": 3,
+                    "options": "-c statement_timeout=5000",
+                },
+            )
+            install_pool_hold_diagnostics(engine)
+            install_pool_saturation_metric(engine, "permission_sync")
+            _permission_sync_factory = sessionmaker(bind=engine, autoflush=False)
+        return _permission_sync_factory
+
+
+def _get_permission_async_factory() -> async_sessionmaker:
+    """Build the reserved asynchronous engine lazily, once per process."""
+    global _permission_async_factory
+    with _permission_pool_lock:
+        if _permission_async_factory is None:
+            engine = create_async_engine(
+                _async_postgres_url(os.environ["DATABASE_URL"]),
+                **_permission_pool_kwargs("ASYNC"),
+                connect_args={"timeout": 3, "command_timeout": 5},
+            )
+            install_pool_hold_diagnostics(engine.sync_engine)
+            install_pool_saturation_metric(engine.sync_engine, "permission_async")
+            _permission_async_factory = async_sessionmaker(
+                engine, expire_on_commit=False
+            )
+        return _permission_async_factory
+
+
+def get_permission_engines_if_initialized() -> dict[str, Engine]:
+    """Return only reserved pools already initialized in this process."""
+    engines = {}
+    if _permission_sync_factory is not None:
+        engines["permission_sync"] = _permission_sync_factory.kw["bind"]
+    if _permission_async_factory is not None:
+        engines["permission_async"] = _permission_async_factory.kw["bind"].sync_engine
+    return engines
 
 
 def redact_url(value: Any) -> str:
@@ -118,7 +215,8 @@ def _database_pool_kwargs() -> dict:
         # (max_connections=100): each process builds a sync engine, an async
         # engine, a one-connection health engine, and up to two dedicated
         # triage lock connections, plus the auth pool (2 + 3), so the ceiling is
-        # (pool_size + max_overflow) * 2 + 1 + 2 + 5 = 68. The previous 20 + 40
+        # (pool_size + max_overflow) * 2 + 1 + 2 + 5 = 68. API processes
+        # reserve part of their existing base capacity for permission checks. The previous 20 + 40
         # defaults asked for 121 from a database that allows 100, and did not
         # match the deployed helm values either (see helm/preloop/values.yaml
         # database.pool).
@@ -177,6 +275,21 @@ def release_transaction(db: Session) -> None:
                 logger.warning(
                     f"Invalidating the session failed: {type(invalidate_exc).__name__}"
                 )
+
+
+def end_read_transaction(db: Session) -> None:
+    """Return a read-only checkout while keeping already loaded attributes.
+
+    Call after completing writes, before handing loaded data to external I/O.
+    The next query on the session starts a new transaction.
+    """
+    if db.in_transaction():
+        expire_on_commit = db.expire_on_commit
+        db.expire_on_commit = False
+        try:
+            db.commit()
+        finally:
+            db.expire_on_commit = expire_on_commit
 
 
 def _safe_close_db_session(db: Session) -> None:
@@ -265,7 +378,7 @@ def get_engine(database_url: Optional[str] = None):
         # Configure connection pool with proper limits, recycling, and timeouts
         engine = create_engine(
             url,
-            **_database_pool_kwargs(),
+            **_request_pool_kwargs("SYNC"),
             connect_args={
                 "connect_timeout": 10,  # Timeout for establishing new connections
                 "options": "-c statement_timeout=30000",  # 30s query timeout (prevents stuck queries)
@@ -274,6 +387,7 @@ def get_engine(database_url: Optional[str] = None):
         )
 
         install_pool_hold_diagnostics(engine)
+        install_pool_saturation_metric(engine, "sync")
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
 
@@ -312,6 +426,9 @@ def get_async_engine_if_initialized() -> Optional[AsyncEngine]:
 def get_session_factory(engine=None):
     """Get or create session factory for database."""
     global _session_factory, _engine
+
+    if engine is None and in_permission_check_db_scope():
+        return _get_permission_sync_factory()
 
     # Return cached session factory if it exists
     if _session_factory is not None and engine is None:
@@ -422,6 +539,7 @@ def get_auth_session_factory(database_url: Optional[str] = None) -> sessionmaker
             echo=False,
         )
         install_pool_hold_diagnostics(engine)
+        install_pool_saturation_metric(engine, "auth")
         _auth_session_factory = sessionmaker(
             autocommit=False, autoflush=False, bind=engine
         )
@@ -430,11 +548,24 @@ def get_auth_session_factory(database_url: Optional[str] = None) -> sessionmaker
 
 def get_auth_db_session() -> Generator[Session, None, None]:
     """Yield a session from the credential-check pool and always close it."""
-    db = get_auth_session_factory()()
+    factory = (
+        _get_permission_sync_factory()
+        if in_permission_check_db_scope()
+        else get_auth_session_factory()
+    )
+    db = factory()
     try:
         yield db
     finally:
         _safe_close_db_session(db)
+
+
+def _async_postgres_url(url: str) -> str:
+    """Use asyncpg for the asynchronous application engines."""
+    for prefix in ("postgresql+psycopg://", "postgresql://"):
+        if url.startswith(prefix):
+            return url.replace(prefix, "postgresql+asyncpg://", 1)
+    return url
 
 
 def get_async_engine(database_url: Optional[str] = None) -> AsyncEngine:
@@ -450,17 +581,13 @@ def get_async_engine(database_url: Optional[str] = None) -> AsyncEngine:
     if not url:
         raise Exception("DATABASE_URL not in env")
 
-    # Convert psycopg to asyncpg for async operations
-    if url.startswith("postgresql+psycopg://"):
-        url = url.replace("postgresql+psycopg://", "postgresql+asyncpg://")
-    elif url.startswith("postgresql://"):
-        url = url.replace("postgresql://", "postgresql+asyncpg://")
+    url = _async_postgres_url(url)
 
     try:
         # Configure connection pool with proper limits, recycling, and timeouts
         engine = create_async_engine(
             url,
-            **_database_pool_kwargs(),
+            **_request_pool_kwargs("ASYNC"),
             connect_args={
                 "timeout": 10,  # Connection timeout for asyncpg
                 "command_timeout": 30,  # Query timeout for asyncpg
@@ -469,6 +596,7 @@ def get_async_engine(database_url: Optional[str] = None) -> AsyncEngine:
         )
 
         install_pool_hold_diagnostics(engine.sync_engine)
+        install_pool_saturation_metric(engine.sync_engine, "async")
         logger.debug(f"Connected to async database using {redact_url(url)}")
         _async_engine = engine
         return _async_engine
@@ -489,6 +617,9 @@ def get_async_session_factory(
 ) -> async_sessionmaker:
     """Get or create async session factory for database."""
     global _async_session_factory, _async_engine
+
+    if engine is None and in_permission_check_db_scope():
+        return _get_permission_async_factory()
 
     # Return cached session factory if it exists
     if _async_session_factory is not None and engine is None:

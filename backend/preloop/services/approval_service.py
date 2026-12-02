@@ -15,6 +15,13 @@ from urllib.parse import urljoin
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.api.loop_safety import run_db_off_loop
+from preloop.models.db.session import (
+    SyncApprovalSession,
+    end_read_transaction,
+    in_permission_check_db_scope,
+    permission_check_db_scope,
+)
 from preloop.services.audit.async_writer import outbox_enabled
 
 from preloop.models.models import (
@@ -618,6 +625,11 @@ class ApprovalService:
         "cancelled": EVENT_APPROVAL_DECIDED,
     }
 
+    async def _end_read_transaction(self) -> None:
+        """Return the checkout before calling providers or waiting on other workers."""
+        if isinstance(self.db, (AsyncSession, SyncApprovalSession)):
+            await self.db.run_sync(end_read_transaction)
+
     async def _enqueue_approval_webhook(
         self, approval_request: ApprovalRequest, event_type: str
     ) -> None:
@@ -665,6 +677,7 @@ class ApprovalService:
         if webhook:
             await self._enqueue_approval_webhook(approval_request, event_type)
 
+        await self._end_read_transaction()
         try:
             task_publisher = await get_task_publisher()
             if not task_publisher or not task_publisher.nc:
@@ -1058,6 +1071,7 @@ class ApprovalService:
         )
         await self.db.commit()
         await self.db.refresh(approval_request)
+        await self._end_read_transaction()
 
         # Broadcast creation event. A deferred caller still gets the webhook
         # now; the live broadcast waits until the request is known to be
@@ -1199,6 +1213,7 @@ class ApprovalService:
             )
         await self.db.commit()
         await self.db.refresh(approval_request)
+        await self._end_read_transaction()
 
         # Every resolution path in this service funnels through here, which is
         # why the resume hangs off the write rather than off approve_request:
@@ -2802,8 +2817,8 @@ class ApprovalService:
         )
 
         summary = fallback_approval_summary(tool_name, approval_request.tool_args or {})
+        await self._end_read_transaction()
         try:
-            from preloop.api.loop_safety import run_db_off_loop
             from preloop.models.db.session import get_session_factory
 
             sync_db = await run_db_off_loop(lambda: get_session_factory()())
@@ -2913,6 +2928,7 @@ class ApprovalService:
                 f"(workflow: {approval_workflow.name})"
             )
 
+            await self._end_read_transaction()
             ai_service = get_ai_approval_service()
             ai_result = await ai_service.evaluate(
                 tool_name=tool_name,
@@ -3250,6 +3266,7 @@ class ApprovalService:
                 routing["include_workspace_approvers"] = True
             if destination and not request_too_old:
                 routing["destination"] = destination
+            await self._end_read_transaction()
             results["chat"] = {
                 "queued": await asyncio.to_thread(
                     enqueue_approval_notifications,
@@ -3269,6 +3286,7 @@ class ApprovalService:
         if request_too_old:
             return {**results, "skipped": True, "reason": "request_too_old"}
 
+        await self._end_read_transaction()
         partition = await self._partition_approvers_for_stagger(approver_user_ids)
 
         # Push first so watch/mobile get the head start.
@@ -3338,17 +3356,18 @@ class ApprovalService:
 
         if delayed_email_ids:
             delay_seconds = APPROVAL_EMAIL_STAGGER_SECONDS
-            task = asyncio.create_task(
-                _send_delayed_approval_email(
-                    request_id=approval_request.id,
-                    user_ids=delayed_email_ids,
-                    delay_seconds=delay_seconds,
-                    base_url=self.base_url,
-                    correlation_id=correlation_id,
-                    account_id=str(approval_request.account_id),
-                    tool_name=approval_request.tool_name,
+            with permission_check_db_scope(enabled=False):
+                task = asyncio.create_task(
+                    _send_delayed_approval_email(
+                        request_id=approval_request.id,
+                        user_ids=delayed_email_ids,
+                        delay_seconds=delay_seconds,
+                        base_url=self.base_url,
+                        correlation_id=correlation_id,
+                        account_id=str(approval_request.account_id),
+                        tool_name=approval_request.tool_name,
+                    )
                 )
-            )
             _retain_delayed_email_task(task)
             results["email_delayed"] = {
                 "scheduled": len(delayed_email_ids),
@@ -3495,8 +3514,7 @@ class ApprovalService:
                 "all_email": all_email,
             }
 
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(_sync_db_executor, _partition)
+        return await run_db_off_loop(_partition)
 
     async def _resolve_recipient_labels(
         self, user_ids: Optional[List[uuid.UUID]], limit: int = 5
@@ -3758,9 +3776,9 @@ class ApprovalService:
                 sync_db.close()
             return disabled_users
 
-        loop = asyncio.get_running_loop()
-        email_disabled_users = await loop.run_in_executor(
-            _sync_db_executor, _get_email_disabled_users, approver_user_ids
+        await self._end_read_transaction()
+        email_disabled_users = await run_db_off_loop(
+            lambda: _get_email_disabled_users(approver_user_ids)
         )
 
         sent_count = 0
@@ -3780,6 +3798,7 @@ class ApprovalService:
                 # Get user email using async query
                 result = await self.db.execute(select(User).where(User.id == user_id))
                 user = result.scalar_one_or_none()
+                await self._end_read_transaction()
 
                 if not user or not user.email:
                     logger.warning(f"User {user_id} not found or has no email")
@@ -3918,10 +3937,8 @@ class ApprovalService:
             )
             return {"success": False, "error": "Push notifications not configured"}
 
-        # Run sync database operations in thread pool to avoid blocking event loop
-        loop = asyncio.get_event_loop()
-
-        def _get_approvers_and_tokens():
+        # Run sync database operations in thread pool to avoid blocking event loop.
+        def _get_approvers_and_tokens() -> tuple[list, list, list]:
             """Sync function to get approvers and their device tokens."""
             from preloop.models.db.session import get_db_session
 
@@ -3970,9 +3987,16 @@ class ApprovalService:
             finally:
                 sync_db.close()
 
-        approver_user_ids, ios_tokens, android_tokens = await loop.run_in_executor(
-            _sync_db_executor, _get_approvers_and_tokens
-        )
+        await self._end_read_transaction()
+        loop = asyncio.get_event_loop()
+        if in_permission_check_db_scope():
+            approver_user_ids, ios_tokens, android_tokens = await run_db_off_loop(
+                _get_approvers_and_tokens
+            )
+        else:
+            approver_user_ids, ios_tokens, android_tokens = await loop.run_in_executor(
+                _sync_db_executor, _get_approvers_and_tokens
+            )
 
         if not approver_user_ids:
             logger.warning(
@@ -4521,11 +4545,6 @@ class ApprovalService:
                             approval_request, approval_workflow
                         )
 
-                        # Persist the escalation_triggered timeline event that
-                        # _send_escalation_notifications flushed (the commit
-                        # above only covered the expiry-extension fields).
-                        await poll_db.commit()
-
                         # Broadcast escalation event
                         await poll_service._broadcast_approval_update(
                             approval_request,
@@ -4604,6 +4623,9 @@ class ApprovalService:
             detail="Approval request escalated due to timeout - notifying escalation contacts",
         )
 
+        # The expiry extension is already committed. Persist the timeline
+        # event and release the async connection before notifying recipients.
+        await self.db.commit()
         loop = asyncio.get_event_loop()
 
         # Capture values needed in sync function
@@ -4611,8 +4633,10 @@ class ApprovalService:
         tool_name = approval_request.tool_name
         approval_token = approval_request.approval_token
         base_url = self.base_url
+        escalation_users = tuple(approval_workflow.escalation_user_ids or ())
+        escalation_teams = tuple(approval_workflow.escalation_team_ids or ())
 
-        def _get_escalation_users_and_send_emails():
+        def _get_escalation_users_and_send_emails() -> tuple[set, list, list]:
             """Sync function to get escalation users, their tokens, and send emails."""
             from preloop.models.db.session import get_db_session
             from preloop.models.crud import crud_team, crud_user
@@ -4621,40 +4645,22 @@ class ApprovalService:
             sync_db = next(get_db_session())
             try:
                 # Collect escalation user IDs
-                escalation_user_ids = set()
-
-                if approval_workflow.escalation_user_ids:
-                    escalation_user_ids.update(approval_workflow.escalation_user_ids)
-
-                if approval_workflow.escalation_team_ids:
-                    for team_id in approval_workflow.escalation_team_ids:
-                        team_members = crud_team.get_team_members(sync_db, team_id)
-                        escalation_user_ids.update(m.user_id for m in team_members)
+                escalation_user_ids = set(escalation_users)
+                for team_id in escalation_teams:
+                    team_members = crud_team.get_team_members(sync_db, team_id)
+                    escalation_user_ids.update(m.user_id for m in team_members)
 
                 if not escalation_user_ids:
                     return set(), [], []
 
-                # Send emails and collect device tokens
+                emails: list[str] = []
                 ios_tokens_list = []
                 android_tokens_list = []
-                emails_sent = 0
 
                 for user_id in escalation_user_ids:
                     user = crud_user.get(sync_db, id=user_id)
                     if user and user.email:
-                        try:
-                            send_escalation_email(
-                                user_email=user.email,
-                                tool_name=tool_name,
-                                request_id=request_id,
-                                approval_token=approval_token,
-                                base_url=base_url,
-                            )
-                            emails_sent += 1
-                        except Exception as e:
-                            logger.error(
-                                f"Failed to send escalation email to {user.email}: {type(e).__name__}"
-                            )
+                        emails.append(user.email)
 
                     # Get device tokens
                     prefs = notification_preferences.get_by_user(sync_db, user_id)
@@ -4667,10 +4673,24 @@ class ApprovalService:
                             for token in android_tokens:
                                 android_tokens_list.append((user_id, token))
 
-                logger.info(f"Sent {emails_sent} escalation emails")
-                return escalation_user_ids, ios_tokens_list, android_tokens_list
             finally:
                 sync_db.close()
+
+            emails_sent = 0
+            for email in emails:
+                try:
+                    send_escalation_email(
+                        user_email=email,
+                        tool_name=tool_name,
+                        request_id=request_id,
+                        approval_token=approval_token,
+                        base_url=base_url,
+                    )
+                    emails_sent += 1
+                except Exception as exc:
+                    logger.error("Escalation email failed: %s", type(exc).__name__)
+            logger.info("Sent %d escalation emails", emails_sent)
+            return escalation_user_ids, ios_tokens_list, android_tokens_list
 
         # Run sync operations in thread pool
         escalation_user_ids, ios_tokens, android_tokens = await loop.run_in_executor(

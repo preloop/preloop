@@ -182,8 +182,10 @@ func sessionHookCommand(source string) string {
 
 const claudeSubscriptionToolHookMarker = "agents subscription-sync"
 
+var claudeSubscriptionToolHookEvents = []string{"PreToolUse", "PostToolUse", "PostToolUseFailure"}
+
 // Install all subscription hooks in one write and retain any approval hook
-// alongside the sync-only PreToolUse hook.
+// alongside the sync-only tool hooks.
 func installClaudeSubscriptionHooks(path string) error {
 	doc, err := loadJSONDocumentOrEmpty(path)
 	if err != nil {
@@ -195,30 +197,36 @@ func installClaudeSubscriptionHooks(path string) error {
 func applyClaudeSubscriptionHooks(path string, doc map[string]interface{}) error {
 	hooks := ensureObjectChild(doc, "hooks")
 	changed := false
-	for _, event := range append(append([]string{}, sessionHookEvents...), "PreToolUse") {
-		command := sessionHookCommand(permissionSourceClaudeCode)
-		marker := permissionHookCommandMarker
-		if event == "PreToolUse" {
-			marker = claudeSubscriptionToolHookMarker
-			command = claudeHookExecutable() + " " + marker
+	for _, event := range sessionHookEvents {
+		changed = setClaudeSubscriptionHook(hooks, event, permissionHookCommandMarker, sessionHookCommand(permissionSourceClaudeCode)) || changed
+	}
+	for _, event := range claudeSubscriptionToolHookEvents {
+		command := claudeHookExecutable() + " " + claudeSubscriptionToolHookMarker
+		if event != "PreToolUse" {
+			command += " --after-tool"
 		}
-		list := asArrayValue(hooks[event])
-		entry := map[string]interface{}{
-			"matcher": "",
-			"hooks": []interface{}{map[string]interface{}{
-				"type": "command", "command": command, "timeout": float64(sessionHookTimeoutSeconds),
-			}},
-		}
-		next := append(stripNestedEntriesMatching(list, marker), entry)
-		if !reflect.DeepEqual(list, next) {
-			hooks[event] = next
-			changed = true
-		}
+		changed = setClaudeSubscriptionHook(hooks, event, claudeSubscriptionToolHookMarker, command) || changed
 	}
 	if !changed {
 		return nil
 	}
 	return writeJSONDocument(path, doc)
+}
+
+func setClaudeSubscriptionHook(hooks map[string]interface{}, event, marker, command string) bool {
+	list := asArrayValue(hooks[event])
+	entry := map[string]interface{}{
+		"matcher": "",
+		"hooks": []interface{}{map[string]interface{}{
+			"type": "command", "command": command, "timeout": float64(sessionHookTimeoutSeconds),
+		}},
+	}
+	next := append(stripNestedEntriesMatching(list, marker), entry)
+	if reflect.DeepEqual(list, next) {
+		return false
+	}
+	hooks[event] = next
+	return true
 }
 
 func claudeHookExecutable() string {
@@ -700,8 +708,10 @@ func removeApprovalHooks(agent AgentConfig, out io.Writer) error {
 		if err := removeNestedCommandHook(configPath, "PreToolUse", false); err != nil {
 			return err
 		}
-		if err := removeNestedCommandHookMarked(configPath, "PreToolUse", claudeSubscriptionToolHookMarker, false); err != nil {
-			return err
+		for _, event := range claudeSubscriptionToolHookEvents {
+			if err := removeNestedCommandHookMarked(configPath, event, claudeSubscriptionToolHookMarker, false); err != nil {
+				return err
+			}
 		}
 		for _, event := range sessionHookEvents {
 			if err := removeNestedCommandHook(configPath, event, false); err != nil {

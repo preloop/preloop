@@ -16,10 +16,18 @@ from preloop.services.db_pool_monitor import (
 
 
 @pytest.fixture(autouse=True)
-def capture_monitor_logs(monkeypatch, caplog):
+def capture_monitor_logs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Isolate process-wide pool state and capture monitor warnings."""
     # Other suites may initialize the process-wide credential pool first.
     # Each monitor test controls which engines exist, including the auth pool.
-    monkeypatch.setattr("preloop.models.db.session._auth_session_factory", None)
+    for factory in (
+        "_auth_session_factory",
+        "_permission_sync_factory",
+        "_permission_async_factory",
+    ):
+        monkeypatch.setattr(f"preloop.models.db.session.{factory}", None)
     logger = logging.getLogger("preloop.services.db_pool_monitor")
     monkeypatch.setattr(logger, "handlers", [*logger.handlers, caplog.handler])
     # The handler is attached directly; propagation would capture it again at root.
@@ -180,3 +188,26 @@ def test_auth_pool_observation_does_not_initialize_engine(monkeypatch):
     monkeypatch.setattr(session, "create_engine", create)
     assert session.get_auth_engine_if_initialized() is None
     create.assert_not_called()
+
+
+def test_permission_pools_report_their_fixed_ceilings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The monitor includes initialized reserves without counting general overflow."""
+    from preloop.models.db import session
+
+    sync = make_engine(make_pool(size=2, checked_out=2))
+    async_engine = make_engine(make_pool(size=3, checked_out=1))
+    monkeypatch.setattr(
+        session, "_permission_sync_factory", MagicMock(kw={"bind": sync})
+    )
+    monkeypatch.setattr(
+        session, "_permission_async_factory", MagicMock(kw={"bind": async_engine})
+    )
+    p1, p2, p3 = patch_engines()
+    with p1, p2, p3:
+        stats = collect_pool_stats()
+    assert [(entry["engine"], entry["ceiling"]) for entry in stats] == [
+        ("permission_sync", 2),
+        ("permission_async", 3),
+    ]

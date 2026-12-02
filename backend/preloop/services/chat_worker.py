@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_chat
-from preloop.models.db.session import get_session_factory
+from preloop.models.db.session import end_read_transaction, get_session_factory
 from preloop.services.chat_assistant import ChatBroker, ChatReadDeferredError
 from preloop.services.chat_providers import (
     ChatProviderError,
@@ -143,6 +143,7 @@ async def _personal_approval_due(
         return False
 
     config = provider_config(connection)
+    end_read_transaction(db)
     if reason is not None:
         try:
             await edit_private_reply(
@@ -179,6 +180,7 @@ async def _personal_approval_due(
             # The original post can be unavailable for editing. A follow-up
             # in the same private conversation can still close the prompt.
             crud_chat.transition(db, row, "sending")
+            end_read_transaction(db)
             async with httpx.AsyncClient(
                 trust_env=False, verify=ssl.create_default_context()
             ) as client:
@@ -576,7 +578,9 @@ async def process_one(db: Session, app: Any) -> bool:
         ):
             from preloop.services.mattermost_listener import verify_team_actor
 
-            await verify_team_actor(provider_config(connection), row.external_user_id)
+            config = provider_config(connection)
+            end_read_transaction(db)
+            await verify_team_actor(config, row.external_user_id)
         delivery_state = {}
         if connection.provider == "teams":
             identity = crud_chat.identity(
@@ -595,11 +599,13 @@ async def process_one(db: Session, app: Any) -> bool:
                 return True
             delivery_state["receipt"] = address
         crud_chat.transition(db, row, "sending")
+        config = provider_config(connection)
+        end_read_transaction(db)
         async with httpx.AsyncClient(
             trust_env=False, verify=ssl.create_default_context()
         ) as client:
             message_id = await send_private_reply(
-                provider_config(connection),
+                config,
                 row.external_user_id,
                 row.reply or "No answer available.",
                 delivery_id=str(row.id),
@@ -778,9 +784,11 @@ async def probe_teams_credentials(
     """Probe token acquisition and record only a fixed, secret-free health error."""
     from preloop.services.teams_auth import bot_token
 
+    config = provider_config(connection)
+    end_read_transaction(db)
     try:
         async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
-            await bot_token(provider_config(connection), client)
+            await bot_token(config, client)
     except ChatProviderError:
         crud_chat.listener_health(
             db,

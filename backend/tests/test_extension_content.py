@@ -820,13 +820,13 @@ def test_upload_and_opt_out_take_the_account_lock(
     client: TestClient, db_engine: Any
 ) -> None:
     """protects=an upload cannot commit content after an opt-out deleted it:
-    both paths lock the account row first; fails_when=either stops locking."""
+    both paths lock the account row first, allowing foreign key checks."""
     from sqlalchemy import event
 
     statements: list[str] = []
 
     def record(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
-        if "FOR UPDATE" in statement and "FROM account" in statement:
+        if "FOR NO KEY UPDATE" in statement and "FROM account" in statement:
             statements.append(statement)
 
     item = default_skill()

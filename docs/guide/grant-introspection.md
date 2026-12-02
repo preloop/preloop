@@ -143,10 +143,12 @@ For a configured server, simulation requires a sample and applies the same pure 
 The firewall uses the server selected by the same prefix and first-wins routing
 as tool dispatch. It copies that server configuration before introspection and
 keeps it for policy matching, synchronous approval and forwarding, so editing a
-token, prefix or collision owner during an approval cannot switch the approved
-call to a different upstream credential. It checks the copied token again after
-approval and client-connection waits, honoring expiry and the configured cache
-TTL. An asynchronous approval replay resolves a fresh snapshot and applies the
+prefix or collision owner during an approval cannot route the approved call to
+a different server or upstream tool. An access-rule approval forwards the
+copied token and checks it again after approval and client-connection waits,
+honoring expiry and the configured cache TTL. The retry after an upstream scope
+refusal is different: it uses the token stored on the same server when the
+decision is recorded, and introspects it afresh (see below). An asynchronous approval replay resolves a fresh snapshot and applies the
 grant gate even though its access-rule approval has already been granted.
 
 ## Approval after an upstream scope refusal
@@ -181,6 +183,16 @@ supports either a widened grant on the same token or a credential rotated
 while the call was held. The original server and upstream tool identity must
 still match; editing the tool catalogue cannot redirect the approved retry to
 another server. Current halt and restricted-runtime checks still apply.
+
+To rotate the credential while a call is held, `PUT /api/v1/mcp-servers/{id}`
+the whole `auth_config` with the new token. `auth_config` replaces the stored
+object, so start from the one `GET` returns: its redacted secrets keep their
+stored values, and the `introspection`, `on_insufficient_scope` and
+`approval_workflow` keys stay in place. A body that holds only `token` removes
+them, and the retry then runs without a grant check. `auth_type` may be left
+out; the stored type applies. The caller needs the `edit_mcp_servers`
+permission. Replace the token before the decision: the retry starts as soon
+as the approval is recorded.
 
 The agent receives the retry's tool result. Decline, expiry, a failed grant
 check, or a failed retry produces a single tool error naming the outcome and

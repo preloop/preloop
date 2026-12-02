@@ -50,7 +50,7 @@ func newClaudeSyncFixture(t *testing.T) *claudeSyncFixture {
 	t.Helper()
 	home := testenv.SetTempHome(t)
 	previousWorker := startClaudeOAuthRenewalWorker
-	startClaudeOAuthRenewalWorker = func() error { return nil }
+	startClaudeOAuthRenewalWorker = func(string) error { return nil }
 	t.Cleanup(func() { startClaudeOAuthRenewalWorker = previousWorker })
 	prevKeychain := readClaudeKeychainBlobForSync
 	readClaudeKeychainBlobForSync = func() (string, error) { return "", nil }
@@ -282,6 +282,50 @@ func TestClaudeOAuthSessionHooksUseNativeRotationForAccessOnlyCopies(t *testing.
 	}
 }
 
+func TestClaudeOAuthSyncAfterToolSpansExpiry(t *testing.T) {
+	for _, event := range []string{"PostToolUse", "PostToolUseFailure"} {
+		t.Run(event, func(t *testing.T) {
+			f := newClaudeSyncFixture(t)
+			expires := time.Now().Add(-time.Minute).UnixMilli()
+			f.writeLocal(claudeSyncLocalAccess, claudeSyncLocalRefresh, expires)
+			f.stampSynced(expires)
+			f.marker["expires"] = expires
+			f.marker["has_refresh_token"] = false
+			if err := os.WriteFile(f.agent.ConfigPath, []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://example.com/api/v1/anthropic"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := repairClaudeSubscriptionHooks(f.state()); err != nil {
+				t.Fatal(err)
+			}
+			doc, err := loadJSONDocumentOrEmpty(f.agent.ConfigPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// A single long tool returned after expiry. Claude's renewed
+			// login is already local and no new prompt or tool will run.
+			f.writeLocal(claudeSyncServerAccess, claudeSyncServerRefresh, claudeSyncServerExpires)
+			if strings.Contains(compactJSON(lookupValue(doc, "hooks", event)), claudeSubscriptionToolHookMarker+" --after-tool") {
+				cmd := &cobra.Command{}
+				cmd.Flags().Bool("after-tool", true, "")
+				cmd.SetIn(strings.NewReader(`{"hook_event_name":"` + event + `","tool_name":"Bash"}`))
+				var output bytes.Buffer
+				cmd.SetOut(&output)
+				if err := runClaudeSubscriptionToolHook(cmd, nil); err != nil || output.Len() != 0 {
+					t.Fatal("tool completion hook must finish without a tool decision")
+				}
+			}
+			if len(f.puts) != 1 || f.exportsTaken != 0 {
+				t.Fatal("the next model request would still see the expired login")
+			}
+			payload, _ := f.puts[0]["credential_payload"].(map[string]any)
+			if payload["access"] != claudeSyncServerAccess || payload["refresh"] != nil {
+				t.Fatal("tool completion must publish only the renewed access token")
+			}
+		})
+	}
+}
+
 func TestClaudeOAuthVersionRejectionIsVisibleInHook(t *testing.T) {
 	f := newClaudeSyncFixture(t)
 	f.listStatus = http.StatusUpgradeRequired
@@ -343,7 +387,7 @@ func TestClaudeOAuthHookKeepsLocalLoginChangedDuringExport(t *testing.T) {
 
 	maybeSyncClaudeOAuthFromHook(false)
 
-	bundle, err := evaluateClaudeOAuthLocalBundle(f.state(), true)
+	bundle, err := evaluateClaudeOAuthLocalBundle(f.state(), true, false)
 	if err != nil || bundle.Credential == nil || bundle.Credential.ExpiresAtMS != claudeSyncServerExpires+1000 {
 		t.Fatal("pull overwrote a local login created while the request was in flight")
 	}
@@ -758,6 +802,64 @@ func TestClaudeOAuthLocalReadFailureHonoursBackoff(t *testing.T) {
 	}
 	if reads != 1 || len(f.requestLog()) != 0 {
 		t.Fatalf("reads=%d requests=%v", reads, f.requestLog())
+	}
+}
+
+func TestClaudeOAuthToolHookWarnsWhenKeychainIsUnavailable(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	f.stampSynced(time.Now().Add(-time.Minute).UnixMilli())
+	state := f.state()
+	state.ClaudeOAuthCredentialSource = claudeOAuthSourceKeychain
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	readClaudeKeychainBlobForSync = func() (string, error) { return "", errors.New("keychain locked") }
+	var output bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("after-tool", true, "")
+	cmd.SetIn(strings.NewReader(`{"hook_event_name":"PostToolUse"}`))
+	cmd.SetOut(&output)
+	if err := runClaudeSubscriptionToolHook(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]string
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil ||
+		len(result) != 1 || result["systemMessage"] != errClaudeOAuthKeychain.Error() {
+		t.Fatal("expected the Keychain recovery message with no tool decision")
+	}
+	if len(f.requestLog()) != 0 {
+		t.Fatal("a locked enrolled Keychain must not trigger a sync from the fallback file")
+	}
+}
+
+func TestClaudeOAuthManualSyncCanReadKeychainAfterHookTimeout(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	state := f.state()
+	state.ClaudeOAuthCredentialSource = claudeOAuthSourceKeychain
+	readClaudeKeychainBlobForSync = func() (string, error) {
+		return "", errors.New("timed out")
+	}
+	readClaudeOffboardKeychain = func() (string, error) {
+		return claudeKeychainBlob(claudeSyncLocalAccess, claudeSyncLocalRefresh, claudeSyncLocalExpires), nil
+	}
+	if _, err := syncClaudeOAuthCredentials(f.agent, state, true); err != nil || len(f.puts) != 1 {
+		t.Fatal("manual sync must use the interactive Keychain reader")
+	}
+}
+
+func TestClaudeOAuthSupersededWorkerSkipsKeychain(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	state := f.state()
+	state.ClaudeOAuthWatchStartedAt = "2026-01-02T00:00:00Z"
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	readClaudeKeychainBlobForSync = func() (string, error) {
+		t.Error("superseded worker read Keychain")
+		return "", nil
+	}
+	if err := runClaudeOAuthRenewalWorker("2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
 	}
 }
 

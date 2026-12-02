@@ -2276,26 +2276,48 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         scalar session resolution prevents even legacy duplicate associations
         from multiplying requests. No flow association creates an extra row.
         """
+        # Resolve attribution once per stored identity/session combination.
+        # Keep names in the grouping so the final max name is unchanged.
+        stored_identity = (
+            ApiUsage.account_id,
+            ApiUsage.runtime_session_id,
+            ApiUsage.runtime_principal_type,
+            ApiUsage.runtime_principal_id,
+            ApiUsage.runtime_principal_name,
+        )
+        usage = (
+            db.query(*stored_identity, func.count().label("request_count"))
+            .filter(
+                ApiUsage.account_id == account_id,
+                ApiUsage.user_id == user_id if user_id is not None else true(),
+                ApiUsage.action_type == literal_column("'model_gateway'"),
+                exclude_customer_overhead_condition(),
+                ApiUsage.timestamp >= start_date,
+                ApiUsage.timestamp < end_date,
+            )
+            .group_by(*stored_identity)
+            .subquery()
+        )
         direct = aliased(ManagedAgent)
         session_agent = aliased(ManagedAgent)
         canonical_principal = and_(
-            ApiUsage.runtime_principal_type == "managed_agent",
-            cast(ManagedAgent.id, String) == ApiUsage.runtime_principal_id,
+            usage.c.runtime_principal_type == "managed_agent",
+            cast(ManagedAgent.id, String) == usage.c.runtime_principal_id,
         )
         canonical_agent_id = (
             select(ManagedAgent.id)
-            .where(ManagedAgent.account_id == ApiUsage.account_id, canonical_principal)
-            .correlate(ApiUsage)
+            .where(ManagedAgent.account_id == usage.c.account_id, canonical_principal)
+            .correlate(usage)
             .scalar_subquery()
         )
         source_agent_id = (
             select(ManagedAgent.id)
             .where(
-                ManagedAgent.account_id == ApiUsage.account_id,
-                ManagedAgent.session_source_type == ApiUsage.runtime_principal_type,
-                ManagedAgent.session_source_id == ApiUsage.runtime_principal_id,
+                ManagedAgent.account_id == usage.c.account_id,
+                ManagedAgent.session_source_type == usage.c.runtime_principal_type,
+                ManagedAgent.session_source_id == usage.c.runtime_principal_id,
             )
-            .correlate(ApiUsage)
+            .correlate(usage)
             .scalar_subquery()
         )
         direct_agent_id = func.coalesce(canonical_agent_id, source_agent_id)
@@ -2312,9 +2334,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         )
         managed_id = func.coalesce(direct.id, session_agent.id)
         usage_named = and_(
-            func.nullif(func.trim(ApiUsage.runtime_principal_type), "").isnot(None),
-            func.nullif(func.trim(ApiUsage.runtime_principal_id), "").isnot(None),
-            func.nullif(func.trim(ApiUsage.runtime_principal_name), "").isnot(None),
+            func.nullif(func.trim(usage.c.runtime_principal_type), "").isnot(None),
+            func.nullif(func.trim(usage.c.runtime_principal_id), "").isnot(None),
+            func.nullif(func.trim(usage.c.runtime_principal_name), "").isnot(None),
         )
         session_named = and_(
             func.nullif(func.trim(RuntimeSession.runtime_principal_type), "").isnot(
@@ -2326,15 +2348,15 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ),
         )
         principal_type = case(
-            (usage_named, ApiUsage.runtime_principal_type),
+            (usage_named, usage.c.runtime_principal_type),
             else_=RuntimeSession.runtime_principal_type,
         )
         principal_id = case(
-            (usage_named, ApiUsage.runtime_principal_id),
+            (usage_named, usage.c.runtime_principal_id),
             else_=RuntimeSession.runtime_principal_id,
         )
         principal_name = case(
-            (usage_named, ApiUsage.runtime_principal_name),
+            (usage_named, usage.c.runtime_principal_name),
             else_=RuntimeSession.runtime_principal_name,
         )
         named = or_(usage_named, session_named)
@@ -2360,7 +2382,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                         ),
                         else_=func.nullif(func.trim(session_agent.display_name), ""),
                     ),
-                    func.nullif(func.trim(ApiUsage.runtime_principal_name), ""),
+                    func.nullif(func.trim(usage.c.runtime_principal_name), ""),
                     func.nullif(func.trim(RuntimeSession.runtime_principal_name), ""),
                     "Managed agent",
                 ),
@@ -2373,26 +2395,18 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 identity.label("identity"),
                 func.max(name).label("name"),
                 cast(managed_id, String).label("agent_id"),
-                func.count(ApiUsage.id).label("request_count"),
+                func.sum(usage.c.request_count).label("request_count"),
             )
-            .select_from(ApiUsage)
+            .select_from(usage)
             .outerjoin(direct, direct.id == direct_agent_id)
             .outerjoin(
                 RuntimeSession,
                 and_(
-                    RuntimeSession.id == ApiUsage.runtime_session_id,
-                    RuntimeSession.account_id == ApiUsage.account_id,
+                    RuntimeSession.id == usage.c.runtime_session_id,
+                    RuntimeSession.account_id == usage.c.account_id,
                 ),
             )
             .outerjoin(session_agent, session_agent.id == session_agent_id)
-            .filter(
-                ApiUsage.account_id == account_id,
-                ApiUsage.user_id == user_id if user_id is not None else true(),
-                ApiUsage.action_type == "model_gateway",
-                exclude_customer_overhead_condition(),
-                ApiUsage.timestamp >= start_date,
-                ApiUsage.timestamp < end_date,
-            )
             .group_by(identity, managed_id)
             .subquery()
         )

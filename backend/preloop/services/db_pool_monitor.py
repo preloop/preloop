@@ -74,6 +74,7 @@ def collect_pool_stats(*, include_holds: bool = False) -> List[Dict[str, Any]]:
         get_async_engine_if_initialized,
         get_auth_engine_if_initialized,
         get_engine_if_initialized,
+        get_permission_engines_if_initialized,
     )
 
     # Same default as models/db/session.py so the reported ceiling matches
@@ -99,6 +100,11 @@ def collect_pool_stats(*, include_holds: bool = False) -> List[Dict[str, Any]]:
         )
         if include_holds:
             snapshot["holds"] = collect_pool_holds(auth_engine)
+        stats.append(snapshot)
+    for name, engine in get_permission_engines_if_initialized().items():
+        snapshot = _snapshot(engine.pool, name, 0)
+        if include_holds:
+            snapshot["holds"] = collect_pool_holds(engine)
         stats.append(snapshot)
     return stats
 

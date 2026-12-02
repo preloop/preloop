@@ -162,6 +162,13 @@ def narrow_tests(
 ) -> list[str]:
     """Return changed test files plus module-level matches for changed code."""
     selected = set(paths).intersection(inventory)
+    migration_guard = "backend/tests/models/test_alembic_single_head.py"
+    if migration_guard in inventory and any(
+        path.startswith("backend/preloop/models/alembic/versions/")
+        and path.endswith(".py")
+        for path in paths
+    ):
+        selected.add(migration_guard)
     modules = {
         _module_name(path)
         for path in paths

@@ -21,8 +21,9 @@ const (
 	claudeSetupTokenFlag        = "setup-token"
 	claudeOAuthSourceSetupToken = "setup-token"
 	claudeSetupTokenHelp        = "Use a dedicated Claude subscription token (one extra browser approval now, no sign-outs from shared refresh)"
-	claudeSetupTokenLifetime    = 365 * 24 * time.Hour
+	claudeSetupTokenYear        = 365 * 24 * time.Hour
 	claudeSetupTokenWarning     = 14 * 24 * time.Hour
+	claudeSetupTokenAgeWarning  = 90 * 24 * time.Hour
 )
 
 var (
@@ -166,11 +167,8 @@ func parseClaudeSetupToken(output []byte, received time.Time) (map[string]interf
 	if token == "" {
 		return nil, fmt.Errorf("Claude did not return a dedicated subscription token")
 	}
-	// Older Claude builds can omit the lifetime. Keep their setup output
-	// usable while preferring the expiry whenever the provider reports it.
 	payload := map[string]interface{}{
 		"access": token, "setup_token": true,
-		"expires": received.Add(claudeSetupTokenLifetime).UnixMilli(),
 	}
 	for _, line := range bytes.Split(output, []byte("\n")) {
 		var response struct {
@@ -181,7 +179,7 @@ func parseClaudeSetupToken(output []byte, received time.Time) (map[string]interf
 		if json.Unmarshal(bytes.TrimSpace(line), &response) == nil && response.AccessToken == token {
 			if response.ExpiresAt > 0 {
 				payload["expires"] = oauthPayloadEpochMillis(response.ExpiresAt)
-			} else if response.ExpiresIn > 0 && response.ExpiresIn <= int64(10*claudeSetupTokenLifetime/time.Second) {
+			} else if response.ExpiresIn > 0 && response.ExpiresIn <= int64(10*claudeSetupTokenYear/time.Second) {
 				payload["expires"] = received.Add(time.Duration(response.ExpiresIn) * time.Second).UnixMilli()
 			}
 			return payload, nil
@@ -195,22 +193,35 @@ func parseClaudeSetupToken(output []byte, received time.Time) (map[string]interf
 	} else if match := claudeSetupTokenLifetimePattern.FindSubmatch(output); match != nil {
 		units := map[string]time.Duration{
 			"second": time.Second, "minute": time.Minute, "hour": time.Hour,
-			"day": 24 * time.Hour, "year": claudeSetupTokenLifetime,
+			"day": 24 * time.Hour, "year": claudeSetupTokenYear,
 		}
 		count, err := strconv.ParseInt(string(match[1]), 10, 32)
 		unit := units[string(match[2])]
-		if err == nil && count > 0 && count <= int64(10*claudeSetupTokenLifetime/unit) {
+		if err == nil && count > 0 && count <= int64(10*claudeSetupTokenYear/unit) {
 			payload["expires"] = received.Add(time.Duration(count) * unit).UnixMilli()
 		}
 	}
 	return payload, nil
 }
 
+// Record when a dedicated token was obtained for age-based reminders when
+// Claude Code supplies no expiry.
+func recordClaudeCredentialSource(state *localEnrollmentState, source string, expiry int64) {
+	state.ClaudeOAuthCredentialSource = source
+	state.ClaudeOAuthSyncedServerExpiresMS = expiry
+	state.ClaudeSetupTokenCreatedAt = nil
+	if source == claudeOAuthSourceSetupToken {
+		now := time.Now().UTC()
+		state.ClaudeSetupTokenCreatedAt = &now
+	}
+}
+
 // Read the expiry of a dedicated enrollment created before the CLI recorded
 // it locally. The marker contains expiry and custody only.
 func observeClaudeSetupTokenExpiry(agent AgentConfig, state *localEnrollmentState) {
 	if state == nil || state.ClaudeOAuthCredentialSource != claudeOAuthSourceSetupToken ||
-		state.ClaudeOAuthSyncedServerExpiresMS > 0 || !claudeOAuthServerCheckDue(state) {
+		state.ClaudeOAuthSyncedServerExpiresMS > 0 || state.ClaudeSetupTokenCreatedAt != nil ||
+		!claudeOAuthServerCheckDue(state) {
 		return
 	}
 	client, err := newClaudeOAuthSyncClient()
@@ -237,16 +248,26 @@ func observeClaudeSetupTokenExpiry(agent AgentConfig, state *localEnrollmentStat
 }
 
 func claudeSetupTokenExpiryNotice(state *localEnrollmentState, now time.Time) string {
-	if state == nil || state.ClaudeOAuthCredentialSource != claudeOAuthSourceSetupToken ||
-		state.ClaudeOAuthSyncedServerExpiresMS <= 0 {
+	if state == nil || state.ClaudeOAuthCredentialSource != claudeOAuthSourceSetupToken {
 		return ""
+	}
+	action := `Run preloop agents reconnect "Claude Code" --setup-token.`
+	if state.ClaudeOAuthSyncedServerExpiresMS <= 0 {
+		created := state.AppliedAt
+		if state.ClaudeSetupTokenCreatedAt != nil {
+			created = *state.ClaudeSetupTokenCreatedAt
+		}
+		if created.IsZero() || now.Sub(created) < claudeSetupTokenAgeWarning {
+			return ""
+		}
+		days := int(now.Sub(created) / (24 * time.Hour))
+		return fmt.Sprintf("The dedicated Claude subscription token is %d days old (expiry unknown). %s", days, action)
 	}
 	expires := time.UnixMilli(state.ClaudeOAuthSyncedServerExpiresMS)
 	remaining := expires.Sub(now)
 	if remaining > claudeSetupTokenWarning {
 		return ""
 	}
-	action := `Run preloop agents reconnect "Claude Code" --setup-token.`
 	if remaining <= 0 {
 		return "The dedicated Claude subscription token has expired. " + action
 	}
@@ -256,6 +277,9 @@ func claudeSetupTokenExpiryNotice(state *localEnrollmentState, now time.Time) st
 func printClaudeSetupTokenExpiry(out io.Writer, state *localEnrollmentState) {
 	if notice := claudeSetupTokenExpiryNotice(state, time.Now()); notice != "" {
 		fmt.Fprintln(out, notice)
+	} else if state != nil && state.ClaudeOAuthCredentialSource == claudeOAuthSourceSetupToken &&
+		state.ClaudeOAuthSyncedServerExpiresMS <= 0 {
+		fmt.Fprintln(out, "Dedicated Claude subscription token expiry unknown. Preloop will remind you after 90 days.")
 	}
 }
 

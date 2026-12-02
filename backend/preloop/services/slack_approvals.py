@@ -16,6 +16,7 @@ import httpx
 from fastapi import BackgroundTasks, HTTPException
 from preloop.api.auth.permissions import has_permission
 from preloop.config import settings
+from preloop.models.db.session import end_read_transaction
 from preloop.models import models
 from preloop.models.schemas.approval_request import approval_question_context
 from preloop.models.crud import (
@@ -429,6 +430,7 @@ async def deliver_approval(
     ts = row.provider_message_id
     first_delivery = not ts
     if digest != payload.get("digest"):
+        end_read_transaction(db)
         if not payload.get("channel_id"):
             dm = await slack_post(
                 config, "conversations.open", users=row.external_user_id
@@ -452,6 +454,7 @@ async def deliver_approval(
                 if pending or not payload.get("personal_approval"):
                     raise
                 crud_chat.transition(db, row, "sending")
+                end_read_transaction(db)
                 await slack_post(
                     config,
                     "chat.postMessage",
@@ -461,6 +464,7 @@ async def deliver_approval(
                 )
         else:
             crud_chat.transition(db, row, "sending")
+            end_read_transaction(db)
             sent = await slack_post(
                 config,
                 "chat.postMessage",
@@ -487,6 +491,7 @@ async def deliver_approval(
         next_attempt_at=datetime.utcnow() + timedelta(seconds=10),
     )
     if first_delivery and ts:
+        end_read_transaction(db)
         from preloop.services.approval_service import audit_chat_approval_delivery
 
         await audit_chat_approval_delivery(
@@ -635,6 +640,7 @@ async def decide(
                 },
             )
     except HTTPException as exc:
+        end_read_transaction(db)
         await slack_post(
             config,
             "chat.postEphemeral",

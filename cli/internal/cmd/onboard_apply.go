@@ -503,8 +503,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	recordSetupLevel(backupState, opts, serverSync.Added)
 	backupState.PinModelFamilies = pinModelFamilies
 	if oauthSource != "" {
-		backupState.ClaudeOAuthCredentialSource = oauthSource
-		backupState.ClaudeOAuthSyncedServerExpiresMS = setupExpiry
+		recordClaudeCredentialSource(backupState, oauthSource, setupExpiry)
 	}
 	if opts.Level != "" && isClaudeCodeAgent(agent) {
 		if err := backupClaudeMCPEntry(agent, backupState); err != nil {

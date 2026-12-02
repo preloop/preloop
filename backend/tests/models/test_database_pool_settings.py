@@ -55,3 +55,25 @@ def test_pool_settings_are_overridable(monkeypatch: pytest.MonkeyPatch) -> None:
     assert kwargs["pool_size"] == 12
     assert kwargs["max_overflow"] == 24
     assert kwargs["pool_timeout"] == 3
+
+
+def test_api_reserve_preserves_the_configured_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Worker roles keep their pool and API processes partition the same base size."""
+    from preloop.models.db.session import _permission_pool_kwargs, _request_pool_kwargs
+
+    monkeypatch.setenv("DATABASE_POOL_SIZE", "8")
+    monkeypatch.setenv("DATABASE_MAX_OVERFLOW", "12")
+    monkeypatch.setenv("DATABASE_PERMISSION_SYNC_POOL_SIZE", "2")
+    monkeypatch.setenv("DATABASE_PERMISSION_ASYNC_POOL_SIZE", "3")
+    monkeypatch.setenv("PRELOOP_SERVICE_ROLE", "api")
+    for kind in ("SYNC", "ASYNC"):
+        general = _request_pool_kwargs(kind)
+        reserved = _permission_pool_kwargs(kind)
+        assert general["pool_size"] + reserved["pool_size"] == 8
+        assert general["max_overflow"] == 12
+        assert reserved["max_overflow"] == 0
+
+    monkeypatch.setenv("PRELOOP_SERVICE_ROLE", "gateway")
+    assert _request_pool_kwargs("SYNC")["pool_size"] == 8

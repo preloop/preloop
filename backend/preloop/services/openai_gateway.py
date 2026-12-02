@@ -7628,6 +7628,7 @@ class OpenAIGatewayService:
                 "Waiting for Claude Code to renew the stored login",
                 provider="anthropic",
                 code="missing_refresh_token",
+                copied_expiry_ms=copied_expiry_ms,
             )
             return ModelGatewayAPIError(
                 provider="anthropic",
