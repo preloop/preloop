@@ -49,3 +49,21 @@ def test_api_key_401_keeps_upstream_text(credential_type: str) -> None:
             401, _REVOKED, ai_model=_model(credential_type)
         )
     assert "OAuth access token has been revoked" in error.message
+
+
+def test_near_expiry_copied_login_can_retry_upstream_401() -> None:
+    """A provider veto for the old access token cannot block native renewal."""
+    from time import time
+
+    error = OpenAIGatewayService._anthropic_passthrough_upstream_error(
+        401,
+        '{"type":"error","error":{"type":"authentication_error","message":"Expired"}}',
+        ai_model=_model("oauth_anthropic_claude_code"),
+        copied_expiry_ms=int(time() * 1000) + 60_000,
+    )
+    error.extra_response_headers = {"X-Should-Retry": "false"}
+    assert error.status_code == 503
+    assert "being renewed" in error.message
+    headers = error.response_headers()
+    assert headers["Retry-After"] == "1"
+    assert "x-should-retry" not in {name.lower() for name in headers}

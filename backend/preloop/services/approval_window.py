@@ -41,6 +41,22 @@ ACCOUNT_WINDOW_CAP_KEY = "approval_window_max_seconds"
 #: minute floor is applied to (see ``resolve_approval_window``).
 NEW_SETTING_SOURCES = ("tool_argument", "flow")
 
+PROTECTED_TIMEOUT_TOOLS = frozenset(
+    {
+        "ask_user",
+        "desktop_control",
+        "emergency_stop",
+        "owner_consent",
+        "pay",
+        "stripe_api_write",
+    }
+)
+
+
+def is_timeout_protected_tool(tool_name: str) -> bool:
+    """Identify operations that keep their human approval controls."""
+    return tool_name.casefold().rsplit("__", 1)[-1] in PROTECTED_TIMEOUT_TOOLS
+
 
 @dataclass(frozen=True)
 class ApprovalWindow:
@@ -156,3 +172,71 @@ def should_park(
     if threshold <= 0:
         return False
     return int(window_seconds) > threshold
+
+
+def validate_timeout_decision(
+    data: dict[str, Any],
+    *,
+    previous: Any = None,
+    account: Any = None,
+    sensitive_binding: bool = False,
+) -> None:
+    """Validate a workflow's effective settings after applying a partial edit."""
+
+    def value(key: str) -> Any:
+        return data.get(key, getattr(previous, key, None))
+
+    if value("timeout_decision") != "approve":
+        return
+    if sensitive_binding:
+        raise ValueError("This workflow is assigned to a sensitive tool")
+    if (value("approvals_required") or 1) != 1 or value("workflow_type") not in (
+        None,
+        "simple",
+        "standard",
+    ):
+        raise ValueError("Approval on timeout requires a single-approver workflow")
+    config = value("approval_config") or {}
+    if (
+        value("approval_mode") not in (None, "standard")
+        or value("approval_type") in ("ai_driven", "external")
+        or any(
+            config.get(key)
+            for key in ("external_approval_link", "note_caller_user_id", "sensitive")
+        )
+    ):
+        raise ValueError("Approval on timeout requires a standard approval workflow")
+    floor = settings.approval_timeout_auto_approve_min_seconds
+    configured = value("timeout_seconds") or settings.approval_default_window_seconds
+    if min(account_window_cap(account), configured) < floor:
+        raise ValueError(f"Approval on timeout requires at least {floor} seconds")
+
+
+def can_approve_on_timeout(workflow: Any, tool_name: str, seconds: float) -> bool:
+    """Check that the request has enough time and allows a system decision."""
+    if (
+        getattr(workflow, "timeout_decision", None) != "approve"
+        or is_timeout_protected_tool(tool_name)
+        or seconds < settings.approval_timeout_auto_approve_min_seconds
+    ):
+        return False
+    try:
+        validate_timeout_decision({}, previous=workflow)
+    except ValueError:
+        return False
+    return True
+
+
+def timeout_approval_notice(request: Any) -> str:
+    """Human-readable deadline for a request with timeout approval enabled."""
+    context = getattr(request, "rule_context", None) or {}
+    if (
+        getattr(request, "timeout_decision", None) != "approve"
+        or not request.expires_at
+        or context.get("caller_stopped_at")
+    ):
+        return ""
+    deadline = f"{request.expires_at:%Y-%m-%d %H:%M:%S} UTC"
+    if context.get("mcp_execution") == "poll":
+        return f"Will be approved automatically at {deadline} unless declined. The agent must poll to run it."
+    return f"Will run automatically at {deadline} unless declined."

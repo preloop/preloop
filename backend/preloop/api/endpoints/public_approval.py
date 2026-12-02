@@ -3,7 +3,7 @@
 import uuid
 import logging
 from datetime import datetime
-from typing import List, Optional, Sequence
+from typing import Literal, List, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -82,6 +82,9 @@ class ApprovalRequestPublic(BaseModel):
     external_reference: Optional[str] = None
     external_handoff_state: Optional[str] = None
     execution_notice: Optional[str] = None
+    timeout_decision: Literal["decline", "approve"] = "decline"
+    timeout_approval_notice: Optional[str] = None
+    auto_approved_reason: Optional[str] = None
     summary: Optional[str] = None
     status: str
     requested_at: str
@@ -144,6 +147,17 @@ def _to_public_request(
         agent_reasoning=approval_request.agent_reasoning,
         execution_notice=_text_or_none(
             getattr(approval_request, "execution_notice", None)
+        ),
+        timeout_decision=(
+            "approve"
+            if getattr(approval_request, "timeout_decision", None) == "approve"
+            else "decline"
+        ),
+        timeout_approval_notice=_text_or_none(
+            getattr(approval_request, "timeout_approval_notice", None)
+        ),
+        auto_approved_reason=_text_or_none(
+            getattr(approval_request, "auto_approved_reason", None)
         ),
         summary=_text_or_none(getattr(approval_request, "summary", None)),
         rule_context=_public_rule_context(approval_request),

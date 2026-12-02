@@ -9,8 +9,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "20270117_discovery_device"
-down_revision = "20270116_agent_approval"
+revision = "20270118_discovery_device"
+down_revision = "20270117_approval_timeout"
 branch_labels = None
 depends_on = None
 

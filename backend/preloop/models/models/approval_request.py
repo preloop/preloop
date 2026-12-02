@@ -51,6 +51,7 @@ class AutoApprovedReason(str):
     #: A time-boxed :class:`ApprovalBypass` was in force. Carries a
     #: non-NULL ``auto_approval_bypass_id`` pointing at the authorizing row.
     BYPASS = "bypass"
+    TIMEOUT = "timeout"
 
     #: The managed agent's subject-governance config sets
     #: ``native_tool_approvals: "off"``. This is a *standing configured*
@@ -76,6 +77,10 @@ class ApprovalRequest(Base):
     UNKNOWN_LEGACY_REQUESTER: ClassVar[str] = "unknown-before-upgrade"
 
     __tablename__ = "approval_request"
+
+    timeout_decision: Mapped[str] = mapped_column(
+        String(7), nullable=False, default="decline", server_default="decline"
+    )
     __table_args__ = (
         Index(
             "ix_approval_request_account_status_requested",
@@ -413,6 +418,15 @@ class ApprovalRequest(Base):
         cascade="all, delete-orphan",
         order_by="ApprovalEvent.timestamp",
     )
+
+    @property
+    def timeout_approval_notice(self) -> Optional[str]:
+        """Describe the automatic deadline while the approval is pending."""
+        from preloop.services.approval_window import timeout_approval_notice
+
+        if self.status == ApprovalRequestStatus.PENDING:
+            return timeout_approval_notice(self) or None
+        return None
 
     @property
     def execution_notice(self) -> Optional[str]:

@@ -38,6 +38,7 @@ def oauth_model(db_engine: Engine, request: pytest.FixtureRequest) -> Iterator[U
                 "credential_payload": {
                     "access": "synthetic-old",
                     "refresh": "synthetic-old",
+                    "refresh_owner": "gateway",
                     "expires": 1,
                 },
             },

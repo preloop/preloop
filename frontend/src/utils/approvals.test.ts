@@ -2,6 +2,7 @@ import { expect } from '@open-wc/testing';
 
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
+  approvalDecisionCause,
   approvalStatusLabel,
   approvalStatusVariant,
   decisionOutcome,
@@ -47,6 +48,22 @@ describe('approval normalisation', () => {
     const normalized = normalizeApprovalRequest(stale, NOW);
     expect(normalized.status).to.equal('expired');
     expect(normalized.resolved_at).to.equal('2026-07-13T15:04:10Z');
+  });
+
+  it('waits for the server to settle an opted-in timeout', () => {
+    const due = request({
+      expires_at: '2026-09-05T11:59:59Z',
+      timeout_decision: 'approve',
+    });
+    expect(isUnexpiredPendingRequest(due, NOW)).to.be.false;
+    expect(normalizeApprovalRequest(due, NOW)).to.equal(due);
+    const outcome = approvalDecisionCause({
+      ...due,
+      status: 'approved',
+      auto_approved_reason: 'timeout',
+    });
+    expect(outcome.label).to.equal('Approved at timeout');
+    expect(outcome.decider).to.equal('Preloop');
   });
 
   it('keeps a pending request without an expiry live', () => {

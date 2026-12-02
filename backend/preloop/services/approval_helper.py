@@ -231,6 +231,7 @@ async def _park_and_build_payload(
     tool_name: str,
     arguments: Any,
     base_url: str,
+    timeout_notice: str | None = None,
 ) -> Optional[str]:
     """Park the calling execution on this approval, and return the payload.
 
@@ -268,6 +269,7 @@ async def _park_and_build_payload(
         console_url=approval_console_url(base_url, approval_request_id),
         question=arguments.get("question") if isinstance(arguments, dict) else None,
         resume_mode=resume_mode,
+        timeout_notice=timeout_notice,
     )
 
 
@@ -811,6 +813,14 @@ async def require_approval(
                 approval_request_id = approval_request.id
                 waiting_request_id = approval_request_id
                 approval_request_expires_at = approval_request.expires_at
+                timeout_approval = (
+                    getattr(approval_request, "timeout_decision", None) == "approve"
+                )
+                timeout_notice = (
+                    approval_request.timeout_approval_notice
+                    if timeout_approval
+                    else None
+                )
                 resolved_workflow_id = workflow.id
                 from types import SimpleNamespace
 
@@ -919,6 +929,7 @@ async def require_approval(
                             tool_name=tool_name,
                             arguments=arguments,
                             base_url=base_url,
+                            timeout_notice=timeout_notice,
                         )
                         if parked_payload is not None:
                             return (False, parked_payload)
@@ -972,7 +983,8 @@ async def require_approval(
                             f"This tool call triggered approval workflow '{workflow_name}'. "
                             f"Approval request has been sent to {', '.join(approver_display) if approver_display else 'configured approvers'} "
                             f"via {channels_display}. "
-                            f"If the user is present, show them this link to answer directly: "
+                            + (f"{timeout_notice} " if timeout_notice else "")
+                            + f"If the user is present, show them this link to answer directly: "
                             f"{console_url} (mobile: {mobile_link}). "
                             f"Poll the approval status by calling get_approval_status(request_id='{approval_request_id}') "
                             f"every {poll_interval} seconds for up to {workflow_timeout_seconds} seconds. "
@@ -1015,6 +1027,7 @@ async def require_approval(
                         tool_name=tool_name,
                         arguments=arguments,
                         base_url=base_url,
+                        timeout_notice=timeout_notice,
                     )
                     if parked_payload is not None:
                         return (False, parked_payload)
@@ -1052,7 +1065,7 @@ async def require_approval(
                 escalation_triggered = False
 
                 # Check if escalation is configured
-                has_escalation = bool(
+                has_escalation = not timeout_approval and bool(
                     workflow_escalation_user_ids or workflow_escalation_team_ids
                 )
                 logger.info(
@@ -1186,6 +1199,7 @@ async def require_approval(
                             tool_name=tool_name,
                             arguments=arguments,
                             base_url=base_url,
+                            timeout_notice=timeout_notice,
                         )
                         if parked_payload is not None:
                             return (False, parked_payload)

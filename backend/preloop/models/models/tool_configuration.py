@@ -194,6 +194,10 @@ class ApprovalWorkflow(Base):
 
     __tablename__ = "approval_workflow"
 
+    timeout_decision: Mapped[str] = mapped_column(
+        String(7), nullable=False, default="decline", server_default="decline"
+    )
+
     # workflow identification
     account_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

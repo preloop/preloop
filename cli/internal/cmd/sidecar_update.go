@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -141,6 +142,75 @@ func restartSidecarService(spec agentControlSidecarSpec, platform string) error 
 	}
 }
 
+// Linux keeps the unit registered and reloads its definition before restart.
+func reregisterSidecarService(spec agentControlSidecarSpec, platform string) error {
+	switch platform {
+	case "darwin":
+		domain := fmt.Sprintf("gui/%d", os.Getuid())
+		// bootout also removes a loaded job with no PID after a failed start.
+		// A job that is already unloaded can proceed directly to bootstrap.
+		_ = runSidecarServiceManager("launchctl", "bootout", domain+"/ai.preloop."+spec.ServiceSlug)
+		return runSidecarServiceManager("launchctl", "bootstrap", domain, spec.launchdPath())
+	case "linux":
+		if err := runSidecarServiceManager("systemctl", "--user", "daemon-reload"); err != nil {
+			return err
+		}
+		return runSidecarServiceManager("systemctl", "--user", "restart", spec.systemdUnit())
+	default:
+		return errAgentControlSidecarServiceUnsupported
+	}
+}
+
+// sidecarUsesCurrentBinary compares the service program with the updater's
+// executable, resolving aliases without exposing arguments or environment.
+var sidecarUsesCurrentBinary = func(spec agentControlSidecarSpec) (bool, error) {
+	file := agentControlSidecarServiceFile(spec)
+	var program string
+	switch runtime.GOOS {
+	case "darwin":
+		for _, key := range []string{"Program", "ProgramArguments.0"} {
+			out, err := exec.Command("/usr/bin/plutil", "-extract", key, "raw", "-o", "-", file).Output()
+			if err == nil {
+				program = strings.TrimSuffix(string(out), "\n")
+				break
+			}
+		}
+	case "linux":
+		body, err := os.ReadFile(file)
+		if err != nil {
+			return false, err
+		}
+		for _, line := range strings.Split(string(body), "\n") {
+			value, ok := strings.CutPrefix(line, "ExecStart=")
+			if !ok {
+				continue
+			}
+			// Preloop's unit writes a JSON-quoted executable followed by
+			// the fixed sidecar arguments. Accept an unquoted legacy path.
+			raw, ok := strings.CutSuffix(value, " "+spec.Command+" sidecar run")
+			if ok && json.Unmarshal([]byte(raw), &program) != nil {
+				program = strings.TrimSpace(raw)
+			}
+		}
+	}
+	if program == "" {
+		return false, fmt.Errorf("cannot determine the installed sidecar service program")
+	}
+	current, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	currentInfo, err := os.Stat(current)
+	if err != nil {
+		return false, err
+	}
+	serviceInfo, err := os.Stat(program)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && os.SameFile(currentInfo, serviceInfo), err
+}
+
 func askSidecar(cmd *cobra.Command, prompt string) bool {
 	yes, _ := cmd.Flags().GetBool("yes")
 	if yes || !loginTerminal() {
@@ -191,63 +261,36 @@ func refreshSidecar(cmd *cobra.Command, spec agentControlSidecarSpec) (string, e
 		expectedPath = real
 	}
 	state, managerPID := sidecarServiceState(spec)
-	if managerPID == 0 {
+	reregister := false
+	if cmd.Name() == postUpdateSetupCommand || managerPID == 0 {
+		reregister, err = sidecarUsesCurrentBinary(spec)
+		if err != nil {
+			return action, err
+		}
+	}
+	if managerPID == 0 && !reregister {
 		if state == "unavailable" && changed {
 			return action + " (service unavailable)", nil
 		}
 		return action, nil
 	}
-	c, err := dialMaintenance(spec)
 	oldPID := 0
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
+	if managerPID != 0 {
+		oldPID, action, err = drainSidecarForUpdate(cmd, spec, pkg, expectedPath, action, managerPID, reregister)
+		if err != nil || oldPID < 0 {
 			return action, err
-		}
-		// An old sidecar has no maintenance protocol. Silence on the socket
-		// cannot establish that its sessions are idle.
-		if !askSidecar(cmd, fmt.Sprintf("%s cannot report active turns or hand over sessions. Restart this legacy service now?", spec.DisplayName)) {
-			return joinAction(action, "restart deferred (active turns unknown); retry preloop update interactively when idle"), nil
-		}
-	} else {
-		defer c.Close()
-		s, err := c.request("status")
-		if err != nil {
-			return action, err
-		}
-		if managerPID != s.Supervisor {
-			return action, fmt.Errorf("maintenance socket belongs to a different process")
-		}
-		if newerPlugin(s.Version, pkg.version) || (s.Version == pkg.version && s.Path == expectedPath) {
-			return action, nil
-		}
-		oldPID = s.PID
-		deadline := time.Now().Add(sidecarDrainWindow)
-		for {
-			s, err = c.request("drain")
-			if err != nil {
-				return action, err
-			}
-			if s.LauncherAttached {
-				return joinAction(action, "restart deferred (launcher attached); retry preloop update after closing the local launcher"), nil
-			}
-			if *s.Active == 0 {
-				break
-			}
-			if !time.Now().Before(deadline) {
-				if !askSidecar(cmd, fmt.Sprintf("%s has %d active turns. Wait another 30 seconds?", spec.DisplayName, *s.Active)) {
-					return joinAction(action, fmt.Sprintf("restart deferred (%d active turns); retry preloop update after the turns finish", *s.Active)), nil
-				}
-				deadline = time.Now().Add(sidecarDrainWindow)
-			}
-			if err := pauseSidecar(cmd.Context()); err != nil {
-				return action, err
-			}
 		}
 	}
 	if _, pid := sidecarServiceState(spec); pid != managerPID {
 		return action, fmt.Errorf("service changed while preparing restart; retry preloop update")
 	}
-	if err := restartSidecarService(spec, runtime.GOOS); err != nil {
+	restart := restartSidecarService
+	restarted := "restarted "
+	if reregister {
+		restart = reregisterSidecarService
+		restarted = "re-registered and verified "
+	}
+	if err := restart(spec, runtime.GOOS); err != nil {
 		return action, err
 	}
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); {
@@ -258,7 +301,7 @@ func refreshSidecar(cmd *cobra.Command, spec agentControlSidecarSpec) (string, e
 			if e == nil && s.PID != oldPID && !newerPlugin(pkg.version, s.Version) && s.Path == expectedPath {
 				_, pid := sidecarServiceState(spec)
 				if pid == s.Supervisor {
-					return joinAction(action, "restarted "+s.Version), nil
+					return joinAction(action, restarted+s.Version), nil
 				}
 			}
 		}
@@ -266,7 +309,67 @@ func refreshSidecar(cmd *cobra.Command, spec agentControlSidecarSpec) (string, e
 			return action, err
 		}
 	}
-	return action, fmt.Errorf("replacement service did not report %s; run preloop %s sidecar status", pkg.version, spec.Command)
+	detail := agentControlSidecarServiceExitStatus(spec)
+	if detail != "" {
+		detail = " (" + detail + ")"
+	}
+	return action, fmt.Errorf("replacement service did not report %s%s; run preloop %s sidecar status", pkg.version, detail, spec.Command)
+}
+
+// A negative PID means the current service is up to date or cannot safely
+// hand over its active work. A legacy service has no worker PID to compare.
+func drainSidecarForUpdate(
+	cmd *cobra.Command, spec agentControlSidecarSpec, pkg runtimePackage,
+	expectedPath, action string, managerPID int, reregister bool,
+) (int, string, error) {
+	c, err := dialMaintenance(spec)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
+			return 0, action, err
+		}
+		// An old sidecar has no maintenance protocol. Silence on the socket
+		// cannot establish that its sessions are idle.
+		if !askSidecar(cmd, fmt.Sprintf("%s cannot report active turns or hand over sessions. Restart this legacy service now?", spec.DisplayName)) {
+			return -1, joinAction(action, "restart deferred (active turns unknown); retry preloop update interactively when idle"), nil
+		}
+	} else {
+		defer c.Close()
+		s, err := c.request("status")
+		if err != nil {
+			return 0, action, err
+		}
+		if managerPID != s.Supervisor {
+			return 0, action, fmt.Errorf("maintenance socket belongs to a different process")
+		}
+		if !reregister && (newerPlugin(s.Version, pkg.version) || (s.Version == pkg.version && s.Path == expectedPath)) {
+			return -1, action, nil
+		}
+		oldPID := s.PID
+		deadline := time.Now().Add(sidecarDrainWindow)
+		for {
+			s, err = c.request("drain")
+			if err != nil {
+				return 0, action, err
+			}
+			if s.LauncherAttached {
+				return -1, joinAction(action, "restart deferred (launcher attached); retry preloop update after closing the local launcher"), nil
+			}
+			if *s.Active == 0 {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				if !askSidecar(cmd, fmt.Sprintf("%s has %d active turns. Wait another 30 seconds?", spec.DisplayName, *s.Active)) {
+					return -1, joinAction(action, fmt.Sprintf("restart deferred (%d active turns); retry preloop update after the turns finish", *s.Active)), nil
+				}
+				deadline = time.Now().Add(sidecarDrainWindow)
+			}
+			if err := pauseSidecar(cmd.Context()); err != nil {
+				return 0, action, err
+			}
+		}
+		return oldPID, action, nil
+	}
+	return 0, action, nil
 }
 
 func joinAction(a, b string) string {

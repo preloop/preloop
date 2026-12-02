@@ -938,6 +938,7 @@ class TestApprovalWorkflowEndpoints:
         policy.user = None
         policy.approval_config = {}
         policy.timeout_seconds = 300
+        policy.timeout_decision = "decline"
         policy.require_reason = False
         policy.is_default = False
         policy.workflow_type = "simple"
@@ -1005,6 +1006,7 @@ class TestApprovalWorkflowEndpoints:
         created_policy.user = None
         created_policy.approval_config = None
         created_policy.timeout_seconds = 300
+        created_policy.timeout_decision = "decline"
         created_policy.require_reason = False
         created_policy.is_default = True  # First policy becomes default
         created_policy.workflow_type = "simple"
@@ -1092,6 +1094,7 @@ class TestApprovalWorkflowEndpoints:
         policy.user = None
         policy.approval_config = {}
         policy.timeout_seconds = 300
+        policy.timeout_decision = "decline"
         policy.require_reason = False
         policy.is_default = False
         policy.workflow_type = "simple"
@@ -1145,6 +1148,7 @@ class TestApprovalWorkflowEndpoints:
         policy.user = None
         policy.approval_config = {}
         policy.timeout_seconds = 300
+        policy.timeout_decision = "decline"
         policy.require_reason = False
         policy.is_default = False
         policy.workflow_type = "simple"

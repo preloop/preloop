@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 
@@ -161,6 +162,9 @@ func codexHookExecutable(goos, executable string) (string, error) {
 
 func executableForApprovalHookSource(source string) string {
 	executable := preloopExecutableForHooks()
+	if source == permissionSourceClaudeCode {
+		return claudeHookExecutable()
+	}
 	if source == permissionSourceCodexCLI {
 		// installApprovalHooks validates before writing credentials or hooks.
 		quoted, _ := codexHookExecutable(runtime.GOOS, executable)
@@ -176,18 +180,80 @@ func sessionHookCommand(source string) string {
 	return fmt.Sprintf("%s agents permission-hook session --source %s", executableForApprovalHookSource(source), source)
 }
 
-// A Claude subscription needs prompt hooks even when approvals are disabled.
-func installClaudeSubscriptionSessionHooks() error {
+const claudeSubscriptionToolHookMarker = "agents subscription-sync"
+
+// Install all subscription hooks in one write and retain any approval hook
+// alongside the sync-only PreToolUse hook.
+func installClaudeSubscriptionHooks(path string) error {
+	doc, err := loadJSONDocumentOrEmpty(path)
+	if err != nil {
+		return err
+	}
+	return applyClaudeSubscriptionHooks(path, doc)
+}
+
+func applyClaudeSubscriptionHooks(path string, doc map[string]interface{}) error {
+	hooks := ensureObjectChild(doc, "hooks")
+	changed := false
+	for _, event := range append(append([]string{}, sessionHookEvents...), "PreToolUse") {
+		command := sessionHookCommand(permissionSourceClaudeCode)
+		marker := permissionHookCommandMarker
+		if event == "PreToolUse" {
+			marker = claudeSubscriptionToolHookMarker
+			command = claudeHookExecutable() + " " + marker
+		}
+		list := asArrayValue(hooks[event])
+		entry := map[string]interface{}{
+			"matcher": "",
+			"hooks": []interface{}{map[string]interface{}{
+				"type": "command", "command": command, "timeout": float64(sessionHookTimeoutSeconds),
+			}},
+		}
+		next := append(stripNestedEntriesMatching(list, marker), entry)
+		if !reflect.DeepEqual(list, next) {
+			hooks[event] = next
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return writeJSONDocument(path, doc)
+}
+
+func claudeHookExecutable() string {
+	if runtime.GOOS == "windows" {
+		return `"` + preloopExecutableForHooks() + `"`
+	}
+	return shellQuoteArg(preloopExecutableForHooks())
+}
+
+func repairClaudeSubscriptionHooks(state *localEnrollmentState) error {
+	if state == nil || !strings.EqualFold(state.AgentName, claudeCodeSubscriptionAgentName) ||
+		state.OffboardArchived || state.RestoredAt != nil || !claudeSubscriptionRoutingEnabled(state) {
+		return nil
+	}
 	path, err := approvalHookConfigPath(permissionSourceClaudeCode)
 	if err != nil {
 		return err
 	}
-	for _, event := range sessionHookEvents {
-		if err := upsertNestedCommandHook(path, event, "", sessionHookCommand(permissionSourceClaudeCode), sessionHookTimeoutSeconds); err != nil {
-			return err
-		}
+	if filepath.Clean(path) != filepath.Clean(state.ConfigPath) {
+		// An enrollment can refer to a non-default Claude settings file.
+		path = state.ConfigPath
 	}
-	return nil
+	doc, exists, err := loadJSONDocumentIfExists(path)
+	if err != nil || !exists {
+		return err
+	}
+	if !urlPointsAtPreloop(lookupString(doc, "env", "ANTHROPIC_BASE_URL"), state.ManagedServerURL) {
+		return nil
+	}
+	return applyClaudeSubscriptionHooks(path, doc)
+}
+
+func claudeSubscriptionRoutingEnabled(state *localEnrollmentState) bool {
+	return !state.ModelRoutingDisabled &&
+		urlPointsAtPreloop(lookupString(state.ManagedConfig, "env", "ANTHROPIC_BASE_URL"), state.ManagedServerURL)
 }
 
 // stopHookCommand is the Stop hook that delivers a note before a headless run
@@ -634,6 +700,9 @@ func removeApprovalHooks(agent AgentConfig, out io.Writer) error {
 		if err := removeNestedCommandHook(configPath, "PreToolUse", false); err != nil {
 			return err
 		}
+		if err := removeNestedCommandHookMarked(configPath, "PreToolUse", claudeSubscriptionToolHookMarker, false); err != nil {
+			return err
+		}
 		for _, event := range sessionHookEvents {
 			if err := removeNestedCommandHook(configPath, event, false); err != nil {
 				return err
@@ -1042,6 +1111,10 @@ func upsertNestedCommandHookWithStatus(path, eventKey, matcher, command string, 
 }
 
 func removeNestedCommandHook(path, eventKey string, deleteFileIfEmpty bool) error {
+	return removeNestedCommandHookMarked(path, eventKey, permissionHookCommandMarker, deleteFileIfEmpty)
+}
+
+func removeNestedCommandHookMarked(path, eventKey, marker string, deleteFileIfEmpty bool) error {
 	doc, existed, err := loadJSONDocumentIfExists(path)
 	if err != nil || !existed {
 		return err
@@ -1050,7 +1123,7 @@ func removeNestedCommandHook(path, eventKey string, deleteFileIfEmpty bool) erro
 	if !ok {
 		return nil
 	}
-	list := stripPreloopNestedEntries(asArrayValue(hooks[eventKey]))
+	list := stripNestedEntriesMatching(asArrayValue(hooks[eventKey]), marker)
 	if len(list) == 0 {
 		delete(hooks, eventKey)
 	} else {
@@ -1133,6 +1206,10 @@ func finalizeHookDocument(path string, doc map[string]interface{}, deleteFileIfE
 // stripPreloopNestedEntries drops Preloop-owned commands from a matcher/hooks
 // list, removing any matcher entry whose inner hooks become empty.
 func stripPreloopNestedEntries(list []interface{}) []interface{} {
+	return stripNestedEntriesMatching(list, permissionHookCommandMarker)
+}
+
+func stripNestedEntriesMatching(list []interface{}, marker string) []interface{} {
 	out := make([]interface{}, 0, len(list))
 	for _, item := range list {
 		entry, ok := asObjectMap(item)
@@ -1140,7 +1217,7 @@ func stripPreloopNestedEntries(list []interface{}) []interface{} {
 			out = append(out, item)
 			continue
 		}
-		inner := stripPreloopFlatEntries(asArrayValue(entry["hooks"]))
+		inner := stripFlatEntriesMatching(asArrayValue(entry["hooks"]), marker)
 		if len(inner) == 0 {
 			// Drop the whole matcher entry only if it originally had hooks and
 			// they were all ours; otherwise preserve a matcher with no hooks.
@@ -1148,8 +1225,16 @@ func stripPreloopNestedEntries(list []interface{}) []interface{} {
 				continue
 			}
 		}
-		entry["hooks"] = inner
-		out = append(out, entry)
+		if len(inner) == len(asArrayValue(entry["hooks"])) {
+			out = append(out, entry)
+			continue
+		}
+		copied := make(map[string]interface{}, len(entry))
+		for key, value := range entry {
+			copied[key] = value
+		}
+		copied["hooks"] = inner
+		out = append(out, copied)
 	}
 	return out
 }

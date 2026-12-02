@@ -266,6 +266,7 @@ export interface AIModel {
   credentials_last_verified_at?: string | null;
   /** Subscription login expiry; admins and editors only, else null. */
   credentials_expires_at?: string | null;
+  credentials_setup_token?: boolean | null;
   api_endpoint?: string;
   model_identifier: string;
   alias?: string;
@@ -2838,8 +2839,10 @@ export interface ApprovalRequest {
    * flow_approval_policy. Unknown future values must not imply a bypass.
    */
   auto_approved_reason?: string | null;
+  timeout_decision?: 'decline' | 'approve';
+  timeout_approval_notice?: string | null;
   auto_approval_bypass_id?: string | null;
-  /** Convenience mirror of `auto_approved_reason !== null`. */
+  /** Whether a bypass granted approval without review. */
   was_bypassed?: boolean;
   /**
    * True only when a person actually made this decision. Every approval

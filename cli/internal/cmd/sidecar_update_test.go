@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -169,8 +170,34 @@ func TestSidecarUpdateDrainsRunningVersionOnRetry(t *testing.T) {
 	if action, err = refreshSidecar(cmd, spec); err != nil || action != "" || restarts.Load() != 1 {
 		t.Fatalf("no-op = %q, %v", action, err)
 	}
+	// A loaded job can have no PID after a failed launchd start. A CLI
+	// replacement must still register it and verify the worker answers.
+	previousUsesBinary := sidecarUsesCurrentBinary
+	t.Cleanup(func() { sidecarUsesCurrentBinary = previousUsesBinary })
+	sidecarUsesCurrentBinary = func(agentControlSidecarSpec) (bool, error) { return true, nil }
+	agentControlSidecarServiceManagerOutput = func(agentControlSidecarSpec) (string, error) {
+		if restarts.Load() == 1 {
+			return "MainPID=0\nActiveState=failed", nil
+		}
+		return "MainPID=40\nActiveState=active", nil
+	}
+	runSidecarServiceManager = func(name string, args ...string) error {
+		command := strings.Join(args, " ")
+		if strings.HasPrefix(command, "bootstrap ") || strings.HasPrefix(command, "--user restart ") {
+			restarts.Add(1)
+		}
+		return nil
+	}
+	cmd.Use = postUpdateSetupCommand
+	action, err = refreshSidecar(cmd, spec)
+	if err != nil || !strings.Contains(action, "re-registered and verified") || restarts.Load() != 2 {
+		t.Fatalf("replacement = %q, %v", action, err)
+	}
+	t.Logf("Runtime plugins: %s %s", spec.DisplayName, action)
+
+	cmd.Use = ""
 	ln.Close()
-	if action, err = refreshSidecar(cmd, spec); err != nil || !strings.Contains(action, "unknown") || restarts.Load() != 1 {
+	if action, err = refreshSidecar(cmd, spec); err != nil || !strings.Contains(action, "unknown") || restarts.Load() != 2 {
 		t.Fatalf("legacy = %q, %v", action, err)
 	}
 }
@@ -286,6 +313,33 @@ func TestSidecarServiceRestartCommands(t *testing.T) {
 		runSidecarServiceManager = func(name string, args ...string) error { got = name + " " + strings.Join(args, " "); return nil }
 		if err := restartSidecarService(spec, platform); err != nil || got != want {
 			t.Errorf("restart %s = %q, %v", platform, got, err)
+		}
+	}
+}
+
+func TestReplacementReregistersBothLaunchdSidecars(t *testing.T) {
+	testenv.SetTempHome(t)
+	previous := runSidecarServiceManager
+	t.Cleanup(func() { runSidecarServiceManager = previous })
+	for _, spec := range sidecarSpecs() {
+		var calls []string
+		runSidecarServiceManager = func(name string, args ...string) error {
+			calls = append(calls, name+" "+strings.Join(args, " "))
+			if args[0] == "bootout" {
+				return errors.New("job was not loaded")
+			}
+			return nil
+		}
+		if err := reregisterSidecarService(spec, "darwin"); err != nil {
+			t.Fatal(err)
+		}
+		domain := fmt.Sprintf("gui/%d", os.Getuid())
+		want := []string{
+			"launchctl bootout " + domain + "/ai.preloop." + spec.ServiceSlug,
+			"launchctl bootstrap " + domain + " " + spec.launchdPath(),
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Errorf("%s re-registration = %v, want %v", spec.Command, calls, want)
 		}
 	}
 }

@@ -461,12 +461,15 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		return fmt.Errorf("failed to read agent config: %w", err)
 	}
 	syncClaudeSubscription := managedGatewayEnabled && isClaudeCodeAgent(agent) &&
-		plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType &&
-		!isClaudeAccessOnlySource(plannedUpstream.CredentialSource)
+		plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType
 	oauthSource := ""
+	var setupExpiry int64
 	if plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType &&
 		plannedUpstream.credentialUploaded {
 		oauthSource = plannedUpstream.CredentialSource
+		if oauthSource == claudeOAuthSourceSetupToken {
+			setupExpiry = coerceEpochMillis(plannedUpstream.CredentialPayload["expires"])
+		}
 	}
 	if manualDecision.Manual {
 		return runManualApplyEnrollment(&manualEnrollmentInputs{
@@ -487,6 +490,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			ConfigExisted:          configExisted,
 			PinFamilies:            pinModelFamilies,
 			OAuthSource:            oauthSource,
+			SetupExpiry:            setupExpiry,
 			SyncClaudeSubscription: syncClaudeSubscription,
 			Step:                   ui.step,
 			Detail:                 detail,
@@ -500,6 +504,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	backupState.PinModelFamilies = pinModelFamilies
 	if oauthSource != "" {
 		backupState.ClaudeOAuthCredentialSource = oauthSource
+		backupState.ClaudeOAuthSyncedServerExpiresMS = setupExpiry
 	}
 	if opts.Level != "" && isClaudeCodeAgent(agent) {
 		if err := backupClaudeMCPEntry(agent, backupState); err != nil {
@@ -576,11 +581,6 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			return err
 		}
 	}
-	if !opts.Approvals && syncClaudeSubscription {
-		if err := installClaudeSubscriptionSessionHooks(); err != nil {
-			return err
-		}
-	}
 	if opts.Approvals && isApprovalHookSupportedAgent(agent) {
 		if err := installApprovalHooks(agent, baseURL, credentialResp.Token, detail); err != nil {
 			return err
@@ -614,6 +614,11 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			}
 		}
 	}
+	if syncClaudeSubscription {
+		if err := installClaudeSubscriptionHooks(agent.ConfigPath); err != nil {
+			return err
+		}
+	}
 	if !opts.NoUsageHooks && permissionSourceForAgent(agent) == permissionSourceCursor {
 		// Sessions and token estimates for Cursor come only from its hooks,
 		// so they are on by default. A hooks.json problem must not fail an
@@ -644,6 +649,8 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	if err := saveLocalEnrollmentState(backupState); err != nil {
 		return err
 	}
+
+	printClaudeSetupTokenExpiry(output, backupState)
 
 	validationDocument, err := loadAgentConfigDocument(agent)
 	if err != nil {

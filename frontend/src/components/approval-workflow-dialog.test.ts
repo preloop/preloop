@@ -161,6 +161,30 @@ describe('ApprovalWorkflowDialog', () => {
     await waitUntil(() => requests().length === 1);
   });
 
+  it('starts on Decline and saves an explicit timeout approval', async () => {
+    fetchStub.callsFake(async () => new Response('{}', { status: 200 }));
+    const el = await fixture<ApprovalWorkflowDialog>(
+      html`<approval-workflow-dialog .open=${true}></approval-workflow-dialog>`
+    );
+    const timeout = el.shadowRoot!.querySelector(
+      'sl-select[label="If nobody answers in time"]'
+    ) as HTMLElement & { value: string };
+    expect(timeout.value).to.equal('decline');
+    timeout.value = 'approve';
+    timeout.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    Object.assign(el, { _name: 'Shell review', _approvalType: 'standard' });
+    await (el as any)._handleSave();
+    const call = fetchStub
+      .getCalls()
+      .find(
+        ({ args }) =>
+          String(args[0]).endsWith('/api/v1/approval-workflows') &&
+          args[1]?.method === 'POST'
+      );
+    expect(call).to.exist;
+    expect(JSON.parse(call!.args[1].body).timeout_decision).to.equal('approve');
+  });
+
   it('resolves a saved Slack workspace and channel on the first open', async () => {
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = String(input);

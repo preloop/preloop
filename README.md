@@ -134,6 +134,8 @@ tools:
 
 Check a sample call before saving with **Test this rule** or **Simulate** in the console. Ship it with `preloop policy apply <file>` (`validate` / `diff` / `export` also exist).
 
+See the workflow timeout settings and destructive shell preset. [Approval timeout decisions](docs/guide/approvals/timeout-decisions.md)
+
 The CLI resolves `${NAME}` in policy string values from your local environment,
 including during `--dry-run`. Use `--no-resolve-env` to keep references literal;
 the server preserves them and returns a warning.

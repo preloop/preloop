@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     field_serializer,
+    field_validator,
     computed_field,
     model_validator,
 )
@@ -278,6 +279,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     tool_configuration_id: Optional[UUID]
     approval_workflow_id: UUID
     execution_notice: Optional[str] = None
+    timeout_approval_notice: Optional[str] = None
     external_reference: Optional[str] = None
     external_url: Optional[str] = None
     external_result: Optional[Dict[str, Any]] = None
@@ -314,6 +316,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # Bypass tracking. Set when a time-boxed ApprovalBypass resolved this
     # request instead of a human. Surfaces MUST render these distinctly and
     # MUST NOT count them as human approvals in approval-rate stats.
+    timeout_decision: Literal["decline", "approve"] = "decline"
     auto_approved_reason: Optional[str] = None
     auto_approval_bypass_id: Optional[UUID] = None
     # Why this request exists: the rule that gated the call, snapshotted at
@@ -337,6 +340,12 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # others; surfaces use this to stop asking the same person again.
     my_decision: Optional[Literal["approved", "declined"]] = None
 
+    @field_validator("timeout_decision", mode="before")
+    @classmethod
+    def default_unset_timeout_decision(cls, value: Any) -> Any:
+        """Read an approval without a populated timeout choice as Decline."""
+        return "decline" if value is None else value
+
     @computed_field
     def risk_level(self) -> str:
         """Display risk for the request, including unassessed hook escalations."""
@@ -345,7 +354,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     @computed_field
     def was_bypassed(self) -> bool:
         """True when a bypass auto-approved this request without a human."""
-        return self.auto_approved_reason is not None
+        return self.auto_approved_reason not in (None, "timeout")
 
     @computed_field
     def decided_by_human(self) -> bool:
@@ -353,7 +362,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
 
         The single field every statistic should filter on. A request is a human
         decision only if it reached a terminal decided state without an AI
-        judging it and without a bypass skipping it.
+        or another automatic decision path.
         """
         if self.status not in ("approved", "declined"):
             return False
