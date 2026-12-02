@@ -372,6 +372,49 @@ def test_native_seat_model_never_uses_another_agents_binding(
     assert profiles.calls == [SEAT_TOKEN]
 
 
+def test_native_seat_model_ignores_non_anthropic_alias_collision(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    profiles: StubProfiles,
+) -> None:
+    """A different provider's suffix match cannot intercept a native model ID."""
+    connection = _connect(client, db_session, test_user, with_model=False)
+    bedrock_alias = f"bedrock/{NATIVE_MODEL}"
+    crud_ai_model.create_with_account(
+        db=db_session,
+        account_id=test_user.account_id,
+        obj_in={
+            "name": "Bedrock Claude",
+            "provider_name": "bedrock",
+            "model_identifier": f"us.anthropic.{NATIVE_MODEL}",
+            "api_key": "synthetic-provider-key",
+            "meta_data": {"gateway": {"enabled": True, "model_alias": bedrock_alias}},
+        },
+    )
+    profiles.profiles[SEAT_TOKEN] = SeatProfile("acct-1", test_user.email, ORG)
+
+    for model in (NATIVE_MODEL, NATIVE_ALIAS):
+        response, upstream, litellm_call = _call(
+            client, connection=connection, body={**_body(), "model": model}
+        )
+        assert response.status_code == 200, response.text
+        assert (
+            upstream.post.call_args.args[0] == "https://api.anthropic.com/v1/messages"
+        )
+        request = upstream.post.call_args.kwargs
+        assert request["json"]["model"] == NATIVE_MODEL
+        assert request["headers"]["authorization"] == f"Bearer {SEAT_TOKEN}"
+        litellm_call.assert_not_called()
+
+    refused, upstream, litellm_call = _call(
+        client, connection=connection, body={**_body(), "model": bedrock_alias}
+    )
+    assert refused.status_code == 400
+    upstream.post.assert_not_called()
+    litellm_call.assert_not_called()
+
+
 def test_unregistered_seat_model_meters_and_enforces_subject_budget(
     client: TestClient,
     db_session: Session,
@@ -830,4 +873,4 @@ def test_managed_settings_json(client, db_session, test_user):
         "permission-hook --source claude-code"
         in (hooks["PreToolUse"][0]["hooks"][0]["command"])
     )
-    assert any("allowedMcpServers" in note for note in body["notes"])
+    assert all("allowedMcpServers" not in note for note in body["notes"])

@@ -4614,7 +4614,10 @@ class OpenAIGatewayService:
                 raise ModelGatewayAPIError(
                     provider="anthropic",
                     status_code=400,
-                    message="Claude organization seats can only use Anthropic models on this gateway",
+                    message=(
+                        "Claude organization seats can only use Anthropic "
+                        "models on this gateway"
+                    ),
                     code="model_not_authorized",
                     origin="gateway",
                 )
@@ -4645,22 +4648,33 @@ class OpenAIGatewayService:
         self, requested_model: Optional[str], *, provider: GatewayProvider
     ) -> GatewayModel:
         seat_request = provider == "anthropic" and self._seat_oauth_token() is not None
-        if seat_request and (
-            not isinstance(requested_model, str) or not requested_model.strip()
-        ):
-            raise ModelGatewayAPIError(
-                provider="anthropic",
-                status_code=400,
-                message="Claude organization seats must specify an Anthropic model",
-                code="model_not_authorized",
-                origin="gateway",
-            )
+        native_model_id = None
+        if seat_request:
+            if not isinstance(requested_model, str) or not requested_model.strip():
+                raise ModelGatewayAPIError(
+                    provider="anthropic",
+                    status_code=400,
+                    message="Claude organization seats must specify an Anthropic model",
+                    code="model_not_authorized",
+                    origin="gateway",
+                )
+            model_ref = requested_model.strip().removeprefix("anthropic/")
+            if len(model_ref) <= 128 and re.fullmatch(
+                r"claude-[a-z0-9]+(?:-[a-z0-9]+)*(?:\[1[mM]\])?", model_ref
+            ):
+                native_model_id = self._strip_claude_variant_marker(model_ref)
         account_models = self._get_account_models()
         authorized_ids = self._authorized_model_ids(account_models)
         gateway_enabled_models: List[tuple[models.AIModel, str]] = []
         unauthorized_gateway_models: List[tuple[models.AIModel, str]] = []
         default_gateway_model: Optional[models.AIModel] = None
         for ai_model in account_models:
+            if (
+                native_model_id is not None
+                and ai_model.provider_name.strip().lower() != "anthropic"
+            ):
+                # Another provider can share the native identifier as an alias tail.
+                continue
             runtime = resolve_ai_model_runtime(ai_model)
             if runtime.model_gateway_enabled and runtime.model_gateway_model_alias:
                 if str(ai_model.id) not in authorized_ids:
@@ -4772,17 +4786,13 @@ class OpenAIGatewayService:
                 # A native Claude model id can use the seat's own subscription.
                 # A registry UUID or an arbitrary alias still needs the normal
                 # authorization above. Seats never rebind or register rows.
-                model_ref = str(requested_model).strip().removeprefix("anthropic/")
-                if len(model_ref) <= 128 and re.fullmatch(
-                    r"claude-[a-z0-9]+(?:-[a-z0-9]+)*(?:\[1[mM]\])?", model_ref
-                ):
-                    identifier = self._strip_claude_variant_marker(model_ref)
+                if native_model_id is not None:
                     return GatewayModelSnapshot(
                         id=None,
                         account_id=self.auth_context.account_id,
-                        name=identifier,
+                        name=native_model_id,
                         provider_name="anthropic",
-                        model_identifier=identifier,
+                        model_identifier=native_model_id,
                         api_endpoint=None,
                         parameters_json="null",
                         metadata_json='{"gateway":{"enabled":true}}',

@@ -366,8 +366,8 @@ and uses each seat's Claude subscription.
 
 3. In claude.ai, open **Organization settings > Claude Code > Managed
    settings** and merge the selected block into your existing settings.
-   If your organization maintains an `allowedMcpServers` list, add
-   `{"serverName": "preloop"}` to it.
+   The provided server skips the MCP allowlist check.
+   [Managed MCP server precedence](https://code.claude.com/docs/en/managed-mcp#how-provided-servers-load)
 4. Members restart Claude Code and sign in to Preloop once from `/mcp`.
    They sign in with their own Preloop account.
 

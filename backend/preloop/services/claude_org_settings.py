@@ -21,8 +21,6 @@ CONNECTION_HEADER_NAME = "X-Preloop-Claude-Org"
 NOTES = [
     "Treat the signed routing header value like a credential. "
     "Disconnecting and reconnecting retires the old value.",
-    "If you already maintain an allowedMcpServers list, add "
-    '{"serverName": "preloop"} to that list.',
 ]
 
 
