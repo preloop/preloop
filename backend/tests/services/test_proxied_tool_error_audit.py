@@ -7,16 +7,17 @@ Regression: an upstream ``isError`` result lost ``isError`` and
 
 import asyncio
 import json
-from typing import Any
-from uuid import UUID
+from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from fastmcp.tools import Tool
-from fastmcp.tools import ToolResult
+import pytest_asyncio
+from fastmcp.tools import Tool, ToolResult
 from mcp import types
+from sqlalchemy.engine import Engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from preloop.services.dynamic_fastmcp import DynamicFastMCP
 from preloop.services.dynamic_mcp_server import UserContext
@@ -611,8 +612,23 @@ async def test_cancelled_approval_wait_records_cancelled(
     assert _audit_kwargs(audit_service)["result"] == "cancelled"
 
 
+@pytest_asyncio.fixture
+async def isolated_approval_db(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[None]:
+    """Keep the approval sessions' asyncpg connections on this test's loop."""
+    engine = create_async_engine(db_engine.url.set(drivername="postgresql+asyncpg"))
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("preloop.models.db.session._async_session_factory", factory)
+    try:
+        yield
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.usefixtures("isolated_approval_db")
 async def test_proxy_caller_stops_and_repeats_expired_request(
-    monkeypatch: pytest.MonkeyPatch, user_context: UserContext, db_engine: Any
+    monkeypatch: pytest.MonkeyPatch, user_context: UserContext, db_engine: Engine
 ) -> None:
     """Persist the original arguments, cancellation and retry through the MCP wrapper."""
     from sqlalchemy.orm import Session
