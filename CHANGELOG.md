@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A tool call that waited for approval now tells the agent what happened:
+  approved, declined or expired, who decided, when, how long it waited, and
+  any comment or decline reason. The upstream tool's own result is kept
+  separately.
+- Private chat approval messages (Slack, Mattermost, Discord, Teams) are sent
+  as soon as a request is ready for review, no longer held behind a mobile
+  push, and are updated after a vote or when the request closes. Cancelled
+  chat deliveries record a reason.
+- Approvals, notifications and audit events name the caller for tools reached
+  through an MCP sign-in (the client and the signed-in member), and show
+  catalog amounts the same way everywhere (for example "amount 80.00 (sent as
+  8000 cents)").
+- Workflow history shows a name for every vote and lists Slack channel posts
+  and direct messages. A settled Slack card shows the decision time and no
+  expiry line.
 - After replacing the CLI, `preloop update` re-registers and verifies managed
   sidecar services that use that binary. It offers to refresh already-onboarded
   agent integrations at their saved setup levels, with a separate offer for
@@ -34,6 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tools > Connect an agent** leads with a Preloop sign-in command for Claude
+  Code, Codex CLI, Cursor, Gemini CLI, VS Code and the Claude Desktop and web
+  connector, so MCP-only use needs no API key on the machine. Tool-scoped API
+  keys remain for headless clients.
+- **Settings > Notifications** shows each linked chat connection's last
+  delivery and last failure, with a private test button.
 - Approval workflows can opt into approving unanswered requests at the
   deadline. Pending notifications show when the call will run, and approvals
   at timeout are recorded as system decisions. Existing workflows keep
@@ -50,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `preloop agents onboard`: pressing Enter at "Agents to set up" selects the
+  one installation that can be set up. Several eligible installations still
+  need an explicit choice, and live enrollments are never in the default. An
+  archived enrollment reads "set up again".
+- **Settings > Chat connections > Add connection** starts on "Choose a
+  service" in place of a preselected provider.
+- The Stripe catalog entry keeps sign-in as the default and explains Stripe's
+  January 11, 2027 cutoff for secret keys under Advanced.
 - Settings > Compliance is reorganised around one row per extension or agent
   type, with device and people counts, instead of one row per device listing
   every extension. Three tabs, **Needs a decision**, **Not allowed, still in
