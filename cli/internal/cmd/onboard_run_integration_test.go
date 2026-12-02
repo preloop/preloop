@@ -366,7 +366,7 @@ func TestExtensionReportDisclosureMatchesThePayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := prepared.disclosure().Short
-	if !strings.Contains(line, "1 agent and 3 extensions found on this machine (text of 0, redacted)") {
+	if !strings.Contains(line, "1 agent and 3 extensions found on it (text of 0, redacted)") {
 		t.Fatalf("inventory disclosure: %s", line)
 	}
 	if got := f.rig.sent(http.MethodPost, "/agents/discovery-reports"); len(got) != 0 {

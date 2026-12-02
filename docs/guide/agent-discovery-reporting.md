@@ -196,11 +196,25 @@ any additional device restrictions supplied by your deployment. See the
 | --- | --- |
 | `workstation_fingerprint` | HMAC-SHA256 of the OS machine id or explicit `--device-ref`, keyed with a per-account salt the server issues. The raw identifier is not sent. Different account salts produce different references; these remain pseudonymous, not anonymous. |
 | `cli_version` | The CLI version. |
-| `os` | OS family only: `darwin`, `linux`, `windows` or `other`. |
+| `os` | OS family: `darwin`, `linux`, `windows` or `other`. |
+| `device.hostname` | The machine's hostname, so the console can name the device. |
+| `device.os_user` | The signed-in OS account that ran the CLI (on Windows, `DOMAIN\user` as reported). |
+| `device.os_version` | macOS `sw_vers -productVersion`; Linux `PRETTY_NAME` from `/etc/os-release`; Windows product name, display version and build. |
+| `device.hardware_model` | macOS `hw.model`; Linux DMI vendor and product name; Windows BIOS manufacturer and product name. |
+| `device.serial_number` | macOS `IOPlatformSerialNumber`; Linux DMI serial only when readable without root (usually not); never on Windows. |
 | `candidates[].agent_kind` | The product kind, for example `cursor` or `claude_code`. |
 | `candidates[].config_path_hash` | For current-user discovery, HMAC-SHA256, same salt, of the config path with the home directory replaced by `~`. All-user reports use a separate keyed profile/app context hash, described below. |
 | `candidates[].mcp_server_count` | How many MCP servers the config defines. A count, not names. |
 | `candidates[].enrolled` | Whether the CLI already saw an enrollment for it. |
+
+Every `device` field is read without elevated rights, with a short timeout,
+and left out when it cannot be read or holds a placeholder such as
+"To Be Filled By O.E.M.". The `device` block is on by default. The account's
+inventory switch (Settings > Compliance) turns it off together with the rest of
+the report: the server refuses the whole report while the switch is off. An
+older server that does not know the field gets the report again without it.
+The console shows the latest values on the device page; an admin can set a
+label that overrides the hostname everywhere in the console.
 
 The API also accepts optional `candidates[].agent_version`; the current CLI
 report builder does not populate it. Optional evidence fields and the exact
@@ -219,7 +233,7 @@ opt-outs. Read that section before turning reporting on. It replaces the
 earlier statement on this page that no command string and no file content
 leaves the host.
 
-The discovery report itself still omits local profile names, hostnames, home or
+The discovery report itself still omits local profile names, home or
 config paths in clear, file bodies, credential files, environment values,
 headers, source URLs, hook command strings and arguments. MCP server identifiers
 are sent in clear like other extension identifiers; their definitions are hashed,

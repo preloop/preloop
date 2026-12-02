@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Agents filter on the compliance page lists every agent on the loaded
+  rows, so it is no longer empty when agent types fail to load.
 - A tool call that waited for approval now tells the agent what happened:
   approved, declined or expired, who decided, when, how long it waited, and
   any comment or decline reason. The upstream tool's own result is kept
@@ -58,6 +60,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compliance names devices and people instead of counting them: each
+  extension row lists its devices and people by name with links (three
+  inline, the rest behind "N more"), and the agent is a sortable column.
+  New device and extension pages, and a devices, agents and extensions
+  section on each person's page. An extension page shows what it does, its
+  origin, where it is, its decision history with reasons, drift since
+  approval with a text diff, and the stored text.
+- Discovery reports carry a `device` block by default: hostname, signed-in
+  OS user, OS version, hardware model and serial number where the OS
+  exposes them without elevation. The account's inventory switch still
+  turns all collection off. Admins can label a device; the label overrides
+  the hostname in the console.
 - **Tools > Connect an agent** leads with a Preloop sign-in command for Claude
   Code, Codex CLI, Cursor, Gemini CLI, VS Code and the Claude Desktop and web
   connector, so MCP-only use needs no API key on the machine. Tool-scoped API

@@ -497,6 +497,7 @@ __all__ = [
     "ExtensionApprovalPin",
     "ExtensionDecisionEvent",
     "AgentApproval",
+    "DiscoveryDevice",
     "AgentDecisionEvent",
     "ExtensionContent",
     "ExtensionEnforcementPolicy",
@@ -549,6 +550,7 @@ from .extension_approval import ExtensionApproval
 from .extension_approval_pin import ExtensionApprovalPin
 from .extension_decision_event import ExtensionDecisionEvent
 from .agent_approval import AgentApproval, AgentDecisionEvent
+from .discovery_device import DiscoveryDevice
 from .extension_content import ExtensionContent
 from .tool_registry_entry import ToolRegistryEntry
 from .flow_conversation import FlowConversation, FlowConversationMessage

@@ -159,6 +159,11 @@ export interface ExtensionAggregate extends ExtensionKey {
   first_seen_at?: string | null;
   /** People whose credentials reported it; absent on older servers. */
   people_count?: number;
+  /** Up to 20 device fingerprints carrying it, to name inline. */
+  device_refs?: string[];
+  /** Up to 20 users whose reports include it. */
+  person_ids?: string[];
+  last_seen_at?: string | null;
 }
 export interface ExtensionCoverage {
   fingerprint: string;
@@ -183,6 +188,8 @@ export interface ExtensionFilters {
   state?: ExtensionEffectiveState;
   source_kind?: ExtensionSource;
   capability?: ExtensionCapabilityKey;
+  /** Only extensions whose latest report came from this user. */
+  person_id?: string;
   cursor?: string;
 }
 export interface ExtensionDecision {
@@ -435,4 +442,27 @@ export async function getExtensionDevices(
   });
   if (cursor) params.set('cursor', cursor);
   return request<ExtensionPage>(`/discovery-extensions?${params}`);
+}
+
+/** Most pages a detail view follows before it says the list is partial. */
+export const DETAIL_PAGE_LIMIT = 10;
+
+/**
+ * Follow `next_cursor` until the list ends or `maxPages` were read. The
+ * result's `next_cursor` stays set when the cap cut the list short, so a
+ * view can say more rows exist.
+ */
+export async function allPages(
+  fetchPage: (cursor?: string) => Promise<ExtensionPage>,
+  maxPages = DETAIL_PAGE_LIMIT
+): Promise<ExtensionPage> {
+  const first = await fetchPage();
+  const items = [...first.items];
+  let cursor = first.next_cursor;
+  for (let page = 1; cursor && page < maxPages; page += 1) {
+    const next = await fetchPage(cursor);
+    items.push(...next.items);
+    cursor = next.next_cursor;
+  }
+  return { ...first, items, next_cursor: cursor };
 }
