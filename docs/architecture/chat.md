@@ -25,6 +25,12 @@ the linked user's vote through the authenticated decision route with a short-liv
 channel-action credential. The signed provider claim supplies audit attribution.
 [Slack: approvals and chat](../guide/approvals/slack.md)
 
+Each account has one active Slack connection. Replacement disables the old
+connection, closes its conversation bindings, enables the new connection, and
+moves saved Slack workflow destinations in one transaction. Channel selections
+carry over within a workspace. Replacing across workspaces clears those
+selections. Members pair their identities with the new connection.
+
 Private approval preferences belong to the paired member and connection.
 A link code issued from Notifications carries the opt-in until pairing succeeds.
 The approval service queues private delivery before it sends push or email.

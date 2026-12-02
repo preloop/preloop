@@ -125,6 +125,7 @@ def public_connection(
         "id": str(connection.id),
         "provider": connection.provider,
         "workspace_id": connection.workspace_id,
+        "slack_app_id": connection.slack_app_id,
         "name": connection.name,
         "enabled": connection.enabled,
         "default_flow_id": str(connection.default_flow_id)
@@ -592,7 +593,7 @@ def ingest(
 
             raw = from_thread.run(_read_ingress_body, request)
             try:
-                if draft.provider == "slack" and state == {"manual": True}:
+                if draft.provider == "slack" and state.get("manual") is True:
                     # Slack checks a newly reserved URL before the app exists.
                     # Echo a bounded challenge only. Never record activity,
                     # enqueue work, or accept an identity without a signature.
@@ -646,7 +647,7 @@ def _ingest_active(
         )
     except (ChatProviderError, ValueError) as exc:
         raise HTTPException(401, "Invalid provider request") from exc
-    crud_chat.record_ingress(db, connection.id)
+    crud_chat.record_ingress(db, connection.id, slack_app_id=ingress.slack_app_id)
     if ingress.interaction:
         from preloop.services.slack_approvals import handle_interaction
 

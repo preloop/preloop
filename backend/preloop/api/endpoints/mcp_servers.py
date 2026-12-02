@@ -19,7 +19,7 @@ from fastapi import (
     Response,
     status,
 )
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -1336,7 +1336,17 @@ def _oauth_cookie(state: str) -> str:
     return "mcp_oauth_" + digest(state)[:16]
 
 
-@oauth_callback_router.get("/api/v1/mcp-servers/oauth/callback")
+@oauth_callback_router.get(
+    "/api/v1/mcp-servers/oauth/callback",
+    response_class=RedirectResponse,
+    status_code=302,
+    responses={
+        400: {
+            "description": "Authorization expired or browser did not match",
+            "content": {"text/html": {}},
+        }
+    },
+)
 async def mcp_server_oauth_callback(
     request: Request,
     state: str = Query(..., max_length=512),
@@ -1344,7 +1354,7 @@ async def mcp_server_oauth_callback(
     error: str | None = Query(None, max_length=256),
     iss: str | None = Query(None, max_length=2048),
     db: Session = Depends(get_db_session),
-) -> RedirectResponse:
+) -> Response:
     """Consume a durable browser-bound transaction before any token exchange."""
     try:
         snapshot = await run_db_off_loop(
@@ -1357,9 +1367,23 @@ async def mcp_server_oauth_callback(
             )
         )
     except OAuthContextError:
-        raise HTTPException(
-            400, "Invalid or expired OAuth state. Start authorization again."
-        ) from None
+        return HTMLResponse(
+            """<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="dark light"><title>Could not finish sign-in</title>
+<main>
+<h1>Could not finish sign-in</h1>
+<p>Open this link in the browser where you started. If the link has expired,
+return to Tools and start sign-in again.</p>
+<p><a href="/console/tools">Back to Tools</a></p>
+</main></html>""",
+            status_code=400,
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+                "Referrer-Policy": "no-referrer",
+            },
+        )
     success = False
     try:
         if error is not None or not code:

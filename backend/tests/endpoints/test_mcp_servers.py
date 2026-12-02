@@ -754,6 +754,12 @@ def test_callback_wrong_browser_and_provider_denial_do_not_exchange(
         params={"state": state, "code": "synthetic-code"},
     )
     assert bad.status_code == 400
+    assert "Open this link in the browser where you started" in bad.text
+    assert 'href="/console/tools"' in bad.text
+    assert state not in bad.text
+    assert "synthetic-code" not in bad.text
+    assert bad.headers["cache-control"] == "no-store"
+    assert bad.headers["referrer-policy"] == "no-referrer"
     client.cookies.update(cookies)
     denied = client.get(
         "/api/v1/mcp-servers/oauth/callback",

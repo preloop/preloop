@@ -207,6 +207,54 @@ describe('Chat connections', () => {
         .cache
     ).to.equal('no-store');
   });
+  it('clears the linking command when a refresh confirms the account is linked', async () => {
+    const el = await view();
+    await click(el, 'link');
+    expect(el.shadowRoot!.querySelector('.link-code')).to.exist;
+    linked = true;
+    [...el.shadowRoot!.querySelectorAll('sl-button')]
+      .find((button) => button.textContent!.trim() === 'Refresh')!
+      .click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('Your account is linked')
+    );
+    expect(el.shadowRoot!.querySelector('.link-code')).to.equal(null);
+  });
+  it('submits only one Slack test while a delivery is in progress', async () => {
+    manage = true;
+    const send = stub
+      .withArgs('/api/v1/chat/setup/slack/c-1/test')
+      .returns(new Promise(() => {}));
+    const el = await view();
+    const button = [...el.shadowRoot!.querySelectorAll('sl-button')].find(
+      (item) => item.textContent!.trim() === 'Send test message'
+    )!;
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(send.callCount).to.equal(1);
+  });
+  it('shows Slack app IDs when the connection names match', async () => {
+    stub.withArgs('/api/v1/chat/connections').resolves(
+      json({
+        connections: [
+          { ...row, slack_app_id: 'AEXAMPLE1' },
+          { ...row, id: 'c-2', slack_app_id: 'AEXAMPLE2', enabled: false },
+          {
+            ...row,
+            id: 'c-3',
+            slack_app_id: 'AEXAMPLE3',
+            name: 'Another bot',
+            enabled: false,
+          },
+        ],
+        can_manage: false,
+      })
+    );
+    const el = await view();
+    expect(el.shadowRoot!.textContent).to.include('App ID AEXAMPLE1');
+    expect(el.shadowRoot!.textContent).to.include('App ID AEXAMPLE2');
+    expect(el.shadowRoot!.textContent).not.to.include('AEXAMPLE3');
+  });
   for (const [channel, command] of [
     ['mattermost', '/preloop /link private-code'],
     ['discord', '/preloop message:/link private-code'],

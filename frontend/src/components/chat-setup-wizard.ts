@@ -24,12 +24,24 @@ interface SetupDraft {
   manifest_yaml?: string;
 }
 
+class SlackReplacementRequired extends Error {
+  constructor(
+    message: string,
+    readonly connectionId: string,
+    readonly sameWorkspace: boolean
+  ) {
+    super(message);
+  }
+}
+
 @customElement('chat-setup-wizard')
 export class ChatSetupWizard extends LitElement {
   @state() private provider: ChatProvider | '' = '';
   @state() private draft?: SetupDraft;
   @state() private manual?: SetupDraft;
   @state() private workspaceId = '';
+  @state() private slackAppName = 'Preloop';
+  @state() private slackAppId = '';
   @state() private token = '';
   @state() private secret = '';
   @state() private origin = '';
@@ -44,6 +56,7 @@ export class ChatSetupWizard extends LitElement {
   @state() private busy = false;
   @state() private error = '';
   @state() private replaceCallback = false;
+  @state() private slackReplacement?: SlackReplacementRequired;
   @state() private oauth = false;
   @state() private authorizeUrl = '';
   private generation = 0;
@@ -81,6 +94,17 @@ export class ChatSetupWizard extends LitElement {
       }
     );
     const data = await response.json();
+    if (
+      response.status === 409 &&
+      typeof data.detail?.connection_id === 'string' &&
+      typeof data.detail?.message === 'string'
+    ) {
+      throw new SlackReplacementRequired(
+        data.detail.message,
+        data.detail.connection_id,
+        data.detail.same_workspace === true
+      );
+    }
     if (!response.ok)
       throw new Error(
         typeof data.detail === 'string'
@@ -91,12 +115,15 @@ export class ChatSetupWizard extends LitElement {
   }
 
   private async act(action: () => Promise<void>) {
+    if (this.busy) return;
     this.busy = true;
     this.error = '';
     try {
       await action();
     } catch (error) {
-      if (this.isConnected)
+      if (this.isConnected && error instanceof SlackReplacementRequired)
+        this.slackReplacement = error;
+      else if (this.isConnected)
         this.error = error instanceof Error ? error.message : 'Setup failed.';
     } finally {
       if (this.isConnected) this.busy = false;
@@ -129,6 +156,7 @@ export class ChatSetupWizard extends LitElement {
           ? {
               slack_draft_id: this.manual.id,
               slack_workspace_id: this.workspaceId.trim(),
+              slack_app_id: this.slackAppId.trim(),
             }
           : {}),
         bot_token: this.token,
@@ -171,13 +199,15 @@ export class ChatSetupWizard extends LitElement {
 
   private refresh = () =>
     void this.act(async () => {
+      this.slackReplacement = undefined;
       if (this.draft)
         this.setDraft(await this.request(`/${this.draft.id}/refresh`, {}));
     });
 
-  private finish = () =>
+  private finish = (replaceSlackConnectionId?: string) =>
     void this.act(async () => {
       if (!this.draft) return;
+      this.slackReplacement = undefined;
       if (this.draft.signing_secret_required) {
         if (!this.secret.trim())
           throw new Error('Enter the Slack Signing Secret.');
@@ -194,13 +224,17 @@ export class ChatSetupWizard extends LitElement {
         workspace_id: this.workspace,
         name: this.name,
         replace_callback: this.replaceCallback,
+        replace_slack_connection_id: replaceSlackConnectionId,
       });
       if (this.isConnected)
         window.dispatchEvent(new Event('preloop-support-conversion'));
       if (this.isConnected)
         this.dispatchEvent(
           new CustomEvent('chat-connection-created', {
-            detail: connection,
+            detail: {
+              ...connection,
+              replaced_connection_id: replaceSlackConnectionId,
+            },
             bubbles: true,
             composed: true,
           })
@@ -226,7 +260,12 @@ export class ChatSetupWizard extends LitElement {
                   ? html`<sl-select
                       label=${this.provider === 'mattermost' ? 'Team' : this.provider === 'discord' ? 'Server' : this.provider === 'teams' ? 'Directory (tenant)' : 'Workspace'}
                       .value=${this.workspace}
-                      @sl-change=${(event: Event) => (this.workspace = (event.target as HTMLSelectElement).value)}
+                      @sl-change=${(event: Event) => {
+                        this.workspace = (
+                          event.target as HTMLSelectElement
+                        ).value;
+                        this.slackReplacement = undefined;
+                      }}
                     >
                       ${draft.workspaces.map((workspace) => html`<sl-option value=${workspace.id}>${workspace.name}</sl-option>`)}
                     </sl-select>`
@@ -355,12 +394,31 @@ export class ChatSetupWizard extends LitElement {
               <sl-button ?disabled=${this.busy} @click=${this.refresh}
                 >Refresh installation</sl-button
               >
-              <sl-button
-                variant="primary"
-                ?disabled=${this.busy || !this.workspace || (!!draft.callback_conflict && !this.replaceCallback)}
-                @click=${this.finish}
-                >Finish${this.provider === 'discord' ? ' and install /preloop' : ''}</sl-button
-              >
+              ${
+                this.slackReplacement
+                  ? html`
+                      <p role="alert">${this.slackReplacement.message}</p>
+                      <p>
+                        Replacing it moves saved Slack workflows to the new
+                        connection. Members will need to link their accounts to
+                        the new app.
+                        ${this.slackReplacement.sameWorkspace ? '' : 'Choose new Slack channels in the affected workflows after switching workspaces.'}
+                      </p>
+                      <sl-button
+                        variant="primary"
+                        ?disabled=${this.busy}
+                        @click=${() =>
+                          this.finish(this.slackReplacement?.connectionId)}
+                        >Replace the existing connection</sl-button
+                      >
+                    `
+                  : html`<sl-button
+                      variant="primary"
+                      ?disabled=${this.busy || !this.workspace || (!!draft.callback_conflict && !this.replaceCallback)}
+                      @click=${() => this.finish()}
+                      >Finish${this.provider === 'discord' ? ' and install /preloop' : ''}</sl-button
+                    >`
+              }
             `
           : html`<form @submit=${this.discover}>
               <h3>1. Choose and connect</h3>
@@ -374,7 +432,7 @@ export class ChatSetupWizard extends LitElement {
                     .value as ChatProvider;
                   this.token = this.secret = this.origin = this.teamHint = '';
                   this.manual = undefined;
-                  this.workspaceId = '';
+                  this.workspaceId = this.slackAppId = '';
                 }}
               >
                 <sl-option value="mattermost">Mattermost</sl-option
@@ -484,13 +542,15 @@ export class ChatSetupWizard extends LitElement {
                                   </details>
                                 </li>
                                 <li>
-                                  After creating the app, open
+                                  Choose <strong>Create and Install</strong>. If
+                                  Slack creates the app without installing it,
+                                  open
                                   <strong
                                     >OAuth &amp; Permissions → Install to
-                                    Workspace</strong
+                                    &lt;workspace&gt;</strong
                                   >
-                                  and allow installation. Copy the Bot User
-                                  OAuth Token from that page.
+                                  and select <strong>Allow</strong>. Copy the
+                                  Bot User OAuth Token from that page.
                                 </li>
                                 <li>
                                   Copy the Signing Secret from
@@ -509,18 +569,32 @@ export class ChatSetupWizard extends LitElement {
                                 .value=${this.workspaceId}
                                 @sl-input=${(e: Event) => (this.workspaceId = (e.target as HTMLInputElement).value)}
                               ></sl-input>
+                              <sl-input
+                                label="Slack app ID"
+                                help-text="Optional. Find the App ID under Basic Information → App Credentials."
+                                maxlength="32"
+                                pattern="A[A-Z0-9]{2,31}"
+                                .value=${this.slackAppId}
+                                @sl-input=${(e: Event) => (this.slackAppId = (e.target as HTMLInputElement).value)}
+                              ></sl-input>
                             `
                           : html`<p>
                                 Slack needs public HTTPS access to this instance
                                 for buttons and chat.
                               </p>
+                              <sl-input
+                                label="Slack app name"
+                                maxlength="35"
+                                .value=${this.slackAppName}
+                                @sl-input=${(e: Event) => (this.slackAppName = (e.target as HTMLInputElement).value)}
+                              ></sl-input>
                               <sl-button
                                 ?disabled=${this.busy}
                                 @click=${() =>
                                   this.act(async () => {
                                     this.manual = await this.request(
                                       '/slack/manifest',
-                                      {}
+                                      { app_name: this.slackAppName }
                                     );
                                   })}
                                 >Set up with an app manifest</sl-button

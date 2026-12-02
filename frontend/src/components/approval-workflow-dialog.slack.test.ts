@@ -58,8 +58,17 @@ describe('approval-workflow-dialog Slack', () => {
 
     el._webhookUrl = 'https://hooks.slack.com/services/T000/B000/XXXX';
     await el.updateComplete;
-    (root.querySelector('[data-testid="slack-test"]') as HTMLElement).click();
+    const button = root.querySelector('[data-testid="slack-test"]')!;
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await waitUntil(() => root.querySelector('.slack-test [role="status"]'));
+    expect(
+      fetchStub
+        .getCalls()
+        .filter((call) =>
+          String(call.args[0]).endsWith('/approval-workflows/slack-test')
+        )
+    ).to.have.length(1);
     expect(posted).to.deep.equal({
       webhook_url: 'https://hooks.slack.com/services/T000/B000/XXXX',
     });
@@ -83,5 +92,22 @@ describe('approval-workflow-dialog Slack', () => {
     button.click();
     await waitUntil(() => posted !== null);
     expect(posted).to.deep.equal({ workflow_id: 'sample-id' });
+  });
+  it('shows help for the selected type after switching from Slack to Standard', async () => {
+    const el: any = await fixture(
+      html`<approval-workflow-dialog open></approval-workflow-dialog>`
+    );
+    el._slackConnections = [{ id: 'test-connection', name: 'Review bot' }];
+    el._approvalType = 'slack_bot';
+    await el.updateComplete;
+    const typeRow = el.shadowRoot.querySelector('.workflow-type-row');
+    expect(typeRow.textContent).to.include(
+      'Slack messages have approval buttons'
+    );
+    const select = typeRow.querySelector('sl-select');
+    select.value = 'standard';
+    select.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(typeRow.querySelector('small')).to.equal(null);
   });
 });

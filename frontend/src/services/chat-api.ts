@@ -7,6 +7,7 @@ export interface ChatConnection {
   id: string;
   provider: ChatProvider;
   workspace_id: string;
+  slack_app_id?: string | null;
   name: string;
   enabled: boolean;
   default_flow_id?: string | null;

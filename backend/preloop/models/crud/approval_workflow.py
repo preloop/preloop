@@ -395,6 +395,8 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
                 raise ValueError("Choose a Slack channel or approvers' DMs")
             from .chat import crud_chat
 
+            # Serialize Slack destination edits with replacing a connection.
+            db.query(models.Account.id).filter_by(id=account_id).with_for_update().one()
             connection = crud_chat.connections.get(
                 db, UUID(str(destination.get("connection_id"))), account_id=account_id
             )

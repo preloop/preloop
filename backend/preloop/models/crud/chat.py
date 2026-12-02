@@ -23,6 +23,17 @@ class ChatLeaseLostError(RuntimeError):
     """A worker no longer owns this durable job."""
 
 
+class SlackConnectionConflictError(ValueError):
+    """Another Slack connection is already enabled in this account."""
+
+    def __init__(self, connection: models.ChatConnection) -> None:
+        self.connection = connection
+        super().__init__(
+            f"Only one Slack connection can be enabled per account. "
+            f"“{connection.name}” is already enabled."
+        )
+
+
 def _is_chat_work_event_replay(exc: IntegrityError) -> bool:
     """True only for a duplicate ``(connection_id, event_id)`` receipt."""
     if postgres_sqlstate(exc) != _UNIQUE_VIOLATION:
@@ -84,6 +95,7 @@ class CRUDChat:
         *,
         external_user_id: str | None = None,
         owner_user_id: uuid.UUID | None = None,
+        commit: bool = True,
     ) -> None:
         """Detach revoked chat addresses without ending their console conversations."""
         query = db.query(models.ChatConversationBinding).filter_by(
@@ -94,7 +106,8 @@ class CRUDChat:
         if owner_user_id is not None:
             query = query.filter_by(owner_user_id=owner_user_id)
         query.update({"closed": True}, synchronize_session=False)
-        db.commit()
+        if commit:
+            db.commit()
 
     def close_conversation_binding(
         self, db: Session, connection_id: uuid.UUID, conversation_id: uuid.UUID
@@ -345,7 +358,8 @@ class CRUDChat:
         exclude: uuid.UUID | None = None,
         *,
         central: bool = False,
-    ) -> None:
+        replace: uuid.UUID | None = None,
+    ) -> models.ChatConnection | None:
         """Serialize Slack installation changes for one account and workspace."""
         db.query(models.Account.id).filter_by(id=account_id).with_for_update().one()
         db.execute(
@@ -360,19 +374,24 @@ class CRUDChat:
         )
         if exclude:
             active = active.filter(models.ChatConnection.id != exclude)
-        if (
-            central
-            and db.query(models.ChatConnection.id)
-            .filter_by(
+        existing = active.with_for_update().first()
+        if existing and existing.id != replace:
+            raise SlackConnectionConflictError(existing)
+        if replace and not existing:
+            raise ValueError(
+                "The Slack connection changed. Refresh setup and finish again."
+            )
+        if central:
+            installed = db.query(models.ChatConnection.id).filter_by(
                 enabled=True, slack_oauth_install=True, workspace_id=workspace_id
             )
-            .first()
-        ):
-            raise ValueError("This Slack installation already belongs to a connection")
-        if active.first():
-            raise ValueError(
-                "Disable the existing Slack connection before connecting another workspace"
-            )
+            if replace:
+                installed = installed.filter(models.ChatConnection.id != replace)
+            if installed.first():
+                raise ValueError(
+                    "This Slack installation already belongs to a connection"
+                )
+        return existing
 
     def complete_setup(
         self,
@@ -381,6 +400,9 @@ class CRUDChat:
         account_id: uuid.UUID,
         user_id: uuid.UUID,
         values: dict[str, Any],
+        *,
+        replace_slack_connection_id: uuid.UUID | None = None,
+        can_move_workflows: bool = False,
     ) -> models.ChatConnection:
         draft = (
             db.query(models.ChatSetupDraft)
@@ -396,12 +418,45 @@ class CRUDChat:
                 return existing
             raise ValueError("Setup already consumed")
         if values["provider"] == "slack":
-            self.reserve_slack_connection(
+            replaced = self.reserve_slack_connection(
                 db,
                 account_id,
                 values["workspace_id"],
                 central=values.get("slack_oauth_install", False),
+                replace=replace_slack_connection_id,
             )
+            if replaced:
+                workflow = models.ApprovalWorkflow
+                workflows = (
+                    db.query(workflow)
+                    .filter(
+                        workflow.account_id == account_id,
+                        workflow.channel_configs["slack_bot"][
+                            "connection_id"
+                        ].as_string()
+                        == str(replaced.id),
+                    )
+                    .with_for_update()
+                    .all()
+                )
+                if workflows and not can_move_workflows:
+                    raise PermissionError(
+                        "Approval workflow management permission is required to replace "
+                        "this Slack connection"
+                    )
+                for row in workflows:
+                    channels = dict(row.channel_configs or {})
+                    destination = {
+                        **channels["slack_bot"],
+                        "connection_id": str(draft_id),
+                    }
+                    if replaced.workspace_id != values["workspace_id"]:
+                        destination["channel_id"] = ""
+                    row.channel_configs = {**channels, "slack_bot": destination}
+                replaced.enabled = False
+                self.close_bindings(db, replaced.id, commit=False)
+                # Free the managed workspace index before inserting its replacement.
+                db.flush()
         row = models.ChatConnection(id=draft_id, account_id=account_id, **values)
         db.add(row)
         draft.consumed_at = datetime.utcnow()
@@ -500,7 +555,19 @@ class CRUDChat:
         db.commit()
         return bool(count)
 
-    def record_ingress(self, db: Session, connection_id: uuid.UUID) -> None:
+    def record_ingress(
+        self,
+        db: Session,
+        connection_id: uuid.UUID,
+        *,
+        slack_app_id: str | None = None,
+    ) -> None:
+        if slack_app_id:
+            connection = models.ChatConnection
+            db.query(connection).filter(
+                connection.id == connection_id,
+                connection.slack_app_id.is_distinct_from(slack_app_id),
+            ).update({connection.slack_app_id: slack_app_id}, synchronize_session=False)
         row = (
             db.query(models.ChatListener).filter_by(connection_id=connection_id).first()
         )
@@ -521,7 +588,7 @@ class CRUDChat:
                 db.commit()
             except IntegrityError:
                 db.rollback()
-                self.record_ingress(db, connection_id)
+                self.record_ingress(db, connection_id, slack_app_id=slack_app_id)
 
     def recent_deliveries(
         self,

@@ -20,6 +20,7 @@ from preloop.models import models
 from preloop.models.schemas.approval_request import approval_question_context
 from preloop.models.crud import (
     crud_account,
+    crud_api_key,
     crud_approval_request,
     crud_chat,
 )
@@ -33,7 +34,7 @@ from preloop.services.chat_providers import (
 )
 from preloop.services.chat_questions import question_lines
 from preloop.services.chat_setup import provider_request
-from preloop.services.external_approval import uses_external_link
+from preloop.services.external_approval import agent_visible_comment, uses_external_link
 from preloop.services.mcp_catalog import amount_phrases
 from preloop.utils.redaction import omit_preloop_markers, redact_dict
 from sqlalchemy.orm import Session
@@ -118,6 +119,7 @@ def approval_message(
     *,
     frozen: bool = False,
     recipient_voted: bool = False,
+    api_key_name: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Build bounded, non-mentioning blocks from the stored rule and votes."""
     status = request.status
@@ -142,10 +144,12 @@ def approval_message(
     )
     context = request.rule_context or {}
     args = omit_preloop_markers(redact_dict(request.tool_args or {}))
-    lines = [
-        f"Agent: {request.managed_agent_name or 'Unidentified agent'}",
-        f"Tool: {request.tool_name}",
-    ]
+    caller = (
+        f"API key: {api_key_name}"
+        if api_key_name and not request.managed_agent_name
+        else f"Agent: {request.managed_agent_name or 'Unidentified agent'}"
+    )
+    lines = [caller, f"Tool: {request.tool_name}"]
     question = approval_question_context(request.tool_name, args)
     if question["is_question"] and not uses_external_link(workflow):
         prompt, can_answer = question_lines(question)
@@ -225,6 +229,10 @@ def approval_message(
             }
         )
     summary = " · ".join(final)
+    if status == "declined" and context.get("source") != "upstream_scope_refusal":
+        comment = agent_visible_comment(request)
+        if isinstance(comment, str) and comment.strip():
+            summary += f"\nReason: {comment.strip()[:500]}"
     actions = []
     if active:
         if question["is_question"]:
@@ -404,8 +412,18 @@ async def deliver_approval(
             for vote in request.responses or []
         )
     )
+    api_key = (
+        crud_api_key.get(db, id=request.api_key_id, account_id=str(request.account_id))
+        if request.api_key_id and not request.managed_agent_name
+        else None
+    )
     message, pending = approval_message(
-        request, row.id, names, frozen=frozen, recipient_voted=recipient_voted
+        request,
+        row.id,
+        names,
+        frozen=frozen,
+        recipient_voted=recipient_voted,
+        api_key_name=api_key.name if api_key else None,
     )
     digest = hashlib.sha256(json.dumps(message).encode()).hexdigest()
     ts = row.provider_message_id

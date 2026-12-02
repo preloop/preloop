@@ -357,12 +357,12 @@ SLACK_BOT_SCOPES = (
 )
 
 
-def slack_manifest(callback_url: str) -> dict[str, Any]:
+def slack_manifest(callback_url: str, app_name: str = "Preloop") -> dict[str, Any]:
     """Portable DM + app mention integration; no slash command or AI-plan gate."""
     return {
-        "display_information": {"name": "Preloop"},
+        "display_information": {"name": app_name},
         "features": {
-            "bot_user": {"display_name": "Preloop", "always_online": False},
+            "bot_user": {"display_name": app_name, "always_online": False},
             "app_home": {
                 "messages_tab_enabled": True,
                 "messages_tab_read_only_enabled": False,

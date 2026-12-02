@@ -279,7 +279,7 @@ async def test_discord_persists_before_install_and_retries_after_failure(
     monkeypatch.setattr(
         crud_chat,
         "complete_setup",
-        lambda *args: (_ for _ in ()).throw(ValueError("Setup expired")),
+        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("Setup expired")),
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=setup_rig.app),
@@ -299,6 +299,117 @@ async def test_discord_persists_before_install_and_retries_after_failure(
             await client.post(path, json={"workspace_id": "guild"})
         ).status_code == 201
         assert install.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workspace_id", ["TEXAMPLE", "TOTHER"])
+async def test_slack_finish_replaces_only_the_confirmed_connection(
+    setup_rig: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    workspace_id: str,
+) -> None:
+    """Keep the original setup until an authorized replacement is confirmed."""
+    user = setup_rig.user
+    with setup_rig.factory() as db:
+        old = crud_chat.connections.create(
+            db,
+            obj_in={
+                "account_id": user.account_id,
+                "provider": "slack",
+                "name": "Example approvals",
+                "workspace_id": "TEXAMPLE",
+                "credentials_encrypted": "unused",
+            },
+        )
+        old_id = old.id
+        workflow = models.ApprovalWorkflow(
+            account_id=user.account_id,
+            name="Example workflow",
+            channel_configs={
+                "email": {"example": True},
+                "slack_bot": {
+                    "connection_id": str(old_id),
+                    "channel_id": "CEXAMPLE",
+                    "dms": False,
+                },
+            },
+        )
+        db.add(workflow)
+        db.commit()
+        workflow_id = workflow.id
+
+    discovery = {
+        "name": "Example workspace",
+        "bot_user_id": "UBOT",
+        "workspaces": [{"id": workspace_id, "name": "Example workspace"}],
+    }
+    monkeypatch.setattr(chat_setup, "discover", AsyncMock(return_value=discovery))
+    monkeypatch.setattr(chat_setup, "ensure_permission_in_oss", lambda *args: None)
+    monkeypatch.setattr(chat_setup, "has_permission", lambda *args: False)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=setup_rig.app),
+        base_url="https://preloop.example.com",
+    ) as client:
+        manifest_path = "/api/v1/chat/setup/slack/manifest"
+        default = await client.post(manifest_path, json={})
+        assert default.json()["manifest"]["display_information"]["name"] == "Preloop"
+        reserved = await client.post(manifest_path, json={"app_name": "Review bot"})
+        assert reserved.status_code == 201
+        draft = reserved.json()
+        assert draft["manifest"]["display_information"]["name"] == "Review bot"
+        assert draft["manifest"]["features"]["bot_user"]["display_name"] == "Review bot"
+
+        discovered = await client.post(
+            "/api/v1/chat/setup",
+            json={
+                "provider": "slack",
+                "bot_token": "fixture",
+                "verification_secret": "fixture",
+                "slack_draft_id": draft["id"],
+                "slack_workspace_id": workspace_id,
+                "slack_app_id": "AEXAMPLE",
+            },
+        )
+        assert discovered.status_code == 201
+        assert discovered.json()["name"] == "Review bot"
+        finish = f"/api/v1/chat/setup/{draft['id']}/finish"
+        proposed = {"workspace_id": workspace_id}
+        conflict = await client.post(finish, json=proposed)
+        assert conflict.status_code == 409
+        assert conflict.json()["detail"] == {
+            "message": "Only one Slack connection can be enabled per account. "
+            "“Example approvals” is already enabled.",
+            "connection_id": str(old_id),
+            "same_workspace": workspace_id == "TEXAMPLE",
+        }
+        stale = await client.post(
+            finish, json={**proposed, "replace_slack_connection_id": str(uuid4())}
+        )
+        assert stale.status_code == 409
+        confirmed = {**proposed, "replace_slack_connection_id": str(old_id)}
+        assert (await client.post(finish, json=confirmed)).status_code == 403
+        with setup_rig.factory() as db:
+            assert db.get(models.ChatConnection, old_id).enabled
+            assert db.get(models.ChatConnection, UUID(draft["id"])) is None
+
+        monkeypatch.setattr(chat_setup, "has_permission", lambda *args: True)
+        finished = await client.post(finish, json=confirmed)
+        assert finished.status_code == 201, finished.text
+        assert finished.json()["enabled"] is True
+        assert finished.json()["name"] == "Review bot"
+        assert finished.json()["slack_app_id"] == "AEXAMPLE"
+        assert (await client.post(finish, json=confirmed)).json() == finished.json()
+
+    with setup_rig.factory() as db:
+        assert not db.get(models.ChatConnection, old_id).enabled
+        assert db.get(models.ApprovalWorkflow, workflow_id).channel_configs == {
+            "email": {"example": True},
+            "slack_bot": {
+                "connection_id": draft["id"],
+                "channel_id": "CEXAMPLE" if workspace_id == "TEXAMPLE" else "",
+                "dms": False,
+            },
+        }
 
 
 @pytest.mark.asyncio

@@ -9257,11 +9257,12 @@ paths:
           - type: 'null'
           title: Iss
       responses:
-        '200':
+        '302':
           description: Successful Response
+        '400':
+          description: Authorization expired or browser did not match
           content:
-            application/json:
-              schema: {}
+            text/html: {}
         '422':
           description: Validation Error
           content:
@@ -28504,6 +28505,14 @@ paths:
       description: Reserve the eventual callback before the administrator creates
         the app.
       operationId: reserve_slack_manifest_api_v1_chat_setup_slack_manifest_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/SlackManifestStart'
+              - type: 'null'
+              title: Payload
       responses:
         '201':
           description: Successful Response
@@ -28514,6 +28523,12 @@ paths:
                 type: object
                 title: Response Reserve Slack Manifest Api V1 Chat Setup Slack Manifest
                   Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
@@ -68168,6 +68183,12 @@ components:
           type: boolean
           title: Replace Callback
           default: false
+        replace_slack_connection_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Replace Slack Connection Id
       type: object
       required:
       - workspace_id
@@ -68207,6 +68228,11 @@ components:
           type: string
           maxLength: 256
           title: Slack Workspace Id
+          default: ''
+        slack_app_id:
+          type: string
+          pattern: ^(A[A-Z0-9]{2,31})?$
+          title: Slack App Id
           default: ''
         team_hint:
           type: string
@@ -68780,6 +68806,16 @@ components:
       - slack_user_id
       - proof
       title: SlackLink
+    SlackManifestStart:
+      properties:
+        app_name:
+          type: string
+          maxLength: 35
+          pattern: ^[^\x00-\x1f\x7f]*$
+          title: App Name
+          default: Preloop
+      type: object
+      title: SlackManifestStart
     SlackTest:
       properties:
         channel_id:

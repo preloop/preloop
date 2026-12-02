@@ -968,6 +968,7 @@ DENY if:
   }
 
   private async _sendSlackTest() {
+    if (this._slackTesting) return;
     this._slackTesting = true;
     this._slackTestResult = null;
     try {
@@ -1163,7 +1164,8 @@ DENY if:
                   : ''
               }
             </sl-select>
-            ${this._slackConnections.length ? html`<small>Connected Slack messages have buttons and live status. An incoming webhook sends a review link.</small>` : ''}
+            ${this._approvalType === 'slack_bot' ? html`<small>Slack messages have approval buttons and show the latest status.</small>` : ''}
+            ${this._approvalType === 'slack' ? html`<small>An incoming webhook sends a link to review in Preloop.</small>` : ''}
           </div>
 
           <div class="form-field">
