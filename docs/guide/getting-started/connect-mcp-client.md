@@ -2,41 +2,76 @@
 
 Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
 
-Learn how to connect Claude Code, Cline, Zed, or any MCP-compatible client to Preloop.
+Connect your client to the Preloop MCP gateway to apply its tool rules,
+approvals, and audit trail. You can connect directly with your Preloop account
+and keep your existing model login.
 
----
+## Sign in to Preloop
 
-## Overview
+Open **Tools → Connect an agent**, choose your client, and use **MCP tools
+only, without the Preloop CLI**. Replace `https://preloop.example.com` in the
+examples with the origin of your Preloop instance.
 
-**MCP clients** are applications that can discover and use tools through the MCP (Model Context Protocol). Once connected to Preloop, these clients can use your prelooped tools with approval workflows automatically enforced.
+Preloop attributes tool calls to the MCP client and the Preloop user who signs
+in. Setup uses no Preloop API key or client secret. Your client manages the OAuth
+tokens.
 
-**Popular MCP Clients:**
+### Claude Code
 
-- **OpenClaw** - Managed local agent onboarding with gateway-aware model routing
-- **OpenCode** - Multi-provider coding agent with native MCP support
-- **Claude Code** - Anthropic's official CLI and VS Code extension
-- **Codex CLI** - OpenAI's official CLI client
-- **Gemini CLI** - Google's terminal agent with native MCP support
-- **[Hermes](https://github.com/nousresearch/hermes-agent)** - Nous Research's autonomous coding agent (`~/.hermes/config.yaml`)
-- **Cursor**, **Windsurf**, **Antigravity**, **Zed** - Modern code editors with built-in MCP support
-- **Custom Clients** - Any application implementing MCP protocol
-
-**What you'll need:**
-- Preloop account (see [Creating Your Account](account.md))
-- API key from Preloop
-- MCP client installed
-
-If you already use a supported local agent, you can often start with discovery instead of configuring everything by hand:
+From your project directory, run:
 
 ```bash
-preloop agents discover
+claude mcp add --transport http --scope project preloop https://preloop.example.com/mcp/v1
 ```
 
-Discovery can inspect local configurations for **OpenClaw**, **OpenCode**, **Claude Code**, **Codex CLI**, **Gemini CLI**, and **Hermes**. On supported managed onboarding paths, Preloop can import the agent's configured tools and AI model metadata into your account and reconfigure the local runtime to use the **Preloop Gateway** and **Preloop Tool Firewall**.
+Project scope writes the server URL to `.mcp.json`, which you can share with the
+project. Each person signs in separately. Use `--scope user` to make the server
+available to your user across projects. If Claude Code displays **New MCP server
+found**, select an option that uses the server. The default leaves it disabled.
+In Claude Code, open **/mcp → preloop → Authenticate** and sign in to Preloop.
+[Claude Code MCP documentation](https://code.claude.com/docs/en/mcp)
 
----
+### Codex CLI
 
-## Quick Start
+Run `codex mcp add preloop --url https://preloop.example.com/mcp/v1` and
+`codex mcp login preloop`. Complete sign-in in your browser.
+[Codex MCP documentation](https://developers.openai.com/codex/mcp)
+
+### Cursor
+
+Run the install command from **Connect an agent**, or add the URL as the
+`url` of an entry under `mcpServers` in `.cursor/mcp.json` for the project or
+`~/.cursor/mcp.json` for your user. Select **Connect** in Cursor to sign in.
+[Cursor MCP documentation](https://cursor.com/docs/mcp)
+
+### VS Code
+
+Run the `code --add-mcp` command from **Connect an agent**, or add a server
+with `"type": "http"` and the Preloop URL under `servers` in the workspace's
+`.vscode/mcp.json`. Open **MCP: List Servers**, start Preloop, and sign in when
+prompted. [VS Code MCP documentation](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
+
+### Gemini CLI
+
+Run `gemini mcp add --transport http --scope user preloop https://preloop.example.com/mcp/v1`.
+In Gemini CLI, run `/mcp auth preloop` and sign in.
+[Gemini CLI MCP documentation](https://geminicli.com/docs/tools/mcp-server/)
+
+### Claude Desktop and Claude web
+
+In **Customize → Connectors**, add a **Custom → Web** connector named Preloop.
+Paste your full MCP URL, choose **Sign in now** and **Register automatically**,
+then connect. This route requires a Preloop endpoint reachable over public
+HTTPS because Anthropic's cloud connects to it. Your Claude plan and workspace
+permissions govern who can add custom connectors.
+[Claude custom connector documentation](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+
+## API key setup
+
+For headless setup, or for a client that accepts bearer headers, create a
+tool-scoped key. In **Connect an agent**, open **Use a tool-scoped key for headless
+setup** to generate a client-specific command. Keep the key private. Preloop
+attributes calls to the key and its owner.
 
 ### 1. Get Your API Key
 
@@ -56,130 +91,11 @@ curl --fail-with-body -X POST "$PRELOOP_URL/api/v1/auth/api-keys" \
 
 Use the returned `key` value in the client's bearer header.
 
-### 2. Choose Your Client
+### 2. Add the bearer header
 
-Select your MCP client below for specific setup instructions:
-
-- [Claude Code](#claude-code) - Recommended for beginners
-- [Cline (VS Code)](#cline-vs-code)
-- [Zed Editor](#zed-editor)
-- [Custom/Other Clients](#custom-clients)
-
----
-
-## Claude Code
-
-**Claude Code** is Anthropic's official MCP client available as:
-- CLI tool for terminal use
-- VS Code extension for in-editor assistance
-
-### Installation
-
-**Option 1: CLI (Terminal)**
-
-```bash
-npm install -g @anthropic-ai/claude-code
-```
-
-**Option 2: VS Code Extension**
-
-1. Open VS Code
-2. Go to Extensions (Cmd+Shift+X or Ctrl+Shift+X)
-3. Search for "Claude Code"
-4. Click **Install**
-
-<!-- TODO screenshot: `vscode-claude-extension.png` -->
-
-### Configuration
-
-**CLI Configuration:**
-
-```bash
-claude mcp add \
-  --transport http \
-  --header "Authorization: Bearer YOUR_API_KEY_HERE" \
-  preloop \
-  https://preloop.ai/mcp/v1
-```
-
-Replace `YOUR_API_KEY_HERE` with your actual API key.
-
-**VS Code Configuration:**
-
-1. Open Command Palette (Cmd+Shift+P or Ctrl+Shift+P)
-2. Type "Claude Code: Configure MCP Server"
-3. Fill in the form:
-  - **Name:** `preloop`
-  - **URL:** `https://preloop.ai/mcp/v1`
-  - **Transport:** `http-streaming`
-  - **Authentication:** `Bearer Token`
-  - **Token:** Your API key
-
-4. Click **Save**
-
-<!-- TODO screenshot: `vscode-claude-mcp-config.png` -->
-
-### Verify Connection
-
-**CLI:**
-
-```bash
-claude mcp list
-```
-
-Output (illustrative):
-
-```
-preloop (https://preloop.ai/mcp/v1) - Connected
-```
-
-**VS Code:**
-
-1. Open Claude Code panel
-2. Look for "MCP Servers" section
-3. You should see "preloop" with green checkmark
-4. Click to expand and see available tools
-
-<!-- TODO screenshot: `claude-code-connected.png` -->
-
-### Test Tool Discovery
-
-**CLI:**
-
-```bash
-claude mcp tools preloop
-```
-
-You should see tools like (illustrative, depends on your configuration):
-- `request_approval` (always available)
-- `pay` (if you added example MCP server)
-- `create_issue`, `update_issue` (if trackers connected)
-
-**VS Code:**
-
-1. In Claude Code chat, type: `@preloop`
-2. You should see tool suggestions
-3. Try: "Using @preloop, show me available tools"
-
-### Usage
-
-**CLI:**
-
-```bash
-claude chat "Using @preloop tools, pay alice@example.com $500"
-```
-
-**VS Code:**
-
-In the Claude Code chat panel:
-
-```
-Using @preloop, pay alice@example.com $500
-```
-
-If the `pay` tool is prelooped, you'll get an approval request!
-
----
+Use `https://preloop.example.com/mcp/v1` and set
+`Authorization: Bearer YOUR_API_KEY` in the client. For guided examples, see
+[Cline](#cline-vs-code), [Zed](#zed-editor), or [custom clients](#custom-clients).
 
 ## Cline (VS Code)
 

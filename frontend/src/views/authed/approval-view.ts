@@ -1481,7 +1481,7 @@ export class ApprovalView extends AuthedElement {
       case 'approval_requested':
         return 'shield-check';
       case 'notification_sent':
-        return 'send';
+        return this.undeliveredNotification(event) ? 'info-circle' : 'send';
       case 'viewed':
         return 'eye';
       case 'vote_received':
@@ -1497,6 +1497,23 @@ export class ApprovalView extends AuthedElement {
       default:
         return 'dot';
     }
+  }
+
+  private undeliveredNotification(event: ApprovalTimelineEntry): string | null {
+    if (event.event_type !== 'notification_sent') return null;
+    const match =
+      /^Notification via (email|mobile_push)(?: to .+)? \((no_devices|skipped|failed)\)$/.exec(
+        event.detail
+      );
+    if (!match) return null;
+    const channel = match[1] === 'email' ? 'Email' : 'Mobile push';
+    const status = match[2];
+    if (status === 'failed') return `${channel} notification failed`;
+    const reason =
+      channel === 'Mobile push' && status === 'no_devices'
+        ? ' (no registered devices)'
+        : '';
+    return `${channel} notification not delivered${reason}`;
   }
 
   /**
@@ -1854,7 +1871,9 @@ export class ApprovalView extends AuthedElement {
                             name=${this.timelineIcon(event)}
                           ></sl-icon>
                           <div class="timeline-body">
-                            <p class="timeline-detail">${event.detail}</p>
+                            <p class="timeline-detail">
+                              ${this.undeliveredNotification(event) ?? event.detail}
+                            </p>
                             <p class="timeline-meta">
                               ${
                                 event.actor_email

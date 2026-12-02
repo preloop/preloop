@@ -189,9 +189,13 @@ describe('AuditView', () => {
                   ip_address: null,
                   user_agent: null,
                   timestamp: '2026-03-10T10:05:00Z',
+                  amount_summary: ['amount 5.00 (sent as 500 cents)'],
                   details: {
                     tool_name: 'pay',
-                    tool_args: { amount: 50, to: 'Jill' },
+                    tool_args: { parameters: { amount: 500 }, to: 'Jill' },
+                    runtime_principal_type: 'mcp_oauth',
+                    runtime_principal_name:
+                      'Claude Code, signed in as Example member',
                     correlation_id: 'corr-pay',
                     api_key_name: 'Hermes Token',
                   },
@@ -946,6 +950,10 @@ describe('AuditView', () => {
     ) as HTMLElement[];
     const payRow = rows.find((row) => row.textContent?.includes('pay'));
     expect(payRow, 'pay row should be present').to.exist;
+    expect(payRow!.textContent).to.contain('amount 5.00 (sent as 500 cents)');
+    expect(payRow!.textContent).to.contain(
+      'Claude Code, signed in as Example member'
+    );
     // The row says who decided and how long the call waited, in words.
     expect(
       payRow!.querySelector('.approval-phrase')?.textContent?.trim()
@@ -965,8 +973,11 @@ describe('AuditView', () => {
     expect(expanded).to.contain('Approval requested for pay');
     expect(expanded).to.contain('Notified via Email');
     expect(expanded).to.contain('1 sent');
-    expect(expanded).to.contain('Notified via Mobile push');
+    expect(expanded).to.contain('Mobile push notification not delivered');
     expect(expanded).to.contain('no registered devices');
+    expect(
+      element.shadowRoot!.querySelector('.story-summary')!.textContent
+    ).not.to.contain('mobile push');
     expect(expanded).to.contain('Approved by Alice Example');
     expect(expanded).to.contain('Looks fine');
     expect(expanded).to.contain('Tool pay executed successfully');

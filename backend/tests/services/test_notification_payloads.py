@@ -12,6 +12,23 @@ from preloop.services.push_notifications.notification_payloads import (
 class TestNewApprovalRequestPayload:
     """Test new_approval_request payload generation."""
 
+    @pytest.mark.parametrize("summary", [None, "Review the refund", "a" * 250])
+    def test_push_shows_catalog_amount_and_oauth_caller(
+        self, summary: str | None
+    ) -> None:
+        """The push shows the full amount phrase even with a long summary."""
+        caller = "Claude Code, signed in as Example member"
+        payload = NotificationPayloadBuilder.new_approval_request(
+            request_id="example",
+            tool_name="stripe_api_write",
+            tool_args={"parameters": {"amount": 8000}},
+            summary=summary,
+            agent_name=caller,
+        )
+        alert = payload["aps"]["alert"]
+        assert "amount 80.00 (sent as 8000 cents)" in alert["body"]
+        assert caller in alert["subtitle"]
+
     def test_basic_payload_structure(self):
         """Test basic payload structure for new approval request."""
         payload = NotificationPayloadBuilder.new_approval_request(

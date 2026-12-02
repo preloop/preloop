@@ -1,76 +1,76 @@
-import type { IdeConfig } from '../components/ide-setup-tabs';
+import { shellQuote } from './shell';
 
-export function getIdeConfigs(): IdeConfig[] {
-  const mcpUrl = `${window.location.origin}/mcp`;
-  const envVarName = 'PRELOOP_API_KEY';
+export const MCP_SETUP_CLIENTS = {
+  'claude-code': 'Claude Code',
+  'codex-cli': 'Codex CLI',
+  cursor: 'Cursor',
+  'gemini-cli': 'Gemini CLI',
+  vscode: 'VS Code',
+  'claude-connector': 'Claude Desktop / Claude web',
+} as const;
+export type McpSetupClientId = keyof typeof MCP_SETUP_CLIENTS;
+export type McpSetupClient = (typeof MCP_SETUP_CLIENTS)[McpSetupClientId];
+export type ClaudeMcpScope = 'project' | 'user';
 
-  return [
-    {
-      ide: 'claude-code',
-      ide_name: 'Claude Code',
-      logo_path: '/images/logos/claude.svg',
-      logo_width: '40',
-      prerequisites: [
-        'MCP-scoped Preloop API key (create in <a href="/console/settings/api-keys?purpose=mcp_client">Settings → API Keys</a>)',
-      ],
-      setup_instructions:
-        'Export your API key as an environment variable, then add the MCP server. Replace <code>YOUR_API_KEY_HERE</code> with your actual Preloop API key.',
-      code: `export ${envVarName}="YOUR_API_KEY_HERE"
+export const MCP_SIGN_IN_ATTRIBUTION =
+  'Preloop attributes tool calls to the MCP client and the Preloop user who signs in.';
+export const MCP_SIGN_IN_CREDENTIALS =
+  'Setup uses no Preloop API key or client secret. Your client manages the OAuth tokens.';
 
-claude mcp add --transport http preloop ${mcpUrl} --header "Authorization: Bearer $${envVarName}"`,
-    },
-    {
-      ide: 'gemini-cli',
-      ide_name: 'Gemini CLI',
-      logo_path: '/images/logos/gemini-cli.png',
-      logo_width: '40',
-      prerequisites: [
-        'MCP-scoped Preloop API key (create in <a href="/console/settings/api-keys?purpose=mcp_client">Settings → API Keys</a>)',
-      ],
-      setup_instructions:
-        'Install the MCP server using the Gemini CLI. Replace <code>YOUR_API_KEY_HERE</code> with your actual Preloop API key.',
-      code: `export ${envVarName}="YOUR_API_KEY_HERE"
+export function cursorMcpInstallUrl(config: {
+  url: string;
+  headers?: { Authorization: string };
+}): string {
+  return (
+    'cursor://anysphere.cursor-deeplink/mcp/install?name=preloop&config=' +
+    encodeURIComponent(btoa(JSON.stringify(config)))
+  );
+}
 
-gemini mcp add preloop ${mcpUrl} --header "Authorization: Bearer $${envVarName}"`,
-    },
-    {
-      ide: 'codex-cli',
-      ide_name: 'Codex CLI',
-      logo_path: '/images/logos/openai.svg',
-      logo_width: '40',
-      prerequisites: [
-        'MCP-scoped Preloop API key (create in <a href="/console/settings/api-keys?purpose=mcp_client">Settings → API Keys</a>)',
-      ],
-      setup_instructions: `Codex supports Streamable HTTP MCP servers via <code>url</code>. Use <code>bearer_token_env_var</code> so you don't have to store secrets in the file.<br><br>Add this to your Codex config, then export the API key. Run <code>codex</code> and use <code>/mcp</code> in the TUI to verify the server is connected.`,
-      code: `[mcp_servers.preloop]
-url = "${mcpUrl}"
-bearer_token_env_var = "${envVarName}"
-
-# Then export your API key:
-export ${envVarName}="YOUR_API_KEY_HERE"`,
-    },
-    {
-      ide: 'ide-json',
-      ide_name: 'VSCode / Cursor / Devin',
-      logo_path: '/images/logos/vscode.svg',
-      logo_width: '40',
-      prerequisites: [
-        'MCP-scoped Preloop API key (create in <a href="/console/settings/api-keys?purpose=mcp_client">Settings → API Keys</a>)',
-        'Works with Cursor, Devin, VSCode, and Antigravity',
-      ],
-      setup_instructions:
-        'Add this to your MCP settings. Replace <code>YOUR_API_KEY_HERE</code> with your actual Preloop API key.',
-      code: `{
-  "mcpServers": {
-    "preloop": {
-      "url": "${mcpUrl}",
-      "transport": "http-streaming",
-      "headers": {
-        "Authorization": "Bearer YOUR_API_KEY_HERE"
-      }
-    }
+export function mcpSignInSetup(
+  client: McpSetupClient,
+  origin: string,
+  scope: ClaudeMcpScope = 'project'
+): { code: string; instructions: string } {
+  const url = origin + '/mcp/v1';
+  switch (client) {
+    case 'Claude Code':
+      return {
+        code: `claude mcp add --transport http --scope ${scope} preloop ${shellQuote(url)}`,
+        instructions:
+          (scope === 'project'
+            ? 'Run this in your project. In “New MCP server found”, select an option that uses the server. The default leaves it disabled. '
+            : 'Run this to add Preloop for your user across projects. ') +
+          'In Claude Code, open /mcp, select preloop, then choose Authenticate.',
+      };
+    case 'Codex CLI':
+      return {
+        code: `codex mcp add preloop --url ${shellQuote(url)}\ncodex mcp login preloop`,
+        instructions:
+          'Run these commands and sign in to Preloop in your browser.',
+      };
+    case 'Cursor':
+      return {
+        code: `cursor --open-url ${shellQuote(cursorMcpInstallUrl({ url }))}`,
+        instructions:
+          'Install the server in Cursor, then select Connect to sign in.',
+      };
+    case 'Gemini CLI':
+      return {
+        code: `gemini mcp add --transport http --scope user preloop ${shellQuote(url)}`,
+        instructions: 'In Gemini CLI, run /mcp auth preloop to sign in.',
+      };
+    case 'VS Code':
+      return {
+        code: `code --add-mcp ${shellQuote(JSON.stringify({ name: 'preloop', type: 'http', url }))}`,
+        instructions:
+          'In VS Code, run MCP: List Servers, select preloop, and start the server. Trust it and sign in when prompted.',
+      };
+    case 'Claude Desktop / Claude web':
+      return {
+        code: url,
+        instructions:
+          'Your Preloop URL must be reachable over public HTTPS. In Customize → Connectors, add a Custom → Web connector named Preloop with this URL. Choose Sign in now and Register automatically, then connect.',
+      };
   }
-}`,
-    },
-  ];
 }

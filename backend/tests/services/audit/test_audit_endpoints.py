@@ -1004,3 +1004,27 @@ def test_focused_entry_is_account_scoped(
         db_session, account_id=other.id, action="foreign_example", status="success"
     )
     assert audit_client.get(f"/api/v1/audit-logs/{foreign.id}").status_code == 404
+
+
+def test_grouped_audit_displays_catalog_amount_for_existing_row(
+    audit_client: TestClient, db_session: Session, audit_user: User
+) -> None:
+    """Derive the amount phrase without rewriting the saved evidence."""
+    args = {"parameters": {"amount": 1234567}}
+    crud_audit_log.log_action(
+        db_session,
+        account_id=audit_user.account_id,
+        user_id=audit_user.id,
+        action="tool_call",
+        resource_type="tool",
+        resource_id="billing_stripe_api_write",
+        details={"tool_args": args},
+        status="executed",
+    )
+    response = audit_client.get(
+        "/api/v1/audit-logs/grouped?tool_name=billing_stripe_api_write"
+    )
+    assert response.status_code == 200
+    entry = response.json()["groups"][0]["primary_event"]
+    assert entry["amount_summary"] == ["amount 12,345.67 (sent as 1234567 cents)"]
+    assert entry["details"]["tool_args"] == args

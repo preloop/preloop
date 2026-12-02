@@ -287,10 +287,11 @@ def update_connection(
 def slack_channels(
     connection_id: UUID,
     cursor: str = Query("", max_length=1024),
+    selected_channel: str = Query("", pattern=r"^([CG][A-Z0-9]{2,30})?$"),
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
-    """List a page of channels the installed bot belongs to for workflow routing."""
+    """List bot channels and resolve the saved destination on the first page."""
     from preloop.services.chat_setup import provider_request
 
     connection = get_connection(db, connection_id, current_user)
@@ -319,8 +320,27 @@ def slack_channels(
             422,
             "Unable to list channels. Reinstall with the current manifest or enter a channel ID.",
         ) from exc
+    channels = [{"id": c["id"], "name": c["name"]} for c in page["channels"]]
+    if (
+        selected_channel
+        and not cursor
+        and not any(channel["id"] == selected_channel for channel in channels)
+    ):
+        try:
+            info = from_thread.run(
+                provider_request,
+                provider_config(connection),
+                "GET",
+                "/conversations.info?" + urlencode({"channel": selected_channel}),
+            )
+        except ChatProviderError:
+            # The saved destination can be deleted or inaccessible to the bot.
+            info = {}
+        saved = info.get("channel", {})
+        if saved.get("id") == selected_channel and saved.get("name"):
+            channels.append({"id": selected_channel, "name": saved["name"]})
     return {
-        "channels": [{"id": c["id"], "name": c["name"]} for c in page["channels"]],
+        "channels": channels,
         "next_cursor": page.get("response_metadata", {}).get("next_cursor", ""),
     }
 

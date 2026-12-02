@@ -2,6 +2,7 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { MCPSetupDialog, mcpSetupCommand } from './mcp-setup-dialog';
 import './mcp-setup-dialog';
+import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
 
 describe('Connect an agent', () => {
   beforeEach(() => localStorage.setItem('accessToken', 'test-access-token'));
@@ -28,6 +29,69 @@ describe('Connect an agent', () => {
       url: origin + '/mcp/v1',
       headers: { Authorization: 'Bearer example-key' },
     });
+  });
+
+  it('uses the MCP URL without a bearer header for every sign-in setup', () => {
+    const origin = 'https://preloop.example.com';
+    for (const client of Object.values(MCP_SETUP_CLIENTS)) {
+      const { code } = mcpSignInSetup(client, origin);
+      if (client === 'Cursor') {
+        const config = code.match(/config=([^']+)/)![1];
+        expect(JSON.parse(atob(decodeURIComponent(config)))).to.deep.equal({
+          url: origin + '/mcp/v1',
+        });
+      } else {
+        expect(code).to.include(origin + '/mcp/v1');
+      }
+      expect(code).not.to.include('Authorization');
+    }
+    expect(mcpSignInSetup('Codex CLI', origin).code).to.include(
+      'codex mcp login preloop'
+    );
+    expect(
+      mcpSignInSetup('Claude Desktop / Claude web', origin).instructions
+    ).to.include('Register automatically');
+  });
+
+  it('starts on project sign-in and lets Claude Code users choose user scope', async () => {
+    const fetch = sinon.stub(window, 'fetch').callThrough();
+    const el = await fixture<MCPSetupDialog>(
+      html`<mcp-setup-dialog open></mcp-setup-dialog>`
+    );
+    const root = el.shadowRoot!;
+    expect(root.textContent).to.include('--scope project');
+    expect(root.textContent).to.include('New MCP server found');
+    const scope = root.querySelector<HTMLSelectElement>('.scope')!;
+    scope.value = 'user';
+    scope.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(root.textContent).to.include('--scope user');
+    expect(
+      fetch
+        .getCalls()
+        .some(({ args }) => String(args[0]).endsWith('/auth/api-keys'))
+    ).to.be.false;
+  });
+
+  it('renders sign-in in the console dialog for each selectable client', async () => {
+    const el = await fixture<MCPSetupDialog>(
+      html`<mcp-setup-dialog open></mcp-setup-dialog>`
+    );
+    const root = el.shadowRoot!;
+    const select = root.querySelector<HTMLSelectElement>(
+      'sl-select[label="Agent"]'
+    )!;
+    for (const [id, client] of Object.entries(MCP_SETUP_CLIENTS)) {
+      select.value = id;
+      select.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      const { code, instructions } = mcpSignInSetup(
+        client,
+        window.location.origin
+      );
+      expect(root.querySelector('pre')!.textContent).to.equal(code);
+      expect(root.textContent).to.include(instructions);
+    }
   });
 
   it('withholds the command if the instance returns a broader key', async () => {

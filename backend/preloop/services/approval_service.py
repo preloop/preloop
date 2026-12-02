@@ -3479,6 +3479,8 @@ class ApprovalService:
                 status = "failed"
             elif (failed or 0) > 0 and (sent or 0) > 0:
                 status = "partial"
+            elif sent == 0 and success is True:
+                status = "skipped"
             elif success is True or (sent or 0) > 0:
                 status = "sent"
             elif skipped:
