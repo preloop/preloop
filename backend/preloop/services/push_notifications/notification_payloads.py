@@ -283,6 +283,16 @@ class NotificationPayloadBuilder:
         )
         question = args.get("question") if is_question else None
         ask_text = str(question or summary or "").strip() or None
+        if not is_question:
+            from preloop.services.mcp_catalog import amount_phrases
+
+            money = amount_phrases(tool_name, args)
+            if money:
+                # Put the amount first when the supplied summary omitted it,
+                # so the lock screen keeps it when truncating a long ask.
+                visible_ask = (ask_text or "")[:217]
+                amounts = [phrase for _, phrase in money if phrase not in visible_ask]
+                ask_text = "\n".join(amounts + ([ask_text] if ask_text else []))
         asker = (agent_name or "").strip() or None
         # The subtitle is the "what and who" line. Without a name it stays the
         # tool alone, which is what every notification said before.

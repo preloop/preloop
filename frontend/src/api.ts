@@ -10739,6 +10739,7 @@ export interface CatalogServer {
   suggested_prefix?: string | null;
   prefix_note?: string | null;
   auth_note?: string | null;
+  bearer_auth_note?: string | null;
   docs_url: string;
   starter_rules: CatalogStarterRule[];
   /** Only on an account server's entry, with the server's tool names. */

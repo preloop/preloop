@@ -16,10 +16,22 @@ reconnecting.
 
 Full onboarding with a workstation login requires a current access token.
 If it has expired, open Claude Code once so it renews, then rerun onboarding.
-The gateway receives the access token and expiry. Updated Preloop hooks copy
-newer local logins, request renewal from the gateway before expiry, and install
-rotated bundles in the active local store. A separately issued gateway grant
-supports unattended use.
+Claude Code keeps the refresh grant. Preloop's SessionStart and
+UserPromptSubmit hooks copy the newer access token, including on prompts
+that use no tools. Older enrollments that already share a refresh grant can
+still renew through the gateway and sync the result back to Claude Code.
+
+To use a dedicated token, choose `--setup-token` during onboarding or reconnect.
+
+```sh
+preloop agents onboard "Claude Code" --setup-token
+preloop agents reconnect "Claude Code" --setup-token
+```
+
+Claude Code opens a browser for one additional approval. Preloop stores the
+resulting access token for gateway calls. It has a one-year lifetime and
+carries no refresh grant. When it expires or the provider revokes it, the
+gateway asks you to run the same reconnect command with `--setup-token`.
 
 A server receiving only a reference to a failed shared credential cannot import
 the fresh local login. It rejects that link with the reconnect command. A client
@@ -27,7 +39,8 @@ that presents a fresh payload can repair the shared secret in place. Healthy
 shared credentials remain unchanged when attaching families, and consumed refresh
 tokens cannot replace the live lineage.
 
-Offboard must recover the current credential before deleting enrollment state.
+Offboard recovers a rotating grant before deleting enrollment state. For a
+dedicated setup token it removes the token from Preloop.
 Use a CLI that records the selected local credential store. An explicitly selected
 file login can be restored over SSH while Keychain is locked. If the store is unavailable, unlock Keychain or explicitly select the file with
 `preloop agents sync-credentials "Claude Code"`. If local installation fails

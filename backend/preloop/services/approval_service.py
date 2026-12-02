@@ -942,7 +942,8 @@ class ApprovalService:
             can_approve_on_timeout(timeout_workflow, tool_name, timeout)
             and not (tool_args or {}).get("is_question")
             and not (tool_args or {}).get("input_schema")
-            and (rule_context or {}).get("source") != "upstream_scope_refusal"
+            and (rule_context or {}).get("source")
+            not in {"upstream_scope_refusal", "sensitive_data_rule"}
         )
         if auto_at_timeout:
             expires_at = requested_at + timedelta(seconds=timeout)
@@ -3552,6 +3553,8 @@ class ApprovalService:
                 status = "failed"
             elif (failed or 0) > 0 and (sent or 0) > 0:
                 status = "partial"
+            elif sent == 0 and success is True:
+                status = "skipped"
             elif success is True or (sent or 0) > 0:
                 status = "sent"
             elif skipped:

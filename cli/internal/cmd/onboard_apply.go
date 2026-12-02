@@ -6,9 +6,11 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 )
@@ -200,6 +202,16 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			}
 		}
 	}
+	if opts.ClaudeSetupToken {
+		payload, setupErr := acquireClaudeSetupToken(context.Background(), os.Stdin, output)
+		if setupErr != nil {
+			return setupErr
+		}
+		upstream := *plannedUpstream
+		upstream.CredentialPayload = payload
+		plannedUpstream = &upstream
+	}
+
 	rollback.armed = true
 	defer func() {
 		if retErr == nil || !rollback.armed {
@@ -448,31 +460,36 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	if err != nil {
 		return fmt.Errorf("failed to read agent config: %w", err)
 	}
+	syncClaudeSubscription := managedGatewayEnabled && isClaudeCodeAgent(agent) &&
+		plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType &&
+		!isClaudeAccessOnlySource(plannedUpstream.CredentialSource)
+	oauthSource := ""
+	if plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType &&
+		plannedUpstream.credentialUploaded {
+		oauthSource = plannedUpstream.CredentialSource
+	}
 	if manualDecision.Manual {
-		oauthSource := ""
-		if plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType {
-			oauthSource = plannedUpstream.CredentialSource
-		}
 		return runManualApplyEnrollment(&manualEnrollmentInputs{
-			ImportedServers: serverSync.Added,
-			Client:          client,
-			Agent:           agent,
-			Opts:            opts,
-			Input:           input,
-			Output:          output,
-			BaseURL:         baseURL,
-			Plan:            plan,
-			Credential:      credentialResp,
-			ManagedAgent:    managedAgent,
-			RuntimeSession:  runtimeSession,
-			Decision:        manualDecision,
-			Rollback:        rollback,
-			OriginalBytes:   originalBytes,
-			ConfigExisted:   configExisted,
-			PinFamilies:     pinModelFamilies,
-			OAuthSource:     oauthSource,
-			Step:            ui.step,
-			Detail:          detail,
+			ImportedServers:        serverSync.Added,
+			Client:                 client,
+			Agent:                  agent,
+			Opts:                   opts,
+			Input:                  input,
+			Output:                 output,
+			BaseURL:                baseURL,
+			Plan:                   plan,
+			Credential:             credentialResp,
+			ManagedAgent:           managedAgent,
+			RuntimeSession:         runtimeSession,
+			Decision:               manualDecision,
+			Rollback:               rollback,
+			OriginalBytes:          originalBytes,
+			ConfigExisted:          configExisted,
+			PinFamilies:            pinModelFamilies,
+			OAuthSource:            oauthSource,
+			SyncClaudeSubscription: syncClaudeSubscription,
+			Step:                   ui.step,
+			Detail:                 detail,
 		})
 	}
 	backupState, err := createLocalEnrollmentBackup(agent, configExisted, originalBytes, plan)
@@ -481,8 +498,8 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	}
 	recordSetupLevel(backupState, opts, serverSync.Added)
 	backupState.PinModelFamilies = pinModelFamilies
-	if plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType && plannedUpstream.CredentialSource != "" && backupState.ClaudeOAuthCredentialSource == "" {
-		backupState.ClaudeOAuthCredentialSource = plannedUpstream.CredentialSource
+	if oauthSource != "" {
+		backupState.ClaudeOAuthCredentialSource = oauthSource
 	}
 	if opts.Level != "" && isClaudeCodeAgent(agent) {
 		if err := backupClaudeMCPEntry(agent, backupState); err != nil {
@@ -556,6 +573,11 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	}
 	if !opts.Approvals && (opts.Level != "tools" || opts.RemoveApprovals) {
 		if err := removeNativeApprovalGates(agent); err != nil {
+			return err
+		}
+	}
+	if !opts.Approvals && syncClaudeSubscription {
+		if err := installClaudeSubscriptionSessionHooks(); err != nil {
 			return err
 		}
 	}

@@ -34,7 +34,7 @@ from preloop.services.chat_providers import (
 from preloop.services.chat_questions import question_lines
 from preloop.services.chat_setup import provider_request
 from preloop.services.external_approval import uses_external_link
-from preloop.services.mcp_catalog import match_catalog_server
+from preloop.services.mcp_catalog import amount_phrases
 from preloop.utils.redaction import omit_preloop_markers, redact_dict
 from sqlalchemy.orm import Session
 
@@ -155,18 +155,8 @@ def approval_message(
     for field in ("rule_name", "explanation"):
         if context.get(field):
             lines.append(str(context[field])[:500])
-    config = request.tool_configuration
-    server = config.mcp_server if config else None
-    catalog = (
-        match_catalog_server(server.url, [t.name for t in server.tools])
-        if server
-        else None
-    )
-    units = (
-        {a.argument: a for a in catalog.amounts if a.tool == config.tool_name}
-        if catalog
-        else {}
-    )
+    money = dict(amount_phrases(request.tool_name, args))
+    lines.extend(money.values())
     for parts in _argument_paths(context):
         value = args
         path = ""
@@ -181,14 +171,13 @@ def approval_message(
             else:
                 path += ("." if path else "") + part
                 value = value.get(part) if isinstance(value, dict) else None
+        if path in money:
+            continue
         if isinstance(value, (dict, list)):
             # An object reference can contain unrelated confidential arguments.
             display = "(see details in Preloop)"
         else:
             display = json.dumps(value, ensure_ascii=False)[:220]
-        if path in units:
-            unit = units[path]
-            display += f" ({unit.units_label}, {unit.minor_units} per main unit)"
         lines.append(f"{path}: {display}")
     votes = request.responses or []
     required = workflow.approvals_required or 1

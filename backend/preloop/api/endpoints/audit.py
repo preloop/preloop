@@ -9,7 +9,7 @@ from typing import Annotated, Any, Callable, List, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -143,6 +143,20 @@ class AuditLogResponse(BaseModel):
     user_agent: Optional[str]
     details: Optional[dict]
     timestamp: datetime
+
+    @computed_field
+    @property
+    def amount_summary(self) -> list[str]:
+        """Display amounts using the catalog while preserving the audit details."""
+        if self.action != "tool_call" or not self.details:
+            return []
+        from preloop.services.mcp_catalog import amount_phrases
+
+        args = self.details.get("tool_args")
+        tool = self.details.get("tool_name") or self.resource_id
+        if not isinstance(args, dict) or not isinstance(tool, str):
+            return []
+        return [phrase for _, phrase in amount_phrases(tool, args)]
 
     class Config:
         from_attributes = True

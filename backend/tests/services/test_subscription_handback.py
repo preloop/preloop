@@ -328,6 +328,9 @@ def test_claude_hook_renewal_exports_the_shared_rotation(
     assert renewed["expires"] > expires
     if not renewed["refresh"] or renewed["refresh"] == pair["refresh_token"]:
         pytest.fail("the hook did not receive a rotated refresh token")
+    # The fixture shares an ORM session across requests. A real request
+    # freshly reads the verdict from the independent renewal transaction.
+    db_session.expire_all()
     marker = client.get(base + "/marker").json()
     assert marker["gateway_owned"] is False
     assert marker["has_refresh_token"] is True
@@ -978,7 +981,31 @@ def test_cli_subscription_lifecycle(
                     with pytest.raises(ModelGatewayAPIError):
                         gateway._anthropic_oauth_passthrough_token(family[0])
                     assert renewing.result(timeout=10)
-                cli("sync-credentials", "Claude Code")
+                # Model traffic returns to service on the native lifecycle
+                # events alone. No permission hook or sync command is needed.
+                for event in ("SessionStart", "UserPromptSubmit"):
+                    hook = subprocess.run(
+                        [
+                            preloop_cli,
+                            "agents",
+                            "permission-hook",
+                            "session",
+                            "--source",
+                            "claude_code",
+                        ],
+                        input=json.dumps(
+                            {"hook_event_name": event, "session_id": "example-session"}
+                        ),
+                        cwd=tmp_path,
+                        env=env,
+                        text=True,
+                        capture_output=True,
+                        timeout=10,
+                        check=True,
+                    )
+                    assert not any(
+                        token in hook.stdout + hook.stderr for token in issuer.material
+                    )
                 assert gateway._anthropic_oauth_passthrough_token(family[0])
                 before = store.read_bytes()
                 cli("offboard", "Claude Code", "--yes")

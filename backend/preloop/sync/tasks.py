@@ -987,13 +987,13 @@ async def run_data_backfills() -> list[dict[str, object]]:
 
 
 async def expire_stale_approvals() -> int:
-    """Mark pending approval requests past their deadline as expired.
+    """Settle pending approval requests whose deadline has passed.
 
-    The approval list read presents such requests as expired without writing;
-    this sweep makes the stored status match and releases runtime waits.
+    The list can already present the default expiry without writing it.
+    Requests that can approve on timeout use the approval decision service.
 
     Returns:
-        The number of requests expired by this pass.
+        The number of requests settled by this pass.
     """
     from preloop.models.crud import crud_approval_request
 

@@ -81,6 +81,8 @@ def test_catalog_lists_stripe_with_starter_rules(client: TestClient) -> None:
     stripe = next(e for e in response.json() if e["id"] == "stripe")
     assert stripe["url"] == "https://mcp.stripe.com"
     assert stripe["auth_type"] == "oauth"
+    assert "January 11, 2027" in stripe["bearer_auth_note"]
+    assert "Stripe agent API key" in stripe["bearer_auth_note"]
     assert stripe["docs_url"] == "https://docs.stripe.com/mcp"
     assert [r["id"] for r in stripe["starter_rules"]] == [
         "refunds-need-approval",

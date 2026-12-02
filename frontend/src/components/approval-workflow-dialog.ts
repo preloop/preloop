@@ -138,12 +138,16 @@ export class ApprovalWorkflowDialog extends LitElement {
   @state() private _slackChannels: { id: string; name: string }[] = [];
   @state() private _channelCursor = '';
   @state() private _channelError = '';
+  @state() private _loadingSlackConnections = false;
+  @state() private _loadingSlackChannels = false;
   @state() private _slackChannel = '';
   @state() private _slackDms = true;
   @state() private _webhookUrl = '';
   @state() private _slackTesting = false;
   @state() private _slackTestResult: { ok: boolean; message: string } | null =
     null;
+  private _slackLoad = 0;
+  private _channelLoad = 0;
 
   static styles = [
     consoleDialogStyles,
@@ -224,6 +228,16 @@ export class ApprovalWorkflowDialog extends LitElement {
         gap: var(--sl-spacing-medium);
       }
 
+      .workflow-type-row {
+        grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+      }
+
+      @media (max-width: 520px) {
+        .workflow-type-row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+
       .type-section {
         padding: var(--sl-spacing-medium);
         background: var(--sl-color-neutral-50);
@@ -285,26 +299,23 @@ export class ApprovalWorkflowDialog extends LitElement {
   ];
 
   willUpdate(changedProperties: PropertyValues<this>) {
-    if (changedProperties.has('policy')) {
+    if (
+      changedProperties.has('policy') ||
+      (changedProperties.has('open') && this.open)
+    ) {
       this._populateForm();
-    }
-    if (changedProperties.has('open') && this.open) {
-      this._populateForm();
-      this._loadData();
+      if (this.open) {
+        void this._loadSlackConnections();
+        if (changedProperties.has('open')) void this._loadData();
+      }
+    } else if (changedProperties.has('open')) {
+      this._slackLoad++;
+      this._channelLoad++;
     }
   }
 
   private async _loadData() {
     try {
-      void listChatConnections()
-        .then((data) => {
-          this._slackConnections = data.connections.filter(
-            (item) => item.provider === 'slack' && item.enabled
-          );
-        })
-        .catch(() => {
-          this._slackConnections = [];
-        });
       const capabilities = await getConfigurationCapabilities().catch(() => ({
         advanced_approvals: false,
       }));
@@ -326,6 +337,24 @@ export class ApprovalWorkflowDialog extends LitElement {
     } catch (error) {
       console.error('Failed to load data:', error);
     }
+  }
+
+  private async _loadSlackConnections() {
+    const load = ++this._slackLoad;
+    this._channelLoad++;
+    this._loadingSlackChannels = false;
+    this._slackChannels = [];
+    this._channelCursor = this._channelError = '';
+    this._loadingSlackConnections = true;
+    const result = await listChatConnections().catch(() => ({
+      connections: [],
+    }));
+    if (load !== this._slackLoad) return;
+    this._slackConnections = (result.connections ?? []).filter(
+      (item) => item.provider === 'slack' && item.enabled
+    );
+    this._loadingSlackConnections = false;
+    if (this._approvalType === 'slack_bot') void this._listSlackChannels();
   }
 
   private async _loadAIModels() {
@@ -584,19 +613,39 @@ export class ApprovalWorkflowDialog extends LitElement {
 
   private async _listSlackChannels(more = false) {
     const id = this._selectedSlackId();
+    if (!this._slackConnections.some((connection) => connection.id === id))
+      return;
+    const load = ++this._channelLoad;
+    this._loadingSlackChannels = true;
     this._channelError = '';
     if (!more) {
       this._slackChannels = [];
       this._channelCursor = '';
     }
     try {
-      const result = await listSlackChannels(id, this._channelCursor);
-      if (id !== this._selectedSlackId()) return;
-      this._slackChannels = [...this._slackChannels, ...result.channels];
+      const savedChannel = /^[CG][A-Z0-9]{2,30}$/.test(this._slackChannel)
+        ? this._slackChannel
+        : '';
+      const result = await listSlackChannels(
+        id,
+        this._channelCursor,
+        more ? '' : savedChannel
+      );
+      if (load !== this._channelLoad) return;
+      this._slackChannels = [
+        ...this._slackChannels,
+        ...result.channels.filter(
+          (channel) =>
+            !this._slackChannels.some((known) => known.id === channel.id)
+        ),
+      ];
       this._channelCursor = result.next_cursor;
     } catch (error) {
+      if (load !== this._channelLoad) return;
       this._channelError =
         error instanceof Error ? error.message : 'Enter a channel ID below.';
+    } finally {
+      if (load === this._channelLoad) this._loadingSlackChannels = false;
     }
   }
 
@@ -607,8 +656,12 @@ export class ApprovalWorkflowDialog extends LitElement {
   private _renderTypeSpecificFields() {
     switch (this._approvalType) {
       case 'slack_bot':
+        if (this._loadingSlackConnections) {
+          return html`<p role="status">Loading Slack workspaces…</p>`;
+        }
         return html`<sl-select
             label="Slack workspace"
+            placeholder="Select a connected workspace"
             .value=${this._selectedSlackId()}
             @sl-change=${(e: Event) => {
               this._slackId = (e.target as HTMLSelectElement).value;
@@ -620,10 +673,9 @@ export class ApprovalWorkflowDialog extends LitElement {
           </sl-select>
           <sl-select
             label="Slack channel"
-            .value=${this._slackChannel || 'none'}
-            @sl-show=${() => {
-              if (!this._slackChannels.length) void this._listSlackChannels();
-            }}
+            placeholder=${this._loadingSlackChannels ? 'Loading Slack channels…' : ''}
+            ?disabled=${this._loadingSlackChannels && !this._slackChannels.length}
+            .value=${this._loadingSlackChannels && !this._slackChannels.length ? '' : this._slackChannel || 'none'}
             @sl-change=${(e: Event) => {
               const v = (e.target as HTMLSelectElement).value;
               this._slackChannel = v === 'none' ? '' : v;
@@ -633,7 +685,7 @@ export class ApprovalWorkflowDialog extends LitElement {
             ${this._slackChannel && !this._slackChannels.some((c) => c.id === this._slackChannel) ? html`<sl-option value=${this._slackChannel}>${this._slackChannel}</sl-option>` : ''}
             ${this._slackChannels.map((c) => html`<sl-option value=${c.id}>#${c.name}</sl-option>`)}
           </sl-select>
-          ${this._channelCursor ? html`<sl-button @click=${() => this._listSlackChannels(true)}>Load more channels</sl-button>` : ''}
+          ${this._channelCursor ? html`<sl-button ?loading=${this._loadingSlackChannels} @click=${() => this._listSlackChannels(true)}>Load more channels</sl-button>` : ''}
           ${this._channelError ? html`<p role="status">${this._channelError}</p>` : ''}
           <details>
             <summary>Enter channel ID</summary>
@@ -1080,14 +1132,18 @@ DENY if:
           ></sl-textarea>
         </div>
 
-        <div class="form-row">
+        <div class="form-row workflow-type-row">
           <div class="form-field">
             <label class="form-label">Type</label>
             <sl-select
               aria-label="Approval type"
               hoist
               .value=${this._approvalType}
-              @sl-change=${(e: any) => (this._approvalType = e.target.value)}
+              @sl-change=${(e: Event) => {
+                this._approvalType = (e.target as HTMLSelectElement).value;
+                if (this._approvalType === 'slack_bot')
+                  void this._listSlackChannels();
+              }}
             >
               <sl-option value="standard">Standard Human Approval</sl-option>
               ${this._slackConnections.length || this._approvalType === 'slack_bot' ? html`<sl-option value="slack_bot">Slack: approve from the message</sl-option>` : ''}

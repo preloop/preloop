@@ -3,6 +3,7 @@
 import json
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import HTTPException, Request
@@ -51,6 +52,75 @@ def mock_request():
 
 class TestPreloopBearerAuthBackend:
     """Test PreloopBearerAuthBackend authentication."""
+
+    @pytest.mark.parametrize(
+        ("registered_name", "full_name", "expected"),
+        [
+            (
+                "Claude Code",
+                "Example member",
+                "Claude Code, signed in as Example member",
+            ),
+            (None, None, "MCP client, signed in as member"),
+        ],
+    )
+    async def test_oauth_attribution_reaches_approvals(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        registered_name: str | None,
+        full_name: str | None,
+        expected: str,
+    ) -> None:
+        """Use the verified user and the registered client's display name."""
+        from preloop.api.auth import identity
+        from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
+        from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+        from preloop.services import authentication_policy, dynamic_fastmcp
+        from preloop.services.approval_attribution import attribution_from_user_context
+
+        user = SimpleNamespace(
+            id=uuid4(),
+            account_id=uuid4(),
+            username="member",
+            full_name=full_name,
+            account=SimpleNamespace(),
+        )
+        db = MagicMock()
+        token = SimpleNamespace(
+            user_id=user.id,
+            client_id="registered-client",
+            is_revoked=False,
+            expires_at=None,
+        )
+        monkeypatch.setattr(
+            crud_oauth_mcp_access_token, "get_by_token", lambda *_a, **_kw: token
+        )
+        client_lookup = MagicMock(
+            return_value=SimpleNamespace(client_name=registered_name)
+            if registered_name
+            else None
+        )
+        monkeypatch.setattr(crud_oauth_mcp_client, "get_by_client_id", client_lookup)
+        monkeypatch.setattr(identity, "require_session_membership", lambda *_a: user)
+        monkeypatch.setattr(
+            authentication_policy, "authorize_session_record", lambda *_a, **_kw: None
+        )
+        monkeypatch.setattr(dynamic_fastmcp, "get_db", lambda: iter([db]))
+        monkeypatch.setattr(dynamic_fastmcp, "has_tracker", lambda *_a: False)
+        monkeypatch.setattr(dynamic_fastmcp, "get_tracker_types", lambda *_a: [])
+
+        result = PreloopBearerAuthBackend()._check_oauth_token(db, "test-opaque-token")
+        assert result is not None
+        client_lookup.assert_called_once_with(db, client_id="registered-client")
+        context = dynamic_fastmcp.create_user_context_from_scope({"user": result[1]})
+        assert context is not None
+        assert context.user_id == str(user.id)
+        assert context.runtime_principal_type == "mcp_oauth"
+        assert context.runtime_principal_name == expected
+        caller = attribution_from_user_context(context)
+        assert caller.managed_agent_id is None
+        assert caller.api_key_id is None
+        assert caller.managed_agent_name == expected
 
     async def test_authenticate_no_auth_header(self):
         """Test authenticate with no Authorization header."""
@@ -109,6 +179,7 @@ class TestPreloopBearerAuthBackend:
         assert isinstance(auth_user, AuthenticatedUser)
         assert auth_user.access_token.token == "valid-token"
         assert auth_user.access_token.client_id == str(mock_account.id)
+        assert getattr(auth_user.access_token, "oauth_caller_name", None) is None
         mock_db.close.assert_called_once()
 
     async def test_authenticate_case_insensitive_header(self, mock_db, mock_account):

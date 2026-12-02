@@ -10,15 +10,22 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import crud_approval_request, crud_approval_workflow
+from preloop.models.crud import (
+    crud_approval_request,
+    crud_approval_workflow,
+    crud_tool_access_rule,
+)
+from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
 from preloop.services.approval_outcome import read_approval_outcome
 from preloop.services.approval_service import ApprovalService
 from preloop.services.approval_window import (
+    PROTECTED_TIMEOUT_TOOLS,
     can_approve_on_timeout,
     validate_timeout_decision,
 )
 from preloop.services.event_webhooks.emitters import approval_decided_data
-from preloop.services.policy.schema import ApprovalWorkflowDefinition
+from preloop.services.policy.loader import PolicyApplier
+from preloop.services.policy.schema import ApprovalWorkflowDefinition, PolicyDocument
 
 
 @pytest.mark.parametrize(
@@ -194,4 +201,59 @@ def test_sweep_keeps_opted_in_requests_for_the_decision_service(
     assert opted_in.status == "pending"
     assert opted_in.id in crud_approval_request.due_timeout_approvals(
         db_session, now=datetime.utcnow()
+    )
+
+
+def test_policy_import_rejects_timeout_approval_for_payment_tool(
+    db_session: Session, test_user: models.User
+) -> None:
+    policy = PolicyDocument.model_validate(
+        {
+            "version": "1.0",
+            "metadata": {"name": "Tool review"},
+            "approval_workflows": [{"name": "Review", "timeout_decision": "approve"}],
+            "tools": [
+                {"name": "pay", "source": "builtin", "approval_workflow": "Review"}
+            ],
+        }
+    )
+    result = PolicyApplier(
+        db_session, account_id=test_user.account_id, actor_id=test_user.id
+    ).apply(policy, dry_run=True)
+    assert not result.success
+    assert any("sensitive tool" in issue for issue in result.errors)
+
+
+def test_protected_workflow_binding_checks_access_rules(
+    db_session: Session, test_user: models.User
+) -> None:
+    account_id = str(test_user.account_id)
+    workflow = crud_approval_workflow.create(
+        db_session, account_id=account_id, obj_in={"name": "Review"}
+    )
+    config, _ = get_or_create_tool_configuration_sync(
+        db_session,
+        values={
+            "account_id": account_id,
+            "tool_name": "mcp__example__pay",
+            "tool_source": "mcp",
+            "is_enabled": True,
+        },
+    )
+    crud_tool_access_rule.create(
+        db_session,
+        obj_in={
+            "account_id": account_id,
+            "tool_configuration_id": config.id,
+            "approval_workflow_id": workflow.id,
+            "action": "require_approval",
+            "priority": 0,
+            "is_enabled": True,
+        },
+    )
+    assert crud_approval_workflow.has_protected_tool_binding(
+        db_session,
+        workflow_id=workflow.id,
+        account_id=account_id,
+        protected_tools=PROTECTED_TIMEOUT_TOOLS,
     )

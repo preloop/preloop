@@ -17,8 +17,9 @@ An administrator with permission to manage approval workflows can opt in for a
 standard, single-approver workflow. A single-approver workflow can notify several
 eligible people. Any eligible approver can decline. Quorum and multi-stage
 workflows, AI decisions, and external decision hand-offs require their own
-approval paths. Desktop control, payment calls named `pay`, owner consent,
-agent questions and answer forms keep their existing controls.
+approval paths. Desktop control, owner consent, payment calls named `pay`,
+Stripe writes, sensitive-data rules, agent questions and answer forms keep
+their existing controls.
 
 The server requires at least **120 seconds** by default. This gives people time
 to respond when a follow-up email is staggered by a minute after mobile push. Set `APPROVAL_TIMEOUT_AUTO_APPROVE_MIN_SECONDS` to change the server

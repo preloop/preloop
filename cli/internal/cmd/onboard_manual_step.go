@@ -8,6 +8,7 @@ package cmd
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -105,6 +106,32 @@ func writeFileAndReason(out io.Writer, path, reason string, width int) {
 	}
 }
 
+// Keep the generated subscription hooks compact in the copyable step. The
+// prepared file and the detailed instructions use the normal JSON formatting.
+func renderManualStepConfigBlock(file manualFileChange) string {
+	block := renderConfigBlock(file.Format, file.Merge)
+	if file.Format != "json" {
+		return block
+	}
+	hooks, ok := asObjectMap(file.Merge["hooks"])
+	if !ok || len(hooks) != len(sessionHookEvents) {
+		return block
+	}
+	for _, event := range sessionHookEvents {
+		entries := asArrayValue(hooks[event])
+		if len(entries) != 1 || len(stripPreloopNestedEntries(entries)) != 0 {
+			return block
+		}
+	}
+	pretty, prettyErr := json.MarshalIndent(hooks, "  ", "  ")
+	compact, compactErr := json.Marshal(hooks)
+	if prettyErr != nil || compactErr != nil {
+		return block
+	}
+	const prefix = "  \"hooks\": "
+	return strings.Replace(block, prefix+string(pretty), prefix+string(compact), 1)
+}
+
 // renderManualStep is the default presentation of a manual step: the file,
 // where it probably lives on the host, one block to copy, and how to finish
 // or cancel. The block holds the agent key and is the only place it is
@@ -127,7 +154,7 @@ func renderManualStep(step *manualStep, index, total, width int) string {
 			fmt.Fprintln(&out)
 		}
 		writeManualFileHeader(&out, file, step, width)
-		fmt.Fprintf(&out, "\n%s\n\n", renderConfigBlock(file.Format, file.Merge))
+		fmt.Fprintf(&out, "\n%s\n\n", renderManualStepConfigBlock(file))
 	}
 	if step.BundleSaved {
 		for position, file := range step.Plan.Files {

@@ -1973,10 +1973,26 @@ async def update_approval_workflow(
                     WEBHOOK_SECRET_KEY: stored,
                 }
 
-        from preloop.services.approval_window import validate_timeout_decision
+        from preloop.services.approval_window import (
+            PROTECTED_TIMEOUT_TOOLS,
+            validate_timeout_decision,
+        )
 
         try:
-            validate_timeout_decision(update_data, previous=workflow, account=account)
+            sensitive_binding = update_data.get(
+                "timeout_decision", workflow.timeout_decision
+            ) == "approve" and crud_approval_workflow.has_protected_tool_binding(
+                db,
+                workflow_id=workflow_id,
+                account_id=str(account.id),
+                protected_tools=PROTECTED_TIMEOUT_TOOLS,
+            )
+            validate_timeout_decision(
+                update_data,
+                previous=workflow,
+                account=account,
+                sensitive_binding=sensitive_binding,
+            )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         old_value = {

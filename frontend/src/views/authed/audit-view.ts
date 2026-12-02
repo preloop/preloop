@@ -65,6 +65,7 @@ interface AuditLog {
   ip_address: string | null;
   user_agent: string | null;
   details: Record<string, any> | null;
+  amount_summary?: string[];
   timestamp: string;
   /**
    * Present only when the timeline payload already carries a chain position.
@@ -932,7 +933,11 @@ export class AuditView extends AuthedElement {
   }
 
   private _formatActorLabel(event: AuditLog | SubEvent): string {
-    if (event.action === 'tool_call' && event.details?.runtime_principal_name) {
+    if (
+      event.details?.runtime_principal_name &&
+      (event.action === 'tool_call' ||
+        event.details.runtime_principal_type === 'mcp_oauth')
+    ) {
       return event.details.runtime_principal_name;
     }
     const actor =
@@ -1357,7 +1362,7 @@ export class AuditView extends AuthedElement {
       case 'partial':
         return { variant: 'warning', label: 'Partial' };
       case 'no_devices':
-        return { variant: 'neutral', label: 'No devices' };
+        return { variant: 'neutral', label: 'Not delivered' };
       case 'skipped':
         return { variant: 'neutral', label: 'Skipped' };
       default:
@@ -1438,12 +1443,18 @@ export class AuditView extends AuthedElement {
         const failed = typeof d.failed_count === 'number' ? d.failed_count : 0;
         const skipped =
           typeof d.skipped_count === 'number' ? d.skipped_count : 0;
-        let summary = `Notified via ${channel}`;
         if (sub.status === 'no_devices') {
-          summary += ' — no registered devices';
-        } else if (sub.status === 'failed') {
-          summary += ` — failed${d.error ? ` (${d.error})` : ''}`;
-        } else if (sent !== null) {
+          const reason =
+            d.channel === 'mobile_push' ? ' (no registered devices)' : '';
+          return `${channel} notification not delivered${reason}`;
+        }
+        if (sub.status === 'failed' || sub.status === 'skipped') {
+          return `${channel} notification ${sub.status}${d.error ? ` (${d.error})` : ''}`;
+        }
+        if (sub.status === 'scheduled')
+          return `${channel} notification scheduled`;
+        let summary = `Notified via ${channel}`;
+        if (sent !== null) {
           summary += `: ${sent} sent`;
           if (failed) summary += `, ${failed} failed`;
           if (skipped) summary += `, ${skipped} skipped`;
@@ -1483,6 +1494,8 @@ export class AuditView extends AuthedElement {
         return `Approval required: ${this._policyToolName(event)}`;
       case 'policy_allow':
         return `Allowed by policy: ${this._policyToolName(event)}`;
+      case 'approval_notification_sent':
+        return this._getSubEventLabel(event);
       case 'authentication':
         return `Login: ${event.details?.username || 'unknown'}`;
       case 'configuration_change': {
@@ -2098,7 +2111,11 @@ export class AuditView extends AuthedElement {
     const canExpand = this._canExpandGroup(group);
     const badge = this._getOutcomeBadge(group.outcome);
     const isToolCall = event.action === 'tool_call';
-    const argsSummary = isToolCall ? this._getArgsSummary(event.details) : '';
+    const hasAmountSummary = Boolean(event.amount_summary?.length);
+    const actor = this._formatActorLabel(event);
+    const argsSummary = isToolCall
+      ? event.amount_summary?.join(', ') || this._getArgsSummary(event.details)
+      : '';
     const execTime =
       event.details?.execution_time_ms ?? event.details?.duration_ms;
 
@@ -2128,7 +2145,11 @@ export class AuditView extends AuthedElement {
             }
             ${
               argsSummary
-                ? html`<span class="args-summary">${argsSummary}</span>`
+                ? html`<span
+                    class="args-summary ${hasAmountSummary ? 'amount-summary' : ''}"
+                    title=${argsSummary}
+                    >${argsSummary}</span
+                  >`
                 : nothing
             }
           </div>
@@ -2145,7 +2166,11 @@ export class AuditView extends AuthedElement {
             <sl-badge class="status-chip" variant=${badge.variant} pill
               >${badge.label}</sl-badge
             >
-            <span class="user-name">${this._formatActorLabel(event)}</span>
+            <span
+              class="user-name ${event.details?.runtime_principal_type === 'mcp_oauth' ? 'oauth-actor' : ''}"
+              title=${actor}
+              >${actor}</span
+            >
             <sl-tooltip content=${this._formatFullTimestamp(event.timestamp)}>
               <span class="timestamp"
                 >${this._formatTimestamp(event.timestamp)}</span
@@ -2224,7 +2249,8 @@ export class AuditView extends AuthedElement {
       group.primary_event.details?.tool_name ||
       group.primary_event.resource_id ||
       'a tool';
-    let story = `The agent requested the ${toolName} tool. `;
+    const caller = group.primary_event.details?.runtime_principal_name;
+    let story = `${caller || 'The agent'} requested the ${toolName} tool. `;
 
     let policySubevent = null;
     let approvalSubevent = null;
@@ -2243,7 +2269,11 @@ export class AuditView extends AuthedElement {
         sub.action === 'approval_expired'
       ) {
         approvalResolutionSubevent = sub;
-      } else if (sub.action === 'approval_notification_sent') {
+      } else if (
+        sub.action === 'approval_notification_sent' &&
+        ['sent', 'partial'].includes(sub.status) &&
+        sub.details?.sent_count !== 0
+      ) {
         notificationSubevents.push(sub);
       } else if (sub.action === 'approval_tool_executed') {
         executionSubevent = sub;
@@ -2282,12 +2312,6 @@ export class AuditView extends AuthedElement {
               typeof n.details?.sent_count === 'number'
                 ? n.details.sent_count
                 : null;
-            if (n.status === 'no_devices') {
-              return `${channelLabel.toLowerCase()} (no devices)`;
-            }
-            if (n.status === 'failed') {
-              return `${channelLabel.toLowerCase()} (failed)`;
-            }
             return sent !== null
               ? `${channelLabel.toLowerCase()} (${sent})`
               : channelLabel.toLowerCase();
@@ -2733,6 +2757,9 @@ export class AuditView extends AuthedElement {
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      .oauth-actor {
+        max-width: min(38ch, 50vw);
+      }
       .timestamp {
         font-size: 0.7rem;
         color: var(--console-meta-color);
@@ -2897,8 +2924,11 @@ export class AuditView extends AuthedElement {
         .primary-row {
           flex-wrap: wrap;
         }
-        .args-summary {
+        .args-summary:not(.amount-summary) {
           display: none;
+        }
+        .row-left:has(.amount-summary) {
+          flex-wrap: wrap;
         }
         .row-right {
           width: 100%;

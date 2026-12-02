@@ -939,7 +939,7 @@ class PolicyApplier:
                 )
 
             # Resolve and authorize every workflow before mutating any policy object.
-            self._prepare_approval_workflows(policy.approval_workflows or [])
+            self._prepare_approval_workflows(policy)
 
             # Apply in order: servers, policies, tools, defaults
             if policy.mcp_servers:
@@ -1427,15 +1427,30 @@ class PolicyApplier:
                 self._result.mcp_servers_created += 1
                 logger.info(f"Created MCP server: {server_def.name}")
 
-    def _prepare_approval_workflows(
-        self, policies: List[ApprovalWorkflowDefinition]
-    ) -> None:
+    def _prepare_approval_workflows(self, policy: PolicyDocument) -> None:
         """Resolve recipients and forward references, then authorize actual changes."""
         from preloop.models.crud import crud_account, crud_approval_workflow
+        from preloop.services.approval_window import (
+            PROTECTED_TIMEOUT_TOOLS,
+            is_timeout_protected_tool,
+            validate_timeout_decision,
+        )
         from preloop.services.configuration_gating import (
             authorize_team_approval_configuration,
         )
 
+        policies = policy.approval_workflows or []
+        sensitive_bindings = {
+            tool.approval_workflow
+            for tool in policy.tools or []
+            if is_timeout_protected_tool(tool.name)
+        }
+        if policy.sensitive_data is not None:
+            sensitive_bindings.update(
+                rule.approval_workflow
+                for rule in policy.sensitive_data.rules
+                if rule.action == "require_approval"
+            )
         existing_by_name = {
             item.name: crud_approval_workflow.get_by_name(
                 self.db, account_id=self.account_id, name=item.name
@@ -1526,13 +1541,21 @@ class PolicyApplier:
             authorize_team_approval_configuration(
                 self.db, self.account_id, data, previous=existing
             )
-            from preloop.services.approval_window import validate_timeout_decision
-
             if data["timeout_decision"] == "approve":
+                sensitive_binding = item.name in sensitive_bindings or (
+                    existing is not None
+                    and crud_approval_workflow.has_protected_tool_binding(
+                        self.db,
+                        workflow_id=existing.id,
+                        account_id=self.account_id,
+                        protected_tools=PROTECTED_TIMEOUT_TOOLS,
+                    )
+                )
                 validate_timeout_decision(
                     data,
                     previous=existing,
                     account=crud_account.get(self.db, id=self.account_id),
+                    sensitive_binding=sensitive_binding,
                 )
             self._resolved_workflows[item.name] = data
 

@@ -688,6 +688,25 @@ class TestSendApprovalRequestEmail:
 
     @pytest.mark.asyncio
     @patch("preloop.utils.email.send_email")
+    async def test_includes_catalog_amount_with_or_without_summary(
+        self, mock_send_email: MagicMock
+    ) -> None:
+        """Include the exact amount in both email formats once."""
+        amount = "amount 80.00 (sent as 8000 cents)"
+        for summary in ("Review the refund", f"Review the refund for {amount}"):
+            await send_approval_request_email(
+                user_email="approver@example.com",
+                tool_name="stripe_api_write",
+                tool_args={"parameters": {"amount": 8000}},
+                summary=summary,
+                approval_url="https://preloop.example.com/console/approval/example",
+            )
+            _to, _subject, body_text, body_html = mock_send_email.call_args[0]
+            assert body_text.count(amount) == 1
+            assert body_html.count(amount) == 1
+
+    @pytest.mark.asyncio
+    @patch("preloop.utils.email.send_email")
     async def test_names_the_agent_in_the_subject_and_the_body(self, mock_send_email):
         """A known agent is named in the subject line and in both bodies."""
         await send_approval_request_email(

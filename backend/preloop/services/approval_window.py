@@ -41,6 +41,22 @@ ACCOUNT_WINDOW_CAP_KEY = "approval_window_max_seconds"
 #: minute floor is applied to (see ``resolve_approval_window``).
 NEW_SETTING_SOURCES = ("tool_argument", "flow")
 
+PROTECTED_TIMEOUT_TOOLS = frozenset(
+    {
+        "ask_user",
+        "desktop_control",
+        "emergency_stop",
+        "owner_consent",
+        "pay",
+        "stripe_api_write",
+    }
+)
+
+
+def is_timeout_protected_tool(tool_name: str) -> bool:
+    """Identify operations that keep their human approval controls."""
+    return tool_name.casefold().rsplit("__", 1)[-1] in PROTECTED_TIMEOUT_TOOLS
+
 
 @dataclass(frozen=True)
 class ApprovalWindow:
@@ -159,7 +175,11 @@ def should_park(
 
 
 def validate_timeout_decision(
-    data: dict[str, Any], *, previous: Any = None, account: Any = None
+    data: dict[str, Any],
+    *,
+    previous: Any = None,
+    account: Any = None,
+    sensitive_binding: bool = False,
 ) -> None:
     """Validate a workflow's effective settings after applying a partial edit."""
 
@@ -168,6 +188,8 @@ def validate_timeout_decision(
 
     if value("timeout_decision") != "approve":
         return
+    if sensitive_binding:
+        raise ValueError("This workflow is assigned to a sensitive tool")
     if (value("approvals_required") or 1) != 1 or value("workflow_type") not in (
         None,
         "simple",
@@ -194,8 +216,7 @@ def can_approve_on_timeout(workflow: Any, tool_name: str, seconds: float) -> boo
     """Check that the request has enough time and allows a system decision."""
     if (
         getattr(workflow, "timeout_decision", None) != "approve"
-        or tool_name.casefold().rsplit("__", 1)[-1]
-        in {"ask_user", "desktop_control", "emergency_stop", "owner_consent", "pay"}
+        or is_timeout_protected_tool(tool_name)
         or seconds < settings.approval_timeout_auto_approve_min_seconds
     ):
         return False

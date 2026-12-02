@@ -28115,8 +28115,8 @@ paths:
       tags:
       - Chat
       summary: Slack Channels
-      description: List a page of channels the installed bot belongs to for workflow
-        routing.
+      description: List bot channels and resolve the saved destination on the first
+        page.
       operationId: slack_channels_api_v1_chat_connections__connection_id__slack_channels_get
       security:
       - bearerAuth: []
@@ -28136,6 +28136,14 @@ paths:
           maxLength: 1024
           default: ''
           title: Cursor
+      - name: selected_channel
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^([CG][A-Z0-9]{2,30})?$
+          default: ''
+          title: Selected Channel
       responses:
         '200':
           description: Successful Response
@@ -32148,8 +32156,10 @@ components:
             (non-empty string) and expires (epoch milliseconds). Set refresh_owner
             to gateway only for a separately issued grant held exclusively by the
             gateway. A copied refresh grant can be renewed by the gateway and synced
-            back to Claude Code. The key names from the tools'' own auth files (access_token,
-            refresh_token, expires_at) are rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
+            back to Claude Code. For an access-only token from claude setup-token,
+            send setup_token=true with expires and omit refresh. The key names from
+            the tools'' own auth files (access_token, refresh_token, expires_at) are
+            rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
             returns.'
         credentials_backend_type:
           anyOf:
@@ -32264,7 +32274,7 @@ components:
         gateway_owned:
           type: boolean
           title: Gateway Owned
-          description: A dedicated grant renewed exclusively by the gateway.
+          description: A dedicated subscription credential held only by the gateway.
           default: false
         has_refresh_token:
           type: boolean
@@ -33162,8 +33172,10 @@ components:
             (non-empty string) and expires (epoch milliseconds). Set refresh_owner
             to gateway only for a separately issued grant held exclusively by the
             gateway. A copied refresh grant can be renewed by the gateway and synced
-            back to Claude Code. The key names from the tools'' own auth files (access_token,
-            refresh_token, expires_at) are rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
+            back to Claude Code. For an access-only token from claude setup-token,
+            send setup_token=true with expires and omit refresh. The key names from
+            the tools'' own auth files (access_token, refresh_token, expires_at) are
+            rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
             returns.'
         credentials_backend_type:
           anyOf:
@@ -38013,6 +38025,14 @@ components:
           type: string
           format: date-time
           title: Timestamp
+        amount_summary:
+          items:
+            type: string
+          type: array
+          title: Amount Summary
+          description: Display amounts using the catalog while preserving the audit
+            details.
+          readOnly: true
       type: object
       required:
       - id
@@ -38026,6 +38046,7 @@ components:
       - user_agent
       - details
       - timestamp
+      - amount_summary
       title: AuditLogResponse
       description: Response model for audit log entries.
     AuditLogsListResponse:
@@ -40189,6 +40210,11 @@ components:
           - type: string
           - type: 'null'
           title: Auth Note
+        bearer_auth_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Bearer Auth Note
         docs_url:
           type: string
           title: Docs Url
