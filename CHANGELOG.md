@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sidecar services that use that binary. It offers to refresh already-onboarded
   agent integrations at their saved setup levels, with a separate offer for
   newly discovered agents.
-
+- The agent types section of the compliance page loads again when one agent
+  type is seen both by a discovery report and by a runner; mixing their
+  timestamps raised an error and left the section empty.
 - Claude organization seats can route native Claude models through Preloop on
   their own subscription, even if the account's model inventory has only
   agent-bound Claude subscriptions. Routing refusals appear in the audit
