@@ -68,14 +68,18 @@ func TestClaudeSlowNativeRenewalSyncsOnSamePrompt(t *testing.T) {
 	}
 }
 
-func TestClaudeSimultaneousEqualExpiryKeepsBothSnapshots(t *testing.T) {
+func TestClaudeSimultaneousEqualExpiryDropsLegacyRefresh(t *testing.T) {
 	f, _ := expiredClaudeSyncFixture(t, true)
 	expiry := time.Now().Add(8 * time.Hour).Truncate(time.Second).UnixMilli()
 	f.marker["expires"] = expiry
 	f.writeLocal("sk-ant-oat01-synthetic-rotated", claudeSyncLocalRefresh, expiry)
 	maybeSyncClaudeOAuthFromHook(true)
-	if len(f.puts) != 0 || f.exportsTaken != 0 {
-		t.Fatal("equal-expiry logins with unknown lineage must stay in their respective stores")
+	if len(f.puts) != 1 || f.exportsTaken != 0 {
+		t.Fatal("expected one access-only update and no export for equal-expiry copies")
+	}
+	payload, _ := f.puts[0]["credential_payload"].(map[string]any)
+	if payload["access"] != "sk-ant-oat01-synthetic-rotated" || payload["refresh"] != nil {
+		t.Fatal("equal-expiry sync must ask the server to discard its legacy refresh grant")
 	}
 }
 
@@ -96,6 +100,11 @@ func TestClaudePostUpdateSetupRepairsLegacyHooksWithoutApproval(t *testing.T) {
 	if !strings.Contains(preTool, claudeSubscriptionToolHookMarker) ||
 		!strings.Contains(preTool, "example-user-hook") || nativeApprovalGatesInstalled(f.agent) {
 		t.Fatal("automatic repair needs to retain user hooks while leaving approvals off")
+	}
+	for _, event := range []string{"PostToolUse", "PostToolUseFailure"} {
+		if !strings.Contains(compactJSON(lookupValue(doc, "hooks", event)), claudeSubscriptionToolHookMarker+" --after-tool") {
+			t.Fatalf("automatic repair did not install the %s subscription hook", event)
+		}
 	}
 }
 
@@ -133,7 +142,7 @@ func TestFreshClaudeDefaultEnrollsWithSyncOnlyToolHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, event := range []string{"SessionStart", "UserPromptSubmit", "PreToolUse"} {
+	for _, event := range append([]string{"SessionStart", "UserPromptSubmit"}, claudeSubscriptionToolHookEvents...) {
 		if len(asArrayValue(lookupValue(doc, "hooks", event))) != 1 {
 			t.Fatalf("default enrollment needs one %s hook", event)
 		}

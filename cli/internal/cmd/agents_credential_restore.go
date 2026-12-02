@@ -4,6 +4,7 @@ package cmd
 // Current Claude workstation enrollments retain their own refresh token.
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -266,7 +267,9 @@ func defaultReadClaudeOffboardKeychain() (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", nil
 	}
-	output, err := exec.Command("security", "find-generic-password", "-s", "Claude Code-credentials", "-w").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "security", "find-generic-password", "-s", "Claude Code-credentials", "-w").Output()
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 44 {

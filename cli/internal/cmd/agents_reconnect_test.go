@@ -40,12 +40,14 @@ func TestReconnectGroupsOnlyIncludeEnrolledSubscriptionModels(t *testing.T) {
 
 func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 	for _, tc := range []struct {
-		name, agent, wantError                                                                              string
-		fromLocal, notEnrolled, notAuthenticated, loginFails, expired, noModels, setupToken, customEndpoint bool
+		name, agent, wantError                                                  string
+		fromLocal, notEnrolled, notAuthenticated, loginFails, expired, noModels bool
+		setupToken, unknownExpiry, customEndpoint                               bool
 	}{
 		{name: "claude interactive", agent: "Claude Code"},
 		{name: "claude local", agent: "Claude Code", fromLocal: true},
 		{name: "claude dedicated", agent: "Claude Code", setupToken: true},
+		{name: "claude dedicated unknown expiry", agent: "Claude Code", setupToken: true, unknownExpiry: true},
 		{name: "claude dedicated custom endpoint", agent: "Claude Code", setupToken: true, customEndpoint: true, wantError: "default Anthropic endpoint"},
 		{name: "codex interactive", agent: "Codex CLI"},
 		{name: "codex local", agent: "Codex CLI", fromLocal: true},
@@ -92,7 +94,11 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 			const syntheticSetupToken = "sk-ant-oat01-synthetic-dedicated"
 			acquireClaudeSetupToken = func(context.Context, io.Reader, io.Writer) (map[string]interface{}, error) {
 				minted++
-				return map[string]interface{}{"access": syntheticSetupToken, "expires": time.Now().Add(claudeSetupTokenLifetime).UnixMilli(), "setup_token": true}, nil
+				payload := map[string]interface{}{"access": syntheticSetupToken, "setup_token": true}
+				if !tc.unknownExpiry {
+					payload["expires"] = time.Now().Add(claudeSetupTokenYear).UnixMilli()
+				}
+				return payload, nil
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
@@ -116,7 +122,8 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 							Payload map[string]interface{} `json:"credential_payload"`
 						}
 						if json.NewDecoder(r.Body).Decode(&request) != nil || request.Payload["access"] != syntheticSetupToken ||
-							request.Payload["setup_token"] != true || request.Payload["refresh"] != nil {
+							request.Payload["setup_token"] != true || request.Payload["refresh"] != nil ||
+							(request.Payload["expires"] == nil) != tc.unknownExpiry {
 							t.Error("did not upload exactly one dedicated access token")
 						}
 					}
@@ -159,6 +166,7 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 			cmd.Flags().Bool(claudeSetupTokenFlag, tc.setupToken, "")
 			var output bytes.Buffer
 			cmd.SetOut(&output)
+			cmd.SetErr(&output)
 			err := runAgentsReconnect(cmd, []string{tc.agent})
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) || writes != 0 {
@@ -173,6 +181,9 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 			}
 			if (tc.setupToken && tc.wantError == "") != (minted == 1) || strings.Contains(output.String(), syntheticSetupToken) {
 				t.Fatal("dedicated flow was not isolated from the default or printed a token")
+			}
+			if strings.Contains(output.String(), "expiry unknown") != tc.unknownExpiry {
+				t.Fatal("reconnect must report when the dedicated expiry is unknown")
 			}
 			if logins != wantLogins || ((tc.notEnrolled || tc.notAuthenticated) && requests != 0) {
 				t.Fatalf("logins=%d want=%d requests=%d", logins, wantLogins, requests)
@@ -194,6 +205,10 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 				afterState.ClaudeOAuthCredentialSource = beforeState.ClaudeOAuthCredentialSource
 				afterState.ClaudeOAuthSyncedLocalExpiresMS = beforeState.ClaudeOAuthSyncedLocalExpiresMS
 				afterState.ClaudeOAuthSyncedServerExpiresMS = beforeState.ClaudeOAuthSyncedServerExpiresMS
+				if tc.setupToken && afterState.ClaudeSetupTokenCreatedAt == nil {
+					t.Fatal("reconnect did not record the dedicated token's age")
+				}
+				afterState.ClaudeSetupTokenCreatedAt = beforeState.ClaudeSetupTokenCreatedAt
 				if !reflect.DeepEqual(beforeState, afterState) {
 					t.Fatal("reconnect changed unrelated enrollment state")
 				}

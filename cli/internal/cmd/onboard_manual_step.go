@@ -121,8 +121,10 @@ func renderManualStepConfigBlock(file manualFileChange) string {
 		"SessionStart":     permissionHookCommandMarker,
 		"UserPromptSubmit": permissionHookCommandMarker,
 	}
-	if _, hasToolHook := hooks["PreToolUse"]; hasToolHook {
-		events["PreToolUse"] = claudeSubscriptionToolHookMarker
+	for _, event := range claudeSubscriptionToolHookEvents {
+		if _, hasToolHook := hooks[event]; hasToolHook {
+			events[event] = claudeSubscriptionToolHookMarker
+		}
 	}
 	if len(hooks) != len(events) {
 		return block

@@ -702,8 +702,7 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 		}
 		backupState.PinModelFamilies = in.PinFamilies
 		if in.OAuthSource != "" {
-			backupState.ClaudeOAuthCredentialSource = in.OAuthSource
-			backupState.ClaudeOAuthSyncedServerExpiresMS = in.SetupExpiry
+			recordClaudeCredentialSource(backupState, in.OAuthSource, in.SetupExpiry)
 		}
 	}
 

@@ -420,7 +420,8 @@ func TestUpdateSetupAlwaysOffersAgentsInteractively(t *testing.T) {
 		{name: "runner already installed", installed: true, tty: true, want: true},
 		{name: "runner declined", tty: true, want: true},
 		{name: "runner failure", installed: true, tty: true, fail: true, want: true},
-		{name: "yes refreshes installed integrations", installed: true, tty: true, yes: true, want: true},
+		{name: "yes skips installed integrations", installed: true, tty: true, yes: true},
+		{name: "unattended yes", installed: true, yes: true, envAuth: true},
 		{name: "noninteractive", installed: true},
 		{name: "token auth", installed: true, tty: true, tokenAuth: true},
 		{name: "environment auth", installed: true, tty: true, envAuth: true},
@@ -454,13 +455,17 @@ func TestUpdateSetupAlwaysOffersAgentsInteractively(t *testing.T) {
 			updateAgentIntegrations = func(*cobra.Command) error { calls++; return nil }
 			cmd := &cobra.Command{}
 			cmd.Flags().Bool("yes", tc.yes, "")
-			cmd.SetOut(io.Discard)
+			var output bytes.Buffer
+			cmd.SetOut(&output)
 			err := runUpdateSetup(cmd, nil)
 			if (err != nil) != tc.fail {
 				t.Fatalf("error = %v", err)
 			}
 			if (calls == 1) != tc.want {
 				t.Fatalf("agent setup calls = %d, want offered = %v", calls, tc.want)
+			}
+			if strings.Contains(output.String(), "Skipped agent integration refresh in unattended mode.") != !tc.want {
+				t.Fatal("the update must report when it skips the integration refresh")
 			}
 		})
 	}

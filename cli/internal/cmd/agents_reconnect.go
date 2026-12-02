@@ -158,13 +158,12 @@ func runAgentsReconnect(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if isClaudeCodeAgent(agent) {
-		state.ClaudeOAuthCredentialSource = source
 		state.ClaudeOAuthServerCheckedAt = ""
 		state.ClaudeOAuthSyncLastAttempt = ""
 		state.ClaudeOAuthFailedExpiresMS = 0
 		state.ClaudeOAuthWatchStartedAt = ""
 		state.ClaudeOAuthSyncedLocalExpiresMS = coerceEpochMillis(payload["expires"])
-		state.ClaudeOAuthSyncedServerExpiresMS = state.ClaudeOAuthSyncedLocalExpiresMS
+		recordClaudeCredentialSource(state, source, state.ClaudeOAuthSyncedLocalExpiresMS)
 		if err := saveLocalEnrollmentState(state); err != nil {
 			return fmt.Errorf("subscription reconnected but local credential source was not saved: %w", err)
 		}
@@ -229,9 +228,10 @@ func reconnectCredentialGroupsForEnrollment(models []aiModelResponse, agentID, c
 func reconnectCredentialGroups(client *api.Client, groups [][]aiModelResponse, credentialType string, payload map[string]interface{}) (int, error) {
 	dedicated, _ := payload["setup_token"].(bool)
 	if dedicated {
+		expiry, hasExpiry := payload["expires"]
 		if credentialType != anthropicClaudeCodeOAuthCredentialType ||
 			!isClaudeCodeOAuthAccessToken(lookupString(payload, "access")) ||
-			lookupString(payload, "refresh") != "" || coerceEpochMillis(payload["expires"]) <= time.Now().UnixMilli() {
+			lookupString(payload, "refresh") != "" || (hasExpiry && coerceEpochMillis(expiry) <= time.Now().UnixMilli()) {
 			return 0, fmt.Errorf("Claude did not provide a usable dedicated subscription token")
 		}
 	} else {

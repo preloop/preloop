@@ -1,5 +1,6 @@
 """Endpoint tests for the Anthropic-compatible gateway."""
 
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -22,12 +23,27 @@ from tests.endpoints.test_account_agents import _seed_pauseable_agent
 
 
 @pytest.mark.parametrize(
-    "grant", ["valid", "rejected", "access_only", "setup_token", "setup_token_live"]
+    "grant",
+    [
+        "valid",
+        "rejected",
+        "access_only_recent",
+        "access_only_stalled",
+        "setup_token",
+        "setup_token_live",
+        "setup_token_unknown",
+    ],
 )
 def test_onboarded_claude_renews_expired_subscription(
     client: TestClient, db_session: Session, test_user: models.User, grant: str
 ) -> None:
     """Keep the upstream refresh count bounded across routed requests."""
+    copied = grant.startswith("access_only")
+    setup_live = grant in {"setup_token_live", "setup_token_unknown"}
+    expires = {
+        "setup_token_live": 4102444800000,
+        "access_only_recent": int(time.time() * 1000) - 1000,
+    }.get(grant, 1)
     agent_id, api_key = _seed_pauseable_agent(
         client, db_session, test_user, source_id="subscription-renewal"
     )
@@ -38,12 +54,10 @@ def test_onboarded_claude_renews_expired_subscription(
             "provider_name": "anthropic",
             "model_identifier": "claude-sonnet-4-5",
             "credential_type": "oauth_anthropic_claude_code",
-            "api_endpoint": "https://models.example.com"
-            if grant == "setup_token_live"
-            else None,
+            "api_endpoint": "https://models.example.com" if setup_live else None,
             "credential_payload": {
                 "access": "synthetic-expired",
-                "expires": 4102444800000 if grant == "setup_token_live" else 1,
+                **({"expires": expires} if grant != "setup_token_unknown" else {}),
                 **(
                     {"refresh": "synthetic-refresh", "refresh_owner": "gateway"}
                     if grant in {"valid", "rejected"}
@@ -114,10 +128,19 @@ def test_onboarded_claude_renews_expired_subscription(
                     "max_tokens": 16,
                 },
             )
-            if grant == "access_only" and attempt == 0:
+            if copied and attempt == 0:
                 assert response.status_code == 503
                 assert response.headers.get("x-should-retry") != "false"
-                assert "being renewed" in response.json()["error"]["message"]
+                assert response.headers["Retry-After"] == "1"
+                message = response.json()["error"]["message"]
+                if grant == "access_only_recent":
+                    assert "being renewed" in message
+                else:
+                    assert "unlock this Mac's Keychain" in message
+                    assert (
+                        'preloop agents reconnect "Claude Code" --setup-token'
+                        in message
+                    )
                 db_session.refresh(model.credentials_secret)
                 assert model.credentials_secret.status == "active"
                 assert not model.credentials_secret.meta_data.get("last_refresh_code")
@@ -132,7 +155,7 @@ def test_onboarded_claude_renews_expired_subscription(
                         },
                     },
                 )
-            elif grant in {"valid", "setup_token_live", "access_only"}:
+            elif grant == "valid" or setup_live or copied:
                 assert response.status_code == 200
                 assert response.json()["content"][0]["text"] == "OK"
             else:
@@ -147,9 +170,9 @@ def test_onboarded_claude_renews_expired_subscription(
                 )
     assert refresh.call_count == (1 if grant in {"valid", "rejected"} else 0)
     assert upstream.post.call_count == (
-        2 if grant in {"valid", "setup_token_live"} else int(grant == "access_only")
+        2 if grant == "valid" or setup_live else int(copied)
     )
-    if grant == "setup_token_live":
+    if setup_live:
         assert (
             upstream.post.call_args.args[0] == "https://api.anthropic.com/v1/messages"
         )
@@ -164,7 +187,7 @@ def test_onboarded_claude_renews_expired_subscription(
         )
         .all()
     )
-    if grant == "access_only":
+    if copied:
         assert not events
         assert model.credentials_secret.status == "active"
         assert not model.credentials_secret.meta_data.get("last_refresh_code")
