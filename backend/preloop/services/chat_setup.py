@@ -360,11 +360,14 @@ SLACK_BOT_SCOPES = (
 SLACK_LIFECYCLE_EVENTS = ("app_uninstalled", "tokens_revoked")
 
 
-def slack_manifest(callback_url: str, *, managed: bool = False) -> dict[str, Any]:
+def slack_manifest(
+    callback_url: str, app_name: str = "Preloop", *, managed: bool = False
+) -> dict[str, Any]:
     """Portable DM + app mention integration; no slash command or AI-plan gate.
 
     Args:
         callback_url: Events and interactivity request URL.
+        app_name: Display name for the app and its bot user.
         managed: Whether this is the centrally operated app shared by many
             accounts. It also subscribes to uninstall and revocation notices so
             a removed installation stops owning its workspace.
@@ -376,9 +379,9 @@ def slack_manifest(callback_url: str, *, managed: bool = False) -> dict[str, Any
     if managed:
         events.extend(SLACK_LIFECYCLE_EVENTS)
     return {
-        "display_information": {"name": "Preloop"},
+        "display_information": {"name": app_name},
         "features": {
-            "bot_user": {"display_name": "Preloop", "always_online": False},
+            "bot_user": {"display_name": app_name, "always_online": False},
             "app_home": {
                 "messages_tab_enabled": True,
                 "messages_tab_read_only_enabled": False,

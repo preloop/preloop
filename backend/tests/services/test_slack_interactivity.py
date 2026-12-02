@@ -34,6 +34,7 @@ def test_signed_interaction(kind: str) -> None:
     )
     payload = {
         "type": kind,
+        "api_app_id": "AEXAMPLE",
         "team": {"id": "TEXAMPLE"},
         "user": {"id": "UEXAMPLE"},
         **(
@@ -77,9 +78,9 @@ def test_signed_interaction(kind: str) -> None:
         "X-Slack-Signature": "v0=" + digest.hexdigest(),
         "Content-Type": "application/x-www-form-urlencoded",
     }
-    assert (
-        verify_ingress(config, raw, headers, now=int(timestamp)).interaction == payload
-    )
+    ingress = verify_ingress(config, raw, headers, now=int(timestamp))
+    assert ingress.interaction == payload
+    assert ingress.slack_app_id == "AEXAMPLE"
     with pytest.raises(ChatProviderError):
         verify_ingress(config, raw + b" ", headers, now=int(timestamp))
     with pytest.raises(ChatProviderError):
@@ -141,6 +142,8 @@ async def test_slack_button_to_console_audit(
         approvals_required=required,
     )
     f.db.add(workflow)
+    key = models.ApiKey(account_id=f.account.id, name="Automation")
+    f.db.add(key)
     f.db.commit()
     request = crud_approval_request.create(
         f.db,
@@ -149,6 +152,7 @@ async def test_slack_button_to_console_audit(
             "approval_workflow_id": workflow.id,
             "tool_name": "sample_tool",
             "tool_args": {"count": 2, "other": "keep-private"},
+            "api_key_id": key.id,
             "requester_session_digest": None,
             "rule_context": {
                 "rule_name": "Review larger batches",
@@ -176,6 +180,7 @@ async def test_slack_button_to_console_audit(
     await process_one(f.db, real_app)
     method, message = calls.pop()
     assert method == "chat.postMessage" and "count: 2" in str(message)
+    assert "API key: Automation" in message["blocks"][0]["text"]["text"]
     assert "keep-private" not in str(message)
     assert "<!date^" in str(message) and "{ago}" in str(message)
     if with_dm:
@@ -232,6 +237,7 @@ async def test_slack_button_to_console_audit(
 
     click = {
         "type": "block_actions",
+        "api_app_id": "AEXAMPLE",
         "user": {"id": "external-test"},
         "trigger_id": "sample.trigger",
         "actions": [button],
@@ -264,6 +270,8 @@ async def test_slack_button_to_console_audit(
     assert method == "chat.postEphemeral" and "eligible" in refusal["text"]
     assert request.responses is None
     assert (await callback(click)).status_code == 200
+    f.db.refresh(f.connection)
+    assert f.connection.slack_app_id == "AEXAMPLE"
     submission = click
     if decision == "decline":
         method, modal = calls.pop()
@@ -317,9 +325,10 @@ async def test_slack_button_to_console_audit(
         [event for event in request.events if event.event_type == "notification_sent"]
     ) == len(deliveries)
     if required == 1:
-        assert update["blocks"][1]["text"]["text"] == (
-            f"{expected.capitalize()} · {f.user.username}"
-        )
+        summary = f"{expected.capitalize()} · {f.user.username}"
+        if decision == "decline":
+            summary += "\nReason: Review the count"
+        assert update["blocks"][1]["text"]["text"] == summary
         timing = update["blocks"][2]["elements"][0]["text"]
         assert "Expires" not in timing and "{ago}" not in timing
         assert "<!date^" in timing
@@ -422,6 +431,30 @@ def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
     assert "Agent: Claude Code, signed in as Example member" in body
     assert body.count("amount 80.00 (sent as 8000 cents)") == 1
     assert "omit me" not in body
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_slack_decline_reason_and_api_key_attribution(visible: bool) -> None:
+    """A closed Slack message shows permitted free text as literal text."""
+    from preloop.services.slack_approvals import approval_message
+
+    approval = models.ApprovalRequest(
+        tool_name="review_sample",
+        status="declined",
+        approver_comment="Above the allowed amount <!channel>",
+        approval_workflow=models.ApprovalWorkflow(
+            approval_type="standard",
+            approval_config={"expose_comment_to_agent": visible},
+        ),
+    )
+    message, pending = approval_message(
+        approval, uuid4(), ["Example approver"], api_key_name="Automation"
+    )
+    assert not pending
+    assert "API key: Automation" in message["blocks"][0]["text"]["text"]
+    summary = message["blocks"][1]["text"]
+    assert summary["type"] == "plain_text"
+    assert ("Reason: Above the allowed amount <!channel>" in summary["text"]) is visible
 
 
 @pytest.mark.asyncio

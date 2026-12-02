@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 import time
 import ssl
 from dataclasses import dataclass
@@ -78,6 +79,14 @@ class ChatIngress:
     acknowledgement: dict[str, Any]
     event: ChatInbound | None = None
     interaction: dict[str, Any] | None = None
+    slack_app_id: str | None = None
+
+
+def slack_app_identifier(value: Any) -> str | None:
+    """Return a Slack app ID if the provider included one."""
+    if isinstance(value, str) and re.fullmatch(r"A[A-Z0-9]{2,31}", value):
+        return value
+    return None
 
 
 def _timestamp(value: str, now: float) -> None:
@@ -230,7 +239,11 @@ def verify_ingress(
                 raise ChatProviderError("Workspace does not match connection")
             if payload.get("type") not in {"block_actions", "view_submission"}:
                 raise ChatProviderError("Unsupported Slack interaction")
-            return ChatIngress({}, interaction=payload)
+            return ChatIngress(
+                {},
+                interaction=payload,
+                slack_app_id=slack_app_identifier(payload.get("api_app_id")),
+            )
         body = _object(raw)
         if body.get("type") == "url_verification":
             return ChatIngress(
@@ -241,16 +254,17 @@ def verify_ingress(
         event = body.get("event")
         if not isinstance(event, dict):
             raise ChatProviderError("Missing event")
+        app_id = slack_app_identifier(body.get("api_app_id"))
         if (
             event.get("type") not in {"app_mention", "message"}
             or event.get("subtype")
             or event.get("bot_id")
             or event.get("user") == config.bot_user_id
         ):
-            return ChatIngress({"ok": True})
+            return ChatIngress({"ok": True}, slack_app_id=app_id)
         # Public channel messages require an explicit app mention subscription.
         if event.get("type") == "message" and event.get("channel_type") != "im":
-            return ChatIngress({"ok": True})
+            return ChatIngress({"ok": True}, slack_app_id=app_id)
         inbound = ChatInbound(
             event_id=_string(body.get("event_id"), "event ID"),
             user_id=_string(event.get("user"), "user ID"),
@@ -259,7 +273,7 @@ def verify_ingress(
             is_private=event.get("channel_type") == "im",
             thread_id=str(event.get("thread_ts") or event.get("ts") or ""),
         )
-        return ChatIngress({"ok": True}, inbound)
+        return ChatIngress({"ok": True}, inbound, slack_app_id=app_id)
     if config.provider == "discord":
         timestamp = headers.get("x-signature-timestamp", "")
         _timestamp(timestamp, now)

@@ -54,6 +54,14 @@ choose a name when there are several. A custom connection name is optional under
 **Provider event received**, and **Your account linked**. Configuration alone does
 not mean a worker or provider callback has connected.
 
+## Slack setup
+
+Use the [app manifest](guide/approvals/slack.md#set-up-slack-with-an-app-manifest)
+on Preloop Cloud or when self-hosting. **Add to Slack** is available when the
+operator configures a managed app. Each Preloop account can have one enabled
+Slack connection. To switch apps or workspaces, follow the
+[replacement steps](guide/approvals/slack.md#replace-a-slack-connection).
+
 ## Mattermost setup
 
 1. Create a Mattermost bot account and copy its **bot access token secret**. A

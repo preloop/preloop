@@ -82,6 +82,16 @@ export class ChatConnectionsView extends LitElement {
     this.linkCode = null;
   }
 
+  private updateConnections(connections: ChatConnection[]) {
+    this.connections = connections;
+    if (
+      this.linkCode &&
+      connections.some((c) => c.id === this.linkCode?.connectionId && c.linked)
+    ) {
+      this.clearCode();
+    }
+  }
+
   private scheduleStatusRefresh() {
     clearTimeout(this.statusTimer);
     if (
@@ -105,7 +115,7 @@ export class ChatConnectionsView extends LitElement {
             version === this.actionVersion &&
             !this.busy
           ) {
-            this.connections = result.connections;
+            this.updateConnections(result.connections);
             this.canManage = result.can_manage;
           }
         }
@@ -124,7 +134,7 @@ export class ChatConnectionsView extends LitElement {
     try {
       const result = await listChatConnections();
       if (!this.isConnected || generation !== this.generation) return;
-      this.connections = result.connections;
+      this.updateConnections(result.connections);
       this.canManage = result.can_manage;
       this.scheduleStatusRefresh();
       if (this.canManage) {
@@ -294,8 +304,21 @@ export class ChatConnectionsView extends LitElement {
 
   private renderForm() {
     return html`<chat-setup-wizard
-      @chat-connection-created=${(event: CustomEvent<ChatConnection>) => {
-        this.connections = [...this.connections, event.detail];
+      @chat-connection-created=${(
+        event: CustomEvent<ChatConnection & { replaced_connection_id?: string }>
+      ) => {
+        const { replaced_connection_id: replacedId, ...connection } =
+          event.detail;
+        this.connections = [
+          ...this.connections
+            .filter((row) => row.id !== connection.id)
+            .map((row) =>
+              row.id === replacedId ? { ...row, enabled: false } : row
+            ),
+          connection,
+        ];
+        if (replacedId && this.linkCode?.connectionId === replacedId)
+          this.clearCode();
         this.scheduleStatusRefresh();
         if (event.detail.provider === 'slack')
           void this.loadPresets(this.generation).catch((e) => {
@@ -321,6 +344,14 @@ export class ChatConnectionsView extends LitElement {
     const code =
       this.linkCode?.connectionId === connection.id ? this.linkCode : null;
     const linkingCommand = code ? linkCommand(connection, code) : '';
+    const showSlackAppId =
+      connection.slack_app_id &&
+      this.connections.some(
+        (c) =>
+          c.id !== connection.id &&
+          c.provider === 'slack' &&
+          c.name === connection.name
+      );
     return html`<article aria-label=${connection.name}>
       <div class="heading">
         <h2>${connection.name}</h2>
@@ -328,7 +359,10 @@ export class ChatConnectionsView extends LitElement {
           >${connection.enabled ? 'Enabled' : 'Disabled'}</sl-badge
         >
       </div>
-      <p>${connection.provider} · ${connection.workspace_id}</p>
+      <p>
+        ${connection.provider} ·
+        ${connection.workspace_id}${showSlackAppId ? html` · App ID ${connection.slack_app_id}` : nothing}
+      </p>
       <p role="status">
         Configured ·
         ${connection.worker_ready ? 'Worker ready' : connection.worker_status === 'reconnecting' ? 'Worker reconnecting' : 'Waiting for worker'}
@@ -435,8 +469,9 @@ export class ChatConnectionsView extends LitElement {
                         (approval) =>
                           html`<sl-button
                             ?disabled=${this.busy}
-                            @click=${() =>
-                              this.act(async () => {
+                            @click=${() => {
+                              if (this.busy) return;
+                              return this.act(async () => {
                                 this.slackResult = '';
                                 this.slackResult = (
                                   await testSlackDelivery(
@@ -445,7 +480,8 @@ export class ChatConnectionsView extends LitElement {
                                     approval
                                   )
                                 ).message;
-                              })}
+                              });
+                            }}
                             >${approval ? 'Test approval' : 'Send test message'}</sl-button
                           >`
                       )}

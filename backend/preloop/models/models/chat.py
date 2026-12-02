@@ -36,6 +36,7 @@ class ChatConnection(Base):
     slack_oauth_install: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false()
     )
+    slack_app_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     account_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE"), index=True
     )

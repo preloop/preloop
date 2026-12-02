@@ -31,8 +31,13 @@ from preloop.api.endpoints.chat import (
 from preloop.api.auth.permissions import has_permission
 from preloop.models import models
 from preloop.models.crud import crud_chat
+from preloop.models.crud.chat import SlackConnectionConflictError
 from preloop.models.db.session import get_db_session
-from preloop.services.chat_providers import ChatProviderConfig, ChatProviderError
+from preloop.services.chat_providers import (
+    ChatProviderConfig,
+    ChatProviderError,
+    slack_app_identifier,
+)
 from preloop.services.chat_setup import (
     discover,
     install_discord,
@@ -53,6 +58,7 @@ class SetupStart(BaseModel):
     base_url: str = Field(default="", max_length=2048)
     slack_draft_id: UUID | None = None
     slack_workspace_id: str = Field(default="", max_length=256)
+    slack_app_id: str = Field(default="", pattern=r"^(A[A-Z0-9]{2,31})?$")
     team_hint: str = Field(default="", max_length=2048)
     teams_app_id: UUID | None = None
     teams_app_tenant_id: UUID | None = None
@@ -65,6 +71,13 @@ class SetupFinish(BaseModel):
     workspace_id: str = Field(min_length=1, max_length=256)
     name: str = Field(default="", max_length=120)
     replace_callback: bool = False
+    replace_slack_connection_id: UUID | None = None
+
+
+class SlackManifestStart(BaseModel):
+    app_name: str = Field(
+        default="Preloop", max_length=35, pattern=r"^[^\x00-\x1f\x7f]*$"
+    )
 
 
 def manager(
@@ -123,8 +136,13 @@ def public_draft(draft: models.ChatSetupDraft) -> dict[str, Any]:
         from preloop.config import settings
 
         url = str(settings.preloop_url).rstrip("/") + "/api/v1/chat/slack/events"
+    app_name = state.get("slack_app_name", "")
     manifest = (
-        slack_manifest(url, managed=bool(state.get("slack_oauth_install")))
+        slack_manifest(
+            url,
+            app_name or "Preloop",
+            managed=bool(state.get("slack_oauth_install")),
+        )
         if draft.provider == "slack"
         else None
     )
@@ -133,7 +151,7 @@ def public_draft(draft: models.ChatSetupDraft) -> dict[str, Any]:
         "provider": draft.provider,
         "expires_at": draft.expires_at.isoformat() + "Z",
         "callback_url": url,
-        "name": info.get("name", ""),
+        "name": app_name or info.get("name", ""),
         "bot_username": info.get("bot_username", ""),
         "workspaces": info.get("workspaces", []),
         "install_url": info.get("install_url"),
@@ -179,7 +197,9 @@ def setup_options(user: models.User = Depends(manager)) -> dict[str, bool]:
 
 @router.post("/slack/manifest", status_code=201)
 def reserve_slack_manifest(
-    db: Session = Depends(get_db_session), user: models.User = Depends(manager)
+    db: Session = Depends(get_db_session),
+    user: models.User = Depends(manager),
+    payload: SlackManifestStart | None = None,
 ) -> dict[str, Any]:
     """Reserve the eventual callback before the administrator creates the app."""
     draft = crud_chat.drafts.create(
@@ -188,7 +208,15 @@ def reserve_slack_manifest(
             "account_id": user.account_id,
             "user_id": user.id,
             "provider": "slack",
-            "state_encrypted": encrypt_value('{"manual":true}'),
+            "state_encrypted": encrypt_value(
+                json.dumps(
+                    {
+                        "manual": True,
+                        "slack_app_name": (payload.app_name.strip() if payload else "")
+                        or "Preloop",
+                    }
+                )
+            ),
             "expires_at": datetime.utcnow() + timedelta(minutes=30),
         },
     )
@@ -252,6 +280,8 @@ def start_setup(
     if reserve:
         if payload.slack_workspace_id not in {w["id"] for w in info["workspaces"]}:
             raise HTTPException(422, "The bot token belongs to a different workspace")
+        previous = json.loads(decrypt_value(reserve.state_encrypted))
+        state["slack_app_name"] = previous.get("slack_app_name", "Preloop")
         return public_draft(
             crud_chat.drafts.update(
                 db,
@@ -435,6 +465,11 @@ def finish_setup(
         )
         if key in state
     }
+    if payload.replace_slack_connection_id and provider != "slack":
+        raise HTTPException(422, "Only Slack connections can be replaced during setup")
+    can_move_workflows = bool(payload.replace_slack_connection_id) and has_permission(
+        user, "manage_approval_workflows", db
+    )
     try:
         if existing:
             connection = crud_chat.connections.update(
@@ -455,13 +490,30 @@ def finish_setup(
                 {
                     "provider": provider,
                     "slack_oauth_install": bool(state.get("slack_oauth_install")),
+                    "slack_app_id": slack_app_identifier(state.get("slack_app_id"))
+                    if provider == "slack"
+                    else None,
                     "workspace_id": payload.workspace_id,
                     "name": payload.name.strip()
+                    or state.get("slack_app_name")
                     or info["name"]
                     or f"Preloop {provider.title()} bot",
                     "credentials_encrypted": encrypt_value(json.dumps(credentials)),
                 },
+                replace_slack_connection_id=payload.replace_slack_connection_id,
+                can_move_workflows=can_move_workflows,
             )
+    except SlackConnectionConflictError as exc:
+        raise HTTPException(
+            409,
+            detail={
+                "message": str(exc),
+                "connection_id": str(exc.connection.id),
+                "same_workspace": exc.connection.workspace_id == payload.workspace_id,
+            },
+        ) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     if provider == "discord":
@@ -702,6 +754,8 @@ def slack_callback(
             "bot_token": data["access_token"],
             "verification_secret": os.environ["CHAT_SLACK_SIGNING_SECRET"],
         }
+        if app_id := slack_app_identifier(data.get("app_id")):
+            values["slack_app_id"] = app_id
         info = from_thread.run(discover, draft_config("slack", values))
         if info["workspaces"][0]["id"] != data.get("team", {}).get("id"):
             raise ChatProviderError("Slack workspace mismatch")

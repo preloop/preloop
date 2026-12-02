@@ -96,6 +96,12 @@ describe('Discovered chat setup', () => {
     expect(el.shadowRoot!.querySelector('sl-input[type=password]')).to.equal(
       null
     );
+    const appName = el.shadowRoot!.querySelector<SlInput>(
+      'sl-input[label="Slack app name"]'
+    )!;
+    expect(appName.value).to.equal('Preloop');
+    appName.value = 'Review bot';
+    appName.dispatchEvent(new Event('sl-input'));
     const yaml =
       'settings:\n  interactivity:\n    request_url: https://preloop.example.com/api/v1/chat/ingress/example';
     stub
@@ -106,6 +112,12 @@ describe('Discovered chat setup', () => {
     )!;
     button.click();
     await waitUntil(() => el.shadowRoot!.querySelector('pre'));
+    const request = stub.withArgs(
+      '/api/v1/chat/setup/slack/manifest'
+    ).firstCall;
+    expect(JSON.parse(request.args[1].body)).to.deep.equal({
+      app_name: 'Review bot',
+    });
     expect(el.shadowRoot!.querySelector('pre')!.textContent).to.equal(yaml);
     const url = new URL(
       el.shadowRoot!.querySelector<HTMLAnchorElement>('a[href*="new_app"]')!
@@ -115,6 +127,66 @@ describe('Discovered chat setup', () => {
     expect(
       el.shadowRoot!.querySelectorAll('sl-input[type=password]').length
     ).to.equal(2);
+  });
+  it('requires explicit confirmation to replace the Slack connection named by Finish', async () => {
+    const el = await view();
+    await service(el, 'slack');
+    const root = el.shadowRoot!;
+    stub
+      .withArgs('/api/v1/chat/setup/slack/manifest')
+      .resolves(json({ id: 'draft', manifest_yaml: 'example' }));
+    [...root.querySelectorAll('sl-button')]
+      .find((button) =>
+        button.textContent!.includes('Set up with an app manifest')
+      )!
+      .click();
+    await waitUntil(() => root.querySelector('pre'));
+    await discover(el);
+    const finish = stub.withArgs('/api/v1/chat/setup/draft/finish');
+    finish.onFirstCall().resolves(
+      json(
+        {
+          detail: {
+            message: '“Example approvals” is already enabled.',
+            connection_id: 'old-connection',
+            same_workspace: false,
+          },
+        },
+        409
+      )
+    );
+    finish
+      .onSecondCall()
+      .resolves(json({ id: 'draft', provider: 'slack' }, 201));
+    const created = new Promise<CustomEvent>((resolve) =>
+      el.addEventListener(
+        'chat-connection-created',
+        (event) => resolve(event as CustomEvent),
+        { once: true }
+      )
+    );
+    [...root.querySelectorAll('sl-button')]
+      .find((button) => button.textContent!.trim() === 'Finish')!
+      .click();
+    await waitUntil(() => root.querySelector('[role="alert"]'));
+    expect(root.querySelector('[role="alert"]')!.textContent).to.include(
+      'Example approvals'
+    );
+    expect(root.textContent).to.include('Choose new Slack channels');
+    expect(JSON.parse(finish.firstCall.args[1].body)).not.to.have.property(
+      'replace_slack_connection_id'
+    );
+    [...root.querySelectorAll('sl-button')]
+      .find((button) =>
+        button.textContent!.includes('Replace the existing connection')
+      )!
+      .click();
+    expect((await created).detail.replaced_connection_id).to.equal(
+      'old-connection'
+    );
+    expect(
+      JSON.parse(finish.secondCall.args[1].body).replace_slack_connection_id
+    ).to.equal('old-connection');
   });
   it('shows Teams own-app fields and editable manifest URLs', async () => {
     const el = await view();
