@@ -92,6 +92,14 @@ export const ROWS_SHOWN = 25;
 
 type Decision = 'approve' | 'disallow';
 
+/** Device-fleet counts, and whether they cover only the first fleet page. */
+export interface FleetCoverage {
+  summary: ComplianceSummary;
+  truncated: boolean;
+  devicesShown: number;
+  devicesTotal: number;
+}
+
 /** A page of extension aggregates for one effective state. */
 export interface ExtensionSlice {
   items: ExtensionAggregate[];
@@ -114,7 +122,7 @@ export interface ComplianceDeps {
   counts: () => Promise<ExtensionStateCounts>;
   decisions: () => Promise<DecisionRow[]>;
   enforcement: () => Promise<DeliverySummary | null>;
-  fleetSummary: () => Promise<ComplianceSummary | null>;
+  fleetSummary: () => Promise<FleetCoverage | null>;
   setExtensions: (
     rows: ExtensionKey[],
     state: 'approved' | 'unapproved'
@@ -150,7 +158,7 @@ export const defaultDeps: ComplianceDeps = {
   decisions: async () => {
     const [extensions, agents] = await Promise.all([
       getExtensionDecisions(50),
-      getAgentDecisions(50).catch(() => []),
+      getAgentDecisions(50),
     ]);
     return mergeDecisions([
       ...extensions.map(extensionDecisionRow),
@@ -163,7 +171,13 @@ export const defaultDeps: ComplianceDeps = {
       getDeviceFleet(),
       getFleetFindings(),
     ]);
-    return buildRegister(fleet, findings.items).summary;
+    const register = buildRegister(fleet, findings.items);
+    return {
+      summary: register.summary,
+      truncated: register.truncated,
+      devicesShown: register.devicesShown,
+      devicesTotal: register.devicesTotal,
+    };
   },
   setExtensions: async (rows, state) => {
     if (rows.length === 1)
@@ -219,7 +233,9 @@ export class ComplianceView extends LitElement {
   @state() private counts: ExtensionStateCounts | null = null;
   @state() private decisions: DecisionRow[] = [];
   @state() private enforcement: DeliverySummary | null = null;
-  @state() private fleet: ComplianceSummary | null = null;
+  @state() private fleet: FleetCoverage | null = null;
+  /** Parts of the page whose request failed, so absence is not implied. */
+  @state() private failed: Array<'agents' | 'decisions' | 'list'> = [];
   @state() private selected = new Set<string>();
   @state() private expanded: string | null = null;
   @state() private devices: Record<string, InstalledExtension[] | 'loading'> =
@@ -433,11 +449,18 @@ export class ComplianceView extends LitElement {
       this.canView = access.view;
       this.canManage = access.manage;
       if (access.view) {
+        const failed: Array<'agents' | 'decisions'> = [];
         const [counts, agents, decisions, enforcement, fleet] =
           await Promise.all([
             this.deps.counts(),
-            this.deps.agents().catch(() => null),
-            this.deps.decisions().catch(() => []),
+            this.deps.agents().catch(() => {
+              failed.push('agents');
+              return null;
+            }),
+            this.deps.decisions().catch(() => {
+              failed.push('decisions');
+              return [];
+            }),
             this.deps.enforcement(),
             team
               ? this.deps.fleetSummary().catch(() => null)
@@ -448,6 +471,7 @@ export class ComplianceView extends LitElement {
         this.decisions = decisions;
         this.enforcement = enforcement;
         this.fleet = fleet;
+        this.failed = failed;
         await this.loadList();
       }
       this.asOf = new Date();
@@ -470,11 +494,11 @@ export class ComplianceView extends LitElement {
     this.selected = new Set();
     this.expanded = null;
     this.shown = ROWS_SHOWN;
+    // Never show the previous tab's rows under the new one.
+    this.slices = {};
+    this.failed = this.failed.filter((f) => f !== 'list');
     try {
-      if (this.filters.type === 'agent') {
-        this.slices = {};
-        return;
-      }
+      if (this.filters.type === 'agent') return;
       const filters = this.serverFilters();
       const states = EXTENSION_STATES[this.tab];
       const pages = await Promise.all(
@@ -482,6 +506,8 @@ export class ComplianceView extends LitElement {
       );
       if (token !== this.listToken) return;
       this.slices = Object.fromEntries(states.map((s, i) => [s, pages[i]]));
+    } catch {
+      if (token === this.listToken) this.failed = [...this.failed, 'list'];
     } finally {
       if (token === this.listToken) this.listLoading = false;
     }
@@ -543,7 +569,7 @@ export class ComplianceView extends LitElement {
       (this.filters.kind && this.filters.kind !== 'agent')
         ? []
         : (this.agents?.items ?? [])
-            .filter((a) => a.verdict === this.tab && a.device_count > 0)
+            .filter((a) => a.verdict === this.tab)
             .map(agentItem);
     const unique = new Map(
       [...agents, ...extensions].map((item) => [item.key, item])
@@ -564,16 +590,19 @@ export class ComplianceView extends LitElement {
 
   private tabCount(verdict: Verdict): number | null {
     const agents = this.agents?.items.filter(
-      (a) => a.verdict === verdict && a.device_count > 0
+      (a) => a.verdict === verdict
     ).length;
     const c = this.counts;
     if (!c) return null;
+    // Older servers send no per-tab split; their raw decision counts are the
+    // closest reading (content-changed rows then count as approved).
     const ext =
-      verdict === 'approved'
+      c.verdicts?.[verdict] ??
+      (verdict === 'approved'
         ? c.approved
         : verdict === 'not_allowed'
           ? c.unapproved
-          : c.unknown;
+          : c.unknown);
     return ext + (agents ?? 0);
   }
 
@@ -764,9 +793,38 @@ export class ComplianceView extends LitElement {
     }
   }
 
-  private exportItems(): void {
+  /** Pages read before an export; past this the file says it is partial. */
+  static readonly EXPORT_PAGE_LIMIT = 50;
+
+  private async exportItems(): Promise<void> {
+    this.busy = 'export';
+    try {
+      for (
+        let i = 0;
+        this.hasMore() && i < ComplianceView.EXPORT_PAGE_LIMIT;
+        i++
+      ) {
+        const before = JSON.stringify(
+          Object.values(this.slices).map((s) => s.next_cursor)
+        );
+        await this.loadMore();
+        // loadMore reports its own error; stop rather than loop on it.
+        if (
+          JSON.stringify(
+            Object.values(this.slices).map((s) => s.next_cursor)
+          ) === before
+        )
+          break;
+      }
+    } finally {
+      this.busy = '';
+    }
+    const items = this.items();
+    const partial = this.hasMore()
+      ? `${items.length} rows; more rows exist that were not read`
+      : undefined;
     downloadBlob(
-      new Blob([itemsCsv(this.items(), this.asOf)], { type: 'text/csv' }),
+      new Blob([itemsCsv(items, this.asOf, partial)], { type: 'text/csv' }),
       `compliance-${TAB_IDS[this.tab]}-${this.stamp()}.csv`
     );
   }
@@ -828,7 +886,9 @@ export class ComplianceView extends LitElement {
           >${agents.length} agent ${agents.length === 1 ? 'type' : 'types'}
           seen${
             this.fleet
-              ? ` · ${this.fleet.devicesReporting} devices reporting`
+              ? this.fleet.truncated
+                ? ` · ${this.fleet.summary.devicesReporting} reporting among the first ${this.fleet.devicesShown} of ${this.fleet.devicesTotal} devices`
+                : ` · ${this.fleet.summary.devicesReporting} devices reporting`
               : ''
           }</span
         >
@@ -1142,8 +1202,9 @@ export class ComplianceView extends LitElement {
         <sl-button
           size="small"
           data-testid="export-csv"
-          ?disabled=${all.length === 0}
-          @click=${this.exportItems}
+          ?disabled=${all.length === 0 || !!this.busy}
+          ?loading=${this.busy === 'export'}
+          @click=${() => this.exportItems()}
           >Export CSV</sl-button
         >
       </div>
@@ -1167,59 +1228,66 @@ export class ComplianceView extends LitElement {
       </sl-tab-group>
       ${this.renderToolbar(all)} ${this.renderBulk(items)}
       ${
-        this.listLoading && items.length === 0
-          ? html`<sl-spinner aria-label="Loading"></sl-spinner>`
-          : items.length === 0
-            ? html`<div class="empty-state" data-testid="empty">
-                ${filtered ? 'No items match these filters.' : verdict.empty}
-              </div>`
-            : html`<div class="table-scroll">
-                <table
-                  class="styled-table"
-                  data-testid="inventory"
-                  aria-label=${verdict.label}
-                >
-                  <thead>
-                    <tr>
-                      ${
-                        this.canManage
-                          ? html`<th scope="col" class="select-cell">
-                              <span class="visually-hidden">Select</span>
-                            </th>`
-                          : nothing
-                      }
-                      <th scope="col">Name</th>
-                      <th scope="col">Why it is here</th>
-                      <th
-                        scope="col"
-                        class="num"
-                        aria-sort=${
-                          this.sort === 'devices' ? 'descending' : 'none'
+        this.failed.includes('list')
+          ? html`<sl-alert variant="danger" open data-testid="list-error"
+              >Extensions in this tab could not be loaded.
+              <sl-button size="small" @click=${() => this.loadList()}
+                >Retry</sl-button
+              ></sl-alert
+            >`
+          : this.listLoading && items.length === 0
+            ? html`<sl-spinner aria-label="Loading"></sl-spinner>`
+            : items.length === 0
+              ? html`<div class="empty-state" data-testid="empty">
+                  ${filtered ? 'No items match these filters.' : verdict.empty}
+                </div>`
+              : html`<div class="table-scroll">
+                  <table
+                    class="styled-table"
+                    data-testid="inventory"
+                    aria-label=${verdict.label}
+                  >
+                    <thead>
+                      <tr>
+                        ${
+                          this.canManage
+                            ? html`<th scope="col" class="select-cell">
+                                <span class="visually-hidden">Select</span>
+                              </th>`
+                            : nothing
                         }
-                      >
-                        Devices
-                      </th>
-                      <th
-                        scope="col"
-                        class="num hide-narrow"
-                        aria-sort=${
-                          this.sort === 'people' ? 'descending' : 'none'
-                        }
-                      >
-                        People
-                      </th>
-                      <th scope="col" class="hide-narrow">Versions</th>
-                      <th scope="col" class="hide-narrow">First seen</th>
-                      <th scope="col">
-                        <span class="visually-hidden">Actions</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${items.map((item) => this.renderRow(item))}
-                  </tbody>
-                </table>
-              </div>`
+                        <th scope="col">Name</th>
+                        <th scope="col">Why it is here</th>
+                        <th
+                          scope="col"
+                          class="num"
+                          aria-sort=${
+                            this.sort === 'devices' ? 'descending' : 'none'
+                          }
+                        >
+                          Devices
+                        </th>
+                        <th
+                          scope="col"
+                          class="num hide-narrow"
+                          aria-sort=${
+                            this.sort === 'people' ? 'descending' : 'none'
+                          }
+                        >
+                          People
+                        </th>
+                        <th scope="col" class="hide-narrow">Versions</th>
+                        <th scope="col" class="hide-narrow">First seen</th>
+                        <th scope="col">
+                          <span class="visually-hidden">Actions</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${items.map((item) => this.renderRow(item))}
+                    </tbody>
+                  </table>
+                </div>`
       }
       ${
         all.length > items.length || this.hasMore()
@@ -1343,31 +1411,39 @@ export class ComplianceView extends LitElement {
         refused. ${AGENT_POLICY_NOT_ENFORCED}
       </p>
       ${
-        agents.length === 0
-          ? html`<div class="empty-state" data-testid="no-agents">
-              No agents reported yet. Agents appear here once the Preloop CLI
-              discovers them on a device.
-            </div>`
-          : html`<div class="table-scroll">
-              <table class="styled-table" data-testid="agent-policy">
-                <thead>
-                  <tr>
-                    <th scope="col">Agent type</th>
-                    <th scope="col" class="hide-narrow">Versions in use</th>
-                    <th scope="col" class="num">Devices</th>
-                    <th scope="col">Decision</th>
-                    <th scope="col">Minimum version</th>
-                    <th scope="col">Blocked versions</th>
-                    <th scope="col">
-                      <span class="visually-hidden">Save</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${agents.map((agent) => this.renderPolicyRow(agent))}
-                </tbody>
-              </table>
-            </div>`
+        this.failed.includes('agents')
+          ? html`<sl-alert variant="danger" open data-testid="agents-error"
+              >Agent types could not be loaded, so they are missing from the
+              counts and tabs above.
+              <sl-button size="small" @click=${() => this.load()}
+                >Retry</sl-button
+              ></sl-alert
+            >`
+          : agents.length === 0
+            ? html`<div class="empty-state" data-testid="no-agents">
+                No agents reported yet. Agents appear here once the Preloop CLI
+                discovers them on a device.
+              </div>`
+            : html`<div class="table-scroll">
+                <table class="styled-table" data-testid="agent-policy">
+                  <thead>
+                    <tr>
+                      <th scope="col">Agent type</th>
+                      <th scope="col" class="hide-narrow">Versions in use</th>
+                      <th scope="col" class="num">Devices</th>
+                      <th scope="col">Decision</th>
+                      <th scope="col">Minimum version</th>
+                      <th scope="col">Blocked versions</th>
+                      <th scope="col">
+                        <span class="visually-hidden">Save</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${agents.map((agent) => this.renderPolicyRow(agent))}
+                  </tbody>
+                </table>
+              </div>`
       }
     </section>`;
   }
@@ -1466,53 +1542,62 @@ export class ComplianceView extends LitElement {
         <sl-button
           size="small"
           data-testid="export-decisions"
-          ?disabled=${this.decisions.length === 0}
+          ?disabled=${
+            this.decisions.length === 0 || this.failed.includes('decisions')
+          }
           @click=${this.exportDecisions}
           >Export CSV</sl-button
         >
       </div>
       ${
-        this.decisions.length === 0
-          ? html`<div class="empty-state" data-testid="no-decisions">
-              No decisions recorded yet.
-            </div>`
-          : html`<div class="table-scroll">
-                <table class="styled-table" data-testid="decisions">
-                  <thead>
-                    <tr>
-                      <th scope="col">When</th>
-                      <th scope="col">Who</th>
-                      <th scope="col">What</th>
-                      <th scope="col">Decision</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${this.decisions.map(
-                      (row) =>
-                        html`<tr>
-                          <td class="nowrap">${relativeTime(row.at)}</td>
-                          <td>${row.who}</td>
-                          <td>
-                            ${row.subject}
-                            <span class="sub">${row.context}</span>
-                          </td>
-                          <td>
-                            ${row.change}
-                            ${
-                              row.note
-                                ? html`<span class="sub">${row.note}</span>`
-                                : nothing
-                            }
-                          </td>
-                        </tr>`
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              <p class="meta">
-                The 50 most recent decisions. Every decision is also in the
-                audit log.
-              </p>`
+        this.failed.includes('decisions')
+          ? html`<sl-alert variant="danger" open data-testid="decisions-error"
+              >The decision history could not be loaded.
+              <sl-button size="small" @click=${() => this.load()}
+                >Retry</sl-button
+              ></sl-alert
+            >`
+          : this.decisions.length === 0
+            ? html`<div class="empty-state" data-testid="no-decisions">
+                No decisions recorded yet.
+              </div>`
+            : html`<div class="table-scroll">
+                  <table class="styled-table" data-testid="decisions">
+                    <thead>
+                      <tr>
+                        <th scope="col">When</th>
+                        <th scope="col">Who</th>
+                        <th scope="col">What</th>
+                        <th scope="col">Decision</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${this.decisions.map(
+                        (row) =>
+                          html`<tr>
+                            <td class="nowrap">${relativeTime(row.at)}</td>
+                            <td>${row.who}</td>
+                            <td>
+                              ${row.subject}
+                              <span class="sub">${row.context}</span>
+                            </td>
+                            <td>
+                              ${row.change}
+                              ${
+                                row.note
+                                  ? html`<span class="sub">${row.note}</span>`
+                                  : nothing
+                              }
+                            </td>
+                          </tr>`
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <p class="meta">
+                  The 50 most recent decisions. Every decision is also in the
+                  audit log.
+                </p>`
       }
     </section>`;
   }

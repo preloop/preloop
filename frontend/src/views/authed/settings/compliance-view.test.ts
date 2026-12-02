@@ -558,4 +558,126 @@ describe('Compliance view', () => {
     ).to.contain('Nothing is waiting for a decision.');
     expect(el.shadowRoot!.querySelector('[data-testid="no-agents"]')).to.exist;
   });
+
+  it('counts each tab from the server split and keeps decided agent types without devices', async () => {
+    // protects=badges match rows; fails_when=content-changed rows count as
+    // approved or a decided type with no devices vanishes; no_claim=none.
+    const el = await render(
+      deps({
+        counts: async () => ({
+          approved: 10,
+          unapproved: 1,
+          unknown: 30,
+          total: 41,
+          verdicts: { needs_decision: 33, not_allowed: 1, approved: 9 },
+        }),
+        agents: async () =>
+          ({
+            items: [
+              AGENT('cursor', 'needs_decision'),
+              AGENT('opencode', 'approved', { device_count: 0, devices: [] }),
+            ],
+            counts: {},
+            versions_visible: true,
+          }) as never,
+      })
+    );
+    const text = (id: string) =>
+      el
+        .shadowRoot!.querySelector(`[data-testid="${id}"] .stat-value`)!
+        .textContent!.trim();
+    expect(text('stat-needs')).to.equal('34');
+    expect(text('stat-approved')).to.equal('10');
+  });
+
+  it('shows a load failure instead of an empty state', async () => {
+    // protects=absence vs failure; fails_when=a failed request renders as "No
+    // agents reported" or keeps the previous tab's rows; no_claim=none.
+    let fail = false;
+    const el = await render(
+      deps({
+        agents: async () => {
+          throw new Error('boom');
+        },
+        decisions: async () => {
+          throw new Error('boom');
+        },
+        extensions: async (state: string) => {
+          if (fail) throw new Error('boom');
+          return {
+            items: state === 'unknown' ? [AGG('only', 'unknown', 1)] : [],
+            next_cursor: null,
+          };
+        },
+      })
+    );
+    const shadow = el.shadowRoot!;
+    expect(shadow.querySelector('[data-testid="agents-error"]')).to.exist;
+    expect(shadow.querySelector('[data-testid="no-agents"]')).to.equal(null);
+    expect(shadow.querySelector('[data-testid="decisions-error"]')).to.exist;
+    expect(shadow.querySelector('[data-testid="no-decisions"]')).to.equal(null);
+    fail = true;
+    (
+      shadow.querySelector('[data-testid="stat-approved"]') as HTMLElement
+    ).click();
+    await waitUntil(() => shadow.querySelector('[data-testid="list-error"]'));
+    expect(rows(el)).to.deep.equal([]);
+  });
+
+  it('reads every page before exporting the tab', async () => {
+    // protects=the auditor export; fails_when=the CSV silently holds only the
+    // first page; no_claim=download mechanics.
+    const calls: (string | undefined)[] = [];
+    const d = deps({
+      extensions: async (state: string, _f: unknown, cursor?: string) => {
+        if (state !== 'unknown') return { items: [], next_cursor: null };
+        calls.push(cursor);
+        return cursor
+          ? { items: [AGG('second', 'unknown', 1)], next_cursor: null }
+          : { items: [AGG('first', 'unknown', 2)], next_cursor: 'c2' };
+      },
+    });
+    const el = await render(d);
+    const click = sinon.stub(HTMLAnchorElement.prototype, 'click');
+    try {
+      (
+        el.shadowRoot!.querySelector(
+          '[data-testid="export-csv"]'
+        ) as HTMLElement
+      ).click();
+      await waitUntil(() => click.called);
+    } finally {
+      click.restore();
+    }
+    expect(calls).to.deep.equal([undefined, 'c2']);
+  });
+
+  it('says when the device count covers only the first fleet page', async () => {
+    // protects=honest totals; fails_when=a truncated fleet page reads as the
+    // account total; no_claim=fleet routes themselves.
+    const el = await render(
+      deps({
+        team: async () => true,
+        fleetSummary: async () => ({
+          summary: {
+            devicesReporting: 40,
+            devicesStale: 0,
+            devicesNeverReported: 0,
+            agentsOnboarded: 0,
+            agentsNotOnboarded: 0,
+            openFindings: 0,
+            findingsByReason: {},
+          },
+          truncated: true,
+          devicesShown: 50,
+          devicesTotal: 500,
+        }),
+      })
+    );
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="stat-agents"]')!
+        .textContent!.replace(/\s+/g, ' ')
+    ).to.contain('40 reporting among the first 50 of 500 devices');
+  });
 });

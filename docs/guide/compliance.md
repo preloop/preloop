@@ -36,8 +36,13 @@ that every device is in policy.
   see the devices it is on: version, status, scope and last report, plus for
   an agent not yet onboarded the copyable onboard command and **Ignore**.
   Select rows (or **Select all shown**) to approve them or mark them not
-  allowed in one step, behind a confirmation. **Export CSV** writes the rows
-  of the current tab with an `# Compliance inventory as of` line.
+  allowed in one step, behind a confirmation. **Export CSV** reads every
+  page of the current tab first and writes all of its rows, with an
+  `# Compliance inventory as of` line; if the tab is too large to read in
+  full, a `# Partial:` line says so. The tab counts come from the same
+  per-device states as the rows, so an extension whose devices differ (some
+  approved, some with changed content) is counted in both tabs. If a part of
+  the page fails to load, it says so instead of showing an empty state.
 - **Agent types.** The policy for each agent type: **Undecided**,
   **Approved** or **Not allowed**. An approved type can carry a **minimum
   version** (anything older is not allowed) and **blocked versions** (exact

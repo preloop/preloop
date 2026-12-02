@@ -21,6 +21,10 @@ export interface ExtensionStateCounts {
   unapproved: number;
   unknown: number;
   total: number;
+  /** Identities per Compliance tab; absent on older servers. */
+  verdicts?: Partial<
+    Record<'needs_decision' | 'not_allowed' | 'approved', number>
+  > | null;
 }
 
 export interface ExtensionDecisionEvent {
@@ -605,10 +609,15 @@ export const ITEM_CSV_COLUMNS = [
 ] as const;
 
 /** The inventory as CSV, one row per item; the first line records when. */
-export function itemsCsv(items: ComplianceItem[], asOf: Date): string {
+export function itemsCsv(
+  items: ComplianceItem[],
+  asOf: Date,
+  partial?: string
+): string {
   const label = Object.fromEntries(VERDICTS.map((v) => [v.key, v.label]));
   const lines = [
     `# Compliance inventory as of ${asOf.toISOString()}`,
+    ...(partial ? [`# Partial: ${partial}`] : []),
     ITEM_CSV_COLUMNS.join(','),
     ...items.map((item) =>
       [

@@ -64,6 +64,16 @@ def _candidate(
         ),
         (AgentPolicy("approved", None, ("2.1.*",)), "2.10.0", ("approved", "approved")),
         (
+            AgentPolicy("approved", "2.0"),
+            "unknown",
+            ("needs_decision", "version_unknown"),
+        ),
+        (
+            AgentPolicy("approved", None, ("2.0.9",)),
+            "dev",
+            ("needs_decision", "version_unknown"),
+        ),
+        (
             AgentPolicy("approved", None, ("2.0.9",)),
             "2.0.9",
             ("not_allowed", "blocked_version"),
@@ -88,6 +98,9 @@ def test_version_helpers() -> None:
     assert version_key("2.10.0") > version_key("2.9.9")
     assert version_matches("2.0", "2.0.0")
     assert not version_matches("2.1.4", "2.0.*")
+    # A prefix or entry with no numbers never matches every version.
+    assert not version_matches("2.1.4", "abc.*")
+    assert not version_matches("unknown", "dev")
 
 
 def test_build_inventory_merges_devices_and_keeps_decided_types() -> None:
@@ -193,6 +206,8 @@ def test_decision_is_evaluated_recorded_and_audited(
         {"approval_state": "maybe"},
         {"approval_state": "approved", "min_version": ">=2"},
         {"approval_state": "approved", "blocked_versions": ["2.*.1"]},
+        {"approval_state": "approved", "blocked_versions": ["abc.*"]},
+        {"approval_state": "approved", "blocked_versions": ["dev"]},
         {"approval_state": "approved", "extra": 1},
     ],
 )

@@ -7,7 +7,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from preloop.schemas.discovered_extension import VERSION_CONSTRAINT_PATTERN
 
 AgentApprovalState = Literal["approved", "unapproved", "unknown"]
 AgentVerdict = Literal["needs_decision", "approved", "not_allowed"]
@@ -20,6 +19,9 @@ AgentReason = Literal[
     "blocked_version",
 ]
 MIN_VERSION_PATTERN = r"^[vV]?\d+(?:\.\d+){0,3}$"
+#: An exact version or a numeric series such as ``2.1.*``; both start with a
+#: number so that they can be compared with what devices report.
+BLOCKED_VERSION_PATTERN = r"^[vV]?\d[A-Za-z0-9.+_\-]*?(?:\.\*)?$"
 
 
 class AgentApprovalUpdate(BaseModel):
@@ -43,7 +45,7 @@ class AgentApprovalUpdate(BaseModel):
             item = item.strip()
             if not item:
                 continue
-            if len(item) > 64 or not re.fullmatch(VERSION_CONSTRAINT_PATTERN, item):
+            if len(item) > 64 or not re.fullmatch(BLOCKED_VERSION_PATTERN, item):
                 raise ValueError(f"Not a version or prefix.* pattern: {item!r}")
             if item not in out:
                 out.append(item)

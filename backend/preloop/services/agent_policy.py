@@ -73,9 +73,13 @@ def version_matches(version: str, pattern: str) -> bool:
     if pattern.endswith(".*"):
         # The prefix keeps its zeros: ``2.0.*`` must not read as ``2.*``.
         prefix = _parts(pattern[:-2])
+        if not prefix:
+            return False
         parts = _parts(version)
         parts += [0] * max(0, len(prefix) - len(parts))
         return parts[: len(prefix)] == prefix
+    if not _parts(pattern):
+        return version.strip() == pattern.strip()
     return version_key(version) == version_key(pattern)
 
 
@@ -96,7 +100,9 @@ def evaluate(policy: AgentPolicy | None, version: str | None) -> tuple[Verdict, 
         return "not_allowed", "not_allowed"
     if not policy.min_version and not policy.blocked_versions:
         return "approved", "approved"
-    if not version:
+    if not version or not _parts(version):
+        # No version, or one with no numbers ("unknown", "dev"): never refuse
+        # on data that cannot be compared.
         return "needs_decision", "version_unknown"
     if any(version_matches(version, p) for p in policy.blocked_versions):
         return "not_allowed", "blocked_version"

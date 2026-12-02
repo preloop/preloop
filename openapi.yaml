@@ -47448,6 +47448,13 @@ components:
         total:
           type: integer
           title: Total
+        verdicts:
+          anyOf:
+          - additionalProperties:
+              type: integer
+            type: object
+          - type: 'null'
+          title: Verdicts
       type: object
       required:
       - approved
