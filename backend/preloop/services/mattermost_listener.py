@@ -142,6 +142,7 @@ async def canonical_dm(
         "message",
         "approve",
         "deny",
+        "answer",
         "ask",
         "help",
     }:

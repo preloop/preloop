@@ -16,7 +16,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, AsyncIterator, Optional
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -1768,10 +1768,44 @@ def test_control_request_queues_workflow_webhook(
     harness: Harness, two_admins: models.User, monkeypatch: Any, channel: str
 ) -> None:
     """Recipient selection must not replace the persistent workflow row."""
+    from contextlib import contextmanager
+    from typing import Iterator
+
+    from sqlalchemy.orm import Session
+
+    from preloop.models.crud import crud_chat
     from preloop.services import chat_worker
     from preloop.services.approval_service import ApprovalService
+    from preloop.utils.encryption import encrypt_value
 
     h = harness
+    connection = crud_chat.connections.create(
+        h.db,
+        obj_in={
+            "account_id": h.user.account_id,
+            "provider": "mattermost",
+            "workspace_id": "sample-team",
+            "name": "Sample workspace",
+            "credentials_encrypted": encrypt_value("{}"),
+        },
+    )
+    for member in (h.user, two_admins):
+        crud_chat.identities.create(
+            h.db,
+            obj_in={
+                "account_id": member.account_id,
+                "connection_id": connection.id,
+                "user_id": member.id,
+                "external_user_id": str(member.id),
+                "approval_notifications": True,
+            },
+        )
+
+    @contextmanager
+    def queue_db() -> Iterator[Session]:
+        yield h.db
+
+    monkeypatch.setattr(chat_worker, "get_session_factory", lambda: queue_db)
     workflow = models.ApprovalWorkflow(
         account_id=h.user.account_id,
         name="Desktop approval notifications",
@@ -1799,10 +1833,8 @@ def test_control_request_queues_workflow_webhook(
     )
     push = AsyncMock(return_value={"success": True})
     email = AsyncMock(return_value={"success": True})
-    chat = Mock(return_value=1)
     monkeypatch.setattr(ApprovalService, "_send_push_notification", push)
     monkeypatch.setattr(ApprovalService, "_send_email_notification", email)
-    monkeypatch.setattr(chat_worker, "enqueue_approval_notifications", chat)
 
     async def scenario() -> None:
         async with serving(h) as vnc:
@@ -1833,7 +1865,10 @@ def test_control_request_queues_workflow_webhook(
             email.assert_awaited_once_with(
                 email.await_args.args[0], workflow, user_ids=[two_admins.id]
             )
-            assert chat.call_args.args[2] == [two_admins.id]
+            jobs = crud_chat.work.get_multi(h.db, connection_id=connection.id)
+            assert [
+                (job.user_id, job.payload["approval_request_id"]) for job in jobs
+            ] == [(two_admins.id, str(approval_id))]
             await endpoint.close()
 
     asyncio.run(scenario())

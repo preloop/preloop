@@ -571,7 +571,19 @@ async def edit_private_reply(
     from preloop.services.chat_setup import provider_request
 
     message = quote(_string(message_id, "message ID"), safe="")
-    if config.provider == "mattermost":
+    if config.provider == "slack":
+        from preloop.services.slack_approvals import slack_post
+
+        await slack_post(
+            config,
+            "chat.update",
+            channel=_string(address.get("channel_id"), "DM channel"),
+            ts=message_id,
+            text=text,
+            blocks=[],
+            parse="none",
+        )
+    elif config.provider == "mattermost":
         await provider_request(
             config,
             "PUT",

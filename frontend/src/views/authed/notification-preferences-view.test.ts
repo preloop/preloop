@@ -106,6 +106,63 @@ describe('NotificationPreferencesView', () => {
     });
   }
 
+  it('sends a private test and shows delivery history for the linked connection', async () => {
+    let tested = false;
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/chat/connections')) {
+        return Response.json({
+          connections: [
+            {
+              id: 'linked',
+              provider: 'mattermost',
+              name: 'Sample workspace',
+              enabled: true,
+              linked: true,
+              approval_notifications: true,
+              approval_delivery: {
+                last_failed_at: '2026-03-01T10:00:00Z',
+                last_failure: 'Provider refused delivery',
+                last_cancelled_at: '2026-03-01T10:02:00Z',
+                last_cancellation: 'Member already responded',
+                ...(tested && { last_delivered_at: '2026-03-01T10:01:00Z' }),
+              },
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/linked/test-approval')) {
+        expect(init?.method).to.equal('POST');
+        tested = true;
+        return Response.json({ id: 'test-job' }, { status: 202 });
+      }
+      if (url.endsWith('/linked/deliveries')) {
+        return Response.json({
+          deliveries: [{ id: 'test-job', status: 'delivered' }],
+        });
+      }
+      return Response.json(PREFS);
+    });
+    const el = await fixture(
+      html`<notification-preferences-view></notification-preferences-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() =>
+      root.textContent!.includes('Provider refused delivery')
+    );
+    const button = [...root.querySelectorAll('sl-button')].find((item) =>
+      item.textContent?.includes('Send a test approval to me')
+    )!;
+    button.click();
+    await waitUntil(() =>
+      root.textContent!.includes('Test approval delivered.')
+    );
+    expect(root.textContent).to.contain('Last delivered');
+    expect(root.textContent).to.contain('Last failure');
+    expect(root.textContent).to.contain('Last cancellation');
+    expect(root.textContent).to.contain('Member already responded');
+  });
+
   it('renders preferences and registered devices after loading', async () => {
     fetchStub = stubPrefs(PREFS);
     const el = (await fixture(

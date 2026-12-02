@@ -3031,7 +3031,8 @@ class ApprovalService:
         """Send notifications for an approval request based on user preferences.
 
         Notification channels are determined by each user's notification
-        preferences, not by the workflow. Push goes out immediately. Email
+        preferences, not by the workflow. Private chat is queued before push
+        goes out. Email
         for dual-channel users with ``stagger_email`` enabled is delayed
         until the request is still pending after
         ``APPROVAL_EMAIL_STAGGER_SECONDS``. Email-only users and users with
@@ -3055,30 +3056,28 @@ class ApprovalService:
         """
         results: Dict[str, Any] = {}
 
-        # Guard against duplicate notifications - check if request is too old to be new
-        # If request was created more than 30 seconds ago, skip notifications
-        # (this handles cases where send_notifications is called multiple times)
+        # Keep the existing age limit for push and email. Chat receipts are
+        # deduplicated by connection, request and recipient in the durable queue.
+        request_too_old = False
         try:
             if approval_request.requested_at:
                 request_age = (
                     datetime.utcnow() - approval_request.requested_at
                 ).total_seconds()
-                if (
+                request_too_old = (
                     request_age > 30
                     and approval_request.tool_name != "owner_consent"
                     and not external_handoff_complete
-                ):
-                    logger.warning(
-                        f"Skipping notifications for approval request {approval_request.id} - "
-                        f"request is {request_age:.1f}s old (likely duplicate call)"
-                    )
-                    return {"skipped": True, "reason": "request_too_old"}
+                )
         except (TypeError, AttributeError):
-            # In tests, requested_at might be a mock - just continue
+            # Some callers do not have a persisted request timestamp.
             pass
 
         from preloop.services.external_approval import uses_external_link
         from preloop.models.crud import external_approval as handoff_crud
+
+        if request_too_old and uses_external_link(approval_workflow):
+            return {"skipped": True, "reason": "request_too_old"}
 
         if uses_external_link(approval_workflow) and not external_handoff_complete:
             # The machine receives the token URLs first. Human channels are
@@ -3155,6 +3154,43 @@ class ApprovalService:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug(f"Failed to resolve approver list for audit: {exc}")
 
+        try:
+            from preloop.services.chat_worker import enqueue_approval_notifications
+
+            # Private owner consent supplies a narrowed notification workflow.
+            # Only the effective workflow may authorize a channel broadcast.
+            configs = getattr(approval_workflow, "channel_configs", None)
+            destination = (
+                configs.get("slack_bot") if isinstance(configs, dict) else None
+            )
+            routing = {}
+            if (
+                recipient_user_ids is None
+                and not approval_workflow.approver_user_ids
+                and not approval_workflow.approver_team_ids
+            ):
+                routing["include_workspace_approvers"] = True
+            if destination and not request_too_old:
+                routing["destination"] = destination
+            results["chat"] = {
+                "queued": await asyncio.to_thread(
+                    enqueue_approval_notifications,
+                    approval_request.account_id,
+                    approval_request.id,
+                    approver_user_ids,
+                    **routing,
+                )
+            }
+        except Exception:
+            logger.warning("Failed to enqueue private chat approval notifications")
+            results["chat"] = {
+                "success": False,
+                "error": "Chat notification queue unavailable",
+            }
+
+        if request_too_old:
+            return {**results, "skipped": True, "reason": "request_too_old"}
+
         partition = await self._partition_approvers_for_stagger(approver_user_ids)
 
         # Push first so watch/mobile get the head start.
@@ -3179,42 +3215,6 @@ class ApprovalService:
         push_unavailable = results["mobile_push"].get("success") is False or bool(
             results["mobile_push"].get("no_devices")
         )
-
-        try:
-            from preloop.services.chat_worker import enqueue_approval_notifications
-
-            # Private owner consent supplies a narrowed notification workflow.
-            # Only the effective workflow may authorize a channel broadcast.
-            configs = getattr(approval_workflow, "channel_configs", None)
-            destination = (
-                configs.get("slack_bot") if isinstance(configs, dict) else None
-            )
-            routing = {}
-            if not push_unavailable:
-                routing["push_delivered"] = True
-            if (
-                recipient_user_ids is None
-                and not approval_workflow.approver_user_ids
-                and not approval_workflow.approver_team_ids
-            ):
-                routing["include_workspace_approvers"] = True
-            if destination:
-                routing["destination"] = destination
-            results["chat"] = {
-                "queued": await asyncio.to_thread(
-                    enqueue_approval_notifications,
-                    approval_request.account_id,
-                    approval_request.id,
-                    approver_user_ids,
-                    **routing,
-                )
-            }
-        except Exception:
-            logger.warning("Failed to enqueue private chat approval notifications")
-            results["chat"] = {
-                "success": False,
-                "error": "Chat notification queue unavailable",
-            }
 
         if push_unavailable:
             # Never degrade delivery when push cannot work.

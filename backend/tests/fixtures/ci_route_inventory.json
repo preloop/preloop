@@ -491,6 +491,7 @@
   "POST /api/v1/chat/connections": "deny",
   "POST /api/v1/chat/connections/{connection_id}/link-code": "deny",
   "POST /api/v1/chat/connections/{connection_id}/slack-link": "deny",
+  "POST /api/v1/chat/connections/{connection_id}/test-approval": "deny",
   "POST /api/v1/chat/ingress/{connection_id}": "deny",
   "POST /api/v1/chat/setup": "deny",
   "POST /api/v1/chat/setup/slack/manifest": "deny",
