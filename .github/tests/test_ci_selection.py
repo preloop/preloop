@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -196,6 +197,29 @@ FAKE_GRAPH = {
     )
     for path in FAKE_INVENTORY
 } | {WIDGET: {"top": [], "lazy": []}}
+
+
+@pytest.mark.parametrize("importers", [True, False])
+def test_batch_module_matches_share_an_inventory_pass(
+    monkeypatch: pytest.MonkeyPatch, importers: bool
+) -> None:
+    """Multiple changed packages preserve prefix matches and exact imports."""
+    import ci_select
+
+    def read(path: str) -> str:
+        return "from preloop.second import widgets" if path.endswith("usage.py") else ""
+
+    index = Mock(wraps=ci_select._import_index)
+    monkeypatch.setattr(ci_select, "_import_index", index)
+    paths = ["backend/preloop/first/widget.py", "backend/preloop/second/widgets.py"]
+    inventory = [
+        "tests/test_widgets_extra.py",
+        "tests/test_usage.py",
+        "tests/test_x.py",
+    ]
+    actual = ci_select.narrow_tests(paths, inventory, read, importers=importers)
+    assert actual == sorted(inventory[:2] if importers else inventory[:1])
+    assert index.call_count == int(importers)
 
 
 def test_module_change_maps_to_importers_only() -> None:
