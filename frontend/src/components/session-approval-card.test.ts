@@ -246,6 +246,30 @@ describe('inline session decisions', () => {
     expect(element.shadowRoot!.querySelector('.actions')).to.equal(null);
     expect(fetchStub.callCount).to.equal(2);
   });
+  it('shows the automatic deadline and credits Preloop after timeout', async () => {
+    const element = await mount(
+      request({
+        timeout_decision: 'approve',
+        timeout_approval_notice:
+          'Will run automatically at 10:05 UTC unless declined.',
+      })
+    );
+    expect(element.shadowRoot!.textContent).to.include(
+      '10:05 UTC unless declined'
+    );
+    element.request = request({
+      status: 'approved',
+      timeout_decision: 'approve',
+      resolved_at: '2026-10-02T10:05:00Z',
+      auto_approved_reason: 'timeout',
+      was_bypassed: false,
+      decided_by_human: false,
+    });
+    await element.updateComplete;
+    expect(element.shadowRoot!.textContent).to.include('Approved at timeout');
+    expect(element.shadowRoot!.textContent).to.include('· Preloop');
+  });
+
   it('never offers expired or resolved actions and preserves bypass attribution', async () => {
     const expired = await mount(
       request({ expires_at: '2020-01-01T00:00:00Z' })

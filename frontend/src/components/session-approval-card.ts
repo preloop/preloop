@@ -248,6 +248,7 @@ export class SessionApprovalCard extends LitElement {
   render() {
     if (!this.request) return nothing;
     const r = normalizeApprovalRequest(this.request, this.now);
+    const approvedAtTimeout = r.auto_approved_reason === 'timeout';
     const enabled =
       this.canDecide &&
       !hasExternalDecision(r) &&
@@ -264,11 +265,13 @@ export class SessionApprovalCard extends LitElement {
     >
       <header>
         <span>${r.tool_name}</span
-        ><sl-badge variant=${approvalStatusVariant(r.status)}
-          >${approvalStatusLabel(r.status)}</sl-badge
+        ><sl-badge
+          variant=${approvedAtTimeout ? 'neutral' : approvalStatusVariant(r.status)}
+          >${approvedAtTimeout ? 'Approved at timeout' : approvalStatusLabel(r.status)}</sl-badge
         >
       </header>
       <p>${r.summary || ''}</p>
+      ${r.status === 'pending' && r.timeout_approval_notice ? html`<p>${r.timeout_approval_notice}</p>` : nothing}
       <div>
         Requested
         ${parseUTCDate(r.requested_at).toLocaleString()}${r.expires_at ? ` · Expires ${parseUTCDate(r.expires_at).toLocaleString()}` : ''}
@@ -330,7 +333,7 @@ export class SessionApprovalCard extends LitElement {
       }
       ${this.voted || (r.status === 'pending' && r.my_decision) ? html`<p role="status">Your vote was recorded. Waiting for the remaining approvers.</p>` : nothing}
       ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
-      ${r.resolved_at ? html`<p>Resolved ${parseUTCDate(r.resolved_at).toLocaleString()} · ${r.was_bypassed ? 'Bypass' : r.decided_by_ai ? 'AI decision' : r.decided_by_human ? 'Human decision' : 'Decision attribution unavailable'}</p>` : nothing}
+      ${r.resolved_at ? html`<p>Resolved ${parseUTCDate(r.resolved_at).toLocaleString()} · ${approvedAtTimeout ? 'Preloop' : r.was_bypassed ? 'Bypass' : r.decided_by_ai ? 'AI decision' : r.decided_by_human ? 'Human decision' : 'Decision attribution unavailable'}</p>` : nothing}
       ${r.approver_comment ? html`<p>${r.approver_comment}</p>` : nothing}
       <a href=${`/console/approval/${encodeURIComponent(r.id)}`}
         >Approval details</a

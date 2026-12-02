@@ -16,6 +16,7 @@ from preloop.models.crud import (
     crud_tool_access_rule,
 )
 from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
+from preloop.models.schemas.approval_request import ApprovalRequestResponse
 from preloop.services.approval_outcome import read_approval_outcome
 from preloop.services.approval_service import ApprovalService
 from preloop.services.approval_window import (
@@ -115,6 +116,11 @@ async def test_timeout_uses_system_actor_and_releases_normal_decision_path(
     assert outcome is not None
     assert outcome.decided_by == "Preloop (approval timeout)"
     assert outcome.auto_approved_reason == "timeout"
+    request.approval_workflow_id = uuid4()
+    response = ApprovalRequestResponse.model_validate(request)
+    assert response.auto_approved_reason == "timeout"
+    assert response.was_bypassed is False
+    assert response.decided_by_human is False
     assert approval_decided_data(request)["actor"] == {
         "kind": "system",
         "id": None,

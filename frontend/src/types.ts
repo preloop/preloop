@@ -2841,7 +2841,7 @@ export interface ApprovalRequest {
   timeout_decision?: 'decline' | 'approve';
   timeout_approval_notice?: string | null;
   auto_approval_bypass_id?: string | null;
-  /** Convenience mirror of `auto_approved_reason !== null`. */
+  /** Whether a bypass granted approval without review. */
   was_bypassed?: boolean;
   /**
    * True only when a person actually made this decision. Every approval
