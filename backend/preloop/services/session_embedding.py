@@ -49,6 +49,7 @@ from preloop.models.crud.session_embedding_setting import (
     SessionEmbeddingConfigError,
     validate_openai_compatible_base_url,
 )
+from preloop.models.db.session import end_read_transaction
 from preloop.models.models.session_embedding_setting import (
     DEGRADED_DAILY_CAP,
     DEGRADED_DIMENSION_MISMATCH,
@@ -441,6 +442,9 @@ def run_account_batch(
             db, account_id=account, reason=DEGRADED_DAILY_CAP, pending=pending
         )
 
+    # Provider preparation can resolve endpoints and prices without keeping
+    # the settings or budget read open.
+    end_read_transaction(db)
     if setting.provider == PROVIDER_OPENAI_COMPATIBLE:
         probe = estimate_external_model_usage_cost(
             setting.model_identifier or "",
@@ -482,6 +486,9 @@ def run_account_batch(
 
     runtime_session_id = str(claimed[0].runtime_session_id)
     texts = [row.content for row in claimed]
+    # The claim has committed, but refreshing the claimed rows opened a read
+    # transaction. Keep the loaded content and return the checkout.
+    end_read_transaction(db)
     started = time.perf_counter()
     try:
         vectors = active_provider.embed(texts)

@@ -247,14 +247,19 @@ async def test_summary_timeout_does_not_reuse_active_worker_session(
 ) -> None:
     """Fallback cannot use the same Session before a timed-out worker finishes."""
     from types import SimpleNamespace
+
+    from sqlalchemy.orm import Session
     from preloop.services import model_credentials
 
     started = threading.Event()
     release = threading.Event()
     fallback_started = threading.Event()
+    db = Session()
+    db.begin()
 
     def credentials(*args: Any, **kwargs: Any) -> dict[str, Any]:
         started.set()
+        assert not db.in_transaction()
         assert release.wait(3)
         return {}
 
@@ -269,7 +274,7 @@ async def test_summary_timeout_does_not_reuse_active_worker_session(
     )
     task = asyncio.create_task(
         model_credentials.call_with_default_model_fallback(
-            db=object(),
+            db=db,
             account_id="local-worker-timeout",
             primary_model=SimpleNamespace(
                 id="primary", model_identifier="local", provider_name="local"
@@ -288,7 +293,10 @@ async def test_summary_timeout_does_not_reuse_active_worker_session(
         assert not task.done()
     finally:
         release.set()
-        timeout_result = await asyncio.wait_for(task, timeout=3)
+        try:
+            timeout_result = await asyncio.wait_for(task, timeout=3)
+        finally:
+            db.close()
         assert timeout_result is None
         assert fallback_started.is_set()
 

@@ -19,12 +19,18 @@ from sqlalchemy import (
     literal_column,
     or_,
     tuple_,
+    text,
     update,
 )
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
-from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
+from preloop.models.gateway_usage import (
+    AGENT_GATEWAY_INDEX_PREDICATE,
+    AGENT_GATEWAY_PREDICATE,
+    GATEWAY_USAGE_PURPOSES,
+)
 from .api_usage import CRUDApiUsage, cache_split_columns, cache_split_from_row
 from .base import CRUDBase
 
@@ -1419,10 +1425,19 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 .offset(offset)
                 .all()
             ]
+        if sort == "last_activity" and page_ids is None and principals is not None:
+            page_ids = self._rank_principal_page(
+                db,
+                session_query=session_query,
+                link_filters=link_filters,
+                limit=limit,
+                offset=offset,
+            )
         ranking_filters = link_filters
         bounded_ranking = False
         if (
             sort == "last_activity"
+            and page_ids is None
             and not use_model_page
             and total <= _RANKING_SMALL_SESSION_LIMIT
         ):
@@ -1550,6 +1565,58 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         if not use_model_page and total is not None:
             has_more = offset + len(items) < total
         return {"total": total, "has_more": has_more, "items": items}
+
+    def _rank_principal_page(
+        self,
+        db: Session,
+        *,
+        session_query: Any,
+        link_filters: Dict[str, Any],
+        limit: int,
+        offset: int,
+    ) -> list[Any]:
+        """Rank filtered sessions using their newest direct and legacy request."""
+        usage = db.query(ApiUsage.timestamp).filter(
+            ApiUsage.account_id == link_filters["account_id"],
+            # Keep the published partial-index predicate explicit for PostgreSQL.
+            text(AGENT_GATEWAY_INDEX_PREDICATE),
+            text(AGENT_GATEWAY_PREDICATE),
+        )
+        if link_filters["start_date"] is not None:
+            usage = usage.filter(ApiUsage.timestamp >= link_filters["start_date"])
+        if link_filters["end_date"] is not None:
+            usage = usage.filter(ApiUsage.timestamp < link_filters["end_date"])
+        if link_filters["ai_model_id"] is not None:
+            usage = usage.filter(ApiUsage.ai_model_id == link_filters["ai_model_id"])
+
+        latest = usage.correlate(self.model).order_by(ApiUsage.timestamp.desc())
+        direct = latest.filter(ApiUsage.runtime_session_id == self.model.id).limit(1)
+        # Match only canonical UUID text, as the legacy string join did.
+        # CASE protects non-flow and historical non-UUID session source ids.
+        source = self.model.session_source_id
+        flow_execution_id = case(
+            (
+                and_(
+                    self.model.session_source_type == "flow_execution",
+                    source.op("~")(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"),
+                ),
+                cast(source, UUID),
+            )
+        )
+        legacy = latest.filter(ApiUsage.flow_execution_id == flow_execution_id).limit(1)
+        rank = func.coalesce(
+            func.greatest(direct.scalar_subquery(), legacy.scalar_subquery()),
+            self.model.last_activity_at,
+            self.model.started_at,
+        )
+        return [
+            row.id
+            for row in session_query.with_entities(self.model.id)
+            .order_by(rank.desc(), self.model.id.desc())
+            .limit(limit)
+            .offset(offset)
+            .all()
+        ]
 
     def _rank_page_from_all_usage(
         self,

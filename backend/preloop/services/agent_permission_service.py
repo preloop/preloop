@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 
 from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER
 from preloop.models import models
-from preloop.models.db.session import get_async_db_session
+from preloop.models.db.session import end_read_transaction, get_async_db_session
 from preloop.schemas.subject_governance import (
     NATIVE_TOOL_APPROVALS_ENFORCE,
     NATIVE_TOOL_APPROVALS_OFF,
@@ -815,6 +815,7 @@ async def request_agent_permission(
         if matched_require is not None and flow_execution_id is not None:
             # A run resumed after approval spends that approval once, for
             # exactly the command that was approved.
+            await db.run_sync(end_read_transaction)
             granted = await run_db_off_loop(
                 lambda: native_flow_park.consume_grant(
                     execution_id=flow_execution_id,
@@ -896,6 +897,7 @@ async def request_agent_permission(
                 matched_require is not None or not (approvals_off or flow_policy_label)
             ):
                 workflow_id = workflow.id
+                await db.run_sync(end_read_transaction)
                 delivery_warning = await run_db_off_loop(
                     lambda: native_delivery_warning(
                         account_id, workflow_id, managed_agent_id
@@ -905,6 +907,7 @@ async def request_agent_permission(
                     approval_tool_args[NATIVE_DELIVERY_WARNING] = delivery_warning
             if flow_execution_id is not None:
                 workflow_for_window = workflow
+                await db.run_sync(end_read_transaction)
                 window = await run_db_off_loop(
                     lambda: native_flow_park.resolve_window(
                         flow_execution_id, workflow_for_window

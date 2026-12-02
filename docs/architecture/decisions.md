@@ -44,3 +44,23 @@ errors, carry the diagnostics-only `Preloop-Server-Version` software release
 header. The header wraps the complete FastAPI middleware stack so early
 rejections and unhandled errors retain it. CLI and console REST URL builders
 share a prefix within each client; they do not negotiate versions by header.
+
+
+### Native permission-check database capacity
+
+API processes reserve two synchronous and two asynchronous connections for native
+permission checks, including credential classification, policy evaluation and
+short approval polls. The reserve comes out of each general pool's configured
+base size and has zero overflow. General request capacity remains available
+to API listings, reporting and background work through the usual pools.
+
+`DATABASE_PERMISSION_SYNC_POOL_SIZE` and `DATABASE_PERMISSION_ASYNC_POOL_SIZE`
+configure the respective reserves. Keep the configured `DATABASE_POOL_SIZE`
+larger than each reserve to preserve the existing connection budget and at
+least one general connection per driver. `DATABASE_PERMISSION_POOL_TIMEOUT`
+defaults to three seconds for a reserved checkout.
+
+The pool-full event increments `preloop.db.pool.saturation` by engine and logs
+`DB pool reached capacity`. The API separately increments
+`preloop.permission_check.errors` by HTTP status and logs
+`Permission check server error` for HTTP 5xx responses.

@@ -619,6 +619,10 @@ database:
   #   request steady  = size * 2 + 1
   #   request ceiling = (size + maxOverflow) * 2 + 1
   #   API/gateway add = 2 steady / 5 ceiling for credential checks
+  # The API reserves 2 connections from each base request pool for native
+  # permission checks (6 general + 2 reserved per driver with size: 8).
+  # Reserved pools do not overflow. Budget separately if a configured reserve
+  # leaves fewer than one general slot per driver.
   #
   # Budget (api=2, gateway min 2 / max 5, flow-execution=3, other workers=5):
   #   api               2 x (8+12): steady  38, ceiling  92

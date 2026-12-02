@@ -16,6 +16,7 @@ from typing import Any
 from greenlet import getcurrent
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
+from sqlalchemy.pool import QueuePool
 
 logger = logging.getLogger(__name__)
 MAX_TRACKED_HOLDS = 128
@@ -271,3 +272,33 @@ def collect_pool_holds(engine: Engine) -> dict[str, Any] | None:
     """Read already-installed tracking without creating engines or connections."""
     tracker = getattr(engine, _ATTRIBUTE, None)
     return tracker.snapshot() if isinstance(tracker, PoolHoldDiagnostics) else None
+
+
+def install_pool_saturation_metric(engine: Engine, name: str) -> None:
+    """Count checkouts at capacity and rate-limit the matching warning."""
+    if not isinstance(engine.pool, QueuePool):
+        return
+
+    from opentelemetry import metrics
+
+    counter = metrics.get_meter("preloop.db_pool").create_counter(
+        "preloop.db.pool.saturation",
+        description="Successful checkouts that bring a database pool to capacity",
+    )
+    last_warning = float("-inf")
+    lock = threading.Lock()
+
+    @event.listens_for(engine, "checkout")
+    def record_saturation(_connection: Any, _record: Any, _proxy: Any) -> None:
+        nonlocal last_warning
+        pool = engine.pool
+        ceiling = pool.size() + pool._max_overflow
+        if pool._max_overflow < 0 or pool.size() == 0 or pool.checkedout() < ceiling:
+            return
+        counter.add(1, {"preloop.db.engine": name})
+        now = monotonic()
+        with lock:
+            if now - last_warning < 30:
+                return
+            last_warning = now
+        logger.warning("DB pool reached capacity: engine=%s capacity=%d", name, ceiling)

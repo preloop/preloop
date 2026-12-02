@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models.crud.ai_model import ai_model as crud_ai_model
+from preloop.models.db.session import end_read_transaction, permission_check_db_scope
 from preloop.models.models.ai_model import AIModel
 from preloop.schemas.openrouter import validate_provider_preferences
 from preloop.services.aux_model_retry import call_with_aux_retry
@@ -616,9 +617,8 @@ async def call_with_default_model_fallback(
         attempt_timeout: Optional per-attempt timeout in seconds. Each attempt gets its
                 own budget, so a slow primary still leaves room for the fallback. Callers
                 that wrap this in an overall deadline should pass roughly half of it.
-                Cancellation waits for the worker to finish using the shared
-                Session, so wall time can exceed this budget. Provider calls
-                must configure their own I/O timeout.
+                Cancellation drains the worker, so provider calls must also
+                configure their own I/O timeout.
 
     Returns:
         The result of the caller, or None if both primary and fallback fail.
@@ -629,15 +629,19 @@ async def call_with_default_model_fallback(
         # network I/O and must never run on the event loop. Retry transient
         # provider 429s here so a blip does not burn the one-shot fallback.
         return call_with_aux_retry(
-            lambda: caller(model, resolve_model_call_credentials(model, db=db)),
+            lambda: caller(model, resolve_model_call_credentials(model)),
             operation_name=operation_name,
             provider=getattr(model, "provider_name", None),
         )
 
     async def _attempt(model: AIModel) -> Any:
-        # Credential resolution and the caller share db. A timeout may not
-        # start fallback or close that Session before the worker relinquishes it.
-        coro = run_db_off_loop(lambda: _resolve_and_call(model))
+        # Both call sites use the session for reads. The provider worker uses
+        # loaded model columns and the secret backend after checkin.
+        await run_db_off_loop(lambda: end_read_transaction(db))
+        with permission_check_db_scope(enabled=False):
+            coro = asyncio.create_task(
+                run_db_off_loop(lambda: _resolve_and_call(model))
+            )
         if attempt_timeout is None:
             return await coro
         return await asyncio.wait_for(coro, timeout=attempt_timeout)

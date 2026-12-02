@@ -34,6 +34,12 @@ class RuntimeSessionActivity(Base):
     __tablename__ = "runtime_session_activity"
     __table_args__ = (
         Index(
+            "ix_rsa_account_session_ts",
+            "account_id",
+            "runtime_session_id",
+            text("timestamp DESC"),
+        ),
+        Index(
             "ix_rsa_session_opening_prompt",
             "account_id",
             "runtime_session_id",

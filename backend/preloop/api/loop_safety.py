@@ -23,10 +23,24 @@ from __future__ import annotations
 import asyncio
 from typing import Callable, TypeVar
 
-from anyio import CancelScope
+from anyio import CancelScope, CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from fastapi.concurrency import run_in_threadpool
 
+from preloop.models.db.session import in_permission_check_db_scope
+
 T = TypeVar("T")
+_permission_workers: RunVar[CapacityLimiter] = RunVar("permission_check_workers")
+
+
+def _permission_worker_limiter() -> CapacityLimiter:
+    """Keep general-pool waiters from using all worker slots for decisions."""
+    limiter = _permission_workers.get(None)
+    if limiter is None:
+        limiter = CapacityLimiter(8)
+        _permission_workers.set(limiter)
+    return limiter
+
 
 __all__ = ["run_db_off_loop"]
 
@@ -50,7 +64,12 @@ async def run_db_off_loop(operation: Callable[[], T]) -> T:
     # Shield the worker future from raw asyncio cancellation as well as AnyIO
     # cancellation scopes. Dependency cleanup may rollback/close the same
     # request Session as soon as this coroutine exits.
-    worker = asyncio.create_task(run_in_threadpool(operation))
+    work = (
+        to_thread.run_sync(operation, limiter=_permission_worker_limiter())
+        if in_permission_check_db_scope()
+        else run_in_threadpool(operation)
+    )
+    worker = asyncio.create_task(work)
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:

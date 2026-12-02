@@ -126,6 +126,17 @@ def test_agent_filter_accepts_id_or_name_and_includes_per_run_sessions(
     expected = {str(base.id), str(per_run.id)}
 
     assert _ids(client.get(f"/api/v1/runtime-sessions?agent={worker.id}")) == expected
+    assert (
+        _ids(client.get(f"/api/v1/runtime-sessions?agent_id={worker.id}")) == expected
+    )
+    assert (
+        _ids(
+            client.get(
+                f"/api/v1/runtime-sessions?agent={other.id}&agent_id={worker.id}"
+            )
+        )
+        == expected
+    )
     assert _ids(client.get("/api/v1/runtime-sessions?agent=worker%20one")) == expected
 
 

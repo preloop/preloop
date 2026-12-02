@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import create_access_token
 from preloop.api.auth.permissions import has_permission
+from preloop.models.db.session import end_read_transaction
 from preloop.models import models
 from preloop.services.chat_providers import external_command, conversation_scope
 from preloop.utils.encryption import decrypt_value
@@ -313,6 +314,7 @@ class ChatBroker:
             auth_generation=user.auth_generation,
             auth_context=auth_context,
         )
+        end_read_transaction(self.db)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=self.app),
             base_url="http://preloop.internal",

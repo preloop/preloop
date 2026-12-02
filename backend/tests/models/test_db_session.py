@@ -2,6 +2,7 @@
 
 import os
 import time
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,7 +13,7 @@ import preloop.models.db.session as session_module
 
 
 EXPECTED_POOL_KWARGS = {
-    "pool_size": 10,
+    "pool_size": 8,  # Two of the ten steady connections serve permission checks.
     "max_overflow": 20,
     "pool_pre_ping": True,
     "pool_recycle": 1800,
@@ -24,11 +25,20 @@ EXPECTED_POOL_KWARGS = {
 
 
 @pytest.fixture(autouse=True)  # Apply mock engine automatically to relevant tests
-def mock_engine_dependencies(monkeypatch):
+def mock_engine_dependencies(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Mock dependencies used by session_module.get_engine."""
     # Reset global engine cache before each test
-    session_module._engine = None
-    session_module._session_factory = None
+    monkeypatch.setattr(session_module, "_engine", None)
+    monkeypatch.setattr(session_module, "_session_factory", None)
+    monkeypatch.setenv("PRELOOP_SERVICE_ROLE", "api")
+    monkeypatch.setenv("DATABASE_PERMISSION_SYNC_POOL_SIZE", "2")
+    for name in (
+        "DATABASE_POOL_SIZE",
+        "DATABASE_MAX_OVERFLOW",
+        "DATABASE_POOL_RECYCLE",
+        "DATABASE_POOL_TIMEOUT",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
     mock_create = MagicMock()
     mock_engine_instance = MagicMock()
@@ -194,7 +204,7 @@ def test_get_engine_uses_database_pool_env(mock_engine_dependencies):
 
     mock_engine_dependencies["create_engine"].assert_called_once_with(
         env_url,
-        pool_size=3,
+        pool_size=1,
         max_overflow=4,
         pool_pre_ping=True,
         pool_recycle=300,

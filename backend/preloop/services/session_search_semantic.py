@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models.crud import crud_api_usage, crud_session_embedding_setting
+from preloop.models.db.session import end_read_transaction
 from preloop.models.models.session_embedding_setting import (
     DEGRADED_DAILY_CAP,
     DEGRADED_MISCONFIGURED,
@@ -277,6 +278,7 @@ def embed_query(
         # not get to spend past a ceiling the corpus writer stopped at.
         return QueryEmbeddingOutcome(reason=DEGRADED_SEMANTIC_DAILY_CAP)
 
+    end_read_transaction(db)
     try:
         active_provider = provider or build_provider(setting)
     except EmbeddingProviderError as exc:

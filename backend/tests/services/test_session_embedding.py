@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import List, Sequence
 
 import pytest
+from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
@@ -165,6 +166,30 @@ def _opt_in(db_session, account_id, **overrides):
     )
     db_session.commit()
     return setting
+
+
+def test_batch_returns_its_checkout_before_provider_call(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claim refreshes finish before the worker calls its provider."""
+    account_id = str(test_user.account_id)
+    session = _session(db_session, account_id)
+    _chunks(db_session, account_id=account_id, session=session)
+    _opt_in(db_session, account_id)
+    provider = FakeProvider()
+    embed = provider.embed
+    checkouts: list[bool] = []
+
+    def observe(texts: Sequence[str]) -> list[list[float]]:
+        checkouts.append(db_session.in_transaction())
+        return embed(texts)
+
+    monkeypatch.setattr(provider, "embed", observe)
+    assert (
+        run_account_batch(db_session, account_id=account_id, provider=provider).status
+        == STATUS_OK
+    )
+    assert checkouts == [False]
 
 
 def test_an_account_with_the_setting_off_has_zero_vectors(db_session, test_user):
