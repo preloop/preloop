@@ -50,6 +50,7 @@ import {
   personHref,
   type DevicePerson,
   type DiscoveryDevice,
+  type DiscoveryDeviceList,
 } from '../../../discovery-devices-api';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { tableScrollStyles } from '../../../styles/table-scroll';
@@ -133,7 +134,7 @@ export interface ComplianceDeps {
   ) => Promise<{ items: InstalledExtension[]; next_cursor: string | null }>;
   agents: () => Promise<AgentInventory>;
   /** Every reporting device with its name and people. */
-  directory: () => Promise<DiscoveryDevice[]>;
+  directory: () => Promise<DiscoveryDeviceList>;
   counts: () => Promise<ExtensionStateCounts>;
   decisions: () => Promise<DecisionRow[]>;
   enforcement: () => Promise<DeliverySummary | null>;
@@ -169,7 +170,7 @@ export const defaultDeps: ComplianceDeps = {
     };
   },
   agents: getAgentInventory,
-  directory: async () => (await getDiscoveryDevices()).items,
+  directory: () => getDiscoveryDevices(),
   counts: getExtensionStateCounts,
   decisions: async () => {
     const [extensions, agents] = await Promise.all([
@@ -244,6 +245,8 @@ export class ComplianceView extends LitElement {
   @state() private filters: ItemFilters = {};
   @state() private sort: ItemSort = 'devices';
   @state() private directory = indexDirectory([]);
+  /** The server capped the device list, so some names are missing. */
+  @state() private directoryTruncated = false;
   /** Agents on any row loaded so far, so filtering keeps the other options. */
   private seenAgents = new Set<string>();
   /** Cells whose "N more" list is open, keyed `${item}:${devices|people}`. */
@@ -535,12 +538,13 @@ export class ComplianceView extends LitElement {
             team
               ? this.deps.fleetSummary().catch(() => null)
               : Promise.resolve(null),
-            this.deps.directory().catch(() => {
+            this.deps.directory().catch((): DiscoveryDeviceList => {
               failed.push('directory');
-              return [];
+              return { items: [], versions_visible: false };
             }),
           ]);
-        this.directory = indexDirectory(directory);
+        this.directory = indexDirectory(directory.items);
+        this.directoryTruncated = !!directory.truncated;
         this.counts = counts;
         this.agents = agents;
         this.decisions = decisions;
@@ -1349,7 +1353,15 @@ export class ComplianceView extends LitElement {
               >Device and person names could not be loaded, so devices show by
               their short id. Retry to load the names.</sl-alert
             >`
-          : nothing
+          : this.directoryTruncated
+            ? html`<sl-alert
+                variant="warning"
+                open
+                data-testid="directory-truncated"
+                >This account has more devices than the console loads names for;
+                older devices show by their short id.</sl-alert
+              >`
+            : nothing
       }
       ${
         this.failed.includes('list')

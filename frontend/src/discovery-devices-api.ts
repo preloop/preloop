@@ -86,6 +86,9 @@ export class NotFoundError extends Error {
   }
 }
 
+/** Fingerprints per request; 40 ids keep the URL near 3 KB. */
+export const FINGERPRINT_BATCH = 40;
+
 export function getDiscoveryDevices(
   options: {
     personId?: string;
@@ -94,7 +97,23 @@ export function getDiscoveryDevices(
     signal?: AbortSignal;
   } = {}
 ): Promise<DiscoveryDeviceList> {
-  if (options.fingerprints && options.fingerprints.length === 0)
+  const wanted = options.fingerprints;
+  if (wanted && wanted.length > FINGERPRINT_BATCH) {
+    // Keep each request line well under proxy limits (~77 bytes per id).
+    const batches: string[][] = [];
+    for (let i = 0; i < wanted.length; i += FINGERPRINT_BATCH)
+      batches.push(wanted.slice(i, i + FINGERPRINT_BATCH));
+    return Promise.all(
+      batches.map((fingerprints) =>
+        getDiscoveryDevices({ ...options, fingerprints })
+      )
+    ).then((lists) => ({
+      items: lists.flatMap((l) => l.items),
+      versions_visible: lists.every((l) => l.versions_visible),
+      truncated: lists.some((l) => l.truncated),
+    }));
+  }
+  if (wanted && wanted.length === 0)
     return Promise.resolve({ items: [], versions_visible: false });
   const params = new URLSearchParams();
   if (options.personId) params.set('person_id', options.personId);

@@ -400,7 +400,7 @@ describe('Compliance view', () => {
           counts: { needs_decision: 1, approved: 1, not_allowed: 0 },
           versions_visible: true,
         }) as never,
-      directory: async () => DIRECTORY,
+      directory: async () => ({ items: DIRECTORY, versions_visible: true }),
       counts: async () => ({
         approved: 10,
         unapproved: 1,
@@ -770,6 +770,23 @@ describe('Compliance view', () => {
     expect(await blobs[0].text()).to.contain(
       '# Partial: 2 rows; a page failed'
     );
+  });
+
+  it('says when the device list was capped', async () => {
+    // protects=accounts with more devices than the list carries;
+    // fails_when=names silently fall back to short ids; no_claim=the cap.
+    const el = await render(
+      deps({
+        directory: async () => ({
+          items: DIRECTORY,
+          versions_visible: true,
+          truncated: true,
+        }),
+      })
+    );
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="directory-truncated"]')
+    ).to.not.equal(null);
   });
 
   it('shows runner-only devices unlinked and says when names failed to load', async () => {

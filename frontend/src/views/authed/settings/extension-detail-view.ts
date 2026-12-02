@@ -113,6 +113,8 @@ interface Params {
 interface Loaded {
   row: ExtensionAggregate | null;
   devices: InstalledExtension[] | null;
+  /** The device list stopped at the page cap. */
+  devicesPartial: boolean;
   directory: Map<string, DiscoveryDevice>;
   people: Map<string, DevicePerson>;
   others: ExtensionAggregate[];
@@ -306,6 +308,7 @@ export class ExtensionDetailView extends LitElement {
     this.data = {
       row,
       devices: deviceRows,
+      devicesPartial: !!settled(devices)?.next_cursor,
       directory: index.devices,
       people: index.people,
       others: (settled(siblings)?.items ?? []).filter(
@@ -595,6 +598,13 @@ export class ExtensionDetailView extends LitElement {
                 </table>
               </div>`
             : html`<p class="card-empty">No device reports it now.</p>`
+      }
+      ${
+        data.devicesPartial && rows
+          ? html`<p class="meta" data-testid="rows-partial">
+              Showing the first ${rows.length} devices; more exist.
+            </p>`
+          : nothing
       }
       <h3 class="card-title">People</h3>
       ${

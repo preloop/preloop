@@ -35,6 +35,7 @@ import {
 } from '../../../discovery-devices-api';
 import {
   extensionAccess,
+  allPages,
   getExtensions,
   type ExtensionAggregate,
 } from '../../../extension-inventory-api';
@@ -98,10 +99,14 @@ export async function loadPersonCompliance(
   const access = await extensionAccess().catch(() => ({ view: false }));
   if (!access.view) return null;
   const optional = (state: 'content_changed' | 'content_unverified') =>
-    getExtensions({ person_id: userId, state }).catch(() => ({ items: [] }));
+    allPages((cursor) =>
+      getExtensions({ person_id: userId, state, cursor })
+    ).catch(() => ({ items: [] }));
   const [devices, unknown, changed, unverified] = await Promise.all([
     getDiscoveryDevices({ personId: userId }),
-    getExtensions({ person_id: userId, state: 'unknown' }),
+    allPages((cursor) =>
+      getExtensions({ person_id: userId, state: 'unknown', cursor })
+    ),
     optional('content_changed'),
     optional('content_unverified'),
   ]);

@@ -84,6 +84,8 @@ export class ComplianceDeviceView extends LitElement {
     'loading';
   @state() private device: DiscoveryDevice | null = null;
   @state() private extensions: InstalledExtension[] | null = null;
+  /** The extension list stopped at the page cap. */
+  @state() private extensionsPartial = false;
   @state() private canManage = false;
   @state() private fleetView = false;
   @state() private editingLabel = false;
@@ -149,6 +151,8 @@ export class ComplianceDeviceView extends LitElement {
       return;
     }
     this.device = device.value;
+    this.extensionsPartial =
+      extensions.status === 'fulfilled' && !!extensions.value.next_cursor;
     this.extensions =
       extensions.status === 'fulfilled'
         ? sortDeviceExtensions(
@@ -393,6 +397,13 @@ export class ComplianceDeviceView extends LitElement {
                 </table>
               </div>`
             : html`<p class="card-empty">No extensions reported.</p>`
+      }
+      ${
+        this.extensionsPartial && rows
+          ? html`<p class="meta" data-testid="rows-partial">
+              Showing the first ${rows.length} extensions; more exist.
+            </p>`
+          : nothing
       }
     </sl-card>`;
   }
