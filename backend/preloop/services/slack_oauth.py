@@ -53,6 +53,47 @@ async def exchange_slack(fields: dict[str, str]) -> dict[str, Any]:
         ) from exc
 
 
+# auth.test errors that mean the token's installation is gone for good. An
+# expired rotating token is not listed: its refresh token may still be valid.
+SLACK_REVOKED_ERRORS = frozenset({"invalid_auth", "account_inactive", "token_revoked"})
+
+
+async def slack_token_revoked(bot_token: str) -> bool:
+    """Ask Slack whether a stored bot token still belongs to a live installation.
+
+    Args:
+        bot_token: The bot token a connection holds.
+
+    Returns:
+        True when Slack definitively refuses the token as revoked or
+        uninstalled, False when Slack accepts it.
+
+    Raises:
+        ChatProviderError: Slack could not be reached or gave any other answer.
+            Callers treat that as "still installed".
+    """
+    try:
+        async with asyncio.timeout(12), httpx.AsyncClient(trust_env=False) as client:
+            response = await client.post(
+                "https://slack.com/api/auth.test",
+                headers={"Authorization": f"Bearer {bot_token}"},
+                timeout=10,
+                follow_redirects=False,
+            )
+            if response.status_code != 200 or len(response.content) > 65536:
+                raise ChatProviderError("Slack token check failed")
+            data = response.json()
+    except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+        raise ChatProviderError("Slack token check failed") from exc
+    if not isinstance(data, dict):
+        raise ChatProviderError("Slack token check failed")
+    if data.get("ok") is True:
+        return False
+    if data.get("error") in SLACK_REVOKED_ERRORS:
+        return True
+    raise ChatProviderError("Slack token check failed")
+
+
 async def refresh_slack_connection(
     db: Session, connection: models.ChatConnection, listener_token: str
 ) -> bool:

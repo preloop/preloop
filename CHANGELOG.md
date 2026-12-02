@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Centrally managed Slack app: uninstalling the app from a workspace now
+  disables the Preloop connection that owned it. A later installation in that
+  workspace for another account receives the workspace's events, and the old
+  account receives none. A connection whose uninstall notice was missed is
+  retired once Slack confirms its token is revoked. The managed manifest
+  subscribes to `app_uninstalled` and `tokens_revoked`.
+
 ## [1.1.0-rc.8] - 2026-12-02
 
 ### Fixed
