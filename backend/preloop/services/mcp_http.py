@@ -15,6 +15,7 @@ from mcp.server.auth.provider import AccessToken
 from sqlalchemy.orm import Session
 from starlette.authentication import AuthCredentials, AuthenticationBackend
 from starlette.requests import HTTPConnection
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
 from preloop.api.auth.jwt import get_user_from_token_if_valid
@@ -28,6 +29,8 @@ from preloop.services.dynamic_mcp_server import (
 from preloop.models.db.session import get_db_session as get_db
 
 logger = logging.getLogger(__name__)
+
+MCP_ORIGINAL_PATH_KEY = "preloop.mcp_original_path"
 
 # Global server instance
 _mcp_server_instance: Optional[DynamicMCPServer] = None
@@ -49,12 +52,13 @@ class MCPPathRewriteMiddleware:
     timing (before the middleware stack is built).
     """
 
-    def __init__(self, app):
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
-    async def __call__(self, scope, receive, send):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope.get("path") == "/mcp":
             scope = dict(scope)
+            scope[MCP_ORIGINAL_PATH_KEY] = scope["path"]
             scope["path"] = "/mcp/v1"
             scope["raw_path"] = b"/mcp/v1"
         await self.app(scope, receive, send)
