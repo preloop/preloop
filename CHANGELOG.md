@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeline and on the organization settings page.
 - Claude organization managed settings can deliver the Preloop MCP server with
   per-member OAuth, with or without model routing.
-  
+
 ### Added
 
 - Settings > Compliance: admins decide which agent types are approved, and
