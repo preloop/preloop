@@ -1,66 +1,88 @@
 # Compliance
 
-**Settings > Compliance** puts the policies your agents follow, what is out of
-policy, and who decided what on one page. People allowed to change a policy
-change it here; everyone else sees the same page without controls.
+**Settings > Compliance** answers three questions on one page: what runs on
+your organisation's devices, what you approved, and who decided. People
+allowed to decide see controls; everyone else sees the same page without them.
 
-Rows describe what software on each machine reported. They are not attested,
-and an empty table means nothing is out of policy on the devices that
-reported, not that every device is in policy.
+Everything on the page is what the Preloop CLI on each device reported. It is
+not attested, and an empty tab means nothing in that state was reported, not
+that every device is in policy.
 
 ## What the page shows
 
-- **Set up compliance.** Shown only when every setting below was read and none
-  is configured. It lists each default with a checkbox; nothing is saved until
-  **Apply** is pressed. With the device fleet the defaults are Warn on
-  unapproved extensions and onboarding required within 7 days; without it,
-  Block extensions marked Unapproved. Budget limits and tool rules are not
-  defaulted.
+- **Summary.** Counts for **Needs a decision**, **Not allowed, still in use**
+  and **Approved** (each switches the table below to that tab), agents found
+  but not onboarded, and whether extension blocking (Claude Code) is on.
+- **Extensions and agents in use.** One row per item, never one row per
+  device:
+  - each extension, once per agent it is installed for, with the number of
+    devices and people reporting it, the versions seen and when it was first
+    seen;
+  - each agent type (Claude Code, Codex CLI, Cursor, ...), with its devices,
+    the versions in use and how many are not onboarded.
+
+  Three tabs split the rows:
+
+  | Tab | Extensions | Agent types |
+  |---|---|---|
+  | Needs a decision | nobody decided, or the content changed since it was approved, or could not be checked | nobody decided, or a version rule exists and the device did not report a version |
+  | Not allowed, still in use | marked not allowed and still reported | marked not allowed, or a device runs a version older than the minimum or a blocked version |
+  | Approved | approved | approved, every reported version allowed |
+
+  Search by name, filter by kind (agent types, plugins, skills, MCP servers,
+  commands, hooks) and by agent, and sort by devices, people, name or first
+  seen. The table draws 25 rows at a time; **Show more** adds rows and reads
+  the next page from the server when the loaded rows run out. Open a row to
+  see the devices it is on: version, status, scope and last report, plus for
+  an agent not yet onboarded the copyable onboard command and **Ignore**.
+  Select rows (or **Select all shown**) to approve them or mark them not
+  allowed in one step, behind a confirmation. **Export CSV** writes the rows
+  of the current tab with an `# Compliance inventory as of` line.
+- **Agent types.** The policy for each agent type: **Undecided**,
+  **Approved** or **Not allowed**. An approved type can carry a **minimum
+  version** (anything older is not allowed) and **blocked versions** (exact
+  versions or a series such as `2.1.*`). A device that does not report a
+  version needs a decision; it is never marked not allowed for missing data.
+  Agent types nobody decided on stay under Needs a decision, so upgrading
+  disallows nothing. These decisions are recorded and shown; Preloop does not
+  stop an agent marked not allowed from running.
 - **Policy settings.** One row per check the Overview Compliance card
   evaluates, each with its current setting and, for permitted roles, a
-  control. Each row saves through the API its own page uses:
+  control:
   - *Unapproved extensions*: **Record** (listed only), **Warn** (the device
     fleet `unapproved_extension` rule opens a finding and notifies) or
     **Block** (`deny_unapproved_at_runtime`: the Preloop approval hook denies
-    calls to it). Other Extensions tab restrictions are kept. When the fleet
-    rule cannot be read the mode shows as unknown. Needs `manage_agents`;
-    Warn also needs `manage_device_fleet`.
+    calls to it). Needs `manage_agents`; Warn also needs
+    `manage_device_fleet`.
   - *Discovered agents must be onboarded*: the fleet `discovered_not_onboarded`
     rule, with its days and what happens if not (`manage_device_fleet`).
   - *Runner policy*: the account requirement, optional, required or forbidden
-    (`manage_policies`), with a link to role and team overrides.
+    (`manage_policies`).
   - *Budget limits*: a summary and the budget dialog (`manage_budgets`).
   - *Redaction* and *Policy blocks*: a summary and a link to the Policies page.
-- **Summary.** Devices reporting, stale and never reported; agents onboarded
-  and discovered but not onboarded; extensions approved, unapproved and not
-  decided; open findings by reason.
-- **Out of policy now.** One row per device and the people associated with it
-  (or *Unassigned*), with the agents, extensions and reasons involved, when
-  the oldest condition was first observed, the device's last report, and an
-  **Open** link to the finding on the [Device fleet](device-fleet.md) page.
-  Rows are sorted oldest first and filter by person, device, agent and reason.
-  Each extension carries inline **Approve**, **Mark unapproved** or **Approve
-  this content** (pins the reported hash), behind a confirmation. A version
-  outside its constraint offers **Mark unapproved**; editing the constraint
-  stays on the Extensions tab.
-- **Discovered agents.** Agents found on a device and not onboarded, with a
-  copyable onboard command and **Ignore** (audited, `manage_agents`). Without
-  the device fleet this list also holds the extensions marked Unapproved that
-  devices still report. A capped list says so and links to the full page.
-- **Recent decisions.** Each approve, unapprove, bulk decision, pin and unpin,
-  with who made it, the state it replaced and when. History starts when this
-  page shipped; earlier decisions show only their current state on the
-  Extensions dialog.
-- **Export CSV.** The current register, with an `# Compliance register as of`
-  line that records when it was taken.
+
+  When no setting is configured, a **Set up compliance** block above them
+  lists the defaults; nothing is saved until **Apply** is pressed.
+- **Decision history.** The 50 most recent decisions on extensions and agent
+  types: who, what, the state it replaced and any version rules. **Export
+  CSV** writes them. Every decision is also in the audit log
+  (`extension_approval` and `agent_approval`).
+
+### Versions of agents
+
+Agent versions come from two places: the discovery report, when it carries
+one, and a runner's harness inventory. Runner-reported versions are shown to
+account admins only. The discovery report the CLI sends today does not
+include the agent version, so on devices without a runner the version reads
+"Not reported", and an agent type with version rules needs a decision there.
 
 ## Editions
 
-The summary of extensions and the decision history are part of every edition.
-People, devices and open findings, Warn mode, required onboarding and runner
-policy come from the device fleet and runner policy, which are part of Preloop
-Cloud Team and Preloop Enterprise; without them, the page names what those
-editions add in one line.
+The inventory, the tabs, agent-type policy and the decision history are part
+of every edition. The count of devices reporting, Warn mode, required
+onboarding and runner policy come from the device fleet and runner policy,
+which are part of Preloop Cloud Team and Preloop Enterprise. The per-device
+view of open findings stays on the [Device fleet](device-fleet.md) page.
 
 ## API
 
@@ -68,3 +90,6 @@ editions add in one line.
 |---|---|---|
 | `GET /api/v1/agents/discovery-extensions/state-counts` | `view_agents` | Present extension identities by account decision |
 | `GET /api/v1/agents/extension-decisions?limit=` | `view_agents` | Recent decisions, newest first (at most 500) |
+| `GET /api/v1/agents/agent-inventory` | `view_agents` | Agent types seen or decided, each evaluated: verdict, versions, devices |
+| `PUT /api/v1/agents/agent-approvals/{agent_kind}` | `manage_agents` | Sets `approval_state`, `min_version`, `blocked_versions`, `note`; audited |
+| `GET /api/v1/agents/agent-decisions?limit=` | `view_agents` | Recent agent-type decisions, newest first (at most 500) |

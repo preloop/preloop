@@ -1,0 +1,126 @@
+"""Account-wide decisions about agent types and versions.
+
+Mirrors extension approvals: viewing needs ``view_agents``, deciding needs
+``manage_agents``, every change appends a decision event and an audit row.
+Decisions are recorded and shown; nothing here blocks an agent from running.
+"""
+
+import logging
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Path, Query
+from sqlalchemy.orm import Session
+
+from preloop.api.auth.jwt import get_current_active_user
+from preloop.api.common import get_account_for_user
+from preloop.models import models
+from preloop.models.crud import crud_agent_approval
+from preloop.models.db.session import get_db_session
+from preloop.schemas.agent_approval import (
+    AgentApprovalSummary,
+    AgentApprovalUpdate,
+    AgentDecisionList,
+    AgentInventory,
+)
+from preloop.schemas.agent_discovery import AGENT_KIND_PATTERN
+from preloop.services.agent_policy import build_inventory
+from preloop.services.harness_inventory import viewer_is_account_admin
+from preloop.utils.audit import log_config_change
+from preloop.utils.permissions import ensure_permission_in_oss, require_permission
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+@router.get("/agents/agent-inventory", response_model=AgentInventory)
+@require_permission("view_agents")
+def get_agent_inventory(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> AgentInventory:
+    """Return every agent type seen or decided, evaluated against its policy."""
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    versions_visible = viewer_is_account_admin(db, current_user)
+    items = build_inventory(
+        crud_agent_approval.sightings(
+            db, account_id=account.id, include_runner_versions=versions_visible
+        ),
+        crud_agent_approval.list_for_account(db, account_id=account.id),
+    )
+    counts: dict[str, int] = {"needs_decision": 0, "approved": 0, "not_allowed": 0}
+    for item in items:
+        counts[item["verdict"]] += 1
+    return AgentInventory.model_validate(
+        {"items": items, "counts": counts, "versions_visible": versions_visible},
+        from_attributes=True,
+    )
+
+
+@router.get("/agents/agent-decisions", response_model=AgentDecisionList)
+@require_permission("view_agents")
+def list_agent_decisions(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    limit: int = Query(default=50, ge=1, le=500),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> AgentDecisionList:
+    """Return recent agent-type decisions, newest first."""
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    return AgentDecisionList.model_validate(
+        {
+            "items": crud_agent_approval.list_events(
+                db, account_id=account.id, limit=limit
+            )
+        }
+    )
+
+
+@router.put("/agents/agent-approvals/{agent_kind}", response_model=AgentApprovalSummary)
+@require_permission("manage_agents")
+def set_agent_approval(
+    payload: AgentApprovalUpdate,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    agent_kind: str = Path(pattern=AGENT_KIND_PATTERN),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> AgentApprovalSummary:
+    """Replace the account decision for one agent type."""
+    ensure_permission_in_oss(db, current_user, "manage_agents")
+    row, previous = crud_agent_approval.set_state(
+        db,
+        account_id=account.id,
+        agent_kind=agent_kind,
+        approval_state=payload.approval_state,
+        min_version=payload.min_version,
+        blocked_versions=payload.blocked_versions,
+        note=payload.note,
+        decided_by_user_id=current_user.id,
+    )
+    result = AgentApprovalSummary.model_validate(row)
+    db.commit()
+    _audit(db, current_user, agent_kind, previous, payload.model_dump())
+    return result
+
+
+def _audit(
+    db: Session,
+    user: models.User,
+    agent_kind: str,
+    old_state: str | None,
+    new_value: dict[str, Any],
+) -> None:
+    """Write an ``agent_approval`` audit row; a failure never fails the call."""
+    try:
+        log_config_change(
+            db,
+            user=user,
+            config_type="agent_approval",
+            action="updated",
+            old_value={"agent_kind": agent_kind, "approval_state": old_state},
+            new_value={"agent_kind": agent_kind, **new_value},
+        )
+    except Exception as exc:
+        logger.warning(
+            "Agent decision audit row was not written: %s", type(exc).__name__
+        )

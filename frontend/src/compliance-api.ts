@@ -173,6 +173,11 @@ export function agentLabel(kind: string): string {
     cursor: 'Cursor',
     gemini_cli: 'Gemini CLI',
     copilot: 'Copilot',
+    opencode: 'OpenCode',
+    deepseek: 'DeepSeek',
+    devin_cli: 'Devin CLI',
+    claude_desktop: 'Claude Desktop',
+    vscode_copilot: 'VS Code Copilot',
   };
   return known[kind] ?? reasonLabel(kind);
 }
@@ -372,4 +377,349 @@ export function registerCsv(rows: ComplianceRow[], asOf: Date): string {
     ),
   ];
   return lines.join('\n') + '\n';
+}
+
+/* ------------------------------------------------------------------ */
+/* Items: one row per extension or agent type, in one vocabulary.      */
+/* ------------------------------------------------------------------ */
+
+export type Verdict = 'needs_decision' | 'approved' | 'not_allowed';
+
+/** Tab order and the words the page uses for each verdict. */
+export const VERDICTS: { key: Verdict; label: string; empty: string }[] = [
+  {
+    key: 'needs_decision',
+    label: 'Needs a decision',
+    empty: 'Nothing is waiting for a decision.',
+  },
+  {
+    key: 'not_allowed',
+    label: 'Not allowed, still in use',
+    empty: 'Nothing you marked not allowed is reported in use.',
+  },
+  {
+    key: 'approved',
+    label: 'Approved',
+    empty: 'Nothing is approved yet.',
+  },
+];
+
+const ITEM_REASONS: Record<string, string> = {
+  unknown: 'Nobody decided',
+  undecided: 'Nobody decided',
+  content_changed: 'Content changed since approval',
+  content_unverified: 'Content could not be checked',
+  version_unknown: 'Version not reported',
+  unapproved: 'Marked not allowed',
+  not_allowed: 'Marked not allowed',
+  below_minimum: 'Older than the minimum version',
+  blocked_version: 'Blocked version',
+  approved: 'Approved',
+};
+
+export function itemReasonLabel(reason: string): string {
+  return ITEM_REASONS[reason] ?? reasonLabel(reason);
+}
+
+const EXTENSION_KIND_LABELS: Record<string, string> = {
+  plugin: 'Plugin',
+  skill: 'Skill',
+  hook: 'Hook',
+  command: 'Command',
+  mcp_server: 'MCP server',
+};
+
+export function extensionKindLabel(kind: string): string {
+  return EXTENSION_KIND_LABELS[kind] ?? reasonLabel(kind);
+}
+
+/** The verdict an extension's effective state maps to. */
+export function extensionVerdict(state: string | undefined): Verdict {
+  if (state === 'approved') return 'approved';
+  if (state === 'unapproved') return 'not_allowed';
+  return 'needs_decision';
+}
+
+/** Effective extension states that make up each verdict's tab. */
+export const EXTENSION_STATES: Record<Verdict, string[]> = {
+  needs_decision: ['unknown', 'content_changed', 'content_unverified'],
+  not_allowed: ['unapproved'],
+  approved: ['approved'],
+};
+
+export interface ExtensionAggregateLike {
+  agent_kind: string;
+  extension_kind: string;
+  extension_id: string;
+  approval_state: string;
+  effective_state?: string;
+  device_count: number;
+  people_count?: number;
+  versions: string[];
+  first_seen_at?: string | null;
+  details?: { name?: string } | null;
+}
+
+export interface AgentTypeLike {
+  agent_kind: string;
+  verdict: Verdict;
+  device_count: number;
+  not_onboarded_count: number;
+  versions: { version: string | null; verdict: Verdict; reason: string }[];
+  first_seen_at: string | null;
+  decision: { approval_state: string } | null;
+}
+
+export interface ComplianceItem {
+  key: string;
+  type: 'extension' | 'agent';
+  name: string;
+  /** Secondary line: what it is and which agent it belongs to. */
+  context: string;
+  agentKind: string;
+  kind: string;
+  verdict: Verdict;
+  reason: string;
+  devices: number;
+  people: number | null;
+  versions: string[];
+  firstSeen: string | null;
+  extension?: ExtensionAggregateLike;
+  agent?: AgentTypeLike;
+}
+
+export function extensionItem(row: ExtensionAggregateLike): ComplianceItem {
+  const state = row.effective_state ?? row.approval_state;
+  return {
+    key: `ext:${row.agent_kind}/${row.extension_kind}/${row.extension_id}`,
+    type: 'extension',
+    name: row.details?.name || row.extension_id,
+    context: `${extensionKindLabel(row.extension_kind)} · ${agentLabel(row.agent_kind)}`,
+    agentKind: row.agent_kind,
+    kind: row.extension_kind,
+    verdict: extensionVerdict(state),
+    reason: state,
+    devices: row.device_count,
+    people: row.people_count ?? null,
+    versions: row.versions ?? [],
+    firstSeen: row.first_seen_at ?? null,
+    extension: row,
+  };
+}
+
+/** One row for an agent type, in the tab of its verdict. */
+export function agentItem(row: AgentTypeLike): ComplianceItem {
+  const worst =
+    row.versions.find((v) => v.verdict === row.verdict)?.reason ??
+    (row.verdict === 'approved'
+      ? 'approved'
+      : row.verdict === 'not_allowed'
+        ? 'not_allowed'
+        : 'undecided');
+  const onboarding = row.not_onboarded_count
+    ? ` · ${row.not_onboarded_count} not onboarded`
+    : '';
+  return {
+    key: `agent:${row.agent_kind}`,
+    type: 'agent',
+    name: agentLabel(row.agent_kind),
+    context: `Agent type${onboarding}`,
+    agentKind: row.agent_kind,
+    kind: 'agent',
+    verdict: row.verdict,
+    reason: worst,
+    devices: row.device_count,
+    people: null,
+    versions: row.versions
+      .map((v) => v.version)
+      .filter((v): v is string => !!v),
+    firstSeen: row.first_seen_at,
+    agent: row,
+  };
+}
+
+export interface ItemFilters {
+  q?: string;
+  type?: 'extension' | 'agent';
+  agent?: string;
+  kind?: string;
+}
+
+export function filterItems(
+  items: ComplianceItem[],
+  filters: ItemFilters
+): ComplianceItem[] {
+  const q = filters.q?.trim().toLowerCase();
+  return items.filter(
+    (item) =>
+      (!filters.type || item.type === filters.type) &&
+      (!filters.agent || item.agentKind === filters.agent) &&
+      (!filters.kind || item.kind === filters.kind) &&
+      (!q ||
+        item.name.toLowerCase().includes(q) ||
+        item.key.toLowerCase().includes(q))
+  );
+}
+
+export type ItemSort = 'devices' | 'people' | 'name' | 'first_seen';
+
+export const SORT_LABELS: Record<ItemSort, string> = {
+  devices: 'Most devices',
+  people: 'Most people',
+  name: 'Name',
+  first_seen: 'Newest first',
+};
+
+export function sortItems(
+  items: ComplianceItem[],
+  sort: ItemSort
+): ComplianceItem[] {
+  const byName = (a: ComplianceItem, b: ComplianceItem) =>
+    a.name.localeCompare(b.name) || a.key.localeCompare(b.key);
+  const compare: Record<
+    ItemSort,
+    (a: ComplianceItem, b: ComplianceItem) => number
+  > = {
+    devices: (a, b) => b.devices - a.devices || byName(a, b),
+    people: (a, b) => (b.people ?? -1) - (a.people ?? -1) || byName(a, b),
+    name: byName,
+    first_seen: (a, b) =>
+      (Date.parse(b.firstSeen ?? '') || 0) -
+        (Date.parse(a.firstSeen ?? '') || 0) || byName(a, b),
+  };
+  return [...items].sort(compare[sort]);
+}
+
+export const ITEM_CSV_COLUMNS = [
+  'status',
+  'reason',
+  'type',
+  'name',
+  'identifier',
+  'kind',
+  'agent',
+  'devices',
+  'people',
+  'versions',
+  'first_seen',
+] as const;
+
+/** The inventory as CSV, one row per item; the first line records when. */
+export function itemsCsv(items: ComplianceItem[], asOf: Date): string {
+  const label = Object.fromEntries(VERDICTS.map((v) => [v.key, v.label]));
+  const lines = [
+    `# Compliance inventory as of ${asOf.toISOString()}`,
+    ITEM_CSV_COLUMNS.join(','),
+    ...items.map((item) =>
+      [
+        label[item.verdict],
+        itemReasonLabel(item.reason),
+        item.type === 'agent' ? 'agent type' : 'extension',
+        item.name,
+        item.extension?.extension_id ?? item.agentKind,
+        item.type === 'agent' ? '' : extensionKindLabel(item.kind),
+        agentLabel(item.agentKind),
+        String(item.devices),
+        item.people === null ? '' : String(item.people),
+        item.versions.join('; '),
+        item.firstSeen ?? '',
+      ]
+        .map(csvCell)
+        .join(',')
+    ),
+  ];
+  return lines.join('\n') + '\n';
+}
+
+/** A decision on an extension or an agent type, for one history list. */
+export interface DecisionRow {
+  id: string;
+  at: string;
+  who: string;
+  subject: string;
+  context: string;
+  change: string;
+  note: string | null;
+}
+
+const STATE_WORDS: Record<string, string> = {
+  approved: 'Approved',
+  unapproved: 'Not allowed',
+  unknown: 'Undecided',
+};
+
+const stateWord = (state: string | null): string =>
+  state ? (STATE_WORDS[state] ?? reasonLabel(state)) : '';
+
+export function extensionDecisionRow(
+  event: ExtensionDecisionEvent
+): DecisionRow {
+  const change =
+    event.action === 'pin_added'
+      ? 'Approved one content version'
+      : event.action === 'pin_removed'
+        ? 'Removed an approved content version'
+        : event.previous_state
+          ? `${stateWord(event.previous_state)} → ${stateWord(event.new_state)}`
+          : `Set to ${stateWord(event.new_state)}`;
+  return {
+    id: `ext-${event.id}`,
+    at: event.created_at,
+    who: event.decided_by ?? 'Removed user',
+    subject: event.extension_id,
+    context: `${extensionKindLabel(event.extension_kind)} · ${agentLabel(event.agent_kind)}`,
+    change,
+    note: event.note,
+  };
+}
+
+export function agentDecisionRow(event: {
+  id: string;
+  created_at: string;
+  agent_kind: string;
+  previous_state: string | null;
+  new_state: string;
+  min_version: string | null;
+  blocked_versions: string[];
+  note: string | null;
+  decided_by: string | null;
+}): DecisionRow {
+  const rules = [
+    event.min_version ? `minimum ${event.min_version}` : '',
+    event.blocked_versions.length
+      ? `blocked ${event.blocked_versions.join(', ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const base = event.previous_state
+    ? `${stateWord(event.previous_state)} → ${stateWord(event.new_state)}`
+    : `Set to ${stateWord(event.new_state)}`;
+  return {
+    id: `agent-${event.id}`,
+    at: event.created_at,
+    who: event.decided_by ?? 'Removed user',
+    subject: agentLabel(event.agent_kind),
+    context: 'Agent type',
+    change: rules ? `${base} (${rules})` : base,
+    note: event.note,
+  };
+}
+
+export function mergeDecisions(rows: DecisionRow[]): DecisionRow[] {
+  return [...rows].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+export function decisionsCsv(rows: DecisionRow[], asOf: Date): string {
+  return (
+    [
+      `# Compliance decisions as of ${asOf.toISOString()}`,
+      'when,who,subject,context,change,note',
+      ...rows.map((r) =>
+        [r.at, r.who, r.subject, r.context, r.change, r.note ?? '']
+          .map(csvCell)
+          .join(',')
+      ),
+    ].join('\n') + '\n'
+  );
 }

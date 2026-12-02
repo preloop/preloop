@@ -1,6 +1,4 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
-import { mockApi, type MockApi } from '../../../test-helpers/capability-api';
-import { invalidateApiCaches } from '../../../api';
 import type {
   DeviceFleetDevice,
   FleetFinding,
@@ -12,13 +10,20 @@ import {
   filterRows,
   registerCsv,
   CSV_COLUMNS,
+  agentDecisionRow,
+  agentItem,
+  extensionItem,
+  filterItems,
+  itemsCsv,
+  sortItems,
+  type ComplianceItem,
 } from '../../../compliance-api';
 import sinon from 'sinon';
 import {
-  EMPTY_REGISTER,
   REPORTED_NOT_ATTESTED,
-  inlineActions,
-  type ComplianceActionDeps,
+  ROWS_SHOWN,
+  agentUpdate,
+  type ComplianceDeps,
 } from './compliance-view';
 import './compliance-view';
 import type { ComplianceView } from './compliance-view';
@@ -170,336 +175,387 @@ describe('compliance register', () => {
   });
 });
 
-describe('Compliance view', () => {
-  let api: MockApi;
-  beforeEach(() => {
-    invalidateApiCaches();
-    localStorage.setItem('accessToken', 'test-token');
-  });
-  afterEach(() => {
-    api?.restore();
-    invalidateApiCaches();
-    localStorage.removeItem('accessToken');
+const AGG = (
+  id: string,
+  state: string,
+  devices: number,
+  extra: Record<string, unknown> = {}
+) => ({
+  agent_kind: 'claude_code',
+  extension_kind: 'skill' as const,
+  extension_id: id,
+  approval_state:
+    state === 'unapproved' || state === 'approved' ? state : 'unknown',
+  effective_state: state,
+  device_count: devices,
+  people_count: 2,
+  versions: ['1.0.0'],
+  source_kinds: [],
+  first_seen_at: '2026-11-20T10:00:00Z',
+  ...extra,
+});
+
+const AGENT = (
+  kind: string,
+  verdict: string,
+  extra: Record<string, unknown> = {}
+) => ({
+  agent_kind: kind,
+  decision: null,
+  verdict,
+  device_count: 2,
+  not_onboarded_count: 1,
+  versions: [
+    {
+      version: '2.0.0',
+      verdict,
+      reason: verdict === 'approved' ? 'approved' : 'undecided',
+      device_count: 2,
+    },
+  ],
+  devices: [
+    {
+      device: 'a'.repeat(64),
+      version: '2.0.0',
+      verdict,
+      reason: 'undecided',
+      source: 'discovery',
+      onboarded: false,
+      candidate_id: 'cand-1',
+      first_seen_at: '2026-11-20T10:00:00Z',
+      last_seen_at: '2026-11-28T10:00:00Z',
+    },
+  ],
+  devices_truncated: false,
+  first_seen_at: '2026-11-20T10:00:00Z',
+  last_seen_at: '2026-11-28T10:00:00Z',
+  ...extra,
+});
+
+describe('compliance items', () => {
+  it('maps extension states and agent verdicts to one vocabulary', () => {
+    // protects=the three tabs; fails_when=content drift or an undecided
+    // extension lands outside "Needs a decision"; no_claim=server states.
+    expect(extensionItem(AGG('a', 'unknown', 1)).verdict).to.equal(
+      'needs_decision'
+    );
+    expect(extensionItem(AGG('a', 'content_changed', 1)).verdict).to.equal(
+      'needs_decision'
+    );
+    expect(extensionItem(AGG('a', 'unapproved', 1)).verdict).to.equal(
+      'not_allowed'
+    );
+    expect(extensionItem(AGG('a', 'approved', 1)).verdict).to.equal('approved');
+    const agent = agentItem(AGENT('cursor', 'needs_decision') as never);
+    expect(agent.name).to.equal('Cursor');
+    expect(agent.context).to.equal('Agent type · 1 not onboarded');
   });
 
-  const COUNTS = { approved: 40, unapproved: 5, unknown: 15, total: 60 };
-  const DECISIONS = {
-    items: [
-      {
-        id: 'd1',
-        created_at: '2026-11-28T09:00:00Z',
-        agent_kind: 'claude_code',
-        extension_kind: 'skill',
-        extension_id: 'review-helper',
-        action: 'state_changed',
-        previous_state: 'approved',
-        new_state: 'unapproved',
-        content_hash: null,
-        note: 'Not reviewed',
-        decided_by_user_id: 'user-1',
-        decided_by: 'Jane Doe',
-      },
-    ],
-  };
+  it('filters, sorts and exports items as CSV', () => {
+    // protects=search, sort and the auditor export; fails_when=sorting is
+    // lexical or the CSV loses a column; no_claim=server-side search.
+    const items: ComplianceItem[] = [
+      extensionItem(AGG('alpha', 'unknown', 2)),
+      extensionItem(AGG('beta', 'unknown', 9)),
+      agentItem(AGENT('cursor', 'needs_decision') as never),
+    ];
+    expect(sortItems(items, 'devices').map((i) => i.name)).to.deep.equal([
+      'beta',
+      'alpha',
+      'Cursor',
+    ]);
+    expect(filterItems(items, { q: 'BET' }).map((i) => i.name)).to.deep.equal([
+      'beta',
+    ]);
+    expect(filterItems(items, { type: 'agent' })).to.have.length(1);
+    const csv = itemsCsv(items, new Date('2026-12-01T00:00:00Z'))
+      .trim()
+      .split('\n');
+    expect(csv[0]).to.contain('2026-12-01');
+    expect(csv[2]).to.contain(
+      'Needs a decision,Nobody decided,extension,alpha'
+    );
+  });
 
-  function setup(
-    team: boolean,
-    findings: FleetFinding[] = FINDINGS,
-    page: { truncated?: boolean; total?: number } = {}
-  ) {
-    api = mockApi({
-      capabilities: team ? ['fleet_coverage'] : [],
-      profile: { permissions: ['view_agents', 'view_device_fleet'] },
-      routes: [
-        {
-          path: '/api/v1/agents/discovery-extensions/state-counts',
-          body: COUNTS,
-        },
-        { path: '/api/v1/agents/extension-decisions', body: DECISIONS },
-        {
-          path: '/api/v1/fleet/device-fleet',
-          body: {
-            items: DEVICES,
-            total: page.total ?? 3,
-            truncated: page.truncated ?? false,
-            summary: {},
-            unassigned_agents: [],
-          },
-        },
-        { path: '/api/v1/fleet/findings', body: { items: findings } },
-      ],
+  it('describes agent decisions with their version rules', () => {
+    // protects=the audit trail wording; fails_when=a version rule is dropped
+    // from history; no_claim=none.
+    const row = agentDecisionRow({
+      id: '1',
+      created_at: '2026-11-28T09:00:00Z',
+      agent_kind: 'claude_code',
+      previous_state: null,
+      new_state: 'approved',
+      min_version: '2.0',
+      blocked_versions: ['2.0.9'],
+      note: null,
+      decided_by: 'Jane Doe',
     });
+    expect(row.change).to.equal('Set to Approved (minimum 2.0, blocked 2.0.9)');
+    expect(row.subject).to.equal('Claude Code');
+  });
+
+  it('keeps version rules only when an agent type stays approved', () => {
+    // protects=quick decisions; fails_when=approving from the table wipes a
+    // minimum version, or "not allowed" keeps stale rules; no_claim=none.
+    const decision = {
+      agent_kind: 'cursor',
+      approval_state: 'approved' as const,
+      min_version: '1.7',
+      blocked_versions: ['1.7.0'],
+      note: 'ok',
+      decided_by_user_id: null,
+      decided_at: null,
+    };
+    expect(agentUpdate({ decision }, 'approved').min_version).to.equal('1.7');
+    expect(agentUpdate({ decision }, 'unapproved')).to.deep.equal({
+      approval_state: 'unapproved',
+      min_version: null,
+      blocked_versions: [],
+      note: 'ok',
+    });
+  });
+});
+
+describe('Compliance view', () => {
+  afterEach(() =>
+    window.history.replaceState(null, '', window.location.pathname)
+  );
+  function deps(overrides: Partial<ComplianceDeps> = {}) {
+    const extensions = sinon.spy(async (state: string) => ({
+      items:
+        state === 'unknown'
+          ? Array.from({ length: 30 }, (_, i) =>
+              AGG(`ext-${i}`, 'unknown', i + 1)
+            )
+          : state === 'unapproved'
+            ? [AGG('blocked-skill', 'unapproved', 4)]
+            : [],
+      next_cursor: null,
+    }));
+    const value: ComplianceDeps = {
+      access: async () => ({ view: true, manage: true }),
+      team: async () => false,
+      extensions,
+      extensionDevices: async () => ({
+        items: [
+          {
+            ...AGG('ext-29', 'unknown', 1),
+            fingerprint: 'f'.repeat(64),
+            version: '1.0.0',
+            scope: 'user',
+            last_seen_at: '2026-11-28T10:00:00Z',
+          } as never,
+        ],
+        next_cursor: null,
+      }),
+      agents: async () =>
+        ({
+          items: [
+            AGENT('cursor', 'needs_decision', { device_count: 100 }),
+            AGENT('codex_cli', 'approved'),
+          ],
+          counts: { needs_decision: 1, approved: 1, not_allowed: 0 },
+          versions_visible: true,
+        }) as never,
+      counts: async () => ({
+        approved: 10,
+        unapproved: 1,
+        unknown: 30,
+        total: 41,
+      }),
+      decisions: async () => [],
+      enforcement: async () => null,
+      fleetSummary: async () => null,
+      setExtensions: sinon.stub().resolves(),
+      setAgent: sinon.stub().resolves({}),
+      ignoreCandidate: sinon.stub().resolves({}),
+      confirm: sinon.stub().resolves(true),
+      ...overrides,
+    };
+    return value;
   }
 
-  async function render(
-    actions?: ComplianceActionDeps
-  ): Promise<ComplianceView> {
+  async function render(d: ComplianceDeps): Promise<ComplianceView> {
     const el = await fixture<ComplianceView>(
-      actions
-        ? html`<compliance-view .actions=${actions}></compliance-view>`
-        : html`<compliance-view></compliance-view>`
+      html`<compliance-view .deps=${d}></compliance-view>`
     );
     await waitUntil(
-      () => el.shadowRoot?.querySelector('[data-testid="decisions"]'),
-      'decisions render'
+      () => el.shadowRoot?.querySelector('[data-testid="inventory"]'),
+      'inventory renders'
     );
     return el;
   }
 
-  it('renders the team register, summary and decisions with the fleet capability', async () => {
-    // protects=the page on a fleet edition; fails_when=a section is missing,
-    // the fixed sentence is dropped or the page claims compliance;
-    // no_claim=mocked routes, no visual regression claim.
-    setup(true);
-    const el = await render();
-    const root = el.shadowRoot!;
-    expect(root.querySelector('[data-testid="honesty"]')?.textContent).to.equal(
-      REPORTED_NOT_ATTESTED
-    );
-    expect(
-      root.querySelectorAll('[data-testid="register"] tbody tr')
-    ).to.have.length(2);
-    expect(
-      root.querySelector('[data-testid="tile-devices"]')?.textContent
-    ).to.contain('1 stale · 1 never reported');
-    expect(
-      root.querySelector('[data-testid="tile-extensions"]')?.textContent
-    ).to.contain('5 unapproved · 15 not decided');
-    expect(
-      root.querySelector('[data-testid="decisions"]')?.textContent
-    ).to.contain('Approved → Unapproved');
-    expect(root.textContent?.toLowerCase()).not.to.contain('compliant');
-    expect(root.querySelector('[data-testid="export-csv"]')).to.exist;
-  });
+  const rows = (el: ComplianceView) =>
+    [
+      ...el.shadowRoot!.querySelectorAll(
+        '[data-testid="inventory"] tbody tr[data-item]'
+      ),
+    ].map((r) => r.getAttribute('data-item'));
 
-  it('filters by a person whose name contains a space', async () => {
-    // protects=the person select end to end; fails_when=a name with a space
-    // never matches or the select drops the choice; no_claim=the change event
-    // is dispatched directly rather than through a pointer.
-    setup(true);
-    const el = await render();
-    const root = el.shadowRoot!;
-    const select = root.querySelector(
-      'sl-select[data-filter="person"]'
-    ) as HTMLElement & { value: string };
-    const option = [...select.querySelectorAll('sl-option')].find(
-      (o) => o.textContent?.trim() === 'Jane Doe'
-    ) as HTMLElement & { value: string };
-    select.value = option.value;
-    select.dispatchEvent(new Event('sl-change'));
+  it('lists one row per item, undecided first, with counts and a page limit', async () => {
+    // protects=the owner's complaint (one row per device); fails_when=items
+    // repeat per device, undecided extensions are hidden or the table draws
+    // every row at once; no_claim=visual layout.
+    const el = await render(deps());
+    const shadow = el.shadowRoot!;
+    expect(
+      shadow.querySelector('[data-testid="honesty"]')!.textContent
+    ).to.contain(REPORTED_NOT_ATTESTED);
+    const keys = rows(el);
+    expect(keys).to.have.length(ROWS_SHOWN);
+    expect(keys[0]).to.equal('agent:cursor');
+    expect(keys[1]).to.equal('ext:claude_code/skill/ext-29');
+    expect(
+      shadow
+        .querySelector('[data-testid="row-count"]')!
+        .textContent!.replace(/\s+/g, ' ')
+    ).to.contain('31 items');
+    expect(
+      shadow.querySelector('[data-testid="stat-needs"]')!.textContent
+    ).to.contain('31');
+    (shadow.querySelector('[data-testid="load-more"]') as HTMLElement).click();
     await el.updateComplete;
-    const rows = root.querySelectorAll('[data-testid="register"] tbody tr');
-    expect(rows).to.have.length(1);
-    expect(rows[0].textContent).to.contain('Jane Doe');
-    expect(select.value).to.equal(option.value);
+    expect(rows(el)).to.have.length(31);
+    expect(rows(el)).to.include('agent:cursor');
+    expect(rows(el)).not.to.include('agent:codex_cli');
   });
 
-  it('shows the truncation notice for a partial fleet page', async () => {
-    // protects=the partial-fleet notice; fails_when=truncation is silent;
-    // no_claim=none beyond protects.
-    setup(true, FINDINGS, { truncated: true, total: 40 });
-    const el = await render();
-    expect(
-      el
-        .shadowRoot!.querySelector('[data-testid="truncated"]')
-        ?.textContent?.replace(/\s+/g, ' ')
-    ).to.contain('Showing the first 3 of 40 devices');
+  it('switches to the not allowed tab and asks the server for that state', async () => {
+    // protects=the split between needs a decision and not allowed;
+    // fails_when=the tab reuses the other tab's rows; no_claim=none.
+    const d = deps();
+    const el = await render(d);
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="stat-not-allowed"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(
+      () => rows(el)[0] === 'ext:claude_code/skill/blocked-skill'
+    );
+    expect((d.extensions as sinon.SinonSpy).calledWith('unapproved')).to.be
+      .true;
   });
 
-  it('shows the empty state without claiming compliance', async () => {
-    // protects=the empty wording; fails_when=no rows read as "compliant";
-    // no_claim=none beyond protects.
-    setup(true, []);
-    const el = await render();
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="empty"]')?.textContent?.trim()
-    ).to.equal(EMPTY_REGISTER);
+  it('drills down from an extension to the devices it is on', async () => {
+    // protects=where an item runs; fails_when=opening a row loads nothing or
+    // the wrong extension; no_claim=device naming.
+    const el = await render(deps());
+    const toggle = el.shadowRoot!.querySelector(
+      'tr[data-item="ext:claude_code/skill/ext-29"] button.toggle'
+    ) as HTMLButtonElement;
+    toggle.click();
+    await waitUntil(() => el.shadowRoot!.querySelector('tr.drill td.cell'));
+    expect(toggle.getAttribute('aria-expanded')).to.equal('true');
+    expect(el.shadowRoot!.querySelector('tr.drill')!.textContent).to.contain(
+      'Device ffffffff'
+    );
   });
 
-  it('falls back to the single-account summary without the fleet capability', async () => {
-    // protects=the open-source fallback; fails_when=a fleet route is called or
-    // the team note is missing; no_claim=none beyond protects.
-    setup(false);
-    const el = await render();
-    const root = el.shadowRoot!;
-    expect(root.querySelector('[data-testid="register"]')).to.equal(null);
-    expect(root.querySelector('[data-testid="tile-extensions"]')).to.exist;
-    expect(api.callsTo(/^\/api\/v1\/fleet\//)).to.be.empty;
-  });
-
-  function actionDeps(
-    manage: boolean,
-    overrides: Partial<ComplianceActionDeps> = {}
-  ) {
-    return {
-      access: sinon.stub().resolves({ view: true, manage }),
-      pendingExtensions: sinon.stub().resolves({
-        truncated: false,
-        items: [
-          {
-            agent_kind: 'claude_code',
-            extension_kind: 'skill',
-            extension_id: 'review-helper',
-            reason: 'unapproved',
-            approval_state: 'unapproved',
-            content_hash: null,
-          },
-        ],
-      }),
-      candidates: sinon.stub().resolves({
-        truncated: false,
-        items: [
-          {
-            id: 'cand-1',
-            agent_kind: 'cursor',
-            agent_version: null,
-            workstation_fingerprint: 'f'.repeat(64),
-            config_path_hash: 'a'.repeat(64),
-            mcp_server_count: 0,
-            enrolled: false,
-            os_family: 'macos',
-            status: 'new',
-            managed_agent_id: null,
-            first_seen_at: '2026-11-27T10:00:00Z',
-            last_seen_at: '2026-11-28T10:00:00Z',
-          },
-        ],
-      }),
-      setApproval: sinon.stub().resolves(),
-      ignoreCandidate: sinon.stub().resolves({}),
-      confirm: sinon.stub().resolves(true),
-      ...overrides,
-    } as ComplianceActionDeps & Record<string, sinon.SinonStub>;
-  }
-
-  it('offers the inline decision each finding allows', () => {
-    // protects=which decisions are inline; fails_when=a version constraint
-    // gets an inline approve or changed content cannot be pinned;
-    // no_claim=none.
-    const base = { approval_state: 'unapproved', content_hash: null };
-    expect(inlineActions({ ...base, reason: 'unapproved' })).to.deep.equal([
-      'approve',
-    ]);
-    expect(
-      inlineActions({
-        reason: 'content_changed',
-        approval_state: 'approved',
-        content_hash: 'sha256:x',
-      })
-    ).to.deep.equal(['pin', 'unapprove']);
-    expect(
-      inlineActions({
-        reason: 'version_outside_constraint',
-        approval_state: 'approved',
-        content_hash: null,
-      })
-    ).to.deep.equal(['unapprove']);
-  });
-
-  it('approves, pins and unapproves register extensions after confirmation', async () => {
-    // protects=inline extension decisions on the team register; fails_when=a
-    // decision skips the dialog, names the wrong identity or the pin loses
-    // its hash; no_claim=mocked routes.
-    setup(true);
-    const actions = actionDeps(true);
-    const el = await render(actions);
-    const root = el.shadowRoot!;
-    const button = (action: string, id: string) =>
-      root.querySelector(
-        `[data-action="${action}"][data-extension="${id}"]`
-      ) as HTMLElement;
-    button('approve', 'review-helper').click();
-    await waitUntil(() => actions.setApproval.callCount === 1);
-    expect(actions.confirm.callCount).to.equal(1);
-    expect(actions.setApproval.firstCall.args[0]).to.include({
-      agent_kind: 'claude_code',
-      extension_kind: 'skill',
-      extension_id: 'review-helper',
-    });
-    expect(actions.setApproval.firstCall.args[1]).to.equal('approved');
-    await waitUntil(() => button('pin', 'release-check'));
-    button('pin', 'release-check').click();
-    await waitUntil(() => actions.setApproval.callCount === 2);
-    expect(actions.setApproval.secondCall.args.slice(1)).to.deep.equal([
-      'approved',
-      'sha256:' + 'b'.repeat(64),
-    ]);
-    await waitUntil(() => button('unapprove', 'build-tools'));
-    button('unapprove', 'build-tools').click();
-    await waitUntil(() => actions.setApproval.callCount === 3);
-    expect(actions.setApproval.thirdCall.args[1]).to.equal('unapproved');
-    expect(
-      root.querySelector('[data-testid="register"]')?.textContent
-    ).to.contain('Open');
+  it('applies a bulk decision to extensions and agent types after confirming', async () => {
+    // protects=bulk decisions; fails_when=a selection writes without a
+    // confirmation or agent types are skipped; no_claim=server transaction.
+    const d = deps();
+    const el = await render(d);
+    const shadow = el.shadowRoot!;
+    (
+      shadow.querySelector('[data-testid="select-all"]') as HTMLElement
+    ).dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    (
+      shadow.querySelector('[data-action="bulk-disallow"]') as HTMLElement
+    ).click();
+    await waitUntil(() => (d.setExtensions as sinon.SinonStub).called);
+    expect((d.confirm as sinon.SinonStub).calledOnce).to.be.true;
+    const [sent, state] = (d.setExtensions as sinon.SinonStub).firstCall.args;
+    expect(state).to.equal('unapproved');
+    expect(sent).to.have.length(ROWS_SHOWN - 1);
+    await waitUntil(() => (d.setAgent as sinon.SinonStub).called);
+    expect((d.setAgent as sinon.SinonStub).firstCall.args[0]).to.equal(
+      'cursor'
+    );
   });
 
   it('writes nothing when a decision is cancelled', async () => {
-    // protects=confirmation; fails_when=a cancelled dialog still writes;
-    // no_claim=mocked routes.
-    setup(false);
-    const actions = actionDeps(true, { confirm: sinon.stub().resolves(false) });
-    const el = await render(actions);
-    const root = el.shadowRoot!;
-    (root.querySelector('[data-action="approve"]') as HTMLElement).click();
-    (root.querySelector('[data-action="ignore"]') as HTMLElement).click();
-    await new Promise((r) => setTimeout(r, 0));
-    expect(actions.setApproval.called).to.equal(false);
-    expect(actions.ignoreCandidate.called).to.equal(false);
+    // protects=the confirmation; fails_when=Cancel still saves; no_claim=none.
+    const d = deps({ confirm: sinon.stub().resolves(false) });
+    const el = await render(d);
+    (
+      el.shadowRoot!.querySelector('[data-action="approve"]') as HTMLElement
+    ).click();
+    await waitUntil(() => (d.confirm as sinon.SinonStub).called);
+    expect((d.setExtensions as sinon.SinonStub).called).to.be.false;
   });
 
-  it('lists unapproved extensions and discovered agents with actions in the open-source edition', async () => {
-    // protects=inline actions without the fleet; fails_when=the list is
-    // missing, ignore is not sent or the onboard command is absent;
-    // no_claim=mocked routes.
-    setup(false);
-    const actions = actionDeps(true);
-    const el = await render(actions);
-    const root = el.shadowRoot!;
-    const table = root.querySelector('[data-testid="actionable-table"]')!;
-    expect(table.querySelector('[data-pending="review-helper"]')).to.exist;
-    const copy = table.querySelector(
-      '[data-action="onboard"]'
-    ) as HTMLElement & {
-      value: string;
-    };
-    expect(copy.value).to.equal('preloop agents onboard cursor');
-    (table.querySelector('[data-action="ignore"]') as HTMLElement).click();
-    await waitUntil(() => actions.ignoreCandidate.called);
-    expect(actions.ignoreCandidate.firstCall.args[0]).to.equal('cand-1');
-    // The page reloads so the decision history shows the change.
-    await waitUntil(() => actions.candidates.callCount === 2);
-  });
-
-  it('says when a list holds only the first rows', async () => {
-    // protects=honesty about capped lists; fails_when=a truncated extension
-    // or agent list reads as complete; no_claim=mocked routes.
-    setup(false);
-    const base = actionDeps(true);
-    const actions = actionDeps(true, {
-      candidates: sinon.stub().callsFake(async () => ({
-        ...(await base.candidates()),
-        truncated: true,
-      })),
-    });
-    const el = await render(actions);
-    const note = el.shadowRoot!.querySelector(
-      '[data-testid="actionable-truncated"]'
-    );
-    expect(note?.textContent?.replace(/\s+/g, ' ')).to.contain(
-      'discovered agent'
-    );
-    expect(note?.textContent).not.to.contain('unapproved extension');
+  it('saves an agent type policy with a minimum and blocked versions', async () => {
+    // protects=the agent type policy editor; fails_when=the version fields are
+    // not sent or are sent unparsed; no_claim=server validation.
+    const d = deps();
+    const el = await render(d);
+    const row = el.shadowRoot!.querySelector(
+      '[data-testid="agent-policy"] tr[data-agent="cursor"]'
+    )!;
+    const select = row.querySelector(
+      '[data-field="state"]'
+    ) as HTMLSelectElement;
+    select.value = 'approved';
+    select.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    const min = row.querySelector('[data-field="min"]') as HTMLInputElement;
+    min.value = '1.7';
+    min.dispatchEvent(new Event('sl-input'));
+    const blocked = row.querySelector(
+      '[data-field="blocked"]'
+    ) as HTMLInputElement;
+    blocked.value = '1.7.0, 1.8.*';
+    blocked.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    (row.querySelector('[data-action="save-policy"]') as HTMLElement).click();
+    await waitUntil(() => (d.setAgent as sinon.SinonStub).called);
+    expect((d.setAgent as sinon.SinonStub).firstCall.args).to.deep.equal([
+      'cursor',
+      {
+        approval_state: 'approved',
+        min_version: '1.7',
+        blocked_versions: ['1.7.0', '1.8.*'],
+        note: null,
+      },
+    ]);
   });
 
   it('shows rows without decision controls to a reader', async () => {
-    // protects=RBAC on inline actions; fails_when=a reader sees approve,
-    // pin, unapprove or ignore; no_claim=server checks are separate.
-    setup(true);
-    const el = await render(actionDeps(false));
-    const root = el.shadowRoot!;
+    // protects=permissions in the UI; fails_when=a viewer sees Approve or
+    // checkboxes or an editable policy; no_claim=server enforcement.
+    const el = await render(
+      deps({ access: async () => ({ view: true, manage: false }) })
+    );
+    const shadow = el.shadowRoot!;
+    expect(rows(el).length).to.be.greaterThan(0);
+    expect(shadow.querySelector('[data-action]')).to.equal(null);
+    expect(shadow.querySelector('sl-checkbox')).to.equal(null);
+    expect(shadow.querySelector('[data-field="state"]')).to.equal(null);
+  });
+
+  it('shows the empty state of a tab without claiming compliance', async () => {
+    // protects=empty states; fails_when=an empty tab says nothing or claims
+    // the organisation is compliant; no_claim=none.
+    const el = await fixture<ComplianceView>(
+      html`<compliance-view
+        .deps=${deps({
+          extensions: async () => ({ items: [], next_cursor: null }),
+          agents: async () =>
+            ({ items: [], counts: {}, versions_visible: true }) as never,
+        })}
+      ></compliance-view>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="empty"]')
+    );
     expect(
-      root.querySelector('[data-action]:not([data-action="onboard"])')
-    ).to.equal(null);
-    expect(root.querySelector('[data-testid="register"]')).to.exist;
+      el.shadowRoot!.querySelector('[data-testid="empty"]')!.textContent
+    ).to.contain('Nothing is waiting for a decision.');
+    expect(el.shadowRoot!.querySelector('[data-testid="no-agents"]')).to.exist;
   });
 });

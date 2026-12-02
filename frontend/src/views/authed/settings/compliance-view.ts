@@ -3,26 +3,41 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
+import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
-import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
+import '@shoelace-style/shoelace/dist/components/tab/tab.js';
+import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
 import '../../../components/view-header.ts';
 import '../../../components/compliance-policy-settings';
 import type { CompliancePolicySettings } from '../../../components/compliance-policy-settings';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
-import { onboardCommandFor } from '../../../components/discovered-agents-panel';
-import {
-  getDiscoveryCandidates,
-  updateDiscoveryCandidate,
-  type DiscoveredAgentCandidate,
-} from '../../../api';
+import { updateDiscoveryCandidate } from '../../../api';
 import {
   extensionAccess,
+  getExtensionDevices,
   getExtensions,
+  setBulkExtensionApproval,
   setExtensionApproval,
+  type ExtensionAggregate,
+  type ExtensionFilters,
   type ExtensionKey,
+  type InstalledExtension,
 } from '../../../extension-inventory-api';
+import {
+  describeAgentPolicy,
+  getAgentDecisions,
+  getAgentInventory,
+  parseVersionList,
+  setAgentApproval,
+  type AgentApprovalState,
+  type AgentInventory,
+  type AgentPolicyUpdate,
+  type AgentTypeUse,
+} from '../../../agent-approval-api';
 import { SECTION_IDS } from '../../../compliance-settings';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { tableScrollStyles } from '../../../styles/table-scroll';
@@ -30,7 +45,6 @@ import { relativeTime } from '../../../utils/relative-time';
 import { downloadBlob } from '../../../utils/records-format';
 import {
   fleetAccess,
-  fleetHref,
   getDeviceFleet,
   getFleetFindings,
 } from '../../../device-fleet-api';
@@ -39,135 +53,183 @@ import {
   type DeliverySummary,
 } from '../../../extension-enforcement-api';
 import {
-  NO_DEVICE,
-  UNASSIGNED,
+  EXTENSION_STATES,
+  SORT_LABELS,
+  VERDICTS,
+  agentDecisionRow,
+  agentItem,
   agentLabel,
   buildRegister,
-  filterRows,
+  decisionsCsv,
+  extensionDecisionRow,
+  extensionItem,
+  extensionKindLabel,
+  filterItems,
   getExtensionDecisions,
   getExtensionStateCounts,
-  reasonLabel,
-  registerCsv,
-  type ComplianceFilters,
-  type ComplianceRegister,
-  type ExtensionDecisionEvent,
-  type ExtensionFindingRef,
+  itemReasonLabel,
+  itemsCsv,
+  mergeDecisions,
+  sortItems,
+  type ComplianceItem,
+  type ComplianceSummary,
+  type DecisionRow,
   type ExtensionStateCounts,
+  type ItemFilters,
+  type ItemSort,
+  type Verdict,
 } from '../../../compliance-api';
 
-/** Shown above the register; the rows are self-reported, never attested. */
+/** Shown under the title; the rows are self-reported, never attested. */
 export const REPORTED_NOT_ATTESTED =
-  'Rows describe what software on each machine reported. They are not attested.';
-export const EMPTY_REGISTER =
-  'Nothing is out of policy on the devices that reported.';
+  'Everything here is what the Preloop CLI on each device reported. It is not attested.';
+export const AGENT_POLICY_NOT_ENFORCED =
+  'Recorded and shown. Preloop does not stop an agent you mark not allowed from running.';
+/** Extension rows read per state and page. */
+export const PAGE_SIZE = 200;
+/** Rows drawn at once; Show more adds this many. */
+export const ROWS_SHOWN = 25;
 
-/** An extension identity that can be decided on inline. */
-export type InlineExtension = Pick<
-  ExtensionKey,
-  'agent_kind' | 'extension_kind' | 'extension_id'
-> & {
-  reason: string;
-  approval_state: string;
-  content_hash: string | null;
-};
+type Decision = 'approve' | 'disallow';
 
-/** A capped list; `truncated` is true when the server holds more rows. */
-export interface InlineList<T> {
-  items: T[];
-  truncated: boolean;
+/** A page of extension aggregates for one effective state. */
+export interface ExtensionSlice {
+  items: ExtensionAggregate[];
+  next_cursor: string | null;
 }
 
-/** Overridable writes and reads for the inline decisions. */
-export interface ComplianceActionDeps {
+/** Reads and writes the page uses; tests replace them. */
+export interface ComplianceDeps {
   access: () => Promise<{ view: boolean; manage: boolean }>;
-  pendingExtensions: () => Promise<Partial<InlineList<InlineExtension>>>;
-  candidates: () => Promise<Partial<InlineList<DiscoveredAgentCandidate>>>;
-  setApproval: (
-    extension: InlineExtension,
-    state: 'approved' | 'unapproved',
-    contentHash?: string
+  team: () => Promise<boolean>;
+  extensions: (
+    state: string,
+    filters: Pick<ExtensionFilters, 'q' | 'agent_kind' | 'extension_kind'>,
+    cursor?: string
+  ) => Promise<ExtensionSlice>;
+  extensionDevices: (
+    row: ExtensionKey
+  ) => Promise<{ items: InstalledExtension[]; next_cursor: string | null }>;
+  agents: () => Promise<AgentInventory>;
+  counts: () => Promise<ExtensionStateCounts>;
+  decisions: () => Promise<DecisionRow[]>;
+  enforcement: () => Promise<DeliverySummary | null>;
+  fleetSummary: () => Promise<ComplianceSummary | null>;
+  setExtensions: (
+    rows: ExtensionKey[],
+    state: 'approved' | 'unapproved'
   ) => Promise<void>;
+  setAgent: (kind: string, update: AgentPolicyUpdate) => Promise<unknown>;
   ignoreCandidate: (id: string) => Promise<unknown>;
   confirm: (title: string, message: string, label: string) => Promise<boolean>;
 }
 
-export const defaultActionDeps: ComplianceActionDeps = {
+export const defaultDeps: ComplianceDeps = {
   access: extensionAccess,
-  pendingExtensions: async () => {
-    const page = await getExtensions({ state: 'unapproved' });
+  team: async () => (await fleetAccess()).view,
+  extensions: async (state, filters, cursor) => {
+    const page = await getExtensions({
+      ...filters,
+      state: state as ExtensionFilters['state'],
+      ...(cursor ? { cursor } : {}),
+    });
     return {
-      truncated: page.next_cursor !== null,
-      items: page.items.map((row) => ({
-        agent_kind: row.agent_kind,
-        extension_kind: row.extension_kind,
-        extension_id: row.extension_id,
-        reason: 'unapproved',
-        approval_state: row.approval_state,
-        content_hash: null,
-      })),
+      items: page.items as ExtensionAggregate[],
+      next_cursor: page.next_cursor,
     };
   },
-  candidates: async () => {
-    const page = await getDiscoveryCandidates(['new']);
-    return { items: page.items, truncated: page.truncated === true };
+  extensionDevices: async (row) => {
+    const page = await getExtensionDevices(row);
+    return {
+      items: page.items as InstalledExtension[],
+      next_cursor: page.next_cursor,
+    };
   },
-  setApproval: (extension, state, contentHash) =>
-    setExtensionApproval(
-      { ...extension, approval_state: extension.approval_state as never },
-      state,
-      contentHash
-    ),
+  agents: getAgentInventory,
+  counts: getExtensionStateCounts,
+  decisions: async () => {
+    const [extensions, agents] = await Promise.all([
+      getExtensionDecisions(50),
+      getAgentDecisions(50).catch(() => []),
+    ]);
+    return mergeDecisions([
+      ...extensions.map(extensionDecisionRow),
+      ...agents.map(agentDecisionRow),
+    ]).slice(0, 50);
+  },
+  enforcement: () => getDeliverySummary().catch(() => null),
+  fleetSummary: async () => {
+    const [fleet, findings] = await Promise.all([
+      getDeviceFleet(),
+      getFleetFindings(),
+    ]);
+    return buildRegister(fleet, findings.items).summary;
+  },
+  setExtensions: async (rows, state) => {
+    if (rows.length === 1)
+      await setExtensionApproval(
+        rows[0],
+        state === 'approved' ? 'approved' : 'unapproved'
+      );
+    else await setBulkExtensionApproval(rows, state);
+  },
+  setAgent: setAgentApproval,
   ignoreCandidate: (id) => updateDiscoveryCandidate(id, 'ignored'),
   confirm: (title, message, confirmLabel) =>
     confirmDialog({ title, message, confirmLabel }),
 };
 
-/**
- * The decisions a finding allows inline. A version outside its constraint
- * needs the constraint edited, which is the Extensions tab's job.
- */
-export function inlineActions(
-  ref: Pick<ExtensionFindingRef, 'reason' | 'approval_state' | 'content_hash'>
-): Array<'approve' | 'unapprove' | 'pin'> {
-  if (ref.reason === 'content_changed' || ref.reason === 'content_unverified')
-    return ref.content_hash ? ['pin', 'unapprove'] : ['unapprove'];
-  if (ref.approval_state === 'approved') return ['unapprove'];
-  return ['approve'];
-}
+const TAB_IDS: Record<Verdict, string> = {
+  needs_decision: 'needs-decision',
+  not_allowed: 'not-allowed',
+  approved: 'approved',
+};
 
-const ACTION_LABELS = {
-  approve: 'Approve',
-  unapprove: 'Mark unapproved',
-  pin: 'Approve this content',
-} as const;
+const shortDevice = (key: string): string =>
+  key.length > 12 ? `Device ${key.slice(0, 8)}` : key;
 
-function decisionText(event: ExtensionDecisionEvent): string {
-  if (event.action === 'pin_added') return 'Pinned content';
-  if (event.action === 'pin_removed') return 'Removed a content pin';
-  const to = reasonLabel(event.new_state ?? 'unknown');
-  return event.previous_state
-    ? `${reasonLabel(event.previous_state)} → ${to}`
-    : `Set to ${to}`;
+/** The policy an agent type gets when only its state changes. */
+export function agentUpdate(
+  agent: Pick<AgentTypeUse, 'decision'>,
+  approval_state: AgentApprovalState
+): AgentPolicyUpdate {
+  const keep = approval_state === 'approved' ? agent.decision : null;
+  return {
+    approval_state,
+    min_version: keep?.min_version ?? null,
+    blocked_versions: keep?.blocked_versions ?? [],
+    note: agent.decision?.note ?? null,
+  };
 }
 
 @customElement('compliance-view')
 export class ComplianceView extends LitElement {
+  @property({ attribute: false }) deps: ComplianceDeps = defaultDeps;
+
   @state() private loading = true;
-  @state() private team = false;
   @state() private error: string | null = null;
-  @state() private counts: ExtensionStateCounts | null = null;
-  @state() private decisions: ExtensionDecisionEvent[] = [];
-  @state() private register: ComplianceRegister | null = null;
-  @state() private enforcement: DeliverySummary | null = null;
-  @state() private filters: ComplianceFilters = {};
-  @state() private asOf: Date = new Date();
+  @state() private canView = false;
   @state() private canManage = false;
-  @state() private pending: InlineExtension[] = [];
-  @state() private candidates: DiscoveredAgentCandidate[] = [];
-  @state() private truncatedLists: Array<'extensions' | 'agents'> = [];
+  @state() private tab: Verdict = 'needs_decision';
+  @state() private filters: ItemFilters = {};
+  @state() private sort: ItemSort = 'devices';
+  @state() private slices: Record<string, ExtensionSlice> = {};
+  @state() private listLoading = false;
+  @state() private agents: AgentInventory | null = null;
+  @state() private counts: ExtensionStateCounts | null = null;
+  @state() private decisions: DecisionRow[] = [];
+  @state() private enforcement: DeliverySummary | null = null;
+  @state() private fleet: ComplianceSummary | null = null;
+  @state() private selected = new Set<string>();
+  @state() private expanded: string | null = null;
+  @state() private devices: Record<string, InstalledExtension[] | 'loading'> =
+    {};
+  @state() private drafts: Record<string, AgentPolicyUpdate> = {};
   @state() private busy = '';
-  @property({ attribute: false }) actions: ComplianceActionDeps =
-    defaultActionDeps;
+  @state() private asOf = new Date();
+  @state() private shown = ROWS_SHOWN;
+  private searchTimer: ReturnType<typeof setTimeout> | undefined;
+  private listToken = 0;
   private settingsReady = false;
   private dataReady = false;
 
@@ -179,78 +241,169 @@ export class ComplianceView extends LitElement {
         .section {
           margin-bottom: var(--sl-spacing-large);
         }
-        .tiles {
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
-          gap: var(--sl-spacing-medium);
+        h2 {
+          font-size: var(--console-text-card-title);
+          margin: 0 0 var(--sl-spacing-small);
         }
-        .tile h3 {
-          margin: 0 0 var(--sl-spacing-x-small);
+        .meta,
+        .honesty {
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+        }
+        .honesty {
+          margin: calc(-1 * var(--sl-spacing-small)) 0 var(--sl-spacing-large);
+        }
+        .strip {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+          gap: var(--sl-spacing-medium);
+          margin-bottom: var(--sl-spacing-large);
+        }
+        .stat {
+          all: unset;
+          display: block;
+          cursor: pointer;
+          padding: var(--sl-spacing-small) 0;
+          border-radius: var(--sl-border-radius-medium);
+        }
+        .stat:focus-visible {
+          outline: var(--sl-focus-ring);
+        }
+        .stat[aria-pressed='true'] .stat-label {
+          color: var(--console-link-color);
+        }
+        div.stat {
+          cursor: default;
+        }
+        .stat-label {
+          display: block;
           font-size: var(--console-text-meta);
           color: var(--console-meta-color);
           font-weight: 500;
         }
-        .tile .stat-value {
+        .stat-value {
+          display: block;
           font-size: var(--console-stat-value);
           font-weight: 600;
         }
-        .tile .stat-subtext {
+        .stat-sub {
           display: block;
+          font-size: var(--console-text-meta);
+          color: var(--console-meta-color);
         }
         .bar {
           display: flex;
           flex-wrap: wrap;
           align-items: center;
           gap: var(--sl-spacing-small);
-          margin-bottom: var(--sl-spacing-medium);
+          margin: var(--sl-spacing-medium) 0;
+        }
+        .bar sl-input {
+          flex: 1 1 14rem;
+          max-width: 22rem;
         }
         .bar sl-select {
-          min-width: 11rem;
+          min-width: 10rem;
         }
         .bar .count {
           margin-left: auto;
           color: var(--console-meta-color);
           font-size: var(--console-text-meta);
         }
-        .honesty,
-        .meta {
-          color: var(--console-meta-color);
-          font-size: var(--console-text-meta);
-        }
-        .chips {
+        .bulk {
           display: flex;
           flex-wrap: wrap;
-          gap: var(--sl-spacing-2x-small);
-        }
-        .nowrap {
-          white-space: nowrap;
+          align-items: center;
+          gap: var(--sl-spacing-small);
+          min-height: 2rem;
+          margin-bottom: var(--sl-spacing-x-small);
         }
         td .sub {
           display: block;
           color: var(--console-meta-color);
           font-size: var(--console-text-meta);
         }
-        .extension {
-          display: block;
-          padding: var(--sl-spacing-3x-small) 0;
+        .num {
+          text-align: right;
+          font-variant-numeric: tabular-nums;
         }
-        .extension .sub {
-          display: inline;
-          margin-left: var(--sl-spacing-2x-small);
+        .nowrap {
+          white-space: nowrap;
         }
-        .inline-actions {
+        .toggle {
+          all: unset;
+          cursor: pointer;
+          font-weight: 500;
+          color: var(--console-link-color);
+        }
+        .toggle:focus-visible {
+          outline: var(--sl-focus-ring);
+        }
+        .toggle .caret {
+          display: inline-block;
+          width: 1em;
+          color: var(--console-meta-color);
+        }
+        .actions {
           display: inline-flex;
           flex-wrap: wrap;
-          align-items: center;
           gap: var(--sl-spacing-2x-small);
+          justify-content: flex-end;
+        }
+        .drill td {
+          padding-top: 0;
+        }
+        .drill table {
+          width: 100%;
+          font-size: var(--console-text-meta);
+          border-collapse: collapse;
+        }
+        .drill th,
+        .drill td.cell {
+          text-align: left;
+          padding: var(--sl-spacing-2x-small) var(--sl-spacing-small);
+          font-weight: 400;
+          color: var(--console-meta-color);
+        }
+        .drill td.cell {
+          color: inherit;
+          border-top: 1px solid var(--console-hairline);
+        }
+        .policy input {
+          font: inherit;
+        }
+        .policy sl-input {
+          min-width: 7rem;
+        }
+        .policy sl-select {
+          min-width: 9rem;
+        }
+        .more {
+          display: flex;
+          justify-content: center;
+          margin-top: var(--sl-spacing-medium);
+        }
+        .visually-hidden {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip: rect(0 0 0 0);
+          white-space: nowrap;
+        }
+        sl-tab sl-badge {
           margin-left: var(--sl-spacing-x-small);
         }
         [id] {
           scroll-margin-top: var(--sl-spacing-large);
         }
-        h2 {
-          font-size: var(--console-text-card-title);
-          margin: 0 0 var(--sl-spacing-small);
+        @media (max-width: 640px) {
+          .hide-narrow {
+            display: none;
+          }
+          .bar sl-input {
+            max-width: none;
+          }
         }
       `,
     ],
@@ -258,52 +411,45 @@ export class ComplianceView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    const match = VERDICTS.find((v) => TAB_IDS[v.key] === tab);
+    if (match) this.tab = match.key;
     void this.load();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    clearTimeout(this.searchTimer);
   }
 
   private async load(): Promise<void> {
     this.loading = true;
     this.error = null;
     try {
-      const [access, extensions] = await Promise.all([
-        fleetAccess().catch(() => ({ view: false })),
-        this.actions.access().catch(() => ({ view: false, manage: false })),
+      const [access, team] = await Promise.all([
+        this.deps.access().catch(() => ({ view: false, manage: false })),
+        this.deps.team().catch(() => false),
       ]);
-      this.team = access.view;
-      this.canManage = extensions.manage;
-      const [pending, candidates] = await Promise.all([
-        // The register carries extension findings on a fleet edition; the
-        // single-account page lists unapproved extensions itself.
-        !this.team && extensions.view
-          ? this.actions
-              .pendingExtensions()
-              .catch((): Partial<InlineList<InlineExtension>> => ({}))
-          : Promise.resolve<Partial<InlineList<InlineExtension>>>({}),
-        extensions.view
-          ? this.actions
-              .candidates()
-              .catch((): Partial<InlineList<DiscoveredAgentCandidate>> => ({}))
-          : Promise.resolve<Partial<InlineList<DiscoveredAgentCandidate>>>({}),
-      ]);
-      this.pending = pending.items ?? [];
-      this.candidates = candidates.items ?? [];
-      this.truncatedLists = [
-        ...(pending.truncated ? (['extensions'] as const) : []),
-        ...(candidates.truncated ? (['agents'] as const) : []),
-      ];
-      const [counts, decisions, fleet, findings] = await Promise.all([
-        getExtensionStateCounts(),
-        getExtensionDecisions(20),
-        this.team ? getDeviceFleet() : Promise.resolve(null),
-        this.team ? getFleetFindings() : Promise.resolve(null),
-      ]);
-      this.counts = counts;
-      this.decisions = decisions;
-      // Enforcement is optional context: a viewer without access still sees
-      // the rest of the page.
-      this.enforcement = await getDeliverySummary().catch(() => null);
-      this.register =
-        fleet && findings ? buildRegister(fleet, findings.items) : null;
+      this.canView = access.view;
+      this.canManage = access.manage;
+      if (access.view) {
+        const [counts, agents, decisions, enforcement, fleet] =
+          await Promise.all([
+            this.deps.counts(),
+            this.deps.agents().catch(() => null),
+            this.deps.decisions().catch(() => []),
+            this.deps.enforcement(),
+            team
+              ? this.deps.fleetSummary().catch(() => null)
+              : Promise.resolve(null),
+          ]);
+        this.counts = counts;
+        this.agents = agents;
+        this.decisions = decisions;
+        this.enforcement = enforcement;
+        this.fleet = fleet;
+        await this.loadList();
+      }
       this.asOf = new Date();
     } catch (error) {
       this.error =
@@ -315,6 +461,137 @@ export class ComplianceView extends LitElement {
     }
     this.dataReady = true;
     void this.revealHash();
+  }
+
+  /** Read the first page of every extension state the tab covers. */
+  private async loadList(): Promise<void> {
+    const token = ++this.listToken;
+    this.listLoading = true;
+    this.selected = new Set();
+    this.expanded = null;
+    this.shown = ROWS_SHOWN;
+    try {
+      if (this.filters.type === 'agent') {
+        this.slices = {};
+        return;
+      }
+      const filters = this.serverFilters();
+      const states = EXTENSION_STATES[this.tab];
+      const pages = await Promise.all(
+        states.map((s) => this.deps.extensions(s, filters))
+      );
+      if (token !== this.listToken) return;
+      this.slices = Object.fromEntries(states.map((s, i) => [s, pages[i]]));
+    } finally {
+      if (token === this.listToken) this.listLoading = false;
+    }
+  }
+
+  private async loadMore(): Promise<void> {
+    const token = this.listToken;
+    this.listLoading = true;
+    try {
+      const filters = this.serverFilters();
+      const next = { ...this.slices };
+      await Promise.all(
+        Object.entries(this.slices)
+          .filter(([, slice]) => slice.next_cursor)
+          .map(async ([s, slice]) => {
+            const page = await this.deps.extensions(
+              s,
+              filters,
+              slice.next_cursor ?? undefined
+            );
+            next[s] = {
+              items: [...slice.items, ...page.items],
+              next_cursor: page.next_cursor,
+            };
+          })
+      );
+      if (token === this.listToken) this.slices = next;
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : 'More rows could not load.',
+        'danger'
+      );
+    } finally {
+      if (token === this.listToken) this.listLoading = false;
+    }
+  }
+
+  private serverFilters(): Pick<
+    ExtensionFilters,
+    'q' | 'agent_kind' | 'extension_kind'
+  > {
+    const kind = this.filters.kind;
+    return {
+      ...(this.filters.q?.trim() ? { q: this.filters.q.trim() } : {}),
+      ...(this.filters.agent ? { agent_kind: this.filters.agent } : {}),
+      ...(kind && kind !== 'agent'
+        ? { extension_kind: kind as ExtensionFilters['extension_kind'] }
+        : {}),
+    };
+  }
+
+  /** Every row of the current tab, filtered and sorted. */
+  private items(): ComplianceItem[] {
+    const extensions = Object.values(this.slices).flatMap((slice) =>
+      slice.items.map(extensionItem)
+    );
+    const agents =
+      this.filters.type === 'extension' ||
+      (this.filters.kind && this.filters.kind !== 'agent')
+        ? []
+        : (this.agents?.items ?? [])
+            .filter((a) => a.verdict === this.tab && a.device_count > 0)
+            .map(agentItem);
+    const unique = new Map(
+      [...agents, ...extensions].map((item) => [item.key, item])
+    );
+    return sortItems(
+      filterItems([...unique.values()], {
+        ...this.filters,
+        // The server already applied these to extensions.
+        kind: this.filters.kind === 'agent' ? 'agent' : undefined,
+      }),
+      this.sort
+    );
+  }
+
+  private hasMore(): boolean {
+    return Object.values(this.slices).some((s) => s.next_cursor);
+  }
+
+  private tabCount(verdict: Verdict): number | null {
+    const agents = this.agents?.items.filter(
+      (a) => a.verdict === verdict && a.device_count > 0
+    ).length;
+    const c = this.counts;
+    if (!c) return null;
+    const ext =
+      verdict === 'approved'
+        ? c.approved
+        : verdict === 'not_allowed'
+          ? c.unapproved
+          : c.unknown;
+    return ext + (agents ?? 0);
+  }
+
+  private setTab(verdict: Verdict): void {
+    if (verdict === this.tab) return;
+    this.tab = verdict;
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', TAB_IDS[verdict]);
+    window.history.replaceState(window.history.state, '', url);
+    void this.loadList();
+  }
+
+  private setFilter(key: keyof ItemFilters, value: string): void {
+    this.filters = { ...this.filters, [key]: value || undefined };
+    if (key === 'q') {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = setTimeout(() => void this.loadList(), 250);
+    } else void this.loadList();
   }
 
   /** Scroll to the section a link names, once both halves of the page exist. */
@@ -336,36 +613,57 @@ export class ComplianceView extends LitElement {
     void this.revealHash();
   }
 
-  private async decide(
-    extension: InlineExtension,
-    action: 'approve' | 'unapprove' | 'pin'
-  ): Promise<void> {
-    if (!this.canManage || this.busy) return;
-    const name = `${extension.extension_id} (${extension.extension_kind})`;
-    const message =
-      action === 'pin'
-        ? `Approves ${name} with the content this device reported. Other content stays out of policy.`
-        : action === 'approve'
-          ? `Approves ${name} for every device and person on this account.`
-          : `Marks ${name} unapproved for every device and person on this account.`;
+  /* ---------------------------- decisions ---------------------------- */
+
+  private async decide(items: ComplianceItem[], action: Decision) {
+    if (!this.canManage || this.busy || items.length === 0) return;
+    const word = action === 'approve' ? 'Approve' : 'Mark not allowed';
+    const what =
+      items.length === 1
+        ? `${items[0].name} (${items[0].context.split(' · ')[0]})`
+        : `${items.length} items`;
+    const scope =
+      'for every device and person on this account. Agent types keep their version rules when approved.';
     if (
-      !(await this.actions.confirm(
-        `${ACTION_LABELS[action]}?`,
-        message,
-        ACTION_LABELS[action]
+      !(await this.deps.confirm(
+        `${word} ${what}?`,
+        action === 'approve'
+          ? `Approves ${what} ${scope}`
+          : `Marks ${what} not allowed ${scope}`,
+        word
       ))
     )
       return;
-    const key = `${extension.agent_kind}/${extension.extension_kind}/${extension.extension_id}`;
-    this.busy = key;
+    this.busy = 'bulk';
     try {
-      await this.actions.setApproval(
-        extension,
-        action === 'unapprove' ? 'unapproved' : 'approved',
-        action === 'pin' ? (extension.content_hash ?? undefined) : undefined
-      );
+      const extensions = items
+        .map((i) => i.extension)
+        .filter((e): e is NonNullable<ComplianceItem['extension']> => !!e)
+        .map(
+          (e) =>
+            ({
+              agent_kind: e.agent_kind,
+              extension_kind: e.extension_kind,
+              extension_id: e.extension_id,
+              approval_state: e.approval_state,
+            }) as ExtensionKey
+        );
+      if (extensions.length)
+        await this.deps.setExtensions(
+          extensions,
+          action === 'approve' ? 'approved' : 'unapproved'
+        );
+      for (const item of items)
+        if (item.agent)
+          await this.deps.setAgent(
+            item.agentKind,
+            agentUpdate(
+              item.agent as AgentTypeUse,
+              action === 'approve' ? 'approved' : 'unapproved'
+            )
+          );
       showToast(
-        `${ACTION_LABELS[action]}: ${extension.extension_id}.`,
+        `${action === 'approve' ? 'Approved' : 'Marked not allowed'}: ${what}.`,
         'success'
       );
       await this.load();
@@ -379,20 +677,61 @@ export class ComplianceView extends LitElement {
     }
   }
 
-  private async ignore(candidate: DiscoveredAgentCandidate): Promise<void> {
+  private async saveAgentPolicy(agent: AgentTypeUse): Promise<void> {
+    const draft = this.drafts[agent.agent_kind];
+    if (!draft || !this.canManage || this.busy) return;
+    this.busy = `policy:${agent.agent_kind}`;
+    try {
+      await this.deps.setAgent(agent.agent_kind, draft);
+      const { [agent.agent_kind]: _saved, ...rest } = this.drafts;
+      this.drafts = rest;
+      showToast(
+        `Saved the policy for ${agentLabel(agent.agent_kind)}.`,
+        'success'
+      );
+      await this.load();
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : 'The policy was not saved.',
+        'danger'
+      );
+    } finally {
+      this.busy = '';
+    }
+  }
+
+  private draftFor(agent: AgentTypeUse): AgentPolicyUpdate {
+    return (
+      this.drafts[agent.agent_kind] ?? {
+        approval_state: agent.decision?.approval_state ?? 'unknown',
+        min_version: agent.decision?.min_version ?? null,
+        blocked_versions: agent.decision?.blocked_versions ?? [],
+        note: agent.decision?.note ?? null,
+      }
+    );
+  }
+
+  private editDraft(agent: AgentTypeUse, patch: Partial<AgentPolicyUpdate>) {
+    this.drafts = {
+      ...this.drafts,
+      [agent.agent_kind]: { ...this.draftFor(agent), ...patch },
+    };
+  }
+
+  private async ignore(id: string, kind: string): Promise<void> {
     if (!this.canManage || this.busy) return;
     if (
-      !(await this.actions.confirm(
+      !(await this.deps.confirm(
         'Ignore this agent?',
-        `${agentLabel(candidate.agent_kind)} on device ${candidate.workstation_fingerprint.slice(0, 8)} stops counting as out of policy. You can restore it from Agents.`,
+        `${agentLabel(kind)} on this device stops counting as an agent that needs onboarding. You can restore it from Agents.`,
         'Ignore'
       ))
     )
       return;
-    this.busy = candidate.id;
+    this.busy = id;
     try {
-      await this.actions.ignoreCandidate(candidate.id);
-      showToast(`Ignored ${agentLabel(candidate.agent_kind)}.`, 'success');
+      await this.deps.ignoreCandidate(id);
+      showToast(`Ignored ${agentLabel(kind)} on one device.`, 'success');
       await this.load();
     } catch (error) {
       showToast(
@@ -404,143 +743,129 @@ export class ComplianceView extends LitElement {
     }
   }
 
-  private renderActions(extension: InlineExtension) {
-    if (!this.canManage) return nothing;
-    const key = `${extension.agent_kind}/${extension.extension_kind}/${extension.extension_id}`;
-    return html`<span class="inline-actions">
-      ${inlineActions(extension).map(
-        (action) =>
-          html`<sl-button
-            size="small"
-            data-action=${action}
-            data-extension=${extension.extension_id}
-            ?loading=${this.busy === key}
-            ?disabled=${!!this.busy}
-            @click=${() => this.decide(extension, action)}
-            >${ACTION_LABELS[action]}</sl-button
-          >`
-      )}
-    </span>`;
-  }
-
-  private setFilter(key: keyof ComplianceFilters, event: Event): void {
-    // Option values are URI-encoded: sl-select splits a value on spaces.
-    const raw = String((event.target as HTMLSelectElement).value ?? '');
-    let value = raw;
-    try {
-      value = decodeURIComponent(raw);
-    } catch {
-      // Values are always encoded here; an undecodable one is used as is.
+  private async toggle(item: ComplianceItem): Promise<void> {
+    if (this.expanded === item.key) {
+      this.expanded = null;
+      return;
     }
-    this.filters = { ...this.filters, [key]: value || undefined };
+    this.expanded = item.key;
+    if (item.extension && !this.devices[item.key]) {
+      this.devices = { ...this.devices, [item.key]: 'loading' };
+      try {
+        const page = await this.deps.extensionDevices(
+          item.extension as unknown as ExtensionKey
+        );
+        this.devices = { ...this.devices, [item.key]: page.items };
+      } catch {
+        const { [item.key]: _failed, ...rest } = this.devices;
+        this.devices = rest;
+        showToast('The devices for this item could not be loaded.', 'danger');
+      }
+    }
   }
 
-  private exportCsv(): void {
-    const rows = this.register?.rows ?? [];
-    const asOf = this.asOf;
+  private exportItems(): void {
     downloadBlob(
-      new Blob([registerCsv(rows, asOf)], { type: 'text/csv' }),
-      `compliance-register-${asOf.toISOString().slice(0, 19).replace(/:/g, '')}Z.csv`
+      new Blob([itemsCsv(this.items(), this.asOf)], { type: 'text/csv' }),
+      `compliance-${TAB_IDS[this.tab]}-${this.stamp()}.csv`
     );
   }
 
-  private renderTile(
-    title: string,
-    value: number | string,
-    detail: unknown,
-    testId: string
-  ) {
-    return html`<div class="content-card tile" data-testid=${testId}>
-      <h3>${title}</h3>
-      <span class="stat-value">${value}</span>
-      <span class="stat-subtext">${detail}</span>
-    </div>`;
+  private exportDecisions(): void {
+    downloadBlob(
+      new Blob([decisionsCsv(this.decisions, this.asOf)], {
+        type: 'text/csv',
+      }),
+      `compliance-decisions-${this.stamp()}.csv`
+    );
   }
 
-  private renderSummary() {
-    const counts = this.counts;
-    const summary = this.register?.summary;
-    const reasons = Object.entries(summary?.findingsByReason ?? {}).sort(
-      (a, b) => b[1] - a[1]
-    );
-    return html`<section class="section tiles" aria-label="Summary">
+  private stamp(): string {
+    return `${this.asOf.toISOString().slice(0, 19).replace(/:/g, '')}Z`;
+  }
+
+  /* ----------------------------- rendering ---------------------------- */
+
+  private renderStrip() {
+    const stat = (
+      verdict: Verdict,
+      label: string,
+      sub: string,
+      testId: string
+    ) =>
+      html`<button
+        class="stat"
+        type="button"
+        aria-pressed=${this.tab === verdict ? 'true' : 'false'}
+        data-testid=${testId}
+        @click=${() => this.setTab(verdict)}
+      >
+        <span class="stat-label">${label}</span>
+        <span class="stat-value">${this.tabCount(verdict) ?? '—'}</span>
+        <span class="stat-sub">${sub}</span>
+      </button>`;
+    const agents = this.agents?.items ?? [];
+    const notOnboarded = agents.reduce((n, a) => n + a.not_onboarded_count, 0);
+    const e = this.enforcement;
+    return html`<section class="strip" aria-label="Summary">
+      ${stat(
+        'needs_decision',
+        'Needs a decision',
+        'Nobody approved or refused these yet',
+        'stat-needs'
+      )}
+      ${stat(
+        'not_allowed',
+        'Not allowed, still in use',
+        'Marked not allowed and still reported',
+        'stat-not-allowed'
+      )}
+      ${stat('approved', 'Approved', 'Allowed on this account', 'stat-approved')}
+      <div class="stat" data-testid="stat-agents">
+        <span class="stat-label">Agents not onboarded</span>
+        <span class="stat-value">${notOnboarded}</span>
+        <span class="stat-sub"
+          >${agents.length} agent ${agents.length === 1 ? 'type' : 'types'}
+          seen${
+            this.fleet
+              ? ` · ${this.fleet.devicesReporting} devices reporting`
+              : ''
+          }</span
+        >
+      </div>
       ${
-        summary
-          ? html`
-              ${this.renderTile(
-                'Devices reporting',
-                summary.devicesReporting,
-                `${summary.devicesStale} stale · ${summary.devicesNeverReported} never reported`,
-                'tile-devices'
-              )}
-              ${this.renderTile(
-                'Agents onboarded',
-                summary.agentsOnboarded,
-                `${summary.agentsNotOnboarded} discovered, not onboarded`,
-                'tile-agents'
-              )}
-            `
-          : nothing
-      }
-      ${
-        counts
-          ? this.renderTile(
-              'Extensions approved',
-              counts.approved,
-              `${counts.unapproved} unapproved · ${counts.unknown} not decided`,
-              'tile-extensions'
-            )
-          : nothing
-      }
-      ${
-        this.enforcement
-          ? this.renderTile(
-              'Enforcement delivered',
-              this.enforcement.enabled
-                ? `${this.enforcement.delivered_current} of ${this.enforcement.governed_devices}`
-                : 'Off',
-              this.enforcement.enabled
-                ? `${this.enforcement.not_delivered} not delivered · ${this.enforcement.stale} on an older revision`
-                : 'Unapproved extensions are recorded, not blocked',
-              'tile-enforcement'
-            )
-          : nothing
-      }
-      ${
-        summary
-          ? this.renderTile(
-              'Open findings',
-              summary.openFindings,
-              reasons.length
-                ? reasons
-                    .map(
-                      ([reason, n]) =>
-                        `${n} ${reasonLabel(reason).toLowerCase()}`
-                    )
-                    .join(' · ')
-                : 'None open',
-              'tile-findings'
-            )
+        e
+          ? html`<div class="stat" data-testid="stat-enforcement">
+              <span class="stat-label">Extension blocking (Claude Code)</span>
+              <span class="stat-value"
+                >${
+                  e.enabled
+                    ? `${e.delivered_current} of ${e.governed_devices}`
+                    : 'Off'
+                }</span
+              >
+              <span class="stat-sub"
+                >${
+                  e.enabled
+                    ? 'devices have the current block list'
+                    : 'Not allowed extensions are recorded, not blocked'
+                }</span
+              >
+            </div>`
           : nothing
       }
     </section>`;
   }
 
-  private renderRegister() {
-    const register = this.register;
-    if (!register) return nothing;
-    const all = register.rows;
-    const rows = filterRows(all, this.filters);
-    const people = [...new Set(all.map((r) => r.person))].sort((a, b) =>
-      a === UNASSIGNED ? 1 : b === UNASSIGNED ? -1 : a.localeCompare(b)
-    );
-    const devices: [string, string][] = [
-      ...new Map(all.map((r) => [r.deviceKey || NO_DEVICE, r.device])),
-    ];
-    const agents = [...new Set(all.flatMap((r) => r.agentKinds))].sort();
-    const reasons = [...new Set(all.flatMap((r) => r.reasons))].sort();
+  private renderToolbar(items: ComplianceItem[]) {
+    const agentKinds = [
+      ...new Set([
+        ...(this.agents?.items ?? []).map((a) => a.agent_kind),
+        ...(this.filters.agent ? [this.filters.agent] : []),
+      ]),
+    ].sort();
     const select = (
-      key: keyof ComplianceFilters,
+      key: keyof ItemFilters,
       label: string,
       options: [string, string][]
     ) =>
@@ -550,260 +875,175 @@ export class ComplianceView extends LitElement {
         placeholder=${label}
         aria-label=${label}
         data-filter=${key}
-        value=${encodeURIComponent(this.filters[key] ?? '')}
-        @sl-change=${(e: Event) => this.setFilter(key, e)}
+        value=${this.filters[key] ?? ''}
+        @sl-change=${(e: Event) =>
+          this.setFilter(key, String((e.target as HTMLSelectElement).value))}
       >
         ${options.map(
-          ([value, text]) =>
-            html`<sl-option value=${encodeURIComponent(value)}
-              >${text}</sl-option
-            >`
+          ([value, text]) => html`<sl-option value=${value}>${text}</sl-option>`
         )}
       </sl-select>`;
-    return html`<section
-      class="section content-card"
-      id=${SECTION_IDS.outOfPolicy}
-      aria-labelledby="oop"
-    >
-      <div class="card-header-with-action">
-        <h2 id="oop">Out of policy now</h2>
-        <sl-button
-          size="small"
-          data-testid="export-csv"
-          @click=${this.exportCsv}
-          >Export CSV</sl-button
-        >
-      </div>
-      <p class="honesty" data-testid="honesty">${REPORTED_NOT_ATTESTED}</p>
-      <div class="bar">
-        ${select(
-          'person',
-          'All people',
-          people.map((p) => [p, p])
+    return html`<div class="bar">
+      <sl-input
+        size="small"
+        type="search"
+        clearable
+        placeholder="Search by name"
+        aria-label="Search by name"
+        data-testid="search"
+        .value=${this.filters.q ?? ''}
+        @sl-input=${(e: Event) =>
+          this.setFilter('q', (e.target as HTMLInputElement).value)}
+      ></sl-input>
+      ${select('kind', 'All kinds', [
+        ['agent', 'Agent types'],
+        ...(['plugin', 'skill', 'mcp_server', 'command', 'hook'].map((k) => [
+          k,
+          `${extensionKindLabel(k)}s`,
+        ]) as [string, string][]),
+      ])}
+      ${select(
+        'agent',
+        'All agents',
+        agentKinds.map((k) => [k, agentLabel(k)])
+      )}
+      <sl-select
+        size="small"
+        aria-label="Sort"
+        data-testid="sort"
+        value=${this.sort}
+        @sl-change=${(e: Event) =>
+          (this.sort = String(
+            (e.target as HTMLSelectElement).value
+          ) as ItemSort)}
+      >
+        ${(Object.keys(SORT_LABELS) as ItemSort[]).map(
+          (key) =>
+            html`<sl-option value=${key}>Sort: ${SORT_LABELS[key]}</sl-option>`
         )}
-        ${select('device', 'All devices', devices)}
-        ${select(
-          'agent',
-          'All agents',
-          agents.map((a) => [a, agentLabel(a)])
-        )}
-        ${select(
-          'reason',
-          'All reasons',
-          reasons.map((r) => [r, reasonLabel(r)])
-        )}
-        <span class="count" aria-live="polite" data-testid="row-count"
-          >${
-            rows.length === all.length
-              ? `${all.length} ${all.length === 1 ? 'row' : 'rows'}`
-              : `${rows.length} of ${all.length} rows`
-          }</span
-        >
-      </div>
-      ${
-        register.truncated
-          ? html`<p class="meta" role="status" data-testid="truncated">
-              Showing the first ${register.devicesShown} of
-              ${register.devicesTotal} devices. Summary counts and rows cover
-              the devices shown.
-            </p>`
-          : nothing
-      }
-      ${
-        rows.length === 0
-          ? html`<div class="empty-state" data-testid="empty">
-              ${
-                all.length > 0
-                  ? 'No rows match these filters.'
-                  : register.truncated
-                    ? 'Nothing is out of policy on the devices shown.'
-                    : EMPTY_REGISTER
-              }
-            </div>`
-          : html`<div class="table-scroll">
-              <table class="styled-table" data-testid="register">
-                <thead>
-                  <tr>
-                    <th scope="col">Person</th>
-                    <th scope="col">Device</th>
-                    <th scope="col">Agent</th>
-                    <th scope="col">Extensions</th>
-                    <th scope="col">Reason</th>
-                    <th scope="col" aria-sort="ascending">Since</th>
-                    <th scope="col">Last report</th>
-                    <th scope="col">
-                      <span class="visually-hidden">Open</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${rows.map(
-                    (row) =>
-                      html`<tr>
-                        <td>${row.person}</td>
-                        <td>
-                          ${
-                            row.deviceKey
-                              ? html`<a href=${fleetHref(row.deviceKey)}
-                                  >${row.device}</a
-                                >`
-                              : row.device
-                          }
-                        </td>
-                        <td>
-                          ${row.agentKinds.map(agentLabel).join(', ') || '—'}
-                        </td>
-                        <td>
-                          ${
-                            row.extensionFindings.length
-                              ? row.extensionFindings.map(
-                                  (ref) =>
-                                    html`<span class="extension"
-                                      >${ref.extension_id}
-                                      <span class="sub"
-                                        >${ref.extension_kind}</span
-                                      >${this.renderActions(ref)}</span
-                                    >`
-                                )
-                              : row.extensions.length
-                                ? row.extensions.join(', ')
-                                : html`<span class="meta">—</span>`
-                          }
-                        </td>
-                        <td>
-                          <span class="chips"
-                            >${row.reasons.map(
-                              (reason) =>
-                                html`<sl-badge
-                                  class="chip"
-                                  pill
-                                  variant="warning"
-                                  >${reasonLabel(reason)}</sl-badge
-                                >`
-                            )}</span
-                          >
-                        </td>
-                        <td class="nowrap">${relativeTime(row.since)}</td>
-                        <td class="nowrap">
-                          ${relativeTime(row.lastReport, 'Never')}
-                        </td>
-                        <td><a href=${row.decideHref}>Open</a></td>
-                      </tr>`
-                  )}
-                </tbody>
-              </table>
-            </div>`
-      }
-    </section>`;
+      </sl-select>
+      <span class="count" aria-live="polite" data-testid="row-count"
+        >${items.length}
+        ${items.length === 1 ? 'item' : 'items'}${
+          this.hasMore() ? ' loaded' : ''
+        }</span
+      >
+    </div>`;
   }
 
-  /**
-   * What a single person can act on without the device fleet: extensions
-   * marked Unapproved that devices still report, and discovered agents
-   * nobody has onboarded or ignored. On a fleet edition the register above
-   * carries the extensions, so only the agents are listed here.
-   */
-  private renderActionable() {
-    const pending = this.team ? [] : this.pending;
-    const candidates = this.candidates;
-    if (this.team && candidates.length === 0) return nothing;
-    return html`<section
-      class="section content-card"
-      id=${this.team ? 'discovered-agents' : SECTION_IDS.outOfPolicy}
-      aria-labelledby="actionable"
-      data-testid="actionable"
-    >
-      <h2 id="actionable">
-        ${this.team ? 'Discovered agents not onboarded' : 'Out of policy now'}
-      </h2>
+  private renderBulk(items: ComplianceItem[]) {
+    if (!this.canManage) return nothing;
+    const chosen = items.filter((i) => this.selected.has(i.key));
+    const all = items.length > 0 && chosen.length === items.length;
+    return html`<div class="bulk" data-testid="bulk">
+      <sl-checkbox
+        size="small"
+        ?checked=${all}
+        ?indeterminate=${chosen.length > 0 && !all}
+        ?disabled=${items.length === 0}
+        data-testid="select-all"
+        @sl-change=${() =>
+          (this.selected = all ? new Set() : new Set(items.map((i) => i.key)))}
+        >Select all ${items.length} shown</sl-checkbox
+      >
       ${
-        this.truncatedLists.length
-          ? html`<p
-              class="meta"
-              role="status"
-              data-testid="actionable-truncated"
-            >
-              Showing the first rows only. See every
-              ${this.truncatedLists
-                .map((list) =>
-                  list === 'extensions'
-                    ? html`<a href="/console/agents?section=extensions"
-                        >unapproved extension</a
-                      >`
-                    : html`<a href="/console/agents#not-yet-governed"
-                        >discovered agent</a
-                      >`
-                )
-                .reduce(
-                  (acc: unknown[], link, i) =>
-                    i ? [...acc, ' and ', link] : [link],
-                  []
-                )}.
-            </p>`
+        chosen.length
+          ? html`${
+              this.tab !== 'approved'
+                ? html`<sl-button
+                    size="small"
+                    variant="primary"
+                    outline
+                    data-action="bulk-approve"
+                    ?loading=${this.busy === 'bulk'}
+                    @click=${() => this.decide(chosen, 'approve')}
+                    >Approve ${chosen.length}</sl-button
+                  >`
+                : nothing
+            }
+            ${
+              this.tab !== 'not_allowed'
+                ? html`<sl-button
+                    size="small"
+                    data-action="bulk-disallow"
+                    ?loading=${this.busy === 'bulk'}
+                    @click=${() => this.decide(chosen, 'disallow')}
+                    >Mark ${chosen.length} not allowed</sl-button
+                  >`
+                : nothing
+            }`
+          : nothing
+      }
+    </div>`;
+  }
+
+  private renderRowActions(item: ComplianceItem) {
+    if (!this.canManage) return nothing;
+    const label = `${item.name} (${item.context.split(' · ')[0]})`;
+    return html`<span class="actions">
+      ${
+        item.verdict !== 'approved'
+          ? html`<sl-button
+              size="small"
+              data-action="approve"
+              aria-label=${`Approve ${label}`}
+              ?disabled=${!!this.busy}
+              @click=${() => this.decide([item], 'approve')}
+              >Approve</sl-button
+            >`
           : nothing
       }
       ${
-        pending.length === 0 && candidates.length === 0
-          ? html`<div class="empty-state" data-testid="empty">
-              ${EMPTY_REGISTER}
-            </div>`
-          : html`<div class="table-scroll">
-              <table class="styled-table" data-testid="actionable-table">
-                <thead>
-                  <tr>
-                    <th scope="col">What</th>
-                    <th scope="col">Reason</th>
-                    <th scope="col">Since</th>
-                    <th scope="col">
-                      <span class="visually-hidden">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${pending.map(
-                    (ext) =>
-                      html`<tr data-pending=${ext.extension_id}>
-                        <td>
-                          ${ext.extension_id}
-                          <span class="sub"
-                            >${ext.extension_kind} ·
-                            ${agentLabel(ext.agent_kind)}</span
-                          >
-                        </td>
-                        <td>
-                          <sl-badge class="chip" pill variant="warning"
-                            >Unapproved, still installed</sl-badge
-                          >
-                        </td>
-                        <td class="nowrap meta">—</td>
-                        <td>
-                          ${this.renderActions(ext)}
-                          <a href="/console/agents?section=extensions">Open</a>
-                        </td>
-                      </tr>`
-                  )}
-                  ${candidates.map(
-                    (candidate) =>
-                      html`<tr data-candidate=${candidate.id}>
-                        <td>
-                          ${agentLabel(candidate.agent_kind)}
-                          <span class="sub"
-                            >Device
-                            ${candidate.workstation_fingerprint.slice(0, 8)}</span
-                          >
-                        </td>
-                        <td>
-                          <sl-badge class="chip" pill variant="warning"
-                            >Discovered, not onboarded</sl-badge
-                          >
-                        </td>
-                        <td class="nowrap">
-                          ${relativeTime(candidate.first_seen_at)}
-                        </td>
-                        <td>
-                          <span class="inline-actions">
+        item.verdict !== 'not_allowed' ||
+        (item.agent && item.agent.decision?.approval_state === 'approved')
+          ? html`<sl-button
+              size="small"
+              data-action="disallow"
+              aria-label=${`Mark ${label} not allowed`}
+              ?disabled=${!!this.busy}
+              @click=${() => this.decide([item], 'disallow')}
+              >Not allowed</sl-button
+            >`
+          : nothing
+      }
+    </span>`;
+  }
+
+  private renderDrill(item: ComplianceItem) {
+    if (item.agent) {
+      const agent = item.agent as AgentTypeUse;
+      return html`<table aria-label=${`Devices running ${item.name}`}>
+          <thead>
+            <tr>
+              <th scope="col">Device</th>
+              <th scope="col">Version</th>
+              <th scope="col">Status</th>
+              <th scope="col" class="hide-narrow">Last seen</th>
+              <th scope="col"><span class="visually-hidden">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${agent.devices.map(
+              (d) =>
+                html`<tr data-device=${d.device}>
+                  <td class="cell" title=${d.device}>
+                    ${shortDevice(d.device)}
+                  </td>
+                  <td class="cell">${d.version ?? 'Not reported'}</td>
+                  <td class="cell">
+                    ${itemReasonLabel(d.reason)}${
+                      d.onboarded ? '' : ' · Not onboarded'
+                    }
+                  </td>
+                  <td class="cell hide-narrow">
+                    ${relativeTime(d.last_seen_at ?? '', 'Unknown')}
+                  </td>
+                  <td class="cell">
+                    ${
+                      !d.onboarded && d.candidate_id
+                        ? html`<span class="actions">
                             <sl-copy-button
-                              value=${onboardCommandFor(candidate)}
+                              value=${`preloop agents onboard ${agent.agent_kind}`}
                               copy-label="Copy onboard command"
                               data-action="onboard"
                             ></sl-copy-button>
@@ -812,18 +1052,319 @@ export class ComplianceView extends LitElement {
                                 ? html`<sl-button
                                     size="small"
                                     data-action="ignore"
-                                    ?loading=${this.busy === candidate.id}
                                     ?disabled=${!!this.busy}
-                                    @click=${() => this.ignore(candidate)}
+                                    @click=${() =>
+                                      this.ignore(
+                                        d.candidate_id as string,
+                                        agent.agent_kind
+                                      )}
                                     >Ignore</sl-button
                                   >`
                                 : nothing
                             }
-                            <a href="/console/agents#not-yet-governed">Open</a>
-                          </span>
-                        </td>
-                      </tr>`
-                  )}
+                          </span>`
+                        : nothing
+                    }
+                  </td>
+                </tr>`
+            )}
+          </tbody>
+        </table>
+        ${
+          agent.devices_truncated
+            ? html`<p class="meta">
+                Showing the first ${agent.devices.length} devices.
+              </p>`
+            : nothing
+        }
+        ${
+          this.agents && !this.agents.versions_visible
+            ? html`<p class="meta">
+                Runner-reported versions are visible to account admins only.
+              </p>`
+            : nothing
+        }`;
+    }
+    const rows = this.devices[item.key];
+    if (rows === 'loading' || rows === undefined)
+      return html`<sl-spinner aria-label="Loading devices"></sl-spinner>`;
+    return html`<table aria-label=${`Devices with ${item.name}`}>
+      <thead>
+        <tr>
+          <th scope="col">Device</th>
+          <th scope="col">Version</th>
+          <th scope="col">Status</th>
+          <th scope="col" class="hide-narrow">Scope</th>
+          <th scope="col" class="hide-narrow">Last seen</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map(
+          (d) =>
+            html`<tr>
+              <td class="cell" title=${d.fingerprint}>
+                ${shortDevice(d.fingerprint)}
+              </td>
+              <td class="cell">${d.version ?? 'Not reported'}</td>
+              <td class="cell">
+                ${itemReasonLabel(d.effective_state ?? d.approval_state)}
+              </td>
+              <td class="cell hide-narrow">
+                ${d.scope === 'project' ? 'Project' : 'User'}
+              </td>
+              <td class="cell hide-narrow">${relativeTime(d.last_seen_at)}</td>
+            </tr>`
+        )}
+      </tbody>
+    </table>`;
+  }
+
+  private showMore(total: number): void {
+    if (this.shown < total) this.shown += ROWS_SHOWN;
+    else if (this.hasMore()) {
+      this.shown += ROWS_SHOWN;
+      void this.loadMore();
+    }
+  }
+
+  private renderInventory() {
+    const all = this.items();
+    const items = all.slice(0, this.shown);
+    const verdict = VERDICTS.find((v) => v.key === this.tab)!;
+    const filtered = Object.values(this.filters).some(Boolean);
+    return html`<section
+      class="section content-card"
+      id=${SECTION_IDS.outOfPolicy}
+      aria-labelledby="inventory-title"
+    >
+      <div class="card-header-with-action">
+        <h2 id="inventory-title">Extensions and agents in use</h2>
+        <sl-button
+          size="small"
+          data-testid="export-csv"
+          ?disabled=${all.length === 0}
+          @click=${this.exportItems}
+          >Export CSV</sl-button
+        >
+      </div>
+      <sl-tab-group
+        @sl-tab-show=${(e: CustomEvent<{ name: string }>) =>
+          this.setTab(e.detail.name as Verdict)}
+      >
+        ${VERDICTS.map(
+          (v) =>
+            html`<sl-tab
+              slot="nav"
+              panel=${v.key}
+              ?active=${v.key === this.tab}
+              data-tab=${v.key}
+              >${v.label}
+              <sl-badge pill variant="neutral"
+                >${this.tabCount(v.key) ?? '—'}</sl-badge
+              ></sl-tab
+            >`
+        )}
+      </sl-tab-group>
+      ${this.renderToolbar(all)} ${this.renderBulk(items)}
+      ${
+        this.listLoading && items.length === 0
+          ? html`<sl-spinner aria-label="Loading"></sl-spinner>`
+          : items.length === 0
+            ? html`<div class="empty-state" data-testid="empty">
+                ${filtered ? 'No items match these filters.' : verdict.empty}
+              </div>`
+            : html`<div class="table-scroll">
+                <table
+                  class="styled-table"
+                  data-testid="inventory"
+                  aria-label=${verdict.label}
+                >
+                  <thead>
+                    <tr>
+                      ${
+                        this.canManage
+                          ? html`<th scope="col" class="select-cell">
+                              <span class="visually-hidden">Select</span>
+                            </th>`
+                          : nothing
+                      }
+                      <th scope="col">Name</th>
+                      <th scope="col">Why it is here</th>
+                      <th
+                        scope="col"
+                        class="num"
+                        aria-sort=${
+                          this.sort === 'devices' ? 'descending' : 'none'
+                        }
+                      >
+                        Devices
+                      </th>
+                      <th
+                        scope="col"
+                        class="num hide-narrow"
+                        aria-sort=${
+                          this.sort === 'people' ? 'descending' : 'none'
+                        }
+                      >
+                        People
+                      </th>
+                      <th scope="col" class="hide-narrow">Versions</th>
+                      <th scope="col" class="hide-narrow">First seen</th>
+                      <th scope="col">
+                        <span class="visually-hidden">Actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${items.map((item) => this.renderRow(item))}
+                  </tbody>
+                </table>
+              </div>`
+      }
+      ${
+        all.length > items.length || this.hasMore()
+          ? html`<div class="more">
+              <sl-button
+                size="small"
+                data-testid="load-more"
+                ?loading=${this.listLoading}
+                @click=${() => this.showMore(all.length)}
+                >Show more (${items.length} of
+                ${all.length}${this.hasMore() ? '+' : ''})</sl-button
+              >
+            </div>`
+          : nothing
+      }
+      <p class="meta">
+        Each extension is one row per agent it is installed for. Open a row to
+        see the devices it is on. Sorting applies to the rows loaded.
+      </p>
+    </section>`;
+  }
+
+  private renderRow(item: ComplianceItem) {
+    const open = this.expanded === item.key;
+    const drillId = `drill-${item.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const cols = this.canManage ? 8 : 7;
+    const versions = item.versions.slice(0, 3).join(', ');
+    return html`<tr
+        data-item=${item.key}
+        aria-selected=${this.selected.has(item.key) ? 'true' : 'false'}
+      >
+        ${
+          this.canManage
+            ? html`<td class="select-cell">
+                <sl-checkbox
+                  size="small"
+                  aria-label=${`Select ${item.name}`}
+                  ?checked=${this.selected.has(item.key)}
+                  @sl-change=${() => {
+                    const next = new Set(this.selected);
+                    if (next.has(item.key)) next.delete(item.key);
+                    else next.add(item.key);
+                    this.selected = next;
+                  }}
+                ></sl-checkbox>
+              </td>`
+            : nothing
+        }
+        <td>
+          <button
+            class="toggle"
+            type="button"
+            aria-expanded=${open ? 'true' : 'false'}
+            aria-controls=${drillId}
+            @click=${() => this.toggle(item)}
+          >
+            <span class="caret" aria-hidden="true">${open ? '▾' : '▸'}</span
+            >${item.name}
+          </button>
+          <span class="sub">${item.context}</span>
+        </td>
+        <td>
+          <sl-badge
+            class="chip"
+            pill
+            variant=${
+              item.verdict === 'approved'
+                ? 'success'
+                : item.verdict === 'not_allowed'
+                  ? 'danger'
+                  : 'warning'
+            }
+            >${itemReasonLabel(item.reason)}</sl-badge
+          >
+          ${
+            item.agent && (item.agent as AgentTypeUse).decision
+              ? html`<span class="sub"
+                  >${describeAgentPolicy(
+                    (item.agent as AgentTypeUse).decision
+                  )}</span
+                >`
+              : nothing
+          }
+        </td>
+        <td class="num">${item.devices}</td>
+        <td class="num hide-narrow">${item.people || '—'}</td>
+        <td class="hide-narrow" title=${item.versions.join(', ')}>
+          ${versions || html`<span class="meta">Not reported</span>`}${
+            item.versions.length > 3
+              ? html` <span class="meta">+${item.versions.length - 3}</span>`
+              : nothing
+          }
+        </td>
+        <td class="nowrap hide-narrow">
+          ${relativeTime(item.firstSeen ?? '', '—')}
+        </td>
+        <td>${this.renderRowActions(item)}</td>
+      </tr>
+      ${
+        open
+          ? html`<tr class="drill" id=${drillId}>
+              <td colspan=${cols}>${this.renderDrill(item)}</td>
+            </tr>`
+          : nothing
+      }`;
+  }
+
+  private renderAgentPolicy() {
+    const agents = this.agents?.items ?? [];
+    return html`<section
+      class="section content-card policy"
+      id="agent-types"
+      aria-labelledby="agent-types-title"
+    >
+      <h2 id="agent-types-title">Agent types</h2>
+      <p class="meta">
+        Decide which agent types are approved, and optionally which versions.
+        "Minimum version" refuses anything older; "Blocked versions" refuses
+        exact versions or a series such as <code>2.1.*</code>. An agent whose
+        device does not report a version needs a decision rather than being
+        refused. ${AGENT_POLICY_NOT_ENFORCED}
+      </p>
+      ${
+        agents.length === 0
+          ? html`<div class="empty-state" data-testid="no-agents">
+              No agents reported yet. Agents appear here once the Preloop CLI
+              discovers them on a device.
+            </div>`
+          : html`<div class="table-scroll">
+              <table class="styled-table" data-testid="agent-policy">
+                <thead>
+                  <tr>
+                    <th scope="col">Agent type</th>
+                    <th scope="col" class="hide-narrow">Versions in use</th>
+                    <th scope="col" class="num">Devices</th>
+                    <th scope="col">Decision</th>
+                    <th scope="col">Minimum version</th>
+                    <th scope="col">Blocked versions</th>
+                    <th scope="col">
+                      <span class="visually-hidden">Save</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${agents.map((agent) => this.renderPolicyRow(agent))}
                 </tbody>
               </table>
             </div>`
@@ -831,50 +1372,147 @@ export class ComplianceView extends LitElement {
     </section>`;
   }
 
+  private renderPolicyRow(agent: AgentTypeUse) {
+    const label = agentLabel(agent.agent_kind);
+    const versions = agent.versions
+      .map((v) => v.version)
+      .filter(Boolean)
+      .join(', ');
+    if (!this.canManage)
+      return html`<tr data-agent=${agent.agent_kind}>
+        <td>${label}</td>
+        <td class="hide-narrow">${versions || 'Not reported'}</td>
+        <td class="num">${agent.device_count}</td>
+        <td colspan="4">${describeAgentPolicy(agent.decision)}</td>
+      </tr>`;
+    const draft = this.draftFor(agent);
+    const dirty = !!this.drafts[agent.agent_kind];
+    const approved = draft.approval_state === 'approved';
+    return html`<tr data-agent=${agent.agent_kind}>
+      <td>${label}</td>
+      <td class="hide-narrow">
+        ${versions || html`<span class="meta">Not reported</span>`}
+      </td>
+      <td class="num">${agent.device_count}</td>
+      <td>
+        <sl-select
+          size="small"
+          aria-label=${`Decision for ${label}`}
+          data-field="state"
+          value=${draft.approval_state}
+          @sl-change=${(e: Event) =>
+            this.editDraft(agent, {
+              approval_state: (e.target as HTMLSelectElement)
+                .value as AgentApprovalState,
+            })}
+        >
+          <sl-option value="unknown">Undecided</sl-option>
+          <sl-option value="approved">Approved</sl-option>
+          <sl-option value="unapproved">Not allowed</sl-option>
+        </sl-select>
+      </td>
+      <td>
+        <sl-input
+          size="small"
+          aria-label=${`Minimum version for ${label}`}
+          placeholder="Any"
+          data-field="min"
+          ?disabled=${!approved}
+          .value=${draft.min_version ?? ''}
+          @sl-input=${(e: Event) =>
+            this.editDraft(agent, {
+              min_version: (e.target as HTMLInputElement).value.trim() || null,
+            })}
+        ></sl-input>
+      </td>
+      <td>
+        <sl-input
+          size="small"
+          aria-label=${`Blocked versions for ${label}`}
+          placeholder="None"
+          data-field="blocked"
+          ?disabled=${!approved}
+          .value=${draft.blocked_versions.join(', ')}
+          @sl-change=${(e: Event) =>
+            this.editDraft(agent, {
+              blocked_versions: parseVersionList(
+                (e.target as HTMLInputElement).value
+              ),
+            })}
+        ></sl-input>
+      </td>
+      <td>
+        <sl-button
+          size="small"
+          variant=${dirty ? 'primary' : 'default'}
+          data-action="save-policy"
+          ?disabled=${!dirty || !!this.busy}
+          ?loading=${this.busy === `policy:${agent.agent_kind}`}
+          @click=${() => this.saveAgentPolicy(agent)}
+          >Save</sl-button
+        >
+      </td>
+    </tr>`;
+  }
+
   private renderDecisions() {
-    return html`<section class="section content-card" aria-labelledby="recent">
-      <h2 id="recent">Recent decisions</h2>
+    return html`<section
+      class="section content-card"
+      aria-labelledby="recent"
+      id="decisions"
+    >
+      <div class="card-header-with-action">
+        <h2 id="recent">Decision history</h2>
+        <sl-button
+          size="small"
+          data-testid="export-decisions"
+          ?disabled=${this.decisions.length === 0}
+          @click=${this.exportDecisions}
+          >Export CSV</sl-button
+        >
+      </div>
       ${
         this.decisions.length === 0
           ? html`<div class="empty-state" data-testid="no-decisions">
               No decisions recorded yet.
             </div>`
           : html`<div class="table-scroll">
-              <table class="styled-table" data-testid="decisions">
-                <thead>
-                  <tr>
-                    <th scope="col">Who</th>
-                    <th scope="col">Extension</th>
-                    <th scope="col">Decision</th>
-                    <th scope="col">When</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${this.decisions.map(
-                    (event) =>
-                      html`<tr>
-                        <td>${event.decided_by ?? 'Removed user'}</td>
-                        <td>
-                          ${event.extension_id}
-                          <span class="sub"
-                            >${event.extension_kind} ·
-                            ${agentLabel(event.agent_kind)}</span
-                          >
-                        </td>
-                        <td>
-                          ${decisionText(event)}
-                          ${
-                            event.note
-                              ? html`<span class="sub">${event.note}</span>`
-                              : nothing
-                          }
-                        </td>
-                        <td>${relativeTime(event.created_at)}</td>
-                      </tr>`
-                  )}
-                </tbody>
-              </table>
-            </div>`
+                <table class="styled-table" data-testid="decisions">
+                  <thead>
+                    <tr>
+                      <th scope="col">When</th>
+                      <th scope="col">Who</th>
+                      <th scope="col">What</th>
+                      <th scope="col">Decision</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${this.decisions.map(
+                      (row) =>
+                        html`<tr>
+                          <td class="nowrap">${relativeTime(row.at)}</td>
+                          <td>${row.who}</td>
+                          <td>
+                            ${row.subject}
+                            <span class="sub">${row.context}</span>
+                          </td>
+                          <td>
+                            ${row.change}
+                            ${
+                              row.note
+                                ? html`<span class="sub">${row.note}</span>`
+                                : nothing
+                            }
+                          </td>
+                        </tr>`
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <p class="meta">
+                The 50 most recent decisions. Every decision is also in the
+                audit log.
+              </p>`
       }
     </section>`;
   }
@@ -883,19 +1521,15 @@ export class ComplianceView extends LitElement {
     return html`
       <view-header
         headerText="Compliance"
-        description="The policies your agents follow, what is out of policy now, and who decided what."
+        description="What runs on your organisation's devices, what you approved, and who decided."
         width="wide"
       ></view-header>
       <div class="column-layout wide">
         <div class="main-column">
-          <compliance-policy-settings
-            class="section"
-            @settings-loaded=${this.onSettingsLoaded}
-            @compliance-settings-changed=${() => this.load()}
-          ></compliance-policy-settings>
+          <p class="honesty" data-testid="honesty">${REPORTED_NOT_ATTESTED}</p>
           ${
             this.loading
-              ? html`<sl-spinner></sl-spinner>`
+              ? html`<sl-spinner aria-label="Loading"></sl-spinner>`
               : this.error
                 ? html`<sl-alert variant="danger" open data-testid="error"
                     >${this.error}
@@ -903,10 +1537,22 @@ export class ComplianceView extends LitElement {
                       >Retry</sl-button
                     ></sl-alert
                   >`
-                : html`
-                    ${this.renderSummary()} ${this.renderRegister()}
-                    ${this.renderActionable()} ${this.renderDecisions()}
-                  `
+                : this.canView
+                  ? html`${this.renderStrip()} ${this.renderInventory()}
+                    ${this.renderAgentPolicy()}`
+                  : html`<div class="empty-state" data-testid="no-access">
+                      You need permission to view agents to see what is in use.
+                    </div>`
+          }
+          <compliance-policy-settings
+            class="section"
+            @settings-loaded=${this.onSettingsLoaded}
+            @compliance-settings-changed=${() => this.load()}
+          ></compliance-policy-settings>
+          ${
+            !this.loading && !this.error && this.canView
+              ? this.renderDecisions()
+              : nothing
           }
         </div>
       </div>
