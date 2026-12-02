@@ -27,7 +27,7 @@ An internal-only instance can still use an [outgoing webhook](#outgoing-webhook-
    is restricted.
 3. Copy the **Bot User OAuth Token** from **OAuth & Permissions** and the
    **Signing Secret** from **Basic Information → App Credentials**. In the Slack
-   web app URL, copy the workspace ID starting with \`T\` after \`/client/\`.
+   web app URL, copy the workspace ID starting with `T` after `/client/`.
    Enter these in Preloop. You can also enter the **App ID** from **App
    Credentials** to distinguish connections with the same name. Select
    **Discover bot and workspace** and **Finish**. The bot token must belong to
@@ -45,7 +45,7 @@ credentials. Actual actions and messages require the signing secret.
 ### When Add to Slack is available
 
 **Add to Slack** appears when the instance operator configures a managed Slack
-app ([\`slackOAuth\` in Helm](#operator-configuration)). In **Settings → Chat
+app ([`slackOAuth` in Helm](#operator-configuration)). In **Settings → Chat
 connections → Add connection → Slack**, select **Add to Slack**, choose your
 workspace, and select **Allow**. Return to the setup tab, select **Refresh
 installation**, check the workspace, and select **Finish**. The manifest path
