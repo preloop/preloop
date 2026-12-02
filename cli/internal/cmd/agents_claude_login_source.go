@@ -26,6 +26,8 @@ func claudeEnvOAuthToken(document map[string]interface{}) string {
 // claudeLoginSourceDescription names a local login store for a person.
 func claudeLoginSourceDescription(source string) string {
 	switch source {
+	case claudeOAuthSourceSetupToken:
+		return "a dedicated token created with claude setup-token"
 	case claudeOAuthSourceEnv:
 		return "the environment variable " + claudeOAuthTokenEnvName
 	case claudeOAuthSourceFile:
@@ -64,6 +66,17 @@ func claudeLoginIsEnvSourced(agent AgentConfig) bool {
 	return strings.TrimSpace(os.Getenv(claudeOAuthTokenEnvName)) != ""
 }
 
+func isClaudeAccessOnlySource(source string) bool {
+	return source == claudeOAuthSourceEnv || source == claudeOAuthSourceSetupToken
+}
+
+func claudeLoginIsAccessOnly(agent AgentConfig) bool {
+	if state, err := loadLocalEnrollmentState(agent); err == nil && state.ClaudeOAuthCredentialSource != "" {
+		return isClaudeAccessOnlySource(state.ClaudeOAuthCredentialSource)
+	}
+	return claudeLoginIsEnvSourced(agent)
+}
+
 // rejectedSubscriptionLoginAdvice explains a rejected imported login: where
 // it was read from, why it is probably stale, and how to import the live one.
 func rejectedSubscriptionLoginAdvice(agent AgentConfig, source string) []string {
@@ -78,6 +91,8 @@ func rejectedSubscriptionLoginAdvice(agent AgentConfig, source string) []string 
 		"It was read from " + claudeLoginSourceDescription(source) + ".",
 	}
 	switch source {
+	case claudeOAuthSourceSetupToken:
+		lines = append(lines, `Create a fresh dedicated token with preloop agents reconnect "Claude Code" --setup-token.`)
 	case claudeOAuthSourceEnv:
 		lines = append(lines,
 			"That token looks stale: it was revoked, has passed its one year life, or belongs to another account.",

@@ -21,11 +21,11 @@ from preloop.services.secret_service import CredentialRefreshError
 from tests.endpoints.test_account_agents import _seed_pauseable_agent
 
 
-@pytest.mark.parametrize("grant", ["valid", "rejected", "access_only"])
+@pytest.mark.parametrize("grant", ["valid", "rejected", "access_only", "setup_token"])
 def test_onboarded_claude_renews_expired_subscription(
     client: TestClient, db_session: Session, test_user: models.User, grant: str
 ) -> None:
-    """An API-key-authenticated Claude client never renews its native login."""
+    """Keep the upstream refresh count bounded across routed requests."""
     agent_id, api_key = _seed_pauseable_agent(
         client, db_session, test_user, source_id="subscription-renewal"
     )
@@ -39,7 +39,12 @@ def test_onboarded_claude_renews_expired_subscription(
             "credential_payload": {
                 "access": "synthetic-expired",
                 "expires": 1,
-                **({"refresh": "synthetic-refresh"} if grant != "access_only" else {}),
+                **(
+                    {"refresh": "synthetic-refresh"}
+                    if grant in {"valid", "rejected"}
+                    else {}
+                ),
+                **({"setup_token": True} if grant == "setup_token" else {}),
             },
             "meta_data": {
                 "gateway": {
@@ -111,13 +116,30 @@ def test_onboarded_claude_renews_expired_subscription(
                 assert response.status_code == 401, response.json()["error"]["message"]
                 assert response.headers["x-should-retry"] == "false"
                 message = response.json()["error"]["message"]
+                flag = " --setup-token" if grant == "setup_token" else ""
                 assert message == (
                     "Model credentials could not be refreshed. "
                     "The subscription authorization is no longer valid. "
-                    'Run `preloop agents reconnect "Claude Code"`.'
+                    f'Run `preloop agents reconnect "Claude Code"{flag}`.'
                 )
-    assert refresh.call_count == (0 if grant == "access_only" else 1)
+    assert refresh.call_count == (1 if grant in {"valid", "rejected"} else 0)
     assert upstream.post.call_count == (2 if grant == "valid" else 0)
+    db_session.refresh(model.credentials_secret)
+    expected_action = "refreshed" if grant == "valid" else "refresh_failed"
+    events = (
+        db_session.query(models.AuditLog)
+        .filter_by(
+            resource_id=str(model.credentials_secret_id),
+            action=f"subscription.{expected_action}",
+        )
+        .all()
+    )
+    assert len(events) == 1
+    if grant in {"access_only", "setup_token"}:
+        code = (
+            "setup_token_expired" if grant == "setup_token" else "missing_refresh_token"
+        )
+        assert model.credentials_secret.meta_data["last_refresh_code"] == code
     if grant == "valid":
         assert all(
             call.kwargs["headers"]["authorization"] == "Bearer synthetic-renewed"

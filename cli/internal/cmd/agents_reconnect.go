@@ -73,6 +73,7 @@ func selectClaudeReconnectCredential(file, keychain *claudeOAuthCredential, darw
 func init() {
 	agentsCmd.AddCommand(agentsReconnectCmd)
 	agentsReconnectCmd.Flags().Bool("from-local", false, "Use a fresh local subscription login without opening sign-in")
+	agentsReconnectCmd.Flags().Bool(claudeSetupTokenFlag, false, claudeSetupTokenHelp)
 }
 
 func runAgentsReconnect(cmd *cobra.Command, args []string) error {
@@ -92,6 +93,11 @@ func runAgentsReconnect(cmd *cobra.Command, args []string) error {
 		loginArgs = []string{"codex", "login"}
 	default:
 		return fmt.Errorf("reconnect supports Claude Code and Codex CLI subscription logins")
+	}
+	setupToken, _ := cmd.Flags().GetBool(claudeSetupTokenFlag)
+	fromLocal, _ := cmd.Flags().GetBool("from-local")
+	if setupToken && (!isClaudeCodeAgent(agent) || fromLocal) {
+		return fmt.Errorf("--setup-token requires Claude Code and cannot be combined with --from-local")
 	}
 	discovered, err := discoverAgents(cmd.OutOrStdout(), false)
 	if err != nil {
@@ -121,15 +127,24 @@ func runAgentsReconnect(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	fromLocal, _ := cmd.Flags().GetBool("from-local")
-	if !fromLocal {
-		if err := runReconnectSubscriptionLogin(cmd, loginArgs); err != nil {
-			return fmt.Errorf("subscription sign-in failed: %w", err)
+	var payload map[string]interface{}
+	var source string
+	if setupToken {
+		payload, err = acquireClaudeSetupToken(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
+		if err != nil {
+			return err
 		}
-	}
-	payload, source := readReconnectSubscriptionCredential(agent)
-	if err := validateReconnectCredential(payload); err != nil {
-		return fmt.Errorf("%w; run %s and retry with --from-local", err, strings.Join(loginArgs, " "))
+		source = claudeOAuthSourceSetupToken
+	} else {
+		if !fromLocal {
+			if err := runReconnectSubscriptionLogin(cmd, loginArgs); err != nil {
+				return fmt.Errorf("subscription sign-in failed: %w", err)
+			}
+		}
+		payload, source = readReconnectSubscriptionCredential(agent)
+		if err := validateReconnectCredential(payload); err != nil {
+			return fmt.Errorf("%w; run %s and retry with --from-local", err, strings.Join(loginArgs, " "))
+		}
 	}
 	count, err := reconnectCredentialGroups(client, groups, wantType, payload)
 	if err != nil {
@@ -137,8 +152,19 @@ func runAgentsReconnect(cmd *cobra.Command, args []string) error {
 	}
 	if isClaudeCodeAgent(agent) {
 		state.ClaudeOAuthCredentialSource = source
+		state.ClaudeOAuthServerCheckedAt = ""
+		state.ClaudeOAuthSyncLastAttempt = ""
+		state.ClaudeOAuthRenewalFailure = ""
+		state.ClaudeOAuthSyncedLocalExpiresMS = coerceEpochMillis(payload["expires"])
+		state.ClaudeOAuthSyncedServerExpiresMS = state.ClaudeOAuthSyncedLocalExpiresMS
 		if err := saveLocalEnrollmentState(state); err != nil {
 			return fmt.Errorf("subscription reconnected but local credential source was not saved: %w", err)
+		}
+		if !setupToken && !state.ModelRoutingDisabled &&
+			urlPointsAtPreloop(lookupString(state.ManagedConfig, "env", "ANTHROPIC_BASE_URL"), state.ManagedServerURL) {
+			if err := installClaudeSubscriptionSessionHooks(); err != nil {
+				return fmt.Errorf("subscription reconnected but installing its session hooks failed: %w", err)
+			}
 		}
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Reconnected %s subscription: updated %d credential(s). Enrollment preserved.\n", canonical, count) //nolint:errcheck
@@ -195,11 +221,20 @@ func reconnectCredentialGroupsForEnrollment(models []aiModelResponse, agentID, c
 }
 
 func reconnectCredentialGroups(client *api.Client, groups [][]aiModelResponse, credentialType string, payload map[string]interface{}) (int, error) {
-	if err := validateReconnectCredential(payload); err != nil {
-		return 0, err
-	}
-	if credentialType == anthropicClaudeCodeOAuthCredentialType {
-		payload = map[string]interface{}{"access": payload["access"], "expires": payload["expires"]}
+	dedicated, _ := payload["setup_token"].(bool)
+	if dedicated {
+		if credentialType != anthropicClaudeCodeOAuthCredentialType ||
+			!isClaudeCodeOAuthAccessToken(lookupString(payload, "access")) ||
+			lookupString(payload, "refresh") != "" || coerceEpochMillis(payload["expires"]) <= time.Now().UnixMilli() {
+			return 0, fmt.Errorf("Claude did not provide a usable dedicated subscription token")
+		}
+	} else {
+		if err := validateReconnectCredential(payload); err != nil {
+			return 0, err
+		}
+		if credentialType == anthropicClaudeCodeOAuthCredentialType {
+			payload = map[string]interface{}{"access": payload["access"], "expires": payload["expires"]}
+		}
 	}
 	updated := 0
 	secretID := ""
@@ -213,6 +248,9 @@ func reconnectCredentialGroups(client *api.Client, groups [][]aiModelResponse, c
 			if err := client.Put(path, map[string]interface{}{
 				"credential_type": credentialType, "credential_payload": payload,
 			}, &response); err != nil {
+				if dedicated {
+					return updated, fmt.Errorf("could not save the dedicated Claude subscription in Preloop")
+				}
 				return updated, fmt.Errorf("subscription reconnect failed: %w", err)
 			}
 			secretID = strings.TrimSpace(response.CredentialsSecretID)

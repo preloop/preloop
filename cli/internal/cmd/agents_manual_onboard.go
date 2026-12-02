@@ -363,23 +363,24 @@ func resolveManualBundleDir(
 // manualEnrollmentInputs carries the state executeManagedEnrollment has built
 // by the time it would write local files.
 type manualEnrollmentInputs struct {
-	ImportedServers []string
-	Client          *api.Client
-	Agent           AgentConfig
-	Opts            managedEnrollmentOptions
-	Input           io.Reader
-	Output          io.Writer
-	BaseURL         string
-	Plan            managedMCPEnrollmentPlan
-	Credential      *managedAgentCredentialCreateResponse
-	ManagedAgent    *managedAgentSummary
-	RuntimeSession  *runtimeSessionTokenResponse
-	Decision        manualModeDecision
-	Rollback        *onboardingRollback
-	OriginalBytes   []byte
-	ConfigExisted   bool
-	PinFamilies     bool
-	OAuthSource     string
+	ImportedServers        []string
+	Client                 *api.Client
+	Agent                  AgentConfig
+	Opts                   managedEnrollmentOptions
+	Input                  io.Reader
+	Output                 io.Writer
+	BaseURL                string
+	Plan                   managedMCPEnrollmentPlan
+	Credential             *managedAgentCredentialCreateResponse
+	ManagedAgent           *managedAgentSummary
+	RuntimeSession         *runtimeSessionTokenResponse
+	Decision               manualModeDecision
+	Rollback               *onboardingRollback
+	OriginalBytes          []byte
+	ConfigExisted          bool
+	PinFamilies            bool
+	OAuthSource            string
+	SyncClaudeSubscription bool
 	// Step, when set, reports the hand-over as a step line.
 	Step func(step, status, detail string)
 	// Detail receives the helpers' own text: everything with --explain,
@@ -453,6 +454,19 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 			if hookErr != nil {
 				return plan, nil, hookErr
 			}
+		}
+	}
+	if in.SyncClaudeSubscription && (!in.Opts.Approvals || !stateWritable) {
+		if stateWritable && hooksInSettings {
+			approvalHookConfigPathOverrides[source] = staged.ConfigPath
+			hookErr := installClaudeSubscriptionSessionHooks()
+			delete(approvalHookConfigPathOverrides, source)
+			if hookErr != nil {
+				return plan, nil, hookErr
+			}
+		} else {
+			plan.Limitations = append(plan.Limitations,
+				"Claude subscription sync needs writable enrollment state and SessionStart and UserPromptSubmit hooks. Make the local configuration writable and run preloop agents reconnect \"Claude Code\".")
 		}
 	}
 	approvalsInstalled := false

@@ -272,10 +272,14 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 	// Reconcile before the first model call (the host waits for this hook),
 	// but after registration and notes, inside what is left of the budget.
 	// Best effort: never touches stdout or the hook result.
-	if !sessionHookRegisterOnly(cmd) {
-		defer runSessionSubscriptionSync(source, started)
-	}
 	isPrompt := strings.EqualFold(event.HookEventName, "UserPromptSubmit") || strings.EqualFold(event.HookEventName, "beforeSubmitPrompt")
+	var additionalContext string
+	if !sessionHookRegisterOnly(cmd) {
+		defer func() {
+			notice := runSessionSubscriptionSync(source, started, isPrompt)
+			writeSessionHookOutput(cmd.OutOrStdout(), event.HookEventName, additionalContext, notice)
+		}()
+	}
 	existing, haveFile := readSessionHandoff(externalID)
 	// Only the first UserPromptSubmit carries the title; later prompts cost
 	// one stat. A prompt with no text is ignored too.
@@ -348,9 +352,7 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 		if isPrompt {
 			noteEvent = noteEventUserPromptSubmit
 		}
-		if text := claimNotesForHook(cred, externalID, noteEvent); text != "" {
-			writeSessionAdditionalContext(cmd.OutOrStdout(), event.HookEventName, text)
-		}
+		additionalContext = claimNotesForHook(cred, externalID, noteEvent)
 	}
 	return nil
 }
@@ -408,6 +410,13 @@ func sessionEventCarriesNotes(source, event string) bool {
 }
 
 func writeSessionAdditionalContext(out io.Writer, hookEventName, text string) {
+	writeSessionHookOutput(out, hookEventName, text, "")
+}
+
+func writeSessionHookOutput(out io.Writer, hookEventName, text, notice string) {
+	if text == "" && notice == "" {
+		return
+	}
 	if hookEventName == "sessionStart" {
 		data, err := json.Marshal(map[string]string{"additional_context": text})
 		if err == nil {
@@ -419,11 +428,15 @@ func writeSessionAdditionalContext(out io.Writer, hookEventName, text string) {
 	if strings.EqualFold(strings.TrimSpace(hookEventName), "UserPromptSubmit") {
 		name = "UserPromptSubmit"
 	}
-	payload := map[string]interface{}{
-		"hookSpecificOutput": map[string]interface{}{
+	payload := map[string]interface{}{}
+	if text != "" {
+		payload["hookSpecificOutput"] = map[string]interface{}{
 			"hookEventName":     name,
 			"additionalContext": text,
-		},
+		}
+	}
+	if notice != "" {
+		payload["systemMessage"] = notice
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -444,23 +457,24 @@ const sessionSubscriptionSyncMax = 4 * time.Second
 // sessionSubscriptionSyncMax). When the deadline passes the hook returns and
 // the next hook retries; every write the sync makes is atomic, and an
 // unsaved stamp only means the next pass reconciles again.
-func runSessionSubscriptionSync(source string, started time.Time) {
+func runSessionSubscriptionSync(source string, started time.Time, prompt bool) string {
 	budget := sessionSubscriptionSyncBudget - time.Since(started)
 	if budget > sessionSubscriptionSyncMax {
 		budget = sessionSubscriptionSyncMax
 	}
 	if budget < time.Second {
-		return
+		return ""
 	}
-	done := make(chan struct{})
+	done := make(chan string, 1)
 	go func() {
-		defer close(done)
-		maybeSyncSubscriptionOAuthFromHook(source)
+		done <- maybeSyncSubscriptionOAuthFromHook(source, prompt)
 	}()
 	timer := time.NewTimer(budget)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case notice := <-done:
+		return notice
 	case <-timer.C:
+		return ""
 	}
 }

@@ -234,35 +234,96 @@ func TestClaudeOAuthHookRenewsAndPullsBeforeExpiry(t *testing.T) {
 	previousWorker := startClaudeOAuthRenewalWorker
 	startClaudeOAuthRenewalWorker = runClaudeOAuthRenewalWorker
 	t.Cleanup(func() { startClaudeOAuthRenewalWorker = previousWorker })
-	for _, hasRefresh := range []bool{false, true} {
-		f := newClaudeSyncFixture(t)
-		expires := time.Now().Add(8 * time.Minute).UnixMilli()
-		if !hasRefresh {
-			expires = time.Now().Add(-time.Minute).UnixMilli()
-		}
-		f.writeLocal(claudeSyncLocalAccess, claudeSyncLocalRefresh, expires)
-		f.stampSynced(expires)
-		f.marker["expires"] = expires
-		f.marker["has_refresh_token"] = hasRefresh
-		previousLog := logClaudeOAuthSyncFailure
-		logClaudeOAuthSyncFailure = func(error) { t.Error("renewal logged a failure") }
-		t.Cleanup(func() { logClaudeOAuthSyncFailure = previousLog })
 
-		out := captureStdout(t, func() error { maybeSyncClaudeOAuthFromHook(); return nil })
+	f := newClaudeSyncFixture(t)
+	expires := time.Now().Add(8 * time.Minute).UnixMilli()
+	f.writeLocal(claudeSyncLocalAccess, claudeSyncLocalRefresh, expires)
+	f.stampSynced(expires)
+	f.marker["expires"] = expires
+	f.marker["has_refresh_token"] = true
+	previousLog := logClaudeOAuthSyncFailure
+	logClaudeOAuthSyncFailure = func(error) { t.Error("renewal logged a failure") }
+	t.Cleanup(func() { logClaudeOAuthSyncFailure = previousLog })
 
-		if out != "" || f.exportPurpose != "renew" || f.exportsTaken != 1 || len(f.puts) != 0 {
-			t.Fatal("hook did not renew and pull once without printing output")
+	out := captureStdout(t, func() error { maybeSyncClaudeOAuthFromHook(false); return nil })
+
+	if out != "" || f.exportPurpose != "renew" || f.exportsTaken != 1 || len(f.puts) != 0 {
+		t.Fatal("hook did not renew and pull once without printing output")
+	}
+	if f.renewalBody["refresh"] != nil {
+		t.Fatal("hook sent a token that was already stored")
+	}
+	bundle, err := evaluateClaudeOAuthLocalBundle(f.state(), true)
+	if err != nil || bundle.Credential == nil || bundle.Credential.RefreshToken != claudeSyncServerRefresh {
+		t.Fatal("hook did not save the rotated pair in the active store")
+	}
+}
+
+func TestClaudeOAuthSessionHooksUseNativeRotationForAccessOnlyCopies(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	expires := time.Now().Add(-time.Minute).UnixMilli()
+	f.writeLocal(claudeSyncLocalAccess, claudeSyncLocalRefresh, expires)
+	f.stampSynced(expires)
+	f.marker["expires"] = expires
+	f.marker["has_refresh_token"] = false
+	f.marker["credentials_status"] = "error"
+	if err := installClaudeSubscriptionSessionHooks(); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
+		doc, err := loadJSONDocumentOrEmpty(f.agent.ConfigPath)
+		if err != nil || !strings.Contains(compactJSON(lookupValue(doc, "hooks", event)), "permission-hook session") {
+			t.Fatalf("%s is missing from approval-free onboarding", event)
 		}
-		if !hasRefresh && f.renewalBody["refresh"] != claudeSyncLocalRefresh {
-			t.Fatal("hook did not supply the missing refresh token")
+	}
+	runSessionHook(t, map[string]interface{}{"hook_event_name": "SessionStart", "session_id": "example-session"})
+	if f.exportsTaken != 0 || len(f.puts) != 0 {
+		t.Fatal("session start tried to renew the expiring native login")
+	}
+
+	// The native process still has the old pair at UserPromptSubmit. Publish
+	// its rotation when the prompt hook next reads the same store.
+	state := f.state()
+	state.ClaudeOAuthCredentialSource = claudeOAuthSourceKeychain
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	readClaudeKeychainBlobForSync = func() (string, error) {
+		reads++
+		if reads == 1 {
+			return claudeKeychainBlob(claudeSyncLocalAccess, claudeSyncLocalRefresh, expires), nil
 		}
-		if hasRefresh && f.renewalBody["refresh"] != nil {
-			t.Fatal("hook sent a token that was already stored")
-		}
-		bundle, err := evaluateClaudeOAuthLocalBundle(f.state(), true)
-		if err != nil || bundle.Credential == nil || bundle.Credential.RefreshToken != claudeSyncServerRefresh {
-			t.Fatal("hook did not save the rotated pair in the active store")
-		}
+		return claudeKeychainBlob(claudeSyncServerAccess, claudeSyncServerRefresh, claudeSyncServerExpires), nil
+	}
+	runSessionHook(t, map[string]interface{}{"hook_event_name": "UserPromptSubmit", "session_id": "example-session", "prompt": "say ok"})
+	if f.exportsTaken != 0 || len(f.puts) != 1 {
+		t.Fatal("prompt hook did not repair the dead server copy from native rotation")
+	}
+	payload, _ := f.puts[0]["credential_payload"].(map[string]interface{})
+	if payload["access"] != claudeSyncServerAccess || payload["refresh"] != nil {
+		t.Fatal("prompt hook must update the access token without copying the native refresh grant")
+	}
+}
+
+func TestClaudeOAuthVersionRejectionIsVisibleInHook(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	f.listStatus = http.StatusUpgradeRequired
+	var stdout bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetIn(strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"example-session"}`))
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.Flags().String("source", permissionSourceClaudeCode, "")
+	if err := runAgentsSessionHook(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]interface{}
+	if json.Unmarshal(stdout.Bytes(), &result) != nil || result["systemMessage"] != errClaudeOAuthVersionMismatch.Error() {
+		t.Fatal("version rejection did not produce the user-visible warning")
+	}
+	if _, blocks := result["decision"]; blocks || len(f.puts) != 0 {
+		t.Fatal("compatibility warning changed the hook decision")
 	}
 }
 
@@ -277,7 +338,7 @@ func TestClaudeOAuthHookPushesNewerLocalPairWithoutLoggingTokens(t *testing.T) {
 	logClaudeOAuthSyncFailure = func(err error) { logged = err }
 	t.Cleanup(func() { logClaudeOAuthSyncFailure = previousLog })
 
-	out := captureStdout(t, func() error { maybeSyncClaudeOAuthFromHook(); return nil })
+	out := captureStdout(t, func() error { maybeSyncClaudeOAuthFromHook(false); return nil })
 
 	if out != "" || logged == nil || !strings.Contains(logged.Error(), "HTTP 400") {
 		t.Fatal("hook did not report the failed push safely")
@@ -304,7 +365,7 @@ func TestClaudeOAuthHookKeepsLocalLoginChangedDuringExport(t *testing.T) {
 		f.writeLocal(claudeSyncLocalAccess, "synthetic-native-refresh", claudeSyncServerExpires+1000)
 	}
 
-	maybeSyncClaudeOAuthFromHook()
+	maybeSyncClaudeOAuthFromHook(false)
 
 	bundle, err := evaluateClaudeOAuthLocalBundle(f.state(), true)
 	if err != nil || bundle.Credential == nil || bundle.Credential.ExpiresAtMS != claudeSyncServerExpires+1000 {
@@ -357,7 +418,7 @@ func TestClaudeOAuthHookPullsOnNextCheckAfterLostRenewalResponse(t *testing.T) {
 	}
 	t.Cleanup(func() { startClaudeOAuthRenewalWorker = previousWorker })
 
-	maybeSyncClaudeOAuthFromHook()
+	maybeSyncClaudeOAuthFromHook(false)
 
 	state := f.state()
 	if state.ClaudeOAuthSyncedLocalExpiresMS != expires || f.exportPurpose != "renew" {
@@ -369,7 +430,7 @@ func TestClaudeOAuthHookPullsOnNextCheckAfterLostRenewalResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	maybeSyncClaudeOAuthFromHook()
+	maybeSyncClaudeOAuthFromHook(false)
 
 	if f.exportPurpose != "sync" || f.exportsTaken != 2 || f.state().ClaudeOAuthSyncedLocalExpiresMS != claudeSyncServerExpires {
 		t.Fatal("the next hook did not pull the already rotated pair")
@@ -401,12 +462,12 @@ func TestClaudeOAuthHookLogsWorkerFailureOnce(t *testing.T) {
 			startClaudeOAuthRenewalWorker, logClaudeOAuthSyncFailure = previousWorker, previousLog
 		})
 
-		maybeSyncClaudeOAuthFromHook()
+		maybeSyncClaudeOAuthFromHook(false)
 		if (len(messages) == 1) != finishedDuringHook {
 			t.Fatal("worker failure was reported at the wrong time")
 		}
-		maybeSyncClaudeOAuthFromHook()
-		maybeSyncClaudeOAuthFromHook()
+		maybeSyncClaudeOAuthFromHook(false)
+		maybeSyncClaudeOAuthFromHook(false)
 		if len(messages) != 1 || !strings.Contains(messages[0], `preloop agents reconnect "Claude Code"`) ||
 			strings.Contains(messages[0], claudeSyncLocalRefresh) {
 			t.Fatal("worker failure should report recovery once without credential material")
@@ -607,7 +668,7 @@ func TestClaudeOAuthHookSyncNeverWritesStdout(t *testing.T) {
 		logged++
 	}
 	t.Cleanup(func() { logClaudeOAuthSyncFailure = prevLog })
-	out := captureStdout(t, func() error { maybeSyncClaudeOAuthFromHook(); return nil })
+	out := captureStdout(t, func() error { maybeSyncClaudeOAuthFromHook(false); return nil })
 	if out != "" || logged != 1 {
 		t.Fatalf("stdout=%q logged=%d", out, logged)
 	}
@@ -618,7 +679,7 @@ func stubSubscriptionHookSyncs(t *testing.T) (*int, *int) {
 	codex, claude := 0, 0
 	prevCodex, prevClaude := syncCodexOAuthFromHook, syncClaudeOAuthFromHook
 	syncCodexOAuthFromHook = func() { codex++ }
-	syncClaudeOAuthFromHook = func() { claude++ }
+	syncClaudeOAuthFromHook = func(bool) string { claude++; return "" }
 	t.Cleanup(func() {
 		syncCodexOAuthFromHook = prevCodex
 		syncClaudeOAuthFromHook = prevClaude
@@ -660,15 +721,15 @@ func TestSessionHookRunsSubscriptionSyncForBothSources(t *testing.T) {
 func TestSubscriptionHookSyncSkipsFlowCredentialRuns(t *testing.T) {
 	codex, claude := stubSubscriptionHookSyncs(t)
 	t.Setenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED", "1")
-	maybeSyncSubscriptionOAuthFromHook(permissionSourceClaudeCode)
-	maybeSyncSubscriptionOAuthFromHook(permissionSourceCodexCLI)
+	maybeSyncSubscriptionOAuthFromHook(permissionSourceClaudeCode, false)
+	maybeSyncSubscriptionOAuthFromHook(permissionSourceCodexCLI, false)
 	if *codex != 0 || *claude != 0 {
 		t.Fatalf("flow run synced: claude=%d codex=%d", *claude, *codex)
 	}
 	t.Setenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED", "")
-	maybeSyncSubscriptionOAuthFromHook(permissionSourceClaudeCode)
-	maybeSyncSubscriptionOAuthFromHook(permissionSourceCodexCLI)
-	maybeSyncSubscriptionOAuthFromHook(permissionSourceCursor)
+	maybeSyncSubscriptionOAuthFromHook(permissionSourceClaudeCode, false)
+	maybeSyncSubscriptionOAuthFromHook(permissionSourceCodexCLI, false)
+	maybeSyncSubscriptionOAuthFromHook(permissionSourceCursor, false)
 	if *codex != 1 || *claude != 1 {
 		t.Fatalf("dispatch: claude=%d codex=%d", *claude, *codex)
 	}
@@ -813,9 +874,10 @@ func TestSessionSubscriptionSyncHonoursDeadline(t *testing.T) {
 	release := make(chan struct{})
 	exited := make(chan struct{}, 1)
 	prev := syncClaudeOAuthFromHook
-	syncClaudeOAuthFromHook = func() {
+	syncClaudeOAuthFromHook = func(bool) string {
 		defer func() { exited <- struct{}{} }()
 		<-release
+		return ""
 	}
 	// Cleanups run last-in first-out: the abandoned sync goroutine is
 	// released and has returned before the seam is restored, so the
@@ -830,12 +892,12 @@ func TestSessionSubscriptionSyncHonoursDeadline(t *testing.T) {
 		}
 	})
 	begin := time.Now()
-	runSessionSubscriptionSync(permissionSourceClaudeCode, time.Now().Add(-(sessionSubscriptionSyncBudget - 1500*time.Millisecond)))
+	runSessionSubscriptionSync(permissionSourceClaudeCode, time.Now().Add(-(sessionSubscriptionSyncBudget - 1500*time.Millisecond)), false)
 	if elapsed := time.Since(begin); elapsed > 3*time.Second {
 		t.Fatalf("sync ignored the remaining budget: %s", elapsed)
 	}
 	begin = time.Now()
-	runSessionSubscriptionSync(permissionSourceClaudeCode, time.Now().Add(-sessionSubscriptionSyncBudget))
+	runSessionSubscriptionSync(permissionSourceClaudeCode, time.Now().Add(-sessionSubscriptionSyncBudget), false)
 	if time.Since(begin) > 100*time.Millisecond {
 		t.Fatal("an exhausted budget still ran the sync")
 	}
@@ -1018,7 +1080,7 @@ func TestGovernanceOnlyClaudeHookSkipsLogin(t *testing.T) {
 	previous := readClaudeKeychainBlobForSync
 	readClaudeKeychainBlobForSync = func() (string, error) { t.Error("governance hook opened Keychain"); return "", nil }
 	t.Cleanup(func() { readClaudeKeychainBlobForSync = previous })
-	maybeSyncClaudeOAuthFromHook()
+	maybeSyncClaudeOAuthFromHook(false)
 	if len(f.requestLog()) != 0 {
 		t.Fatal("governance hook contacted model API")
 	}

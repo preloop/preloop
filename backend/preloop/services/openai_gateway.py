@@ -1340,6 +1340,7 @@ class OpenAIGatewayService:
     # __new__ construction (tests, factories) skips __init__. Default keeps
     # release_db_for_wait from crashing on a missing attribute.
     _owns_db_session: bool = False
+    _claude_setup_token: bool = False
     # Service instances are scoped to one HTTP request, including its stream.
     _live_request_id: Optional[str] = None
     # Usage ``meta_data`` attribution set by the Anthropic router:
@@ -3076,7 +3077,10 @@ class OpenAIGatewayService:
             self._stash_forwardable_response_headers(response.headers)
             if response.status_code >= 400:
                 raise self._anthropic_passthrough_upstream_error(
-                    response.status_code, response.text, ai_model=model
+                    response.status_code,
+                    response.text,
+                    ai_model=model,
+                    setup_token=self._claude_setup_token,
                 )
             try:
                 result = response.json()
@@ -7226,6 +7230,7 @@ class OpenAIGatewayService:
                 )
             return None
         self._last_upstream_credential_type = None
+        self._claude_setup_token = False
         seat_token = self._seat_oauth_token()
         if seat_token is not None:
             # A connected Claude seat brought its own subscription token: the
@@ -7241,13 +7246,10 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
             reconnect = exc.claude_reconnect_required
-            if not reconnect and exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
             raise ModelGatewayAPIError(
                 provider="anthropic",
-                status_code=status_code,
+                status_code=401 if reconnect else 502,
                 message=exc.recovery_message(),
                 code=exc.code,
                 error_class=CLAUDE_SUBSCRIPTION_RECONNECT_ERROR if reconnect else None,
@@ -7259,6 +7261,9 @@ class OpenAIGatewayService:
             and bool(resolved.value)
         ):
             self._last_upstream_credential_type = "oauth"
+            self._claude_setup_token = (resolved.payload or {}).get(
+                "setup_token"
+            ) is True
             return str(resolved.value)
         return None
 
@@ -7498,7 +7503,11 @@ class OpenAIGatewayService:
 
     @staticmethod
     def _anthropic_passthrough_upstream_error(
-        status_code: int, body_text: str, *, ai_model: Optional[GatewayModel] = None
+        status_code: int,
+        body_text: str,
+        *,
+        ai_model: Optional[GatewayModel] = None,
+        setup_token: bool = False,
     ) -> ModelGatewayAPIError:
         """Map an upstream Anthropic error body to a gateway error."""
         status_code, message, error_type = _parse_anthropic_passthrough_error_body(
@@ -7511,11 +7520,25 @@ class OpenAIGatewayService:
             and getattr(ai_model, "credential_type", None)
             in PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES
         ):
-            # Keep the error used by CLI live validation, including its
-            # source-specific advice for setup tokens without refresh grants.
+            credential_type = getattr(ai_model, "credential_type", None)
             message = CredentialRefreshError(
-                message, provider="anthropic", status_code=401, code="invalid_grant"
-            ).recovery_message(access_rejected=True)
+                message,
+                provider="anthropic"
+                if credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
+                else "openai",
+                status_code=401,
+                code="setup_token_expired" if setup_token else "invalid_grant",
+            ).recovery_message()
+            if credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE:
+                return ModelGatewayAPIError(
+                    provider="anthropic",
+                    status_code=401,
+                    message=message,
+                    error_type=error_type,
+                    error_class=CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,
+                    terminal=True,
+                    origin="upstream",
+                )
 
         class _PassthroughUpstreamError(Exception):
             """Carrier so classify_upstream_error sees status/type/message."""
@@ -7715,6 +7738,7 @@ class OpenAIGatewayService:
                         rejection.status_code,
                         rejection.body_text,
                         ai_model=ai_model,
+                        setup_token=self._claude_setup_token,
                     ) from None
                 delay = _upstream_retry_delay_seconds(
                     attempt_index,

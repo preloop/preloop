@@ -332,9 +332,18 @@ func planManagedEnrollment(
 		}
 		gatewayHints.PreferredProviderID = selectedProvider
 	}
+	resolveUpstream := func() (*managedGatewayUpstream, error) {
+		if opts.ClaudeSetupToken {
+			return plannedClaudeSetupTokenUpstream(gatewayHints.PreferredModelAlias)
+		}
+		return resolveManagedGatewayUpstreamWithHints(agent, gatewayHints)
+	}
+	if opts.ClaudeSetupToken && (!managedGatewayEnabled || opts.NoCredentialImport) {
+		return nil, fmt.Errorf("--setup-token requires model routing and credential import")
+	}
 	var modelChoices []gatewayModelChoice
 	if managedGatewayEnabled {
-		inferredForPicker, pickerErr := resolveManagedGatewayUpstreamWithHints(agent, gatewayHints)
+		inferredForPicker, pickerErr := resolveUpstream()
 		if pickerErr != nil {
 			return nil, pickerErr
 		}
@@ -360,12 +369,12 @@ func planManagedEnrollment(
 	// Without model routing no model credential is used, so none is read:
 	// a stale stored login must not block an MCP-only onboarding, and the
 	// keychain must not be asked for one.
-	if !opts.NoModelRouting {
+	if !opts.NoModelRouting && !opts.ClaudeSetupToken {
 		if err := preflightClaudeSubscriptionLogin(agent, opts, gatewayHints.SelectedAIModel); err != nil {
 			return nil, err
 		}
 	}
-	if !opts.NoModelRouting && !opts.DryRun && !(isClaudeCodeAgent(agent) && gatewayHints.SelectedAIModel != nil) {
+	if !opts.NoModelRouting && !opts.DryRun && !opts.ClaudeSetupToken && !(isClaudeCodeAgent(agent) && gatewayHints.SelectedAIModel != nil) {
 		printAgentAuthPreflightNotice(&notices, agent)
 	}
 
@@ -387,18 +396,19 @@ func planManagedEnrollment(
 	var plannedUpstream *managedGatewayUpstream
 	var plannedServerReuse bool
 	if managedGatewayEnabled {
-		upstream, upstreamErr := resolveManagedGatewayUpstreamWithHints(agent, gatewayHints)
+		upstream, upstreamErr := resolveUpstream()
 		if upstreamErr != nil {
 			return nil, upstreamErr
 		}
-		upstream = enrollmentSelectedUpstream(
-			agent,
-			upstream,
-			gatewayHints.PreferredModelAlias,
-			gatewayHints.SelectedAIModel,
-			opts,
-		)
-		upstream = preferExistingGatewayCustody(client, agent, upstream)
+		if !opts.ClaudeSetupToken {
+			upstream = enrollmentSelectedUpstream(
+				agent, upstream, gatewayHints.PreferredModelAlias, gatewayHints.SelectedAIModel, opts,
+			)
+			upstream = preferExistingGatewayCustody(client, agent, upstream)
+		} else if selected := gatewayHints.SelectedAIModel; selected != nil &&
+			(selected.ProviderName != "anthropic" || selected.IsBuiltIn || normalizeAIModelEndpoint(selected.APIEndpoint) != "") {
+			return nil, fmt.Errorf("--setup-token requires a Claude subscription model on the Anthropic endpoint")
+		}
 		plannedUpstream = upstream
 		if upstream != nil {
 			plan.Notes = append(plan.Notes, upstream.Notes...)
@@ -556,6 +566,8 @@ func modelSourceLabel(custody []credentialCustody) string {
 	switch custody[0].Kind {
 	case "subscription OAuth":
 		return "subscription login"
+	case "dedicated Claude subscription token":
+		return "dedicated subscription token"
 	case "API key":
 		return "API key"
 	case "provider credential bundle":

@@ -31985,8 +31985,10 @@ components:
             (non-empty string) and expires (epoch milliseconds). Set refresh_owner
             to gateway only for a separately issued grant held exclusively by the
             gateway. A copied refresh grant can be renewed by the gateway and synced
-            back to Claude Code. The key names from the tools'' own auth files (access_token,
-            refresh_token, expires_at) are rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
+            back to Claude Code. For an access-only token from claude setup-token,
+            send setup_token=true with expires and omit refresh. The key names from
+            the tools'' own auth files (access_token, refresh_token, expires_at) are
+            rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
             returns.'
         credentials_backend_type:
           anyOf:
@@ -32101,7 +32103,7 @@ components:
         gateway_owned:
           type: boolean
           title: Gateway Owned
-          description: A dedicated grant renewed exclusively by the gateway.
+          description: A dedicated subscription credential held only by the gateway.
           default: false
         has_refresh_token:
           type: boolean
@@ -32999,8 +33001,10 @@ components:
             (non-empty string) and expires (epoch milliseconds). Set refresh_owner
             to gateway only for a separately issued grant held exclusively by the
             gateway. A copied refresh grant can be renewed by the gateway and synced
-            back to Claude Code. The key names from the tools'' own auth files (access_token,
-            refresh_token, expires_at) are rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
+            back to Claude Code. For an access-only token from claude setup-token,
+            send setup_token=true with expires and omit refresh. The key names from
+            the tools'' own auth files (access_token, refresh_token, expires_at) are
+            rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
             returns.'
         credentials_backend_type:
           anyOf:
