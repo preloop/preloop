@@ -31,7 +31,7 @@ func TestReleaseDefaultsForFullOnboarding(t *testing.T) {
 	}
 }
 
-func TestUnnamedOnboardingStartsWithEmptySelection(t *testing.T) {
+func TestUnnamedOnboardingRequiresChoiceForSeveralEligibleAgents(t *testing.T) {
 	run := newFakeOnboardRun(t, threeAgents(), testSelection("tools"), "\n", false)
 	if err := run.run.selectCandidates(nil); err != nil {
 		t.Fatal(err)
@@ -39,9 +39,54 @@ func TestUnnamedOnboardingStartsWithEmptySelection(t *testing.T) {
 	if err := run.run.execute(); err != nil {
 		t.Fatal(err)
 	}
-	if len(run.applied) != 0 || !strings.Contains(run.out.String(), "Agents to set up") ||
+	if len(run.applied) != 0 || !strings.Contains(run.out.String(), "Agents to set up (numbers or none) [none]") ||
 		strings.Contains(run.out.String(), "Set up 0 agents?") {
 		t.Fatal("unnamed enrollment must start with an empty selection")
+	}
+}
+
+func TestUnnamedOnboardingPreselectsOnlyEligibleAgent(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		agents     int
+		lifecycles []string
+		want       string
+	}{
+		{name: "fresh", agents: 1, want: "1"},
+		{name: "archived", agents: 1, lifecycles: []string{"decommissioned"}, want: "1"},
+		{name: "only live", agents: 1, lifecycles: []string{"active"}, want: "none"},
+		{name: "with live", agents: 2, lifecycles: []string{"active"}, want: "2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agents := threeAgents()[:tt.agents]
+			run := newFakeOnboardRun(t, agents, testSelection("tools"), "\n\n\n", false)
+			for i, lifecycle := range tt.lifecycles {
+				agent := agents[i]
+				run.run.managed = append(run.run.managed, managedAgentSummary{
+					SessionSourceType: managedAgentLookupSourceTypes(agent)[0],
+					SessionSourceID:   runtimePrincipalIDForAgent(agent),
+					LifecycleState:    lifecycle,
+				})
+			}
+			if err := run.run.selectCandidates(nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := run.run.execute(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(run.out.String(), "Agents to set up (numbers or none) ["+tt.want+"]") {
+				t.Fatalf("incorrect default:\n%s", run.out)
+			}
+			if tt.want == "none" {
+				if len(run.applied) != 0 {
+					t.Fatalf("selected a live enrollment: %v", run.applied)
+				}
+				return
+			}
+			if len(run.applied) != 1 || run.applied[0] != agents[tt.agents-1].Name {
+				t.Fatalf("Enter should select the eligible agent:\n%s", run.out)
+			}
+		})
 	}
 }
 

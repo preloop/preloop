@@ -26,7 +26,7 @@ interface SetupDraft {
 
 @customElement('chat-setup-wizard')
 export class ChatSetupWizard extends LitElement {
-  @state() private provider: ChatProvider = 'mattermost';
+  @state() private provider: ChatProvider | '' = '';
   @state() private draft?: SetupDraft;
   @state() private manual?: SetupDraft;
   @state() private workspaceId = '';
@@ -113,7 +113,10 @@ export class ChatSetupWizard extends LitElement {
 
   private discover = (event: Event) => {
     event.preventDefault();
+    const provider = this.provider;
     if (
+      !provider ||
+      this.busy ||
       ![...this.renderRoot.querySelectorAll('sl-input')].every((input) =>
         input.reportValidity()
       )
@@ -121,7 +124,7 @@ export class ChatSetupWizard extends LitElement {
       return;
     void this.act(async () => {
       const draft = await this.request('', {
-        provider: this.provider,
+        provider,
         ...(this.provider === 'slack' && this.manual
           ? {
               slack_draft_id: this.manual.id,
@@ -363,6 +366,7 @@ export class ChatSetupWizard extends LitElement {
               <h3>1. Choose and connect</h3>
               <sl-select
                 label="Service"
+                placeholder="Choose a service"
                 ?disabled=${this.busy}
                 .value=${this.provider}
                 @sl-change=${(event: Event) => {
@@ -526,7 +530,7 @@ export class ChatSetupWizard extends LitElement {
                   : nothing
               }
               ${
-                this.provider !== 'slack' || this.manual
+                this.provider && (this.provider !== 'slack' || this.manual)
                   ? html`
                       <sl-input
                         label=${this.provider === 'slack' ? 'Bot User OAuth Token' : this.provider === 'teams' ? 'Client secret' : this.provider === 'mattermost' ? 'Bot access token' : 'Bot token'}
@@ -554,21 +558,26 @@ export class ChatSetupWizard extends LitElement {
                     </details>`
                   : nothing
               }
-              <p>
-                <a
-                  href=${this.provider === 'slack' ? 'https://docs.preloop.ai/guide/approvals/slack/' : `https://docs.preloop.ai/chat-connections/#${this.provider}-setup`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >Provider setup guide</a
-                >
-              </p>
+              ${
+                this.provider
+                  ? html`<p>
+                      <a
+                        href=${this.provider === 'slack' ? 'https://docs.preloop.ai/guide/approvals/slack/' : `https://docs.preloop.ai/chat-connections/#${this.provider}-setup`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        >Provider setup guide</a
+                      >
+                    </p>`
+                  : nothing
+              }
               ${
                 this.provider !== 'slack' || this.manual
                   ? html`<sl-button
                       type="submit"
                       variant="primary"
                       ?loading=${this.busy}
-                      >${this.provider === 'teams' ? 'Verify Teams credentials' : 'Discover bot and workspace'}</sl-button
+                      ?disabled=${!this.provider}
+                      >${!this.provider ? 'Save' : this.provider === 'teams' ? 'Verify Teams credentials' : 'Discover bot and workspace'}</sl-button
                     >`
                   : nothing
               }
