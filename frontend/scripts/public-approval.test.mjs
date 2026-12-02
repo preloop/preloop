@@ -28,9 +28,14 @@ for (const handoff of [
       'Will be approved automatically at 12:05 UTC unless declined. The agent must poll to run it.',
     execution_notice: 'The agent must poll for the decision to run this call.',
   },
+  {
+    execution_notice:
+      'The agent stopped waiting. Approving will not run this call.',
+    rule_context: { caller_stopped_at: '2026-11-16T12:01:00Z' },
+  },
   {},
 ]) {
-  test(`token page handles ${handoff.external_handoff_state || (handoff.timeout_approval_notice ? 'async MCP' : 'ordinary')} approval`, async (t) => {
+  test(`token page handles ${handoff.external_handoff_state || (handoff.timeout_approval_notice ? 'async MCP' : handoff.rule_context ? 'stopped caller' : 'ordinary')} approval`, async (t) => {
     const page = await browser.newPage();
     t.after(() => page.close());
     const decisions = [];
@@ -65,6 +70,12 @@ for (const handoff of [
       assert.equal(
         await page.locator('#status').textContent(),
         handoff.timeout_approval_notice
+      );
+    }
+    if (handoff.rule_context?.caller_stopped_at) {
+      assert.equal(
+        await page.locator('#status').textContent(),
+        handoff.execution_notice
       );
     }
     const external = ['ready', 'waiting', 'notify'].includes(

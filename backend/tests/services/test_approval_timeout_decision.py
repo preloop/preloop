@@ -85,6 +85,17 @@ def request_at_deadline(
     )
 
 
+def test_stopped_caller_keeps_execution_warning_and_suppresses_timeout_notice() -> None:
+    request = request_at_deadline()
+    request.rule_context = {"mcp_execution": "poll"}
+    assert "must poll" in request.timeout_approval_notice
+    request.rule_context["caller_stopped_at"] = "2026-12-02T03:12:00Z"
+    assert request.timeout_approval_notice is None
+    assert request.execution_notice == (
+        "The agent stopped waiting. Approving will not run this call."
+    )
+
+
 @pytest.mark.asyncio
 async def test_timeout_uses_system_actor_and_releases_normal_decision_path(
     monkeypatch: pytest.MonkeyPatch,

@@ -229,12 +229,14 @@ def can_approve_on_timeout(workflow: Any, tool_name: str, seconds: float) -> boo
 
 def timeout_approval_notice(request: Any) -> str:
     """Human-readable deadline for a request with timeout approval enabled."""
+    context = getattr(request, "rule_context", None) or {}
     if (
         getattr(request, "timeout_decision", None) != "approve"
         or not request.expires_at
+        or context.get("caller_stopped_at")
     ):
         return ""
     deadline = f"{request.expires_at:%Y-%m-%d %H:%M:%S} UTC"
-    if (getattr(request, "rule_context", None) or {}).get("mcp_execution") == "poll":
+    if context.get("mcp_execution") == "poll":
         return f"Will be approved automatically at {deadline} unless declined. The agent must poll to run it."
     return f"Will run automatically at {deadline} unless declined."
