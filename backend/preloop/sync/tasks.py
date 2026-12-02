@@ -1006,7 +1006,34 @@ async def expire_stale_approvals() -> int:
             db.close()
 
     # The sweep is blocking database work; keep it off the worker event loop.
-    return await asyncio.to_thread(_sweep)
+    expired = await asyncio.to_thread(_sweep)
+    return expired + await resolve_due_timeout_approvals()
+
+
+async def resolve_due_timeout_approvals() -> int:
+    """Settle overdue opt-in requests through the regular decision service."""
+    from datetime import datetime
+
+    from preloop.config import settings
+    from preloop.models.crud import crud_approval_request
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services.approval_service import ApprovalService
+
+    async with get_async_db_session() as db:
+        request_ids = await db.run_sync(
+            lambda session: crud_approval_request.due_timeout_approvals(
+                session, now=datetime.utcnow()
+            )
+        )
+    resolved = 0
+    for request_id in request_ids:
+        async with get_async_db_session() as db:
+            service = ApprovalService(db, settings.preloop_url)
+            request = await service.get_approval_request_for_update(request_id)
+            if request is not None and request.status == "pending":
+                if await service.expire_if_overdue(request) is not None:
+                    resolved += 1
+    return resolved
 
 
 async def deactivate_ended_run_keys() -> dict[str, Any]:

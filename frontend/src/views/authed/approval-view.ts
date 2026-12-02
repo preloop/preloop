@@ -790,6 +790,11 @@ export class ApprovalView extends AuthedElement {
         ...this.approvalRequest,
         status: message.status,
         execution_notice: message.execution_notice,
+        timeout_decision: message.timeout_decision,
+        timeout_approval_notice: message.timeout_approval_notice,
+        auto_approved_reason:
+          message.auto_approved_reason ??
+          this.approvalRequest.auto_approved_reason,
         rule_context: message.rule_context ?? this.approvalRequest.rule_context,
         resolved_at: message.resolved_at || this.approvalRequest.resolved_at,
       };
@@ -1065,6 +1070,9 @@ export class ApprovalView extends AuthedElement {
           ...this.approvalRequest!,
           status: updated.status,
           execution_notice: updated.execution_notice,
+          timeout_decision: updated.timeout_decision,
+          timeout_approval_notice: updated.timeout_approval_notice,
+          auto_approved_reason: updated.auto_approved_reason,
           resolved_at: updated.resolved_at ?? this.approvalRequest!.resolved_at,
         };
         // An empty array is the default when the decide payload omits
@@ -1384,14 +1392,18 @@ export class ApprovalView extends AuthedElement {
     if (remaining === null) return null;
     if (remaining <= 0) return 'expired';
     const totalSeconds = Math.floor(remaining / 1000);
-    if (totalSeconds < 60) return `expires in ${totalSeconds}s`;
+    const prefix =
+      request.timeout_decision === 'approve'
+        ? 'auto-approves in'
+        : 'expires in';
+    if (totalSeconds < 60) return `${prefix} ${totalSeconds}s`;
     const minutes = Math.floor(totalSeconds / 60);
     if (minutes < 60) {
-      return `expires in ${minutes}m ${totalSeconds % 60}s`;
+      return `${prefix} ${minutes}m ${totalSeconds % 60}s`;
     }
     const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `expires in ${hours}h ${minutes % 60}m`;
-    return `expires in ${Math.floor(hours / 24)}d`;
+    if (hours < 24) return `${prefix} ${hours}h ${minutes % 60}m`;
+    return `${prefix} ${Math.floor(hours / 24)}d`;
   }
 
   /** The one-line summary the decision bar leads with. */
@@ -1583,10 +1595,12 @@ export class ApprovalView extends AuthedElement {
       ? this.reconciling
         ? 'Refreshing status'
         : 'Status unavailable'
-      : request.status === 'approved' && request.auto_approved_reason
-        ? // Nobody reviewed it: not the green "Approved" a person gives.
-          'Auto-approved'
-        : approvalStatusLabel(request.status);
+      : request.status === 'approved' &&
+          request.auto_approved_reason === 'timeout'
+        ? 'Approved at timeout'
+        : request.status === 'approved' && request.auto_approved_reason
+          ? 'Auto-approved'
+          : approvalStatusLabel(request.status);
     const autoApproved =
       request.status === 'approved' && !!request.auto_approved_reason;
     const countdown =
@@ -1677,11 +1691,13 @@ export class ApprovalView extends AuthedElement {
                 ? isPending
                   ? 'Decide whether this flow may run on your runner'
                   : 'Runner approval for this flow run'
-                : autoApproved
-                  ? `${requester}'s tool call ran without review`
-                  : isPending
-                    ? `Review ${requester}'s tool execution request`
-                    : `${requester}'s tool execution request`
+                : request.auto_approved_reason === 'timeout'
+                  ? `${requester}'s tool call was automatically approved`
+                  : autoApproved
+                    ? `${requester}'s tool call ran without review`
+                    : isPending
+                      ? `Review ${requester}'s tool execution request`
+                      : `${requester}'s tool execution request`
           }
         </p>
       </div>
@@ -1732,6 +1748,11 @@ export class ApprovalView extends AuthedElement {
                   ></question-answer-panel>
                 </div>
               `
+            : ''
+        }
+        ${
+          isPending && request.timeout_approval_notice
+            ? html`<p role="status">${request.timeout_approval_notice}</p>`
             : ''
         }
         ${
@@ -1904,7 +1925,9 @@ export class ApprovalView extends AuthedElement {
         ${
           // Only true while the agent is still waiting: once a request is
           // approved, denied or timed out, "requires human review" misleads.
-          isPending && !this.reconciliationRequired
+          isPending &&
+          !this.reconciliationRequired &&
+          request.timeout_decision !== 'approve'
             ? html`<div class="metadata">
                 <sl-icon name="info-circle"></sl-icon>
                 ${
@@ -2301,9 +2324,15 @@ export class ApprovalView extends AuthedElement {
                 : html`<code>${request.tool_name}</code> `
             }${this.decisionSummary(request)}
           </div>
-          <div class="decision-paused">
-            ${request.execution_notice ?? `${requester} is paused until you decide`}
-          </div>
+          ${
+            request.execution_notice || request.timeout_decision !== 'approve'
+              ? html`
+                  <div class="decision-paused">
+                    ${request.execution_notice ?? `${requester} is paused until you decide`}
+                  </div>
+                `
+              : nothing
+          }
           ${
             countdown
               ? html`<sl-badge

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After replacing the CLI, `preloop update` re-registers and verifies managed
+  sidecar services that use that binary. It offers to refresh already-onboarded
+  agent integrations at their saved setup levels, with a separate offer for
+  newly discovered agents.
+
 - Claude organization seats can route native Claude models through Preloop on
   their own subscription, even if the account's model inventory has only
   agent-bound Claude subscriptions. Routing refusals appear in the audit
@@ -17,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per-member OAuth, with or without model routing.
 
 ### Added
+
+- Approval workflows can opt into approving unanswered requests at the
+  deadline. Pending notifications show when the call will run, and approvals
+  at timeout are recorded as system decisions. Existing workflows keep
+  declining unanswered requests.
+- Tools includes a destructive shell command preset for Claude Code, Codex
+  CLI, and Cursor. Choose an approval workflow and add the rules together.
 
 - Settings > Compliance: admins decide which agent types are approved, and
   can set a minimum version and blocked versions (exact or `2.1.*`) per

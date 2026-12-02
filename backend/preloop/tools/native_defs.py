@@ -162,6 +162,14 @@ NATIVE_TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "exec_command",
+        "adapters": [ADAPTER_CODEX_CLI],
+        "description": "Run a shell command inside Codex CLI.",
+        "parameters": {
+            "command": _string("Shell command to execute"),
+        },
+    },
+    {
         "name": "apply_patch",
         "adapters": [ADAPTER_CODEX_CLI],
         "description": "Apply a patch through Codex CLI.",

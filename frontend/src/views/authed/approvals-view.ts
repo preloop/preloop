@@ -934,6 +934,8 @@ export class ApprovalsView extends AuthedElement {
         // approval was raised without rule evaluation.
         rule_context: message.rule_context || null,
         execution_notice: message.execution_notice,
+        timeout_decision: message.timeout_decision,
+        timeout_approval_notice: message.timeout_approval_notice,
         status: 'pending',
         requested_at: message.requested_at || new Date().toISOString(),
         resolved_at: null,
@@ -1007,6 +1009,7 @@ export class ApprovalsView extends AuthedElement {
           {
             ...this.approvalRequests[index],
             status,
+            auto_approved_reason: message.auto_approved_reason,
             execution_notice: message.execution_notice,
             resolved_at: message.resolved_at || new Date().toISOString(),
           },

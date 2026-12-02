@@ -278,6 +278,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     tool_configuration_id: Optional[UUID]
     approval_workflow_id: UUID
     execution_notice: Optional[str] = None
+    timeout_approval_notice: Optional[str] = None
     external_reference: Optional[str] = None
     external_url: Optional[str] = None
     external_result: Optional[Dict[str, Any]] = None
@@ -314,6 +315,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # Bypass tracking. Set when a time-boxed ApprovalBypass resolved this
     # request instead of a human. Surfaces MUST render these distinctly and
     # MUST NOT count them as human approvals in approval-rate stats.
+    timeout_decision: Literal["decline", "approve"] = "decline"
     auto_approved_reason: Optional[str] = None
     auto_approval_bypass_id: Optional[UUID] = None
     # Why this request exists: the rule that gated the call, snapshotted at

@@ -93,6 +93,7 @@ def park_pending_payload(
     console_url: str,
     question: Optional[str] = None,
     resume_mode: str = "native_session",
+    timeout_notice: str | None = None,
 ) -> str:
     """The structured pending result a parked tool call returns to the agent.
 
@@ -134,6 +135,15 @@ def park_pending_payload(
             "fresh run of this task starts with the answer. "
             + fresh_run_note(resume_mode)
         )
+    if timeout_notice:
+        payload["timeout_approval_notice"] = timeout_notice
+        if resume_mode == RESUME_NATIVE:
+            payload["message"] = (
+                "This execution is being parked. Stop working and wait for the "
+                "run to resume with the approval decision. " + timeout_notice
+            )
+        else:
+            payload["message"] += " " + timeout_notice
     if question:
         payload["question"] = _bounded(question)
     return json.dumps(payload)
@@ -836,7 +846,10 @@ async def sweep_parked_executions(now: Optional[datetime] = None) -> Dict[str, i
                 continue
             expires_at = _as_utc(getattr(request, "expires_at", None))
             if expires_at is not None and expires_at <= moment:
-                expired_ids.append(request_id)
+                # The timeout sweep uses the decision service to settle
+                # opt-in requests and release their parked executions.
+                if getattr(request, "timeout_decision", None) != "approve":
+                    expired_ids.append(request_id)
                 continue
             requested_at = _as_utc(getattr(request, "requested_at", None))
             if expires_at is None or requested_at is None:
@@ -886,6 +899,8 @@ def _mark_expired(db: Any, request_ids: List[uuid.UUID], moment: datetime) -> No
         for request_id in request_ids:
             request = db.get(ApprovalRequest, request_id)
             if request is None or str(request.status) != "pending":
+                continue
+            if getattr(request, "timeout_decision", None) == "approve":
                 continue
             request.status = "expired"
             request.resolved_at = moment.replace(tzinfo=None)

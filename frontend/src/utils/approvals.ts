@@ -97,7 +97,11 @@ export function normalizeApprovalRequest(
   request: ApprovalRequest,
   now: number = Date.now()
 ): ApprovalRequest {
-  if (request.status !== 'pending' || isUnexpiredPendingRequest(request, now)) {
+  if (
+    request.status !== 'pending' ||
+    request.timeout_decision === 'approve' ||
+    isUnexpiredPendingRequest(request, now)
+  ) {
     return request;
   }
   return {
@@ -202,6 +206,14 @@ export function approvalDecisionCause(request: ApprovalRequest): {
   decider: string | null;
   description: string;
 } {
+  if (request.auto_approved_reason === 'timeout') {
+    return {
+      label: 'Approved at timeout',
+      decider: 'Preloop',
+      description:
+        'Preloop approved this call automatically when the timer ended.',
+    };
+  }
   const causes: Record<string, { label: string; decider: string }> = {
     native_tool_approvals_off: {
       label: 'Native approvals off',

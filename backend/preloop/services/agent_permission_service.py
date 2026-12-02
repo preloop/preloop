@@ -18,6 +18,7 @@ to a human (unless a require_approval rule already decided).
 import asyncio
 import logging
 import uuid
+from datetime import datetime
 from typing import Any, Optional, Tuple
 
 from sqlalchemy import String, and_, cast, func, select
@@ -1007,6 +1008,11 @@ async def request_agent_permission(
         status = approval.status
         comment = agent_visible_comment(approval)
         expires_at = getattr(approval, "expires_at", None)
+        timeout_notice = (
+            approval.timeout_approval_notice
+            if getattr(approval, "timeout_decision", None) == "approve"
+            else None
+        )
 
     # AI-driven workflows resolve immediately inside create_and_notify.
     if status in ("approved", "declined", "cancelled", "expired"):
@@ -1035,7 +1041,8 @@ async def request_agent_permission(
                 "park",
                 native_flow_park.parked_message(
                     request_id, expires_at, resume_mode=str(mode)
-                ),
+                )
+                + (f" {timeout_notice}" if timeout_notice else ""),
                 request_id,
                 False,
             )
@@ -1073,7 +1080,12 @@ async def request_agent_permission(
             )
             if req is None:
                 return ("deny", "Approval request not found", request_id, False)
-            if req.status == "pending" and elapsed >= deadline:
+            timeout_due = (
+                getattr(req, "timeout_decision", None) == "approve"
+                and req.expires_at is not None
+                and req.expires_at <= datetime.utcnow()
+            )
+            if req.status == "pending" and (timeout_due or elapsed >= deadline):
                 service = ApprovalService(poll_db, base_url)
                 locked = await service.get_approval_request_for_update(req.id)
                 if locked is not None:

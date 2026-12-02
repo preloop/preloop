@@ -1431,7 +1431,7 @@ class PolicyApplier:
         self, policies: List[ApprovalWorkflowDefinition]
     ) -> None:
         """Resolve recipients and forward references, then authorize actual changes."""
-        from preloop.models.crud import crud_approval_workflow
+        from preloop.models.crud import crud_account, crud_approval_workflow
         from preloop.services.configuration_gating import (
             authorize_team_approval_configuration,
         )
@@ -1482,6 +1482,12 @@ class PolicyApplier:
                     **(existing.approval_config or {} if existing else {}),
                     **external_options,
                 }
+            # Older policy files leave an existing opt-in alone.
+            data["timeout_decision"] = (
+                item.timeout_decision
+                if "timeout_decision" in item.model_fields_set or existing is None
+                else existing.timeout_decision
+            )
             data["approval_mode"] = item.approval_type
             data["async_approval_enabled"] = item.async_approval
             if item.channel_configs is not None:
@@ -1520,6 +1526,14 @@ class PolicyApplier:
             authorize_team_approval_configuration(
                 self.db, self.account_id, data, previous=existing
             )
+            from preloop.services.approval_window import validate_timeout_decision
+
+            if data["timeout_decision"] == "approve":
+                validate_timeout_decision(
+                    data,
+                    previous=existing,
+                    account=crud_account.get(self.db, id=self.account_id),
+                )
             self._resolved_workflows[item.name] = data
 
     def _apply_approval_workflows(
@@ -2000,6 +2014,7 @@ def export_current_policy(
             name=policy.name,
             description=policy.description,
             timeout_seconds=policy.timeout_seconds,
+            timeout_decision=policy.timeout_decision or "decline",
             require_reason=policy.require_reason,
             is_default=policy.is_default,
             workflow_type=policy.workflow_type,

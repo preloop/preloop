@@ -140,6 +140,45 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
             .all()
         )
 
+    def stage_starter_rules(
+        self,
+        db: Session,
+        *,
+        config_id: Any,
+        account_id: str,
+        rules: list[dict[str, Any]],
+    ) -> int:
+        """Insert missing approval starter rules ahead of the first allow."""
+        existing = self.get_multi_by_config(
+            db, config_id=str(config_id), account_id=account_id
+        )
+        expressions = {(row.condition_expression, row.action) for row in existing}
+        missing = [
+            rule
+            for rule in rules
+            if (rule["condition_expression"], rule["action"]) not in expressions
+        ]
+        if not missing:
+            return 0
+        priority = next(
+            (row.priority for row in existing if row.action == "allow"),
+            max((row.priority for row in existing), default=-1) + 1,
+        )
+        for row in existing:
+            if row.priority >= priority:
+                row.priority += len(missing)
+        for offset, rule in enumerate(missing):
+            db.add(
+                self.model(
+                    **rule,
+                    account_id=account_id,
+                    tool_configuration_id=config_id,
+                    priority=priority + offset,
+                )
+            )
+        db.flush()
+        return len(missing)
+
     def create(self, db: Session, *, obj_in: Dict[str, Any]) -> ToolAccessRule:
         """Create a new access rule.
 

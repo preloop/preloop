@@ -126,9 +126,9 @@ func replaceSidecarLink(link, target string) (bool, error) {
 	return true, nil
 }
 
-// Preserve local service settings. launchd reads the new variable on its next
-// bootstrap. Already loaded jobs also resolve this same absolute entry through
-// the CLI supervisor, so kickstart suffices without unloading a live job.
+// Preserve local service settings. A re-registered launchd job reads the
+// new variable at bootstrap. An already loaded job can resolve the same
+// absolute entry through its CLI supervisor.
 func pinInstalledSidecarService(spec agentControlSidecarSpec) (bool, error) {
 	path := agentControlSidecarServiceFile(spec)
 	entry := servicePluginEntry(spec)

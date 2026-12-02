@@ -66,6 +66,7 @@ export interface Tool {
 }
 
 export interface ApprovalWorkflow {
+  timeout_decision?: 'decline' | 'approve';
   id: string;
   name: string;
   description?: string;

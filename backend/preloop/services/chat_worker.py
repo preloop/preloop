@@ -116,6 +116,7 @@ async def _personal_approval_due(
         status = request.status
         if (
             status == "pending"
+            and getattr(request, "timeout_decision", None) != "approve"
             and request.expires_at
             and request.expires_at <= datetime.utcnow()
             and not crud_account_halt.approval_frozen(
@@ -159,8 +160,13 @@ async def _personal_approval_due(
     if connection.provider == "slack":
         return True
     if status != "pending" or (voted and not row.payload.get("prompt_closed")):
+        final = (
+            "automatically approved at timeout"
+            if getattr(request, "auto_approved_reason", None) == "timeout"
+            else status
+        )
         text = (
-            f"Preloop approval {request_id}: {status}."
+            f"Preloop approval {request_id}: {final}."
             if status != "pending"
             else f"Your response to {request_id} was recorded. Waiting for other approvers."
         )
@@ -213,6 +219,8 @@ def _approval_prompt(
         )
 
     link = console_url(f"/console/approval/{request_id}")
+    if data.get("auto_approved_reason") == "timeout":
+        return f"Preloop approval {request_id} was automatically approved at timeout. {link}"
     if data.get("is_question"):
         lines, can_answer = question_lines(data)
         if connection.provider == "mattermost":
@@ -226,9 +234,11 @@ def _approval_prompt(
         )
     approve = command("approve")
     deny = command("deny")
+    notice = data.get("timeout_approval_notice")
+    deadline = f"{notice}\n" if notice else ""
     return (
         f"Preloop approval {request_id} needs your review.\n"
-        f"Approve: {approve}\nDecline: {deny}\nReview details: {link}"
+        f"{deadline}Approve: {approve}\nDecline: {deny}\nReview details: {link}"
     )
 
 

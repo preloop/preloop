@@ -615,6 +615,7 @@ async def send_approval_request_email(
     agent_name: Optional[str] = None,
     runtime_session_id: Optional[str] = None,
     external_decision: bool = False,
+    timeout_notice: Optional[str] = None,
 ) -> None:
     """Send an approval request email to an approver.
 
@@ -629,6 +630,7 @@ async def send_approval_request_email(
             inbox decides on the caller as much as on the tool, so the name
             goes in the subject and replaces the generic "An AI agent" line.
         runtime_session_id: Authenticated runtime session for non-native calls.
+        timeout_notice: Deadline for automatic approval, when enabled.
 
     Raises:
         EmailError: If email sending fails.
@@ -683,6 +685,8 @@ async def send_approval_request_email(
         text_parts.append(f"Agent: {asker}")
     if origin_text:
         text_parts.append(origin_text)
+    if timeout_notice:
+        text_parts.extend(["", timeout_notice])
 
     if agent_reasoning:
         text_parts.append("")
@@ -774,6 +778,8 @@ async def send_approval_request_email(
         html_parts.append(f"      <p>Agent: {esc(asker)}</p>")
     if origin_text:
         html_parts.append(f"      <p>{esc(origin_text)}</p>")
+    if timeout_notice:
+        html_parts.append(f"      <p>{esc(timeout_notice)}</p>")
 
     if agent_reasoning:
         html_parts.extend(

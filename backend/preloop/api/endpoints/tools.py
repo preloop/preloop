@@ -52,6 +52,11 @@ from preloop.services.mcp_tool_collisions import (
     warnings_from_loaded,
     exposed_tool_name,
 )
+from preloop.services.native_shell_preset import (
+    DESTRUCTIVE_SHELL_PRESET,
+    NativeShellPreset,
+    install_destructive_shell_rules,
+)
 from preloop.services.policy.loader import _detect_condition_type
 from preloop.services.policy_evaluator import evaluate_cel_expression
 from preloop.services.tool_schema_tokens import estimate_tool_schema_tokens
@@ -694,6 +699,64 @@ def list_tool_summaries(
     input definitions. Estimates are calculated from those same full definitions.
     """
     return [ToolSummaryResponse.model_validate(row) for row in _list_tools(account, db)]
+
+
+class NativeShellPresetInstall(BaseModel):
+    """Workflow that should handle the preset's approvals."""
+
+    approval_workflow_id: UUID
+
+
+class NativeShellPresetResult(BaseModel):
+    """Counts of newly installed and previously installed rules."""
+
+    created: int
+    existing: int
+
+
+@router.get("/tools/presets/destructive-shell", response_model=NativeShellPreset)
+@require_permission("manage_tools")
+def get_destructive_shell_preset(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> NativeShellPreset:
+    """Preview the catalog rules and their matching examples."""
+    ensure_permission_in_oss(db, current_user, "manage_tools")
+    return DESTRUCTIVE_SHELL_PRESET
+
+
+@router.post("/tools/presets/destructive-shell", response_model=NativeShellPresetResult)
+@require_permission("manage_tools")
+def apply_destructive_shell_preset(
+    request: NativeShellPresetInstall,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> NativeShellPresetResult:
+    """Install the catalog's destructive shell rule set."""
+    ensure_permission_in_oss(db, current_user, "manage_tools")
+    try:
+        counts = install_destructive_shell_rules(
+            db,
+            account_id=str(current_user.account_id),
+            workflow_id=request.approval_workflow_id,
+        )
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if counts["created"]:
+        log_config_change(
+            db,
+            user=current_user,
+            config_type="tool_rule",
+            action="created",
+            new_value={
+                "name": DESTRUCTIVE_SHELL_PRESET.name,
+                "approval_workflow_id": str(request.approval_workflow_id),
+                **counts,
+            },
+        )
+    return NativeShellPresetResult(**counts)
 
 
 @router.get("/tools/rules", response_model=List[ToolRuleIndexRow])
@@ -1722,6 +1785,12 @@ async def create_approval_workflow(
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+    from preloop.services.approval_window import validate_timeout_decision
+
+    try:
+        validate_timeout_decision(workflow_data.model_dump(), account=account)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     _restore_workflow_urls(workflow_data.model_dump(exclude_unset=True))
     # Check if workflow with same name already exists
     existing_workflow = crud_approval_workflow.get_by_name(
@@ -1745,7 +1814,11 @@ async def create_approval_workflow(
             user=current_user,
             config_type="approval_workflow",
             action="created",
-            new_value={"id": str(new_workflow.id), "name": new_workflow.name},
+            new_value={
+                "id": str(new_workflow.id),
+                "name": new_workflow.name,
+                "timeout_decision": new_workflow.timeout_decision,
+            },
         )
 
         logger.info(
@@ -1900,6 +1973,17 @@ async def update_approval_workflow(
                     WEBHOOK_SECRET_KEY: stored,
                 }
 
+        from preloop.services.approval_window import validate_timeout_decision
+
+        try:
+            validate_timeout_decision(update_data, previous=workflow, account=account)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        old_value = {
+            "id": str(workflow_id),
+            "name": workflow.name,
+            "timeout_decision": workflow.timeout_decision,
+        }
         # Use CRUD layer for proper default workflow handling
         updated_workflow = crud_approval_workflow.update(
             db, db_obj=workflow, obj_in=update_data
@@ -1910,8 +1994,12 @@ async def update_approval_workflow(
             user=current_user,
             config_type="approval_workflow",
             action="updated",
-            old_value={"id": str(workflow_id), "name": workflow.name},
-            new_value={"id": str(workflow_id), "name": updated_workflow.name},
+            old_value=old_value,
+            new_value={
+                "id": str(workflow_id),
+                "name": updated_workflow.name,
+                "timeout_decision": updated_workflow.timeout_decision,
+            },
         )
 
         logger.info(

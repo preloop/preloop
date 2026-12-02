@@ -93,6 +93,11 @@ def _policy_object_summary(policy: PolicyDocument) -> dict:
     return {
         "mcp_servers": [s.name for s in policy.mcp_servers or []],
         "approval_workflows": [w.name for w in policy.approval_workflows or []],
+        "timeout_decisions": {
+            w.name: w.timeout_decision
+            for w in policy.approval_workflows or []
+            if "timeout_decision" in w.model_fields_set
+        },
         "tools": [f"{t.source}:{t.name}" for t in policy.tools or []],
         "model_io_rules": (
             None if policy.model_io is None else [r.id for r in policy.model_io]
@@ -738,6 +743,14 @@ async def upload_policy(
                 "errors": [e.model_dump() for e in validation_result.errors],
                 "warnings": validation_result.warnings,
             },
+        )
+
+    if any(
+        "timeout_decision" in workflow.model_fields_set
+        for workflow in policy.approval_workflows or []
+    ):
+        await run_in_threadpool(
+            _require_timeout_workflow_permission, current_user=current_user, db=db
         )
 
     # Apply the policy
@@ -1623,6 +1636,12 @@ async def remove_version_tag(
     return _snapshot_to_metadata(snapshot)
 
 
+@require_permission("manage_approval_workflows")
+def _require_timeout_workflow_permission(*, current_user: User, db: Session) -> None:
+    """Apply the workflow write permission to policy-as-code changes."""
+    ensure_permission_in_oss(db, current_user, "manage_approval_workflows")
+
+
 @router.post(
     "/policies/versions/{version_id}/rollback",
     response_model=RollbackResponse,
@@ -1660,6 +1679,15 @@ async def rollback_to_version(
         lambda: ensure_permission_in_oss(db, current_user, "manage_policies")
     )
     service = PolicyVersionService(db, str(account.id))
+    snapshot_for_rollback = service.get_snapshot(version_id)
+    if not request.preview_only and snapshot_for_rollback is not None:
+        workflows = snapshot_for_rollback.snapshot_data.get("approval_workflows") or []
+        if any("timeout_decision" in workflow for workflow in workflows):
+            await run_db_off_loop(
+                lambda: _require_timeout_workflow_permission(
+                    current_user=current_user, db=db
+                )
+            )
     diff, success, error = service.rollback_to_snapshot(
         version_id,
         preview_only=request.preview_only,

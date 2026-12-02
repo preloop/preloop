@@ -722,6 +722,9 @@ class ApprovalService:
                 "requested_at": utc_isoformat(approval_request.requested_at),
                 "resolved_at": utc_isoformat(approval_request.resolved_at),
                 "expires_at": utc_isoformat(approval_request.expires_at),
+                "timeout_decision": approval_request.timeout_decision,
+                "timeout_approval_notice": approval_request.timeout_approval_notice,
+                "auto_approved_reason": approval_request.auto_approved_reason,
                 "timestamp": utc_isoformat(datetime.utcnow()),
             }
 
@@ -760,6 +763,7 @@ class ApprovalService:
         server_name: Optional[str] = None,
         request_id: Optional[uuid.UUID] = None,
         broadcast_created: bool = True,
+        timeout_workflow: ApprovalWorkflow | None = None,
         desktop_view_id: Optional[uuid.UUID] = None,
         desktop_requester_id: Optional[uuid.UUID] = None,
         registry_entry_id: Optional[uuid.UUID] = None,
@@ -782,6 +786,8 @@ class ApprovalService:
             tool_args: Arguments passed to the tool
             agent_reasoning: Agent's reasoning for the tool call
             execution_id: Flow execution ID (if applicable)
+            timeout_workflow: Server-selected workflow to snapshot for executable
+                calls that can use a timeout decision.
             timeout_seconds: Requested decision window in seconds. Resolved
                 and capped by services/approval_window.py; None falls back to
                 the deployment default (300s).
@@ -856,7 +862,10 @@ class ApprovalService:
         # (services/approval_window.py) from the tool argument, the flow, the
         # workflow and the deployment default, in that order, capped per
         # account. A caller that already resolved it passes timeout_seconds.
-        from preloop.services.approval_window import resolve_approval_window
+        from preloop.services.approval_window import (
+            can_approve_on_timeout,
+            resolve_approval_window,
+        )
 
         account = None
         try:
@@ -928,6 +937,15 @@ class ApprovalService:
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
 
         caller = get_current_user_context()
+        requested_at = datetime.utcnow()
+        auto_at_timeout = (
+            can_approve_on_timeout(timeout_workflow, tool_name, timeout)
+            and not (tool_args or {}).get("is_question")
+            and not (tool_args or {}).get("input_schema")
+            and (rule_context or {}).get("source") != "upstream_scope_refusal"
+        )
+        if auto_at_timeout:
+            expires_at = requested_at + timedelta(seconds=timeout)
         approval_request = ApprovalRequest(
             requester_session_digest=requester_session_digest
             or getattr(caller, "requester_session_digest", None),
@@ -947,8 +965,9 @@ class ApprovalService:
             correlation_id=_current_correlation_id(),
             server_name=server_name,
             status="pending",
-            requested_at=datetime.utcnow(),
+            requested_at=requested_at,
             expires_at=expires_at,
+            timeout_decision="approve" if auto_at_timeout else "decline",
         )
 
         if (rule_context or {}).get("mcp_execution"):
@@ -1333,10 +1352,12 @@ class ApprovalService:
     async def expire_if_overdue(
         self, approval_request: ApprovalRequest
     ) -> Optional[ApprovalRequest]:
-        """Expire a locked pending request unless the account has frozen deadlines."""
+        """Resolve an overdue request while holding the account and row locks."""
+        from preloop.services.approval_window import can_approve_on_timeout
+
         if (
             approval_request.expires_at
-            and datetime.utcnow() > approval_request.expires_at
+            and datetime.utcnow() >= approval_request.expires_at
         ):
             if await self._approvals_frozen(
                 approval_request.account_id, approval_request.expires_at
@@ -1347,6 +1368,24 @@ class ApprovalService:
                     approval_request.id,
                 )
                 return None
+            if (
+                getattr(approval_request, "timeout_decision", None) == "approve"
+                and can_approve_on_timeout(
+                    approval_request.approval_workflow,
+                    approval_request.tool_name,
+                    (
+                        approval_request.expires_at - approval_request.requested_at
+                    ).total_seconds(),
+                )
+                and not approval_request.responses
+                and not (approval_request.rule_context or {}).get("caller_stopped_at")
+                and not await self._approvals_frozen(approval_request.account_id)
+            ):
+                return await self._auto_approve_without_review(
+                    approval_request,
+                    reason_code=AutoApprovedReason.TIMEOUT,
+                    reason="Automatically approved at timeout because nobody responded",
+                )
             logger.info(
                 "Approval request %s is past expiry; marking expired",
                 approval_request.id,
@@ -1367,6 +1406,11 @@ class ApprovalService:
                 update,
                 audit_reason="Request timed out without response",
             )
+            if (
+                expired is not None
+                and getattr(expired, "timeout_decision", None) == "approve"
+            ):
+                await self._broadcast_approval_update(expired, "expired")
             return expired or approval_request
         return None
 
@@ -1869,8 +1913,8 @@ class ApprovalService:
                 # it's a clear signal the request should be declined
                 should_decline = decline_count >= approvals_required
 
-        if should_decline:
-            # Cannot reach quorum - resolve as declined
+        timeout_veto = getattr(approval_request, "timeout_decision", None) == "approve"
+        if should_decline or timeout_veto:
             update = ApprovalRequestUpdate(
                 status="declined",
                 approver_comment=comment,
@@ -1884,7 +1928,11 @@ class ApprovalService:
                 approval_request_id=request_id,
                 account_id=approval_request.account_id,
                 event_type="approval_complete",
-                detail=f"Approval request declined (quorum cannot be reached: {decline_count} decline(s))",
+                detail=(
+                    "Approval request declined before automatic approval"
+                    if timeout_veto
+                    else f"Approval request declined (quorum cannot be reached: {decline_count} decline(s))"
+                ),
                 comment=comment,
             )
 
@@ -2126,10 +2174,21 @@ class ApprovalService:
             approval_request_id=approval_request.id,
             account_id=approval_request.account_id,
             event_type="approval_complete",
-            detail=f"Auto-approved without review: {reason}",
+            detail=reason
+            if reason_code == AutoApprovedReason.TIMEOUT
+            else f"Auto-approved without review: {reason}",
         )
         updated_request = await self.update_approval_request(
-            approval_request.id, update, audit_reason=f"[BYPASS] {reason}"
+            approval_request.id,
+            update,
+            audit_reason=reason
+            if reason_code == AutoApprovedReason.TIMEOUT
+            else f"[BYPASS] {reason}",
+            **(
+                {"audit_details": {"auto_approved_reason": reason_code}}
+                if reason_code == AutoApprovedReason.TIMEOUT
+                else {}
+            ),
         )
         if updated_request is None:  # pragma: no cover - defensive
             return approval_request
@@ -2322,6 +2381,11 @@ class ApprovalService:
         )
         ask_text = (approval_request.summary or "").strip() or None
         headline = ask_text or f"Approval Required: {approval_request.tool_name}"
+        timeout_notice = (
+            approval_request.timeout_approval_notice
+            if getattr(approval_request, "timeout_decision", None) == "approve"
+            else None
+        )
 
         # Create message based on approval type
         channel = target[0]
@@ -2332,7 +2396,7 @@ class ApprovalService:
 
             try:
                 message = approval_card(
-                    headline,
+                    f"{headline} · {timeout_notice}" if timeout_notice else headline,
                     approval_request.tool_name,
                     approval_request.status,
                     review_url,
@@ -2349,6 +2413,8 @@ class ApprovalService:
             from preloop.services.slack_approvals import plain
 
             sections = [f"Tool: {approval_request.tool_name}"]
+            if timeout_notice:
+                sections.append(timeout_notice)
             if approval_request.agent_reasoning:
                 sections.append(f"Reason: {approval_request.agent_reasoning}")
             sections.append(f"Arguments:\n{tool_args_formatted}")
@@ -2384,6 +2450,8 @@ class ApprovalService:
                 )
             message_text += f"**Tool:** `{approval_request.tool_name}`\n"
             message_text += f"**Status:** {approval_request.status.upper()}\n\n"
+            if timeout_notice:
+                message_text += f"{timeout_notice}\n\n"
 
             if approval_request.agent_reasoning:
                 message_text += (
@@ -2700,6 +2768,7 @@ class ApprovalService:
             # or time-boxed bypass, AI decision). Live surfaces must never see
             # it as pending, so "created" is broadcast only once it waits.
             broadcast_created=False,
+            timeout_workflow=approval_workflow,
             registry_entry_id=registry_entry_id,
         )
 
@@ -2999,6 +3068,10 @@ class ApprovalService:
             return None
         if approval_request.status in self._TERMINAL_STATUSES:
             return approval_request
+        if getattr(approval_request, "timeout_decision", None) == "approve":
+            resolved = await self.expire_if_overdue(approval_request)
+            if resolved is not None or reason == "approval_window":
+                return resolved or approval_request
         await self._record_event(
             approval_request_id=approval_request.id,
             account_id=approval_request.account_id,
@@ -3731,6 +3804,12 @@ class ApprovalService:
                     **({"external_decision": True} if external else {}),
                     agent_reasoning=approval_request.agent_reasoning,
                     summary=approval_request.summary,
+                    **(
+                        {"timeout_notice": approval_request.timeout_approval_notice}
+                        if getattr(approval_request, "timeout_decision", None)
+                        == "approve"
+                        else {}
+                    ),
                     # Who asked, in the subject: an approver triaging an inbox
                     # decides on the caller as much as on the tool.
                     agent_name=approval_request.managed_agent_name,
@@ -3918,6 +3997,11 @@ class ApprovalService:
             tool_args=redact_dict(approval_request.tool_args or {}),
             summary=approval_request.summary,
             rule_context=approval_request.rule_context,
+            **(
+                {"timeout_notice": approval_request.timeout_approval_notice}
+                if getattr(approval_request, "timeout_decision", None) == "approve"
+                else {}
+            ),
             **(
                 {"external_url": external_url(approval_request)}
                 if external_url(approval_request)
@@ -4354,11 +4438,23 @@ class ApprovalService:
                 # Check if expired
                 if (
                     approval_request.expires_at
-                    and datetime.utcnow() > approval_request.expires_at
+                    and datetime.utcnow() >= approval_request.expires_at
                     and not await poll_service._approvals_frozen(
                         approval_request.account_id, approval_request.expires_at
                     )
                 ):
+                    if getattr(approval_request, "timeout_decision", None) == "approve":
+                        resolved = await poll_service.expire_if_overdue(
+                            approval_request
+                        )
+                        if resolved is not None and resolved.status == "approved":
+                            return crud_approval_request.detach_loaded_result(
+                                poll_db, resolved
+                            )
+                        raise TimeoutError(
+                            f"Approval request {request_id} expired without response"
+                        )
+
                     # Get the approval workflow to check for escalation configuration
                     approval_workflow = approval_request.approval_workflow
 
