@@ -153,38 +153,6 @@ def _import_index(
     return index
 
 
-def module_tests(
-    path: str,
-    inventory: list[str],
-    read: Callable[[str], str] = _read_source,
-    *,
-    importers: bool = True,
-) -> list[str]:
-    """Select test files that import a module or are named after it.
-
-    Args:
-        path: Changed ``backend/preloop/**/*.py`` source file.
-        inventory: Every collectable test file.
-        read: Returns a test file's source text.
-        importers: Also select files that import the module, not just the
-            ``test_<module>*`` files.
-
-    Returns:
-        Sorted test files naming ``test_<module>*`` or referencing the dotted
-        module (``import``, ``from ... import`` or a ``patch`` target string).
-    """
-    dotted = _module_name(path)
-    name = dotted.rpartition(".")[2]
-    index = _import_index(tuple(inventory), read) if importers else {}
-    selected = [
-        test
-        for test in inventory
-        if Path(test).stem.startswith(f"test_{name}")
-        or dotted in index.get(test, frozenset())
-    ]
-    return sorted(selected)
-
-
 def narrow_tests(
     paths: list[str],
     inventory: list[str],
@@ -193,10 +161,21 @@ def narrow_tests(
     importers: bool = True,
 ) -> list[str]:
     """Return changed test files plus module-level matches for changed code."""
-    selected = {p for p in paths if p in inventory}
-    for path in paths:
-        if path.startswith("backend/preloop/") and path.endswith(".py"):
-            selected.update(module_tests(path, inventory, read, importers=importers))
+    selected = set(paths).intersection(inventory)
+    modules = {
+        _module_name(path)
+        for path in paths
+        if path.startswith("backend/preloop/") and path.endswith(".py")
+    }
+    if modules:
+        prefixes = tuple({f"test_{module.rpartition('.')[2]}" for module in modules})
+        index = _import_index(tuple(inventory), read) if importers else {}
+        selected.update(
+            test
+            for test in inventory
+            if Path(test).stem.startswith(prefixes)
+            or (importers and not modules.isdisjoint(index[test]))
+        )
     return sorted(selected)
 
 
