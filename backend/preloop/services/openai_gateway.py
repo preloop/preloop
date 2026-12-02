@@ -7264,7 +7264,7 @@ class OpenAIGatewayService:
             and bool(resolved.value)
         ):
             self._last_upstream_credential_type = "oauth"
-            self._claude_setup_token = (resolved.payload or {}).get(
+            self._claude_setup_token = (getattr(resolved, "payload", None) or {}).get(
                 "setup_token"
             ) is True
             return str(resolved.value)
@@ -8817,7 +8817,10 @@ class OpenAIGatewayService:
             }
         if (
             supports_oauth
-            and (resolved_credentials.payload or {}).get("setup_token") is True
+            and (getattr(resolved_credentials, "payload", None) or {}).get(
+                "setup_token"
+            )
+            is True
         ):
             kwargs["api_base"] = ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
         elif api_base := checked_model_api_base(ai_model, provider=provider):
