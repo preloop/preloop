@@ -14,7 +14,6 @@ from preloop.models import models
 MAX_AGENT_DECISION_EVENTS = 500
 
 
-#: Runner harness ids that name the same product as a discovery agent kind.
 def _aware_utc(value: datetime | None) -> datetime | None:
     """Read a naive timestamp as UTC so every sighting compares.
 
@@ -29,6 +28,7 @@ def _aware_utc(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=UTC)
 
 
+#: Runner harness ids that name the same product as a discovery agent kind.
 HARNESS_AGENT_KINDS = {
     "claude_code": "claude_code",
     "codex_cli": "codex_cli",
