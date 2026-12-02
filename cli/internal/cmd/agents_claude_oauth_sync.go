@@ -771,7 +771,15 @@ func recordClaudeOAuthSyncFailure(state *localEnrollmentState, err error) (claud
 // claudeEnrollmentStateStillPresent keeps an offboard that raced a sync from
 // being undone by a stale save.
 func claudeEnrollmentStateStillPresent(state *localEnrollmentState) bool {
-	return codexEnrollmentStateStillPresent(state)
+	if codexEnrollmentStateStillPresent(state) {
+		return true
+	}
+	legacy, err := legacyLocalEnrollmentStatePath(AgentConfig{Name: state.AgentName, ConfigPath: state.ConfigPath})
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(legacy)
+	return err == nil
 }
 
 // formatClaudeOAuthSyncOutcome is the one line sync-credentials prints for

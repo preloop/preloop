@@ -142,3 +142,28 @@ func TestFreshClaudeDefaultEnrollsWithSyncOnlyToolHook(t *testing.T) {
 		t.Fatal("default enrollment must leave approvals off")
 	}
 }
+
+func TestClaudeLegacyEnrollmentFilenameWaitsForNativeRenewal(t *testing.T) {
+	f, expiry := expiredClaudeSyncFixture(t, false)
+	current, err := localEnrollmentStatePath(f.agent.Name, f.agent.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := legacyLocalEnrollmentStatePath(f.agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(current, legacy); err != nil {
+		t.Fatal(err)
+	}
+	local := &claudeOAuthCredential{ExpiresAtMS: expiry}
+	readClaudeKeychainBlobForSync = func() (string, error) {
+		return claudeKeychainBlob("sk-ant-oat01-synthetic-rotated", claudeSyncLocalRefresh, expiry+3_600_000), nil
+	}
+	rotated := waitForClaudeNativeRotation(f.state(), claudeOAuthLocalBundle{
+		Credential: local, Source: claudeOAuthSourceKeychain,
+	}, time.Second)
+	if rotated.Credential == nil || rotated.Credential.ExpiresAtMS <= expiry {
+		t.Fatal("a legacy state filename must keep the renewal wait active")
+	}
+}
