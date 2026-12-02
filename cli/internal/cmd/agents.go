@@ -894,7 +894,8 @@ type localEnrollmentState struct {
 	// ClaudeOAuthSyncedServerExpiresMS is Preloop's stored expiry at the
 	// last sync. A larger marker expiry means Preloop rotated and the hooks
 	// pull its bundle into the local login.
-	ClaudeOAuthSyncedServerExpiresMS int64 `json:"claude_oauth_synced_server_expires_ms,omitempty"`
+	ClaudeOAuthSyncedServerExpiresMS int64      `json:"claude_oauth_synced_server_expires_ms,omitempty"`
+	ClaudeSetupTokenCreatedAt        *time.Time `json:"claude_setup_token_created_at,omitempty"`
 	// ClaudeOAuthServerCheckedAt is when a hook last read Preloop's marker.
 	ClaudeOAuthServerCheckedAt string `json:"claude_oauth_server_checked_at,omitempty"`
 	// ClaudeOAuthSyncLastAttempt is when a sync last failed (1 min back-off).
@@ -6397,6 +6398,7 @@ func createLocalEnrollmentBackup(agent AgentConfig, configExisted bool, original
 					ManagedConfig:                    plan.SanitizedManaged,
 					ClaudeOAuthCredentialSource:      existingState.ClaudeOAuthCredentialSource,
 					ClaudeOAuthSyncedServerExpiresMS: existingState.ClaudeOAuthSyncedServerExpiresMS,
+					ClaudeSetupTokenCreatedAt:        existingState.ClaudeSetupTokenCreatedAt,
 				}, nil
 			}
 		}

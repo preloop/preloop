@@ -752,6 +752,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert agent_approval.down_revision == personal.revision
     timeout_decision = script.get_revision("20270117_approval_timeout")
     assert timeout_decision.down_revision == agent_approval.revision
+    permission_pool = script.get_revision("20270118_permission_pool_idx")
+    assert permission_pool.down_revision == timeout_decision.revision
     device = script.get_revision("20270118_discovery_device")
-    assert device.down_revision == timeout_decision.revision
+    assert device.down_revision == permission_pool.revision
     assert script.get_heads() == [device.revision]

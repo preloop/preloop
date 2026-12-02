@@ -52,7 +52,7 @@ Claude Team and Enterprise admins can deliver the Preloop MCP server and optiona
 ## Watch it work
 
 For scripts, name the agent, for example `preloop agents onboard "Claude Code"`. Add `--level tools` for MCP only or `--level native` for MCP and built-in approval hooks. [Native approvals](docs/guide/cli.md#native-approvals)
-Claude Code users can choose a dedicated subscription token with `--setup-token`. [Subscription setup and recovery](docs/guide/clients/subscription-recovery.md)
+Claude Code users can choose a dedicated subscription token with `--setup-token` for unattended hosts. [Subscription setup and recovery](docs/guide/clients/subscription-recovery.md)
 
 Onboarding, the MCP firewall, human approvals, and cutting session cost. Recorded against a real stack, no slideware.
 

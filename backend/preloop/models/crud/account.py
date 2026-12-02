@@ -16,11 +16,16 @@ class CRUDAccount(CRUDBase[Account]):
     """CRUD operations for Account model."""
 
     def lock_for_update(self, db: Session, *, account_id: Any) -> Account:
-        """Reload an account under a row lock held until the transaction ends."""
+        """Serialize account settings updates while allowing child FK checks.
+
+        These callers update settings without changing the account key.
+        PostgreSQL NO KEY UPDATE keeps settings writers mutually exclusive and
+        permits concurrent references to the account from usage and activity.
+        """
         return db.execute(
             select(Account)
             .where(Account.id == account_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         ).scalar_one()
 

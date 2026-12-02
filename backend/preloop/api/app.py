@@ -36,6 +36,7 @@ from starlette.websockets import WebSocketState
 from preloop import __version__
 from preloop.api.middleware.cli_checkin import CliCheckinReleaseMiddleware
 from preloop.api.middleware.server_version import ServerVersionMiddleware
+from preloop.api.permission_check_monitor import PermissionCheckMiddleware
 from preloop.config import settings
 from preloop.models.db.session import get_db_session
 from preloop.models.db.setup import setup_database
@@ -2198,6 +2199,8 @@ def create_app() -> FastAPI:
 
     # Last added is outermost in Starlette: every response, including early
     # denials from core or plugin middlewares, gets HSTS on HTTPS requests.
+    if is_api_role:
+        app.add_middleware(PermissionCheckMiddleware)
     app.add_middleware(HSTSMiddleware, settings=hsts_settings)
 
     if is_api_role:

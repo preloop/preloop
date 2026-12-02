@@ -11,6 +11,10 @@ from preloop.services.upstream_identity import without_identity_flags
 from .base import CRUDBase
 
 
+class MCPServerAuthConfigError(ValueError):
+    """The update would leave an auth_type and auth_config that cannot work."""
+
+
 class CRUDMCPServer(CRUDBase[models.MCPServer]):
     """CRUD operations for MCPServer model."""
 
@@ -50,7 +54,10 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
     ) -> models.MCPServer:
         """Serialize configuration replacement with callbacks and refresh results."""
         from .upstream_mcp_oauth import crud_upstream_mcp_oauth, public_auth_config
-        from preloop.models.schemas.mcp_server import merge_auth_config
+        from preloop.models.schemas.mcp_server import (
+            introspection_auth_error,
+            merge_auth_config,
+        )
         from preloop.utils.redaction import REDACTED_STRING
 
         server = (
@@ -80,6 +87,14 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
                 next_config.pop(key, None)
                 if key in (config or {}):
                     next_config[key] = config[key]
+        # Check the server as it will be, under the row lock: omitted fields
+        # keep their stored values, so a concurrent edit or a policy that
+        # leaves out auth_type cannot strand stored introspection.
+        invalid = introspection_auth_error(
+            changes.get("auth_type", server.auth_type), next_config
+        )
+        if invalid:
+            raise MCPServerAuthConfigError(invalid)
         for key, value in changes.items():
             setattr(server, key, value)
         changed = (

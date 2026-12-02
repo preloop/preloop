@@ -17,21 +17,41 @@ reconnecting.
 Full onboarding with a workstation login requires a current access token.
 If it has expired, open Claude Code once so it renews, then rerun onboarding.
 A default enrollment sends Preloop an access-only copy of the workstation
-login. Before this fix, a default setup without approval hooks never sent a
-replacement, so gateway requests failed when that copy expired. Claude Code
-renews the login and keeps its refresh grant. Preloop copies the renewed access
-token at session start, on prompt submission, and before tool calls. The gateway
-asks the client to retry while renewal is in progress.
+login. Claude Code renews the login and keeps its refresh grant. Preloop copies
+the renewed access token at session start, on prompt submission, and before
+and after tool calls. If a tool spans expiry and Claude Code renews after it
+finishes, Preloop watches for the new login in the background while the next
+model request retries.
 
 The CLI update installs these hooks for existing routed enrollments. A fresh
 CLI install also repairs them the first time a command loads the enrollment.
+`preloop update --yes` repairs the subscription hooks and skips the interactive
+agent integration refresh.
 Onboarding and reconnect install the same hooks, including when approvals
 are disabled. Existing enrollments can keep their local login. If a legacy
 gateway copy expires later than the local login and still has a refresh grant,
 the CLI can recover that pair first. A successful sync removes the shared
 refresh grant from Preloop. If both copies changed, the later expiry wins.
-Equal-expiry copies with different access tokens keep their access tokens.
-A successful sync can still remove a refresh grant from the server copy.
+At equal expiry, each copy keeps its access token. Sync asks the server to
+remove any legacy refresh grant from its copy, even if the access tokens differ.
+
+## Unattended macOS
+
+The workstation login uses the macOS login Keychain when that store was
+selected at enrollment. Over SSH or with the screen locked, renewal can work
+if the enrolled user's Keychain is already unlocked and both Claude Code and
+Preloop can read its credential item without a GUI approval. Locking the
+screen and locking the Keychain are separate. A locked Keychain or an access
+prompt that needs a GUI session prevents background sync.
+
+The hook shows recovery instructions if it cannot read the Keychain. After
+30 seconds past the copied login's expiry, a gateway retry also shows those
+instructions. Unlock this Mac's Keychain in the enrolled user's session or run
+`preloop agents reconnect "Claude Code" --setup-token` for an unattended host.
+The dedicated token is kept in Preloop and serves gateway requests without
+Keychain access.
+
+## Dedicated token
 
 To use a dedicated token, choose `--setup-token` during onboarding or reconnect.
 
@@ -42,11 +62,13 @@ preloop agents reconnect "Claude Code" --setup-token
 
 Claude Code opens a browser for one additional approval. The CLI shows the
 sign-in link so you can open it in a browser on another device and paste the
-code into the terminal. Preloop stores the resulting access token and reported
-lifetime when available. Older Claude Code versions that omit the lifetime
-use the standard one-year estimate. The CLI and the model detail page show a warning
-within 14 days of the recorded expiry. If the token expires or the provider
-revokes it, run reconnect with `--setup-token` again.
+code into the terminal. Use an interactive terminal, such as an SSH session
+with a TTY. Preloop stores the resulting access token and any expiry shown
+by Claude Code. The CLI and model detail page warn within 14 days of a
+recorded expiry. If Claude Code omits the expiry, the CLI reports
+**expiry unknown** and starts reminding you when the token is 90 days old.
+If the token expires or the provider revokes it, run reconnect with
+`--setup-token` again.
 
 A server receiving only a reference to a failed shared credential cannot import
 the fresh local login. It rejects that link with the reconnect command. A client

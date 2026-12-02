@@ -584,7 +584,14 @@ export class MCPServerForm extends LitElement {
     // Build auth config
     let authConfigObj = null;
     if (this.authType === 'bearer' && this.bearerToken.trim()) {
-      authConfigObj = { token: this.bearerToken };
+      // auth_config replaces the stored object: keep the settings this form
+      // does not edit (grant introspection, scope approval, identity headers).
+      // Redacted secrets are sent back as the marker, which keeps them stored.
+      const saved =
+        this.server?.auth_type === 'bearer'
+          ? this.server.auth_config || {}
+          : {};
+      authConfigObj = { ...saved, token: this.bearerToken };
     } else if (this.authType === 'oauth') {
       const saved = this.server?.auth_config || {};
       authConfigObj = { ...saved };

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 # Use TYPE_CHECKING to avoid circular imports
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlalchemy import ForeignKey, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON, Boolean, DateTime, Integer, String
 
@@ -41,6 +41,12 @@ class ApiKey(Base):
     __tablename__ = "api_key"
     __table_args__ = (
         UniqueConstraint("account_id", "name", name="uix_api_key_account_id_name"),
+        Index(
+            "ix_api_key_managed_agent_binding",
+            "account_id",
+            text("(context_data ->> 'managed_agent_id')"),
+            postgresql_where=text("(context_data ->> 'managed_agent_id') IS NOT NULL"),
+        ),
     )
 
     # Key details

@@ -109,7 +109,7 @@ func writeFileAndReason(out io.Writer, path, reason string, width int) {
 // Keep the generated subscription hooks compact in the copyable step. The
 // prepared file and the detailed instructions use the normal JSON formatting.
 func renderManualStepConfigBlock(file manualFileChange) string {
-	block := renderConfigBlock(file.Format, file.Merge)
+	block := "\n" + renderConfigBlock(file.Format, file.Merge) + "\n"
 	if file.Format != "json" {
 		return block
 	}
@@ -121,8 +121,10 @@ func renderManualStepConfigBlock(file manualFileChange) string {
 		"SessionStart":     permissionHookCommandMarker,
 		"UserPromptSubmit": permissionHookCommandMarker,
 	}
-	if _, hasToolHook := hooks["PreToolUse"]; hasToolHook {
-		events["PreToolUse"] = claudeSubscriptionToolHookMarker
+	for _, event := range claudeSubscriptionToolHookEvents {
+		if _, hasToolHook := hooks[event]; hasToolHook {
+			events[event] = claudeSubscriptionToolHookMarker
+		}
 	}
 	if len(hooks) != len(events) {
 		return block
@@ -139,7 +141,12 @@ func renderManualStepConfigBlock(file manualFileChange) string {
 		return block
 	}
 	const prefix = "  \"hooks\": "
-	return strings.Replace(block, prefix+string(pretty), prefix+string(compact), 1)
+	block = strings.Replace(block, prefix+string(pretty), prefix+string(compact), 1)
+	if _, hasPostToolHook := hooks["PostToolUse"]; hasPostToolHook {
+		// Make room for the tool completion hooks in an 80-column terminal.
+		return strings.Trim(block, "\n")
+	}
+	return block
 }
 
 // renderManualStep is the default presentation of a manual step: the file,
@@ -164,7 +171,7 @@ func renderManualStep(step *manualStep, index, total, width int) string {
 			fmt.Fprintln(&out)
 		}
 		writeManualFileHeader(&out, file, step, width)
-		fmt.Fprintf(&out, "\n%s\n\n", renderManualStepConfigBlock(file))
+		fmt.Fprintln(&out, renderManualStepConfigBlock(file))
 	}
 	if step.BundleSaved {
 		for position, file := range step.Plan.Files {

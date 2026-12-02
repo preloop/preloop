@@ -355,14 +355,20 @@ func TestManualStepKeepsSubscriptionHookMergeCompact(t *testing.T) {
 			}},
 		}}
 	}
-	hooks["PreToolUse"] = []interface{}{map[string]interface{}{
-		"matcher": "",
-		"hooks": []interface{}{map[string]interface{}{
-			"command": "/usr/local/bin/preloop agents subscription-sync",
-			"timeout": 10,
-			"type":    "command",
-		}},
-	}}
+	for _, event := range claudeSubscriptionToolHookEvents {
+		command := "/usr/local/bin/preloop agents subscription-sync"
+		if event != "PreToolUse" {
+			command += " --after-tool"
+		}
+		hooks[event] = []interface{}{map[string]interface{}{
+			"matcher": "",
+			"hooks": []interface{}{map[string]interface{}{
+				"command": command,
+				"timeout": 10,
+				"type":    "command",
+			}},
+		}}
+	}
 	merge["hooks"] = hooks
 	block := renderManualStepConfigBlock(manualFileChange{Format: "json", Merge: merge})
 	var result map[string]interface{}

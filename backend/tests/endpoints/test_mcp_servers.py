@@ -827,3 +827,92 @@ def test_oauth_authorize_undecodable_metadata_is_400_not_500(
     )
     assert response.status_code == 400
     assert "decoded" in response.json()["detail"]
+
+
+_INTROSPECTION = {
+    "endpoint": "https://auth.example.com/oauth2/introspect",
+    "client_id": "gateway-example",
+    "client_secret": "introspection-secret-example",
+}
+
+
+def _introspected_server(db_session, test_user) -> MCPServer:
+    """Persist a bearer server whose grant is checked by introspection."""
+    server = MCPServer(
+        name="Introspected",
+        url="http://localhost:8080/mcp",
+        transport="http-streaming",
+        auth_type="bearer",
+        auth_config={"token": "TOKEN-A", "introspection": dict(_INTROSPECTION)},
+        account_id=test_user.account_id,
+        status="active",
+    )
+    db_session.add(server)
+    db_session.commit()
+    db_session.refresh(server)
+    return server
+
+
+def test_token_rotation_keeps_introspection_without_resending_auth_type(
+    client: TestClient, db_session, test_user
+):
+    """GET, swap the token, PUT auth_config back: the stored bearer type stands.
+
+    The update schema defaulted an omitted auth_type to "none" and refused
+    the introspection block, which left a token-only auth_config (dropping
+    introspection) as the one rotation the API accepted.
+    """
+    server = _introspected_server(db_session, test_user)
+    auth_config = client.get(f"/api/v1/mcp-servers/{server.id}").json()["auth_config"]
+    auth_config["token"] = "TOKEN-B"
+
+    response = client.put(
+        f"/api/v1/mcp-servers/{server.id}", json={"auth_config": auth_config}
+    )
+
+    assert response.status_code == 200, response.text
+    db_session.refresh(server)
+    assert server.auth_type == "bearer"
+    assert server.auth_config["token"] == "TOKEN-B"
+    assert server.auth_config["introspection"] == _INTROSPECTION
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"auth_type": "none"},
+        {"auth_type": "api_key", "auth_config": {"introspection": _INTROSPECTION}},
+    ],
+)
+def test_update_refuses_introspection_without_a_forwarded_token(
+    client: TestClient, db_session, test_user, body
+):
+    """The merged server is checked, including introspection kept from storage."""
+    server = _introspected_server(db_session, test_user)
+
+    response = client.put(f"/api/v1/mcp-servers/{server.id}", json=body)
+
+    assert response.status_code == 422
+    assert "introspection requires bearer or oauth" in response.text
+    db_session.refresh(server)
+    assert server.auth_type == "bearer"
+
+
+def test_crud_update_refuses_stranding_introspection(db_session, test_user):
+    """Writers that bypass the endpoint (the policy loader) get the same check.
+
+    It runs on the row read under the update lock, so a concurrent edit of
+    auth_type cannot slip between a check and the write.
+    """
+    from preloop.models.crud import crud_mcp_server
+    from preloop.models.crud.mcp_server import MCPServerAuthConfigError
+
+    server = _introspected_server(db_session, test_user)
+
+    with pytest.raises(MCPServerAuthConfigError):
+        crud_mcp_server.update(db_session, db_obj=server, obj_in={"auth_type": "none"})
+
+    db_session.rollback()
+    db_session.refresh(server)
+    assert server.auth_type == "bearer"
+    assert server.auth_config["introspection"] == _INTROSPECTION

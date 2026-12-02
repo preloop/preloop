@@ -10,7 +10,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270118_discovery_device"
-down_revision = "20270117_approval_timeout"
+down_revision = "20270118_permission_pool_idx"
 branch_labels = None
 depends_on = None
 

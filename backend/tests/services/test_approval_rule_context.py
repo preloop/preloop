@@ -479,11 +479,14 @@ async def test_agent_permission_hook_records_that_no_rule_matched(
         AsyncMock(return_value=None),
     )
 
-    class _FakeSession:
-        async def __aenter__(self):
-            return MagicMock()
+    session = MagicMock()
+    session.run_sync = AsyncMock()
 
-        async def __aexit__(self, *args):
+    class _FakeSession:
+        async def __aenter__(self) -> MagicMock:
+            return session
+
+        async def __aexit__(self, *args: object) -> None:
             return None
 
     monkeypatch.setattr(

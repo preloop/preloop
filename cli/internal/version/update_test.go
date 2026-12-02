@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -184,16 +185,12 @@ func TestCanReplaceBinary(t *testing.T) {
 		t.Fatal("expected writable binary to be replaceable")
 	}
 
-	if os.Geteuid() == 0 {
-		t.Log("skipping 0o444 assertion: permission bits are not enforced as root")
-	} else {
-		readonly := filepath.Join(dir, "readonly")
-		if err := os.WriteFile(readonly, []byte("x"), 0o444); err != nil {
-			t.Fatal(err)
-		}
-		if CanReplaceBinary(readonly) {
-			t.Fatal("expected read-only binary not to be replaceable")
-		}
+	readonly := filepath.Join(dir, "readonly")
+	if err := os.WriteFile(readonly, []byte("x"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if CanReplaceBinary(readonly) {
+		t.Fatal("expected read-only binary not to be replaceable")
 	}
 
 	dirPath := filepath.Join(dir, "not-a-binary")
@@ -209,6 +206,37 @@ func TestCanReplaceBinary(t *testing.T) {
 	}
 	if CanReplaceBinary("") {
 		t.Fatal("empty path must not be replaceable")
+	}
+}
+
+func TestReplaceRunningLinuxBinary(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux rejects writable opens of running executables")
+	}
+	binary, err := os.ReadFile("/bin/sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "preloop")
+	if err := os.WriteFile(path, binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	process := exec.Command(path, "30")
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = process.Process.Kill()
+		_ = process.Wait()
+	})
+	if !CanReplaceBinary(path) {
+		t.Fatal("a running Linux binary must pass the replacement preflight")
+	}
+	if err := ReplaceBinary(path, []byte("new binary")); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "new binary" {
+		t.Fatal("the replacement did not reach the executable path")
 	}
 }
 
