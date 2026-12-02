@@ -13,7 +13,22 @@ from preloop.models import models
 
 MAX_AGENT_DECISION_EVENTS = 500
 
+
 #: Runner harness ids that name the same product as a discovery agent kind.
+def _aware_utc(value: datetime | None) -> datetime | None:
+    """Read a naive timestamp as UTC so every sighting compares.
+
+    Args:
+        value: Aware, naive (implicitly UTC) or missing timestamp.
+
+    Returns:
+        The same instant as an aware UTC datetime, or None.
+    """
+    if value is None or value.tzinfo is not None:
+        return value
+    return value.replace(tzinfo=UTC)
+
+
 HARNESS_AGENT_KINDS = {
     "claude_code": "claude_code",
     "codex_cli": "codex_cli",
@@ -206,8 +221,9 @@ class CRUDAgentApproval:
                     "source": "discovery",
                     "onboarded": row.status == "onboarded",
                     "candidate_id": row.id,
-                    "first_seen_at": row.first_seen_at,
-                    "last_seen_at": row.last_seen_at,
+                    # Candidate columns are naive (UTC); runner ones are aware.
+                    "first_seen_at": _aware_utc(row.first_seen_at),
+                    "last_seen_at": _aware_utc(row.last_seen_at),
                 }
             )
         runner = models.FlowRunner
@@ -234,9 +250,11 @@ class CRUDAgentApproval:
                         "source": "runner",
                         "onboarded": True,
                         "candidate_id": None,
-                        "first_seen_at": runner_row.created_at,
-                        "last_seen_at": runner_row.harness_inventory_updated_at
-                        or runner_row.updated_at,
+                        "first_seen_at": _aware_utc(runner_row.created_at),
+                        "last_seen_at": _aware_utc(
+                            runner_row.harness_inventory_updated_at
+                            or runner_row.updated_at
+                        ),
                     }
                 )
         return out

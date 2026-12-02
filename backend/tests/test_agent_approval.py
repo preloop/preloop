@@ -38,8 +38,8 @@ def _candidate(
             config_path_hash=device * 64,
             agent_version=version,
             status=extra.pop("status", "new"),
-            first_seen_at=NOW - timedelta(days=3),
-            last_seen_at=NOW,
+            first_seen_at=extra.pop("first_seen_at", NOW - timedelta(days=3)),
+            last_seen_at=extra.pop("last_seen_at", NOW),
             **extra,
         )
     )
@@ -240,3 +240,46 @@ def test_permissions(
         lambda db, user, permission: False,
     )
     assert client.get(INVENTORY).status_code == 403
+
+
+def test_inventory_mixes_discovery_and_runner_timestamps(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=the agent types section loads when one type is seen both by a
+    discovery report (naive timestamp column) and a runner (aware column);
+    fails_when=comparing the two raises "can't compare offset-naive and
+    offset-aware datetimes"; no_claim=ordering between equal instants.
+    """
+    naive = NOW.replace(tzinfo=None)
+    _candidate(
+        db_session,
+        test_user.account_id,
+        "a",
+        "1.0.0",
+        first_seen_at=naive - timedelta(days=3),
+        last_seen_at=naive,
+    )
+    db_session.add(
+        models.FlowRunner(
+            account_id=test_user.account_id,
+            registered_by_user_id=test_user.id,
+            name="runner",
+            hostname="runner.example.com",
+            token_hash=uuid4().hex,
+            status="online",
+            workstation_fingerprint="b" * 64,
+            harness_inventory={
+                "entries": [{"harness": "claude_code", "version": "2.0.0"}]
+            },
+            harness_inventory_updated_at=NOW + timedelta(hours=1),
+        )
+    )
+    db_session.commit()
+    response = client.get(INVENTORY)
+    assert response.status_code == 200, response.text
+    claude = response.json()["items"][0]
+    assert claude["device_count"] == 2
+    last = datetime.fromisoformat(claude["last_seen_at"].replace("Z", "+00:00"))
+    first = datetime.fromisoformat(claude["first_seen_at"].replace("Z", "+00:00"))
+    assert last == NOW + timedelta(hours=1)
+    assert first == NOW - timedelta(days=3)
