@@ -46,6 +46,17 @@ def test_replay_is_the_complete_measured_cohort() -> None:
     assert all((ROOT / path).is_file() for path in SMOKE)
 
 
+def test_migration_revision_runs_graph_guard_before_shards() -> None:
+    guard = "backend/tests/models/test_alembic_single_head.py"
+    inventory = sorted([*SMOKE, guard])
+    revision = "backend/preloop/models/alembic/versions/new_revision.py"
+    result = select([revision], POLICY, inventory, read=lambda _: "")
+    assert guard in result["fast_tests"]
+    assert result["candidate_tests"] == inventory
+    unrelated = select(["backend/preloop/models/widget.py"], POLICY, inventory)
+    assert guard not in unrelated["fast_tests"]
+
+
 @pytest.mark.parametrize(
     "path",
     [
