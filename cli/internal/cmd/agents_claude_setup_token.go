@@ -166,7 +166,12 @@ func parseClaudeSetupToken(output []byte, received time.Time) (map[string]interf
 	if token == "" {
 		return nil, fmt.Errorf("Claude did not return a dedicated subscription token")
 	}
-	payload := map[string]interface{}{"access": token, "setup_token": true}
+	// Older Claude builds can omit the lifetime. Keep their setup output
+	// usable while preferring the expiry whenever the provider reports it.
+	payload := map[string]interface{}{
+		"access": token, "setup_token": true,
+		"expires": received.Add(claudeSetupTokenLifetime).UnixMilli(),
+	}
 	for _, line := range bytes.Split(output, []byte("\n")) {
 		var response struct {
 			AccessToken string `json:"access_token"`
@@ -185,7 +190,9 @@ func parseClaudeSetupToken(output []byte, received time.Time) (map[string]interf
 	if !bytes.Contains(output, []byte("Your OAuth token")) {
 		return nil, fmt.Errorf("Claude did not return a dedicated subscription token")
 	}
-	if match := claudeSetupTokenLifetimePattern.FindSubmatch(output); match != nil {
+	if bytes.Contains(output, []byte("valid for less than a day")) {
+		payload["expires"] = received.Add(24 * time.Hour).UnixMilli()
+	} else if match := claudeSetupTokenLifetimePattern.FindSubmatch(output); match != nil {
 		units := map[string]time.Duration{
 			"second": time.Second, "minute": time.Minute, "hour": time.Hour,
 			"day": 24 * time.Hour, "year": claudeSetupTokenLifetime,

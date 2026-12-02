@@ -41,6 +41,24 @@ func TestClaudeSetupTokenUsesReportedExpiry(t *testing.T) {
 	}
 }
 
+func TestClaudeSetupTokenWithOlderLifetimeOutput(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name, banner string
+		lifetime     time.Duration
+	}{
+		{"omitted", "Your OAuth token", claudeSetupTokenLifetime},
+		{"under one day", "Your OAuth token (valid for less than a day):", 24 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := parseClaudeSetupToken([]byte(tc.banner+"\n"+syntheticDedicatedToken), now)
+			if err != nil || coerceEpochMillis(payload["expires"]) != now.Add(tc.lifetime).UnixMilli() {
+				t.Fatal("expected a usable expiry for this native setup-token banner")
+			}
+		})
+	}
+}
+
 func TestClaudeSetupTokenSubprocess(t *testing.T) {
 	if os.Getenv("PRELOOP_TEST_FAKE_SETUP_TOKEN") != "1" {
 		return

@@ -30,7 +30,8 @@ are disabled. Existing enrollments can keep their local login. If a legacy
 gateway copy expires later than the local login and still has a refresh grant,
 the CLI can recover that pair first. A successful sync removes the shared
 refresh grant from Preloop. If both copies changed, the later expiry wins.
-Equal-expiry copies with different access tokens keep their current values.
+Equal-expiry copies with different access tokens keep their access tokens.
+A successful sync can still remove a refresh grant from the server copy.
 
 To use a dedicated token, choose `--setup-token` during onboarding or reconnect.
 
@@ -42,7 +43,8 @@ preloop agents reconnect "Claude Code" --setup-token
 Claude Code opens a browser for one additional approval. The CLI shows the
 sign-in link so you can open it in a browser on another device and paste the
 code into the terminal. Preloop stores the resulting access token and reported
-lifetime when available. The CLI and the model detail page show a warning
+lifetime when available. Older Claude Code versions that omit the lifetime
+use the standard one-year estimate. The CLI and the model detail page show a warning
 within 14 days of the recorded expiry. If the token expires or the provider
 revokes it, run reconnect with `--setup-token` again.
 

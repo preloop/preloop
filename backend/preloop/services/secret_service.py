@@ -382,6 +382,10 @@ class SecretService:
                     return secret_ref
                 history = self._validate_oauth_replacement(secret_ref, secret_value)
                 if self._older_healthy_oauth_import(secret_ref, secret_value):
+                    if payload is not None:
+                        self._drop_legacy_claude_refresh_at_equal_expiry(
+                            db, secret_ref, payload, now
+                        )
                     return secret_ref
                 secret_ref.name = name
                 secret_ref.backend_type = LOCAL_ENCRYPTED_BACKEND
@@ -476,6 +480,35 @@ class SecretService:
             )
         except (ValueError, TypeError):
             return False
+
+    def _drop_legacy_claude_refresh_at_equal_expiry(
+        self,
+        db: Session,
+        secret_ref: SecretReference,
+        incoming: Dict[str, Any],
+        now: datetime,
+    ) -> None:
+        """Keep the stored access token and discard its legacy refresh grant."""
+        stored = self._copied_claude_payload(
+            decrypt_value(secret_ref.encrypted_value or "")
+        )
+        if (
+            stored is None
+            or not stored.get("refresh")
+            or self._coerce_epoch_millis(stored.get("expires"))
+            != self._coerce_epoch_millis(incoming.get("expires"))
+        ):
+            return
+        stored.pop("refresh")
+        crud_secret_reference.update(
+            db,
+            db_obj=secret_ref,
+            obj_in={
+                "encrypted_value": encrypt_value(json.dumps(stored)),
+                "version": (secret_ref.version or 1) + 1,
+                "rotated_at": now,
+            },
+        )
 
     @staticmethod
     def oauth_repair_required(secret_ref: SecretReference) -> bool:

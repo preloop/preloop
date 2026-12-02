@@ -341,9 +341,9 @@ def test_claude_sync_keeps_native_refresh_grant_off_the_server(
     assert "being renewed" in mismatched.json()["detail"]
 
     for payload in [
-        old_client_payload,
-        {"access": issuer.issue(1)["access_token"], "expires": expires - 1},
         {"access": issuer.issue(1)["access_token"], "expires": expires},
+        {"access": issuer.issue(1)["access_token"], "expires": expires - 1},
+        old_client_payload,
     ]:
         response = client.put(
             base, json={"credential_type": KIND, "credential_payload": payload}
