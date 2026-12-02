@@ -462,7 +462,10 @@ class CRUDChat:
             db.query(models.ChatListener)
             .filter_by(connection_id=connection_id, lease_token=token)
             .filter(models.ChatListener.lease_until > datetime.utcnow())
-            .update({"status": status, **values}, synchronize_session=False)
+            .update(
+                {"status": status, "updated_at": datetime.utcnow(), **values},
+                synchronize_session=False,
+            )
         )
         db.commit()
         return bool(count)
@@ -537,6 +540,70 @@ class CRUDChat:
             .limit(50)
             .all()
         )
+
+    def approval_delivery_statuses(
+        self,
+        db: Session,
+        account_id: uuid.UUID,
+        user_id: uuid.UUID,
+        connection_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, dict[str, Any]]:
+        """Return the latest private delivery, failure and cancellation per connection."""
+        if not connection_ids:
+            return {}
+        work = models.ChatWork
+        rows = db.query(work).filter(
+            work.account_id == account_id,
+            work.user_id == user_id,
+            work.connection_id.in_(connection_ids),
+            or_(
+                work.event_id.like("approval:%"),
+                work.event_id.like("approval-test:%"),
+            ),
+        )
+        delivered_at = work.payload["delivered_at"].as_string()
+        statuses = {
+            connection_id: {"last_delivered_at": timestamp}
+            for connection_id, timestamp in rows.with_entities(
+                work.connection_id, func.max(delivered_at)
+            )
+            .filter(delivered_at.is_not(None))
+            .group_by(work.connection_id)
+        }
+        cancelled = work.status == "cancelled"
+        ranked_outcomes = (
+            rows.with_entities(
+                work.connection_id,
+                work.updated_at,
+                work.last_error,
+                cancelled.label("cancelled"),
+                func.row_number()
+                .over(
+                    partition_by=(work.connection_id, cancelled),
+                    order_by=(work.updated_at.desc(), work.id.desc()),
+                )
+                .label("rank"),
+            )
+            .filter(
+                work.status.in_(["failed", "cancelled", "uncertain"]),
+                work.last_error.is_not(None),
+            )
+            .subquery()
+        )
+        outcomes = db.query(
+            ranked_outcomes.c.connection_id,
+            ranked_outcomes.c.updated_at,
+            ranked_outcomes.c.last_error,
+            ranked_outcomes.c.cancelled,
+        ).filter(ranked_outcomes.c.rank == 1)
+        for connection_id, timestamp, error, was_cancelled in outcomes:
+            status = statuses.setdefault(connection_id, {})
+            occurred_at = timestamp.isoformat() + "Z"
+            if was_cancelled:
+                status.update(last_cancelled_at=occurred_at, last_cancellation=error)
+            else:
+                status.update(last_failed_at=occurred_at, last_failure=error)
+        return statuses
 
     def identity(
         self,
@@ -918,6 +985,8 @@ class CRUDChat:
     def transition(
         self, db: Session, row: models.ChatWork, status: str, **values: Any
     ) -> bool:
+        if status == "cancelled" and not values.get("last_error"):
+            raise ValueError("A cancelled chat job requires a reason")
         updated = (
             db.query(models.ChatWork)
             .filter_by(
@@ -925,7 +994,10 @@ class CRUDChat:
                 lease_token=getattr(row, "_chat_lease_token", row.lease_token),
             )
             .filter(models.ChatWork.lease_until > datetime.utcnow())
-            .update({"status": status, **values}, synchronize_session=False)
+            .update(
+                {"status": status, "updated_at": datetime.utcnow(), **values},
+                synchronize_session=False,
+            )
         )
         db.commit()
         if not updated:

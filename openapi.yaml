@@ -28129,6 +28129,47 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/chat/connections/{connection_id}/test-approval:
+    post:
+      tags:
+      - Chat
+      summary: Send Test Approval
+      description: Queue a private delivery check addressed to the signed-in member.
+      operationId: send_test_approval_api_v1_chat_connections__connection_id__test_approval_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Send Test Approval Api V1 Chat Connections  Connection
+                  Id  Test Approval Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/chat/connections/{connection_id}/identity:
     delete:
       tags:
