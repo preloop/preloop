@@ -402,6 +402,28 @@ def test_display_only_checked_scalar_arguments() -> None:
     assert "unpublished note" not in text and "internal memo" not in text
 
 
+def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
+    """Show the same conversion for a catalog amount referenced by a rule."""
+    from preloop.services.slack_approvals import approval_message
+
+    approval = models.ApprovalRequest(
+        tool_name="billing_stripe_api_write",
+        tool_args={"parameters": {"amount": 8000, "private_note": "omit me"}},
+        managed_agent_name="Claude Code, signed in as Example member",
+        status="pending",
+        rule_context={
+            "expression": "args.parameters.amount > 5000",
+            "expression_type": "cel",
+        },
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, _ = approval_message(approval, uuid4(), [])
+    body = message["blocks"][0]["text"]["text"]
+    assert "Agent: Claude Code, signed in as Example member" in body
+    assert body.count("amount 80.00 (sent as 8000 cents)") == 1
+    assert "omit me" not in body
+
+
 @pytest.mark.asyncio
 async def test_slack_channels_and_link_routes(
     fixture_db: SimpleNamespace, real_app: FastAPI, monkeypatch: pytest.MonkeyPatch
@@ -431,9 +453,21 @@ async def test_slack_channels_and_link_routes(
             "next_cursor": "next-page",
         }
         assert "cursor=page" in channels.await_args.args[-1]
+        channels.side_effect = [
+            channels.return_value,
+            {"channel": {"id": "CSAVED", "name": "saved-destination"}},
+        ]
+        response = await client.get(
+            base + "/slack-channels", params={"selected_channel": "CSAVED"}
+        )
+        assert response.json()["channels"][-1] == {
+            "id": "CSAVED",
+            "name": "saved-destination",
+        }
+        assert channels.await_args.args[-1] == "/conversations.info?channel=CSAVED"
         monkeypatch.setattr(chat, "has_permission", lambda *args: False)
         assert (await client.get(base + "/slack-channels")).status_code == 403
-        assert channels.await_count == 1
+        assert channels.await_count == 3
 
         crud_chat.identities.delete(f.db, id=f.identity.id)
         proof = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER")

@@ -294,10 +294,28 @@ export class MCPServerForm extends LitElement {
         @sl-change=${(e: any) => (this.authType = e.target.value)}
       >
         <sl-option value="none">None</sl-option>
-        <sl-option value="bearer">Bearer Token</sl-option>
+        <sl-option value="bearer"
+          >${
+            this._catalogEntry?.bearer_auth_note
+              ? 'Bearer token (agent API key)'
+              : 'Bearer Token'
+          }</sl-option
+        >
         <sl-option value="oauth">OAuth 2.0</sl-option>
       </sl-select>
-
+      ${
+        this._catalogEntry?.bearer_auth_note
+          ? html`<p class="help-text">
+              ${this._catalogEntry.bearer_auth_note}
+              <a
+                href=${this._catalogEntry.docs_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                >Authentication documentation</a
+              >
+            </p>`
+          : ''
+      }
       ${
         this.authType === 'bearer'
           ? html`
@@ -394,7 +412,7 @@ export class MCPServerForm extends LitElement {
         help-text=${entry.auth_note || 'Paste the access token for this server.'}
       ></sl-input>`;
     }
-    if (entry.auth_type === 'oauth') {
+    if (entry.auth_type === 'oauth' && this.authType === 'oauth') {
       return html`<p class="catalog-connect" data-testid="catalog-connect">
         After you click Add, you sign in to ${entry.name} on its own page.
       </p>`;

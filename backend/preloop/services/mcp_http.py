@@ -15,10 +15,12 @@ from mcp.server.auth.provider import AccessToken
 from sqlalchemy.orm import Session
 from starlette.authentication import AuthCredentials, AuthenticationBackend
 from starlette.requests import HTTPConnection
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
 from preloop.api.auth.jwt import get_user_from_token_if_valid
 from preloop.api.auth.key_scopes import is_single_purpose_api_key
+from preloop.models import models
 from preloop.services.dynamic_mcp_server import (
     DynamicMCPServer,
     has_tracker,
@@ -27,6 +29,8 @@ from preloop.services.dynamic_mcp_server import (
 from preloop.models.db.session import get_db_session as get_db
 
 logger = logging.getLogger(__name__)
+
+MCP_ORIGINAL_PATH_KEY = "preloop.mcp_original_path"
 
 # Global server instance
 _mcp_server_instance: Optional[DynamicMCPServer] = None
@@ -48,12 +52,13 @@ class MCPPathRewriteMiddleware:
     timing (before the middleware stack is built).
     """
 
-    def __init__(self, app):
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
-    async def __call__(self, scope, receive, send):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope.get("path") == "/mcp":
             scope = dict(scope)
+            scope[MCP_ORIGINAL_PATH_KEY] = scope["path"]
             scope["path"] = "/mcp/v1"
             scope["raw_path"] = b"/mcp/v1"
         await self.app(scope, receive, send)
@@ -167,6 +172,7 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
         import time
 
         from preloop.api.auth.identity import require_session_membership
+        from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
         from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
         from preloop.services.authentication_policy import authorize_session_record
 
@@ -190,11 +196,22 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
         except HTTPException:
             return None
 
-        logger.info(f"Authenticated via OAuth MCP token for user {user.username}")
-        return self._build_auth_result(token, user, api_key_obj=None)
+        client = crud_oauth_mcp_client.get_by_client_id(
+            db, client_id=db_token.client_id
+        )
+        client_name = " ".join((client.client_name or "").split()) if client else ""
+        user_name = " ".join((user.full_name or "").split()) or user.username
+        label = f"{(client_name or 'MCP client')[:100]}, signed in as {user_name[:140]}"
+        return self._build_auth_result(token, user, oauth_caller_name=label)
 
     @staticmethod
-    def _build_auth_result(token: str, current_user, api_key_obj=None):
+    def _build_auth_result(
+        token: str,
+        current_user: models.User | ManagedAgentPrincipal,
+        api_key_obj: models.ApiKey | None = None,
+        *,
+        oauth_caller_name: str | None = None,
+    ) -> tuple[AuthCredentials, AuthenticatedUser] | None:
         """Build the Starlette auth result tuple from a validated user.
 
         A device-scoped key (scopes exactly ``report_discovery``) is refused
@@ -227,6 +244,8 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
         # Store user info and API key in AccessToken for later use (avoiding re-validation)
         # Use object.__setattr__() to bypass Pydantic's validation
         object.__setattr__(access_token, "user", current_user)
+        if oauth_caller_name:
+            object.__setattr__(access_token, "oauth_caller_name", oauth_caller_name)
         if key:
             object.__setattr__(access_token, "api_key", key)
         else:

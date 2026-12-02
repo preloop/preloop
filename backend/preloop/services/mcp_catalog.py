@@ -11,8 +11,10 @@ Nothing here names a vendor in code. Adding a server is a YAML edit.
 from __future__ import annotations
 
 import json
+import math
 import re
 from functools import lru_cache
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Literal, Optional
 from urllib.parse import urlparse
@@ -147,6 +149,7 @@ class CatalogServer(BaseModel):
     suggested_prefix: Optional[str] = None
     prefix_note: Optional[str] = None
     auth_note: Optional[str] = None
+    bearer_auth_note: Optional[str] = None
     docs_url: str
     match: CatalogMatch = Field(default_factory=CatalogMatch)
     starter_rules: List[CatalogStarterRule] = Field(default_factory=list)
@@ -245,12 +248,15 @@ def amount_phrases(tool_name: str, args: Dict[str, Any]) -> List[tuple[str, str]
                 node = node.get(part) if isinstance(node, dict) else None
             if isinstance(node, bool) or not isinstance(node, (int, float)):
                 continue
-            main = node / amount.minor_units
+            if isinstance(node, float) and not math.isfinite(node):
+                continue
+            main = Decimal(str(node)) / amount.minor_units
+            sent = int(node) if isinstance(node, float) and node.is_integer() else node
             last = amount.argument.rsplit(".", 1)[-1]
             phrases.append(
                 (
                     amount.argument,
-                    f"{last} {main:,.2f} (sent as {node:g} {amount.units_label})",
+                    f"{last} {main:,.2f} (sent as {sent} {amount.units_label})",
                 )
             )
     return phrases

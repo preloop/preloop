@@ -645,6 +645,7 @@ async def send_approval_request_email(
     # Format tool arguments for display (redact sensitive fields)
     import json
 
+    from preloop.services.mcp_catalog import amount_phrases
     from preloop.utils.redaction import omit_preloop_markers, redact_dict
 
     from preloop.utils.approval_origin import approval_origin_text
@@ -652,6 +653,11 @@ async def send_approval_request_email(
     origin_text = approval_origin_text(tool_args, runtime_session_id)
     tool_args = omit_preloop_markers(redact_dict(tool_args))
     tool_args_formatted = json.dumps(tool_args, indent=2)
+    amounts = [
+        phrase
+        for _, phrase in amount_phrases(tool_name, tool_args)
+        if phrase not in (ask_text or "")
+    ]
 
     # Plain text version
     text_parts = [
@@ -683,6 +689,7 @@ async def send_approval_request_email(
         text_parts.append(f"Agent: {asker}")
     if origin_text:
         text_parts.append(origin_text)
+    text_parts.extend(amounts)
 
     if agent_reasoning:
         text_parts.append("")
@@ -774,6 +781,7 @@ async def send_approval_request_email(
         html_parts.append(f"      <p>Agent: {esc(asker)}</p>")
     if origin_text:
         html_parts.append(f"      <p>{esc(origin_text)}</p>")
+    html_parts.extend(f"      <p>{esc(phrase)}</p>" for phrase in amounts)
 
     if agent_reasoning:
         html_parts.extend(

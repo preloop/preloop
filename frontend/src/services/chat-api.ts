@@ -167,10 +167,19 @@ export const testSlackDelivery = (
     { channel_id: channel, approval }
   );
 
-export const listSlackChannels = (id: string, cursor: string) =>
+export const listSlackChannels = (
+  id: string,
+  cursor: string,
+  selectedChannel = ''
+) =>
   chatRequest<{
     channels: { id: string; name: string }[];
     next_cursor: string;
   }>(
-    `/connections/${encodeURIComponent(id)}/slack-channels?cursor=${encodeURIComponent(cursor)}`
+    `/connections/${encodeURIComponent(id)}/slack-channels?${new URLSearchParams(
+      {
+        cursor,
+        selected_channel: selectedChannel,
+      }
+    )}`
   );

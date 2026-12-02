@@ -21,7 +21,7 @@ from preloop.services.dynamic_fastmcp import (
     UserContext,
     create_user_context_from_scope,
 )
-from preloop.services.mcp_http import PreloopBearerAuthBackend
+from preloop.services.mcp_http import MCP_ORIGINAL_PATH_KEY, PreloopBearerAuthBackend
 from preloop.services.mcp_protocol import (
     MCPProtocolMiddleware,
     configure_mcp_request_limit,
@@ -46,10 +46,10 @@ class UserContextMiddleware:
     triggers OAuth discovery in MCP clients (e.g. Claude Desktop).
     """
 
-    def __init__(self, app: ASGIApp):
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -68,8 +68,10 @@ class UserContextMiddleware:
             logger.warning("No user context available, returning 401")
             # Return 401 to trigger OAuth discovery in MCP clients
             base_url = os.getenv("PRELOOP_URL", "http://localhost:8000").rstrip("/")
+            path = scope.get(MCP_ORIGINAL_PATH_KEY, scope["path"])
+            resource_path = "/mcp/v1" if path in {"/v1", "/mcp/v1"} else "/mcp"
             resource_metadata_url = (
-                f"{base_url}/.well-known/oauth-protected-resource/mcp"
+                f"{base_url}/.well-known/oauth-protected-resource{resource_path}"
             )
             response = Response(
                 content=json.dumps(
