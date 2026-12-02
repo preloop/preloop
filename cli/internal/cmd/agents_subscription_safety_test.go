@@ -92,7 +92,7 @@ func TestClaudeHookSyncWithModelRoutingDisabled(t *testing.T) {
 	if err := saveLocalEnrollmentState(state); err != nil {
 		t.Fatal(err)
 	}
-	maybeSyncClaudeOAuthFromHook()
+	maybeSyncClaudeOAuthFromHook(false)
 	if len(f.requests) != 0 {
 		t.Fatal("routing-disabled hook contacted the credential API")
 	}

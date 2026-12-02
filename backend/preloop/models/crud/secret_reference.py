@@ -1,8 +1,9 @@
 """CRUD operations for SecretReference."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -37,6 +38,7 @@ class CRUDSecretReference(CRUDBase[models.SecretReference]):
         secret: models.SecretReference,
         action: str,
         user_id: Optional[UUID] = None,
+        failure: Optional[dict[str, Any]] = None,
     ) -> None:
         """Write a custody event in the same transaction as the credential change."""
         from .audit_log import crud_audit_log
@@ -48,9 +50,18 @@ class CRUDSecretReference(CRUDBase[models.SecretReference]):
             action=f"subscription.{action}",
             resource_type="secret_reference",
             resource_id=str(secret.id),
-            status="success",
+            status="failure" if failure is not None else "success",
+            details=failure,
             commit=False,
         )
+
+    @contextmanager
+    def refresh_session(self, request_db: Session) -> Iterator[Session]:
+        """Own the refresh transaction independently of request bookkeeping."""
+        with Session(
+            bind=request_db.get_bind(), join_transaction_mode="create_savepoint"
+        ) as db:
+            yield db
 
     def freeze_for_handback(
         self, db: Session, *, secret: models.SecretReference, user_id: UUID, sealed: str

@@ -130,7 +130,7 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 	}
 	state, _ := loadLocalEnrollmentState(agent)
 	routingOff := state != nil && state.ModelRoutingDisabled
-	if offboardNoLoginRestore || routingOff || (isClaudeCodeAgent(agent) && claudeLoginIsEnvSourced(agent)) {
+	if offboardNoLoginRestore || routingOff || (isClaudeCodeAgent(agent) && claudeLoginIsAccessOnly(agent)) {
 		mode := "access_only"
 		if offboardNoLoginRestore {
 			mode = "discard"
@@ -142,6 +142,8 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 			fmt.Fprintln(writer, "  Subscription login discarded (--no-login-restore).") //nolint:errcheck
 		} else if routingOff {
 			fmt.Fprintln(writer, "  Local login retained on this machine.") //nolint:errcheck
+		} else if state != nil && state.ClaudeOAuthCredentialSource == claudeOAuthSourceSetupToken {
+			fmt.Fprintln(writer, "  Dedicated Claude subscription token removed from Preloop.") //nolint:errcheck
 		} else {
 			fmt.Fprintln(writer, "  Environment subscription token retained on this machine.") //nolint:errcheck
 		}

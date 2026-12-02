@@ -176,6 +176,20 @@ func sessionHookCommand(source string) string {
 	return fmt.Sprintf("%s agents permission-hook session --source %s", executableForApprovalHookSource(source), source)
 }
 
+// A Claude subscription needs prompt hooks even when approvals are disabled.
+func installClaudeSubscriptionSessionHooks() error {
+	path, err := approvalHookConfigPath(permissionSourceClaudeCode)
+	if err != nil {
+		return err
+	}
+	for _, event := range sessionHookEvents {
+		if err := upsertNestedCommandHook(path, event, "", sessionHookCommand(permissionSourceClaudeCode), sessionHookTimeoutSeconds); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // stopHookCommand is the Stop hook that delivers a note before a headless run
 // exits (#1551). It carries the same permission-hook ownership marker.
 func stopHookCommand(source string) string {

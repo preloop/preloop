@@ -32099,8 +32099,10 @@ components:
             (non-empty string) and expires (epoch milliseconds). Set refresh_owner
             to gateway only for a separately issued grant held exclusively by the
             gateway. A copied refresh grant can be renewed by the gateway and synced
-            back to Claude Code. The key names from the tools'' own auth files (access_token,
-            refresh_token, expires_at) are rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
+            back to Claude Code. For an access-only token from claude setup-token,
+            send setup_token=true with expires and omit refresh. The key names from
+            the tools'' own auth files (access_token, refresh_token, expires_at) are
+            rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
             returns.'
         credentials_backend_type:
           anyOf:
@@ -32215,7 +32217,7 @@ components:
         gateway_owned:
           type: boolean
           title: Gateway Owned
-          description: A dedicated grant renewed exclusively by the gateway.
+          description: A dedicated subscription credential held only by the gateway.
           default: false
         has_refresh_token:
           type: boolean
@@ -33113,8 +33115,10 @@ components:
             (non-empty string) and expires (epoch milliseconds). Set refresh_owner
             to gateway only for a separately issued grant held exclusively by the
             gateway. A copied refresh grant can be renewed by the gateway and synced
-            back to Claude Code. The key names from the tools'' own auth files (access_token,
-            refresh_token, expires_at) are rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
+            back to Claude Code. For an access-only token from claude setup-token,
+            send setup_token=true with expires and omit refresh. The key names from
+            the tools'' own auth files (access_token, refresh_token, expires_at) are
+            rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
             returns.'
         credentials_backend_type:
           anyOf:
@@ -41414,6 +41418,21 @@ components:
           type: string
           format: date-time
           title: Updated At
+        failure_count:
+          type: integer
+          title: Failure Count
+          default: 0
+        last_error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Error
+        last_error_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Error At
       type: object
       required:
       - id
@@ -41453,6 +41472,10 @@ components:
       description: Change a connection; omitted fields stay as they are.
     ClaudeOrgManagedSettings:
       properties:
+        tool_governance_settings:
+          additionalProperties: true
+          type: object
+          title: Tool Governance Settings
         managed_settings:
           additionalProperties: true
           type: object
@@ -41468,13 +41491,15 @@ components:
           title: Notes
       type: object
       required:
+      - tool_governance_settings
       - managed_settings
       - hooks_block
       - notes
       title: ClaudeOrgManagedSettings
       description: "What the Claude admin pastes into claude.ai managed settings.\n\
-        \nAttributes:\n    managed_settings: Paste as-is (merge into any existing\
-        \ settings).\n    hooks_block: Optional; Preloop approval and session hooks.\
+        \nAttributes:\n    tool_governance_settings: Managed MCP delivery for tool\
+        \ governance.\n    managed_settings: Managed MCP delivery and model routing\
+        \ together.\n    hooks_block: Optional; Preloop approval and session hooks.\
         \ Only for\n        devices that already hold a Preloop hook credential.\n\
         \    notes: Plain-language caveats shown next to the JSON."
     ClaudeOrgPolicy:

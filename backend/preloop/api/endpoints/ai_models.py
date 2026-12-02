@@ -1633,7 +1633,8 @@ def read_ai_model_credential_marker(
     secret = getattr(db_model, "credentials_secret", None)
     status_raw = getattr(secret, "status", None) if secret else None
     return AIModelCredentialMarkerResponse(
-        gateway_owned=payload.get("refresh_owner") == "gateway",
+        gateway_owned=payload.get("refresh_owner") == "gateway"
+        or payload.get("setup_token") is True,
         has_refresh_token=bool(payload.get("refresh")),
         credential_type=resolved.credential_type,
         expires=_coerce_expires_ms(payload),
@@ -1857,6 +1858,8 @@ def _renew_claude_sync_payload(
         )
 
     service = get_secret_service()
+    if not service._anthropic_claude_code_refresh_required(payload, proactive=True):
+        return payload
     if not payload.get("refresh") and local_bundle.refresh is not None:
         refresh = local_bundle.refresh.get_secret_value().strip()
         if not refresh:
@@ -1870,8 +1873,8 @@ def _renew_claude_sync_payload(
 
     secret_id, account_id = secret.id, secret.account_id
     try:
-        service.resolve_ai_model_credentials(
-            model, db=db, allow_refresh=True, proactive_claude_refresh=True
+        service._refresh_anthropic_claude_code_ai_model_credentials(
+            model, payload, db=db, proactive=True
         )
     except CredentialRefreshError as exc:
         raise HTTPException(
@@ -1923,6 +1926,24 @@ def export_ai_model_credentials(
     a copied Claude login within its renewal window and pull the result.
     """
     ensure_permission_in_oss(db, current_user, "edit_ai_models")
+    if purpose == "renew":
+        with crud_secret_reference.refresh_session(db) as refresh_db:
+            return _export_subscription_credentials(
+                refresh_db, current_user, model_id, purpose, local_bundle
+            )
+    return _export_subscription_credentials(
+        db, current_user, model_id, purpose, local_bundle
+    )
+
+
+def _export_subscription_credentials(
+    db: Session,
+    current_user: User,
+    model_id: uuid.UUID,
+    purpose: Literal["sync", "renew"] | None,
+    local_bundle: ClaudeSubscriptionSyncBundle | None,
+) -> AIModelCredentialExportResponse:
+    """Export a bundle, using an owned transaction for a requested renewal."""
     db_model = _get_account_ai_model(
         db=db, model_id=model_id, current_user=current_user, view=True
     )
@@ -1968,7 +1989,7 @@ def export_ai_model_credentials(
             detail="Only subscription OAuth credentials can be exported",
         )
     payload = resolved.payload or {}
-    if payload.get("refresh_owner") == "gateway":
+    if payload.get("refresh_owner") == "gateway" or payload.get("setup_token") is True:
         raise HTTPException(
             409, detail="A dedicated gateway login requires offboard for transfer"
         )

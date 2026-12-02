@@ -314,3 +314,58 @@ def test_credential_import_observes_rotation_before_rejecting_consumed_token(
                 json.loads(service.resolve_secret_reference(latest).value)["refresh"]
                 == "synthetic-new"
             )
+
+
+@pytest.mark.parametrize("oauth_model", ["oauth_anthropic_claude_code"], indirect=True)
+def test_claude_refresh_verdict_survives_request_rollback(
+    db_engine: Engine, oauth_model: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected OAuth grant commits its verdict without committing caller work."""
+    service = SecretService()
+    calls = []
+
+    def reject(refresh_token: str) -> dict[str, Any]:
+        calls.append(True)
+        raise CredentialRefreshError(
+            "synthetic rejection",
+            provider="anthropic",
+            status_code=400,
+            code="invalid_grant",
+        )
+
+    monkeypatch.setattr(service, "_refresh_anthropic_claude_code_token", reject)
+    unrelated_id = uuid4()
+    with Session(db_engine) as request:
+        model = request.get(models.AIModel, oauth_model)
+        secret_id = model.credentials_secret_id
+        request.add(
+            models.Account(id=unrelated_id, organization_name="Uncommitted work")
+        )
+        with pytest.raises(CredentialRefreshError, match="synthetic rejection"):
+            service.resolve_ai_model_credentials(model, db=request, allow_refresh=True)
+        request.rollback()
+    with Session(db_engine) as next_request:
+        model = next_request.get(models.AIModel, oauth_model)
+        secret = model.credentials_secret
+        assert next_request.get(models.Account, unrelated_id) is None
+        assert service.oauth_repair_required(secret)
+        assert secret.meta_data["last_refresh_error"] == (
+            "anthropic refresh failed (status=400, code=invalid_grant)"
+        )
+        assert secret.meta_data["last_refresh_status_code"] == 400
+        assert secret.meta_data["last_refresh_failed_at"]
+        with pytest.raises(CredentialRefreshError, match="reconnected"):
+            service.resolve_ai_model_credentials(
+                model, db=next_request, allow_refresh=True
+            )
+        events = (
+            next_request.query(models.AuditLog)
+            .filter_by(
+                resource_id=str(secret_id),
+                action="subscription.refresh_failed",
+            )
+            .all()
+        )
+        assert len(events) == 1
+        assert events[0].status == "failure"
+    assert calls == [True]

@@ -168,6 +168,8 @@ CREDENTIAL_PAYLOAD_DESCRIPTION = (
     "milliseconds). Set refresh_owner to gateway only for a separately issued "
     "grant held exclusively by the gateway. A copied refresh grant can be "
     "renewed by the gateway and synced back to Claude Code. "
+    "For an access-only token from claude setup-token, send setup_token=true "
+    "with expires and omit refresh. "
     "The key names from the tools' own auth files "
     "(access_token, refresh_token, expires_at) are rejected. This is the "
     "same shape POST /ai-models/{model_id}/credentials/export returns."
@@ -253,6 +255,13 @@ def validate_credential_payload(
         if payload["refresh_owner"] != "gateway" or not payload.get("refresh"):
             raise ValueError("refresh_owner requires a dedicated gateway refresh grant")
     expires = payload.get("expires")
+    if credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_TYPE and "setup_token" in payload:
+        if (
+            payload["setup_token"] is not True
+            or payload.get("refresh")
+            or expires is None
+        ):
+            raise ValueError("setup_token requires true, expires, and no refresh grant")
     # Claude imports require a current native login. Do not consume its
     # single-use refresh grant merely to establish whether a stale local
     # bundle is usable. Stored gateway grants still refresh normally.
@@ -734,7 +743,8 @@ class AIModelCredentialMarkerResponse(BaseModel):
         ..., description="Logical credential type stored for the model"
     )
     gateway_owned: bool = Field(
-        False, description="A dedicated grant renewed exclusively by the gateway."
+        False,
+        description="A dedicated subscription credential held only by the gateway.",
     )
     has_refresh_token: bool = Field(
         False, description="The stored bundle includes a refresh token."

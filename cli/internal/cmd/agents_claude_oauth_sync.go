@@ -16,6 +16,7 @@ import (
 
 	"github.com/preloop/preloop/cli/internal/api"
 	"github.com/preloop/preloop/cli/internal/config"
+	"github.com/preloop/preloop/cli/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -82,13 +83,15 @@ type claudeOAuthSyncMode uint8
 const (
 	claudeOAuthSyncInline claudeOAuthSyncMode = iota
 	claudeOAuthSyncHook
+	claudeOAuthSyncPromptHook
 	claudeOAuthSyncWorker
 )
 
 var (
-	errClaudeOAuthRenewalWorker = errors.New("claude code oauth sync: renewal worker failed")
-	errClaudeOAuthReconnect     = errors.New(`claude code oauth sync: subscription login rejected; run preloop agents reconnect "Claude Code"`)
-	errClaudeOAuthStoreWrite    = errors.New("claude code oauth sync: could not write the local login; credential stores may be unavailable")
+	errClaudeOAuthRenewalWorker   = errors.New("claude code oauth sync: renewal worker failed")
+	errClaudeOAuthReconnect       = errors.New(`claude code oauth sync: subscription login rejected; run preloop agents reconnect "Claude Code"`)
+	errClaudeOAuthVersionMismatch = errors.New("Preloop could not sync the Claude Code subscription with this CLI version. Run preloop update.")
+	errClaudeOAuthStoreWrite      = errors.New("claude code oauth sync: could not write the local login; credential stores may be unavailable")
 )
 
 func init() {
@@ -113,6 +116,8 @@ func runClaudeOAuthRenewalWorker() error {
 	if err != nil && claudeEnrollmentStateStillPresent(state) {
 		state.ClaudeOAuthRenewalFailure = errClaudeOAuthRenewalWorker.Error()
 		switch {
+		case errors.Is(err, errClaudeOAuthVersionMismatch):
+			state.ClaudeOAuthRenewalFailure = errClaudeOAuthVersionMismatch.Error()
 		case errors.Is(err, errClaudeOAuthReconnect):
 			state.ClaudeOAuthRenewalFailure = errClaudeOAuthReconnect.Error()
 		case errors.Is(err, errClaudeOAuthStoreWrite):
@@ -176,26 +181,27 @@ var startClaudeOAuthRenewalWorker = func() error {
 // the permission hook and the session hook. It never returns an error and
 // never writes to stdout. Flow runs carry an execution-scoped credential
 // and are skipped.
-func maybeSyncSubscriptionOAuthFromHook(source string) {
+func maybeSyncSubscriptionOAuthFromHook(source string, prompt bool) string {
 	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
-		return
+		return ""
 	}
 	switch source {
 	case permissionSourceCodexCLI:
 		syncCodexOAuthFromHook()
 	case permissionSourceClaudeCode:
-		syncClaudeOAuthFromHook()
+		return syncClaudeOAuthFromHook(prompt)
 	}
+	return ""
 }
 
 // Seams so hook tests can prove which sync ran without network access.
 var (
 	syncCodexOAuthFromHook  = func() { maybeSyncCodexOAuthFromPermissionHook() }
-	syncClaudeOAuthFromHook = func() { maybeSyncClaudeOAuthFromHook() }
+	syncClaudeOAuthFromHook = maybeSyncClaudeOAuthFromHook
 )
 
 // maybeSyncClaudeOAuthFromHook is the cheap hook pre-check for Claude Code.
-func maybeSyncClaudeOAuthFromHook() {
+func maybeSyncClaudeOAuthFromHook(prompt bool) (notice string) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			logClaudeOAuthSyncFailure(fmt.Errorf("internal error: %v", recovered))
@@ -203,12 +209,19 @@ func maybeSyncClaudeOAuthFromHook() {
 	}()
 	agent, state, ok := claudeEnrollmentForHook()
 	if !ok {
-		return
+		return ""
 	}
 	if failure := takeClaudeOAuthRenewalFailure(state); failure != nil {
 		logClaudeOAuthSyncFailure(failure)
+		if failure.Error() == errClaudeOAuthVersionMismatch.Error() {
+			notice = failure.Error()
+		}
 	}
-	if _, err := syncClaudeOAuthCredentialsWithMode(agent, state, false, claudeOAuthSyncHook); err != nil {
+	mode := claudeOAuthSyncHook
+	if prompt {
+		mode = claudeOAuthSyncPromptHook
+	}
+	if _, err := syncClaudeOAuthCredentialsWithMode(agent, state, false, mode); err != nil {
 		if errors.Is(err, errClaudeOAuthRenewalWorker) {
 			if latest, loadErr := loadLocalEnrollmentState(agent); loadErr == nil {
 				if failure := takeClaudeOAuthRenewalFailure(latest); failure != nil {
@@ -217,7 +230,11 @@ func maybeSyncClaudeOAuthFromHook() {
 			}
 		}
 		logClaudeOAuthSyncFailure(err)
+		if err.Error() == errClaudeOAuthVersionMismatch.Error() {
+			notice = err.Error()
+		}
 	}
+	return notice
 }
 
 // takeClaudeOAuthRenewalFailure consumes a worker's saved diagnostic so a
@@ -342,7 +359,7 @@ func newestClaudeOAuthMarker(markers []codexOAuthServerMarker) *codexOAuthServer
 		if strings.TrimSpace(marker.CredentialType) != anthropicClaudeCodeOAuthCredentialType {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(marker.CredentialsStatus), "error") || marker.Expires <= 0 {
+		if (marker.CredentialsStatus != "" && marker.CredentialsStatus != "active") || marker.Expires <= 0 {
 			continue
 		}
 		if best == nil || marker.Expires > best.Expires {
@@ -377,16 +394,20 @@ func syncClaudeOAuthCredentialsWithMode(
 		}
 		state = loaded
 	}
-	if state.ModelRoutingDisabled || state.ClaudeOAuthCredentialSource == claudeOAuthSourceEnv || !urlPointsAtPreloop(lookupString(state.ManagedConfig, "env", "ANTHROPIC_BASE_URL"), state.ManagedServerURL) {
+	if state.ModelRoutingDisabled || isClaudeAccessOnlySource(state.ClaudeOAuthCredentialSource) || !urlPointsAtPreloop(lookupString(state.ManagedConfig, "env", "ANTHROPIC_BASE_URL"), state.ManagedServerURL) {
 		return claudeOAuthSyncOutcome{Unchanged: true}, nil
 	}
-	// Back-off first, so a persistent local read error (for example a
-	// Keychain failure) logs once a minute rather than on every hook.
-	if !force && claudeOAuthSyncBackoffActive(state) {
+	backoff := !force && claudeOAuthSyncBackoffActive(state)
+	localExpired := state.ClaudeOAuthSyncedLocalExpiresMS > 0 &&
+		state.ClaudeOAuthSyncedLocalExpiresMS <= time.Now().UnixMilli()
+	if backoff && (mode != claudeOAuthSyncPromptHook || !localExpired) {
 		return claudeOAuthSyncOutcome{Unchanged: true}, nil
 	}
-	checkDue := force || mode == claudeOAuthSyncWorker || claudeOAuthServerCheckDue(state)
+	checkDue := force || mode == claudeOAuthSyncWorker || claudeOAuthServerCheckDue(state) || localExpired
 	bundle, err := evaluateClaudeOAuthLocalBundle(state, checkDue)
+	if backoff && (err != nil || bundle.Credential == nil || !bundle.Newer) {
+		return claudeOAuthSyncOutcome{Unchanged: true}, nil
+	}
 	if err != nil {
 		if force {
 			return claudeOAuthSyncOutcome{}, err
@@ -415,7 +436,18 @@ func syncClaudeOAuthCredentialsWithMode(
 		))
 	}
 	client.SetTimeout(claudeOAuthSyncAttemptTimeout)
-	return reconcileClaudeOAuthBundle(client, agent, state, bundle, force, mode)
+	outcome, err := reconcileClaudeOAuthBundle(client, agent, state, bundle, force, mode)
+	var apiErr *api.APIError
+	if errors.As(err, &apiErr) {
+		client.SetTimeout(time.Second)
+		var info version.VersionInfo
+		if apiErr.StatusCode == http.StatusUpgradeRequired ||
+			(client.Get(api.RESTPrefix+"/version", &info) == nil && !info.Accepts(version.Version)) {
+			return outcome, errClaudeOAuthVersionMismatch
+		}
+		return outcome, fmt.Errorf("claude code oauth sync: server refused the request (HTTP %d)", apiErr.StatusCode)
+	}
+	return outcome, err
 }
 
 func reconcileClaudeOAuthBundle(
@@ -473,17 +505,28 @@ func reconcileClaudeOAuthBundle(
 			return claudeOAuthSyncOutcome{Unchanged: true}, nil
 		}
 	}
+	// Access-only copies leave the refresh grant with Claude Code. Its
+	// startup refresh can run between SessionStart and UserPromptSubmit.
+	// Wait briefly at the prompt so startup itself can start the refresh.
+	if mode == claudeOAuthSyncPromptHook && len(markers) == 1 &&
+		markers[0].HasRefreshToken != nil && !*markers[0].HasRefreshToken &&
+		bundle.Credential.ExpiresAtMS <= time.Now().UnixMilli() {
+		if rotated := waitForClaudeNativeRotation(state, bundle); rotated.Credential != nil {
+			bundle = rotated
+			pushWanted = true
+		}
+	}
 	best := newestClaudeOAuthMarker(markers)
 	serverNewer := best != nil && claudeServerMarkerNewer(*best, state, bundle.Credential.ExpiresAtMS)
 	conflict := serverNewer && bundle.Newer
 	pull := best != nil && best.Expires > bundle.Credential.ExpiresAtMS &&
 		(best.HasRefreshToken == nil || *best.HasRefreshToken)
-	renew := best != nil && best.HasRefreshToken != nil &&
+	renew := best != nil && best.HasRefreshToken != nil && (*best.HasRefreshToken || force) &&
 		best.Expires == bundle.Credential.ExpiresAtMS &&
 		best.Expires <= time.Now().Add(claudeOAuthRenewalWindow).UnixMilli()
 
 	switch {
-	case renew && mode == claudeOAuthSyncHook:
+	case renew && (mode == claudeOAuthSyncHook || mode == claudeOAuthSyncPromptHook):
 		if !claudeEnrollmentStateStillPresent(state) {
 			return claudeOAuthSyncOutcome{Unchanged: true}, nil
 		}
@@ -506,12 +549,22 @@ func reconcileClaudeOAuthBundle(
 		}
 		outcome.Conflict = conflict
 		return outcome, nil
-	case pushWanted && (best == nil || best.Expires <= bundle.Credential.ExpiresAtMS):
+	case pushWanted && bundle.Credential.ExpiresAtMS > time.Now().UnixMilli() &&
+		(best == nil || best.Expires <= bundle.Credential.ExpiresAtMS):
 		payload := bundle.Credential.gatewayPayload()
-		if len(markers) > 0 && markers[0].HasRefreshToken != nil {
-			// A gateway that knows this marker can rotate the shared grant
-			// and deliver the result back to this store.
+		if len(markers) > 0 && markers[0].HasRefreshToken != nil && *markers[0].HasRefreshToken {
 			payload = bundle.Credential.Payload()
+		}
+		if groups == nil {
+			var err error
+			groups, err = listSubscriptionOAuthGroups(client, agent, anthropicClaudeCodeOAuthCredentialType)
+			if err != nil {
+				return recordClaudeOAuthSyncFailure(state, err)
+			}
+			currentIDs := codexOAuthGroupTargetIDs(groups)
+			if len(markers) != 1 || len(groups) != 1 || len(currentIDs) != 1 || currentIDs[0] != markers[0].ModelID {
+				return recordClaudeOAuthSyncFailure(state, errClaudeOAuthSplitSecrets)
+			}
 		}
 		outcome, err := pushClaudeOAuthGroups(client, state, bundle, groups, payload)
 		outcome.Conflict = conflict && err == nil
@@ -528,6 +581,25 @@ func reconcileClaudeOAuthBundle(
 		}
 		return claudeOAuthSyncOutcome{Unchanged: true}, nil
 	}
+}
+
+// waitForClaudeNativeRotation gives an in-flight startup refresh a bounded
+// chance to commit to the same store. Only a strictly newer, usable bundle can
+// replace the reconciler's snapshot.
+func waitForClaudeNativeRotation(state *localEnrollmentState, before claudeOAuthLocalBundle) claudeOAuthLocalBundle {
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		time.Sleep(150 * time.Millisecond)
+		current, err := evaluateClaudeOAuthLocalBundle(state, true)
+		if err != nil || current.Source != before.Source || current.KeychainUnavailable {
+			break
+		}
+		if current.Credential != nil && current.Credential.ExpiresAtMS > before.Credential.ExpiresAtMS &&
+			current.Credential.ExpiresAtMS > time.Now().UnixMilli() {
+			return current
+		}
+	}
+	return claudeOAuthLocalBundle{}
 }
 
 func pullClaudeOAuthBundle(
@@ -554,16 +626,14 @@ func pullClaudeOAuthBundle(
 	}
 	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(modelID) + "/credentials/export?purpose=" + purpose
 	if err := client.Post(path, body, &exported); err != nil {
-		if renew {
-			var apiErr *api.APIError
-			if errors.As(err, &apiErr) {
-				if apiErr.StatusCode == http.StatusUnauthorized &&
-					strings.Contains(apiErr.Error(), "The subscription authorization is no longer valid.") {
-					return claudeOAuthSyncOutcome{}, errClaudeOAuthReconnect
-				}
-				return claudeOAuthSyncOutcome{}, &api.APIError{
-					StatusCode: apiErr.StatusCode, Body: "credential export failed", SuppressLoginHint: true,
-				}
+		var apiErr *api.APIError
+		if errors.As(err, &apiErr) {
+			if renew && apiErr.StatusCode == http.StatusUnauthorized &&
+				strings.Contains(apiErr.Error(), "The subscription authorization is no longer valid.") {
+				return claudeOAuthSyncOutcome{}, errClaudeOAuthReconnect
+			}
+			return claudeOAuthSyncOutcome{}, &api.APIError{
+				StatusCode: apiErr.StatusCode, Body: "credential export failed", SuppressLoginHint: true,
 			}
 		}
 		return claudeOAuthSyncOutcome{}, fmt.Errorf("claude code oauth sync: credential export failed for model %s", modelID)
@@ -645,9 +715,11 @@ func pushClaudeOAuthGroups(
 		message := "claude code oauth sync: could not update the stored login"
 		var apiErr *api.APIError
 		if errors.As(err, &apiErr) {
-			message = fmt.Sprintf("%s (HTTP %d)", message, apiErr.StatusCode)
+			err = &api.APIError{StatusCode: apiErr.StatusCode, Body: message, SuppressLoginHint: true}
+		} else {
+			err = errors.New(message)
 		}
-		outcome, failErr := recordClaudeOAuthSyncFailure(state, errors.New(message))
+		outcome, failErr := recordClaudeOAuthSyncFailure(state, err)
 		outcome.Direction = claudeOAuthSyncDirectionPush
 		outcome.Updated = updated
 		return outcome, failErr

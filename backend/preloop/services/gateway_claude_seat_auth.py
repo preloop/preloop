@@ -4,9 +4,8 @@ A Claude Team or Enterprise admin can set ``env.ANTHROPIC_BASE_URL`` in the
 organization's managed settings on claude.ai. Every seat's Claude Code then
 calls Preloop's ``/anthropic/v1`` routes with its own subscription OAuth
 access token as the bearer (``sk-ant-oat...``, beta ``oauth-2025-04-20``)
-and no Preloop key. Unlike a user-level ``ANTHROPIC_BASE_URL``, the managed
-one does not stop Claude Code from fetching the org's managed settings, so
-the org policy keeps applying.
+and no Preloop key. Claude Code reports the effective policy sources in
+``/status`` and the fetch outcome in ``claude doctor``.
 
 This module turns such a bearer into a gateway identity:
 
@@ -17,7 +16,7 @@ This module turns such a bearer into a gateway identity:
    call Claude Code makes, which names the seat's account and organization.
    Results are cached by a digest of the token (never the token itself).
 3. The organization must be connected to a Preloop account; the binding key
-   of that connection supplies the account, models and budgets, and the
+   of that connection supplies the account and governance, and the
    seat's email becomes the gateway subject (linked to a Preloop member with
    the same email).
 4. The seat token rides on the auth context so the Anthropic passthrough
@@ -35,11 +34,17 @@ import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, TYPE_CHECKING
 
 import httpx
 
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+    from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+    from preloop.services.gateway_upstream_identity import GatewaySubjectRef
 
 logger = logging.getLogger(__name__)
 
@@ -155,11 +160,10 @@ _DIGEST_KEY = secrets.token_bytes(32)
 
 
 def token_digest(token: str) -> str:
-    """Return a keyed digest used as cache key and log fingerprint.
+    """Return a keyed digest used as a cache key.
 
-    HMAC-SHA256 under a random per-process key: the cache and logs never hold
-    the token, and a digest cannot be checked against a guessed token
-    offline.
+    HMAC-SHA256 under a random per-process key keeps the token out of the
+    cache and prevents checking a guessed token against its digest offline.
 
     Args:
         token: The seat token.
@@ -331,7 +335,7 @@ default_profile_cache = SeatProfileCache()
 
 
 def seat_auth_error(reason: str) -> ModelGatewayAPIError:
-    """401 for a rejected seat token; ``reason`` is logged, never returned.
+    """401 for a rejected seat token with an error code for audit.
 
     Args:
         reason: Internal reason code.
@@ -340,6 +344,10 @@ def seat_auth_error(reason: str) -> ModelGatewayAPIError:
         The error to raise.
     """
     messages = {
+        "org_disabled": (
+            "This Claude organization is not connected to Preloop. An admin "
+            "can enable it under Settings > Claude organization."
+        ),
         "org_not_connected": (
             "This Claude organization is not connected to Preloop. An admin "
             "can connect it under Settings > Claude organization."
@@ -358,17 +366,74 @@ def seat_auth_error(reason: str) -> ModelGatewayAPIError:
         provider="anthropic",
         status_code=401,
         message=messages.get(reason, "Invalid authentication credentials"),
+        code=reason,
         origin="gateway",
     )
 
 
+def audit_seat_rejection(
+    db: Session,
+    *,
+    account_id: uuid.UUID,
+    api_key_id: uuid.UUID,
+    endpoint: str,
+    error: ModelGatewayAPIError,
+    subject: GatewaySubjectRef | None = None,
+) -> None:
+    """Audit a refusal before any usage row exists."""
+    from sqlalchemy.orm import Session
+
+    from preloop.services.model_allowlist import MODEL_NOT_ALLOWED_ERROR_CODE
+    from preloop.services.model_gateway_denials import is_budget_denial
+    from preloop.utils.audit import log_model_gateway_request
+    from preloop.utils.jsonb_sanitize import sanitize_string
+    from preloop.utils.secret_scrubbing import scrub_secrets
+
+    try:
+        denied = is_budget_denial(error) or error.code == MODEL_NOT_ALLOWED_ERROR_CODE
+        with Session(bind=db.get_bind()) as session:
+            log_model_gateway_request(
+                session,
+                account_id=account_id,
+                user_id=subject.linked_user_id if subject else None,
+                api_usage_id=None,
+                endpoint=endpoint,
+                endpoint_kind=None,
+                status_code=error.status_code,
+                outcome="budget_denied" if denied else "failed",
+                requested_model=None,
+                model_alias=None,
+                provider_name="anthropic",
+                gateway_provider="anthropic",
+                auth_subject_type=AUTH_METHOD_CLAUDE_SEAT,
+                api_key_id=str(api_key_id),
+                error_detail=sanitize_string(
+                    scrub_secrets(error.message) or "", max_chars=512
+                ),
+                error_type=error.code or error.error_type,
+                gateway_subject=(
+                    {
+                        "id": str(subject.id),
+                        "email": subject.email,
+                        "external_subject": subject.external_subject,
+                        "api_key_id": str(subject.api_key_id),
+                    }
+                    if subject
+                    else None
+                ),
+            )
+    except Exception as exc:
+        logger.warning("Could not audit a Claude seat refusal: %s", type(exc).__name__)
+
+
 async def authenticate_seat_bearer(
     token: str,
-    db: Any,
+    db: Session,
     connection_header: Optional[str],
     *,
+    endpoint: str = "/anthropic/v1/messages",
     cache: Optional[SeatProfileCache] = None,
-) -> Optional[Any]:
+) -> Optional[ModelGatewayAuthContext]:
     """Authenticate a Claude seat token, or return ``None`` when not one.
 
     A seat is only considered when the request also carries
@@ -382,6 +447,7 @@ async def authenticate_seat_bearer(
         token: The bearer from the request.
         db: Request database session.
         connection_header: Value of :data:`CONNECTION_HEADER`, if sent.
+        endpoint: Request path for the audit timeline.
         cache: Profile cache; the process default when omitted.
 
     Returns:
@@ -395,8 +461,6 @@ async def authenticate_seat_bearer(
     """
     if not connection_header or not looks_like_seat_token(token):
         return None
-    if len(token) > MAX_SEAT_TOKEN_BYTES:
-        raise seat_auth_error("token_too_large")
     connection_id = parse_connection_header(connection_header)
     if connection_id is None:
         raise seat_auth_error("connection_header_invalid")
@@ -404,29 +468,36 @@ async def authenticate_seat_bearer(
     from preloop.api.loop_safety import run_db_off_loop
 
     connection = await run_db_off_loop(lambda: _load_connection(db, connection_id))
-    if connection is None or not connection["enabled"]:
+    if connection is None:
         raise seat_auth_error("org_not_connected")
 
-    cache = cache or default_profile_cache
-    fingerprint = token_digest(token)[:12]
     try:
-        profile = await run_db_off_loop(lambda: cache.resolve(token))
-    except SeatTokenRejectedError as exc:
-        _log_rejection(fingerprint, str(exc))
-        raise seat_auth_error(str(exc)) from None
-
-    if profile.organization_uuid != connection["claude_organization_uuid"]:
-        _log_rejection(fingerprint, "org_mismatch")
-        raise seat_auth_error("org_mismatch")
-    domains = connection["allowed_email_domains"]
-    if domains and profile.email.rpartition("@")[2] not in domains:
-        _log_rejection(fingerprint, "email_domain_not_allowed")
-        raise seat_auth_error("email_domain_not_allowed")
-    return await _build_context(token, profile, connection, db)
-
-
-def _log_rejection(fingerprint: str, reason: str) -> None:
-    logger.info("Rejected Claude seat token (fp=%s reason=%s)", fingerprint, reason)
+        if not connection["enabled"]:
+            raise seat_auth_error("org_disabled")
+        if len(token) > MAX_SEAT_TOKEN_BYTES:
+            raise seat_auth_error("token_too_large")
+        profile_cache = cache or default_profile_cache
+        try:
+            profile = await run_db_off_loop(lambda: profile_cache.resolve(token))
+        except SeatTokenRejectedError as exc:
+            raise seat_auth_error(str(exc)) from None
+        if profile.organization_uuid != connection["claude_organization_uuid"]:
+            raise seat_auth_error("org_mismatch")
+        domains = connection["allowed_email_domains"]
+        if domains and profile.email.rpartition("@")[2] not in domains:
+            raise seat_auth_error("email_domain_not_allowed")
+        return await _build_context(token, profile, connection, db)
+    except ModelGatewayAPIError as exc:
+        await run_db_off_loop(
+            lambda: audit_seat_rejection(
+                db,
+                account_id=connection["account_id"],
+                api_key_id=connection["api_key_id"],
+                endpoint=endpoint,
+                error=exc,
+            )
+        )
+        raise
 
 
 def _load_connection(db: Any, connection_id: uuid.UUID) -> Optional[dict[str, Any]]:
@@ -512,9 +583,4 @@ def _check_linked_member(session: Any, subject: Any) -> None:
 
     user = crud_user.get(session, id=str(subject.linked_user_id))
     if user is not None and not user.is_active:
-        raise ModelGatewayAPIError(
-            provider="anthropic",
-            status_code=401,
-            message="This Preloop member is deactivated",
-            origin="gateway",
-        )
+        raise seat_auth_error("member_inactive")

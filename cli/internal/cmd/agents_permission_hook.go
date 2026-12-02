@@ -261,11 +261,14 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 	// Codex and Claude Code refresh their subscription logins on their own.
 	// Reconcile the local bundle with Preloop's copy before deciding. A sync
 	// error is logged once and does not change this decision or the stamp.
-	maybeSyncSubscriptionOAuthFromHook(source)
+	subscriptionNotice := maybeSyncSubscriptionOAuthFromHook(source, false)
 	// The event is needed to route an operator note: Cursor serves all three
 	// of its hooks from one command, so only the payload names the event.
 	var eventRaw []byte
 	writeDecision := func(decision hookDecision) error {
+		if subscriptionNotice != "" {
+			decision.SystemMessage = strings.TrimSpace(decision.SystemMessage + " " + subscriptionNotice)
+		}
 		if decision.Behavior == "allow" || decision.Behavior == hookBehaviorPass {
 			decision.UpdatedInput = callerLineageInput(eventRaw)
 		}
@@ -1160,7 +1163,11 @@ func renderHookDecision(source string, decision hookDecision) map[string]interfa
 	allow := decision.Behavior == "allow"
 	ask := decision.Behavior == "ask"
 	if decision.Behavior == hookBehaviorPass {
-		return renderPassHookDecision(source, decision)
+		payload := renderPassHookDecision(source, decision)
+		if source == permissionSourceClaudeCode && decision.SystemMessage != "" {
+			payload["systemMessage"] = strings.TrimSpace(decision.Reason + " " + decision.SystemMessage)
+		}
+		return payload
 	}
 	switch source {
 	case permissionSourceDevinCLI:

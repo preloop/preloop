@@ -2,9 +2,10 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import './claude-organization-view';
 import type { ClaudeOrganizationView } from './claude-organization-view';
+import type { ClaudeOrgConnection } from '../../../services/claude-org-api';
 
 const ORG = '11111111-2222-4333-8444-555555555555';
-const row = {
+const row: ClaudeOrgConnection = {
   id: 'conn-1',
   name: 'Example Team',
   claude_organization_uuid: ORG,
@@ -13,9 +14,19 @@ const row = {
   enabled: true,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
+  failure_count: 0,
+  last_error: null,
+  last_error_at: null,
+};
+const toolSettings = {
+  managedMcpServers: {
+    preloop: { type: 'http', url: 'https://preloop.example.com/mcp/v1' },
+  },
 };
 const managed = {
+  tool_governance_settings: toolSettings,
   managed_settings: {
+    ...toolSettings,
     env: { ANTHROPIC_BASE_URL: 'https://preloop.example.com' },
   },
   hooks_block: { hooks: { PreToolUse: [] } },
@@ -93,6 +104,11 @@ describe('Claude organization settings', () => {
     expect(block.textContent).to.equal(
       JSON.stringify(managed.managed_settings, null, 2)
     );
+    expect(
+      el.shadowRoot!.querySelector('[data-block="tool-governance"]')!
+        .textContent
+    ).to.equal(JSON.stringify(toolSettings, null, 2));
+    expect(text).to.include('No routing failures recorded.');
     expect(text).to.include('Seats pick this up on their next start.');
     expect(
       el.shadowRoot!.querySelector('sl-details')!.getAttribute('summary')
@@ -100,7 +116,7 @@ describe('Claude organization settings', () => {
     expect(text).to.include('Preloop credential on each device');
   });
 
-  it('copies the managed settings JSON', async () => {
+  it('copies either managed settings block', async () => {
     const write = sinon.stub().resolves();
     sinon.stub(navigator, 'clipboard').value({ writeText: write });
     const el = await view();
@@ -113,9 +129,34 @@ describe('Claude organization settings', () => {
       ) as HTMLElement
     ).click();
     await settle();
-    expect(write.calledOnce).to.equal(true);
+    el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-action="copy-tool-governance"]'
+    )!.click();
+    await settle();
+    expect(write.calledTwice).to.equal(true);
     expect(write.firstCall.args[0]).to.equal(
       JSON.stringify(managed.managed_settings, null, 2)
+    );
+    expect(write.secondCall.args[0]).to.equal(
+      JSON.stringify(toolSettings, null, 2)
+    );
+  });
+
+  it('shows the latest routing failure and its count', async () => {
+    rows = [
+      {
+        ...row,
+        failure_count: 2,
+        last_error: 'Requested model is unavailable.',
+        last_error_at: '2026-01-02T18:15:00Z',
+      },
+    ];
+    const el = await view();
+    const failure = el.shadowRoot!.querySelector('.routing-failure')!;
+    expect(failure.textContent).to.match(/2 routing\s+failures/);
+    expect(failure.textContent).to.include('Requested model is unavailable.');
+    expect(failure.querySelector('time')!.dateTime).to.equal(
+      '2026-01-02T18:15:00Z'
     );
   });
 

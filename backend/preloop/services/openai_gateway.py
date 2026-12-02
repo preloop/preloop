@@ -104,6 +104,7 @@ from preloop.services.gateway_execution import (
     GatewayModel,
     GatewayCodexCredentials,
 )
+from preloop.services.gateway_claude_seat_auth import AUTH_METHOD_CLAUDE_SEAT
 
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_MANAGED_AGENTS,
@@ -278,6 +279,7 @@ from preloop.services.secret_service import (
     get_secret_service,
 )
 from preloop.utils.audit import log_model_gateway_request
+from preloop.utils.secret_scrubbing import scrub_secrets
 
 
 #: Upstream response headers relayed to Anthropic gateway clients.
@@ -1340,6 +1342,7 @@ class OpenAIGatewayService:
     # __new__ construction (tests, factories) skips __init__. Default keeps
     # release_db_for_wait from crashing on a missing attribute.
     _owns_db_session: bool = False
+    _claude_setup_token: bool = False
     # Service instances are scoped to one HTTP request, including its stream.
     _live_request_id: Optional[str] = None
     # Usage ``meta_data`` attribution set by the Anthropic router:
@@ -2241,6 +2244,11 @@ class OpenAIGatewayService:
         for ai_model in account_models:
             if str(ai_model.id) not in authorized_ids:
                 continue
+            if (
+                self._seat_oauth_token() is not None
+                and ai_model.provider_name.strip().lower() != "anthropic"
+            ):
+                continue
             runtime = resolve_ai_model_runtime(ai_model)
             alias = runtime.model_gateway_model_alias
             if not runtime.model_gateway_enabled or not alias:
@@ -3076,7 +3084,10 @@ class OpenAIGatewayService:
             self._stash_forwardable_response_headers(response.headers)
             if response.status_code >= 400:
                 raise self._anthropic_passthrough_upstream_error(
-                    response.status_code, response.text, ai_model=model
+                    response.status_code,
+                    response.text,
+                    ai_model=model,
+                    setup_token=self._claude_setup_token,
                 )
             try:
                 result = response.json()
@@ -3143,11 +3154,11 @@ class OpenAIGatewayService:
         """
         if (ai_model.provider_name or "").strip().lower() != "anthropic":
             return None
+        oauth_token = self._anthropic_oauth_passthrough_token(ai_model)
         base_url = self._anthropic_passthrough_base_url(ai_model)
         if base_url.endswith("/v1"):
             base_url = base_url[: -len("/v1")]
         url = f"{base_url}/v1/messages/count_tokens"
-        oauth_token = self._anthropic_oauth_passthrough_token(ai_model)
         if oauth_token is not None:
             return url, {"authorization": f"Bearer {oauth_token}"}
         credential_model = (
@@ -4602,6 +4613,36 @@ class OpenAIGatewayService:
     ) -> GatewayModel:
         """Resolve authorization and copy only immutable execution values."""
         model = self._resolve_requested_model_row(requested_model, provider=provider)
+        if provider == "anthropic" and self._seat_oauth_token() is not None:
+            if model.provider_name.strip().lower() != "anthropic":
+                raise ModelGatewayAPIError(
+                    provider="anthropic",
+                    status_code=400,
+                    message=(
+                        "Claude organization seats can only use Anthropic "
+                        "models on this gateway"
+                    ),
+                    code="model_not_authorized",
+                    origin="gateway",
+                )
+            # Even an authorized registry match only supplies model policy and
+            # pricing metadata. Its credential and endpoint are irrelevant.
+            snapshot = GatewayModelSnapshot.from_model(model)
+            metadata = snapshot.meta_data or {}
+            metadata.pop("hosted", None)
+            return replace(
+                snapshot,
+                account_id=snapshot.account_id or self.auth_context.account_id,
+                api_endpoint=None,
+                metadata_json=json.dumps(metadata),
+                credential_type=ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
+                uses_ambient_credentials=False,
+                has_api_key=False,
+                is_principal_bound_oauth=False,
+                credentials_rejected=False,
+                credentials_secret_id=None,
+                credentials_version=None,
+            )
         self._note_flow_model_mismatch(model, requested_model)
         return (
             GatewayModelSnapshot.from_model(model) if self._owns_db_session else model
@@ -4609,13 +4650,35 @@ class OpenAIGatewayService:
 
     def _resolve_requested_model_row(
         self, requested_model: Optional[str], *, provider: GatewayProvider
-    ) -> models.AIModel:
+    ) -> GatewayModel:
+        seat_request = provider == "anthropic" and self._seat_oauth_token() is not None
+        native_model_id = None
+        if seat_request:
+            if not isinstance(requested_model, str) or not requested_model.strip():
+                raise ModelGatewayAPIError(
+                    provider="anthropic",
+                    status_code=400,
+                    message="Claude organization seats must specify an Anthropic model",
+                    code="model_not_authorized",
+                    origin="gateway",
+                )
+            model_ref = requested_model.strip().removeprefix("anthropic/")
+            if len(model_ref) <= 128 and re.fullmatch(
+                r"claude-[a-z0-9]+(?:-[a-z0-9]+)*(?:\[1[mM]\])?", model_ref
+            ):
+                native_model_id = self._strip_claude_variant_marker(model_ref)
         account_models = self._get_account_models()
         authorized_ids = self._authorized_model_ids(account_models)
         gateway_enabled_models: List[tuple[models.AIModel, str]] = []
         unauthorized_gateway_models: List[tuple[models.AIModel, str]] = []
         default_gateway_model: Optional[models.AIModel] = None
         for ai_model in account_models:
+            if (
+                native_model_id is not None
+                and ai_model.provider_name.strip().lower() != "anthropic"
+            ):
+                # Another provider can share the native identifier as an alias tail.
+                continue
             runtime = resolve_ai_model_runtime(ai_model)
             if runtime.model_gateway_enabled and runtime.model_gateway_model_alias:
                 if str(ai_model.id) not in authorized_ids:
@@ -4723,6 +4786,35 @@ class OpenAIGatewayService:
                     shadowed,
                 )
                 return chosen
+            if seat_request:
+                # A native Claude model id can use the seat's own subscription.
+                # A registry UUID or an arbitrary alias still needs the normal
+                # authorization above. Seats never rebind or register rows.
+                if native_model_id is not None:
+                    return GatewayModelSnapshot(
+                        id=None,
+                        account_id=self.auth_context.account_id,
+                        name=native_model_id,
+                        provider_name="anthropic",
+                        model_identifier=native_model_id,
+                        api_endpoint=None,
+                        parameters_json="null",
+                        metadata_json='{"gateway":{"enabled":true}}',
+                        credential_type=ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
+                        uses_ambient_credentials=False,
+                        has_api_key=False,
+                        is_principal_bound_oauth=False,
+                        supports_server_side_generation=False,
+                        is_default=False,
+                        created_at=None,
+                    )
+                raise ModelGatewayAPIError(
+                    provider="anthropic",
+                    status_code=400,
+                    message="Requested model is unavailable to this Claude organization seat",
+                    code="model_not_authorized",
+                    origin="gateway",
+                )
             unauthorized_matches = [
                 ai_model
                 for ai_model, alias in unauthorized_gateway_models
@@ -7181,16 +7273,21 @@ class OpenAIGatewayService:
     # ------------------------------------------------------------------
     def _seat_oauth_token(self) -> Optional[str]:
         """The Claude seat token on this request's auth context, if any."""
+        if getattr(self.auth_context, "auth_method", None) != AUTH_METHOD_CLAUDE_SEAT:
+            return None
         token = getattr(self.auth_context, "seat_oauth_token", None)
         return token if isinstance(token, str) and token else None
 
     def _anthropic_passthrough_base_url(self, ai_model: GatewayModel) -> str:
         """Upstream base URL for the Anthropic passthrough.
 
-        A seat token is only ever sent to Anthropic itself, never to an
-        ``api_endpoint`` configured on the account's model row.
+        Seat and dedicated setup tokens are scoped to Anthropic's API.
         """
-        if self._seat_oauth_token() is None and ai_model.api_endpoint:
+        if (
+            not self._claude_setup_token
+            and self._seat_oauth_token() is None
+            and ai_model.api_endpoint
+        ):
             return str(ai_model.api_endpoint).rstrip("/")
         return ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
 
@@ -7226,6 +7323,7 @@ class OpenAIGatewayService:
                 )
             return None
         self._last_upstream_credential_type = None
+        self._claude_setup_token = False
         seat_token = self._seat_oauth_token()
         if seat_token is not None:
             # A connected Claude seat brought its own subscription token: the
@@ -7241,13 +7339,10 @@ class OpenAIGatewayService:
                 allow_refresh=True,
             )
         except CredentialRefreshError as exc:
-            status_code = 401
             reconnect = exc.claude_reconnect_required
-            if not reconnect and exc.status_code is not None and exc.status_code >= 500:
-                status_code = 502
             raise ModelGatewayAPIError(
                 provider="anthropic",
-                status_code=status_code,
+                status_code=401 if reconnect else 502,
                 message=exc.recovery_message(),
                 code=exc.code,
                 error_class=CLAUDE_SUBSCRIPTION_RECONNECT_ERROR if reconnect else None,
@@ -7259,6 +7354,9 @@ class OpenAIGatewayService:
             and bool(resolved.value)
         ):
             self._last_upstream_credential_type = "oauth"
+            self._claude_setup_token = (getattr(resolved, "payload", None) or {}).get(
+                "setup_token"
+            ) is True
             return str(resolved.value)
         return None
 
@@ -7498,7 +7596,11 @@ class OpenAIGatewayService:
 
     @staticmethod
     def _anthropic_passthrough_upstream_error(
-        status_code: int, body_text: str, *, ai_model: Optional[GatewayModel] = None
+        status_code: int,
+        body_text: str,
+        *,
+        ai_model: Optional[GatewayModel] = None,
+        setup_token: bool = False,
     ) -> ModelGatewayAPIError:
         """Map an upstream Anthropic error body to a gateway error."""
         status_code, message, error_type = _parse_anthropic_passthrough_error_body(
@@ -7510,12 +7612,27 @@ class OpenAIGatewayService:
             status_code == 401
             and getattr(ai_model, "credential_type", None)
             in PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES
+            and getattr(ai_model, "is_principal_bound_oauth", True)
         ):
-            # Keep the error used by CLI live validation, including its
-            # source-specific advice for setup tokens without refresh grants.
+            credential_type = getattr(ai_model, "credential_type", None)
             message = CredentialRefreshError(
-                message, provider="anthropic", status_code=401, code="invalid_grant"
-            ).recovery_message(access_rejected=True)
+                message,
+                provider="anthropic"
+                if credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
+                else "openai",
+                status_code=401,
+                code="setup_token_expired" if setup_token else "invalid_grant",
+            ).recovery_message()
+            if credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE:
+                return ModelGatewayAPIError(
+                    provider="anthropic",
+                    status_code=401,
+                    message=message,
+                    error_type=error_type,
+                    error_class=CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,
+                    terminal=True,
+                    origin="upstream",
+                )
 
         class _PassthroughUpstreamError(Exception):
             """Carrier so classify_upstream_error sees status/type/message."""
@@ -7715,6 +7832,7 @@ class OpenAIGatewayService:
                         rejection.status_code,
                         rejection.body_text,
                         ai_model=ai_model,
+                        setup_token=self._claude_setup_token,
                     ) from None
                 delay = _upstream_retry_delay_seconds(
                     attempt_index,
@@ -8788,7 +8906,15 @@ class OpenAIGatewayService:
                 **client_stream_options,
                 "include_usage": True,
             }
-        if api_base := checked_model_api_base(ai_model, provider=provider):
+        if (
+            supports_oauth
+            and (getattr(resolved_credentials, "payload", None) or {}).get(
+                "setup_token"
+            )
+            is True
+        ):
+            kwargs["api_base"] = ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
+        elif api_base := checked_model_api_base(ai_model, provider=provider):
             kwargs["api_base"] = api_base
         # Azure needs the resource root (not the pasted deployment URL) and
         # an api-version; both come from the stored model. Entra ID models
@@ -11821,7 +11947,7 @@ class OpenAIGatewayService:
         records it. Internal callers keep their own transaction, and a row
         lock or rollback from here must not reach into it.
         """
-        if not self._owns_db_session:
+        if not self._owns_db_session or self._seat_oauth_token() is not None:
             return
         try:
             record_gateway_credential_outcome(
@@ -11865,6 +11991,8 @@ class OpenAIGatewayService:
             response_payload = masker.mask(response_payload)
             upstream_response = masker.mask(upstream_response)
             accumulated_output_text = masker.mask(accumulated_output_text)
+        if error_detail and (seat_token := self._seat_oauth_token()):
+            error_detail = scrub_secrets(error_detail.replace(seat_token, "[REDACTED]"))
         if _is_openrouter_upstream(ai_model):
             self._capture_upstream_identity(upstream_response or {})
         if error_class is None and status_code >= 400:
@@ -11955,6 +12083,7 @@ class OpenAIGatewayService:
         truncation_signal = getattr(self, "_context_preflight_signal", None)
         if (
             prompt_tokens
+            and ai_model.id is not None
             and input_estimate >= context_truncation.MIN_INPUT_ESTIMATE
             and not usage_estimated
             and usage_source != "estimated"
@@ -12084,7 +12213,7 @@ class OpenAIGatewayService:
                 if self.auth_context.oauth_access_token
                 else "user_token"
             ),
-            ai_model_id=str(ai_model.id),
+            ai_model_id=str(ai_model.id) if ai_model.id is not None else None,
             flow_id=runtime_context.get("flow_id"),
             flow_execution_id=runtime_context.get("flow_execution_id"),
             runtime_session_id=runtime_session_id,
@@ -12126,7 +12255,9 @@ class OpenAIGatewayService:
                 else "allowance"
                 if model_billing_is_hosted(ai_model)
                 else "your_key",
-                "billing_model_id": str(ai_model.id),
+                "billing_model_id": str(ai_model.id)
+                if ai_model.id is not None
+                else None,
                 "billing_model_name": ai_model.name,
                 "request_id": getattr(self, "_live_request_id", None),
                 "endpoint_kind": endpoint_kind,
@@ -12319,7 +12450,11 @@ class OpenAIGatewayService:
             model_alias=runtime.model_gateway_model_alias or requested_model,
             provider_name=ai_model.provider_name,
             gateway_provider=runtime.model_gateway_provider,
-            auth_subject_type=usage_row.auth_subject_type,
+            auth_subject_type=(
+                AUTH_METHOD_CLAUDE_SEAT
+                if self._seat_oauth_token() is not None
+                else usage_row.auth_subject_type
+            ),
             runtime_session_id=(
                 str(usage_row.runtime_session_id)
                 if usage_row.runtime_session_id
@@ -12435,7 +12570,7 @@ class OpenAIGatewayService:
                     commit=True,
                 )
                 if runtime_session is not None:
-                    if not ingest_degraded:
+                    if not ingest_degraded and self._seat_oauth_token() is None:
                         self._maybe_refresh_runtime_session_summary(
                             runtime_session=runtime_session,
                             usage=usage_row,
