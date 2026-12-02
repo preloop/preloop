@@ -2,7 +2,7 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { MCPSetupDialog, mcpSetupCommand } from './mcp-setup-dialog';
 import './mcp-setup-dialog';
-import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/mcp-sign-in';
+import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
 
 describe('Connect an agent', () => {
   beforeEach(() => localStorage.setItem('accessToken', 'test-access-token'));
@@ -71,6 +71,27 @@ describe('Connect an agent', () => {
         .getCalls()
         .some(({ args }) => String(args[0]).endsWith('/auth/api-keys'))
     ).to.be.false;
+  });
+
+  it('renders sign-in in the console dialog for each selectable client', async () => {
+    const el = await fixture<MCPSetupDialog>(
+      html`<mcp-setup-dialog open></mcp-setup-dialog>`
+    );
+    const root = el.shadowRoot!;
+    const select = root.querySelector<HTMLSelectElement>(
+      'sl-select[label="Agent"]'
+    )!;
+    for (const [id, client] of Object.entries(MCP_SETUP_CLIENTS)) {
+      select.value = id;
+      select.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      const { code, instructions } = mcpSignInSetup(
+        client,
+        window.location.origin
+      );
+      expect(root.querySelector('pre')!.textContent).to.equal(code);
+      expect(root.textContent).to.include(instructions);
+    }
   });
 
   it('withholds the command if the instance returns a broader key', async () => {

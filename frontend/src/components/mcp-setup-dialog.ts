@@ -20,7 +20,7 @@ import {
   type ClaudeMcpScope,
   type McpSetupClient,
   type McpSetupClientId,
-} from '../utils/mcp-sign-in';
+} from '../utils/ide-configs';
 
 type KeyClient = Exclude<McpSetupClient, 'Claude Desktop / Claude web'>;
 

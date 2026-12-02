@@ -1502,13 +1502,18 @@ export class ApprovalView extends AuthedElement {
   private undeliveredNotification(event: ApprovalTimelineEntry): string | null {
     if (event.event_type !== 'notification_sent') return null;
     const match =
-      /^Notification via (email|mobile_push)(?: to .+)? \((no_devices|skipped)\)$/.exec(
+      /^Notification via (email|mobile_push)(?: to .+)? \((no_devices|skipped|failed)\)$/.exec(
         event.detail
       );
     if (!match) return null;
-    if (match[1] === 'email') return 'Email notification not delivered';
-    const reason = match[2] === 'no_devices' ? ' (no registered devices)' : '';
-    return `Mobile push notification not delivered${reason}`;
+    const channel = match[1] === 'email' ? 'Email' : 'Mobile push';
+    const status = match[2];
+    if (status === 'failed') return `${channel} notification failed`;
+    const reason =
+      channel === 'Mobile push' && status === 'no_devices'
+        ? ' (no registered devices)'
+        : '';
+    return `${channel} notification not delivered${reason}`;
   }
 
   /**

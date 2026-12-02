@@ -1920,9 +1920,14 @@ describe('ApprovalView', () => {
         ...pendingRequest(),
         managed_agent_name: 'Claude Code, signed in as Example member',
       },
-      history: ['email', 'mobile_push'].map((channel) => ({
+      history: [
+        ['email', 'no_devices'],
+        ['mobile_push', 'no_devices'],
+        ['email', 'failed'],
+        ['mobile_push', 'failed'],
+      ].map(([channel, status]) => ({
         event_type: 'notification_sent',
-        detail: `Notification via ${channel} to 1 recipient (no_devices)`,
+        detail: `Notification via ${channel} to 1 recipient (${status})`,
         timestamp: '2026-06-01T10:00:00Z',
       })),
     });
@@ -1935,6 +1940,11 @@ describe('ApprovalView', () => {
     expect(timeline.textContent).to.contain(
       'Mobile push notification not delivered (no registered devices)'
     );
+    expect(timeline.textContent).to.contain('Email notification failed');
+    expect(timeline.textContent).to.contain('Mobile push notification failed');
+    expect(
+      timeline.querySelectorAll('sl-icon[name="info-circle"]')
+    ).to.have.length(4);
     expect(element.shadowRoot!.textContent).to.contain(
       'Claude Code, signed in as Example member'
     );
