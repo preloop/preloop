@@ -7,9 +7,12 @@ honest about its own coverage.
 """
 
 from datetime import datetime, timedelta, timezone
+from typing import Sequence
 
 import pytest
+from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud import crud_api_usage, crud_session_embedding_setting
 from preloop.models.models.session_embedding_setting import (
     DEGRADED_DAILY_CAP,
@@ -76,6 +79,25 @@ def _embed(db_session, account_id, query, provider, **kwargs):
         now=kwargs.pop("now", NOW),
         **kwargs,
     )
+
+
+def test_query_returns_its_checkout_before_provider_call(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End the account settings and cost read before embedding the query."""
+    _opt_in(db_session, test_user.account_id)
+    provider = FakeProvider()
+    embed = provider.embed
+    checkouts: list[bool] = []
+
+    def observe(texts: Sequence[str]) -> list[list[float]]:
+        checkouts.append(db_session.in_transaction())
+        return embed(texts)
+
+    monkeypatch.setattr(provider, "embed", observe)
+    outcome = _embed(db_session, test_user.account_id, "rolling restart", provider)
+    assert outcome.embedding is not None
+    assert checkouts == [False]
 
 
 def test_an_account_that_never_opted_in_is_not_embedded(db_session, test_user):
