@@ -185,6 +185,7 @@ func stripPreloopFromDocument(agent AgentConfig, doc, backup map[string]interfac
 				continue
 			}
 			kept := stripPreloopNestedEntries(stripPreloopFlatEntries(list))
+			kept = stripNestedEntriesMatching(kept, claudeSubscriptionToolHookMarker)
 			if len(kept) == 0 {
 				delete(hooks, event)
 			} else {

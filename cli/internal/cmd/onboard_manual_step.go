@@ -114,12 +114,22 @@ func renderManualStepConfigBlock(file manualFileChange) string {
 		return block
 	}
 	hooks, ok := asObjectMap(file.Merge["hooks"])
-	if !ok || len(hooks) != len(sessionHookEvents) {
+	if !ok {
 		return block
 	}
-	for _, event := range sessionHookEvents {
+	events := map[string]string{
+		"SessionStart":     permissionHookCommandMarker,
+		"UserPromptSubmit": permissionHookCommandMarker,
+	}
+	if _, hasToolHook := hooks["PreToolUse"]; hasToolHook {
+		events["PreToolUse"] = claudeSubscriptionToolHookMarker
+	}
+	if len(hooks) != len(events) {
+		return block
+	}
+	for event, marker := range events {
 		entries := asArrayValue(hooks[event])
-		if len(entries) != 1 || len(stripPreloopNestedEntries(entries)) != 0 {
+		if len(entries) != 1 || len(stripNestedEntriesMatching(entries, marker)) != 0 {
 			return block
 		}
 	}

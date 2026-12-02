@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -427,5 +428,23 @@ func TestOffboardIncludesCreatedFamilyRowsWithoutOAuthMetadata(t *testing.T) {
 		if c.ResourceID == "reused" {
 			t.Fatal("included a reused account model")
 		}
+	}
+}
+
+func TestManualOffboardRemovesOnlyPreloopSubscriptionToolHook(t *testing.T) {
+	agent := AgentConfig{Name: "Claude Code"}
+	var doc map[string]interface{}
+	if err := json.Unmarshal([]byte(`{"hooks":{"PreToolUse":[{"hooks":[
+		{"type":"command","command":"preloop agents subscription-sync"},
+		{"type":"command","command":"example-user-hook"}
+	]}]}}`), &doc); err != nil {
+		t.Fatal(err)
+	}
+	stripped := stripPreloopFromDocument(agent, doc, nil, "https://example.com")
+	if documentHasPreloopHooks(stripped) {
+		t.Fatal("the prepared settings still contain a Preloop hook")
+	}
+	if !strings.Contains(compactJSON(lookupValue(stripped, "hooks", "PreToolUse")), "example-user-hook") {
+		t.Fatal("offboard removed the user's hook")
 	}
 }
