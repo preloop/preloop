@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-rc.7] - 2026-12-02
+
 ### Security
 
 - The Pi harness install resolves `minimatch` 11.0.10 instead of 11.0.3.
