@@ -6507,6 +6507,17 @@ paths:
           description: Managed agent id or display name; only that agent's sessions
           title: Agent
         description: Managed agent id or display name; only that agent's sessions
+      - name: agent_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          description: Managed agent UUID; takes precedence over agent
+          title: Agent Id
+        description: Managed agent UUID; takes precedence over agent
       - name: agent_kind
         in: query
         required: false

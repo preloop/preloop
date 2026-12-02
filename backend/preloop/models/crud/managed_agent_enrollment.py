@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
-from sqlalchemy import String, cast, func
+from sqlalchemy import String, cast, func, literal_column
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -87,19 +87,27 @@ class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
             return set()
         usage = models.ApiUsage
         key = models.ApiKey
-        success = (
+        agent_binding = key.context_data.op("->>")(literal_column("'managed_agent_id'"))
+        successful_request = (
             db.query(usage.id)
-            .join(key, key.id == usage.api_key_id)
             .filter(
+                usage.api_key_id == key.id,
                 usage.account_id == account_id,
-                key.account_id == account_id,
-                key.context_data.op("->>")("managed_agent_id")
-                == cast(self.model.managed_agent_id, String),
                 usage.action_type == "model_gateway",
                 usage.status_code >= 200,
                 usage.status_code < 300,
                 usage.timestamp
                 >= func.coalesce(self.model.last_applied_at, self.model.created_at),
+            )
+            .correlate(key, self.model)
+            .exists()
+        )
+        success = (
+            db.query(key.id)
+            .filter(
+                key.account_id == account_id,
+                agent_binding == cast(self.model.managed_agent_id, String),
+                successful_request,
             )
             .correlate(self.model)
             .exists()
@@ -194,13 +202,27 @@ class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
         if not normalized_ids:
             return {}
 
-        rows = (
-            db.query(self.model)
+        # Pick row IDs before loading encrypted payloads. One row per
+        # agent/type suffices to find the newest record of any type as well.
+        latest_ids = (
+            db.query(self.model.id)
             .filter(
                 self.model.account_id == account_id,
                 self.model.managed_agent_id.in_(normalized_ids),
             )
-            .order_by(self.model.created_at.desc())
+            .distinct(self.model.managed_agent_id, self.model.enrollment_type)
+            .order_by(
+                self.model.managed_agent_id,
+                self.model.enrollment_type,
+                self.model.created_at.desc(),
+                self.model.id.desc(),
+            )
+            .subquery()
+        )
+        rows = (
+            db.query(self.model)
+            .join(latest_ids, latest_ids.c.id == self.model.id)
+            .order_by(self.model.created_at.desc(), self.model.id.desc())
             .all()
         )
 

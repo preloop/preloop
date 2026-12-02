@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+import threading
+import time
 import secrets
 import anyio.from_thread
 from datetime import UTC, datetime, timedelta
@@ -47,6 +49,7 @@ from preloop.models.crud import (
     crud_account,
     crud_ai_model,
     crud_api_key,
+    crud_api_usage,
     crud_attention_dismissal,
     crud_audit_log,
     crud_approval_workflow,
@@ -3919,6 +3922,9 @@ async def list_account_runtime_sessions(
         max_length=255,
         description="Managed agent id or display name; only that agent's sessions",
     ),
+    agent_id: Optional[UUID] = Query(
+        None, description="Managed agent UUID; takes precedence over agent"
+    ),
     agent_kind: Optional[str] = Query(
         None,
         min_length=1,
@@ -3982,7 +3988,7 @@ async def list_account_runtime_sessions(
             offset=offset,
             sort=sort,
             background_tasks=background_tasks,
-            agent=agent,
+            agent=str(agent_id) if agent_id is not None else agent,
             agent_kind=agent_kind,
             alias=alias,
             parent_session_id=str(parent_session_id) if parent_session_id else None,
@@ -5206,6 +5212,29 @@ def confirm_account_deletion(
     )
 
 
+_DASHBOARD_USAGE_TTL = 30.0
+_dashboard_usage_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_dashboard_usage_lock = threading.Lock()
+
+
+def _dashboard_usage(db: Session, account_id: str) -> dict[str, Any]:
+    """Reuse the trailing-day reporting totals within a short freshness window."""
+    started = time.monotonic()
+    with _dashboard_usage_lock:
+        cached = _dashboard_usage_cache.get(account_id)
+        if cached is not None and cached[0] > started:
+            return cached[1]
+
+    stats = crud_api_usage.get_dashboard_usage_stats(
+        db, account_id=account_id, since=datetime.now(UTC) - timedelta(days=1)
+    )
+    with _dashboard_usage_lock:
+        if len(_dashboard_usage_cache) >= 512:
+            _dashboard_usage_cache.pop(next(iter(_dashboard_usage_cache)))
+        _dashboard_usage_cache[account_id] = (started + _DASHBOARD_USAGE_TTL, stats)
+    return stats
+
+
 @router.get(
     "/account/telemetry/dashboard",
     response_model=DashboardTelemetryResponse,
@@ -5213,23 +5242,15 @@ def confirm_account_deletion(
 async def get_dashboard_telemetry(
     account: Annotated[Account, Depends(get_account_for_user)],
     db: Session = Depends(get_db_session),
-):
+) -> DashboardTelemetryResponse:
     """Aggregate high-level metrics for the new global dashboard."""
-    from datetime import datetime, timedelta
-    from preloop.models.crud.runtime_session import crud_runtime_session
-    from preloop.models.crud.api_usage import crud_api_usage
-
-    now = datetime.now(UTC)
-    day_ago = now - timedelta(days=1)
 
     def _query() -> DashboardTelemetryResponse:
         active_sessions = crud_runtime_session.count_active_sessions(
             db, account_id=str(account.id)
         )
 
-        usage_stats = crud_api_usage.get_dashboard_usage_stats(
-            db, account_id=str(account.id), since=day_ago
-        )
+        usage_stats = _dashboard_usage(db, str(account.id))
 
         cost = usage_stats.get("estimated_cost", 0.0)
         total_calls = usage_stats.get("total_calls", 0)

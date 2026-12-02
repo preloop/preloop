@@ -815,6 +815,8 @@ async def request_agent_permission(
         if matched_require is not None and flow_execution_id is not None:
             # A run resumed after approval spends that approval once, for
             # exactly the command that was approved.
+            if db.in_transaction():
+                await db.commit()
             granted = await run_db_off_loop(
                 lambda: native_flow_park.consume_grant(
                     execution_id=flow_execution_id,
@@ -896,6 +898,8 @@ async def request_agent_permission(
                 matched_require is not None or not (approvals_off or flow_policy_label)
             ):
                 workflow_id = workflow.id
+                if db.in_transaction():
+                    await db.commit()
                 delivery_warning = await run_db_off_loop(
                     lambda: native_delivery_warning(
                         account_id, workflow_id, managed_agent_id
@@ -905,6 +909,8 @@ async def request_agent_permission(
                     approval_tool_args[NATIVE_DELIVERY_WARNING] = delivery_warning
             if flow_execution_id is not None:
                 workflow_for_window = workflow
+                if db.in_transaction():
+                    await db.commit()
                 window = await run_db_off_loop(
                     lambda: native_flow_park.resolve_window(
                         flow_execution_id, workflow_for_window

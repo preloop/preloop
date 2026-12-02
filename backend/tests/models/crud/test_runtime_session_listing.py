@@ -163,6 +163,30 @@ def test_listing_preserves_legacy_attribution_and_pagination(
     assert page["items"][0]["id"] == empty["id"]
 
 
+def test_principal_ranking_preserves_legacy_requests_and_ties(
+    db_session: Session, session_listing_data: dict[str, Any]
+) -> None:
+    """Scoped ranking keeps the unscoped ordering when the matches coincide."""
+    data = session_listing_data
+    for name in ("direct", "legacy", "empty"):
+        session = data["sessions"][name]
+        session.runtime_principal_type = "codex"
+        session.runtime_principal_id = f"example:{name}"
+    db_session.flush()
+    filters = {
+        "account_id": str(data["account"].id),
+        "start_date": data["now"] - timedelta(days=1),
+        "end_date": data["now"],
+        "offset": 1,
+        "limit": 1,
+    }
+    original = crud_runtime_session.list_account_sessions(db_session, **filters)
+    scoped = crud_runtime_session.list_account_sessions(
+        db_session, principals=[("codex", "example")], **filters
+    )
+    assert scoped == original
+
+
 def test_listing_does_not_aggregate_usage_owned_by_another_account(
     db_session: Session, session_listing_data: dict[str, Any]
 ) -> None:

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import Boolean, ForeignKey, String
+from sqlalchemy import Boolean, ForeignKey, Index, String, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -22,6 +22,16 @@ class ManagedAgentEnrollment(Base):
     """Persist discovered and managed config state for one agent enrollment."""
 
     __tablename__ = "managed_agent_enrollment"
+    __table_args__ = (
+        Index(
+            "ix_managed_agent_enrollment_latest",
+            "account_id",
+            "managed_agent_id",
+            "enrollment_type",
+            text("created_at DESC"),
+            text("id DESC"),
+        ),
+    )
 
     account_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
