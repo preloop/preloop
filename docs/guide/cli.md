@@ -173,9 +173,9 @@ that agent without model routing. For scripts, `--allow-model-fallback`
 accepts this choice. Agents with usable logins retain model routing.
 The receipt includes the backup and undo command.
 
-For MCP without the CLI, open **Tools → Connect an agent**, choose the product,
-and create a tool-scoped key. Run the command shown. The CLI adds discovery,
-backups, offboarding and the full setup path.
+For MCP without the Preloop CLI, open **Tools → Connect an agent**, choose the
+product, and follow the sign-in instructions. For unattended clients, use a
+tool-scoped API key. See [Connect your MCP client](getting-started/connect-mcp-client.md).
 
 | Script option | Effect |
 | --- | --- |

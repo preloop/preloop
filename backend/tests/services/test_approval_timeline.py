@@ -322,6 +322,23 @@ class TestNotificationEvents:
         # The event must be committed: nothing else commits this session.
         assert db.commit.called
 
+    async def test_audit_notification_result_with_zero_delivery_is_skipped(
+        self,
+    ) -> None:
+        """A successful no-op must not count as a delivered email."""
+        service, db = make_service()
+        await service._audit_notification_result(
+            approval_request=make_request(),
+            channel="email",
+            channel_result={"success": True, "sent": 0, "skipped": 1},
+            recipient_user_ids=[],
+            correlation_id=None,
+        )
+        events = _events_added_to(db)
+        assert [event.detail for event in events] == [
+            "Notification via email (skipped)"
+        ]
+
     async def test_audit_notification_result_stores_emails_for_console(self):
         """Authenticated timeline keeps recipient emails; public path redacts."""
         service, db = make_service()

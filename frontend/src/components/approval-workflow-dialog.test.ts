@@ -161,6 +161,59 @@ describe('ApprovalWorkflowDialog', () => {
     await waitUntil(() => requests().length === 1);
   });
 
+  it('resolves a saved Slack workspace and channel on the first open', async () => {
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/chat/connections')) {
+        return Response.json({
+          connections: [
+            {
+              id: 'workspace',
+              provider: 'slack',
+              enabled: true,
+              name: 'Example workspace',
+            },
+          ],
+        });
+      }
+      if (url.includes('/slack-channels?')) {
+        expect(url).to.include('selected_channel=CSAVED');
+        return Response.json({
+          channels: [{ id: 'CSAVED', name: 'approvals' }],
+          next_cursor: '',
+        });
+      }
+      return Response.json({});
+    });
+    const el = await fixture<ApprovalWorkflowDialog>(
+      html`<approval-workflow-dialog
+        .open=${true}
+        .policy=${{
+          id: 'workflow',
+          name: 'Review',
+          approval_type: 'standard',
+          channel_configs: {
+            slack_bot: {
+              connection_id: 'workspace',
+              channel_id: 'CSAVED',
+              dms: false,
+            },
+          },
+        }}
+      ></approval-workflow-dialog>`
+    );
+    const selectedLabel = (label: string) =>
+      el
+        .shadowRoot!.querySelector(`sl-select[label="${label}"]`)
+        ?.shadowRoot?.querySelector<HTMLInputElement>('.select__display-input')
+        ?.value;
+    await waitUntil(
+      () =>
+        selectedLabel('Slack workspace') === 'Example workspace' &&
+        selectedLabel('Slack channel') === '#approvals'
+    );
+  });
+
   it('saves both Slack channel and DM destinations on a human workflow', async () => {
     fetchStub.callsFake(async () => new Response('{}', { status: 200 }));
     const el = await fixture<ApprovalWorkflowDialog>(

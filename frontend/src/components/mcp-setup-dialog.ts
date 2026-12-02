@@ -2,23 +2,30 @@ import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/details/details.js';
+import '@shoelace-style/shoelace/dist/components/select/select.js';
+import '@shoelace-style/shoelace/dist/components/option/option.js';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
 import { randomUuid } from '../utils/random-uuid';
 import { shellQuote } from '../utils/shell';
+import {
+  MCP_SETUP_CLIENTS,
+  MCP_SIGN_IN_ATTRIBUTION,
+  MCP_SIGN_IN_CREDENTIALS,
+  cursorMcpInstallUrl,
+  mcpSignInSetup,
+  type ClaudeMcpScope,
+  type McpSetupClient,
+  type McpSetupClientId,
+} from '../utils/mcp-sign-in';
 
-const clients = [
-  'Claude Code',
-  'Codex CLI',
-  'Cursor',
-  'Gemini CLI',
-  'VS Code',
-] as const;
-type Client = (typeof clients)[number];
+type KeyClient = Exclude<McpSetupClient, 'Claude Desktop / Claude web'>;
 
 export function mcpSetupCommand(
-  client: Client,
+  client: KeyClient,
   key: string,
   origin: string
 ): string {
@@ -32,13 +39,10 @@ export function mcpSetupCommand(
     case 'Codex CLI':
       return `export PRELOOP_MCP_KEY=${shellQuote(key)} && codex mcp add preloop --url ${shellQuote(url)} --bearer-token-env-var PRELOOP_MCP_KEY`;
     case 'Cursor': {
-      const config = JSON.stringify({
+      const link = cursorMcpInstallUrl({
         url,
         headers: { Authorization: 'Bearer ' + key },
       });
-      const link =
-        'cursor://anysphere.cursor-deeplink/mcp/install?name=preloop&config=' +
-        encodeURIComponent(btoa(config));
       return `cursor --open-url ${shellQuote(link)}`;
     }
     case 'VS Code':
@@ -51,18 +55,57 @@ export class MCPSetupDialog extends LitElement {
   static styles = [
     consoleDialogStyles,
     css`
+      sl-dialog {
+        --width: 38rem;
+        font-size: var(--console-text-body, 0.875rem);
+      }
+      h3 {
+        font-size: var(--console-text-card-title, 0.9375rem);
+        margin: 0 0 var(--sl-spacing-small);
+      }
+      p {
+        margin: var(--sl-spacing-small) 0;
+      }
+      section {
+        padding-block: var(--sl-spacing-medium);
+        border-block-end: 1px solid var(--console-hairline);
+      }
+      .command {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--sl-spacing-x-small);
+        background: var(--console-page);
+        border-radius: var(--sl-border-radius-medium);
+        padding: var(--sl-spacing-small);
+        margin-block: var(--sl-spacing-small);
+      }
       pre {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
       }
-      label,
-      button {
-        margin-inline-end: 0.5rem;
+      .scope {
+        max-width: 18rem;
+        margin-block: var(--sl-spacing-medium);
+      }
+      .meta {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta, 0.8125rem);
+      }
+      sl-details {
+        margin-top: var(--sl-spacing-medium);
+      }
+      sl-details::part(base) {
+        background: transparent;
+        border-color: var(--console-hairline);
       }
     `,
   ];
   @property({ type: Boolean }) open = false;
-  @state() private client: Client = 'Claude Code';
+  @state() private client: McpSetupClientId = 'claude-code';
+  @state() private scope: ClaudeMcpScope = 'project';
   @state() private key = '';
   @state() private pending = false;
   @state() private error = '';
@@ -84,7 +127,7 @@ export class MCPSetupDialog extends LitElement {
     const generation = this.generation;
     try {
       const result = await createApiKey(
-        `${this.client} MCP ${randomUuid().slice(0, 8)}`,
+        `${MCP_SETUP_CLIENTS[this.client]} MCP ${randomUuid().slice(0, 8)}`,
         null,
         'mcp_client'
       );
@@ -114,12 +157,27 @@ export class MCPSetupDialog extends LitElement {
     }
   }
 
+  private renderCommand(code: string, label: string, keyCommand = false) {
+    return html`<div class="command">
+      <pre ?data-command=${keyCommand}><code>${code}</code></pre>
+      <sl-copy-button .value=${code} copy-label=${label}></sl-copy-button>
+    </div>`;
+  }
+
   render() {
+    const origin = window.location.origin;
+    const client = MCP_SETUP_CLIENTS[this.client];
+    const signIn = mcpSignInSetup(client, origin, this.scope);
+    const connector = client === 'Claude Desktop / Claude web';
     const agentName =
-      this.client === 'VS Code' ? 'VSCode / Copilot' : this.client;
+      client === 'VS Code'
+        ? 'VSCode / Copilot'
+        : connector
+          ? 'Claude Desktop'
+          : client;
     const command =
-      this.open && this.key
-        ? mcpSetupCommand(this.client, this.key, window.location.origin)
+      this.open && this.key && !connector
+        ? mcpSetupCommand(client, this.key, origin)
         : '';
     return html`<sl-dialog
       label="Connect an agent"
@@ -129,52 +187,93 @@ export class MCPSetupDialog extends LitElement {
           this.dispatchEvent(new CustomEvent('close'));
       }}
     >
-      <label
-        >Agent
-        <select
-          .value=${this.client}
-          ?disabled=${this.pending}
-          @change=${(e: Event) => {
-            this.client = (e.target as HTMLSelectElement).value as Client;
-            this.key = '';
-            this.error = '';
-          }}
-        >
-          ${clients.map((name) => html`<option>${name}</option>`)}
-        </select></label
+      <sl-select
+        label="Agent"
+        .value=${this.client}
+        ?disabled=${this.pending}
+        @sl-change=${(e: Event) => {
+          this.client = (e.target as HTMLSelectElement)
+            .value as McpSetupClientId;
+          this.key = '';
+          this.error = '';
+        }}
       >
-      <h3>Full onboarding</h3>
-      <p>
-        Install the CLI and sign in to set up tools, model budgets and supported
-        console control for this agent.
-      </p>
-      <pre>${cliInstallCommand(window.location.origin, agentName)}</pre>
-      <p>
-        Already installed?
-        <code>preloop agents onboard ${shellQuote(agentName)}</code>
-      </p>
-      <h3>MCP tools only, without the CLI</h3>
-      <p>
-        Connect this agent to the MCP servers and tool rules in your console.
-      </p>
-      ${
-        command
-          ? html`<p>Run this command on your machine.</p>
-              <pre data-command>${command}</pre>
-              <sl-copy-button
-                .value=${command}
-                copy-label="Copy setup command"
-              ></sl-copy-button>
-              ${this.client === 'Codex CLI' ? html`<p>Keep PRELOOP_MCP_KEY in the environment where you launch Codex.</p>` : nothing}`
-          : html`<button
-              data-create-key
-              ?disabled=${this.pending}
-              @click=${this.createKey}
-            >
-              Create tool-scoped key
-            </button>`
-      }
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+        ${Object.entries(MCP_SETUP_CLIENTS).map(
+          ([id, name]) => html`<sl-option value=${id}>${name}</sl-option>`
+        )}
+      </sl-select>
+      <section>
+        <h3>MCP tools only, without the Preloop CLI</h3>
+        <p>
+          Sign in to Preloop from your client. Keep your existing model login.
+        </p>
+        ${
+          client === 'Claude Code'
+            ? html`<sl-select
+                class="scope"
+                size="small"
+                label="Claude Code scope"
+                .value=${this.scope}
+                @sl-change=${(event: Event) => {
+                  this.scope = (event.target as HTMLSelectElement)
+                    .value as ClaudeMcpScope;
+                }}
+              >
+                <sl-option value="project"
+                  >Project · shared in .mcp.json</sl-option
+                >
+                <sl-option value="user">User · all projects</sl-option>
+              </sl-select>`
+            : nothing
+        }
+        ${this.renderCommand(signIn.code, connector ? 'Copy server URL' : 'Copy sign-in command')}
+        <p>${signIn.instructions}</p>
+        <div class="meta">
+          <p>${MCP_SIGN_IN_ATTRIBUTION}</p>
+          <p>${MCP_SIGN_IN_CREDENTIALS}</p>
+        </div>
+        ${
+          connector
+            ? nothing
+            : html`<sl-details
+                summary="Use a tool-scoped key for headless setup"
+              >
+                <p>
+                  Calls are attributed to the API key and its Preloop owner.
+                </p>
+                ${
+                  command
+                    ? html`${this.renderCommand(command, 'Copy key-based setup command', true)}
+                      ${
+                        client === 'Codex CLI'
+                          ? html`<p>
+                              Keep PRELOOP_MCP_KEY in the environment where you
+                              launch Codex.
+                            </p>`
+                          : nothing
+                      }`
+                    : html`<sl-button
+                        data-create-key
+                        size="small"
+                        ?loading=${this.pending}
+                        ?disabled=${this.pending}
+                        @click=${this.createKey}
+                        >Create tool-scoped key</sl-button
+                      >`
+                }
+                ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+              </sl-details>`
+        }
+      </section>
+      <sl-details summary="Full onboarding with the Preloop CLI">
+        <p>
+          Set up tools, model budgets and supported console control for this
+          agent.
+        </p>
+        ${this.renderCommand(cliInstallCommand(origin, agentName), 'Copy install command')}
+        <p>Already installed?</p>
+        ${this.renderCommand(`preloop agents onboard ${shellQuote(agentName)}`, 'Copy onboarding command')}
+      </sl-details>
     </sl-dialog>`;
   }
 }

@@ -92,16 +92,18 @@ def attribution_from_user_context(user_context: Any) -> CallerAttribution:
     agent_id = _as_uuid(getattr(user_context, "managed_agent_id", None))
     # The runtime principal names whoever holds the token, and that is not
     # always an agent: a flow runtime token sets it to the flow's name with no
-    # managed agent behind it. Only an actual agent id licenses using it as the
-    # agent's name, otherwise a flow run would be filed as "Agent Nightly
-    # audit" next to "Flow run Nightly audit".
+    # managed agent behind it. An MCP OAuth label also identifies the caller.
+    # A flow principal is already shown through its execution attribution.
     name = (getattr(user_context, "runtime_principal_name", None) or "").strip()
+    named_caller = agent_id is not None or (
+        getattr(user_context, "runtime_principal_type", None) == "mcp_oauth"
+    )
     return CallerAttribution(
         managed_agent_id=agent_id,
         runtime_session_id=_as_uuid(getattr(user_context, "runtime_session_id", None)),
         api_key_id=_as_uuid(getattr(user_context, "api_key_id", None)),
         execution_id=str(execution_id) if execution_id else None,
-        managed_agent_name=name if (agent_id is not None and name) else None,
+        managed_agent_name=name if named_caller and name else None,
     )
 
 

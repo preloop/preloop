@@ -298,6 +298,7 @@ class CatalogServerRead(BaseModel):
     suggested_prefix: Optional[str] = None
     prefix_note: Optional[str] = None
     auth_note: Optional[str] = None
+    bearer_auth_note: Optional[str] = None
     docs_url: str
     starter_rules: List[CatalogStarterRuleRead]
     hints: Optional[List[CatalogHintRead]] = Field(
@@ -337,6 +338,7 @@ def _catalog_read(entry: CatalogServer) -> CatalogServerRead:
                 "suggested_prefix",
                 "prefix_note",
                 "auth_note",
+                "bearer_auth_note",
                 "docs_url",
             }
         ),

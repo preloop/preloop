@@ -4916,6 +4916,9 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             runtime_principal_type = "managed_agent"
             runtime_principal_id = str(user.principal_id)
             runtime_principal_name = user.username
+        elif oauth_caller := getattr(auth_user.access_token, "oauth_caller_name", None):
+            runtime_principal_type = "mcp_oauth"
+            runtime_principal_name = oauth_caller
 
         user_context = UserContext(
             requester_session_digest=getattr(

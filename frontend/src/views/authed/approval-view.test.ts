@@ -1914,6 +1914,32 @@ describe('ApprovalView', () => {
     ).to.equal(2);
   });
 
+  it('distinguishes undelivered email and push in workflow history', async () => {
+    fetchStub = createFetchStub({
+      request: {
+        ...pendingRequest(),
+        managed_agent_name: 'Claude Code, signed in as Example member',
+      },
+      history: ['email', 'mobile_push'].map((channel) => ({
+        event_type: 'notification_sent',
+        detail: `Notification via ${channel} to 1 recipient (no_devices)`,
+        timestamp: '2026-06-01T10:00:00Z',
+      })),
+    });
+    const element = await fixture<ApprovalView>(
+      html`<approval-view .requestId=${'req-1'}></approval-view>`
+    );
+    await waitUntil(() => !(element as any).loading);
+    const timeline = element.shadowRoot!.querySelector('.timeline')!;
+    expect(timeline.textContent).to.contain('Email notification not delivered');
+    expect(timeline.textContent).to.contain(
+      'Mobile push notification not delivered (no registered devices)'
+    );
+    expect(element.shadowRoot!.textContent).to.contain(
+      'Claude Code, signed in as Example member'
+    );
+  });
+
   it('hides the flow grant checkbox on the signed-out token page', async () => {
     window.history.replaceState(
       {},

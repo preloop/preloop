@@ -49,6 +49,8 @@ const STRIPE = {
   auth_type: 'oauth',
   suggested_prefix: null,
   prefix_note: 'Stripe tool names already start with stripe_.',
+  bearer_auth_note:
+    'Use a Stripe agent API key. Stripe MCP stops accepting legacy keys on January 11, 2027.',
   docs_url: 'https://docs.stripe.com/mcp',
   starter_rules: [
     {
@@ -180,6 +182,8 @@ describe('MCPServerForm catalog', () => {
     const advanced = root.querySelector('sl-details.advanced') as any;
     expect(advanced.open).to.be.false;
     expect(advanced.querySelector('sl-input[name="url"]')).to.exist;
+    expect(advanced.textContent).to.contain('Bearer token (agent API key)');
+    expect(advanced.textContent).to.contain('January 11, 2027');
     expect(
       root.querySelector('[data-testid="catalog-connect"]')!.textContent
     ).to.contain('sign in to Stripe');

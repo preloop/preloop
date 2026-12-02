@@ -3,6 +3,10 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import { ideSetupStyles } from '../styles/ide-setup-styles';
 import { trackGoal } from '../services/web-analytics';
+import {
+  MCP_SIGN_IN_ATTRIBUTION,
+  MCP_SIGN_IN_CREDENTIALS,
+} from '../utils/mcp-sign-in';
 
 export interface IdeConfig {
   ide: string;
@@ -13,6 +17,7 @@ export interface IdeConfig {
   prerequisites: string[];
   setup_instructions: string;
   code: string;
+  signIn?: { code: string; instructions: string };
 }
 
 @customElement('ide-setup-tabs')
@@ -168,6 +173,16 @@ export class IdeSetupTabs extends LitElement {
                       <h4 style="margin-top: 0; margin-bottom: 1.5rem;">
                         ${activeConfig.ide_name} Setup
                       </h4>
+                      ${
+                        activeConfig.signIn
+                          ? html`<h5>Sign in to Preloop</h5>
+                              <pre><code>${activeConfig.signIn.code}</code></pre>
+                              <p>${activeConfig.signIn.instructions}</p>
+                              <p>${MCP_SIGN_IN_ATTRIBUTION}</p>
+                              <p>${MCP_SIGN_IN_CREDENTIALS}</p>
+                              <h5>Use a tool-scoped key for headless setup</h5>`
+                          : ''
+                      }
                       ${
                         activeConfig.prerequisites.length > 0
                           ? html` <h5>Prerequisites</h5>

@@ -1,7 +1,9 @@
 import type { IdeConfig } from '../components/ide-setup-tabs';
+import { mcpSignInSetup } from './mcp-sign-in';
 
 export function getIdeConfigs(): IdeConfig[] {
-  const mcpUrl = `${window.location.origin}/mcp`;
+  const origin = window.location.origin;
+  const mcpUrl = `${origin}/mcp/v1`;
   const envVarName = 'PRELOOP_API_KEY';
 
   return [
@@ -10,6 +12,7 @@ export function getIdeConfigs(): IdeConfig[] {
       ide_name: 'Claude Code',
       logo_path: '/images/logos/claude.svg',
       logo_width: '40',
+      signIn: mcpSignInSetup('Claude Code', origin),
       prerequisites: [
         'MCP-scoped Preloop API key (create in <a href="/console/settings/api-keys?purpose=mcp_client">Settings → API Keys</a>)',
       ],
@@ -22,6 +25,7 @@ claude mcp add --transport http preloop ${mcpUrl} --header "Authorization: Beare
     {
       ide: 'gemini-cli',
       ide_name: 'Gemini CLI',
+      signIn: mcpSignInSetup('Gemini CLI', origin),
       logo_path: '/images/logos/gemini-cli.png',
       logo_width: '40',
       prerequisites: [
@@ -36,6 +40,7 @@ gemini mcp add preloop ${mcpUrl} --header "Authorization: Bearer $${envVarName}"
     {
       ide: 'codex-cli',
       ide_name: 'Codex CLI',
+      signIn: mcpSignInSetup('Codex CLI', origin),
       logo_path: '/images/logos/openai.svg',
       logo_width: '40',
       prerequisites: [
