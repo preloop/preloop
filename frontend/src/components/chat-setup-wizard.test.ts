@@ -60,12 +60,33 @@ describe('Discovered chat setup', () => {
     );
     await waitUntil(() => !el.shadowRoot!.querySelector('form'));
   }
-  async function teams(el: ChatSetupWizard) {
+  async function service(el: ChatSetupWizard, provider: string) {
     const select = el.shadowRoot!.querySelector('sl-select')!;
-    select.value = 'teams';
+    select.value = provider;
     select.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
   }
+  it('requires a service before showing setup fields or accepting submission', async () => {
+    const el = await view();
+    const root = el.shadowRoot!;
+    const select = root.querySelector('sl-select')!;
+    expect(select.value).to.equal('');
+    expect(select.placeholder).to.equal('Choose a service');
+    expect(root.querySelector('sl-input')).to.equal(null);
+    const save = root.querySelector('sl-button[type=submit]')!;
+    expect(save.textContent?.trim()).to.equal('Save');
+    expect(save.disabled).to.equal(true);
+    root
+      .querySelector('form')!
+      .dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(stub.calledWith('/api/v1/chat/setup')).to.equal(false);
+
+    await service(el, 'mattermost');
+    expect(root.querySelector('sl-input')?.label).to.equal(
+      'Mattermost address'
+    );
+    expect(save.disabled).to.equal(false);
+  });
   it('offers an instance manifest before asking for Slack credentials', async () => {
     const el = await view();
     const select = el.shadowRoot!.querySelector('sl-select')!;
@@ -97,7 +118,7 @@ describe('Discovered chat setup', () => {
   });
   it('shows Teams own-app fields and editable manifest URLs', async () => {
     const el = await view();
-    await teams(el);
+    await service(el, 'teams');
     const labels = [
       ...el.shadowRoot!.querySelectorAll<SlInput>('sl-input'),
     ].map((input) => input.label);
@@ -118,7 +139,7 @@ describe('Discovered chat setup', () => {
   });
   it('submits Teams credentials once and shows callback and package download', async () => {
     const el = await view();
-    await teams(el);
+    await service(el, 'teams');
     await discover(el);
     const call = stub
       .getCalls()
@@ -143,7 +164,7 @@ describe('Discovered chat setup', () => {
   });
   it('downloads Teams package with authentication and no credentials in the URL', async () => {
     const el = await view();
-    await teams(el);
+    await service(el, 'teams');
     await discover(el);
     stub
       .withArgs('/api/v1/chat/setup/draft/teams-package')
@@ -168,7 +189,7 @@ describe('Discovered chat setup', () => {
   });
   it('reports a failed Teams download while keeping the setup draft', async () => {
     const el = await view();
-    await teams(el);
+    await service(el, 'teams');
     await discover(el);
     stub
       .withArgs('/api/v1/chat/setup/draft/teams-package')
@@ -200,6 +221,7 @@ describe('Discovered chat setup', () => {
   });
   it('selects a single named team and drops credentials after discovery', async () => {
     const el = await view();
+    await service(el, 'mattermost');
     await discover(el);
     expect(el.shadowRoot!.textContent).to.include('Engineering');
     expect(el.shadowRoot!.textContent).to.include('No slash command');
@@ -228,6 +250,7 @@ describe('Discovered chat setup', () => {
   it('requires explicit choice among multiple team names', async () => {
     workspaces.push({ id: 'team-two', name: 'Operations' });
     const el = await view();
+    await service(el, 'mattermost');
     await discover(el);
     expect(el.shadowRoot!.querySelector('sl-select')!.value).to.equal('');
     expect(el.shadowRoot!.textContent).to.include('Operations');
@@ -240,6 +263,7 @@ describe('Discovered chat setup', () => {
   it('recovers from no teams using the same draft without reentering credentials', async () => {
     workspaces = [];
     const el = await view();
+    await service(el, 'mattermost');
     await discover(el);
     const text = el.shadowRoot!.textContent!;
     expect(text).to.include('not a member of any team');

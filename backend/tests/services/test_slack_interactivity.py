@@ -14,7 +14,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from preloop.models import models
-from preloop.models.crud import crud_approval_request, crud_chat
+from preloop.models.crud import crud_approval_event, crud_approval_request, crud_chat
 from preloop.services.chat_providers import (
     ChatProviderConfig,
     ChatProviderError,
@@ -128,6 +128,8 @@ async def test_slack_button_to_console_audit(
     ) -> dict[str, Any]:
         assert config.workspace_id == workspace
         calls.append((method, payload))
+        if method == "conversations.open":
+            return {"ok": True, "channel": {"id": "DEXAMPLE"}}
         return {"ok": True, "channel": target, "ts": "1720000000.123456"}
 
     monkeypatch.setattr("preloop.services.slack_approvals.slack_post", slack)
@@ -159,17 +161,15 @@ async def test_slack_button_to_console_audit(
         "preloop.services.chat_worker.get_session_factory",
         lambda: sessionmaker(bind=f.engine),
     )
+    with_dm = decision == "approve" and required == 1
     destination = {
         "connection_id": str(f.connection.id),
         "channel_id": target,
-        "dms": False,
+        "dms": with_dm,
     }
-    assert (
-        enqueue_approval_notifications(
-            f.account.id, request.id, [f.user.id], destination=destination
-        )
-        == 1
-    )
+    assert enqueue_approval_notifications(
+        f.account.id, request.id, [f.user.id], destination=destination
+    ) == (2 if with_dm else 1)
     receipt = crud_chat.work.get_multi(
         f.db, account_id=str(f.account.id), event_id=f"approval:{request.id}:channel"
     )[0]
@@ -178,6 +178,24 @@ async def test_slack_button_to_console_audit(
     assert method == "chat.postMessage" and "count: 2" in str(message)
     assert "keep-private" not in str(message)
     assert "<!date^" in str(message) and "{ago}" in str(message)
+    if with_dm:
+        await process_one(f.db, real_app)
+        assert [method for method, _ in calls] == [
+            "conversations.open",
+            "chat.postMessage",
+        ]
+        assert calls[-1][1]["channel"] == "DEXAMPLE"
+        calls.clear()
+    deliveries = [
+        event.detail
+        for event in crud_approval_event.get_by_request(
+            f.db, approval_request_id=request.id
+        )
+        if event.event_type == "notification_sent"
+    ]
+    assert deliveries == ["Notification via Slack channel (sent)"] + (
+        ["Notification via Slack DM to member@example.com (sent)"] if with_dm else []
+    )
     button = next(
         b for b in message["blocks"][-1]["elements"] if b["action_id"] == decision
     )
@@ -294,6 +312,17 @@ async def test_slack_button_to_console_audit(
     method, update = calls.pop()
     assert method == "chat.update" and update["channel"] == target
     assert f.user.username in str(update["blocks"])
+    f.db.expire_all()
+    assert len(
+        [event for event in request.events if event.event_type == "notification_sent"]
+    ) == len(deliveries)
+    if required == 1:
+        assert update["blocks"][1]["text"]["text"] == (
+            f"{expected.capitalize()} · {f.user.username}"
+        )
+        timing = update["blocks"][2]["elements"][0]["text"]
+        assert "Expires" not in timing and "{ago}" not in timing
+        assert "<!date^" in timing
     if required == 2:
         assert "1 of 2 approved" in str(update["blocks"])
         request.expires_at = datetime.utcnow() - timedelta(seconds=1)

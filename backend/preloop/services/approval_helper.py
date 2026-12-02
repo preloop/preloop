@@ -10,6 +10,7 @@ import logging
 import os
 import uuid
 from contextvars import ContextVar
+from datetime import datetime, timedelta
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,11 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.schemas.approval_request import utc_isoformat
 from preloop.models.crud.approval_request import NoteApprovalLimitError
+from preloop.services.approval_outcome import (
+    ApprovalOutcome,
+    mcp_approval_outcomes,
+    read_approval_outcome,
+)
 from preloop.tools.builtin_defs import TOOL_NAME_ALIASES
 
 logger = logging.getLogger(__name__)
@@ -72,32 +78,6 @@ def consume_last_approval_meta() -> Optional[Dict[str, Any]]:
     meta = _last_approval_meta_var.get(None)
     _last_approval_meta_var.set(None)
     return meta
-
-
-async def _resolve_responder_display_name(db: Any, responded_by_id: Any) -> str:
-    """Map an approver user id to email/username; keep the raw id on failure.
-
-    Lookup is best-effort for audit trailers. Invalid ids, missing rows, and
-    database errors must not fail the approval poll.
-    """
-    raw = str(responded_by_id)
-    try:
-        import uuid as uuid_module
-
-        from preloop.models.models.user import User
-
-        responded_user = await db.get(User, uuid_module.UUID(str(responded_by_id)))
-        if responded_user is None:
-            return raw
-        return responded_user.email or responded_user.username or raw
-    except Exception:
-        logger.debug(
-            "Could not resolve approver %s to email; using raw id in "
-            "approval audit metadata",
-            responded_by_id,
-            exc_info=True,
-        )
-        return raw
 
 
 #: Builtin tools whose approval request is a *question to the human* rather
@@ -747,7 +727,6 @@ async def require_approval(
 
             # Create approval request
             from preloop.services.approval_service import ApprovalService
-            from preloop.models.schemas.approval_request import ApprovalRequestUpdate
 
             base_url = os.getenv("PRELOOP_URL", "http://localhost:8000")
             approval_service = ApprovalService(db, base_url)
@@ -1092,6 +1071,20 @@ async def require_approval(
                         current_request = await get_approval_request_async(
                             poll_db, request_id=approval_request_id
                         )
+                        if (
+                            current_request is not None
+                            and current_request.status == "pending"
+                            and elapsed >= timeout_seconds
+                            and (not has_escalation or escalation_triggered)
+                        ):
+                            update_service = ApprovalService(poll_db, base_url)
+                            # The row lock makes a decision racing the deadline
+                            # win if it was committed first.
+                            current_request = await update_service.expire_request(
+                                approval_request_id,
+                                reason="approval_window",
+                                detail="Expired: no response within the approval window",
+                            )
                         # Extract needed fields before session closes to avoid DetachedInstanceError
                         current_status = (
                             current_request.status if current_request else None
@@ -1123,38 +1116,22 @@ async def require_approval(
                         current_resolved_at = (
                             current_request.resolved_at if current_request else None
                         )
-                        current_responses = (
-                            list(current_request.responses or [])
-                            if current_request
-                            else []
-                        )
-                        current_responded_by = None
-                        if current_status in [
+                        outcome = None
+                        if current_status in (
                             "approved",
                             "declined",
                             "cancelled",
                             "expired",
-                        ]:
-                            responded_by_id = next(
-                                (
-                                    vote.get("user_id")
-                                    for vote in reversed(current_responses)
-                                    if isinstance(vote, dict) and vote.get("user_id")
-                                ),
-                                None,
-                            )
-                            if responded_by_id:
-                                # Resolve to a human-meaningful identity (the
-                                # async-approval path does the same): the
-                                # trailer's answered_by lands verbatim in
-                                # audit evidence such as waiver registers,
-                                # where a raw user-id UUID helps nobody. Fall
-                                # back to the raw id when resolution fails.
-                                current_responded_by = (
-                                    await _resolve_responder_display_name(
-                                        poll_db, responded_by_id
+                        ):
+                            outcome = await poll_db.run_sync(
+                                lambda session, request=current_request: (
+                                    read_approval_outcome(
+                                        session,
+                                        request,
+                                        workflow=comment_workflow,
                                     )
                                 )
+                            )
 
                     logger.info(
                         f"[Polling] Checked approval status: {current_status if current_status else 'NOT_FOUND'} "
@@ -1179,11 +1156,19 @@ async def require_approval(
                         )
                         final_status = current_status
                         final_comment = current_comment
+                        outcomes = mcp_approval_outcomes.get()
+                        if (
+                            isinstance(outcome, ApprovalOutcome)
+                            and outcomes is not None
+                        ):
+                            outcomes.append(outcome)
                         _set_last_approval_meta(
                             approval_request_id,
                             current_status,
                             resolved_at=current_resolved_at,
-                            responded_by=current_responded_by,
+                            responded_by=outcome.decided_by
+                            if isinstance(outcome, ApprovalOutcome)
+                            else None,
                             answer=current_answer,
                         )
                         break
@@ -1205,14 +1190,12 @@ async def require_approval(
                         if parked_payload is not None:
                             return (False, parked_payload)
 
-                    # Check if initial timeout expired
+                    # An initial timeout either expires above or begins escalation.
                     if elapsed >= timeout_seconds and not escalation_triggered:
-                        # Check if we should escalate
                         if has_escalation:
                             # Use row-level locking to prevent duplicate escalation
                             # when multiple workers are polling the same request
                             async with get_async_db_session() as escalation_db:
-                                from datetime import datetime, timedelta
                                 from preloop.models.crud.approval_request import (
                                     get_approval_request_for_update_async,
                                 )
@@ -1309,64 +1292,6 @@ async def require_approval(
                             elapsed = 0
                             continue
 
-                        else:
-                            # No escalation configured - expire the request
-                            if ctx:
-                                try:
-                                    timeout_message = f"Approval request timed out after {timeout_seconds}s"
-                                    await ctx.report_progress(
-                                        progress=100, total=100, message=timeout_message
-                                    )
-                                    logger.info(
-                                        f"[Polling] Sent timeout notification: {timeout_message}"
-                                    )
-                                except Exception as e:
-                                    logger.error(
-                                        f"Failed to send timeout notification: {type(e).__name__}"
-                                    )
-
-                            async with get_async_db_session() as update_db:
-                                update_service = ApprovalService(update_db, base_url)
-                                await update_service.update_approval_request(
-                                    approval_request_id,
-                                    ApprovalRequestUpdate(status="expired"),
-                                )
-                            _set_last_approval_meta(approval_request_id, "expired")
-                            return (
-                                False,
-                                EXPIRED_APPROVAL_MESSAGE,
-                            )
-
-                    # Check if escalation timeout expired (after escalation was triggered)
-                    if elapsed >= timeout_seconds and escalation_triggered:
-                        # Final timeout after escalation
-                        total_timeout = timeout_seconds * 2
-                        if ctx:
-                            try:
-                                timeout_message = f"Approval request timed out after {total_timeout}s (including escalation period)"
-                                await ctx.report_progress(
-                                    progress=100, total=100, message=timeout_message
-                                )
-                                logger.info(
-                                    f"[Polling] Sent final timeout notification: {timeout_message}"
-                                )
-                            except Exception as e:
-                                logger.error(
-                                    f"Failed to send timeout notification: {type(e).__name__}"
-                                )
-
-                        async with get_async_db_session() as update_db:
-                            update_service = ApprovalService(update_db, base_url)
-                            await update_service.update_approval_request(
-                                approval_request_id,
-                                ApprovalRequestUpdate(status="expired"),
-                            )
-                        _set_last_approval_meta(approval_request_id, "expired")
-                        return (
-                            False,
-                            EXPIRED_APPROVAL_MESSAGE,
-                        )
-
                     # Send progress update every 10 seconds via Context
                     if ctx and int(elapsed) % 10 == 0 and elapsed > 0:
                         try:
@@ -1408,7 +1333,7 @@ async def require_approval(
                         elif final_status == "cancelled":
                             status_message = "Request cancelled"
                         else:
-                            status_message = f"Unexpected status: {final_status}"
+                            status_message = f"Approval {final_status}"
 
                         await ctx.report_progress(
                             progress=100, total=100, message=status_message

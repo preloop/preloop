@@ -308,7 +308,18 @@ def test_expire_by_hook_reports_a_decision_that_landed_first(
     key = crud_api_key.get_by_key(db_session, key=token)
     agent = _managed_agent_for_api_key(db_session, key)
     row = _pending_row(db_session, key.account_id, agent.id)
-    declined = MagicMock(id=row.id, status="declined", approver_comment="not on main")
+    from preloop.services.approval_outcome import ApprovalOutcome
+
+    declined = MagicMock(id=row.id, status="declined", approver_comment="Review again")
+    outcome = ApprovalOutcome(
+        request_id=str(row.id),
+        status="declined",
+        decided_by="Example Approver",
+        resolved_at="2026-10-21T20:01:00+00:00",
+        waited_seconds=30,
+        comment="Review again",
+        reason="Review again",
+    )
 
     @asynccontextmanager
     async def fake_db() -> AsyncIterator[Any]:
@@ -320,8 +331,8 @@ def test_expire_by_hook_reports_a_decision_that_landed_first(
             ApprovalService, "expire_request", AsyncMock(return_value=declined)
         ),
         patch(
-            "preloop.api.endpoints.agent_permission._approval_decided_by",
-            return_value="jane",
+            "preloop.api.endpoints.agent_permission._native_approval_details",
+            return_value=(outcome, "Example Approver"),
         ),
     ):
         response = client.post(
@@ -334,8 +345,9 @@ def test_expire_by_hook_reports_a_decision_that_landed_first(
     assert response.json() == {
         "approval_request_id": str(row.id),
         "status": "declined",
-        "approver_comment": "not on main",
-        "decided_by": "jane",
+        "approver_comment": "Review again",
+        "decided_by": "Example Approver",
+        "approval_outcome": outcome.model_dump(),
     }
 
 
@@ -383,8 +395,8 @@ def test_hook_expiry_applies_agent_comment_privacy(
             AsyncMock(return_value=row),
         ),
         patch(
-            "preloop.api.endpoints.agent_permission._approval_decided_by",
-            return_value="Jane Doe",
+            "preloop.api.endpoints.agent_permission._native_approval_details",
+            return_value=(None, None),
         ),
     ):
         response = client.post(

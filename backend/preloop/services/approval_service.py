@@ -61,6 +61,37 @@ class _NotificationAuditSubject:
     tool_name: str
 
 
+async def audit_chat_approval_delivery(
+    *,
+    request_id: uuid.UUID,
+    account_id: uuid.UUID,
+    tool_name: str,
+    channel: str,
+    recipient_id: uuid.UUID | None,
+) -> None:
+    """Record a confirmed chat post using the shared notification audit."""
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services.audit.outbox import record_admission_failure
+
+    try:
+        async with get_async_db_session() as db:
+            service = ApprovalService(db, "")
+            await service._audit_notification_result(
+                approval_request=_NotificationAuditSubject(
+                    id=request_id, account_id=account_id, tool_name=tool_name
+                ),
+                channel=channel,
+                channel_result={"success": True, "sent": 1},
+                recipient_user_ids=[recipient_id] if recipient_id is not None else None,
+                correlation_id=None,
+            )
+    except Exception as exc:
+        record_admission_failure("notification_admission")
+        logger.error(
+            "Could not audit %s approval delivery (%s)", channel, type(exc).__name__
+        )
+
+
 def _operator_present_at_machine(db, approval_request: ApprovalRequest) -> bool:
     """True only when the operator is at the local TTY.
 
@@ -1579,7 +1610,13 @@ class ApprovalService:
         approval_count = sum(1 for r in responses if r.get("decision") == "approved")
 
         # Record vote event
-        voter_display = str(user_id) if user_id else "anonymous"
+        from preloop.services.approval_outcome import approval_user_label
+
+        voter_display = await self.db.run_sync(
+            lambda db: approval_user_label(
+                db, str(approval_request.account_id), user_id, prefer_email=True
+            )
+        )
         await self._record_event(
             approval_request_id=request_id,
             account_id=approval_request.account_id,
@@ -1786,7 +1823,13 @@ class ApprovalService:
         decline_count = sum(1 for r in responses if r.get("decision") == "declined")
 
         # Record decline vote event
-        voter_display = str(user_id) if user_id else "anonymous"
+        from preloop.services.approval_outcome import approval_user_label
+
+        voter_display = await self.db.run_sync(
+            lambda db: approval_user_label(
+                db, str(approval_request.account_id), user_id, prefer_email=True
+            )
+        )
         await self._record_event(
             approval_request_id=request_id,
             account_id=approval_request.account_id,
@@ -3479,11 +3522,15 @@ class ApprovalService:
         try:
             recipients = await self._resolve_recipient_labels(recipient_user_ids)
             recipient_part = f" to {recipients}" if recipients else ""
+            channel_label = {
+                "slack-channel": "Slack channel",
+                "slack-dm": "Slack DM",
+            }.get(channel, channel)
             await self._record_event(
                 approval_request_id=approval_request.id,
                 account_id=approval_request.account_id,
                 event_type="notification_sent",
-                detail=(f"Notification via {channel}{recipient_part} ({status})"),
+                detail=f"Notification via {channel_label}{recipient_part} ({status})",
             )
             await self.db.commit()
         except Exception as exc:  # pragma: no cover - defensive

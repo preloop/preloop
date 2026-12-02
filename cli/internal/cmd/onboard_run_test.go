@@ -1022,3 +1022,38 @@ func TestUnattendedOptInToModelFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestOnboardingReviewDistinguishesArchivedEnrollment(t *testing.T) {
+	for _, testCase := range []struct {
+		lifecycle string
+		want      string
+	}{
+		{"active", "Claude Code (already onboarded)"},
+		{"decommissioned", "Claude Code (set up again)"},
+	} {
+		t.Run(testCase.lifecycle, func(t *testing.T) {
+			fake := newFakeOnboardRun(t, threeAgents()[:1], testSelection("tools"), "", false)
+			agent := fake.run.candidates[0]
+			fake.run.managed = []managedAgentSummary{{
+				LifecycleState:    testCase.lifecycle,
+				SessionSourceID:   runtimePrincipalIDForAgent(agent),
+				SessionSourceType: managedAgentLookupSourceTypes(agent)[0],
+			}}
+			fake.run.showReview(fake.run.plan())
+			if !strings.Contains(fake.out.String(), testCase.want) {
+				t.Fatalf("want %q in review:\n%s", testCase.want, fake.out.String())
+			}
+		})
+	}
+}
+
+func TestAgentStatusCountsOnlyActiveDurableCredentials(t *testing.T) {
+	var out bytes.Buffer
+	printDurableCredentialStatus(&out, []managedAgentCredentialSummary{
+		{Status: "revoked"},
+		{Status: "active"},
+	})
+	if got, want := out.String(), "Active durable credentials: 1\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

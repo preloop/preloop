@@ -478,6 +478,10 @@ func (r *onboardRun) plan() onboardPlan {
 			continue
 		}
 		described := describeEnrollmentPlan(state)
+		if remote := findManagedAgentForDiscovered(r.managed, described.Agent); remote != nil {
+			described.Archived = managedAgentLifecycleRevivalAction(remote.LifecycleState) == "reenroll"
+			described.Reonboard = true
+		}
 
 		if described.Reonboard && candidate.ReonboardRecommended && len(candidate.DriftReasons) > 0 {
 			described.PlanLines = append(described.PlanLines, "outdated: "+strings.Join(candidate.DriftReasons, " "))
@@ -782,8 +786,16 @@ func (r *onboardRun) execute() error {
 			return errors.New("choose which agents to set up with --agents <id,id> or --all")
 		}
 		r.sel.excluded = make(map[string]bool)
+		var eligible []string
 		for _, agent := range r.candidates {
-			r.sel.excluded[onboardAgentID(agent)] = true
+			id := onboardAgentID(agent)
+			r.sel.excluded[id] = true
+			if r.eligibleForDefaultSetup(agent) {
+				eligible = append(eligible, id)
+			}
+		}
+		if len(eligible) == 1 {
+			delete(r.sel.excluded, eligible[0])
 		}
 		if err := reviewer.chooseAgents(); err != nil {
 			return err
@@ -1380,6 +1392,18 @@ func (p *plainReviewer) askYesNo(question string, current bool) (bool, error) {
 	return current, nil
 }
 
+// eligibleForDefaultSetup includes fresh and previously offboarded installations.
+func (r *onboardRun) eligibleForDefaultSetup(agent AgentConfig) bool {
+	if !agent.IsOnboarded {
+		return true
+	}
+	if remote := findManagedAgentForDiscovered(r.managed, agent); remote != nil {
+		return managedAgentLooksStale(*remote)
+	}
+	local, err := loadLocalEnrollmentState(agent)
+	return err == nil && local.OffboardArchived
+}
+
 // chooseAgents reads agent numbers, preserving the current selection on Enter.
 func (p *plainReviewer) chooseAgents() error {
 	r := p.run
@@ -1393,7 +1417,11 @@ func (p *plainReviewer) chooseAgents() error {
 			}
 			fmt.Fprintf(r.output, "  [%s] %d  %s\n", mark, index+1, resolveAgentDisplayName(r.namedAgent(agent))) //nolint:errcheck
 		}
-		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Agents to set up (numbers or none) [%s]: ", strings.Join(current, ",")))
+		defaultChoice := "none"
+		if len(current) > 0 {
+			defaultChoice = strings.Join(current, ",")
+		}
+		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Agents to set up (numbers or none) [%s]: ", defaultChoice))
 		if err != nil {
 			return fmt.Errorf("failed to read answer: %w", err)
 		}

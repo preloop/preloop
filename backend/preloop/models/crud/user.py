@@ -1,7 +1,7 @@
 """CRUD operations for models.User model."""
 
 import uuid
-from typing import Any, List, Optional, cast
+from typing import Any, Collection, List, Optional, cast
 
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Query, Session
@@ -267,6 +267,21 @@ class CRUDUser(CRUDBase[models.User]):
                 models.User.user_source == user_source,
             )
             .first()
+        )
+
+    def get_by_ids(
+        self, db: Session, *, account_id: str, user_ids: Collection[uuid.UUID]
+    ) -> list[models.User]:
+        """Fetch selected users from one account."""
+        if not user_ids:
+            return []
+        return (
+            db.query(models.User)
+            .filter(
+                models.User.account_id == account_id,
+                models.User.id.in_(user_ids),
+            )
+            .all()
         )
 
     def get_by_account(

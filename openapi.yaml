@@ -35003,9 +35003,14 @@ components:
           - type: string
           - type: 'null'
           title: Decided By
-          description: 'Who decided an approval this call waited on: a person''s username,
-            ''AI review'' or ''policy''. Null when no approval was involved or it
-            expired. Hooks show it in the terminal.'
+          description: Approval attribution shown by the hook. A person's display
+            label (full name, username, or email), 'AI review', or 'policy' for an
+            automatic policy approval. Null when the call had no approval record or
+            the request expired.
+        approval_outcome:
+          anyOf:
+          - $ref: '#/components/schemas/ApprovalOutcome'
+          - type: 'null'
         timed_out:
           type: boolean
           title: Timed Out
@@ -36416,6 +36421,10 @@ components:
           - type: 'null'
           title: Decided By
           description: Who decided, when a decision landed before the expiry
+        approval_outcome:
+          anyOf:
+          - $ref: '#/components/schemas/ApprovalOutcome'
+          - type: 'null'
       type: object
       required:
       - approval_request_id
@@ -36443,6 +36452,55 @@ components:
       - id
       title: ApprovalFlowExecutionSummary
       description: The flow run the gated call belonged to.
+    ApprovalOutcome:
+      properties:
+        required:
+          type: boolean
+          const: true
+          title: Required
+          default: true
+        request_id:
+          type: string
+          title: Request Id
+        status:
+          type: string
+          enum:
+          - approved
+          - declined
+          - expired
+          - cancelled
+          title: Status
+        decided_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Decided By
+        resolved_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resolved At
+        waited_seconds:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Waited Seconds
+        comment:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Comment
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+      type: object
+      required:
+      - request_id
+      - status
+      title: ApprovalOutcome
+      description: Terminal decision for a call that required approval.
     ApprovalPreference:
       properties:
         enabled:

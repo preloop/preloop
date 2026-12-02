@@ -22,8 +22,8 @@ from preloop.models.crud import (
     crud_account,
     crud_approval_request,
     crud_chat,
-    crud_user,
 )
+from preloop.services.approval_outcome import approval_user_label
 from preloop.services.cel_programs import compile_cel_program
 from preloop.services.chat_assistant import ChatBroker
 from preloop.services.chat_providers import (
@@ -188,16 +188,28 @@ def approval_message(
     final = [status.capitalize()]
     if status == "pending" and recipient_voted:
         final.append("Your response was recorded")
-    if required > 1:
+    if status == "pending" and required > 1:
         final.append(f"{progress} of {required} approved")
     if deciders:
         final.append(", ".join(deciders)[:500])
     timing = []
-    if frozen:
+    timestamp = request.expires_at if status == "pending" else request.resolved_at
+    if status == "expired" and timestamp is None:
+        timestamp = request.expires_at
+    if frozen and status == "pending":
         final.append("Deadline paused")
-    elif request.expires_at:
-        epoch = int(request.expires_at.replace(tzinfo=timezone.utc).timestamp())
-        fallback = f"{request.expires_at:%Y-%m-%d %H:%M UTC}"
+    elif timestamp:
+        utc = timestamp.replace(tzinfo=timestamp.tzinfo or timezone.utc).astimezone(
+            timezone.utc
+        )
+        epoch = int(utc.timestamp())
+        fallback = f"{utc:%Y-%m-%d %H:%M UTC}"
+        if status == "pending":
+            label = "Expires "
+            when = " ({ago})"
+        else:
+            label = ""
+            when = ""
         # Only server-generated timestamps use Slack markup.
         timing.append(
             {
@@ -205,7 +217,7 @@ def approval_message(
                 "elements": [
                     {
                         "type": "mrkdwn",
-                        "text": f"Expires <!date^{epoch}^{{date_short_pretty}} at {{time}} ({{ago}})|{fallback}>",
+                        "text": f"{label}<!date^{epoch}^{{date_short_pretty}} at {{time}}{when}|{fallback}>",
                     }
                 ],
             }
@@ -358,13 +370,21 @@ async def deliver_approval(
             )
     names = []
     for vote in (request.responses or [])[-10:]:
-        try:
-            actor_id = UUID(str(vote.get("user_id")))
-        except ValueError:
-            continue
-        actor = crud_user.get(db, id=actor_id, account_id=str(connection.account_id))
-        if actor:
-            names.append(f"{actor.username} ({vote.get('decision')})")
+        decision = vote.get("decision")
+        if request.status == "pending" or decision == request.status:
+            name = approval_user_label(
+                db, str(connection.account_id), vote.get("user_id")
+            )
+            names.append(
+                f"{name} ({decision})" if request.status == "pending" else name
+            )
+    names = list(dict.fromkeys(names))
+    if request.status in ("approved", "declined") and not names:
+        if request.decided_by_ai:
+            names.append("AI review")
+        elif request.auto_approved_reason:
+            names.append("policy")
+
     from preloop.models.crud import crud_account_halt
 
     frozen = bool(
@@ -387,6 +407,7 @@ async def deliver_approval(
     )
     digest = hashlib.sha256(json.dumps(message).encode()).hexdigest()
     ts = row.provider_message_id
+    first_delivery = not ts
     if digest != payload.get("digest"):
         if not payload.get("channel_id"):
             dm = await slack_post(
@@ -431,6 +452,9 @@ async def deliver_approval(
             if payload.get("personal_approval"):
                 payload["delivered_at"] = datetime.utcnow().isoformat() + "Z"
         payload["digest"] = digest
+    recipient_id = row.user_id
+    account_id = request.account_id
+    tool_name = request.tool_name
     crud_chat.transition(
         db,
         row,
@@ -442,6 +466,16 @@ async def deliver_approval(
         last_error=None,
         next_attempt_at=datetime.utcnow() + timedelta(seconds=10),
     )
+    if first_delivery and ts:
+        from preloop.services.approval_service import audit_chat_approval_delivery
+
+        await audit_chat_approval_delivery(
+            request_id=request_id,
+            account_id=account_id,
+            tool_name=tool_name,
+            channel="slack-dm" if recipient_id else "slack-channel",
+            recipient_id=recipient_id,
+        )
 
 
 def handle_interaction(

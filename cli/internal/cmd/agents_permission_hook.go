@@ -131,10 +131,23 @@ type permissionCheckResponse struct {
 	TimedOut bool `json:"timed_out,omitempty"`
 	// DecidedBy names who decided a held approval (username, "AI review" or
 	// "policy"); empty when no approval was involved.
-	DecidedBy string `json:"decided_by,omitempty"`
+	DecidedBy       string           `json:"decided_by,omitempty"`
+	ApprovalOutcome *approvalOutcome `json:"approval_outcome,omitempty"`
 	// Parked marks an unattended flow run paused on approval RequestID. It is
 	// always a deny: the command must not run until the run resumes.
 	Parked bool `json:"parked,omitempty"`
+}
+
+// approvalOutcome is the Preloop decision, separate from the native tool result.
+type approvalOutcome struct {
+	Required      bool   `json:"required"`
+	RequestID     string `json:"request_id"`
+	Status        string `json:"status"`
+	DecidedBy     string `json:"decided_by,omitempty"`
+	ResolvedAt    string `json:"resolved_at,omitempty"`
+	WaitedSeconds *int   `json:"waited_seconds,omitempty"`
+	Comment       string `json:"comment,omitempty"`
+	Reason        string `json:"reason,omitempty"`
 }
 
 // hookDecision is the normalized outcome the adapter maps into each agent's
@@ -150,7 +163,8 @@ type hookDecision struct {
 	// back to the model, empty on the (overwhelmingly common) turn with no
 	// pending note. See agents_permission_hook_notes.go for the per-harness
 	// field it lands in.
-	OperatorNote string
+	OperatorNote    string
+	ApprovalOutcome *approvalOutcome
 	// SystemMessage is shown to the terminal user (not the model): who
 	// decided a Preloop approval the call waited on.
 	SystemMessage string
@@ -255,12 +269,24 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 		if decision.Behavior == "allow" || decision.Behavior == hookBehaviorPass {
 			decision.UpdatedInput = callerLineageInput(eventRaw)
 		}
-		decision = applyOperatorNoteDelivery(
-			decision,
-			source,
-			hookEventNameForOperatorNotes(source, hookEvent, eventRaw),
-			eventRaw,
-		)
+		event := hookEventNameForOperatorNotes(source, hookEvent, eventRaw)
+		if decision.ApprovalOutcome != nil {
+			data, err := json.Marshal(decision.ApprovalOutcome)
+			if err != nil {
+				return err
+			}
+			block := "Preloop approval outcome:\n" + string(data)
+			switch {
+			case source == permissionSourceCodexCLI && event == "PermissionRequest" && decision.Behavior == "deny":
+				// Codex reads PermissionRequest's message only on a denial.
+				decision.Reason += "\n\n" + block
+			case source == permissionSourceClaudeCode, source == permissionSourceCodexCLI, source == permissionSourceCursor:
+				// Non-carrying events use the existing session spool. The
+				// next carrying PreToolUse hands the decision to the model.
+				decision.OperatorNote = strings.TrimSpace(decision.OperatorNote + "\n\n" + block)
+			}
+		}
+		decision = applyOperatorNoteDelivery(decision, source, event, eventRaw)
 		var writeErr error
 		if source == permissionSourceCodexCLI && hookEvent == "PreToolUse" {
 			writeErr = writeCodexPreToolUseDecision(cmd.OutOrStdout(), decision)
@@ -465,11 +491,12 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 		note = strings.TrimSpace(*resp.OperatorNote)
 	}
 	return hookDecision{
-		Behavior:      behavior,
-		Reason:        reason,
-		OperatorNote:  note,
-		SystemMessage: approvalDecidedMessage(behavior, resp),
-		Parked:        resp.Parked,
+		Behavior:        behavior,
+		Reason:          reason,
+		OperatorNote:    note,
+		SystemMessage:   approvalDecidedMessage(behavior, resp),
+		ApprovalOutcome: resp.ApprovalOutcome,
+		Parked:          resp.Parked,
 	}
 }
 
@@ -542,7 +569,7 @@ func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Durat
 			reason = firstNonEmptyString(strings.TrimSpace(expired.Comment), "Approved via Preloop.")
 		}
 		resp := permissionCheckResponse{Decision: behavior, Reason: strings.TrimSpace(expired.Comment), DecidedBy: expired.DecidedBy}
-		return hookDecision{Behavior: behavior, Reason: reason, SystemMessage: approvalDecidedMessage(behavior, resp)}
+		return hookDecision{Behavior: behavior, Reason: reason, SystemMessage: approvalDecidedMessage(behavior, resp), ApprovalOutcome: expired.ApprovalOutcome}
 	}
 	short := approvalID
 	if len(short) > 8 {
@@ -553,7 +580,8 @@ func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Durat
 		minutes = 1
 	}
 	return hookDecision{
-		Behavior: "deny",
+		Behavior:        "deny",
+		ApprovalOutcome: expired.ApprovalOutcome,
 		Reason: fmt.Sprintf(
 			"Preloop approval %s was not answered within %d min (open it at %s/console/approval/%s)",
 			short, minutes, base, approvalID,
@@ -563,9 +591,10 @@ func hookDeadlineDecision(baseURL, token, approvalID string, deadline time.Durat
 
 // approvalExpireResult is the approval as the expire call left it.
 type approvalExpireResult struct {
-	Status    string `json:"status"`
-	Comment   string `json:"approver_comment"`
-	DecidedBy string `json:"decided_by"`
+	Status          string           `json:"status"`
+	Comment         string           `json:"approver_comment"`
+	DecidedBy       string           `json:"decided_by"`
+	ApprovalOutcome *approvalOutcome `json:"approval_outcome,omitempty"`
 }
 
 // expireApprovalOnServer posts the expiry and returns the approval afterwards
@@ -1030,6 +1059,7 @@ func callPermissionCheck(
 		"request_id": &decoded.RequestID, "operator_note": &decoded.OperatorNote,
 		"decided_by": &decoded.DecidedBy, "parked": &decoded.Parked,
 		"native_hook_released": &decoded.NativeHookReleased,
+		"approval_outcome":     &decoded.ApprovalOutcome,
 	}
 	for name, destination := range destinations {
 		raw, present := fields[name]

@@ -704,3 +704,80 @@ func TestReceiptExpiredSpoolSweepIsBoundedAndBatched(t *testing.T) {
 		t.Errorf("remaining files = %d; want 2", remaining)
 	}
 }
+
+func TestApprovalOutcomeReachesNativeHookContext(t *testing.T) {
+	claude := loadOperatorNoteFixture(t, "claude-code.json")
+	codex := loadOperatorNoteFixture(t, "codex-cli.json")
+	for _, fixture := range []operatorNoteFixture{claude, codex} {
+		for _, testCase := range fixture.Cases {
+			t.Run(fixture.Harness+"/"+testCase.Name, func(t *testing.T) {
+				testenv.SetHome(t, t.TempDir())
+				status := "declined"
+				if testCase.Response["decision"] == "allow" {
+					status = "approved"
+				}
+				resp := map[string]interface{}{}
+				for key, value := range testCase.Response {
+					resp[key] = value
+				}
+				resp["approval_outcome"] = map[string]interface{}{
+					"required": true, "status": status, "request_id": "approval-example",
+					"decided_by": "Example Approver", "resolved_at": "2026-12-02T10:01:00+00:00",
+					"waited_seconds": 42, "comment": "Reviewed", "reason": "Reviewed",
+				}
+				out := runOperatorNoteHook(t, fixture.Source, testCase.HookEvent, testCase.Event, resp)
+				if fixture.Source == permissionSourceCodexCLI && testCase.HookEvent == "PermissionRequest" && status == "approved" {
+					if strings.Contains(out, "Preloop approval outcome") {
+						t.Fatalf("PermissionRequest allow has no model context field: %s", out)
+					}
+					preToolUse := map[string]interface{}{}
+					for key, value := range testCase.Event {
+						preToolUse[key] = value
+					}
+					preToolUse["hook_event_name"] = "PreToolUse"
+					out = runOperatorNoteHook(t, fixture.Source, "PreToolUse", preToolUse, map[string]interface{}{
+						"decision": "allow", "reason": "",
+					})
+				}
+				if !strings.Contains(out, "Preloop approval outcome") || !strings.Contains(out, `"waited_seconds\":42`) {
+					t.Fatalf("missing approval data: %s", out)
+				}
+			})
+		}
+	}
+}
+
+func TestReceiptDroppedBlocksSendsEachDroppedIDOnce(t *testing.T) {
+	home := testenv.SetTempHome(t)
+	type receipt struct {
+		IDs    []string `json:"note_ids"`
+		Reason string   `json:"undeliverable_reason"`
+	}
+	captured := make(chan receipt, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body receipt
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad fixture receipt", http.StatusBadRequest)
+			return
+		}
+		captured <- body
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	writeTestPermissionCredential(t, home, "agent-cursor", permissionHookCredential{
+		BaseURL: server.URL, Token: "agt_synthetic", Source: permissionSourceCursor,
+	})
+	kept := `<operator-note id="kept">Example</operator-note>`
+	dropped := `<operator-note id="dropped">Example</operator-note>`
+
+	receiptDroppedBlocks(permissionSourceCursor, "session-example", []string{dropped, kept, dropped}, kept)
+
+	select {
+	case got := <-captured:
+		if !reflect.DeepEqual(got.IDs, []string{"dropped"}) || got.Reason != "spool_dropped" {
+			t.Fatalf("unexpected receipt: %#v", got)
+		}
+	default:
+		t.Fatal("drop receipt was not sent")
+	}
+}
