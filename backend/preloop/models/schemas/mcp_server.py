@@ -251,7 +251,37 @@ class MCPServerCreate(MCPServerBase):
 class MCPServerUpdate(MCPServerBase):
     """Schema for updating an MCP server."""
 
-    pass
+    @model_validator(mode="after")
+    def introspection_requires_delegated_auth(self) -> "MCPServerUpdate":
+        """Check the pair only when the update names the authentication type.
+
+        An omitted ``auth_type`` keeps the stored one, so the field default
+        ("none") says nothing about the server. The endpoint checks the
+        merged values; see ``introspection_auth_error``.
+        """
+        if "auth_type" not in self.model_fields_set:
+            return self
+        error = introspection_auth_error(self.auth_type, self.auth_config)
+        if error:
+            raise ValueError(error)
+        return self
+
+
+def introspection_auth_error(auth_type: Any, auth_config: Any) -> Optional[str]:
+    """Explain why a stored server would carry introspection it cannot use.
+
+    Args:
+        auth_type: Authentication type the server will have.
+        auth_config: auth_config the server will have.
+
+    Returns:
+        The validation message, or None when the pair is consistent.
+    """
+    if not isinstance(auth_config, dict) or auth_config.get("introspection") is None:
+        return None
+    if auth_type in ("bearer", "oauth"):
+        return None
+    return "introspection requires bearer or oauth authentication"
 
 
 class MCPServerResponse(MCPServerBase):

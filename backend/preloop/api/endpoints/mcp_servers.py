@@ -46,6 +46,7 @@ from preloop.models.schemas.mcp_server import (
     MCPServerCreate,
     MCPServerResponse,
     MCPServerUpdate,
+    introspection_auth_error,
     merge_auth_config,
 )
 from preloop.models.schemas.mcp_tool import MCPToolResponse
@@ -868,6 +869,19 @@ async def update_mcp_server(
 
     # Update fields
     update_data = server_update.model_dump(exclude_unset=True)
+    # Omitted fields keep their stored values, so check the server as it will
+    # be: a token-only edit must not need auth_type, and an auth_type change
+    # must not strand stored introspection.
+    invalid = introspection_auth_error(
+        update_data.get("auth_type", server.auth_type),
+        merge_auth_config(update_data["auth_config"], server.auth_config)
+        if "auth_config" in update_data
+        else server.auth_config,
+    )
+    if invalid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=invalid
+        )
 
     try:
         old_snapshot = {
