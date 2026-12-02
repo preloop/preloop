@@ -22,6 +22,13 @@ COUNTS = EXTENSIONS + "/state-counts"
 HASH = "sha256:" + "a" * 64
 
 
+def _raw_counts(client: TestClient) -> dict[str, Any]:
+    """State counts without the per-tab split, which has its own test."""
+    body = client.get(COUNTS).json()
+    body.pop("verdicts", None)
+    return body
+
+
 def _decision_audits(db: Session, account_id: Any) -> list[dict[str, Any]]:
     """Audit rows written for extension decisions, oldest first."""
     rows = db.scalars(
@@ -126,7 +133,7 @@ def test_state_counts_follow_decisions(client: TestClient) -> None:
         ]
     )
     assert client.post(REPORTS, json=payload).status_code == 202, payload
-    assert client.get(COUNTS).json() == {
+    assert _raw_counts(client) == {
         "approved": 0,
         "unapproved": 0,
         "unknown": 3,
@@ -137,7 +144,7 @@ def test_state_counts_follow_decisions(client: TestClient) -> None:
         "/api/v1/agents/extension-approvals/claude_code/skill/writer",
         json={"approval_state": "unapproved"},
     )
-    assert client.get(COUNTS).json() == {
+    assert _raw_counts(client) == {
         "approved": 1,
         "unapproved": 1,
         "unknown": 1,
@@ -184,3 +191,26 @@ def test_routes_need_view_agents(
     client.app.dependency_overrides[get_current_active_user] = lambda: test_viewer_user
     assert client.get(DECISIONS).status_code == 403
     assert client.get(COUNTS).status_code == 403
+
+
+def test_state_counts_split_by_compliance_tab(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=Compliance tab badges count what each tab lists; fails_when=an
+    undecided or unapproved identity is counted under the wrong verdict;
+    no_claim=content pins (covered by the effective-state tests).
+    """
+    assert client.post(REPORTS, json=report()).status_code == 202
+    assert client.get(COUNTS).json()["verdicts"] == {
+        "needs_decision": 1,
+        "not_allowed": 0,
+        "approved": 0,
+    }
+    assert (
+        client.put(APPROVAL, json={"approval_state": "unapproved"}).status_code == 200
+    )
+    assert client.get(COUNTS).json()["verdicts"] == {
+        "needs_decision": 0,
+        "not_allowed": 1,
+        "approved": 0,
+    }

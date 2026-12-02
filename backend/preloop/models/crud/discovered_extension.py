@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import String, and_, func, or_, select, tuple_
+from sqlalchemy import String, and_, case, func, literal, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -257,7 +257,7 @@ class CRUDDiscoveredExtension:
         )
         return int(db.scalar(select(func.count()).select_from(identities)) or 0)
 
-    def count_by_decision(self, db: Session, *, account_id: UUID) -> dict[str, int]:
+    def count_by_decision(self, db: Session, *, account_id: UUID) -> dict[str, Any]:
         """Count distinct present identities by account decision.
 
         An identity with no decision row counts as ``unknown``.
@@ -267,7 +267,8 @@ class CRUDDiscoveredExtension:
             account_id: Account to count.
 
         Returns:
-            ``approved``, ``unapproved``, ``unknown`` and ``total`` counts.
+            ``approved``, ``unapproved``, ``unknown`` and ``total`` counts, and
+            ``verdicts``: identities per Compliance tab.
         """
         model, approval = models.DiscoveredExtension, models.ExtensionApproval
         identities = (
@@ -287,7 +288,38 @@ class CRUDDiscoveredExtension:
             select(identities.c.state, func.count()).group_by(identities.c.state)
         ).all():
             counts[str(state)] = int(count)
-        return {**counts, "total": sum(counts.values())}
+        return {
+            **counts,
+            "total": sum(counts.values()),
+            "verdicts": self._count_by_verdict(db, account_id=account_id),
+        }
+
+    def _count_by_verdict(self, db: Session, *, account_id: UUID) -> dict[str, int]:
+        """Count identities with any present device in each verdict.
+
+        Matches the Compliance tabs: needs a decision covers ``unknown``,
+        ``content_changed`` and ``content_unverified``.
+        """
+        model = models.DiscoveredExtension
+        state = effective_state_sql()
+        verdict = case(
+            (state == "approved", literal("approved")),
+            (state == "unapproved", literal("not_allowed")),
+            else_=literal("needs_decision"),
+        ).label("verdict")
+        rows = (
+            select(model.agent_kind, model.extension_kind, model.extension_id, verdict)
+            .outerjoin(models.ExtensionApproval, approval_join())
+            .where(model.account_id == account_id, model.present.is_(True))
+            .distinct()
+            .subquery()
+        )
+        counts = {"needs_decision": 0, "not_allowed": 0, "approved": 0}
+        for key, count in db.execute(
+            select(rows.c.verdict, func.count()).group_by(rows.c.verdict)
+        ).all():
+            counts[str(key)] = int(count)
+        return counts
 
     def list_for_device(
         self, db: Session, *, account_id: UUID, fingerprint: str, **filters: Any

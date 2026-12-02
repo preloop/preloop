@@ -92,6 +92,8 @@ const UNVERIFIED_ALLOWANCE = {
   'views/authed/settings/ai-models-view.ts': 2,
   'views/authed/settings/api-keys-view.ts': 1,
   'views/authed/settings/chat-connections-view.ts': 1,
+  // Item verdict chip: success / warning / danger only (compliance-view.test).
+  'views/authed/settings/compliance-view.ts': 1,
   'views/authed/settings/invitation-management-view.ts': 1,
   'views/authed/settings/user-detail-view.ts': 4,
   'views/authed/settings/user-management-view.ts': 1,

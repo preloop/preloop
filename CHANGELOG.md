@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Settings > Compliance: admins decide which agent types are approved, and
+  can set a minimum version and blocked versions (exact or `2.1.*`) per
+  type. Discovered agents are evaluated against that policy and shown with
+  the same words as extensions. Decisions are audited and kept in a history.
+  They are recorded and shown, not enforced. Accounts with no policy see no
+  change: every agent type stays "Needs a decision" until someone decides.
+
+### Changed
+
+- Settings > Compliance is reorganised around one row per extension or agent
+  type, with device and people counts, instead of one row per device listing
+  every extension. Three tabs, **Needs a decision**, **Not allowed, still in
+  use** and **Approved**, replace "Out of policy now". Extensions nobody has
+  decided on are now listed. The page adds search, filters, sorting, paging,
+  per-row drill-down to devices, bulk decisions, and CSV export of the
+  inventory and of the decision history.
+
 ## [1.1.0-rc.7] - 2026-12-02
 
 ### Security
