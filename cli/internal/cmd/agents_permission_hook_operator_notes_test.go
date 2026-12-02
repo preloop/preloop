@@ -746,3 +746,38 @@ func TestApprovalOutcomeReachesNativeHookContext(t *testing.T) {
 		}
 	}
 }
+
+func TestReceiptDroppedBlocksSendsEachDroppedIDOnce(t *testing.T) {
+	home := testenv.SetTempHome(t)
+	type receipt struct {
+		IDs    []string `json:"note_ids"`
+		Reason string   `json:"undeliverable_reason"`
+	}
+	captured := make(chan receipt, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body receipt
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad fixture receipt", http.StatusBadRequest)
+			return
+		}
+		captured <- body
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	writeTestPermissionCredential(t, home, "agent-cursor", permissionHookCredential{
+		BaseURL: server.URL, Token: "agt_synthetic", Source: permissionSourceCursor,
+	})
+	kept := `<operator-note id="kept">Example</operator-note>`
+	dropped := `<operator-note id="dropped">Example</operator-note>`
+
+	receiptDroppedBlocks(permissionSourceCursor, "session-example", []string{dropped, kept, dropped}, kept)
+
+	select {
+	case got := <-captured:
+		if !reflect.DeepEqual(got.IDs, []string{"dropped"}) || got.Reason != "spool_dropped" {
+			t.Fatalf("unexpected receipt: %#v", got)
+		}
+	default:
+		t.Fatal("drop receipt was not sent")
+	}
+}
