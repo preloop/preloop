@@ -144,6 +144,7 @@ from .discovery_observation import crud_discovery_observation
 from .discovered_extension import crud_discovered_extension
 from .extension_approval import crud_extension_approval
 from .extension_decision_event import crud_extension_decision_event
+from .agent_approval import crud_agent_approval
 from .extension_content import crud_extension_content
 from .embedding import CRUDEmbeddingModel, CRUDIssueEmbedding
 from .event import CRUDEvent, crud_event
@@ -613,6 +614,7 @@ __all__ = [
     "crud_discovered_extension",
     "crud_extension_approval",
     "crud_extension_decision_event",
+    "crud_agent_approval",
     "crud_extension_content",
     "CRUDToolOutputFilter",
     "crud_tool_output_filter",

@@ -29,7 +29,10 @@ func noteReceiptIDs(block string) []string {
 
 // Receipt errors never alter the tool decision or prevent a hook from exiting.
 func sendNoteReceipt(source, sessionID, block, reason string) {
-	ids := noteReceiptIDs(block)
+	sendNoteReceiptIDs(source, sessionID, noteReceiptIDs(block), reason)
+}
+
+func sendNoteReceiptIDs(source, sessionID string, ids []string, reason string) {
 	if len(ids) == 0 {
 		return
 	}
@@ -67,15 +70,12 @@ func receiptDroppedBlocks(source, sessionID string, before []string, after strin
 		delivered[id] = true
 	}
 	var dropped []string
-	for _, block := range before {
-		ids := noteReceiptIDs(block)
-		for _, id := range ids {
-			if !delivered[id] {
-				dropped = append(dropped, `<operator-note id="`+id+`">`)
-			}
+	for _, id := range noteReceiptIDs(strings.Join(before, "\n")) {
+		if !delivered[id] {
+			dropped = append(dropped, id)
 		}
 	}
-	sendNoteReceipt(source, sessionID, strings.Join(dropped, "\n"), "spool_dropped")
+	sendNoteReceiptIDs(source, sessionID, dropped, "spool_dropped")
 }
 
 func receiptSpoolDrops(source, sessionID string, entries []operatorNoteSpoolEntry) {

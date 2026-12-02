@@ -780,6 +780,14 @@ class TestPublicEventDetailRedaction:
         assert redacted == "Notification via email to 1 recipient (sent)"
         assert "@" not in redacted
 
+    def test_slack_dm_hides_the_recipient_label(self) -> None:
+        from preloop.models.schemas.approval_request import public_event_detail
+
+        redacted = public_event_detail(
+            "notification_sent", "Notification via Slack DM to approver (sent)"
+        )
+        assert redacted == "Notification via Slack DM to 1 recipient (sent)"
+
     def test_notification_sent_counts_truncated_lists(self):
         from preloop.models.schemas.approval_request import public_event_detail
 

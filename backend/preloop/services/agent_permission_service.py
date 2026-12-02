@@ -1073,6 +1073,13 @@ async def request_agent_permission(
             )
             if req is None:
                 return ("deny", "Approval request not found", request_id, False)
+            if req.status == "pending" and elapsed >= deadline:
+                service = ApprovalService(poll_db, base_url)
+                locked = await service.get_approval_request_for_update(req.id)
+                if locked is not None:
+                    req = locked
+                    if req.status == "pending":
+                        req = await service.expire_if_overdue(req) or req
             status = req.status
             comment = agent_visible_comment(req)
         if status == "approved":

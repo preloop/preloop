@@ -38,6 +38,7 @@ from mcp.types import (
 )
 
 from preloop.api.auth.key_scopes import mcp_scope_allowed
+from preloop.services.approval_outcome import ApprovalOutcome
 from preloop.services.audit.async_writer import outbox_enabled
 
 from preloop.services.dynamic_mcp_server import (
@@ -480,6 +481,33 @@ def _proxied_upstream_result(
         content=list(content) if typed else [TextContent(type="text", text=text)],
         structured_content=structured,
         is_error=is_error,
+    )
+
+
+def _with_approval_outcomes(
+    result: ToolResult, outcomes: list[ApprovalOutcome]
+) -> ToolResult:
+    """Attach approval records while retaining the original tool payload."""
+    if not outcomes:
+        return result
+    blocks = [
+        TextContent(
+            type="text", text="Preloop approval outcome:\n" + outcome.model_dump_json()
+        )
+        for outcome in outcomes
+    ]
+    decisions = [outcome.model_dump() for outcome in outcomes]
+    structured = result.structured_content
+    # Some clients give the model only structuredContent when it exists.
+    # Nest the original object so arbitrary upstream keys cannot collide.
+    if structured is not None:
+        structured = {"tool_result": structured, "approval_outcomes": decisions}
+    return result.model_copy(
+        update={
+            "content": [*result.content, *blocks],
+            "structured_content": structured,
+            "meta": {**(result.meta or {}), "preloop.dev/approval-outcomes": decisions},
+        }
     )
 
 
@@ -3279,6 +3307,10 @@ async def {internal_name}({params_str}):
         exec_status = "executed"
         exec_error: Optional[str] = None
         result: Any = None
+        from preloop.services.approval_outcome import mcp_approval_outcomes
+
+        outcomes: list[ApprovalOutcome] = []
+        approval_token = mcp_approval_outcomes.set(outcomes)
         try:
             result = await super().call_tool(
                 name,
@@ -3306,6 +3338,7 @@ async def {internal_name}({params_str}):
             exec_error = str(e)
             raise
         finally:
+            mcp_approval_outcomes.reset(approval_token)
             if translation_token is not None:
                 _is_proxy_translation_var.reset(translation_token)
             elapsed_ms = int((time.monotonic() - start_time) * 1000)
@@ -3491,7 +3524,7 @@ async def {internal_name}({params_str}):
             except Exception:
                 logger.debug("OTLP tool export failed", exc_info=True)
 
-        return result
+        return _with_approval_outcomes(result, outcomes)
 
     async def _enforce_sensitive_result_policy(
         self,

@@ -2433,6 +2433,18 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     "events": event_log,
                 }
 
+                from preloop.services.approval_outcome import (
+                    ApprovalOutcome,
+                    read_approval_outcome,
+                )
+
+                if approval_request.status != "pending":
+                    outcome = await db.run_sync(
+                        lambda session: read_approval_outcome(session, approval_request)
+                    )
+                    if isinstance(outcome, ApprovalOutcome):
+                        response["approval_outcome"] = outcome.model_dump()
+
                 if external_reference:
                     response["external_reference"] = external_reference
 

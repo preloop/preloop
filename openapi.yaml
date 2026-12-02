@@ -3462,6 +3462,112 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/agent-inventory:
+    get:
+      tags:
+      - Agent discovery
+      summary: Get Agent Inventory
+      description: Return every agent type seen or decided, evaluated against its
+        policy.
+      operationId: get_agent_inventory_api_v1_agents_agent_inventory_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentInventory'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/agent-decisions:
+    get:
+      tags:
+      - Agent discovery
+      summary: List Agent Decisions
+      description: Return recent agent-type decisions, newest first.
+      operationId: list_agent_decisions_api_v1_agents_agent_decisions_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 500
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDecisionList'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/agent-approvals/{agent_kind}:
+    put:
+      tags:
+      - Agent discovery
+      summary: Set Agent Approval
+      description: Replace the account decision for one agent type.
+      operationId: set_agent_approval_api_v1_agents_agent_approvals__agent_kind__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          title: Agent Kind
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentApprovalUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentApprovalSummary'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/extension-content/missing:
     post:
       tags:
@@ -28129,6 +28235,47 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/chat/connections/{connection_id}/test-approval:
+    post:
+      tags:
+      - Chat
+      summary: Send Test Approval
+      description: Queue a private delivery check addressed to the signed-in member.
+      operationId: send_test_approval_api_v1_chat_connections__connection_id__test_approval_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Send Test Approval Api V1 Chat Connections  Connection
+                  Id  Test Approval Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/chat/connections/{connection_id}/identity:
     delete:
       tags:
@@ -34050,6 +34197,85 @@ components:
       type: object
       title: AdminUserUpdate
       description: Schema for updating a user.
+    AgentApprovalSummary:
+      properties:
+        agent_kind:
+          type: string
+          title: Agent Kind
+        approval_state:
+          type: string
+          enum:
+          - approved
+          - unapproved
+          - unknown
+          title: Approval State
+        min_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Min Version
+        blocked_versions:
+          items:
+            type: string
+          type: array
+          title: Blocked Versions
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        decided_by_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Decided By User Id
+        decided_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Decided At
+      type: object
+      required:
+      - agent_kind
+      - approval_state
+      title: AgentApprovalSummary
+      description: The stored decision for one agent type.
+    AgentApprovalUpdate:
+      properties:
+        approval_state:
+          type: string
+          enum:
+          - approved
+          - unapproved
+          - unknown
+          title: Approval State
+        min_version:
+          anyOf:
+          - type: string
+            maxLength: 64
+            pattern: ^[vV]?\d+(?:\.\d+){0,3}$
+          - type: 'null'
+          title: Min Version
+        blocked_versions:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Blocked Versions
+        note:
+          anyOf:
+          - type: string
+            maxLength: 512
+          - type: 'null'
+          title: Note
+      additionalProperties: false
+      type: object
+      required:
+      - approval_state
+      title: AgentApprovalUpdate
+      description: Replace the decision for one agent type.
     AgentControlCommandResponse:
       properties:
         command_id:
@@ -34419,6 +34645,79 @@ components:
       - transcript
       title: AgentControlVoiceTranscriptRequest
       description: Mobile-friendly request for routing a spoken prompt transcript.
+    AgentDecisionEventOut:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        agent_kind:
+          type: string
+          title: Agent Kind
+        previous_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Previous State
+        new_state:
+          type: string
+          title: New State
+        min_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Min Version
+        blocked_versions:
+          items:
+            type: string
+          type: array
+          title: Blocked Versions
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        decided_by_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Decided By User Id
+        decided_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Decided By
+      type: object
+      required:
+      - id
+      - created_at
+      - agent_kind
+      - previous_state
+      - new_state
+      - min_version
+      - blocked_versions
+      - note
+      - decided_by_user_id
+      - decided_by
+      title: AgentDecisionEventOut
+      description: One agent-type decision change.
+    AgentDecisionList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/AgentDecisionEventOut'
+          type: array
+          title: Items
+      type: object
+      required:
+      - items
+      title: AgentDecisionList
+      description: Recent agent decisions, newest first.
     AgentDeploymentRequest:
       properties:
         idempotency_key:
@@ -34511,6 +34810,33 @@ components:
       title: AgentDeploymentSSH
       description: An explicit SSH destination and its independently verified host
         key.
+    AgentInventory:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/AgentTypeUse'
+          type: array
+          title: Items
+        counts:
+          additionalProperties:
+            type: integer
+          propertyNames:
+            enum:
+            - needs_decision
+            - approved
+            - not_allowed
+          type: object
+          title: Counts
+        versions_visible:
+          type: boolean
+          title: Versions Visible
+      type: object
+      required:
+      - items
+      - counts
+      - versions_visible
+      title: AgentInventory
+      description: Every agent type seen or decided on the account.
     AgentNameExtractionRequest:
       properties:
         identity_content:
@@ -34677,9 +35003,14 @@ components:
           - type: string
           - type: 'null'
           title: Decided By
-          description: 'Who decided an approval this call waited on: a person''s username,
-            ''AI review'' or ''policy''. Null when no approval was involved or it
-            expired. Hooks show it in the terminal.'
+          description: Approval attribution shown by the hook. A person's display
+            label (full name, username, or email), 'AI review', or 'policy' for an
+            automatic policy approval. Null when the call had no approval record or
+            the request expired.
+        approval_outcome:
+          anyOf:
+          - $ref: '#/components/schemas/ApprovalOutcome'
+          - type: 'null'
         timed_out:
           type: boolean
           title: Timed Out
@@ -34946,6 +35277,164 @@ components:
       - created
       title: AgentSessionStartResponse
       description: The runtime session the hook's harness session maps to.
+    AgentSighting:
+      properties:
+        device:
+          type: string
+          title: Device
+        version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Version
+        verdict:
+          type: string
+          enum:
+          - needs_decision
+          - approved
+          - not_allowed
+          title: Verdict
+        reason:
+          type: string
+          enum:
+          - undecided
+          - version_unknown
+          - approved
+          - not_allowed
+          - below_minimum
+          - blocked_version
+          title: Reason
+        source:
+          type: string
+          enum:
+          - discovery
+          - runner
+          title: Source
+        onboarded:
+          type: boolean
+          title: Onboarded
+        candidate_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Candidate Id
+        first_seen_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Seen At
+        last_seen_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Seen At
+      type: object
+      required:
+      - device
+      - version
+      - verdict
+      - reason
+      - source
+      - onboarded
+      title: AgentSighting
+      description: One device where an agent type was seen.
+    AgentTypeUse:
+      properties:
+        agent_kind:
+          type: string
+          title: Agent Kind
+        decision:
+          anyOf:
+          - $ref: '#/components/schemas/AgentApprovalSummary'
+          - type: 'null'
+        verdict:
+          type: string
+          enum:
+          - needs_decision
+          - approved
+          - not_allowed
+          title: Verdict
+        device_count:
+          type: integer
+          title: Device Count
+        not_onboarded_count:
+          type: integer
+          title: Not Onboarded Count
+        versions:
+          items:
+            $ref: '#/components/schemas/AgentVersionUse'
+          type: array
+          title: Versions
+        devices:
+          items:
+            $ref: '#/components/schemas/AgentSighting'
+          type: array
+          title: Devices
+        devices_truncated:
+          type: boolean
+          title: Devices Truncated
+        first_seen_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Seen At
+        last_seen_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Seen At
+      type: object
+      required:
+      - agent_kind
+      - decision
+      - verdict
+      - device_count
+      - not_onboarded_count
+      - versions
+      - devices
+      - devices_truncated
+      title: AgentTypeUse
+      description: An agent type in use on the account, evaluated against its policy.
+    AgentVersionUse:
+      properties:
+        version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Version
+        verdict:
+          type: string
+          enum:
+          - needs_decision
+          - approved
+          - not_allowed
+          title: Verdict
+        reason:
+          type: string
+          enum:
+          - undecided
+          - version_unknown
+          - approved
+          - not_allowed
+          - below_minimum
+          - blocked_version
+          title: Reason
+        device_count:
+          type: integer
+          title: Device Count
+      type: object
+      required:
+      - version
+      - verdict
+      - reason
+      - device_count
+      title: AgentVersionUse
+      description: One version of an agent type in use, with its verdict.
     AnthropicActorUsage:
       properties:
         actor:
@@ -35932,6 +36421,10 @@ components:
           - type: 'null'
           title: Decided By
           description: Who decided, when a decision landed before the expiry
+        approval_outcome:
+          anyOf:
+          - $ref: '#/components/schemas/ApprovalOutcome'
+          - type: 'null'
       type: object
       required:
       - approval_request_id
@@ -35959,6 +36452,55 @@ components:
       - id
       title: ApprovalFlowExecutionSummary
       description: The flow run the gated call belonged to.
+    ApprovalOutcome:
+      properties:
+        required:
+          type: boolean
+          const: true
+          title: Required
+          default: true
+        request_id:
+          type: string
+          title: Request Id
+        status:
+          type: string
+          enum:
+          - approved
+          - declined
+          - expired
+          - cancelled
+          title: Status
+        decided_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Decided By
+        resolved_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resolved At
+        waited_seconds:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Waited Seconds
+        comment:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Comment
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+      type: object
+      required:
+      - request_id
+      - status
+      title: ApprovalOutcome
+      description: Terminal decision for a call that required approval.
     ApprovalPreference:
       properties:
         enabled:
@@ -47026,6 +47568,13 @@ components:
         total:
           type: integer
           title: Total
+        verdicts:
+          anyOf:
+          - additionalProperties:
+              type: integer
+            type: object
+          - type: 'null'
+          title: Verdicts
       type: object
       required:
       - approved

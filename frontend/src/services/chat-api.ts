@@ -12,6 +12,13 @@ export interface ChatConnection {
   default_flow_id?: string | null;
   linked: boolean;
   approval_notifications?: boolean;
+  approval_delivery?: {
+    last_delivered_at?: string;
+    last_failed_at?: string;
+    last_failure?: string;
+    last_cancelled_at?: string;
+    last_cancellation?: string;
+  };
   external_user_id: string | null;
   ingress_url: string;
   configured?: boolean;
@@ -94,6 +101,12 @@ export const setChatApprovalNotifications = (id: string, enabled: boolean) =>
     `/connections/${encodeURIComponent(id)}/approval-notifications`,
     'PUT',
     { enabled }
+  );
+
+export const sendTestChatApproval = (id: string) =>
+  chatRequest<{ id: string }>(
+    `/connections/${encodeURIComponent(id)}/test-approval`,
+    'POST'
   );
 
 export const createChatConnection = (body: ChatConnectionCreate) =>

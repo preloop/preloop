@@ -61,6 +61,37 @@ class _NotificationAuditSubject:
     tool_name: str
 
 
+async def audit_chat_approval_delivery(
+    *,
+    request_id: uuid.UUID,
+    account_id: uuid.UUID,
+    tool_name: str,
+    channel: str,
+    recipient_id: uuid.UUID | None,
+) -> None:
+    """Record a confirmed chat post using the shared notification audit."""
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services.audit.outbox import record_admission_failure
+
+    try:
+        async with get_async_db_session() as db:
+            service = ApprovalService(db, "")
+            await service._audit_notification_result(
+                approval_request=_NotificationAuditSubject(
+                    id=request_id, account_id=account_id, tool_name=tool_name
+                ),
+                channel=channel,
+                channel_result={"success": True, "sent": 1},
+                recipient_user_ids=[recipient_id] if recipient_id is not None else None,
+                correlation_id=None,
+            )
+    except Exception as exc:
+        record_admission_failure("notification_admission")
+        logger.error(
+            "Could not audit %s approval delivery (%s)", channel, type(exc).__name__
+        )
+
+
 def _operator_present_at_machine(db, approval_request: ApprovalRequest) -> bool:
     """True only when the operator is at the local TTY.
 
@@ -1579,7 +1610,13 @@ class ApprovalService:
         approval_count = sum(1 for r in responses if r.get("decision") == "approved")
 
         # Record vote event
-        voter_display = str(user_id) if user_id else "anonymous"
+        from preloop.services.approval_outcome import approval_user_label
+
+        voter_display = await self.db.run_sync(
+            lambda db: approval_user_label(
+                db, str(approval_request.account_id), user_id, prefer_email=True
+            )
+        )
         await self._record_event(
             approval_request_id=request_id,
             account_id=approval_request.account_id,
@@ -1786,7 +1823,13 @@ class ApprovalService:
         decline_count = sum(1 for r in responses if r.get("decision") == "declined")
 
         # Record decline vote event
-        voter_display = str(user_id) if user_id else "anonymous"
+        from preloop.services.approval_outcome import approval_user_label
+
+        voter_display = await self.db.run_sync(
+            lambda db: approval_user_label(
+                db, str(approval_request.account_id), user_id, prefer_email=True
+            )
+        )
         await self._record_event(
             approval_request_id=request_id,
             account_id=approval_request.account_id,
@@ -2988,7 +3031,8 @@ class ApprovalService:
         """Send notifications for an approval request based on user preferences.
 
         Notification channels are determined by each user's notification
-        preferences, not by the workflow. Push goes out immediately. Email
+        preferences, not by the workflow. Private chat is queued before push
+        goes out. Email
         for dual-channel users with ``stagger_email`` enabled is delayed
         until the request is still pending after
         ``APPROVAL_EMAIL_STAGGER_SECONDS``. Email-only users and users with
@@ -3012,30 +3056,28 @@ class ApprovalService:
         """
         results: Dict[str, Any] = {}
 
-        # Guard against duplicate notifications - check if request is too old to be new
-        # If request was created more than 30 seconds ago, skip notifications
-        # (this handles cases where send_notifications is called multiple times)
+        # Keep the existing age limit for push and email. Chat receipts are
+        # deduplicated by connection, request and recipient in the durable queue.
+        request_too_old = False
         try:
             if approval_request.requested_at:
                 request_age = (
                     datetime.utcnow() - approval_request.requested_at
                 ).total_seconds()
-                if (
+                request_too_old = (
                     request_age > 30
                     and approval_request.tool_name != "owner_consent"
                     and not external_handoff_complete
-                ):
-                    logger.warning(
-                        f"Skipping notifications for approval request {approval_request.id} - "
-                        f"request is {request_age:.1f}s old (likely duplicate call)"
-                    )
-                    return {"skipped": True, "reason": "request_too_old"}
+                )
         except (TypeError, AttributeError):
-            # In tests, requested_at might be a mock - just continue
+            # Some callers do not have a persisted request timestamp.
             pass
 
         from preloop.services.external_approval import uses_external_link
         from preloop.models.crud import external_approval as handoff_crud
+
+        if request_too_old and uses_external_link(approval_workflow):
+            return {"skipped": True, "reason": "request_too_old"}
 
         if uses_external_link(approval_workflow) and not external_handoff_complete:
             # The machine receives the token URLs first. Human channels are
@@ -3112,6 +3154,43 @@ class ApprovalService:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug(f"Failed to resolve approver list for audit: {exc}")
 
+        try:
+            from preloop.services.chat_worker import enqueue_approval_notifications
+
+            # Private owner consent supplies a narrowed notification workflow.
+            # Only the effective workflow may authorize a channel broadcast.
+            configs = getattr(approval_workflow, "channel_configs", None)
+            destination = (
+                configs.get("slack_bot") if isinstance(configs, dict) else None
+            )
+            routing = {}
+            if (
+                recipient_user_ids is None
+                and not approval_workflow.approver_user_ids
+                and not approval_workflow.approver_team_ids
+            ):
+                routing["include_workspace_approvers"] = True
+            if destination and not request_too_old:
+                routing["destination"] = destination
+            results["chat"] = {
+                "queued": await asyncio.to_thread(
+                    enqueue_approval_notifications,
+                    approval_request.account_id,
+                    approval_request.id,
+                    approver_user_ids,
+                    **routing,
+                )
+            }
+        except Exception:
+            logger.warning("Failed to enqueue private chat approval notifications")
+            results["chat"] = {
+                "success": False,
+                "error": "Chat notification queue unavailable",
+            }
+
+        if request_too_old:
+            return {**results, "skipped": True, "reason": "request_too_old"}
+
         partition = await self._partition_approvers_for_stagger(approver_user_ids)
 
         # Push first so watch/mobile get the head start.
@@ -3136,42 +3215,6 @@ class ApprovalService:
         push_unavailable = results["mobile_push"].get("success") is False or bool(
             results["mobile_push"].get("no_devices")
         )
-
-        try:
-            from preloop.services.chat_worker import enqueue_approval_notifications
-
-            # Private owner consent supplies a narrowed notification workflow.
-            # Only the effective workflow may authorize a channel broadcast.
-            configs = getattr(approval_workflow, "channel_configs", None)
-            destination = (
-                configs.get("slack_bot") if isinstance(configs, dict) else None
-            )
-            routing = {}
-            if not push_unavailable:
-                routing["push_delivered"] = True
-            if (
-                recipient_user_ids is None
-                and not approval_workflow.approver_user_ids
-                and not approval_workflow.approver_team_ids
-            ):
-                routing["include_workspace_approvers"] = True
-            if destination:
-                routing["destination"] = destination
-            results["chat"] = {
-                "queued": await asyncio.to_thread(
-                    enqueue_approval_notifications,
-                    approval_request.account_id,
-                    approval_request.id,
-                    approver_user_ids,
-                    **routing,
-                )
-            }
-        except Exception:
-            logger.warning("Failed to enqueue private chat approval notifications")
-            results["chat"] = {
-                "success": False,
-                "error": "Chat notification queue unavailable",
-            }
 
         if push_unavailable:
             # Never degrade delivery when push cannot work.
@@ -3479,11 +3522,15 @@ class ApprovalService:
         try:
             recipients = await self._resolve_recipient_labels(recipient_user_ids)
             recipient_part = f" to {recipients}" if recipients else ""
+            channel_label = {
+                "slack-channel": "Slack channel",
+                "slack-dm": "Slack DM",
+            }.get(channel, channel)
             await self._record_event(
                 approval_request_id=approval_request.id,
                 account_id=approval_request.account_id,
                 event_type="notification_sent",
-                detail=(f"Notification via {channel}{recipient_part} ({status})"),
+                detail=f"Notification via {channel_label}{recipient_part} ({status})",
             )
             await self.db.commit()
         except Exception as exc:  # pragma: no cover - defensive

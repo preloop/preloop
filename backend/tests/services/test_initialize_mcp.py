@@ -173,6 +173,7 @@ class TestRegisteredToolBehaviour:
         events_result.scalars.return_value = []
         db = AsyncMock()
         db.execute.side_effect = [approval_result, events_result, approval_result]
+        db.run_sync.side_effect = lambda operation: operation(MagicMock())
 
         @asynccontextmanager
         async def session() -> AsyncIterator[AsyncMock]:
@@ -201,6 +202,8 @@ class TestRegisteredToolBehaviour:
             result = json.loads(await tool.fn(request_id=str(request_id)))
 
         assert result["tool_result"] == {"text": "Replay completed"}
+        assert result["approval_outcome"]["required"] is True
+        assert result["approval_outcome"]["status"] == "approved"
         # get_issue is built in: replayed under its own name. The namespaced
         # name is refused as "not available" (no exception), so trying it
         # first never reached the built-in tool (live rehearsal 2026-10-09).
@@ -234,6 +237,7 @@ class TestRegisteredToolBehaviour:
         events_result.scalars.return_value = []
         db = AsyncMock()
         db.execute.side_effect = [approval_result, events_result, approval_result]
+        db.run_sync.side_effect = lambda operation: operation(MagicMock())
 
         @asynccontextmanager
         async def session() -> AsyncIterator[AsyncMock]:
@@ -284,6 +288,7 @@ class TestRegisteredToolBehaviour:
         events_result.scalars.return_value = []
         db = AsyncMock()
         db.execute.side_effect = [approval_result, events_result, approval_result]
+        db.run_sync.side_effect = lambda operation: operation(MagicMock())
 
         @asynccontextmanager
         async def session() -> AsyncIterator[AsyncMock]:
@@ -338,6 +343,7 @@ class TestRegisteredToolBehaviour:
         events_result.scalars.return_value = []
         db = AsyncMock()
         db.execute.side_effect = [approval_result, events_result, approval_result]
+        db.run_sync.side_effect = lambda operation: operation(MagicMock())
 
         @asynccontextmanager
         async def session() -> AsyncIterator[AsyncMock]:
@@ -409,6 +415,7 @@ class TestRegisteredToolBehaviour:
         events_result.scalars.return_value = []
         db = AsyncMock()
         db.execute.side_effect = [approval_result, events_result, approval_result]
+        db.run_sync.side_effect = lambda operation: operation(MagicMock())
 
         @asynccontextmanager
         async def session() -> AsyncIterator[AsyncMock]:
@@ -458,6 +465,7 @@ class TestRegisteredToolBehaviour:
         events_result.scalars.return_value = []
         db = AsyncMock()
         db.execute.side_effect = [approval_result, events_result, approval_result]
+        db.run_sync.side_effect = lambda operation: operation(MagicMock())
 
         @asynccontextmanager
         async def session() -> AsyncIterator[AsyncMock]:

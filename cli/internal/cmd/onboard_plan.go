@@ -123,6 +123,7 @@ type agentPlan struct {
 	Agent        AgentConfig
 	DisplayName  string
 	Reonboard    bool
+	Archived     bool
 	Capabilities []capability
 	// ModelAlias is the model the agent will be routed to; empty without
 	// model routing.
@@ -585,10 +586,9 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 		Writability:  state.writability,
 		state:        state,
 	}
-	if !plan.Reonboard {
-		if _, err := loadLocalEnrollmentState(agent); err == nil {
-			plan.Reonboard = true
-		}
+	if local, err := loadLocalEnrollmentState(agent); err == nil {
+		plan.Reonboard = true
+		plan.Archived = local.OffboardArchived
 	}
 
 	routed := state.mcp.ManagedModelAlias != ""

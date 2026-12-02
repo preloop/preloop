@@ -523,6 +523,10 @@ class ExtensionStateCounts(BaseModel):
     unapproved: int
     unknown: int
     total: int
+    #: Identities with at least one device in each Compliance tab, from the
+    #: per-device effective state (content pins applied). One identity can be
+    #: in two tabs when its devices differ. Absent on older servers.
+    verdicts: dict[str, int] | None = None
 
 
 class ExtensionDecisionEvent(BaseModel):

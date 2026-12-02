@@ -53,6 +53,42 @@ def _post_permission_check(client, token: str, payload: dict):
     )
 
 
+def test_policy_approval_preserves_hook_attribution(client: TestClient) -> None:
+    """A policy approval keeps its historical label with no held outcome."""
+    from uuid import uuid4
+
+    from preloop.models import models
+    from preloop.models.crud import crud_approval_request
+
+    token = _issue_opencode_runtime_token(client)
+    request_id = uuid4()
+    approval = models.ApprovalRequest(
+        id=request_id,
+        status="approved",
+        auto_approved_reason="native_tool_approvals_off",
+    )
+    decide = AsyncMock(return_value=("allow", "Policy allowed", str(request_id), False))
+    with (
+        patch(
+            "preloop.api.endpoints.agent_permission.request_agent_permission", decide
+        ),
+        patch.object(crud_approval_request, "get", return_value=approval),
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {
+                "source": "opencode",
+                "tool_name": "read",
+                "tool_input": {"path": "example.txt"},
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["decided_by"] == "policy"
+    assert "approval_outcome" not in response.json()
+
+
 def test_permission_check_accepts_source_opencode_and_stamps_marker(client, db_session):
     """A Bash call from the OpenCode plugin reaches the service with its source."""
     token = _issue_opencode_runtime_token(client)

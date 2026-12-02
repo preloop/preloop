@@ -5,6 +5,10 @@ explicit notes or commands using your existing Preloop permissions. A team
 administrator connects the bot; each person links their own account. Shared bot
 credentials never grant another person's permissions.
 
+For approval routing and member setup, see
+[Which to use](guide/approvals/slack.md#which-to-use). It covers shared Slack
+channel posts and private messages on each linked platform.
+
 ## Before starting
 
 Run database migrations and the separate durable chat worker:
@@ -174,6 +178,7 @@ so the switch is visible. Explicit commands are:
 | Agent message | `message AGENT_ID SESSION_ID TEXT` | `/preloop message:/message AGENT_ID SESSION_ID TEXT` |
 | Approve request | `approve REQUEST_ID` | `/preloop message:/approve REQUEST_ID` |
 | Deny request | `deny REQUEST_ID` | `/preloop message:/deny REQUEST_ID` |
+| Answer a question | `answer REQUEST_ID ANSWER` | `/preloop message:/answer REQUEST_ID ANSWER` |
 
 The bot rechecks identity, account status, resource visibility and permission
 before actions and before delivering stored responses. Approval quorum and existing

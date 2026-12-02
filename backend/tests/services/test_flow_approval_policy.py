@@ -541,16 +541,19 @@ async def test_endpoint_applies_flow_policy_to_bound_session(
     )
     grant = _grant(("Bash",))
     # identity, agent's open session, origin session, host-execution check
-    # (#2597; not a host lease here), flow grant, note claim.
+    # host lease absence, flow grant, extension check, note claim, and the
+    # outcome and attribution lookup.
     monkeypatch.setattr(
         endpoint,
         "run_db_off_loop",
-        AsyncMock(side_effect=[identity, None, None, None, grant, None, None, None]),
+        AsyncMock(
+            side_effect=[identity, None, None, None, grant, None, None, (None, None)]
+        ),
     )
     monkeypatch.setattr(endpoint, "_permission_check_base_url", lambda: "https://e")
     service = AsyncMock(return_value=("allow", "policy", "req-1", False))
     monkeypatch.setattr(endpoint, "request_agent_permission", service)
-    await endpoint.agent_permission_check(
+    response = await endpoint.agent_permission_check(
         endpoint.AgentPermissionCheckRequest(
             tool_name="Bash",
             tool_input={"command": "git commit -m x"},
@@ -563,6 +566,8 @@ async def test_endpoint_applies_flow_policy_to_bound_session(
     kwargs = service.await_args.kwargs
     assert kwargs["flow_policy_label"] is None  # no cwd reported: outside policy
     assert kwargs["flow_id"] == grant.flow_id
+    assert response.approval_outcome is None
+    assert response.decided_by is None
 
 
 @pytest.mark.asyncio

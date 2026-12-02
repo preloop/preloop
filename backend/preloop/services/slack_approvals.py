@@ -17,15 +17,21 @@ from fastapi import BackgroundTasks, HTTPException
 from preloop.api.auth.permissions import has_permission
 from preloop.config import settings
 from preloop.models import models
+from preloop.models.schemas.approval_request import approval_question_context
 from preloop.models.crud import (
     crud_account,
     crud_approval_request,
     crud_chat,
-    crud_user,
 )
+from preloop.services.approval_outcome import approval_user_label
 from preloop.services.cel_programs import compile_cel_program
 from preloop.services.chat_assistant import ChatBroker
-from preloop.services.chat_providers import ChatProviderConfig, ChatProviderError
+from preloop.services.chat_providers import (
+    ChatProviderConfig,
+    ChatProviderError,
+    ChatProviderRetryError,
+)
+from preloop.services.chat_questions import question_lines
 from preloop.services.chat_setup import provider_request
 from preloop.services.external_approval import uses_external_link
 from preloop.services.mcp_catalog import match_catalog_server
@@ -111,6 +117,7 @@ def approval_message(
     deciders: list[str],
     *,
     frozen: bool = False,
+    recipient_voted: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """Build bounded, non-mentioning blocks from the stored rule and votes."""
     status = request.status
@@ -122,13 +129,21 @@ def approval_message(
     ):
         status = "expired"
     workflow = request.approval_workflow
-    active = status == "pending" and not uses_external_link(workflow)
+    active = (
+        status == "pending" and not uses_external_link(workflow) and not recipient_voted
+    )
     context = request.rule_context or {}
     args = omit_preloop_markers(redact_dict(request.tool_args or {}))
     lines = [
         f"Agent: {request.managed_agent_name or 'Unidentified agent'}",
         f"Tool: {request.tool_name}",
     ]
+    question = approval_question_context(request.tool_name, args)
+    if question["is_question"] and not uses_external_link(workflow):
+        prompt, can_answer = question_lines(question)
+        lines.extend(prompt)
+    else:
+        can_answer = False
     for field in ("rule_name", "explanation"):
         if context.get(field):
             lines.append(str(context[field])[:500])
@@ -171,16 +186,30 @@ def approval_message(
     required = workflow.approvals_required or 1
     progress = sum(v.get("decision") == "approved" for v in votes)
     final = [status.capitalize()]
-    if required > 1:
+    if status == "pending" and recipient_voted:
+        final.append("Your response was recorded")
+    if status == "pending" and required > 1:
         final.append(f"{progress} of {required} approved")
     if deciders:
         final.append(", ".join(deciders)[:500])
     timing = []
-    if frozen:
+    timestamp = request.expires_at if status == "pending" else request.resolved_at
+    if status == "expired" and timestamp is None:
+        timestamp = request.expires_at
+    if frozen and status == "pending":
         final.append("Deadline paused")
-    elif request.expires_at:
-        epoch = int(request.expires_at.replace(tzinfo=timezone.utc).timestamp())
-        fallback = f"{request.expires_at:%Y-%m-%d %H:%M UTC}"
+    elif timestamp:
+        utc = timestamp.replace(tzinfo=timestamp.tzinfo or timezone.utc).astimezone(
+            timezone.utc
+        )
+        epoch = int(utc.timestamp())
+        fallback = f"{utc:%Y-%m-%d %H:%M UTC}"
+        if status == "pending":
+            label = "Expires "
+            when = " ({ago})"
+        else:
+            label = ""
+            when = ""
         # Only server-generated timestamps use Slack markup.
         timing.append(
             {
@@ -188,20 +217,30 @@ def approval_message(
                 "elements": [
                     {
                         "type": "mrkdwn",
-                        "text": f"Expires <!date^{epoch}^{{date_short_pretty}} at {{time}} ({{ago}})|{fallback}>",
+                        "text": f"{label}<!date^{epoch}^{{date_short_pretty}} at {{time}}{when}|{fallback}>",
                     }
                 ],
             }
         )
     summary = " · ".join(final)
+    actions = []
+    if active:
+        if question["is_question"]:
+            actions = ([("answer", "Answer")] if can_answer else []) + [
+                ("decline", "Dismiss")
+            ]
+        elif question["question_schema"]:
+            actions = [("decline", "Decline")]
+        else:
+            actions = [("approve", "Approve"), ("decline", "Decline")]
     buttons = [
         {
             "type": "button",
-            "action_id": name.lower(),
-            "text": plain(name),
+            "action_id": action,
+            "text": plain(label),
             "value": str(receipt),
         }
-        for name in (["Approve", "Decline"] if active else [])
+        for action, label in actions
     ]
     buttons.append(
         {
@@ -251,6 +290,20 @@ def decline_modal(receipt: str) -> dict[str, Any]:
     }
 
 
+def answer_modal(receipt: str) -> dict[str, Any]:
+    """Collect a numbered choice or a free-text answer in Slack."""
+    view = decline_modal(receipt)
+    view.update(
+        callback_id="answer",
+        title=plain("Answer question"),
+        submit=plain("Send answer"),
+    )
+    field = view["blocks"][0]
+    field.update(block_id="answer", label=plain("Answer"), optional=False)
+    field["element"]["action_id"] = "answer"
+    return view
+
+
 async def slack_post(
     config: ChatProviderConfig, method: str, **payload: Any
 ) -> dict[str, Any]:
@@ -282,7 +335,7 @@ async def deliver_approval(
     """Post once, then periodically update this copy until the request resolves."""
     account = crud_account.get(db, id=connection.account_id)
     if not account or not account.is_active:
-        crud_chat.transition(db, row, "cancelled")
+        crud_chat.transition(db, row, "cancelled", last_error="Account unavailable")
         return
     payload = dict(row.payload)
     request_id = UUID(payload["slack_approval"])
@@ -290,7 +343,9 @@ async def deliver_approval(
         db, id=request_id, account_id=str(connection.account_id)
     )
     if not request:
-        crud_chat.transition(db, row, "cancelled")
+        crud_chat.transition(
+            db, row, "cancelled", last_error="Approval request unavailable"
+        )
         return
     if payload.get("actor_id"):
         actor = crud_chat.principal(db, connection, row.external_user_id)
@@ -303,7 +358,9 @@ async def deliver_approval(
                 and not crud_chat.eligible_approver(db, actor, request_id)
             )
         ):
-            crud_chat.transition(db, row, "cancelled")
+            crud_chat.transition(
+                db, row, "cancelled", last_error="Approver no longer eligible"
+            )
             return
         broker = ChatBroker(db, connection, row.external_user_id, app)
         broker.authorize_resource("approval_request", str(request_id), "view_approvals")
@@ -313,13 +370,21 @@ async def deliver_approval(
             )
     names = []
     for vote in (request.responses or [])[-10:]:
-        try:
-            actor_id = UUID(str(vote.get("user_id")))
-        except ValueError:
-            continue
-        actor = crud_user.get(db, id=actor_id, account_id=str(connection.account_id))
-        if actor:
-            names.append(f"{actor.username} ({vote.get('decision')})")
+        decision = vote.get("decision")
+        if request.status == "pending" or decision == request.status:
+            name = approval_user_label(
+                db, str(connection.account_id), vote.get("user_id")
+            )
+            names.append(
+                f"{name} ({decision})" if request.status == "pending" else name
+            )
+    names = list(dict.fromkeys(names))
+    if request.status in ("approved", "declined") and not names:
+        if request.decided_by_ai:
+            names.append("AI review")
+        elif request.auto_approved_reason:
+            names.append("policy")
+
     from preloop.models.crud import crud_account_halt
 
     frozen = bool(
@@ -330,9 +395,19 @@ async def deliver_approval(
             db, request.account_id, request.expires_at
         )
     )
-    message, pending = approval_message(request, row.id, names, frozen=frozen)
+    recipient_voted = bool(
+        payload.get("actor_id")
+        and any(
+            str(vote.get("user_id")) == payload["actor_id"]
+            for vote in request.responses or []
+        )
+    )
+    message, pending = approval_message(
+        request, row.id, names, frozen=frozen, recipient_voted=recipient_voted
+    )
     digest = hashlib.sha256(json.dumps(message).encode()).hexdigest()
     ts = row.provider_message_id
+    first_delivery = not ts
     if digest != payload.get("digest"):
         if not payload.get("channel_id"):
             dm = await slack_post(
@@ -341,15 +416,29 @@ async def deliver_approval(
             payload["channel_id"] = dm["channel"]["id"]
         channel = payload["channel_id"]
         if ts:
-            await slack_post(
-                config,
-                "chat.update",
-                channel=channel,
-                ts=ts,
-                text=message["text"],
-                blocks=message["blocks"],
-                parse="none",
-            )
+            try:
+                await slack_post(
+                    config,
+                    "chat.update",
+                    channel=channel,
+                    ts=ts,
+                    text=message["text"],
+                    blocks=message["blocks"],
+                    parse="none",
+                )
+            except ChatProviderRetryError:
+                raise
+            except ChatProviderError:
+                if pending or not payload.get("personal_approval"):
+                    raise
+                crud_chat.transition(db, row, "sending")
+                await slack_post(
+                    config,
+                    "chat.postMessage",
+                    channel=channel,
+                    text=f"Preloop approval {request_id} is closed. {message['text']}",
+                    mrkdwn=False,
+                )
         else:
             crud_chat.transition(db, row, "sending")
             sent = await slack_post(
@@ -360,7 +449,12 @@ async def deliver_approval(
                 **message,
             )
             ts = sent["ts"]
+            if payload.get("personal_approval"):
+                payload["delivered_at"] = datetime.utcnow().isoformat() + "Z"
         payload["digest"] = digest
+    recipient_id = row.user_id
+    account_id = request.account_id
+    tool_name = request.tool_name
     crud_chat.transition(
         db,
         row,
@@ -369,8 +463,19 @@ async def deliver_approval(
         lease_until=None,
         provider_message_id=ts,
         payload=payload,
+        last_error=None,
         next_attempt_at=datetime.utcnow() + timedelta(seconds=10),
     )
+    if first_delivery and ts:
+        from preloop.services.approval_service import audit_chat_approval_delivery
+
+        await audit_chat_approval_delivery(
+            request_id=request_id,
+            account_id=account_id,
+            tool_name=tool_name,
+            channel="slack-dm" if recipient_id else "slack-channel",
+            recipient_id=recipient_id,
+        )
 
 
 def handle_interaction(
@@ -383,20 +488,29 @@ def handle_interaction(
     """Bind the Slack message to its stored receipt before scheduling a decision."""
     try:
         user_id = interaction["user"]["id"]
-        if interaction["type"] == "view_submission":
+        submission = interaction["type"] == "view_submission"
+        answer = None
+        if submission:
             view = interaction["view"]
-            if view["callback_id"] != "decline":
-                raise ValueError()
+            action = view["callback_id"]
             receipt = UUID(view["private_metadata"])
-            action = "submit"
-            reason = view["state"]["values"]["reason"]["reason"]["value"] or ""
+            values = view["state"]["values"]
+            if action == "answer":
+                answer = values["answer"]["answer"]["value"]
+                if not isinstance(answer, str) or not 1 <= len(answer) <= 1000:
+                    raise ValueError()
+                reason = ""
+            elif action == "decline":
+                reason = values["reason"]["reason"]["value"] or ""
+            else:
+                raise ValueError()
             event = view["id"]
         else:
             (button,) = interaction["actions"]
             action = button["action_id"]
             if action == "open":
                 return {}
-            if action not in {"approve", "decline"}:
+            if action not in {"approve", "decline", "answer"}:
                 raise ValueError()
             receipt = UUID(button["value"])
             event = interaction["trigger_id"]
@@ -413,7 +527,7 @@ def handle_interaction(
         ):
             raise ValueError()
         channel = row.payload["channel_id"]
-        if action != "submit" and (
+        if not submission and (
             interaction["container"]["channel_id"] != channel
             or interaction["container"]["message_ts"] != row.provider_message_id
         ):
@@ -446,13 +560,13 @@ def handle_interaction(
             user=user_id,
             text="This request is closed or you are not an eligible approver.",
         )
-    elif action == "decline":
+    elif not submission and action in {"decline", "answer"}:
         background.add_task(
             _interaction_response,
             config,
             "views.open",
             trigger_id=event,
-            view=decline_modal(str(receipt)),
+            view=(answer_modal if action == "answer" else decline_modal)(str(receipt)),
         )
     else:
         crud_chat.receive(
@@ -464,6 +578,7 @@ def handle_interaction(
                 "slack_decision": str(request_id),
                 "approved": action == "approve",
                 "comment": reason,
+                "answer": answer,
                 "actor_id": str(actor.id),
                 "channel_id": channel,
             },
@@ -481,24 +596,37 @@ async def decide(
     """Use the console endpoint with the live linked identity and all route dependencies."""
     actor = crud_chat.principal(db, connection, row.external_user_id)
     if not actor or str(actor.id) != row.payload["actor_id"]:
-        crud_chat.transition(db, row, "cancelled")
+        crud_chat.transition(db, row, "cancelled", last_error="Linked identity changed")
         return
     request_id = UUID(row.payload["slack_decision"])
     crud_chat.transition(db, row, "acting")
     try:
-        await ChatBroker(db, connection, row.external_user_id, app).request(
-            "POST",
-            f"/api/v1/approval-requests/{request_id}/decide",
-            "decide_approvals",
-            {"approved": row.payload["approved"], "comment": row.payload["comment"]},
-        )
-    except HTTPException:
+        broker = ChatBroker(db, connection, row.external_user_id, app)
+        if row.payload.get("answer") is not None:
+            await broker.answer_question(request_id, row.payload["answer"])
+        else:
+            await broker.request(
+                "POST",
+                f"/api/v1/approval-requests/{request_id}/decide",
+                "decide_approvals",
+                {
+                    "approved": row.payload["approved"],
+                    "comment": row.payload["comment"],
+                },
+            )
+    except HTTPException as exc:
         await slack_post(
             config,
             "chat.postEphemeral",
             user=row.external_user_id,
             channel=row.payload["channel_id"],
-            text="Preloop declined this action. Open the request in Preloop to review its status and permissions.",
+            text=(
+                exc.detail
+                if row.payload.get("answer") is not None
+                and exc.status_code == 422
+                and isinstance(exc.detail, str)
+                else "Preloop declined this action. Open the request in Preloop to review its status and permissions."
+            ),
         )
         raise
     crud_chat.transition(db, row, "delivered")

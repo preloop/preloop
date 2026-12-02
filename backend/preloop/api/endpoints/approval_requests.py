@@ -618,24 +618,39 @@ def get_approval_request_history(
     # Resolve actor identities in one query so the timeline can show WHO
     # voted without exposing a bare UUID.
     actor_ids = {event.actor_id for event in events if event.actor_id is not None}
-    actors: dict = {}
-    if actor_ids:
-        actors = {
-            user.id: user
-            for user in db.query(User).filter(User.id.in_(actor_ids)).all()
-        }
+    from preloop.models.crud import crud_user
+
+    actors = {
+        user.id: user
+        for user in crud_user.get_by_ids(
+            db, account_id=current_user.account_id, user_ids=actor_ids
+        )
+    }
 
     response: list[ApprovalEventResponse] = []
     for event in events:
         actor = actors.get(event.actor_id) if event.actor_id else None
+        label = (actor.email or actor.username) if actor else None
+        detail = event.detail
+        # Older vote rows stored the voter UUID in the sentence itself.
+        if event.event_type == "vote_received" and detail:
+            prefix, separator, voter = detail.partition(" by ")
+            old_label, count_separator, rest = voter.partition(" (")
+            if separator and count_separator:
+                try:
+                    uuid.UUID(old_label)
+                except ValueError:
+                    pass
+                else:
+                    detail = f"{prefix} by {label or 'unidentified'} ({rest}"
         response.append(
             ApprovalEventResponse(
                 id=event.id,
                 event_type=event.event_type,
-                detail=event.detail,
+                detail=detail,
                 comment=event.comment,
                 actor_id=event.actor_id,
-                actor_email=(actor.email or actor.username) if actor else None,
+                actor_email=label,
                 timestamp=event.timestamp,
             )
         )

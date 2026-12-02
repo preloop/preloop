@@ -41,6 +41,7 @@ from typing import Any, Dict, List, Optional
 
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.config import settings
+from preloop.services.approval_outcome import ApprovalOutcome, read_approval_outcome
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +169,9 @@ def request_park(
     return parked
 
 
-def answer_from_request(request: Any) -> Dict[str, Any]:
+def answer_from_request(
+    request: Any, *, outcome: ApprovalOutcome | None = None
+) -> Dict[str, Any]:
     """Flatten one decided approval request into the answer a resume carries.
 
     Reads the structured answer fields defensively: the question-answer shape
@@ -182,12 +185,6 @@ def answer_from_request(request: Any) -> Dict[str, Any]:
     from preloop.services.external_approval import agent_visible_comment
 
     comment = agent_visible_comment(request)
-    responses = getattr(request, "responses", None) or []
-    answered_by = None
-    for vote in reversed(responses if isinstance(responses, list) else []):
-        if isinstance(vote, dict) and vote.get("user_id"):
-            answered_by = str(vote["user_id"])
-            break
     resolved_at = getattr(request, "resolved_at", None)
     structured = getattr(request, "structured_answer", None)
     answer: Dict[str, Any] = {
@@ -199,9 +196,11 @@ def answer_from_request(request: Any) -> Dict[str, Any]:
         else None,
         "selected_option": selected,
         "answer": _bounded(answer_text or comment),
-        "answered_by": answered_by,
+        "answered_by": outcome.decided_by if outcome else None,
         "answered_at": resolved_at.isoformat() if resolved_at else None,
     }
+    if outcome is not None:
+        answer["approval_outcome"] = outcome.model_dump()
     if isinstance(structured, dict) and structured:
         answer["structured_answer"] = structured
     from preloop.services.native_flow_park import (
@@ -293,6 +292,9 @@ def answers_prompt_block(
         lines.append(f"Answered by: {answer['answered_by']}")
     if answer.get("answered_at"):
         lines.append(f"Answered at: {answer['answered_at']}")
+    outcome = answer.get("approval_outcome")
+    if outcome and outcome.get("waited_seconds") is not None:
+        lines.append(f"Approval wait: {outcome['waited_seconds']} seconds")
     structured = answer.get("structured_answer")
     if isinstance(structured, dict) and structured:
         lines.append(
@@ -599,8 +601,6 @@ async def resume_parked_executions(
         status = str(getattr(request, "status", "") or "")
         if status not in DECIDED_STATUSES:
             return started
-        resolved_answer = answer or answer_from_request(request)
-
         parked_rows = crud_flow_execution.list_parked_for_request(
             db, approval_request_id=request_id
         )
@@ -619,6 +619,10 @@ async def resume_parked_executions(
                     logger.error("Could not fail closed parked execution %s", parked.id)
                     db.rollback()
             return started
+        if not parked_rows:
+            return started
+        outcome = read_approval_outcome(db, request)
+        resolved_answer = answer or answer_from_request(request, outcome=outcome)
         for parked in parked_rows:
             execution_id = parked.id
             flow = crud_flow.get(db, id=str(parked.flow_id))
