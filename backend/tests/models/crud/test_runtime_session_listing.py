@@ -166,25 +166,43 @@ def test_listing_preserves_legacy_attribution_and_pagination(
 def test_principal_ranking_preserves_legacy_requests_and_ties(
     db_session: Session, session_listing_data: dict[str, Any]
 ) -> None:
-    """Scoped ranking keeps the unscoped ordering when the matches coincide."""
+    """A different principal's newer traffic cannot move the scoped page."""
     data = session_listing_data
     for name in ("direct", "legacy", "empty"):
         session = data["sessions"][name]
         session.runtime_principal_type = "codex"
         session.runtime_principal_id = f"example:{name}"
+    other = models.RuntimeSession(
+        account_id=data["account"].id,
+        session_source_type="custom",
+        session_source_id="another-principal",
+        runtime_principal_type="codex",
+        runtime_principal_id="different-principal",
+        started_at=data["now"] - timedelta(minutes=10),
+    )
+    db_session.add(other)
+    db_session.flush()
+    latest = data["usage"]("direct", timestamp=data["now"] - timedelta(minutes=1))
+    latest.runtime_session_id = other.id
     db_session.flush()
     filters = {
         "account_id": str(data["account"].id),
         "start_date": data["now"] - timedelta(days=1),
         "end_date": data["now"],
-        "offset": 1,
         "limit": 1,
     }
-    original = crud_runtime_session.list_account_sessions(db_session, **filters)
+    unfiltered = crud_runtime_session.list_account_sessions(db_session, **filters)
+    assert unfiltered["items"][0]["id"] == str(other.id)
+
     scoped = crud_runtime_session.list_account_sessions(
-        db_session, principals=[("codex", "example")], **filters
+        db_session, principals=[("codex", "example")], offset=1, **filters
     )
-    assert scoped == original
+    expected = sorted(
+        [str(data["sessions"][name].id) for name in ("direct", "legacy")],
+        reverse=True,
+    )[1]
+    assert [row["id"] for row in scoped["items"]] == [expected]
+    assert scoped["total"] == 3
 
 
 def test_listing_does_not_aggregate_usage_owned_by_another_account(

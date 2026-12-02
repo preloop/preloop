@@ -672,10 +672,6 @@ class SyncApprovalSession:
     def delete(self, obj: Any) -> None:
         self._session.delete(obj)
 
-    async def end_read_transaction(self) -> None:
-        """Release the synchronous checkout while preserving loaded data."""
-        end_read_transaction(self._session)
-
     async def commit(self) -> None:
         self._session.commit()
 

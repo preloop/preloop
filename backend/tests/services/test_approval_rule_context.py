@@ -480,8 +480,7 @@ async def test_agent_permission_hook_records_that_no_rule_matched(
     )
 
     session = MagicMock()
-    session.in_transaction.return_value = True
-    session.commit = AsyncMock()
+    session.run_sync = AsyncMock()
 
     class _FakeSession:
         async def __aenter__(self) -> MagicMock:

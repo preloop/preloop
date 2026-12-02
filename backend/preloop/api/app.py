@@ -2192,9 +2192,9 @@ def create_app() -> FastAPI:
 
     # Last added is outermost in Starlette: every response, including early
     # denials from core or plugin middlewares, gets HSTS on HTTPS requests.
-    app.add_middleware(HSTSMiddleware, settings=hsts_settings)
     if is_api_role:
         app.add_middleware(PermissionCheckMiddleware)
+    app.add_middleware(HSTSMiddleware, settings=hsts_settings)
 
     if is_api_role:
         if plugin_manager is None:

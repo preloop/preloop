@@ -627,10 +627,8 @@ class ApprovalService:
 
     async def _end_read_transaction(self) -> None:
         """Return the checkout before calling providers or waiting on other workers."""
-        if isinstance(self.db, AsyncSession) and self.db.in_transaction():
+        if isinstance(self.db, (AsyncSession, SyncApprovalSession)):
             await self.db.run_sync(end_read_transaction)
-        elif isinstance(self.db, SyncApprovalSession):
-            await self.db.end_read_transaction()
 
     async def _enqueue_approval_webhook(
         self, approval_request: ApprovalRequest, event_type: str
