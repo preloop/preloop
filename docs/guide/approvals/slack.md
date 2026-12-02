@@ -207,3 +207,7 @@ that notice was missed, a new installation releases the workspace only after
 Slack confirms the old connection's token is revoked. While the old token still
 works, the new **Finish** is refused until the workspace is disconnected in the
 account that owns it.
+
+If you created the managed app before this release, add the `app_uninstalled`
+and `tokens_revoked` bot events under **Event Subscriptions** in the Slack app
+settings. Only newly generated manifests include them.

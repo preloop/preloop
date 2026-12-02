@@ -224,10 +224,30 @@ async def test_uninstall_then_other_account_install_routes_only_to_new_owner(
     assert first.status_code == 201, first.text
     assert (await _message(rig)).status_code == 200
     assert _work(rig, "a") == 1
+    (owned,) = _connections(rig, "a")
+    with rig.factory() as db:
+        db.add(
+            models.ChatConversationBinding(
+                account_id=owned.account_id,
+                connection_id=owned.id,
+                scope="dm:UEXAMPLE",
+                external_user_id="UEXAMPLE",
+                owner_user_id=rig.users["a"].id,
+                conversation_id=uuid4(),
+            )
+        )
+        db.commit()
 
     retired = await _lifecycle(rig, notice)
     assert retired.status_code == 200, retired.text
     assert [row.enabled for row in _connections(rig, "a")] == [False]
+    with rig.factory() as db:
+        binding = (
+            db.query(models.ChatConversationBinding)
+            .filter_by(connection_id=owned.id)
+            .one()
+        )
+        assert binding.closed is True
     # Slack sends nothing after uninstall; a stray event finds no owner.
     assert (await _message(rig)).status_code == 404
 
@@ -322,6 +342,20 @@ async def test_lifecycle_notice_for_other_workspace_or_bot_changes_nothing(
         },
     )
     assert user_only.status_code == 200
+    other_bot = await _send(
+        rig,
+        {
+            "type": "event_callback",
+            "team_id": WORKSPACE,
+            "event_id": "EvOTHERBOT",
+            "event_time": int(time.time()),
+            "event": {
+                "type": "tokens_revoked",
+                "tokens": {"oauth": [], "bot": ["UOTHER"]},
+            },
+        },
+    )
+    assert other_bot.status_code == 200
     assert [row.enabled for row in _connections(rig, "a")] == [True]
     unsigned = await httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rig.app), base_url="https://example.com"
