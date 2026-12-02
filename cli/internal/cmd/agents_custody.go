@@ -139,7 +139,8 @@ func enrollmentSelectedUpstream(agent AgentConfig, upstream *managedGatewayUpstr
 			result.APIKey = ""
 			result.SourceAgent = "claude_code"
 			result.CredentialType = anthropicClaudeCodeOAuthCredentialType
-			result.CredentialPayload = credential.Payload()
+			result.CredentialSource = credential.Source
+			result.CredentialPayload = credential.gatewayPayload()
 		}
 	}
 	return result

@@ -481,10 +481,12 @@ type managedGatewayUpstream struct {
 	CredentialType    string
 	CredentialSource  string
 	CredentialPayload map[string]interface{}
-	UsesAmbientAuth   bool
-	ManagedModelAlias string
-	ModelAliasGuess   string
-	BuiltInModel      *aiModelResponse
+	// Set by syncManagedGatewayAIModel when it writes a credential payload.
+	credentialUploaded bool
+	UsesAmbientAuth    bool
+	ManagedModelAlias  string
+	ModelAliasGuess    string
+	BuiltInModel       *aiModelResponse
 	// AllowServerCredentialReuse lets an explicit operator model pick reuse a
 	// credential already stored on the matching account AI model, even for
 	// agent kinds that do not otherwise qualify for Claude-style OAuth reuse.
@@ -2087,6 +2089,7 @@ func repairManagedOAuthSecretInPlace(
 			err,
 		)
 	}
+	upstream.credentialUploaded = true
 	return nil
 }
 
@@ -5847,6 +5850,7 @@ func syncManagedGatewayAIModel(
 	if client == nil || upstream == nil {
 		return nil, nil, nil
 	}
+	upstream.credentialUploaded = false
 	if upstream.BuiltInModel != nil {
 		return upstream.BuiltInModel, nil, nil
 	}
@@ -5990,6 +5994,9 @@ func syncManagedGatewayAIModel(
 					err,
 				)
 			}
+			if _, uploaded := update["credential_payload"]; uploaded {
+				upstream.credentialUploaded = true
+			}
 			target = &updated
 			if len(update) == 1 {
 				if _, metaOnly := update["meta_data"]; metaOnly {
@@ -6063,6 +6070,7 @@ func syncManagedGatewayAIModel(
 				if _, err := reconnectCredentialGroups(client, [][]aiModelResponse{{*sharedSibling}}, upstream.CredentialType, upstream.CredentialPayload); err != nil {
 					return nil, nil, err
 				}
+				upstream.credentialUploaded = true
 			} else if err := repairManagedOAuthSecretInPlace(client, agent, sharedSibling, upstream); err != nil {
 				return nil, nil, err
 			}
@@ -6083,6 +6091,9 @@ func syncManagedGatewayAIModel(
 			upstream.ManagedModelAlias,
 			err,
 		)
+	}
+	if len(create.CredentialsJSON) > 0 {
+		upstream.credentialUploaded = true
 	}
 	// The server can assign a suffix when the requested alias is occupied.
 	// Config, bindings, and validation must all use the persisted alias.

@@ -463,11 +463,12 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	syncClaudeSubscription := managedGatewayEnabled && isClaudeCodeAgent(agent) &&
 		plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType &&
 		!isClaudeAccessOnlySource(plannedUpstream.CredentialSource)
+	oauthSource := ""
+	if plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType &&
+		plannedUpstream.credentialUploaded {
+		oauthSource = plannedUpstream.CredentialSource
+	}
 	if manualDecision.Manual {
-		oauthSource := ""
-		if plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType {
-			oauthSource = plannedUpstream.CredentialSource
-		}
 		return runManualApplyEnrollment(&manualEnrollmentInputs{
 			ImportedServers:        serverSync.Added,
 			Client:                 client,
@@ -497,9 +498,8 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	}
 	recordSetupLevel(backupState, opts, serverSync.Added)
 	backupState.PinModelFamilies = pinModelFamilies
-	if plannedUpstream != nil && plannedUpstream.CredentialType == anthropicClaudeCodeOAuthCredentialType && plannedUpstream.CredentialSource != "" &&
-		(backupState.ClaudeOAuthCredentialSource == "" || opts.ClaudeSetupToken) {
-		backupState.ClaudeOAuthCredentialSource = plannedUpstream.CredentialSource
+	if oauthSource != "" {
+		backupState.ClaudeOAuthCredentialSource = oauthSource
 	}
 	if opts.Level != "" && isClaudeCodeAgent(agent) {
 		if err := backupClaudeMCPEntry(agent, backupState); err != nil {

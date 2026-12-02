@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -41,11 +43,31 @@ func TestClaudeSetupTokenSubprocess(t *testing.T) {
 }
 
 func TestOnboardClaudeSetupTokenUsesBrowserOnlyAfterApply(t *testing.T) {
+	t.Run("writable", func(t *testing.T) { testOnboardClaudeSetupToken(t, false) })
+	t.Run("manual", func(t *testing.T) { testOnboardClaudeSetupToken(t, true) })
+}
+
+func seedClaudeEnrollmentCredentialSource(t *testing.T, f onboardFixture, source string) {
+	t.Helper()
+	backup := filepath.Join(f.home.home, "settings.backup.json")
+	mustWriteRecoveryFile(t, backup, "{}")
+	if err := saveLocalEnrollmentState(&localEnrollmentState{
+		AgentName: f.home.agent.Name, ConfigPath: f.home.agent.ConfigPath,
+		BackupPath: backup, ClaudeOAuthCredentialSource: source,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testOnboardClaudeSetupToken(t *testing.T, manual bool) {
+	t.Helper()
 	f := newClaudeSubscriptionFixture(t)
 	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
-	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, testSelection("spend"), "", true)
+	seedClaudeEnrollmentCredentialSource(t, f, claudeOAuthSourceKeychain)
+	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, testSelection("spend"), "later\n", true)
 	real.run.single = true
 	real.run.base.ClaudeSetupToken = true
+	real.run.base.ForceManual = manual
 	real.run.base.SkipLiveValidate = true
 	real.run.base.LiveValidate = false
 	previous := acquireClaudeSetupToken
@@ -61,7 +83,11 @@ func TestOnboardClaudeSetupTokenUsesBrowserOnlyAfterApply(t *testing.T) {
 		t.Fatal("preview was blocked or started browser approval")
 	}
 	outcomes, _, _ := real.run.apply(plan)
-	if err := agentOnboardingSummaryError(outcomes); err != nil {
+	if manual {
+		if len(outcomes) != 1 || outcomes[0].Status != agentOnboardingStatusWaiting {
+			t.Fatal("wanted a pending manual setup")
+		}
+	} else if err := agentOnboardingSummaryError(outcomes); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 {
@@ -75,5 +101,50 @@ func TestOnboardClaudeSetupTokenUsesBrowserOnlyAfterApply(t *testing.T) {
 	if err != nil || bytes.Contains(settings, []byte(syntheticDedicatedToken)) ||
 		strings.Contains(real.out.String(), syntheticDedicatedToken) || os.Getenv(claudeOAuthTokenEnvName) == syntheticDedicatedToken {
 		t.Fatal("dedicated token appeared outside the credential upload")
+	}
+}
+
+func TestReonboardClaudeTracksTheCredentialActuallyUsed(t *testing.T) {
+	for _, status := range []string{"active", "error"} {
+		t.Run(status, func(t *testing.T) {
+			f := newClaudeSubscriptionFixture(t)
+			f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
+			seedClaudeEnrollmentCredentialSource(t, f, claudeOAuthSourceSetupToken)
+			const alias = "anthropic/claude-sonnet-4-5"
+			f.rig.models = []map[string]interface{}{{
+				"id": "example-subscription", "name": "Claude Sonnet", "provider_name": "anthropic",
+				"model_identifier": "claude-sonnet-4-5", "has_api_key": true,
+				"credential_type": anthropicClaudeCodeOAuthCredentialType, "credentials_secret_id": "example-secret",
+				"credentials_status": status,
+				"meta_data":          map[string]interface{}{"gateway": map[string]interface{}{"model_alias": alias, "enabled": true}},
+			}}
+			sel := testSelection("spend")
+			sel.Model = alias
+			real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "\n", false)
+			real.run.base.SkipLiveValidate = true
+			if err := real.run.execute(); err != nil {
+				t.Fatal(err)
+			}
+			state, err := loadLocalEnrollmentState(f.home.agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := claudeOAuthSourceSetupToken
+			imports := 0
+			for _, request := range f.rig.sent(http.MethodPut, "/ai-models/example-subscription") {
+				if payload, ok := asObjectMap(request["credential_payload"]); ok {
+					imports++
+					if payload["access"] == nil || payload["refresh"] != nil {
+						t.Fatal("native repair must upload only a fresh access token")
+					}
+				}
+			}
+			if status == "error" {
+				want = claudeOAuthSourceFile
+			}
+			if state.ClaudeOAuthCredentialSource != want || (imports == 1) != (status == "error") {
+				t.Fatalf("recorded credential source %q with %d uploads, want %q", state.ClaudeOAuthCredentialSource, imports, want)
+			}
+		})
 	}
 }
