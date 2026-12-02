@@ -365,12 +365,10 @@ runs a static Docker bootstrap that launches this script. Repository clone,
 setup commands, prompt, model routing, MCP configuration and the existing
 post-execution git wrapper therefore run inside the container.
 
-The prompt and (on Kubernetes) the inner agent script are **not** one
-environment variable. They arrive as base64 chunks (`PRELOOP_AGENT_PROMPT_*`,
-`PRELOOP_INNER_SCRIPT_*`), reassembled to `AGENT_PROMPT_FILE`
-(`/tmp/preloop/prompt.txt`) and `/tmp/preloop/agent-script.sh`. `AGENT_PROMPT`
-is set only when the prompt is 64 KiB or less. Custom images must not treat
-a missing `AGENT_PROMPT` as an empty task. See
+The prompt arrives as base64 chunks in `PRELOOP_AGENT_PROMPT_*`. The launch
+script reassembles them into `/tmp/preloop/prompt.txt` and clears the chunk
+variables. Custom images should read the prompt from `AGENT_PROMPT_FILE` after
+that block. `AGENT_PROMPT` is set only when the prompt is 64 KiB or less. See
 [Agent launch payload](../../architecture/flows.md#agent-launch-payload-container-environment).
 
 Scripts and credentials are transient. Persisted leases contain configuration

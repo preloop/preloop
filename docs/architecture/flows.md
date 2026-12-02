@@ -134,26 +134,26 @@ Custom agent images and private runners must not assume the rendered prompt
 arrives as one environment variable. Linux caps a single `execve` string
 (one argv element or one `NAME=value` entry) at `MAX_ARG_STRLEN` (131072
 bytes). The control plane delivers large text as base64 chunks and
-reassembles files inside the container:
+reassembles files inside the container. Entries marked launch-only are
+cleared from the process environment after reassembly.
 
 | Variable | Meaning |
 | --- | --- |
-| `PRELOOP_AGENT_PROMPT_0..N` | Base64 chunks of the rendered prompt (96 KiB each). |
-| `PRELOOP_AGENT_PROMPT_CHUNKS` | Chunk count (`0` when the prompt is empty). |
-| `PRELOOP_AGENT_PROMPT_BYTES` | Decoded byte length, used to abort a truncated reassembly. |
+| `PRELOOP_AGENT_PROMPT_0..N` | Launch-only base64 chunks of the rendered prompt (96 KiB each). |
+| `PRELOOP_AGENT_PROMPT_CHUNKS` | Launch-only chunk count (`0` when the prompt is empty). |
+| `PRELOOP_AGENT_PROMPT_BYTES` | Launch-only decoded byte length, used to abort a truncated reassembly. |
 | `AGENT_PROMPT_FILE` | Path the chunks materialize at (`/tmp/preloop/prompt.txt`). |
 | `AGENT_PROMPT` | Whole prompt, **only when it is <= 64 KiB**. Absent above that. |
-| `PRELOOP_INNER_SCRIPT_0..N` | Base64 chunks of the Kubernetes inner agent script. |
-| `PRELOOP_INNER_SCRIPT_CHUNKS` / `PRELOOP_INNER_SCRIPT_BYTES` | Count and decoded size for that script. |
-| `PRELOOP_INNER_SCRIPT` | Legacy whole-script value. Still honoured by the artifact wrapper so an old control plane can drive a new image. |
+| `PRELOOP_INNER_SCRIPT_0..N` | Launch-only base64 chunks of the Kubernetes inner agent script. |
+| `PRELOOP_INNER_SCRIPT_CHUNKS` / `PRELOOP_INNER_SCRIPT_BYTES` | Launch-only count and decoded size for that script. |
+| `PRELOOP_INNER_SCRIPT` | Launch-only legacy Kubernetes whole-script value accepted by the artifact wrapper. |
 
-A new control plane can drive an old image: small prompts still set
-`AGENT_PROMPT`, and the wrapper still accepts a whole `PRELOOP_INNER_SCRIPT`.
-An old control plane can drive a new image the same way. Custom images that
-read the prompt themselves should prefer `AGENT_PROMPT_FILE` after the
-launch script's materialization block, or reassemble `PRELOOP_AGENT_PROMPT_*`
-the same way (`base64 -d`, then `wc -c` against `_BYTES`). Do not require
-`AGENT_PROMPT` for prompts above 64 KiB.
+A new control plane can drive an old image, and vice versa, through the legacy
+values. After the launch script's materialization block, custom images that
+previously decoded the environment chunks should read `AGENT_PROMPT_FILE`
+for the prompt and `/tmp/preloop/agent-script.sh` for the Kubernetes script.
+Chunked hosted Docker launches clear the script chunks and their size and
+count variables, then export the script path as `PRELOOP_DOCKER_SCRIPT_PATH`.
 
 OpenHands (the default `agent_type`) uses this prompt transport on Docker
 and Kubernetes. Gemini and OpenCode feed the materialized file to the CLI
@@ -701,9 +701,9 @@ or less. The Kubernetes inner script uses the same pattern:
 legacy whole-value `PRELOOP_INNER_SCRIPT` still honoured so old and new
 images interoperate.
 
-Custom images and private runners should read `AGENT_PROMPT_FILE` (or
-reassemble the chunks) and must not require `AGENT_PROMPT` for large
-prompts. The full contract is in
+The launchers clear the transport variables after reassembly. Custom images
+and private runners should read the prompt from `AGENT_PROMPT_FILE` after
+the materialization block. The full contract is in
 [Agent launch payload (container environment)](#agent-launch-payload-container-environment).
 Private Docker launch shape is in the
 [runner image contract](../guide/runners/quickstart-linux.md#what-the-runner-executes).

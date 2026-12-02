@@ -206,6 +206,8 @@ def build_chunk_materialization_shell(
     (a truncated Job spec, a runtime with its own environment limit) then
     aborts the run loudly instead of handing the agent half a prompt, which
     is the failure mode nobody would have noticed until the output was wrong.
+    After verification, the parent shell drops the transport variables so
+    agent commands cannot echo copies of the launch payload into model context.
 
     ``printf`` is a builtin in bash and in every POSIX shell in the agent
     images, so appending a 96 KiB chunk never becomes an ``execve`` of its
@@ -219,6 +221,7 @@ def build_chunk_materialization_shell(
     quoted_dir = shlex.quote(LAUNCH_PAYLOAD_DIR)
     quoted_what = shlex.quote(what)
     expected = len(_encoded(text))
+    transport_vars = [chunk_count_env(prefix), chunk_bytes_env(prefix)]
 
     lines = [
         "( set -e",
@@ -227,6 +230,7 @@ def build_chunk_materialization_shell(
     ]
     for index in range(len(chunks)):
         name = chunk_env_var(prefix, index)
+        transport_vars.append(name)
         lines.append(
             f'  [ -n "${{{name}:-}}" ] || {{ '
             f'echo "PRELOOP_LAUNCH_PAYLOAD_MISSING {name} for {what}" >&2; '
@@ -244,6 +248,8 @@ def build_chunk_materialization_shell(
             "    exit 1",
             "  fi",
             ")",
+            '[ "$?" -eq 0 ] || exit 1',
+            "unset -v " + " ".join(transport_vars),
         ]
     )
     return "\n".join(lines)

@@ -1247,6 +1247,7 @@ if [ -n "${{{K8S_INNER_SCRIPT_CHUNKS_ENV}:-}}" ]; then
             exit 1
         fi
         printf '%s' "$_pl_c" >> "$_pl_inner.b64"
+        unset -v "{K8S_INNER_SCRIPT_ENV}_$_pl_i"
         _pl_i=$((_pl_i + 1))
     done
     base64 -d < "$_pl_inner.b64" > "$_pl_inner"
@@ -1264,6 +1265,8 @@ else
     echo "ERROR: {K8S_INNER_SCRIPT_ENV} is not set" >&2
     exit 1
 fi
+# The agent reads the script file. Drop the launch-only environment.
+unset -v {K8S_INNER_SCRIPT_ENV} {K8S_INNER_SCRIPT_CHUNKS_ENV} {K8S_INNER_SCRIPT_BYTES_ENV}
 if [ -n "${{PRELOOP_EVIDENCE_PUT_TOKEN:-}}" ]; then
     export PRELOOP_EVIDENCE_WRAPPER_OWNS_UPLOAD=1
 fi
@@ -3264,7 +3267,7 @@ class ContainerAgentExecutor(AgentExecutor):
                 DOCKER_SCRIPT_PATH,
                 label="agent script",
             )
-            + " || exit 1\n"
+            + "\n"
             # Readable by a harness that drops privileges (pi/dsh re-exec the
             # script as uid 10000 through this exported path, since
             # BASH_EXECUTION_STRING is unset once the script runs from a file).
