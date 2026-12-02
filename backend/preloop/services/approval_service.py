@@ -3073,6 +3073,10 @@ class ApprovalService:
             resolved = await self.expire_if_overdue(approval_request)
             if resolved is not None or reason == "approval_window":
                 return resolved or approval_request
+            if await self._approvals_frozen(
+                approval_request.account_id, approval_request.expires_at
+            ):
+                return approval_request
         await self._record_event(
             approval_request_id=approval_request.id,
             account_id=approval_request.account_id,

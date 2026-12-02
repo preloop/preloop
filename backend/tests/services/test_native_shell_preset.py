@@ -68,10 +68,16 @@ def test_installation_binds_each_tool_to_the_workflow_once(
     expected = len(SHELL_TOOLS) * len(DESTRUCTIVE_SHELL_PRESET.rules)
     assert install_destructive_shell_rules(
         db_session, account_id=account_id, workflow_id=workflow.id
-    ) == {"created": expected, "existing": 0}
+    ) == {"created": expected, "updated": 0, "existing": 0}
     assert install_destructive_shell_rules(
         db_session, account_id=account_id, workflow_id=workflow.id
-    ) == {"created": 0, "existing": expected}
+    ) == {"created": 0, "updated": 0, "existing": expected}
+    replacement = crud_approval_workflow.create(
+        db_session, account_id=account_id, obj_in={"name": "Additional review"}
+    )
+    assert install_destructive_shell_rules(
+        db_session, account_id=account_id, workflow_id=replacement.id
+    ) == {"created": 0, "updated": expected, "existing": 0}
     for tool in SHELL_TOOLS:
         config = get_tool_config_for_route(
             db_session, account_id=account_id, tool_source="agent", tool_name=tool
@@ -81,4 +87,4 @@ def test_installation_binds_each_tool_to_the_workflow_once(
             db_session, account_id=account_id, config_id=str(config.id)
         )
         assert len(rows) == len(DESTRUCTIVE_SHELL_PRESET.rules)
-        assert all(row.approval_workflow_id == workflow.id for row in rows)
+        assert all(row.approval_workflow_id == replacement.id for row in rows)

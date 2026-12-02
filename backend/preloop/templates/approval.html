@@ -962,7 +962,7 @@
 
         function approvalStatusText(data) {
             if (data.auto_approved_reason === 'timeout') return 'Approved at timeout';
-            return data.execution_notice || data.timeout_approval_notice || data.status;
+            return (data.status === 'pending' && data.timeout_approval_notice) || data.execution_notice || data.status;
         }
 
         function displayApproval() {

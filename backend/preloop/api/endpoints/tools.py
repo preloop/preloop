@@ -708,9 +708,10 @@ class NativeShellPresetInstall(BaseModel):
 
 
 class NativeShellPresetResult(BaseModel):
-    """Counts of newly installed and previously installed rules."""
+    """Counts of added, rebound and already current rules."""
 
     created: int
+    updated: int
     existing: int
 
 
@@ -744,12 +745,12 @@ def apply_destructive_shell_preset(
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if counts["created"]:
+    if counts["created"] or counts["updated"]:
         log_config_change(
             db,
             user=current_user,
             config_type="tool_rule",
-            action="created",
+            action="updated" if counts["updated"] else "created",
             new_value={
                 "name": DESTRUCTIVE_SHELL_PRESET.name,
                 "approval_workflow_id": str(request.approval_workflow_id),

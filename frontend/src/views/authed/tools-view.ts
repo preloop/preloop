@@ -2558,9 +2558,11 @@ export class ToolsView extends LitElement {
       const result = await response.json();
       this.shellPreset = null;
       showToast(
-        result.created
-          ? `Added ${result.created} shell rules.`
-          : 'Shell rules are already installed.',
+        result.updated
+          ? `Updated ${result.updated} shell rules. Added ${result.created}.`
+          : result.created
+            ? `Added ${result.created} shell rules.`
+            : 'Shell rules are already installed.',
         'success'
       );
       await this.loadData();

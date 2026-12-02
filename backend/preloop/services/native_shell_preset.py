@@ -161,6 +161,7 @@ def install_destructive_shell_rules(
     if workflow is None:
         raise ValueError("Choose an approval workflow from this account.")
     created = 0
+    updated = 0
     existing = 0
     for tool_name in SHELL_TOOLS:
         config, _ = get_or_create_tool_configuration_sync(
@@ -183,9 +184,10 @@ def install_destructive_shell_rules(
             }
             for rule in DESTRUCTIVE_SHELL_PRESET.rules
         ]
-        added = crud_tool_access_rule.stage_starter_rules(
+        added, rebound = crud_tool_access_rule.stage_starter_rules(
             db, config_id=config.id, account_id=account_id, rules=rules
         )
         created += added
-        existing += len(rules) - added
-    return {"created": created, "existing": existing}
+        updated += rebound
+        existing += len(rules) - added - rebound
+    return {"created": created, "updated": updated, "existing": existing}

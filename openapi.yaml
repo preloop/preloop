@@ -57645,15 +57645,19 @@ components:
         created:
           type: integer
           title: Created
+        updated:
+          type: integer
+          title: Updated
         existing:
           type: integer
           title: Existing
       type: object
       required:
       - created
+      - updated
       - existing
       title: NativeShellPresetResult
-      description: Counts of newly installed and previously installed rules.
+      description: Counts of added, rebound and already current rules.
     NotificationPreferencesResponse:
       properties:
         preferred_channel:

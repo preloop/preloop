@@ -8,6 +8,13 @@ from pytest_mock import MockerFixture
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.plugins.account_hooks import (
+    ALLOW,
+    AuthorizationContext,
+    Decision,
+    get_authorizer,
+    register_authorizer,
+)
 from preloop.services.policy_version_service import PolicyVersionService
 
 
@@ -117,3 +124,34 @@ def test_snapshot_failure_keeps_apply_successful(
     listed = client.get("/api/v1/policies/versions").json()
     assert listed["total"] == 1
     assert listed["versions"][0]["is_active"] is True
+
+
+def test_timeout_decision_requires_workflow_permission_for_apply_and_rollback(
+    client: TestClient,
+) -> None:
+    document = _policy("deny")
+    document["approval_workflows"] = [
+        {"name": "Shell review", "timeout_decision": "approve"}
+    ]
+    first = _upload(client, document)
+    assert first.status_code == 200, first.text
+    snapshot = client.get("/api/v1/policies/versions").json()["versions"][0]
+
+    def authorizer(
+        context: AuthorizationContext, action: str, resource: Any
+    ) -> Decision:
+        if action == "manage_approval_workflows":
+            return Decision("deny", reason="Workflow management denied")
+        return ALLOW
+
+    previous = get_authorizer()
+    register_authorizer(authorizer)
+    try:
+        assert _upload(client, document).status_code == 403
+        rollback = client.post(
+            f"/api/v1/policies/versions/{snapshot['id']}/rollback",
+            json={"preview_only": False},
+        )
+        assert rollback.status_code == 403
+    finally:
+        register_authorizer(previous)

@@ -147,19 +147,30 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         config_id: Any,
         account_id: str,
         rules: list[dict[str, Any]],
-    ) -> int:
-        """Insert missing approval starter rules ahead of the first allow."""
+    ) -> tuple[int, int]:
+        """Stage new or rebound approval rules and return both counts."""
         existing = self.get_multi_by_config(
             db, config_id=str(config_id), account_id=account_id
         )
-        expressions = {(row.condition_expression, row.action) for row in existing}
-        missing = [
-            rule
-            for rule in rules
-            if (rule["condition_expression"], rule["action"]) not in expressions
-        ]
+        matches = {}
+        for row in existing:
+            matches.setdefault((row.condition_expression, row.action), row)
+        missing = []
+        updated = 0
+        for rule in rules:
+            row = matches.get((rule["condition_expression"], rule["action"]))
+            if row is None:
+                missing.append(rule)
+            elif (
+                row.approval_workflow_id != rule["approval_workflow_id"]
+                or not row.is_enabled
+            ):
+                row.approval_workflow_id = rule["approval_workflow_id"]
+                row.is_enabled = True
+                updated += 1
         if not missing:
-            return 0
+            db.flush()
+            return 0, updated
         priority = next(
             (row.priority for row in existing if row.action == "allow"),
             max((row.priority for row in existing), default=-1) + 1,
@@ -177,7 +188,7 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
                 )
             )
         db.flush()
-        return len(missing)
+        return len(missing), updated
 
     def create(self, db: Session, *, obj_in: Dict[str, Any]) -> ToolAccessRule:
         """Create a new access rule.

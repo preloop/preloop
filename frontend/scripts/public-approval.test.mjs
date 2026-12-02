@@ -23,9 +23,14 @@ for (const handoff of [
   { external_handoff_state: 'waiting' },
   { external_handoff_state: 'notify' },
   { external_handoff_state: 'failed' },
+  {
+    timeout_approval_notice:
+      'Will be approved automatically at 12:05 UTC unless declined. The agent must poll to run it.',
+    execution_notice: 'The agent must poll for the decision to run this call.',
+  },
   {},
 ]) {
-  test(`token page handles ${handoff.external_handoff_state || 'ordinary'} approval`, async (t) => {
+  test(`token page handles ${handoff.external_handoff_state || (handoff.timeout_approval_notice ? 'async MCP' : 'ordinary')} approval`, async (t) => {
     const page = await browser.newPage();
     t.after(() => page.close());
     const decisions = [];
@@ -56,6 +61,12 @@ for (const handoff of [
     );
     await page.locator('#content').waitFor({ state: 'visible' });
 
+    if (handoff.timeout_approval_notice) {
+      assert.equal(
+        await page.locator('#status').textContent(),
+        handoff.timeout_approval_notice
+      );
+    }
     const external = ['ready', 'waiting', 'notify'].includes(
       handoff.external_handoff_state
     );
@@ -91,7 +102,10 @@ for (const handoff of [
     } else {
       data.execution_notice = 'Approved, not executed: agent stopped.';
       await page.locator('#approve-btn').click();
-      await page.locator('#status').filter({ hasText: data.execution_notice }).waitFor();
+      await page
+        .locator('#status')
+        .filter({ hasText: data.execution_notice })
+        .waitFor();
       assert.equal(decisions.length, 1);
     }
   });

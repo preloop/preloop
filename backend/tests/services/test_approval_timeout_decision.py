@@ -185,6 +185,28 @@ async def test_timeout_approval_preserves_emergency_freeze(
     approve.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_hook_deadline_during_halt_keeps_approval_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = ApprovalService(AsyncMock(), "https://example.com")
+    request = request_at_deadline()
+    monkeypatch.setattr(
+        service, "get_approval_request_for_update", AsyncMock(return_value=request)
+    )
+    monkeypatch.setattr(service, "_approvals_frozen", AsyncMock(return_value=True))
+    update = AsyncMock()
+    monkeypatch.setattr(service, "update_approval_request", update)
+    assert (
+        await service.expire_request(
+            request.id, reason="hook_deadline", detail="The hook stopped waiting"
+        )
+        is request
+    )
+    assert request.status == "pending"
+    update.assert_not_awaited()
+
+
 def test_sweep_keeps_opted_in_requests_for_the_decision_service(
     db_session: Session, test_user: models.User
 ) -> None:
