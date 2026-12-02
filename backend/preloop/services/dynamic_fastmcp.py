@@ -4912,11 +4912,12 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
 
         from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
 
+        oauth_caller = getattr(auth_user.access_token, "oauth_caller_name", None)
         if isinstance(user, ManagedAgentPrincipal):
             runtime_principal_type = "managed_agent"
             runtime_principal_id = str(user.principal_id)
             runtime_principal_name = user.username
-        elif oauth_caller := getattr(auth_user.access_token, "oauth_caller_name", None):
+        elif api_key is None and isinstance(oauth_caller, str) and oauth_caller:
             runtime_principal_type = "mcp_oauth"
             runtime_principal_name = oauth_caller
 

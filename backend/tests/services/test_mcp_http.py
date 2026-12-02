@@ -179,6 +179,7 @@ class TestPreloopBearerAuthBackend:
         assert isinstance(auth_user, AuthenticatedUser)
         assert auth_user.access_token.token == "valid-token"
         assert auth_user.access_token.client_id == str(mock_account.id)
+        assert getattr(auth_user.access_token, "oauth_caller_name", None) is None
         mock_db.close.assert_called_once()
 
     async def test_authenticate_case_insensitive_header(self, mock_db, mock_account):
