@@ -68,7 +68,8 @@ class GatewayCodexCredentials:
 class GatewayModelSnapshot:
     """Authorized model identity and configuration, with no ORM relationships."""
 
-    id: UUID
+    # Native Claude seat requests can run without a registered model row.
+    id: UUID | None
     account_id: UUID | None
     name: str
     provider_name: str

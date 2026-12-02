@@ -9,18 +9,29 @@ mocked; no network.
 from __future__ import annotations
 
 import uuid
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
-from preloop.models.crud import crud_account, crud_api_key, crud_user
+from preloop.models import models
+from preloop.models.crud import (
+    crud_account,
+    crud_ai_model,
+    crud_api_key,
+    crud_model_price_override,
+    crud_user,
+)
 from preloop.models.models.api_usage import ApiUsage
 from preloop.models.models.audit_log import AuditLog
 from preloop.models.models.claude_org_connection import ClaudeOrgConnection
 from preloop.models.models.gateway_subject import GatewaySubject
 from preloop.services import gateway_claude_seat_auth as seat
 from preloop.services.gateway_claude_seat_auth import SeatProfile, SeatProfileCache
+from preloop.services.secret_service import ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
 from preloop.services.subject_governance import set_subject_governance
 from tests.endpoints.test_anthropic_gateway_trusted_upstream import (
     _LITELLM_MESSAGE,
@@ -28,11 +39,17 @@ from tests.endpoints.test_anthropic_gateway_trusted_upstream import (
     _body,
     _model,
 )
+from tests.services.test_model_gateway_authorization import (
+    _bind_model_to_agent,
+    _make_agent,
+)
 
 API = "/api/v1/account/claude-org-connections"
 ORG = "11111111-2222-4333-8444-555555555555"
 OTHER_ORG = "99999999-2222-4333-8444-555555555555"
 SEAT_TOKEN = "sk-ant-oat01-test-seat-token"
+NATIVE_MODEL = "claude-opus-5-5"
+NATIVE_ALIAS = f"anthropic/{NATIVE_MODEL}"
 UPSTREAM_MESSAGE = {
     "id": "msg_seat",
     "type": "message",
@@ -53,31 +70,50 @@ def account_admin(db_session, test_user):
 
 
 class StubProfiles:
-    """Profile fetcher keyed by token; records every lookup."""
+    """Fake the profile endpoint at the HTTP boundary."""
 
     def __init__(self) -> None:
-        self.profiles: dict[str, SeatProfile | Exception] = {}
+        self.profiles: dict[str, SeatProfile] = {}
         self.calls: list[str] = []
 
-    def __call__(self, token: str) -> SeatProfile:
+    def __call__(
+        self, url: str, *, headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
+        assert url == "https://api.anthropic.com/api/oauth/profile"
+        assert headers["anthropic-beta"] == "oauth-2025-04-20"
+        scheme, token = headers["authorization"].split(" ", 1)
+        assert scheme == "Bearer"
         self.calls.append(token)
         value = self.profiles.get(token)
         if value is None:
-            raise seat.SeatTokenRejectedError("token_rejected_upstream")
-        if isinstance(value, Exception):
-            raise value
-        return value
+            return httpx.Response(401)
+        return httpx.Response(
+            200,
+            json={
+                "account": {"uuid": value.account_uuid, "email": value.email},
+                "organization": {"uuid": value.organization_uuid},
+            },
+        )
 
 
 @pytest.fixture
-def profiles(monkeypatch):
+def profiles(monkeypatch: pytest.MonkeyPatch) -> StubProfiles:
     stub = StubProfiles()
-    monkeypatch.setattr(seat, "default_profile_cache", SeatProfileCache(fetcher=stub))
+    monkeypatch.setattr(seat.httpx, "get", stub)
+    monkeypatch.setattr(seat, "default_profile_cache", SeatProfileCache())
     return stub
 
 
-def _connect(client, db_session, user, **extra):
-    _model(db_session, user.account_id)
+def _connect(
+    client: TestClient,
+    db_session: Session,
+    user: models.User,
+    *,
+    with_model: bool = True,
+    **extra: Any,
+) -> dict[str, Any]:
+    if with_model:
+        _model(db_session, user.account_id)
     payload = {"name": "Example Team", "claude_organization_uuid": ORG, **extra}
     response = client.post(API, json=payload)
     assert response.status_code == 201, response.text
@@ -88,14 +124,24 @@ def _header(connection):
     return seat.connection_header_value(uuid.UUID(connection["id"]))
 
 
-def _upstream():
+def _upstream(*, count_tokens: bool = False) -> MagicMock:
     upstream = MagicMock()
-    upstream.post.return_value = httpx.Response(200, json=UPSTREAM_MESSAGE)
+    upstream.post.return_value = httpx.Response(
+        200, json={"input_tokens": 3} if count_tokens else UPSTREAM_MESSAGE
+    )
     return upstream
 
 
-def _call(client, bearer=SEAT_TOKEN, connection=None, body=None, **headers):
-    upstream = _upstream()
+def _call(
+    client: TestClient,
+    bearer: str = SEAT_TOKEN,
+    connection: dict[str, Any] | None = None,
+    body: dict[str, Any] | None = None,
+    *,
+    path: str = "/anthropic/v1/messages",
+    **headers: str,
+) -> tuple[httpx.Response, MagicMock, MagicMock]:
+    upstream = _upstream(count_tokens=path.endswith("/count_tokens"))
     if connection is not None:
         headers[seat.CONNECTION_HEADER] = _header(connection)
     with (
@@ -109,7 +155,7 @@ def _call(client, bearer=SEAT_TOKEN, connection=None, body=None, **headers):
         ) as litellm_call,
     ):
         response = client.post(
-            "/anthropic/v1/messages",
+            path,
             headers={
                 "anthropic-version": ANTHROPIC_VERSION,
                 "authorization": f"Bearer {bearer}",
@@ -234,9 +280,212 @@ def test_connected_seat_is_attributed_and_forwarded_with_its_own_token(
     assert usage.meta_data["auth_method"] == "claude_seat"
     assert usage.meta_data["claude_org_connection_id"] == connection["id"]
     assert usage.meta_data["gateway_subject_email"] == test_user.email.lower()
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (
+        3,
+        1,
+        4,
+    )
+    assert usage.cost_source == "subscription"
     subject = db_session.query(GatewaySubject).one()
     assert subject.external_subject == "claude:acct-1"
     assert str(subject.linked_user_id) == str(test_user.id)
+
+
+def test_native_seat_model_never_uses_another_agents_binding(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    profiles: StubProfiles,
+) -> None:
+    connection = _connect(client, db_session, test_user, with_model=False)
+    bound = crud_ai_model.create_with_account(
+        db=db_session,
+        account_id=test_user.account_id,
+        obj_in={
+            "name": "Agent subscription",
+            "provider_name": "anthropic",
+            "model_identifier": NATIVE_MODEL,
+            "api_endpoint": "https://proxy.example.com",
+            "credential_type": ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
+            "credential_payload": {"access": "synthetic-agent-access"},
+            "meta_data": {"gateway": {"enabled": True, "model_alias": NATIVE_ALIAS}},
+        },
+    )
+    agent = _make_agent(db_session, test_user, source_id="example-agent")
+    _bind_model_to_agent(db_session, test_user, agent, bound, alias=NATIVE_ALIAS)
+    # Even a price override on this agent's row must stay with that row.
+    crud_model_price_override.create_for_account(
+        db_session,
+        account_id=test_user.account_id,
+        obj_in={
+            "model_alias": NATIVE_ALIAS,
+            "ai_model_id": bound.id,
+            "request_price": 1.0,
+        },
+    )
+    profiles.profiles[SEAT_TOKEN] = SeatProfile("acct-1", test_user.email, ORG)
+
+    with patch("preloop.services.openai_gateway.get_secret_service") as secrets:
+        response, upstream, litellm_call = _call(
+            client, connection=connection, body={**_body(), "model": NATIVE_MODEL}
+        )
+        assert response.status_code == 200, response.text
+        url = upstream.post.call_args.args[0]
+        request = upstream.post.call_args.kwargs
+        assert url == "https://api.anthropic.com/v1/messages"
+        assert request["json"]["model"] == NATIVE_MODEL
+        assert request["headers"]["authorization"] == f"Bearer {SEAT_TOKEN}"
+        assert seat.CONNECTION_HEADER not in request["headers"]
+        litellm_call.assert_not_called()
+        secrets.return_value.resolve_ai_model_credentials.assert_not_called()
+
+    usage = _usage_for(db_session, connection["api_key_id"])
+    assert usage.ai_model_id is None
+    assert usage.model_alias == NATIVE_ALIAS
+    assert usage.cost_source == "subscription"
+    assert usage.estimated_cost == 0
+    assert usage.meta_data["gateway_subject_email"] == test_user.email
+    assert usage.total_tokens == 4
+
+    denied, upstream, _ = _call(
+        client, connection=connection, body={**_body(), "model": str(bound.id)}
+    )
+    assert denied.status_code == 403
+    upstream.post.assert_not_called()
+
+    _, non_seat = crud_api_key.create_runtime_key(
+        db_session,
+        name="Ordinary key",
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+    )
+    for model, expected in ((NATIVE_MODEL, 400), ("claude-unregistered-1", 404)):
+        denied, upstream, litellm_call = _call(
+            client,
+            bearer=non_seat,
+            connection=connection,
+            body={**_body(), "model": model},
+        )
+        assert denied.status_code == expected
+        upstream.post.assert_not_called()
+        litellm_call.assert_not_called()
+    assert profiles.calls == [SEAT_TOKEN]
+
+
+def test_native_seat_model_ignores_non_anthropic_alias_collision(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    profiles: StubProfiles,
+) -> None:
+    """A different provider's suffix match cannot intercept a native model ID."""
+    connection = _connect(client, db_session, test_user, with_model=False)
+    bedrock_alias = f"bedrock/{NATIVE_MODEL}"
+    crud_ai_model.create_with_account(
+        db=db_session,
+        account_id=test_user.account_id,
+        obj_in={
+            "name": "Bedrock Claude",
+            "provider_name": "bedrock",
+            "model_identifier": f"us.anthropic.{NATIVE_MODEL}",
+            "api_key": "synthetic-provider-key",
+            "meta_data": {"gateway": {"enabled": True, "model_alias": bedrock_alias}},
+        },
+    )
+    profiles.profiles[SEAT_TOKEN] = SeatProfile("acct-1", test_user.email, ORG)
+
+    for model in (NATIVE_MODEL, NATIVE_ALIAS):
+        response, upstream, litellm_call = _call(
+            client, connection=connection, body={**_body(), "model": model}
+        )
+        assert response.status_code == 200, response.text
+        assert (
+            upstream.post.call_args.args[0] == "https://api.anthropic.com/v1/messages"
+        )
+        request = upstream.post.call_args.kwargs
+        assert request["json"]["model"] == NATIVE_MODEL
+        assert request["headers"]["authorization"] == f"Bearer {SEAT_TOKEN}"
+        litellm_call.assert_not_called()
+
+    refused, upstream, litellm_call = _call(
+        client, connection=connection, body={**_body(), "model": bedrock_alias}
+    )
+    assert refused.status_code == 400
+    upstream.post.assert_not_called()
+    litellm_call.assert_not_called()
+
+
+def test_unregistered_seat_model_meters_and_enforces_subject_budget(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    profiles: StubProfiles,
+) -> None:
+    connection = _connect(client, db_session, test_user, with_model=False)
+    crud_model_price_override.create_for_account(
+        db_session,
+        account_id=test_user.account_id,
+        obj_in={"model_alias": NATIVE_ALIAS, "request_price": 0.01},
+    )
+    db_session.add(
+        models.BudgetPolicy(
+            account_id=test_user.account_id,
+            subject_type="ai_model",
+            model_alias="anthropic/claude-other-1",
+            period=models.BudgetPeriod.monthly,
+            hard_limit_usd=0.001,
+        )
+    )
+    db_session.commit()
+    profiles.profiles[SEAT_TOKEN] = SeatProfile("acct-1", test_user.email, ORG)
+    body = {**_body(), "model": f"{NATIVE_MODEL}[1m]"}
+
+    counted, upstream, _ = _call(
+        client,
+        connection=connection,
+        body=body,
+        path="/anthropic/v1/messages/count_tokens",
+    )
+    assert counted.status_code == 200, counted.text
+    assert counted.json() == {"input_tokens": 3}
+    assert (
+        upstream.post.call_args.args[0]
+        == "https://api.anthropic.com/v1/messages/count_tokens"
+    )
+    assert (
+        upstream.post.call_args.kwargs["headers"]["authorization"]
+        == f"Bearer {SEAT_TOKEN}"
+    )
+    assert _usage_for(db_session, connection["api_key_id"]) is None
+
+    response, upstream, _ = _call(client, connection=connection, body=body)
+    assert response.status_code == 200, response.text
+    assert upstream.post.call_args.kwargs["json"]["model"] == body["model"]
+    usage = _usage_for(db_session, connection["api_key_id"])
+    assert usage.estimated_cost == pytest.approx(0.01)
+    assert (usage.prompt_tokens, usage.completion_tokens) == (3, 1)
+    subject = db_session.query(GatewaySubject).one()
+    db_session.add(
+        models.BudgetPolicy(
+            account_id=test_user.account_id,
+            subject_type="gateway_subject",
+            subject_id=subject.id,
+            period=models.BudgetPeriod.monthly,
+            hard_limit_usd=0.015,
+        )
+    )
+    db_session.commit()
+
+    # Each call costs 0.01 under the override. Only accumulated seat spend
+    # puts the second call over the limit.
+    denied, upstream, _ = _call(client, connection=connection, body=body)
+    assert denied.status_code == 429, denied.text
+    assert "gateway_subject monthly hard limit" in denied.json()["error"]["message"]
+    assert "current spend $0.01" in denied.json()["error"]["message"]
+    upstream.post.assert_not_called()
+    row = client.get(API).json()[0]
+    assert row["failure_count"] == 1
+    assert "budget exceeded" in row["last_error"].lower()
 
 
 def test_seat_token_is_never_sent_to_a_custom_model_endpoint(
@@ -267,15 +516,43 @@ def test_profile_is_cached_per_token(client, db_session, test_user, profiles):
     assert profiles.calls == [SEAT_TOKEN]
 
 
-def test_seat_from_another_org_is_refused(client, db_session, test_user, profiles):
+def test_seat_from_another_org_is_refused(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    profiles: StubProfiles,
+) -> None:
     connection = _connect(client, db_session, test_user)
-    profiles.profiles[SEAT_TOKEN] = SeatProfile("acct-2", "", OTHER_ORG)
+    profiles.profiles[SEAT_TOKEN] = SeatProfile(
+        "acct-2", "member@example.org", OTHER_ORG
+    )
 
     response, upstream, _ = _call(client, connection=connection)
 
     assert response.status_code == 401
     assert "different Claude organization" in response.json()["error"]["message"]
     upstream.post.assert_not_called()
+    assert _usage_for(db_session, connection["api_key_id"]) is None
+    assert db_session.query(GatewaySubject).count() == 0
+
+    timeline = client.get(
+        "/api/v1/audit-logs/grouped", params={"event_type": "model_gateway_request"}
+    )
+    assert timeline.status_code == 200, timeline.text
+    [group] = timeline.json()["groups"]
+    details = group["primary_event"]["details"]
+    assert details["status_code"] == 401
+    assert details["error_type"] == "org_mismatch"
+    assert details["api_key_id"] == connection["api_key_id"]
+    assert details.get("gateway_subject") is None
+    assert SEAT_TOKEN not in timeline.text
+    assert "member@example.org" not in timeline.text
+
+    assert _call(client, connection=connection)[0].status_code == 401
+    row = client.get(API).json()[0]
+    assert row["failure_count"] == 2
+    assert row["last_error"] == details["error_detail"]
+    assert row["last_error_at"].endswith("Z")
 
 
 def test_claiming_another_tenants_org_uuid_gains_nothing(
@@ -405,11 +682,15 @@ def test_seat_cannot_spend_a_non_anthropic_model(
 
 
 def test_seat_allowlist_denial_is_400_not_trusted_upstream_429(
-    client, db_session, test_user, profiles
-):
-    connection = _connect(client, db_session, test_user)
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    profiles: StubProfiles,
+) -> None:
+    connection = _connect(client, db_session, test_user, with_model=False)
+    body = {**_body(), "model": NATIVE_MODEL}
     profiles.profiles[SEAT_TOKEN] = SeatProfile("acct-1", "", ORG)
-    assert _call(client, connection=connection)[0].status_code == 200
+    assert _call(client, connection=connection, body=body)[0].status_code == 200
     subject = db_session.query(GatewaySubject).one()
     account = crud_account.get(db_session, id=test_user.account_id)
     account.meta_data = set_subject_governance(
@@ -420,10 +701,16 @@ def test_seat_allowlist_denial_is_400_not_trusted_upstream_429(
     )
     db_session.commit()
 
-    response, _, _ = _call(client, connection=connection)
-
-    assert response.status_code == 400, response.text
-    assert response.json()["error"]["type"] == "invalid_request_error"
+    for path in ("/anthropic/v1/messages", "/anthropic/v1/messages/count_tokens"):
+        response, upstream, _ = _call(
+            client, connection=connection, body=body, path=path
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["error"]["type"] == "invalid_request_error"
+        upstream.post.assert_not_called()
+    row = client.get(API).json()[0]
+    assert row["failure_count"] == 2
+    assert NATIVE_MODEL in row["last_error"]
 
 
 def test_lookups_are_capped_per_process(monkeypatch):
@@ -449,7 +736,12 @@ def test_streaming_seat_request_uses_seat_token_upstream(db_session, test_user):
     db_session.commit()
     service = OpenAIGatewayService(
         db_session,
-        ModelGatewayAuthContext(token="", user=test_user, seat_oauth_token=SEAT_TOKEN),
+        ModelGatewayAuthContext(
+            token="",
+            user=test_user,
+            auth_method=seat.AUTH_METHOD_CLAUDE_SEAT,
+            seat_oauth_token=SEAT_TOKEN,
+        ),
     )
     chunks = ['event: message_stop\ndata: {"type":"message_stop"}\n\n']
     upstream_response = MagicMock()
@@ -562,8 +854,16 @@ def test_managed_settings_json(client, db_session, test_user):
     body = response.json()
     env = body["managed_settings"]["env"]
     assert env["ANTHROPIC_BASE_URL"].endswith("/anthropic")
-    # Routing only: an MCP allowlist here would block every other server.
-    assert set(body["managed_settings"]) == {"env"}
+    tool_settings = body["tool_governance_settings"]
+    assert tool_settings == {
+        "managedMcpServers": {
+            "preloop": {
+                "type": "http",
+                "url": env["ANTHROPIC_BASE_URL"].removesuffix("/anthropic") + "/mcp/v1",
+            }
+        }
+    }
+    assert body["managed_settings"] == {**tool_settings, "env": env}
     name, _, value = env["ANTHROPIC_CUSTOM_HEADERS"].partition(": ")
     assert name.lower() == seat.CONNECTION_HEADER
     assert seat.parse_connection_header(value) == uuid.UUID(connection["id"])
@@ -573,4 +873,4 @@ def test_managed_settings_json(client, db_session, test_user):
         "permission-hook --source claude-code"
         in (hooks["PreToolUse"][0]["hooks"][0]["command"])
     )
-    assert any("allowedMcpServers" in note for note in body["notes"])
+    assert all("allowedMcpServers" not in note for note in body["notes"])

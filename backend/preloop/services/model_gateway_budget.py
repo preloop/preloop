@@ -36,7 +36,11 @@ from preloop.services.model_gateway_denials import (
 )
 from preloop.services.model_gateway_errors import GatewayProvider, ModelGatewayAPIError
 from preloop.services.model_pricing import estimate_ai_model_usage_cost
-from preloop.services.model_runtime_resolver import gateway_model_alias_candidates
+from preloop.services.gateway_claude_seat_auth import AUTH_METHOD_CLAUDE_SEAT
+from preloop.services.model_runtime_resolver import (
+    effective_gateway_alias,
+    gateway_model_alias_candidates,
+)
 from preloop.services.subject_governance import (
     build_subject_context_from_api_key,
     get_subject_governance,
@@ -529,6 +533,10 @@ class ModelGatewayBudgetService:
         )
 
         raw_model = payload.get("model")
+        # Seat traffic meters by the resolved alias, including native models
+        # without an inventory row. Use the same price for preflight and usage.
+        if getattr(self.auth_context, "auth_method", None) == AUTH_METHOD_CLAUDE_SEAT:
+            raw_model = effective_gateway_alias(ai_model)
         requested_alias = None
         if isinstance(raw_model, str):
             # Bound and sanitize client-supplied model names before lookup /

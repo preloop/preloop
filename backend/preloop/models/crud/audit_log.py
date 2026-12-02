@@ -345,6 +345,41 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             db.flush()
         return db_obj
 
+    def claude_seat_failure_summaries(
+        self, db: Session, *, account_id: UUID, api_key_ids: list[UUID]
+    ) -> dict[str, tuple[int, str | None, datetime]]:
+        """Return the retained failure count and latest error per connection key."""
+        if not api_key_ids:
+            return {}
+        api_key_id = AuditLog.details["api_key_id"].as_string()
+        failures = (
+            select(
+                api_key_id.label("api_key_id"),
+                func.count().over(partition_by=api_key_id).label("failure_count"),
+                AuditLog.details["error_detail"].as_string().label("error_detail"),
+                AuditLog.timestamp,
+                func.row_number()
+                .over(
+                    partition_by=api_key_id,
+                    order_by=(AuditLog.timestamp.desc(), AuditLog.id.desc()),
+                )
+                .label("rank"),
+            )
+            .where(
+                AuditLog.account_id == str(account_id),
+                AuditLog.action == "model_gateway_request",
+                AuditLog.status.in_(("failed", "budget_denied")),
+                AuditLog.details["auth_subject_type"].as_string() == "claude_seat",
+                AuditLog.details["status_code"].as_string() != "499",
+                api_key_id.in_([str(key_id) for key_id in api_key_ids]),
+            )
+            .subquery()
+        )
+        return {
+            row.api_key_id: (row.failure_count, row.error_detail, row.timestamp)
+            for row in db.execute(select(failures).where(failures.c.rank == 1))
+        }
+
     # Flow audit actions that do not author a flow: an enable/disable toggle
     # (an operator pausing it) leaves the flow's content as the system made it.
     FLOW_TOGGLE_ACTIONS = ("enabled", "disabled")

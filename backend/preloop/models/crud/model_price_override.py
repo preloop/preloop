@@ -46,7 +46,10 @@ class CRUDModelPriceOverride(CRUDBase[ModelPriceOverride]):
         ai_model_id: Optional[uuid.UUID | str] = None,
         at: Optional[datetime] = None,
     ) -> Optional[ModelPriceOverride]:
-        """Return the best active override for a model at a point in time."""
+        """Return the best active override at a point in time.
+
+        A request without an inventory row can only use alias-level overrides.
+        """
         if not model_alias and not ai_model_id:
             return None
 
@@ -70,6 +73,8 @@ class CRUDModelPriceOverride(CRUDBase[ModelPriceOverride]):
                     self.model.ai_model_id.is_(None),
                 )
             )
+        else:
+            query = query.filter(self.model.ai_model_id.is_(None))
         if model_alias:
             query = query.filter(self.model.model_alias == model_alias)
         if provider_name:

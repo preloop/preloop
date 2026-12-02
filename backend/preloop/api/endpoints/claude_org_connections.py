@@ -11,6 +11,7 @@ update and delete write audit rows.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, List
 from uuid import UUID
 
@@ -103,17 +104,34 @@ def _summary(connection: models.ClaudeOrgConnection) -> dict[str, Any]:
     }
 
 
+def _read_connection(
+    connection: models.ClaudeOrgConnection,
+    failure: tuple[int, str | None, datetime] | None,
+) -> ClaudeOrgConnectionRead:
+    """Include the latest retained routing failure in the admin response."""
+    result = ClaudeOrgConnectionRead.model_validate(connection)
+    if failure is not None:
+        result.failure_count, result.last_error, timestamp = failure
+        result.last_error_at = timestamp.replace(tzinfo=timezone.utc)
+    return result
+
+
 @router.get("", response_model=List[ClaudeOrgConnectionRead])
 def list_claude_org_connections(
     current_user: models.User = Depends(require_account_admin),
     db: Session = Depends(get_db_session),
 ) -> List[ClaudeOrgConnectionRead]:
     """List the account's connected Claude organizations."""
+    connections = crud_claude_org_connection.list_for_account(
+        db, account_id=current_user.account_id
+    )
+    failures = crud_audit_log.claude_seat_failure_summaries(
+        db,
+        account_id=current_user.account_id,
+        api_key_ids=[row.api_key_id for row in connections],
+    )
     return [
-        ClaudeOrgConnectionRead.model_validate(row)
-        for row in crud_claude_org_connection.list_for_account(
-            db, account_id=current_user.account_id
-        )
+        _read_connection(row, failures.get(str(row.api_key_id))) for row in connections
     ]
 
 
@@ -184,7 +202,10 @@ def update_claude_org_connection(
     _audit(db, current_user, AUDIT_UPDATED, connection.id, _summary(connection))
     db.commit()
     db.refresh(connection)
-    return ClaudeOrgConnectionRead.model_validate(connection)
+    failures = crud_audit_log.claude_seat_failure_summaries(
+        db, account_id=current_user.account_id, api_key_ids=[connection.api_key_id]
+    )
+    return _read_connection(connection, failures.get(str(connection.api_key_id)))
 
 
 @router.delete("/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -226,6 +247,7 @@ def get_claude_org_managed_settings(
         request.base_url
     ).rstrip("/")
     return ClaudeOrgManagedSettings(
+        tool_governance_settings=build_org_managed_settings(base_url),
         managed_settings=build_org_managed_settings(
             base_url,
             gateway_claude_seat_auth.connection_header_value(connection.id),

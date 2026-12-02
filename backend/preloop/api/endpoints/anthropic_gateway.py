@@ -36,6 +36,7 @@ from preloop.services.gateway_upstream_identity import (
 )
 from preloop.services.gateway_claude_seat_auth import (
     AUTH_METHOD_CLAUDE_SEAT,
+    audit_seat_rejection,
     authenticate_seat_bearer,
 )
 from preloop.services.gateway_claude_seat_auth import (
@@ -100,7 +101,10 @@ async def get_anthropic_gateway_auth_context(
         # A Claude seat's own subscription token, sent because the Claude
         # organization pushed this gateway as ANTHROPIC_BASE_URL.
         seat_context = await authenticate_seat_bearer(
-            token, db, request.headers.get(SEAT_CONNECTION_HEADER)
+            token,
+            db,
+            request.headers.get(SEAT_CONNECTION_HEADER),
+            endpoint=request.url.path,
         )
         if seat_context is not None:
             return seat_context
@@ -201,6 +205,8 @@ def _client_facing_allowlist_error(exc: ModelGatewayAPIError) -> ModelGatewayAPI
 def _run(
     auth_context: ModelGatewayAuthContext,
     service: OpenAIGatewayService,
+    request: Request,
+    db: Session,
     call: Callable[[], Any],
 ) -> Any:
     """Run a service call, mapping denials to the trusted upstream contract.
@@ -212,6 +218,19 @@ def _run(
     try:
         return call()
     except ModelGatewayAPIError as exc:
+        if (
+            auth_context.auth_method == AUTH_METHOD_CLAUDE_SEAT
+            and auth_context.api_key_id is not None
+            and service.last_usage_id is None
+        ):
+            audit_seat_rejection(
+                db,
+                account_id=auth_context.account_id,
+                api_key_id=auth_context.api_key_id,
+                endpoint=request.url.path,
+                error=exc,
+                subject=auth_context.gateway_subject,
+            )
         error = exc
         # A Claude seat is a direct client (Claude Code), not an apps gateway
         # that understands the trusted upstream 429 contract.
@@ -313,6 +332,8 @@ def create_message(
         events = _run(
             auth_context,
             service,
+            request,
+            db,
             lambda: service.stream_message(
                 payload,
                 anthropic_version=anthropic_version,
@@ -328,6 +349,8 @@ def create_message(
     result = _run(
         auth_context,
         service,
+        request,
+        db,
         lambda: service.create_message(
             payload,
             anthropic_version=anthropic_version,
@@ -356,6 +379,8 @@ def count_message_tokens(
     result = _run(
         auth_context,
         service,
+        request,
+        db,
         lambda: service.count_message_tokens(
             payload,
             anthropic_version=anthropic_version,
