@@ -414,6 +414,10 @@ func writeClaudeSubscriptionCredentialToSource(bundle exportedModelCredential, s
 			(bundle.Expires == 0 || coerceEpochMillis(container["expiresAt"]) >= bundle.Expires)) {
 		return "", errNewerLocalSubscription
 	}
+	if bundle.SecretID == "" && localAccess != "" && localAccess != bundle.Access &&
+		bundle.Expires > 0 && coerceEpochMillis(container["expiresAt"]) >= bundle.Expires {
+		return "", errNewerLocalSubscription
+	}
 	// Do not rewrite an identical local login merely to change JSON formatting.
 	if lookupString(container, "accessToken") == strings.TrimSpace(bundle.Access) &&
 		(bundle.Refresh == "" || lookupString(container, "refreshToken") == strings.TrimSpace(bundle.Refresh)) &&

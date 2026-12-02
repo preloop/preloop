@@ -45,7 +45,7 @@ def test_onboarded_claude_renews_expired_subscription(
                 "access": "synthetic-expired",
                 "expires": 4102444800000 if grant == "setup_token_live" else 1,
                 **(
-                    {"refresh": "synthetic-refresh"}
+                    {"refresh": "synthetic-refresh", "refresh_owner": "gateway"}
                     if grant in {"valid", "rejected"}
                     else {}
                 ),
@@ -104,7 +104,7 @@ def test_onboarded_claude_renews_expired_subscription(
                 status_code=400,
                 code="invalid_grant",
             )
-        for _ in range(2):
+        for attempt in range(2):
             response = client.post(
                 "/anthropic/v1/messages",
                 headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
@@ -114,8 +114,26 @@ def test_onboarded_claude_renews_expired_subscription(
                     "max_tokens": 16,
                 },
             )
-            if grant in {"valid", "setup_token_live"}:
-                assert response.status_code == 200, response.json()["error"]["message"]
+            if grant == "access_only" and attempt == 0:
+                assert response.status_code == 503
+                assert response.headers.get("x-should-retry") != "false"
+                assert "being renewed" in response.json()["error"]["message"]
+                db_session.refresh(model.credentials_secret)
+                assert model.credentials_secret.status == "active"
+                assert not model.credentials_secret.meta_data.get("last_refresh_code")
+                crud_ai_model.update(
+                    db_session,
+                    db_obj=model,
+                    obj_in={
+                        "credential_type": "oauth_anthropic_claude_code",
+                        "credential_payload": {
+                            "access": "synthetic-renewed",
+                            "expires": 4102444800000,
+                        },
+                    },
+                )
+            elif grant in {"valid", "setup_token_live", "access_only"}:
+                assert response.status_code == 200
                 assert response.json()["content"][0]["text"] == "OK"
             else:
                 assert response.status_code == 401, response.json()["error"]["message"]
@@ -129,7 +147,7 @@ def test_onboarded_claude_renews_expired_subscription(
                 )
     assert refresh.call_count == (1 if grant in {"valid", "rejected"} else 0)
     assert upstream.post.call_count == (
-        2 if grant in {"valid", "setup_token_live"} else 0
+        2 if grant in {"valid", "setup_token_live"} else int(grant == "access_only")
     )
     if grant == "setup_token_live":
         assert (
@@ -146,12 +164,17 @@ def test_onboarded_claude_renews_expired_subscription(
         )
         .all()
     )
+    if grant == "access_only":
+        assert not events
+        assert model.credentials_secret.status == "active"
+        assert not model.credentials_secret.meta_data.get("last_refresh_code")
+        return
     assert len(events) == 1
-    if grant in {"access_only", "setup_token"}:
-        code = (
-            "setup_token_expired" if grant == "setup_token" else "missing_refresh_token"
+    if grant == "setup_token":
+        assert (
+            model.credentials_secret.meta_data["last_refresh_code"]
+            == "setup_token_expired"
         )
-        assert model.credentials_secret.meta_data["last_refresh_code"] == code
     if grant == "valid":
         assert all(
             call.kwargs["headers"]["authorization"] == "Bearer synthetic-renewed"

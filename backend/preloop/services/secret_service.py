@@ -61,9 +61,7 @@ TERMINAL_OAUTH_REFRESH_CODES = frozenset(
         "token_revoked",
     }
 )
-CLAUDE_LOCAL_RECONNECT_CODES = frozenset(
-    {"missing_refresh_token", "setup_token_expired"}
-)
+CLAUDE_LOCAL_RECONNECT_CODES = frozenset({"setup_token_expired"})
 SAFE_OAUTH_ERROR_CODES = TERMINAL_OAUTH_REFRESH_CODES | frozenset(
     {"invalid_client", "invalid_request", "invalid_scope", "unauthorized_client"}
 )
@@ -134,6 +132,8 @@ class CredentialRefreshError(ValueError):
     def recovery_message(self) -> str:
         """Explain provider re-authorization separately from transient failures."""
         prefix = "Model credentials could not be refreshed. "
+        if self.claude_login_renewing:
+            return "The Claude Code subscription login is being renewed. Retrying shortly may succeed."
         if self.claude_reconnect_required:
             dedicated = " --setup-token" if self.code == "setup_token_expired" else ""
             return (
@@ -160,6 +160,11 @@ class CredentialRefreshError(ValueError):
             + f'then `preloop agents reconnect "{agent}" --from-local` '
             + "with an updated Preloop CLI. Your enrollment is preserved."
         )
+
+    @property
+    def claude_login_renewing(self) -> bool:
+        """A copied access token is waiting for Claude Code to renew it."""
+        return self.provider == "anthropic" and self.code == "missing_refresh_token"
 
     @property
     def claude_reconnect_required(self) -> bool:
@@ -358,6 +363,9 @@ class SecretService:
         preserve_healthy_oauth: bool = False,
     ) -> SecretReference:
         """Create or update a locally encrypted secret reference."""
+        if (payload := self._copied_claude_payload(secret_value)) is not None:
+            payload.pop("refresh", None)
+            secret_value = json.dumps(payload)
         encrypted_value = encrypt_value(secret_value)
         now = datetime.now(timezone.utc)
 
@@ -415,15 +423,50 @@ class SecretService:
         return secret_ref
 
     @staticmethod
+    def _copied_claude_payload(value: str) -> Optional[Dict[str, Any]]:
+        """Identify a native Claude login whose refresh stays on the client."""
+        try:
+            payload = json.loads(value)
+        except (ValueError, TypeError):
+            return None
+        if (
+            isinstance(payload, dict)
+            and payload.get("type") == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
+            and payload.get("refresh_owner") != "gateway"
+            and payload.get("setup_token") is not True
+        ):
+            return payload
+        return None
+
+    @staticmethod
     def _older_healthy_oauth_import(secret_ref: SecretReference, value: str) -> bool:
         """Keep a healthy stored grant ahead of an older local reconnect or sync."""
-        if secret_ref.status != "active" or not secret_ref.encrypted_value:
+        if not secret_ref.encrypted_value:
             return False
         try:
+            current_value = decrypt_value(secret_ref.encrypted_value)
+            if (
+                stored := SecretService._copied_claude_payload(current_value)
+            ) is not None:
+                incoming_copy = SecretService._copied_claude_payload(value)
+                if incoming_copy is None:
+                    return False
+                stored_expiry = (
+                    SecretService._coerce_epoch_millis(stored.get("expires")) or 0
+                )
+                incoming_expiry = (
+                    SecretService._coerce_epoch_millis(incoming_copy.get("expires"))
+                    or 0
+                )
+                return incoming_expiry < stored_expiry or (
+                    0 < incoming_expiry == stored_expiry
+                    and stored.get("access") != incoming_copy.get("access")
+                )
             incoming = json.loads(value)
-            current = json.loads(decrypt_value(secret_ref.encrypted_value))
+            current = json.loads(current_value)
             return (
-                isinstance(incoming, dict)
+                secret_ref.status == "active"
+                and isinstance(incoming, dict)
                 and isinstance(current, dict)
                 and incoming.get("type") in PRINCIPAL_BOUND_OAUTH_CREDENTIAL_TYPES
                 and incoming.get("type") == current.get("type")
@@ -797,31 +840,6 @@ class SecretService:
             secret_reference_id=resolved_credentials.secret_reference_id,
         )
 
-    def restore_claude_sync_refresh_token(
-        self,
-        db: Session,
-        *,
-        secret_ref: SecretReference,
-        payload: Dict[str, Any],
-        refresh_token: str,
-    ) -> None:
-        """Restore the matching local grant under the caller's secret row lock."""
-        value = json.dumps({**payload, "refresh": refresh_token})
-        self._validate_oauth_replacement(secret_ref, value)
-        if (secret_ref.meta_data or {}).get(
-            "last_refresh_code"
-        ) == "missing_refresh_token":
-            # A request without a grant could not have consumed it. A matching
-            # native snapshot can still supply the grant for this handoff.
-            self._clear_refresh_failure_metadata(secret_ref)
-            secret_ref.status = "active"
-        crud_secret_reference.update(
-            db,
-            db_obj=secret_ref,
-            obj_in={"encrypted_value": encrypt_value(value)},
-            commit=False,
-        )
-
     def _resolve_structured_ai_model_credentials(
         self,
         ai_model: AIModel,
@@ -950,7 +968,7 @@ class SecretService:
         secret_ref: SecretReference,
         *,
         refresh_required: Callable[[Dict[str, Any]], bool],
-        record_missing_refresh: bool = False,
+        provider: str = "openai",
     ) -> Dict[str, Any]:
         """Serialize OAuth refreshes on the secret row across workers.
 
@@ -975,19 +993,22 @@ class SecretService:
                 raise CredentialRefreshError(
                     "Subscription login unavailable", provider="subscription"
                 ) from None
-            needs_refresh = refresh_required(payload) and (
-                bool(str(payload.get("refresh") or "").strip())
-                or (
-                    record_missing_refresh
-                    and payload.get("type")
-                    == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
-                    and payload.get("refresh_owner") != "gateway"
-                    and self._anthropic_claude_code_refresh_required(payload)
+            due = refresh_required(payload)
+            copied_claude = (
+                provider == "anthropic"
+                and payload.get("refresh_owner") != "gateway"
+                and payload.get("setup_token") is not True
+            )
+            if due and not copied_claude:
+                self._raise_terminal_refresh_error(locked, provider)
+            needs_refresh = (
+                due
+                and not copied_claude
+                and (
+                    bool(str(payload.get("refresh") or "").strip())
+                    or payload.get("setup_token") is True
                 )
             )
-            if refresh_required(payload):
-                provider = "anthropic" if record_missing_refresh else "openai"
-                self._raise_terminal_refresh_error(locked, provider)
             return payload, needs_refresh
 
         return crud_secret_reference.inspect_for_refresh(
@@ -1107,7 +1128,7 @@ class SecretService:
         payload = self._lock_and_reload_oauth_payload(
             db,
             secret,
-            record_missing_refresh=True,
+            provider="anthropic",
             refresh_required=lambda current: (
                 self._anthropic_claude_code_refresh_required(
                     current, proactive=proactive
@@ -1118,23 +1139,28 @@ class SecretService:
             payload, proactive=proactive
         ):
             return payload
+        if (
+            payload.get("refresh_owner") != "gateway"
+            and payload.get("setup_token") is not True
+        ):
+            if self._anthropic_claude_code_refresh_required(payload):
+                raise CredentialRefreshError(
+                    "Waiting for Claude Code to renew the stored login",
+                    provider="anthropic",
+                    code="missing_refresh_token",
+                )
+            return payload
         self._raise_terminal_refresh_error(secret, "anthropic")
 
         refresh_token = str(payload.get("refresh") or "").strip()
         try:
             if refresh_token:
                 refreshed = self._refresh_anthropic_claude_code_token(refresh_token)
-            elif payload.get("refresh_owner") != "gateway" and (
-                self._anthropic_claude_code_refresh_required(payload)
-            ):
+            elif payload.get("setup_token") is True:
                 raise CredentialRefreshError(
-                    "Stored subscription has no refresh token",
+                    "Stored dedicated subscription token has expired",
                     provider="anthropic",
-                    code=(
-                        "setup_token_expired"
-                        if payload.get("setup_token") is True
-                        else "missing_refresh_token"
-                    ),
+                    code="setup_token_expired",
                 )
             else:
                 return payload

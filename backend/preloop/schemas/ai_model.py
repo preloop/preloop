@@ -593,6 +593,10 @@ class AIModelInDBBase(BaseModel):
             "credential has no expiry (API keys)"
         ),
     )
+    credentials_setup_token: Optional[bool] = Field(
+        None,
+        description="Whether this subscription uses a dedicated Claude Code setup token. Single-model read only, for account admins and the model's editors.",
+    )
     credentials_rotated_at: Optional[datetime] = Field(
         None, description="When the credential material was last replaced"
     )
@@ -776,7 +780,7 @@ class AIModelCredentialMarkerResponse(BaseModel):
 
 
 class ClaudeSubscriptionSyncBundle(BaseModel):
-    """Local credential snapshot passed by the Claude Code renewal hook."""
+    """Local credential snapshot accepted from older Claude CLI sync clients."""
 
     access: SecretStr = Field(min_length=1)
     expires: int = Field(ge=_MIN_EPOCH_MILLIS, le=_MAX_EPOCH_MILLIS)

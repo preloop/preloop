@@ -436,6 +436,7 @@ def test_refresh_reuses_bundle_already_rotated_by_another_worker(
             "credential_payload": {
                 "access": "fresh-access",
                 "refresh": "fresh-refresh",
+                "refresh_owner": "gateway",
                 "expires": 4102444800000,  # far future
             },
         },

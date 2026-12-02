@@ -899,8 +899,10 @@ type localEnrollmentState struct {
 	ClaudeOAuthServerCheckedAt string `json:"claude_oauth_server_checked_at,omitempty"`
 	// ClaudeOAuthSyncLastAttempt is when a sync last failed (1 min back-off).
 	ClaudeOAuthSyncLastAttempt string `json:"claude_oauth_sync_last_attempt,omitempty"`
-	// ClaudeOAuthRenewalFailure is a redacted diagnostic from the latest worker.
-	ClaudeOAuthRenewalFailure string `json:"claude_oauth_renewal_failure,omitempty"`
+	// A new local expiry bypasses backoff for a previously failed snapshot.
+	ClaudeOAuthFailedExpiresMS int64 `json:"claude_oauth_failed_expires_ms,omitempty"`
+	// ClaudeOAuthWatchStartedAt limits detached native renewal watchers.
+	ClaudeOAuthWatchStartedAt string `json:"claude_oauth_watch_started_at,omitempty"`
 	// ClaudeOAuthSyncModelIDs caches one model id per distinct Claude Code
 	// OAuth secret for this enrollment.
 	ClaudeOAuthSyncModelIDs []string `json:"claude_oauth_sync_model_ids,omitempty"`
@@ -6377,23 +6379,24 @@ func createLocalEnrollmentBackup(agent AgentConfig, configExisted bool, original
 					discoveredConfig = plan.SanitizedDiscovered
 				}
 				return &localEnrollmentState{
-					Level:                       previousOnboardingLevel(existingState),
-					ControlEnabled:              existingState.ControlEnabled || (existingState.Level == "" && existingState.ManagedControlWSURL != ""),
-					ImportedServers:             existingState.ImportedServers,
-					MCPBackupPath:               existingState.MCPBackupPath,
-					AgentName:                   agent.Name,
-					DisplayName:                 resolveAgentDisplayName(agent),
-					RuntimePrincipalID:          runtimePrincipalIDForAgent(agent),
-					ConfigPath:                  agent.ConfigPath,
-					ConfigExisted:               existingState.ConfigExisted,
-					BackupPath:                  existingState.BackupPath,
-					ManagedServerName:           plan.ManagedServerName,
-					ManagedServerURL:            plan.ManagedServerURL,
-					ManagedControlWSURL:         plan.ManagedControlWSURL,
-					AppliedAt:                   time.Now().UTC(),
-					DiscoveredConfig:            discoveredConfig,
-					ManagedConfig:               plan.SanitizedManaged,
-					ClaudeOAuthCredentialSource: existingState.ClaudeOAuthCredentialSource,
+					Level:                            previousOnboardingLevel(existingState),
+					ControlEnabled:                   existingState.ControlEnabled || (existingState.Level == "" && existingState.ManagedControlWSURL != ""),
+					ImportedServers:                  existingState.ImportedServers,
+					MCPBackupPath:                    existingState.MCPBackupPath,
+					AgentName:                        agent.Name,
+					DisplayName:                      resolveAgentDisplayName(agent),
+					RuntimePrincipalID:               runtimePrincipalIDForAgent(agent),
+					ConfigPath:                       agent.ConfigPath,
+					ConfigExisted:                    existingState.ConfigExisted,
+					BackupPath:                       existingState.BackupPath,
+					ManagedServerName:                plan.ManagedServerName,
+					ManagedServerURL:                 plan.ManagedServerURL,
+					ManagedControlWSURL:              plan.ManagedControlWSURL,
+					AppliedAt:                        time.Now().UTC(),
+					DiscoveredConfig:                 discoveredConfig,
+					ManagedConfig:                    plan.SanitizedManaged,
+					ClaudeOAuthCredentialSource:      existingState.ClaudeOAuthCredentialSource,
+					ClaudeOAuthSyncedServerExpiresMS: existingState.ClaudeOAuthSyncedServerExpiresMS,
 				}, nil
 			}
 		}
@@ -6492,6 +6495,15 @@ func writeFileAtomically(path string, data []byte, perm os.FileMode, pattern str
 }
 
 func loadLocalEnrollmentState(agent AgentConfig) (*localEnrollmentState, error) {
+	state, err := readLocalEnrollmentState(agent)
+	if err == nil && isClaudeCodeAgent(agent) {
+		_ = repairClaudeSubscriptionHooks(state)
+	}
+	return state, err
+}
+
+// readLocalEnrollmentState loads the enrollment independently of hook repair.
+func readLocalEnrollmentState(agent AgentConfig) (*localEnrollmentState, error) {
 	statePath, err := localEnrollmentStatePath(agent.Name, agent.ConfigPath)
 	if err != nil {
 		return nil, err

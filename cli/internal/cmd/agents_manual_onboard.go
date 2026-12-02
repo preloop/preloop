@@ -380,6 +380,7 @@ type manualEnrollmentInputs struct {
 	ConfigExisted          bool
 	PinFamilies            bool
 	OAuthSource            string
+	SetupExpiry            int64
 	SyncClaudeSubscription bool
 	// Step, when set, reports the hand-over as a step line.
 	Step func(step, status, detail string)
@@ -456,19 +457,6 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 			}
 		}
 	}
-	if in.SyncClaudeSubscription && (!in.Opts.Approvals || !stateWritable) {
-		if stateWritable && hooksInSettings {
-			approvalHookConfigPathOverrides[source] = staged.ConfigPath
-			hookErr := installClaudeSubscriptionSessionHooks()
-			delete(approvalHookConfigPathOverrides, source)
-			if hookErr != nil {
-				return plan, nil, hookErr
-			}
-		} else {
-			plan.Limitations = append(plan.Limitations,
-				"Claude subscription sync needs writable enrollment state and SessionStart and UserPromptSubmit hooks. Make the local configuration writable and run preloop agents reconnect \"Claude Code\".")
-		}
-	}
 	approvalsInstalled := false
 	if in.Opts.Approvals && isApprovalHookSupportedAgent(agent) {
 		switch {
@@ -493,6 +481,17 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 					notes = append(notes, fmt.Sprintf("Warning: %v", err))
 				}
 			}
+		}
+	}
+
+	if in.SyncClaudeSubscription {
+		if stateWritable && hooksInSettings {
+			if err := installClaudeSubscriptionHooks(staged.ConfigPath); err != nil {
+				return plan, nil, err
+			}
+		} else {
+			plan.Limitations = append(plan.Limitations,
+				"Claude subscription sync needs writable enrollment state and settings for the session and PreToolUse hooks.")
 		}
 	}
 
@@ -704,6 +703,7 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 		backupState.PinModelFamilies = in.PinFamilies
 		if in.OAuthSource != "" {
 			backupState.ClaudeOAuthCredentialSource = in.OAuthSource
+			backupState.ClaudeOAuthSyncedServerExpiresMS = in.SetupExpiry
 		}
 	}
 
@@ -768,6 +768,7 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 				printManualLine(output, "  Warning: could not save the local enrollment state: %v", err)
 			}
 		}
+		printClaudeSetupTokenExpiry(in.Output, backupState)
 		if err := saveManualResumeState(resumeState); err != nil {
 			printManualLine(output, "  Warning: could not save the resume state: %v", err)
 		} else {

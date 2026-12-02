@@ -19,7 +19,7 @@ const syntheticDedicatedToken = "sk-ant-oat01-only-for-the-fake-provider"
 func TestClaudeSetupTokenCapturesNativeOutputWithoutPrintingIt(t *testing.T) {
 	process := exec.Command(os.Args[0], "-test.run=^TestClaudeSetupTokenSubprocess$")
 	process.Env = append(os.Environ(), "PRELOOP_TEST_FAKE_SETUP_TOKEN=1")
-	payload, err := captureClaudeSetupToken(process)
+	payload, err := captureClaudeSetupToken(process, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,8 +27,17 @@ func TestClaudeSetupTokenCapturesNativeOutputWithoutPrintingIt(t *testing.T) {
 		t.Fatal("captured credential shape is incorrect")
 	}
 	if expiry := time.UnixMilli(coerceEpochMillis(payload["expires"])); time.Until(expiry) < claudeSetupTokenLifetime-time.Minute ||
-		time.Until(expiry) > claudeSetupTokenLifetime {
+		time.Until(expiry) > claudeSetupTokenLifetime+time.Second {
 		t.Fatal("captured token expiry does not match the setup-token lifetime")
+	}
+}
+
+func TestClaudeSetupTokenUsesReportedExpiry(t *testing.T) {
+	now := time.Now()
+	output := []byte(fmt.Sprintf(`{"access_token":%q,"expires_in":120}`, syntheticDedicatedToken))
+	payload, err := parseClaudeSetupToken(output, now)
+	if err != nil || coerceEpochMillis(payload["expires"]) != now.Add(2*time.Minute).UnixMilli() {
+		t.Fatal("expected the issuer's two-minute expiry")
 	}
 }
 
@@ -146,5 +155,36 @@ func TestReonboardClaudeTracksTheCredentialActuallyUsed(t *testing.T) {
 				t.Fatalf("recorded credential source %q with %d uploads, want %q", state.ClaudeOAuthCredentialSource, imports, want)
 			}
 		})
+	}
+}
+
+func TestClaudeSetupTokenShowsOnlyCompleteSignInURL(t *testing.T) {
+	const authorization = "https://claude.com/cai/oauth/authorize?code=true&client_id=example-client&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=example-challenge&code_challenge_method=S256&state=example-state"
+	var captured, display bytes.Buffer
+	sink := &claudeSetupTokenOutput{buffer: &captured, remaining: 4096, display: &display}
+	_, _ = io.WriteString(sink, authorization[:100])
+	if display.Len() != 0 {
+		t.Fatal("printed an incomplete authorization URL")
+	}
+	_, _ = io.WriteString(sink, authorization[100:]+"&access_token=synthetic-private-value\n")
+	_, _ = io.WriteString(sink, "Your OAuth token\n"+syntheticDedicatedToken+"\n")
+	if !strings.Contains(display.String(), "https://claude.com/cai/oauth/authorize?") ||
+		strings.Contains(display.String(), "synthetic-private-value") ||
+		strings.Contains(display.String(), syntheticDedicatedToken) {
+		t.Fatal("headless output must contain only the authorization URL")
+	}
+}
+
+func TestClaudeSetupTokenWarnsBeforeExpiry(t *testing.T) {
+	now := time.Now()
+	state := &localEnrollmentState{
+		ClaudeOAuthCredentialSource:      claudeOAuthSourceSetupToken,
+		ClaudeOAuthSyncedServerExpiresMS: now.Add(48 * time.Hour).UnixMilli(),
+	}
+	if notice := claudeSetupTokenExpiryNotice(state, now); !strings.Contains(notice, "--setup-token") {
+		t.Fatal("missing dedicated token renewal warning")
+	}
+	if notice := claudeSetupTokenExpiryNotice(state, now.Add(-14*24*time.Hour)); notice != "" {
+		t.Fatal("warning appeared earlier than fourteen days before expiry")
 	}
 }

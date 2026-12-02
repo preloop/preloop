@@ -18575,16 +18575,7 @@ paths:
       - AI Models
       - AI Models
       summary: Export Subscription OAuth Credential
-      description: 'Read the subscription pair for an explicitly identified sync client.
-
-
-        Older clients use an indistinguishable request for hook sync and offboard.
-
-        They must upgrade before exporting. A dedicated gateway grant is delivered
-
-        only by hand-back. With purpose=renew, a hook can ask Preloop to refresh
-
-        a copied Claude login within its renewal window and pull the result.'
+      description: Export a rotating login to an explicitly identified sync client.
       operationId: export_ai_model_credentials_api_v1_ai_models__model_id__credentials_export_post
       security:
       - bearerAuth: []
@@ -32971,6 +32962,13 @@ components:
             from the bundle's `expires`. Single-model read only, for account admins
             and the model's editors; null otherwise or when the credential has no
             expiry (API keys)
+        credentials_setup_token:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Credentials Setup Token
+          description: Whether this subscription uses a dedicated Claude Code setup
+            token. Single-model read only, for account admins and the model's editors.
         credentials_rotated_at:
           anyOf:
           - type: string
@@ -41589,7 +41587,7 @@ components:
       - access
       - expires
       title: ClaudeSubscriptionSyncBundle
-      description: Local credential snapshot passed by the Claude Code renewal hook.
+      description: Local credential snapshot accepted from older Claude CLI sync clients.
     CliSessionResponse:
       properties:
         id:

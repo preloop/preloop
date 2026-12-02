@@ -16,10 +16,21 @@ reconnecting.
 
 Full onboarding with a workstation login requires a current access token.
 If it has expired, open Claude Code once so it renews, then rerun onboarding.
-Claude Code keeps the refresh grant. Preloop's SessionStart and
-UserPromptSubmit hooks copy the newer access token, including on prompts
-that use no tools. Older enrollments that already share a refresh grant can
-still renew through the gateway and sync the result back to Claude Code.
+A default enrollment sends Preloop an access-only copy of the workstation
+login. Before this fix, a default setup without approval hooks never sent a
+replacement, so gateway requests failed when that copy expired. Claude Code
+renews the login and keeps its refresh grant. Preloop copies the renewed access
+token at session start, on prompt submission, and before tool calls. The gateway
+asks the client to retry while renewal is in progress.
+
+The CLI update installs these hooks for existing routed enrollments. A fresh
+CLI install also repairs them the first time a command loads the enrollment.
+Onboarding and reconnect install the same hooks, including when approvals
+are disabled. Existing enrollments can keep their local login. If a legacy
+gateway copy expires later than the local login and still has a refresh grant,
+the CLI can recover that pair first. A successful sync removes the shared
+refresh grant from Preloop. If both copies changed, the later expiry wins.
+Equal-expiry copies with different access tokens keep their current values.
 
 To use a dedicated token, choose `--setup-token` during onboarding or reconnect.
 
@@ -28,10 +39,12 @@ preloop agents onboard "Claude Code" --setup-token
 preloop agents reconnect "Claude Code" --setup-token
 ```
 
-Claude Code opens a browser for one additional approval. Preloop stores the
-resulting access token for gateway calls. It has a one-year lifetime and
-carries no refresh grant. When it expires or the provider revokes it, the
-gateway asks you to run the same reconnect command with `--setup-token`.
+Claude Code opens a browser for one additional approval. The CLI shows the
+sign-in link so you can open it in a browser on another device and paste the
+code into the terminal. Preloop stores the resulting access token and reported
+lifetime when available. The CLI and the model detail page show a warning
+within 14 days of the recorded expiry. If the token expires or the provider
+revokes it, run reconnect with `--setup-token` again.
 
 A server receiving only a reference to a failed shared credential cannot import
 the fresh local login. It rejects that link with the reconnect command. A client

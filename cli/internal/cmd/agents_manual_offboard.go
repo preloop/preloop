@@ -80,7 +80,8 @@ func documentHasPreloopHooks(doc map[string]interface{}) bool {
 		return false
 	}
 	encoded, err := json.Marshal(hooks)
-	return err == nil && bytes.Contains(encoded, []byte(permissionHookCommandMarker))
+	return err == nil && (bytes.Contains(encoded, []byte(permissionHookCommandMarker)) ||
+		bytes.Contains(encoded, []byte(claudeSubscriptionToolHookMarker)))
 }
 
 // preloopReferencesIn lists, as dotted paths, what in doc points at Preloop.

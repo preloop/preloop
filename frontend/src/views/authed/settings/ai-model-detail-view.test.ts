@@ -1291,6 +1291,45 @@ describe('AIModelDetailView', () => {
     expect(text).to.contain('Last refreshed');
   });
 
+  it('warns when a dedicated Claude token is within fourteen days of expiry', async () => {
+    modelPayload = {
+      ...modelPayload,
+      has_api_key: true,
+      credentials_setup_token: true,
+      credentials_expires_at: new Date(Date.now() + 2 * 86400000).toISOString(),
+    };
+    const element = (await fixture(
+      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
+    )) as AIModelDetailView;
+    await waitUntil(
+      () => !(element as any).loading,
+      'model detail did not finish loading'
+    );
+    const warning = () =>
+      element.shadowRoot!.querySelector(
+        '[data-testid="setup-token-expiry-warning"]'
+      );
+    expect(warning()?.textContent).to.contain('expires soon');
+    expect(warning()?.querySelector('code')?.textContent).to.contain(
+      '--setup-token'
+    );
+    (element as any).model = {
+      ...(element as any).model,
+      credentials_setup_token: false,
+    };
+    await element.updateComplete;
+    expect(warning()).to.not.exist;
+    (element as any).model = {
+      ...(element as any).model,
+      credentials_setup_token: true,
+      credentials_expires_at: new Date(
+        Date.now() + 15 * 86400000
+      ).toISOString(),
+    };
+    await element.updateComplete;
+    expect(warning()).to.not.exist;
+  });
+
   it('sets the header Delete apart as an outline action', async () => {
     const element = (await fixture(
       html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`

@@ -282,18 +282,21 @@ def test_server_rotation_handback_and_local_rotation(
         assert not any(token in str(rows[0].details) for token in issuer.material)
 
 
-@pytest.mark.parametrize("access_only", [False, True])
-def test_claude_hook_renewal_exports_the_shared_rotation(
+@pytest.mark.parametrize("legacy_refresh", [False, True])
+def test_claude_sync_keeps_native_refresh_grant_off_the_server(
     client: TestClient,
     db_session: Session,
     test_user: models.User,
     issuer: Issuer,
     caplog: pytest.LogCaptureFixture,
-    access_only: bool,
+    legacy_refresh: bool,
 ) -> None:
-    """Renew ahead of expiry or restore a matching refresh grant on demand."""
+    """Old sync clients can upload a login, but only its access is stored."""
+    from preloop.utils.encryption import encrypt_value
+
     pair = issuer.issue(1)
-    expires = int(time.time() * 1000) + (-60_000 if access_only else 480_000)
+    expires = int(time.time() * 1000) + 60_000
+    copied = {"access": pair["access_token"], "expires": expires}
     model = crud.crud_ai_model.create_with_account(
         db_session,
         account_id=test_user.account_id,
@@ -302,43 +305,61 @@ def test_claude_hook_renewal_exports_the_shared_rotation(
             "provider_name": "anthropic",
             "model_identifier": "claude-sonnet-4-5",
             "credential_type": KIND,
-            "credential_payload": {
-                "access": pair["access_token"],
-                "expires": expires,
-                **({} if access_only else {"refresh": pair["refresh_token"]}),
-            },
+            "credential_payload": copied,
         },
     )
-    base = f"/api/v1/ai-models/{model.id}/credentials"
-    assert client.get(base + "/marker").json()["has_refresh_token"] is not access_only
-    local_bundle = {"access": pair["access_token"], "expires": expires}
-    if access_only:
-        local_bundle["refresh"] = pair["refresh_token"]
-        rejected = client.post(
-            base + "/export?purpose=renew",
-            json={**local_bundle, "expires": expires + 1},
+    old_client_payload = {**copied, "refresh": pair["refresh_token"]}
+    if legacy_refresh:
+        crud.crud_secret_reference.update(
+            db_session,
+            db_obj=model.credentials_secret,
+            obj_in={
+                "encrypted_value": encrypt_value(
+                    json.dumps({"type": KIND, **old_client_payload})
+                ),
+            },
         )
-        assert rejected.status_code == 409
-        assert not issuer.uses
-        assert not any(token in rejected.text for token in issuer.material)
+    base = f"/api/v1/ai-models/{model.id}"
+    assert (
+        client.get(base + "/credentials/marker").json()["has_refresh_token"]
+        is legacy_refresh
+    )
 
-    response = client.post(base + "/export?purpose=renew", json=local_bundle)
-    assert response.status_code == 200
-    renewed = response.json()
-    assert renewed["expires"] > expires
-    if not renewed["refresh"] or renewed["refresh"] == pair["refresh_token"]:
-        pytest.fail("the hook did not receive a rotated refresh token")
-    # The fixture shares an ORM session across requests. A real request
-    # freshly reads the verdict from the independent renewal transaction.
-    db_session.expire_all()
-    marker = client.get(base + "/marker").json()
-    assert marker["gateway_owned"] is False
-    assert marker["has_refresh_token"] is True
-    assert marker["expires"] == renewed["expires"]
-    synced = client.post(base + "/export?purpose=sync")
+    response = client.post(
+        base + "/credentials/export?purpose=renew", json=old_client_payload
+    )
+    assert response.status_code == 200 and response.json()["expires"] == expires
+    marker = client.get(base + "/credentials/marker").json()
+    assert marker["has_refresh_token"] is legacy_refresh
+    assert not issuer.uses
+
+    mismatched = client.post(
+        base + "/credentials/export?purpose=renew",
+        json={**old_client_payload, "expires": expires + 1},
+    )
+    assert mismatched.status_code == 503
+    assert "being renewed" in mismatched.json()["detail"]
+
+    for payload in [
+        old_client_payload,
+        {"access": issuer.issue(1)["access_token"], "expires": expires - 1},
+        {"access": issuer.issue(1)["access_token"], "expires": expires},
+    ]:
+        response = client.put(
+            base, json={"credential_type": KIND, "credential_payload": payload}
+        )
+        assert response.status_code == 200
+        marker = client.get(base + "/credentials/marker").json()
+        assert marker["has_refresh_token"] is False
+        assert marker["expires"] == expires
+    synced = client.post(base + "/credentials/export?purpose=sync")
     assert synced.status_code == 200
-    assert synced.json()["expires"] == renewed["expires"]
-    assert list(issuer.uses.values()) == [1]
+    if synced.json()["access"] != pair["access_token"]:
+        pytest.fail(
+            "the server replaced the stored access token with an equal or older snapshot"
+        )
+    assert synced.json()["refresh"] is None
+    assert not issuer.uses
     assert not any(token in caplog.text for token in issuer.material)
 
 
@@ -492,7 +513,7 @@ def test_client_and_gateway_renew_simultaneously(
     shared: bool,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Independent grants survive; two unmanaged holders of one grant cannot."""
+    """The gateway rotates its own grant and leaves a native grant to Claude."""
     gateway = issuer.issue(1)
     local = gateway if shared else issuer.issue(2)
     model = crud.crud_ai_model.create_with_account(
@@ -523,7 +544,8 @@ def test_client_and_gateway_renew_simultaneously(
             }
         )
     )
-    issuer.arrivals = Barrier(2)
+    if not shared:
+        issuer.arrivals = Barrier(2)
     with ThreadPoolExecutor(max_workers=1) as pool:
         renewing_client = pool.submit(run_claude, store, issuer, 2)
         try:
@@ -531,13 +553,13 @@ def test_client_and_gateway_renew_simultaneously(
                 model, db=db_session, allow_refresh=True
             )
         except secret_service.CredentialRefreshError as exc:
-            assert shared and exc.code == "invalid_grant"
+            assert shared and exc.code == "missing_refresh_token"
             resolved = None
         client_login = renewing_client.result(timeout=15)
     if shared:
-        assert bool(resolved) != bool(client_login)
-        assert list(issuer.uses.values()) == [2]
-        assert issuer.invalid == {1}
+        assert resolved is None and client_login
+        assert list(issuer.uses.values()) == [1]
+        assert not issuer.invalid
     else:
         assert resolved and client_login
         assert list(issuer.uses.values()) == [1, 1]
@@ -566,30 +588,22 @@ def preloop_cli(tmp_path_factory: pytest.TempPathFactory) -> str:
     return binary
 
 
-def test_claude_renewal_worker_outlives_session_hook(
-    preloop_cli: str, tmp_path: Path
+def test_claude_long_turn_crosses_expiry_with_slow_native_renewal(
+    preloop_cli: str,
+    tmp_path: Path,
+    issuer: Issuer,
 ) -> None:
-    """Run the real hook and release a fake renewal only after the parent exits."""
+    """A PreToolUse hook keeps a single turn live even after its wait ends."""
     claude = tmp_path / ".claude"
     claude.mkdir()
     settings = claude / "settings.json"
-    settings.write_text("{}")
     store = claude / ".credentials.json"
-    expires = int(time.time() * 1000) + 360_000
-    renewed = expires + 3_600_000
-    store.write_text(
-        json.dumps(
-            {
-                "claudeAiOauth": {
-                    "accessToken": "sk-ant-oat01-example-copied",
-                    "refreshToken": "synthetic-copied",
-                    "expiresAt": expires,
-                }
-            }
-        )
-    )
-    request_started = Event()
-    release = Event()
+    uploaded = Event()
+    requests: list[int] = []
+    calls: list[str] = []
+    principal = "fixture-principal"
+    model_id = "fixture-model"
+    pair = issuer.issue(1)
 
     class Gateway(BaseHTTPRequestHandler):
         def reply(self, body: dict, status: int = 200) -> None:
@@ -599,114 +613,136 @@ def test_claude_renewal_worker_outlives_session_hook(
             self.wfile.write(json.dumps(body).encode())
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path.endswith("/credentials/marker"):
+            path = self.path.split("?", 1)[0]
+            calls.append(f"GET {path}")
+            if path.endswith("/credentials/marker"):
                 self.reply(
                     {
                         "credential_type": KIND,
                         "expires": expires,
-                        "has_refresh_token": True,
+                        "has_refresh_token": False,
                     }
                 )
+            elif path.endswith("/agents"):
+                self.reply(
+                    {
+                        "items": [
+                            {
+                                "id": "fixture-agent",
+                                "display_name": "Claude Code",
+                                "session_source_type": "claude_code",
+                                "session_source_id": principal,
+                                "lifecycle_state": "active",
+                            }
+                        ]
+                    }
+                )
+            elif path.endswith("/ai-models"):
+                self.reply(
+                    [
+                        {
+                            "id": model_id,
+                            "name": "Claude Code",
+                            "credential_type": KIND,
+                            "credentials_secret_id": "fixture-secret",
+                            "meta_data": {"managed_agent_id": "fixture-agent"},
+                        }
+                    ]
+                )
+            elif path == "/model":
+                status = (
+                    200 if uploaded.is_set() or time.time() * 1000 < expires else 503
+                )
+                requests.append(status)
+                self.reply({}, status)
             else:
                 self.reply({}, 404)
 
-        def do_POST(self) -> None:  # noqa: N802
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            if not self.path.endswith("/credentials/export?purpose=renew"):
-                self.reply({}, 404)
+        def do_PUT(self) -> None:  # noqa: N802
+            calls.append(f"PUT {self.path}")
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            payload = body.get("credential_payload", {})
+            if (
+                self.path != f"/api/v1/ai-models/{model_id}"
+                or self.headers.get("Authorization") != "Bearer synthetic-operator"
+                or payload.get("refresh") is not None
+                or payload.get("expires", 0) <= expires
+            ):
+                self.reply({}, 400)
                 return
-            if self.headers.get("Authorization") != "Bearer synthetic-operator":
-                self.reply({}, 401)
-                return
-            request_started.set()
-            if release.wait(timeout=12):
-                self.reply(
-                    {
-                        "credential_type": KIND,
-                        "access": "sk-ant-oat01-example-renewed",
-                        "refresh": "synthetic-renewed",
-                        "expires": renewed,
-                    }
-                )
+            uploaded.set()
+            self.reply({"id": model_id})
 
         def log_message(self, format: str, *args: object) -> None:
             """Keep requests out of test output."""
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
+        import httpx
+
         url = f"http://127.0.0.1:{server.server_port}"
+        route = {"env": {"ANTHROPIC_BASE_URL": url + "/anthropic"}}
+        settings.write_text(json.dumps(route))
         state_dir = tmp_path / ".preloop/agents/state"
         state_dir.mkdir(parents=True)
         name = hashlib.sha1(f"claude code\0{settings}".encode()).hexdigest()[:16]
+        expires = int(time.time() * 1000) + 3_000
+        store.write_text(
+            json.dumps(
+                {
+                    "claudeAiOauth": {
+                        "accessToken": pair["access_token"],
+                        "refreshToken": pair["refresh_token"],
+                        "expiresAt": expires,
+                    }
+                }
+            )
+        )
         (state_dir / f"{name}.json").write_text(
             json.dumps(
                 {
                     "agent_name": "Claude Code",
                     "config_path": str(settings),
+                    "runtime_principal_id": principal,
                     "managed_server_url": url + "/mcp/v1",
-                    "managed_config": {
-                        "env": {"ANTHROPIC_BASE_URL": url + "/anthropic"}
-                    },
+                    "managed_config": route,
                     "claude_oauth_credential_source": "file",
                     "claude_oauth_synced_local_expires_ms": expires,
                     "claude_oauth_synced_server_expires_ms": expires,
-                    "claude_oauth_sync_model_ids": ["example-model"],
+                    "claude_oauth_sync_model_ids": [model_id],
                 }
             )
         )
-        config = tmp_path / "example.yaml"
-        config.write_text("{}")
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
+            assert httpx.get(url + "/model", trust_env=False).status_code == 200
             result = subprocess.run(
-                [
-                    preloop_cli,
-                    "agents",
-                    "permission-hook",
-                    "session",
-                    "--source",
-                    "claude_code",
-                    "--config",
-                    str(config),
-                    "--url",
-                    url,
-                    "--token",
-                    "synthetic-operator",
-                ],
-                input=json.dumps(
-                    {
-                        "hook_event_name": "UserPromptSubmit",
-                        "session_id": "example-session",
-                    }
-                ),
+                [preloop_cli, "agents", "subscription-sync"],
+                input='{"hook_event_name":"PreToolUse","session_id":"same-turn"}',
                 env={
                     "HOME": str(tmp_path),
                     "PATH": os.defpath,
                     "CLAUDE_CONFIG_DIR": str(claude),
                     "PRELOOP_DISABLE_TELEMETRY": "true",
+                    "PRELOOP_URL": url,
+                    "PRELOOP_TOKEN": "synthetic-operator",
                 },
                 text=True,
                 capture_output=True,
                 timeout=9,
             )
-            assert result.returncode == 0
-            assert request_started.wait(timeout=3)
-            assert (
-                json.loads(store.read_text())["claudeAiOauth"]["expiresAt"] == expires
+            assert result.returncode == 0 and not result.stdout
+            assert not uploaded.is_set()
+            time.sleep(max(0, expires / 1000 - time.time() + 0.05))
+            assert httpx.get(url + "/model", trust_env=False).status_code == 503
+            run_claude(store, issuer, expires + 100)
+            assert uploaded.wait(timeout=6), (
+                f"the watcher did not publish the renewed login: {calls}"
             )
-            release.set()
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                if (
-                    json.loads(store.read_text())["claudeAiOauth"]["expiresAt"]
-                    == renewed
-                ):
-                    break
-                time.sleep(0.05)
-            else:
-                pytest.fail("the detached worker did not install the new login")
+            assert httpx.get(url + "/model", trust_env=False).status_code == 200
+            assert requests == [200, 503, 200]
+            assert list(issuer.uses.values()) == [1]
         finally:
-            release.set()
             server.shutdown()
             thread.join()
 
