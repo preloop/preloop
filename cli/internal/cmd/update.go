@@ -61,7 +61,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	pinned, _ := cmd.Flags().GetString("version")
 	if !checkOnly && !pre && pinned == "" && telemetry.Disabled() {
 		fmt.Fprintln(cmd.OutOrStdout(), "CLI version lookup disabled. Checking locally required runtime plugins.")
-		return reconcileRuntimePackages(cmd)
+		return errors.Join(reconcileRuntimePackages(cmd), repairUpdatedClaudeEnrollment(cmd))
 	}
 	info, err := version.ForceCheck(pre, pinned, FlagURL)
 	if err != nil {
@@ -93,7 +93,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 			return runUpdateSetup(cmd, nil)
 		}
 		if !checkOnly {
-			return reconcileRuntimePackages(cmd)
+			return errors.Join(reconcileRuntimePackages(cmd), repairUpdatedClaudeEnrollment(cmd))
 		}
 		return nil
 	}
@@ -210,7 +210,7 @@ func runUpdateRunner(cmd *cobra.Command, args []string) error {
 func runUpdateSetup(cmd *cobra.Command, args []string) error {
 	cmd.SetIn(bufio.NewReader(cmd.InOrStdin()))
 	runtimeErr := reconcileRuntimePackages(cmd)
-	runnerErr := errors.Join(runtimeErr, runUpdateRunner(cmd, args))
+	runnerErr := errors.Join(runtimeErr, runUpdateRunner(cmd, args), repairUpdatedClaudeEnrollment(cmd))
 	yes, _ := cmd.Flags().GetBool("yes")
 	if yes || !loginTerminal() || strings.TrimSpace(FlagToken) != "" ||
 		strings.TrimSpace(os.Getenv(config.EnvToken)) != "" {
@@ -226,4 +226,26 @@ var updateAgentIntegrations = func(cmd *cobra.Command) error {
 		return err
 	}
 	return promptToOnboardDiscoveredAgentsWithIO(discovered, false, cmd.InOrStdin(), cmd.OutOrStdout())
+}
+
+func repairUpdatedClaudeEnrollment(cmd *cobra.Command) error {
+	path, err := approvalHookConfigPath(permissionSourceClaudeCode)
+	if err != nil {
+		return err
+	}
+	agent := AgentConfig{Name: claudeCodeSubscriptionAgentName, ConfigPath: path}
+	state, err := readLocalEnrollmentState(agent)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := repairClaudeSubscriptionHooks(state); err != nil {
+		return fmt.Errorf("could not update Claude Code subscription hooks: %w", err)
+	}
+	agent.RuntimePrincipalID = state.RuntimePrincipalID
+	observeClaudeSetupTokenExpiry(agent, state)
+	printClaudeSetupTokenExpiry(cmd.ErrOrStderr(), state)
+	return nil
 }

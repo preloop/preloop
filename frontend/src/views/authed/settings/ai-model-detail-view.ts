@@ -3591,6 +3591,10 @@ export class AIModelDetailView extends LitElement {
     const refreshed = this.model?.credentials_last_verified_at;
     if (!this.model?.has_api_key || (!expires && !refreshed)) return nothing;
     const when = (value: string) => this.formatDateTime(value);
+    const milliseconds = expires ? Date.parse(expires) - Date.now() : Infinity;
+    const dedicatedExpiryWarning =
+      this.model.credentials_setup_token &&
+      milliseconds <= 14 * 24 * 60 * 60 * 1000;
     return html`<span data-testid="credential-lifetime">
       ${
         expires
@@ -3603,6 +3607,17 @@ export class AIModelDetailView extends LitElement {
         refreshed
           ? html`<strong>Last refreshed:</strong>
               <span title=${refreshed}>${when(refreshed)}</span>`
+          : nothing
+      }
+      ${
+        dedicatedExpiryWarning
+          ? html`<br />
+              <span role="status" data-testid="setup-token-expiry-warning">
+                The dedicated Claude subscription token
+                ${milliseconds <= 0 ? 'has expired' : 'expires soon'}. Run
+                <code>preloop agents reconnect "Claude Code" --setup-token</code
+                >.
+              </span>`
           : nothing
       }
     </span>`;

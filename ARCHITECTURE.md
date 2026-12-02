@@ -94,7 +94,7 @@ graph LR
 | [MCP dispatch provenance](docs/architecture/mcp-dispatch-provenance.md) | The identity-only extension event for completed proxied calls. Optional plugins own inventory interpretation; hook labels and mutable tool-name maps cannot establish server identity. |
 | [Upstream MCP OAuth](docs/architecture/upstream-mcp-oauth.md) | OAuth for external MCP servers Preloop connects to, separate from the inbound MCP authorization server. |
 | [Inbound MCP sign-in](docs/guide/getting-started/connect-mcp-client.md#sign-in-to-preloop) | MCP client OAuth associates a tool call with the registered client and signed-in member for approvals and audit. The member remains the authorization subject. |
-| [Subscription credential recovery](docs/guide/clients/subscription-recovery.md) | Claude credential sync, dedicated access tokens, durable refresh outcomes, and local-store recovery before offboarding. |
+| [Subscription credential recovery](docs/guide/clients/subscription-recovery.md) | Native Claude renewal, access-only gateway copies, dedicated tokens, and local-store recovery before offboarding. |
 | [Managed tracker OAuth storage](docs/architecture/managed-oauth-storage.md) | Provider-neutral storage contract for managed tracker OAuth credentials. |
 | [Runners and remote sessions](docs/architecture/runners.md) | Private runner capabilities, daily read-only discovery with scoped reporting and opt-outs, owner consent, native host-profile publication and continuation, remote harness sessions and workspace policy. |
 | [Runner-proxied local models](docs/architecture/runner-local-models.md) | Local models proxied through a private runner (#1833), with request keepalives and configurable deadlines bounded by the flow. |

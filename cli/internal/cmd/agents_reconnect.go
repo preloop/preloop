@@ -161,17 +161,16 @@ func runAgentsReconnect(cmd *cobra.Command, args []string) error {
 		state.ClaudeOAuthCredentialSource = source
 		state.ClaudeOAuthServerCheckedAt = ""
 		state.ClaudeOAuthSyncLastAttempt = ""
-		state.ClaudeOAuthRenewalFailure = ""
+		state.ClaudeOAuthFailedExpiresMS = 0
+		state.ClaudeOAuthWatchStartedAt = ""
 		state.ClaudeOAuthSyncedLocalExpiresMS = coerceEpochMillis(payload["expires"])
 		state.ClaudeOAuthSyncedServerExpiresMS = state.ClaudeOAuthSyncedLocalExpiresMS
 		if err := saveLocalEnrollmentState(state); err != nil {
 			return fmt.Errorf("subscription reconnected but local credential source was not saved: %w", err)
 		}
-		if !setupToken && !state.ModelRoutingDisabled &&
-			urlPointsAtPreloop(lookupString(state.ManagedConfig, "env", "ANTHROPIC_BASE_URL"), state.ManagedServerURL) {
-			if err := installClaudeSubscriptionSessionHooks(); err != nil {
-				return fmt.Errorf("subscription reconnected but installing its session hooks failed: %w", err)
-			}
+		printClaudeSetupTokenExpiry(cmd.ErrOrStderr(), state)
+		if err := repairClaudeSubscriptionHooks(state); err != nil {
+			return fmt.Errorf("subscription reconnected but installing its sync hooks failed: %w", err)
 		}
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Reconnected %s subscription: updated %d credential(s). Enrollment preserved.\n", canonical, count) //nolint:errcheck

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -220,6 +221,9 @@ func postSessionStart(cred permissionHookCredential, req sessionStartRequest) (s
 	if err != nil {
 		return sessionStartResponse{}, err
 	}
+	if resp.StatusCode == http.StatusUpgradeRequired && req.Source == permissionSourceClaudeCode {
+		return sessionStartResponse{}, errClaudeOAuthVersionMismatch
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return sessionStartResponse{}, fmt.Errorf("API error (status %d)", resp.StatusCode)
 	}
@@ -273,10 +277,13 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 	// but after registration and notes, inside what is left of the budget.
 	// Best effort: never touches stdout or the hook result.
 	isPrompt := strings.EqualFold(event.HookEventName, "UserPromptSubmit") || strings.EqualFold(event.HookEventName, "beforeSubmitPrompt")
-	var additionalContext string
+	var additionalContext, compatibilityNotice string
 	if !sessionHookRegisterOnly(cmd) {
 		defer func() {
 			notice := runSessionSubscriptionSync(source, started, isPrompt)
+			if compatibilityNotice != "" {
+				notice = compatibilityNotice
+			}
 			writeSessionHookOutput(cmd.OutOrStdout(), event.HookEventName, additionalContext, notice)
 		}()
 	}
@@ -309,6 +316,9 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 		}
 		resp, err := postSessionStart(cred, req)
 		if err != nil {
+			if errors.Is(err, errClaudeOAuthVersionMismatch) {
+				compatibilityNotice = err.Error()
+			}
 			fmt.Fprintf(errOut, "preloop session hook: could not register the session: %v\n", err)
 		} else {
 			registered = true
@@ -437,6 +447,10 @@ func writeSessionHookOutput(out io.Writer, hookEventName, text, notice string) {
 	}
 	if notice != "" {
 		payload["systemMessage"] = notice
+		if name == "UserPromptSubmit" && notice == errClaudeOAuthVersionMismatch.Error() {
+			payload["continue"] = false
+			payload["stopReason"] = notice
+		}
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {

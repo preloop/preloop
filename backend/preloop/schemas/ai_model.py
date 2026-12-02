@@ -163,11 +163,11 @@ CREDENTIAL_PAYLOAD_DESCRIPTION = (
     "422 and nothing is stored. For 'oauth_openai_codex' send "
     "{access, refresh, account_id, expires}: access, refresh and account_id "
     "are non-empty strings and expires is the access-token expiry as an "
-    "integer in epoch milliseconds. For 'oauth_anthropic_claude_code' send "
-    "{access} plus optional refresh (non-empty string) and expires (epoch "
-    "milliseconds). Set refresh_owner to gateway only for a separately issued "
-    "grant held exclusively by the gateway. A copied refresh grant can be "
-    "renewed by the gateway and synced back to Claude Code. "
+    "integer in epoch milliseconds. For 'oauth_anthropic_claude_code' "
+    "send {access, expires} for a copied workstation login, with expires in "
+    "epoch milliseconds. Claude Code renews it and keeps its refresh grant. "
+    "For a separately issued gateway grant, include refresh (non-empty string) "
+    "and set refresh_owner to gateway. "
     "For an access-only token from claude setup-token, send setup_token=true "
     "with expires and omit refresh. "
     "The key names from the tools' own auth files "
@@ -593,6 +593,10 @@ class AIModelInDBBase(BaseModel):
             "credential has no expiry (API keys)"
         ),
     )
+    credentials_setup_token: Optional[bool] = Field(
+        None,
+        description="Whether this subscription uses a dedicated Claude Code setup token. Single-model read only, for account admins and the model's editors.",
+    )
     credentials_rotated_at: Optional[datetime] = Field(
         None, description="When the credential material was last replaced"
     )
@@ -776,7 +780,7 @@ class AIModelCredentialMarkerResponse(BaseModel):
 
 
 class ClaudeSubscriptionSyncBundle(BaseModel):
-    """Local credential snapshot passed by the Claude Code renewal hook."""
+    """Local credential snapshot accepted from older Claude CLI sync clients."""
 
     access: SecretStr = Field(min_length=1)
     expires: int = Field(ge=_MIN_EPOCH_MILLIS, le=_MAX_EPOCH_MILLIS)

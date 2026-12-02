@@ -447,6 +447,17 @@ class ModelGatewayAPIError(Exception):
         if self.terminal:
             headers["X-Preloop-Retry-Terminal"] = "true"
         headers.update(getattr(self, "extra_response_headers", None) or {})
+        if (
+            self.provider == "anthropic"
+            and self.status_code == 503
+            and self.code == "missing_refresh_token"
+        ):
+            # Renewal is local even when the expired upstream copy was rejected.
+            headers = {
+                key: value
+                for key, value in headers.items()
+                if key.lower() != "x-should-retry"
+            }
         if self.error_class in {
             "upstream_policy_refusal",
             CLAUDE_SUBSCRIPTION_RECONNECT_ERROR,

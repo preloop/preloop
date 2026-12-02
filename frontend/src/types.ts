@@ -266,6 +266,7 @@ export interface AIModel {
   credentials_last_verified_at?: string | null;
   /** Subscription login expiry; admins and editors only, else null. */
   credentials_expires_at?: string | null;
+  credentials_setup_token?: boolean | null;
   api_endpoint?: string;
   model_identifier: string;
   alias?: string;

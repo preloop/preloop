@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Claude organization managed settings can deliver the Preloop MCP server with
   per-member OAuth, with or without model routing.
 
+- Claude Code subscription routing now syncs the workstation's renewed access
+  token even when approval hooks are off. Earlier default enrollments kept
+  an access-only copy in Preloop and never replaced it at expiry. CLI updates
+  repair the hooks for existing enrollments. Requests can retry while the
+  native login renews. Dedicated tokens show the sign-in link and warn before
+  the recorded expiry.
+
 ### Added
 
 - Settings > Compliance: admins decide which agent types are approved, and

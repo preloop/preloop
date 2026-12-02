@@ -1343,6 +1343,7 @@ class OpenAIGatewayService:
     # release_db_for_wait from crashing on a missing attribute.
     _owns_db_session: bool = False
     _claude_setup_token: bool = False
+    _claude_copied_expiry_ms: Optional[int] = None
     # Service instances are scoped to one HTTP request, including its stream.
     _live_request_id: Optional[str] = None
     # Usage ``meta_data`` attribution set by the Anthropic router:
@@ -3088,6 +3089,7 @@ class OpenAIGatewayService:
                     response.text,
                     ai_model=model,
                     setup_token=self._claude_setup_token,
+                    copied_expiry_ms=self._claude_copied_expiry_ms,
                 )
             try:
                 result = response.json()
@@ -7324,6 +7326,7 @@ class OpenAIGatewayService:
             return None
         self._last_upstream_credential_type = None
         self._claude_setup_token = False
+        self._claude_copied_expiry_ms = None
         seat_token = self._seat_oauth_token()
         if seat_token is not None:
             # A connected Claude seat brought its own subscription token: the
@@ -7342,9 +7345,12 @@ class OpenAIGatewayService:
             reconnect = exc.claude_reconnect_required
             raise ModelGatewayAPIError(
                 provider="anthropic",
-                status_code=401 if reconnect else 502,
+                status_code=503
+                if exc.claude_login_renewing
+                else (401 if reconnect else 502),
                 message=exc.recovery_message(),
                 code=exc.code,
+                retry_after_seconds=1 if exc.claude_login_renewing else None,
                 error_class=CLAUDE_SUBSCRIPTION_RECONNECT_ERROR if reconnect else None,
                 terminal=reconnect,
             ) from exc
@@ -7354,9 +7360,15 @@ class OpenAIGatewayService:
             and bool(resolved.value)
         ):
             self._last_upstream_credential_type = "oauth"
-            self._claude_setup_token = (getattr(resolved, "payload", None) or {}).get(
-                "setup_token"
-            ) is True
+            payload = getattr(resolved, "payload", None) or {}
+            self._claude_setup_token = payload.get("setup_token") is True
+            if (
+                not self._claude_setup_token
+                and payload.get("refresh_owner") != "gateway"
+            ):
+                self._claude_copied_expiry_ms = (
+                    get_secret_service()._coerce_epoch_millis(payload.get("expires"))
+                )
             return str(resolved.value)
         return None
 
@@ -7601,11 +7613,29 @@ class OpenAIGatewayService:
         *,
         ai_model: Optional[GatewayModel] = None,
         setup_token: bool = False,
+        copied_expiry_ms: Optional[int] = None,
     ) -> ModelGatewayAPIError:
         """Map an upstream Anthropic error body to a gateway error."""
         status_code, message, error_type = _parse_anthropic_passthrough_error_body(
             status_code, body_text
         )
+        if (
+            status_code == 401
+            and copied_expiry_ms is not None
+            and copied_expiry_ms <= int(time.time() * 1000) + 600_000
+        ):
+            pending = CredentialRefreshError(
+                "Waiting for Claude Code to renew the stored login",
+                provider="anthropic",
+                code="missing_refresh_token",
+            )
+            return ModelGatewayAPIError(
+                provider="anthropic",
+                status_code=503,
+                message=pending.recovery_message(),
+                code=pending.code,
+                retry_after_seconds=1,
+            )
         # A native renewal can invalidate the gateway's access token before
         # the hook uploads the newer login.
         if (
@@ -7833,6 +7863,7 @@ class OpenAIGatewayService:
                         rejection.body_text,
                         ai_model=ai_model,
                         setup_token=self._claude_setup_token,
+                        copied_expiry_ms=self._claude_copied_expiry_ms,
                     ) from None
                 delay = _upstream_retry_delay_seconds(
                     attempt_index,

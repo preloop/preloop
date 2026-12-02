@@ -94,7 +94,10 @@ def test_repair_updates_shared_lineage(
             },
         },
     )
-    update = {"credential_type": kind, "credential_payload": payload("fresh")}
+    update = {
+        "credential_type": kind,
+        "credential_payload": {**payload("fresh"), "expires": 4102444801000},
+    }
     if operation != "reconnect":
         update["credentials_secret_id"] = secret_id
     if operation == "create":
@@ -128,7 +131,8 @@ def test_repair_updates_shared_lineage(
         resolved = get_secret_service().resolve_ai_model_credentials(
             row, db=db_session, allow_refresh=False
         )
-        assert resolved.payload["refresh"] == "fresh"
+        assert resolved.payload["access"] == "fresh"
+        assert resolved.payload.get("refresh") == ("fresh" if kind == CODEX else None)
         assert row.credentials_secret.status == "active"
         assert "last_refresh_code" not in row.credentials_secret.meta_data
 

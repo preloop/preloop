@@ -18575,16 +18575,7 @@ paths:
       - AI Models
       - AI Models
       summary: Export Subscription OAuth Credential
-      description: 'Read the subscription pair for an explicitly identified sync client.
-
-
-        Older clients use an indistinguishable request for hook sync and offboard.
-
-        They must upgrade before exporting. A dedicated gateway grant is delivered
-
-        only by hand-back. With purpose=renew, a hook can ask Preloop to refresh
-
-        a copied Claude login within its renewal window and pull the result.'
+      description: Export a rotating login to an explicitly identified sync client.
       operationId: export_ai_model_credentials_api_v1_ai_models__model_id__credentials_export_post
       security:
       - bearerAuth: []
@@ -32095,15 +32086,14 @@ components:
             422 and nothing is stored. For ''oauth_openai_codex'' send {access, refresh,
             account_id, expires}: access, refresh and account_id are non-empty strings
             and expires is the access-token expiry as an integer in epoch milliseconds.
-            For ''oauth_anthropic_claude_code'' send {access} plus optional refresh
-            (non-empty string) and expires (epoch milliseconds). Set refresh_owner
-            to gateway only for a separately issued grant held exclusively by the
-            gateway. A copied refresh grant can be renewed by the gateway and synced
-            back to Claude Code. For an access-only token from claude setup-token,
-            send setup_token=true with expires and omit refresh. The key names from
-            the tools'' own auth files (access_token, refresh_token, expires_at) are
-            rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
-            returns.'
+            For ''oauth_anthropic_claude_code'' send {access, expires} for a copied
+            workstation login, with expires in epoch milliseconds. Claude Code renews
+            it and keeps its refresh grant. For a separately issued gateway grant,
+            include refresh (non-empty string) and set refresh_owner to gateway. For
+            an access-only token from claude setup-token, send setup_token=true with
+            expires and omit refresh. The key names from the tools'' own auth files
+            (access_token, refresh_token, expires_at) are rejected. This is the same
+            shape POST /ai-models/{model_id}/credentials/export returns.'
         credentials_backend_type:
           anyOf:
           - type: string
@@ -32979,6 +32969,13 @@ components:
             from the bundle's `expires`. Single-model read only, for account admins
             and the model's editors; null otherwise or when the credential has no
             expiry (API keys)
+        credentials_setup_token:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Credentials Setup Token
+          description: Whether this subscription uses a dedicated Claude Code setup
+            token. Single-model read only, for account admins and the model's editors.
         credentials_rotated_at:
           anyOf:
           - type: string
@@ -33111,15 +33108,14 @@ components:
             422 and nothing is stored. For ''oauth_openai_codex'' send {access, refresh,
             account_id, expires}: access, refresh and account_id are non-empty strings
             and expires is the access-token expiry as an integer in epoch milliseconds.
-            For ''oauth_anthropic_claude_code'' send {access} plus optional refresh
-            (non-empty string) and expires (epoch milliseconds). Set refresh_owner
-            to gateway only for a separately issued grant held exclusively by the
-            gateway. A copied refresh grant can be renewed by the gateway and synced
-            back to Claude Code. For an access-only token from claude setup-token,
-            send setup_token=true with expires and omit refresh. The key names from
-            the tools'' own auth files (access_token, refresh_token, expires_at) are
-            rejected. This is the same shape POST /ai-models/{model_id}/credentials/export
-            returns.'
+            For ''oauth_anthropic_claude_code'' send {access, expires} for a copied
+            workstation login, with expires in epoch milliseconds. Claude Code renews
+            it and keeps its refresh grant. For a separately issued gateway grant,
+            include refresh (non-empty string) and set refresh_owner to gateway. For
+            an access-only token from claude setup-token, send setup_token=true with
+            expires and omit refresh. The key names from the tools'' own auth files
+            (access_token, refresh_token, expires_at) are rejected. This is the same
+            shape POST /ai-models/{model_id}/credentials/export returns.'
         credentials_backend_type:
           anyOf:
           - type: string
@@ -41611,7 +41607,7 @@ components:
       - access
       - expires
       title: ClaudeSubscriptionSyncBundle
-      description: Local credential snapshot passed by the Claude Code renewal hook.
+      description: Local credential snapshot accepted from older Claude CLI sync clients.
     CliSessionResponse:
       properties:
         id:
