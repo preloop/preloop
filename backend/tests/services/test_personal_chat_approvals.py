@@ -147,13 +147,13 @@ async def test_personal_approval_lifecycle(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["disabled", "decided", "expired", "voted"])
-async def test_stagger_rechecks_before_first_send(
+async def test_immediate_chat_rechecks_before_first_send(
     fixture_db: SimpleNamespace,
     real_app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
     reason: str,
 ) -> None:
-    """A delayed personal delivery checks the current request and opt-in."""
+    """A due personal delivery checks the current request and opt-in."""
     f = fixture_db
     request = default_request(f)
     identity = crud_chat.identities.update(
@@ -172,7 +172,7 @@ async def test_stagger_rechecks_before_first_send(
     )
     assert (
         chat_worker.enqueue_approval_notifications(
-            f.account.id, request.id, [f.user.id], push_delivered=True
+            f.account.id, request.id, [f.user.id]
         )
         == 1
     )
@@ -181,7 +181,7 @@ async def test_stagger_rechecks_before_first_send(
         account_id=str(f.account.id),
         event_id=f"approval:{request.id}:{f.user.id}",
     )[0]
-    assert row.next_attempt_at >= datetime.utcnow() + timedelta(seconds=55)
+    assert row.next_attempt_at <= datetime.utcnow()
     if reason == "disabled":
         identity.approval_notifications = False
     elif reason == "decided":
@@ -199,6 +199,7 @@ async def test_stagger_rechecks_before_first_send(
     assert await chat_worker.process_one(f.db, real_app)
     f.db.refresh(row)
     assert row.status == "cancelled"
+    assert row.last_error
     send.assert_not_awaited()
 
 
@@ -245,7 +246,6 @@ def test_upgraded_slack_pairing_also_receives_workflow_channel_request(
                 "connection_id": str(f.connection.id),
                 "channel_id": "CEXAMPLE",
             },
-            push_delivered=True,
         )
         == 2
     )
@@ -256,3 +256,113 @@ def test_upgraded_slack_pairing_also_receives_workflow_channel_request(
     }
     # Other members may have received push. This member disabled approval push.
     assert all(row.next_attempt_at <= datetime.utcnow() for row in rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", PLATFORMS)
+async def test_private_question_can_be_answered(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+) -> None:
+    """Deliver a choice prompt and record the answer through the decision API."""
+    from fastapi import BackgroundTasks
+
+    from preloop.services.slack_approvals import handle_interaction
+
+    f = fixture_db
+    connection = crud_chat.connections.update(
+        f.db, db_obj=f.connection, obj_in={"provider": provider}
+    )
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+    )
+    request = crud_approval_request.update(
+        f.db,
+        db_obj=default_request(f),
+        obj_in={
+            "tool_name": "ask_user",
+            "tool_args": {
+                "is_question": True,
+                "question": "Which size should we use?",
+                "options": ["Small", "Large"],
+                "allow_free_text": False,
+            },
+        },
+    )
+    monkeypatch.setattr(
+        chat_worker, "get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    slack = AsyncMock(side_effect=[{"channel": {"id": "DPRIVATE"}}, {"ts": "1.1"}])
+    monkeypatch.setattr("preloop.services.slack_approvals.slack_post", slack)
+    send = AsyncMock(return_value="sent-1")
+    monkeypatch.setattr(chat_worker, "send_private_reply", send)
+    assert chat_worker.enqueue_approval_notifications(
+        f.account.id, request.id, [f.user.id]
+    )
+    assert await chat_worker.process_one(f.db, real_app)
+    row = crud_chat.work.get_multi(
+        f.db,
+        account_id=str(f.account.id),
+        event_id=f"approval:{request.id}:{f.user.id}",
+    )[0]
+    if provider == "slack":
+        message = slack.await_args.kwargs
+        assert "2. Large" in message["blocks"][0]["text"]["text"]
+        assert message["blocks"][-1]["elements"][0]["action_id"] == "answer"
+        handle_interaction(
+            f.db,
+            connection,
+            chat.provider_config(connection),
+            {
+                "type": "view_submission",
+                "view": {
+                    "callback_id": "answer",
+                    "id": "synthetic-modal",
+                    "private_metadata": str(row.id),
+                    "state": {"values": {"answer": {"answer": {"value": "2"}}}},
+                },
+                "user": {"id": f.identity.external_user_id},
+            },
+            BackgroundTasks(),
+        )
+    else:
+        assert "Which size should we use?" in send.await_args.args[2]
+        assert "2. Large" in send.await_args.args[2]
+        crud_chat.receive(
+            f.db,
+            connection=connection,
+            event_id="synthetic-answer",
+            external_user_id=f.identity.external_user_id,
+            payload={"text": f"/answer {request.id} 2", "private": True},
+        )
+    assert await chat_worker.process_one(f.db, real_app)
+    f.db.refresh(request)
+    assert request.status == "approved"
+    assert request.approver_comment == "Large"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", PLATFORMS)
+async def test_linked_member_can_test_delivery(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+) -> None:
+    """A test reaches only the linked caller and updates their delivery status."""
+    f = fixture_db
+    connection = crud_chat.connections.update(
+        f.db, db_obj=f.connection, obj_in={"provider": provider}
+    )
+    send = AsyncMock(return_value="test-post")
+    monkeypatch.setattr(chat_worker, "send_private_reply", send)
+    receipt = chat.send_test_approval(connection.id, f.db, f.user)
+    assert chat.send_test_approval(connection.id, f.db, f.user) == receipt
+    assert await chat_worker.process_one(f.db, real_app)
+    assert send.await_args.args[1] == f.identity.external_user_id
+    assert "Test approval from Preloop" in send.await_args.args[2]
+    status = chat.list_connections(f.db, f.user)["connections"][0]["approval_delivery"]
+    assert status["last_delivered_at"]
+    assert "last_failure" not in status

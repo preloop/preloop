@@ -27,10 +27,12 @@ channel-action credential. The signed provider claim supplies audit attribution.
 
 Private approval preferences belong to the paired member and connection.
 A link code issued from Notifications carries the opt-in until pairing succeeds.
-The queue stores the delivery deadline and actor together. At send time the
-worker checks the current identity, preference, vote, eligibility and request
-state. It retains the provider message address for terminal edits on all four
-platforms. The shared Slack channel has an independent receipt.
+The approval service queues private delivery before it sends push or email.
+Receipts deduplicate by connection, request and recipient. At send time the
+worker checks identity, preference, vote, eligibility and request state. It
+keeps the provider message address for terminal updates on all four platforms.
+Notification preferences read the latest delivery and failure for the signed-in
+member. The shared Slack channel has its own receipt.
 
 Interactive chat flows use `ChatConversationBinding` to reserve one connection
 and chat address before calling the shared conversation start API. The stable

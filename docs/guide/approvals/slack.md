@@ -61,66 +61,68 @@ channel’s **About** tab. **Test approval** posts a sample using the account’
 default human approval workflow. Its voters, quorum, expiry and audit work
 normally. No agent or tool is waiting on the answer.
 
-## Personal approval notifications
+## Which to use
 
-Open **Settings → Notifications** and turn on the connection you want under
-**Channels**. Each enabled account connection has a switch. If you have not
-paired this identity yet, follow the private linking instruction beside the
-switch, then select **Check link status**. Existing pairings start with this switch on after
-upgrade. An eligible member therefore receives a DM even when a workflow also
-posts to a shared Slack channel. New pairings start with the switch off unless
-created from this preference.
+### Post to a Slack channel
 
-Your bot sends a private message for requests you can decide, including the
-default workflow. **Quiet duplicate alerts** gives mobile push a one-minute
-head start when push is available. If you vote, the request closes, or you turn
-the switch off before delivery, the personal reminder is skipped. Turning it
-off keeps your chat pairing. A workflow can still explicitly send to its
-selected Slack channel or DM destination.
+Use a channel when the team needs a shared record of requests and votes.
+Everyone who can read the channel can see the post. Only linked Preloop
+members eligible for that request, with permission to decide approvals, can
+vote. Preloop checks their account, workflow eligibility, and access at the
+time they act. Channel membership alone does not grant a vote.
 
-### Slack
+1. [Connect Slack](#connect-a-self-hosted-instance) and invite the bot to the
+   channel.
+2. In **Tools → Workflows**, edit or create a human workflow. Select **Slack**,
+   choose the channel, and save the workflow. Assign the workflow to the rule
+   that needs review.
+3. Link your Slack identity. Click **Approve**, or click **Decline** and enter
+   an optional reason. For a question, click **Answer** and enter the option
+   number or your answer. Use **Open in Preloop** for forms, full details, or
+   requests that require additional authentication.
 
-Use **Approve** or **Decline** in the DM. Slack shows a reason dialog for a
-decline and updates the message with quorum progress and the final outcome.
+The post updates as votes arrive. A quorum workflow can show **1 of 2 approved**.
+A closed post shows its outcome and removes the decision buttons.
 
-### Mattermost
+![A sample Slack channel selected in the workflow editor](../../pr-screenshots/personal-chat-approvals/slack-channel-setup.png)
 
-Follow the command in the private bot message. With the direct-message
-connection, send `approve REQUEST_ID` or `deny REQUEST_ID`. A slash-command
-installation uses `/preloop /approve REQUEST_ID` or `/preloop /deny REQUEST_ID`.
-The original DM updates when the request closes or expires.
+### Use a standard workflow and send private messages
 
-### Discord
+Use personal chat when each named approver should receive their own prompt.
+A standard workflow routes to its named users and the members of its named
+teams. Each eligible approver can choose one or more linked chat connections
+under **Settings → Notifications**. The private message is queued as soon as the
+request is ready for human review, alongside any email or mobile push delivery.
 
-The bot sends a DM. Use the registered `/preloop` command with the message
-`/approve REQUEST_ID` or `/deny REQUEST_ID`. The bot edits its original DM
-with the final status.
+1. Connect the bot in **Settings → Chat connections**. Follow the setup for
+   [Slack](#connect-a-self-hosted-instance),
+   [Mattermost](../../chat-connections.md#mattermost-setup),
+   [Discord](../../chat-connections.md#discord-setup), or
+   [Microsoft Teams](../../chat-connections.md#teams-setup).
+2. In **Tools → Workflows**, choose a standard workflow and add the users or
+   teams who should decide. Assign it to the rule that needs review.
+3. Each approver opens **Settings → Notifications → Channels**, turns on the
+   desired connection, and follows the private linking instructions if needed.
+   Select **Check link status** after the bot confirms the link.
+4. Select **Send a test approval to me**. The bot sends a private sample that
+   needs no vote. The connection shows the last delivery time and the most
+   recent failure, if any.
 
-### Microsoft Teams
+| Platform | What the bot sends and how to respond |
+| --- | --- |
+| Slack | A private message with **Approve**, **Decline**, or **Answer** buttons. The question dialog accepts an option number or typed answer. |
+| Mattermost | A private post with commands. Reply `approve REQUEST_ID`, `deny REQUEST_ID`, or `answer REQUEST_ID ANSWER`. For a legacy slash-command connection, use the displayed `/preloop` prefix. |
+| Discord | A private message with commands. Run the server's `/preloop` command with `/approve REQUEST_ID`, `/deny REQUEST_ID`, or `/answer REQUEST_ID ANSWER` in the `message` field. The bot acknowledges privately. |
+| Microsoft Teams | A personal bot message with commands. Reply `approve REQUEST_ID`, `deny REQUEST_ID`, or `answer REQUEST_ID ANSWER`. |
 
-Open the Preloop app in personal chat and send `approve REQUEST_ID` or
-`deny REQUEST_ID` as shown in the message. The bot updates the original
-activity when the request closes or expires.
+For a question with choices, enter the option number displayed in the message.
+Free-text questions accept a typed answer. Open the request in Preloop to fill
+a structured form. The bot updates its original prompt as the request closes
+or expires. If the platform refuses the update, the bot can send a short
+follow-up. You can receive a personal message even when the workflow also posts
+in Slack. Turning off the preference keeps your account linked.
 
-## Decide an approval
-
-Open **Tools → Workflows**, create or edit a human approval workflow and select
-**Slack**. Choose a channel the bot has joined, select **Send to approvers’ DMs**,
-or use both. Save the workflow and assign it to the rule that needs review.
-
-Everyone in the channel can read the agent, tool, matched rule, displayed
-argument values, expiry, and voting progress. Choose a restricted channel
-or DMs for sensitive workflows. **Approve** casts a vote. **Decline** opens a
-modal with an optional reason. Preloop checks your linked identity and current
-permissions on each decision. **Open in Preloop** opens the authenticated
-request for details, structured answers or additional authentication.
-
-All posted copies refresh as votes arrive. A quorum workflow shows progress
-such as **1 of 2 approved**. After resolution or expiry the post shows its
-outcome and removes the decision buttons. The approval history records the
-linked Preloop user and the Slack decision channel.
-
-<!-- screencast: slack-approve -->
+![A private Mattermost question with two numbered choices and its reply command](../../pr-screenshots/personal-chat-approvals/mattermost-question.png)
 
 ## Talk to a flow
 

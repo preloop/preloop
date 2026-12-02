@@ -9,7 +9,7 @@ import ssl
 import time
 from datetime import datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
 from fastapi import HTTPException
@@ -86,58 +86,143 @@ async def _personal_approval_due(
     identity = crud_chat.identity(
         db, connection.id, external_user_id=row.external_user_id
     )
-    if (
-        user is None
-        or str(user.id) != row.payload["actor_id"]
-        or not identity
-        or (not row.provider_message_id and not identity.approval_notifications)
-        or not has_permission(user, "decide_approvals", db)
-    ):
-        crud_chat.transition(db, row, "cancelled")
-        return False
-    broker = ChatBroker(db, connection, row.external_user_id, app)
-    broker.authorize_resource("approval_request", str(request_id), "view_approvals")
     request = crud_approval_request.get(
         db, id=request_id, account_id=str(connection.account_id)
     )
-    if not request:
-        crud_chat.transition(db, row, "cancelled")
-        return False
-    status = request.status
-    if (
-        status == "pending"
-        and request.expires_at
-        and request.expires_at <= datetime.utcnow()
-        and not crud_account_halt.approval_frozen(
-            db, request.account_id, request.expires_at
-        )
+    reason = None
+    if user is None or str(user.id) != row.payload["actor_id"] or identity is None:
+        reason = "Linked identity is no longer available"
+    elif (
+        not row.provider_message_id
+        and not identity.approval_notifications
+        and not row.payload.get("workflow_dm")
     ):
-        status = "expired"
-    if not row.provider_message_id:
+        reason = "Personal approval notifications were turned off"
+    elif not has_permission(user, "decide_approvals", db):
+        reason = "Approver permission revoked"
+    elif request is None:
+        reason = "Approval request is no longer available"
+    else:
+        try:
+            ChatBroker(db, connection, row.external_user_id, app).authorize_resource(
+                "approval_request", str(request_id), "view_approvals"
+            )
+        except HTTPException as exc:
+            if exc.status_code not in {403, 404}:
+                raise
+            reason = "Approval request is no longer visible to this member"
+    if reason is None:
+        assert request is not None and user is not None
+        status = request.status
+        if (
+            status == "pending"
+            and request.expires_at
+            and request.expires_at <= datetime.utcnow()
+            and not crud_account_halt.approval_frozen(
+                db, request.account_id, request.expires_at
+            )
+        ):
+            status = "expired"
         voted = any(
             str(vote.get("user_id")) == str(user.id) for vote in request.responses or []
         )
-        if (
-            status != "pending"
-            or voted
-            or not crud_chat.eligible_approver(db, user, request_id)
+        if status == "pending" and not crud_chat.eligible_approver(
+            db, user, request_id
         ):
-            crud_chat.transition(db, row, "cancelled")
-            return False
-        return True
+            reason = "Approver no longer eligible"
+        elif not row.provider_message_id:
+            if status != "pending":
+                reason = f"Approval request already {status}"
+            elif voted:
+                reason = "Member already responded"
+            else:
+                return True
+    if not row.provider_message_id:
+        crud_chat.transition(db, row, "cancelled", last_error=reason)
+        return False
+
+    config = provider_config(connection)
+    if reason is not None:
+        await edit_private_reply(
+            config,
+            row.payload.get("delivery_address") or row.payload,
+            row.provider_message_id,
+            "This Preloop request is no longer available to you.",
+        )
+        crud_chat.transition(db, row, "cancelled", last_error=reason)
+        return False
     if connection.provider == "slack":
         return True
-    if status == "pending":
-        _watch_approval(db, row)
-    else:
-        await edit_private_reply(
-            provider_config(connection),
-            row.payload["delivery_address"],
-            row.provider_message_id,
-            f"Preloop approval {request_id}: {status}.",
+    if status != "pending" or (voted and not row.payload.get("prompt_closed")):
+        text = (
+            f"Preloop approval {request_id}: {status}."
+            if status != "pending"
+            else f"Your response to {request_id} was recorded. Waiting for other approvers."
         )
+        address = row.payload.get("delivery_address", {})
+        try:
+            await edit_private_reply(config, address, row.provider_message_id, text)
+        except ChatProviderRetryError:
+            raise
+        except ChatProviderError:
+            # The original post can be unavailable for editing. A follow-up
+            # in the same private conversation can still close the prompt.
+            crud_chat.transition(db, row, "sending")
+            async with httpx.AsyncClient(trust_env=False) as client:
+                await send_private_reply(
+                    config,
+                    row.external_user_id,
+                    text,
+                    delivery_id=str(uuid5(NAMESPACE_URL, f"{row.id}:{status}")),
+                    client=client,
+                    **(address if connection.provider == "teams" else {}),
+                )
+    if status == "pending":
+        _watch_approval(
+            db, row, payload={**row.payload, "prompt_closed": voted}, last_error=None
+        )
+    else:
         crud_chat.transition(db, row, "delivered", last_error=None)
     return False
+
+
+def _approval_prompt(
+    connection: models.ChatConnection, request_id: UUID, data: dict[str, Any]
+) -> str:
+    """Format the authorized approval for a provider that uses text commands."""
+    from preloop.services.chat_questions import question_lines
+    from preloop.services.slack_approvals import console_url
+
+    direct = (
+        connection.provider == "mattermost"
+        and not provider_config(connection).verification_secret
+    )
+    if data.get("external_url"):
+        return "Decide on the external service: " + data["external_url"]
+
+    def command(verb: str, suffix: str = "") -> str:
+        return external_command(
+            connection.provider, f"/{verb} {request_id}{suffix}", direct=direct
+        )
+
+    link = console_url(f"/console/approval/{request_id}")
+    if data.get("is_question"):
+        lines, can_answer = question_lines(data)
+        if connection.provider == "mattermost":
+            lines = [line.replace("@", "@\u200b") for line in lines]
+        if can_answer:
+            lines.append(f"Reply with: {command('answer', ' ANSWER')}")
+        return "\n".join(["Preloop question", *lines, link])
+    if data.get("question_schema"):
+        return (
+            f"Preloop approval {request_id} needs your review. Open in Preloop: {link}"
+        )
+    approve = command("approve")
+    deny = command("deny")
+    return (
+        f"Preloop approval {request_id} needs your review.\n"
+        f"Approve: {approve}\nDecline: {deny}\nReview details: {link}"
+    )
 
 
 async def process_one(db: Session, app: Any) -> bool:
@@ -168,9 +253,7 @@ async def process_one(db: Session, app: Any) -> bool:
         return True
     text = str(row.payload.get("text", ""))
     try:
-        if row.payload.get("personal_approval") and (
-            row.provider_message_id or connection.provider == "slack"
-        ):
+        if row.payload.get("personal_approval"):
             if not await _personal_approval_due(db, connection, row, app):
                 return True
         if connection.provider == "slack":
@@ -270,7 +353,12 @@ async def process_one(db: Session, app: Any) -> bool:
                         payload={**row.payload, "actor_id": str(user.id)},
                     )
                     broker = ChatBroker(db, connection, row.external_user_id, app)
-                    if row.payload.get("conversation_watch"):
+                    if row.payload.get("approval_test"):
+                        reply = (
+                            "Test approval from Preloop. Private approval delivery is "
+                            "working for this chat account. No decision is needed."
+                        )
+                    elif row.payload.get("conversation_watch"):
                         await broker.poll_conversation(row)
                         return True
                     elif row.payload.get("conversation_notice"):
@@ -309,22 +397,6 @@ async def process_one(db: Session, app: Any) -> bool:
                         )
                     elif row.payload.get("approval_request_id"):
                         request_id = UUID(row.payload["approval_request_id"])
-                        if not crud_chat.eligible_approver(db, user, request_id):
-                            crud_chat.transition(
-                                db,
-                                row,
-                                "cancelled",
-                                last_error="Approver no longer eligible",
-                            )
-                            return True
-                        if not has_permission(user, "decide_approvals", db):
-                            crud_chat.transition(
-                                db,
-                                row,
-                                "cancelled",
-                                last_error="Approver permission revoked",
-                            )
-                            return True
                         crud_chat.transition(
                             db,
                             row,
@@ -349,31 +421,12 @@ async def process_one(db: Session, app: Any) -> bool:
                             f"/api/v1/approval-requests/{request_id}",
                             "view_approvals",
                         )
-                        approve = external_command(
-                            connection.provider,
-                            f"/approve {request_id}",
-                            direct=connection.provider == "mattermost"
-                            and not provider_config(connection).verification_secret,
-                        )
-                        deny = external_command(
-                            connection.provider,
-                            f"/deny {request_id}",
-                            direct=connection.provider == "mattermost"
-                            and not provider_config(connection).verification_secret,
-                        )
-                        reply = f"Preloop approval {request_id} needs your review. Use {approve} or {deny}. Review full details in the dashboard before deciding."
-                        if isinstance(approval_data, dict) and approval_data.get(
-                            "external_url"
-                        ):
-                            reply = (
-                                "Decide on the external service: "
-                                + approval_data["external_url"]
-                            )
+                        reply = _approval_prompt(connection, request_id, approval_data)
                     elif text.startswith("/"):
                         # Commit intent before the POST. A crash is observable.
                         permission = (
                             "decide_approvals"
-                            if text.split()[0] in {"/approve", "/deny"}
+                            if text.split()[0] in {"/approve", "/deny", "/answer"}
                             else "control_managed_agent"
                         )
                         crud_chat.transition(
@@ -407,7 +460,10 @@ async def process_one(db: Session, app: Any) -> bool:
                                     },
                                 ]
                             )
-                        elif parts[0] in {"/approve", "/deny"} and len(parts) == 2:
+                        elif (
+                            parts[0] in {"/approve", "/deny", "/answer"}
+                            and len(parts) >= 2
+                        ):
                             resources.append(
                                 {
                                     "kind": "approval_request",
@@ -460,15 +516,6 @@ async def process_one(db: Session, app: Any) -> bool:
                 )
                 crud_chat.transition(
                     db, row, "cancelled", last_error="Identity revoked"
-                )
-                return True
-            if row.payload.get(
-                "approval_request_id"
-            ) and not crud_chat.eligible_approver(
-                db, user, UUID(row.payload["approval_request_id"])
-            ):
-                crud_chat.transition(
-                    db, row, "cancelled", last_error="Approver no longer eligible"
                 )
                 return True
             if row.payload.get("flow_notice") or row.run_execution_id:
@@ -560,11 +607,27 @@ async def process_one(db: Session, app: Any) -> bool:
                 db,
                 row,
                 provider_message_id=message_id,
-                payload={**row.payload, "delivery_address": address},
+                payload={
+                    **row.payload,
+                    "delivery_address": address,
+                    "delivered_at": datetime.utcnow().isoformat() + "Z",
+                },
+                last_error=None,
             )
         else:
+            payload = row.payload
+            if payload.get("approval_test"):
+                payload = {
+                    **payload,
+                    "delivered_at": datetime.utcnow().isoformat() + "Z",
+                }
             crud_chat.transition(
-                db, row, "delivered", provider_message_id=message_id, last_error=None
+                db,
+                row,
+                "delivered",
+                provider_message_id=message_id,
+                payload=payload,
+                last_error=None,
             )
     except ChatReadDeferredError:
         return True
@@ -593,7 +656,7 @@ async def process_one(db: Session, app: Any) -> bool:
             "failed",
             last_error=f"Action denied or unavailable ({exc.status_code})",
         )
-    except (ValueError, ChatProviderError) as exc:
+    except (ValueError, ChatProviderError):
         # Never store exception text that might include credentials/provider data.
         crud_chat.transition(
             db,
@@ -630,7 +693,6 @@ def enqueue_approval_notifications(
     *,
     destination: dict[str, Any] | None = None,
     include_workspace_approvers: bool = False,
-    push_delivered: bool = False,
 ) -> int:
     """Hook called by existing approval notification service after recipients resolve."""
     count = 0
@@ -670,29 +732,12 @@ def enqueue_approval_notifications(
                 or not crud_chat.eligible_approver(db, user, request_id)
             ):
                 continue
-            due = datetime.utcnow()
-            if push_delivered and not workflow_dm:
-                from preloop.models.crud import notification_preferences
-                from preloop.services.approval_service import (
-                    APPROVAL_EMAIL_STAGGER_SECONDS,
-                )
-
-                prefs = notification_preferences.get_by_user(db, user.id)
-                if (
-                    prefs
-                    and prefs.stagger_email
-                    and prefs.enable_mobile_push
-                    and prefs.notify_when_needed
-                    and prefs.get_device_tokens()
-                ):
-                    due += timedelta(seconds=APPROVAL_EMAIL_STAGGER_SECONDS)
             crud_chat.receive(
                 db,
                 connection=connection,
                 event_id=f"approval:{request_id}:{user.id}",
                 external_user_id=identity.external_user_id,
                 user_id=user.id,
-                next_attempt_at=due,
                 payload={
                     (
                         "slack_approval"
@@ -700,7 +745,8 @@ def enqueue_approval_notifications(
                         else "approval_request_id"
                     ): str(request_id),
                     "actor_id": str(user.id),
-                    "personal_approval": not workflow_dm,
+                    "personal_approval": True,
+                    "workflow_dm": workflow_dm,
                 },
             )
             count += 1

@@ -459,7 +459,7 @@ class ChatBroker:
             if parts[0] in {"approve", "deny"} and len(parts) == 2:
                 UUID(parts[1])
                 return True
-            if parts[0] == "note" and len(parts) >= 3:
+            if parts[0] in {"note", "answer"} and len(parts) >= 3:
                 UUID(parts[1])
                 return True
             if parts[0] == "message" and len(parts) == 4:
@@ -934,6 +934,7 @@ class ChatBroker:
                 "/message AGENT_ID SESSION_ID TEXT",
                 "/approve REQUEST_ID",
                 "/deny REQUEST_ID",
+                "/answer REQUEST_ID ANSWER",
             )
         )
         messages: list[dict[str, Any]] = [
@@ -1001,9 +1002,30 @@ class ChatBroker:
                 )
         return "The request reached its tool limit. Ask a narrower question."
 
+    async def answer_question(self, request_id: UUID, reply: str) -> None:
+        """Read the authorized prompt and submit a validated answer as the member."""
+        from preloop.services.chat_questions import question_decision
+
+        path = f"/api/v1/approval-requests/{request_id}"
+        question = await self.request("GET", path, "view_approvals")
+        await self.request(
+            "POST",
+            path + "/decide",
+            "decide_approvals",
+            question_decision(question, reply),
+        )
+
     async def command(self, text: str, correlation_id: str) -> str:
         parts = text.split(maxsplit=3)
         command = parts[0]
+        if command == "/answer" and len(parts) >= 3:
+            try:
+                await self.answer_question(UUID(parts[1]), text.split(maxsplit=2)[2])
+            except HTTPException as exc:
+                if exc.status_code == 422 and isinstance(exc.detail, str):
+                    return exc.detail
+                raise
+            return "Answer recorded."
         if command in {"/approve", "/deny"} and len(parts) == 2:
             request_id = str(UUID(parts[1]))
             await self.request(
@@ -1057,5 +1079,6 @@ class ChatBroker:
                 "/message AGENT_ID SESSION_ID TEXT",
                 "/approve REQUEST_ID",
                 "/deny REQUEST_ID",
+                "/answer REQUEST_ID ANSWER",
             )
         )

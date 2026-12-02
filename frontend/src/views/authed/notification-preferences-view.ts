@@ -4,6 +4,8 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import { html, css, unsafeCSS } from 'lit';
 import {
   listChatConnections,
+  listChatDeliveries,
+  sendTestChatApproval,
   linkCommand,
   setChatApprovalNotifications,
   type ChatConnection,
@@ -74,6 +76,8 @@ export class NotificationPreferencesView extends AuthedElement {
   @state() private chatConnections: ChatConnection[] = [];
   @state() private chatLink?: { id: string; code: ChatLinkCode };
   @state() private chatError = '';
+  @state() private chatTesting = new Set<string>();
+  @state() private chatTestResults: Record<string, string> = {};
   private chatLinkExpiry?: number;
 
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -216,6 +220,22 @@ export class NotificationPreferencesView extends AuthedElement {
       .preference-description {
         font-size: var(--sl-font-size-small);
         color: var(--sl-color-neutral-600);
+      }
+
+      .chat-delivery {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-2x-small);
+        padding-inline-start: calc(
+          var(--sl-toggle-size-medium) * 2 + var(--sl-spacing-x-small)
+        );
+      }
+
+      .chat-delivery-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        margin-block: var(--sl-spacing-2x-small);
       }
 
       .devices-list {
@@ -768,7 +788,7 @@ export class NotificationPreferencesView extends AuthedElement {
     try {
       const result = await listChatConnections();
       this.chatConnections = (result.connections || []).filter(
-        (connection) => connection.enabled
+        (connection) => connection.enabled || connection.linked
       );
       if (this.chatConnections.find((c) => c.id === this.chatLink?.id)?.linked)
         this.clearChatLink();
@@ -817,6 +837,43 @@ export class NotificationPreferencesView extends AuthedElement {
     }
   }
 
+  private async testChatApproval(connection: ChatConnection) {
+    const { id } = connection;
+    this.chatTesting = new Set([...this.chatTesting, id]);
+    let message = 'Test approval queued.';
+    try {
+      const job = await sendTestChatApproval(id);
+      this.chatTestResults = { ...this.chatTestResults, [id]: message };
+      for (let attempt = 0; attempt < 8 && this.isConnected; attempt++) {
+        const { deliveries } = await listChatDeliveries(id);
+        const delivery = deliveries.find((item) => item.id === job.id);
+        if (delivery?.status === 'delivered') {
+          message = 'Test approval delivered.';
+          break;
+        }
+        if (
+          delivery &&
+          ['failed', 'cancelled', 'uncertain'].includes(delivery.status)
+        ) {
+          message = delivery.last_error || 'Test approval delivery failed.';
+          break;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+      }
+      if (this.isConnected) await this.loadChatConnections();
+    } catch (error) {
+      message =
+        error instanceof Error
+          ? error.message
+          : 'Could not send a test approval.';
+    } finally {
+      this.chatTestResults = { ...this.chatTestResults, [id]: message };
+      const testing = new Set(this.chatTesting);
+      testing.delete(id);
+      this.chatTesting = testing;
+    }
+  }
+
   private renderChatPreference(connection: ChatConnection) {
     const label = {
       slack: 'Slack',
@@ -831,14 +888,62 @@ export class NotificationPreferencesView extends AuthedElement {
         <sl-switch
           class="preference-switch"
           ?checked=${connection.approval_notifications}
-          ?disabled=${this.isSaving}
+          ?disabled=${this.isSaving || !connection.enabled}
           @sl-change=${(event: Event) => this.toggleChat(connection, event.target as HTMLInputElement)}
         >
           ${label} approvals · ${connection.name}
         </sl-switch>
         <div class="preference-description">
-          Receive a private message for approvals you can decide.
+          ${
+            connection.enabled
+              ? 'Receive a private message for approvals you can decide.'
+              : 'This chat connection is disabled.'
+          }
         </div>
+        ${
+          connection.linked
+            ? html`<div class="chat-delivery">
+                <div class="preference-description">
+                  Last delivered
+                  ${
+                    connection.approval_delivery?.last_delivered_at
+                      ? parseUTCDate(
+                          connection.approval_delivery.last_delivered_at
+                        ).toLocaleString()
+                      : '—'
+                  }
+                </div>
+                <div class="preference-description">
+                  Last failure
+                  ${
+                    connection.approval_delivery?.last_failed_at
+                      ? html`${parseUTCDate(connection.approval_delivery.last_failed_at).toLocaleString()}
+                        · ${connection.approval_delivery.last_failure}`
+                      : '—'
+                  }
+                </div>
+                <div class="chat-delivery-actions">
+                  <sl-button
+                    size="small"
+                    ?loading=${this.chatTesting.has(connection.id)}
+                    ?disabled=${!connection.enabled}
+                    @click=${() => this.testChatApproval(connection)}
+                    >Send a test approval to me</sl-button
+                  >
+                  <sl-button size="small" @click=${this.loadChatConnections}
+                    >Refresh delivery status</sl-button
+                  >
+                </div>
+                ${
+                  this.chatTestResults[connection.id]
+                    ? html`<div class="preference-description" role="status">
+                        ${this.chatTestResults[connection.id]}
+                      </div>`
+                    : ''
+                }
+              </div>`
+            : ''
+        }
         ${
           code
             ? html`<div role="status">
@@ -884,9 +989,7 @@ export class NotificationPreferencesView extends AuthedElement {
 
   private get showStaggerToggle(): boolean {
     return Boolean(
-      (this.preferences?.enable_email ||
-        this.chatConnections.some((c) => c.approval_notifications)) &&
-      this.preferences?.enable_mobile_push
+      this.preferences?.enable_email && this.preferences?.enable_mobile_push
     );
   }
 
@@ -1058,8 +1161,8 @@ export class NotificationPreferencesView extends AuthedElement {
                         >Quiet duplicate alerts</sl-switch
                       >
                       <div class="preference-description">
-                        When push is enabled, delay email and personal chat
-                        messages until an approval has waited a minute.
+                        When push is enabled, delay email until an approval has
+                        waited a minute.
                       </div>
                     </div>
                   </div>

@@ -469,10 +469,10 @@ async def test_proactive_approval(
     )
     assert enqueue_approval_notifications(f.account.id, request.id, [f.user.id]) == 1
     assert await process_one(f.db, real_app)
-    assert (
-        delivery.call_args.args[2]
-        == f"Preloop approval {request.id} needs your review. Use approve {request.id} or deny {request.id}. Review full details in the dashboard before deciding."
-    )
+    prompt = delivery.call_args.args[2]
+    assert f"Approve: approve {request.id}" in prompt
+    assert f"Decline: deny {request.id}" in prompt
+    assert f"/console/approval/{request.id}" in prompt
     assert delivery.call_args.kwargs["service_url"] == SERVICE
     assert delivery.call_args.kwargs["conversation_id"] == "a:synthetic-conversation"
 

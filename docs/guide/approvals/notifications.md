@@ -2,10 +2,10 @@
 
 Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
 
-After reading this page you can route a workflow's approval requests to Slack, Mattermost, or a webhook, and set per-user email and mobile push preferences so approvers get pinged where they actually are.
+Approval workflows can post to a Slack channel, send a webhook, or notify individual approvers. See [Which to use](slack.md#which-to-use) for shared Slack posts and private bot messages.
 
 !!! info "Edition notes"
-    All notification channels (**email, mobile push, Slack, Mattermost, and webhooks**) are available in the **open-source** edition. The mobile and watch apps are proprietary clients, but they work against self-hosted open-source servers.
+    All notification channels (**email, mobile push, Slack, Mattermost, Discord, Microsoft Teams, and webhooks**) are available in the **open-source** edition. The mobile and watch apps are proprietary clients, but they work against self-hosted open-source servers.
 
 ---
 
@@ -13,23 +13,20 @@ After reading this page you can route a workflow's approval requests to Slack, M
 
 When an approval is required, Preloop notifies through two kinds of channels:
 
-- **Per-user channels**: email and mobile push, controlled by each approver's own preferences
+- **Per-user channels** include email, mobile push, and private messages from linked Slack, Mattermost, Discord, and Microsoft Teams bots. Each approver controls these in their notification preferences.
 - **Per-workflow channels**: Slack, Mattermost, and webhooks, configured on the approval workflow via `channel_configs`
 
 The web dashboard always shows pending requests in real time regardless of channel configuration.
 
 ### Email and Push Interplay
 
-Delivery is mobile-first:
-
-- Users with **push enabled** get the push notification immediately; their email is delayed **60 seconds** and skipped entirely if the request is resolved first (for example, approved from the phone).
-- Users with **email only** get the email immediately.
+Mobile push and opted-in private chat delivery start as soon as the approval is ready for a human. When both email and push are enabled, **Quiet duplicate alerts** delays email for 60 seconds after a successful push and skips it if the request closes first. Email goes out immediately if push is unavailable or the member has turned off the delay.
 
 ---
 
 ## Per-User Preferences
 
-Each user configures three settings in **Settings > Notifications**:
+Each user can configure delivery in **Settings → Notifications**.
 
 | Setting | Values | Description |
 |---------|--------|-------------|
@@ -37,7 +34,7 @@ Each user configures three settings in **Settings > Notifications**:
 | `enable_email` | on/off | Receive approval emails |
 | `enable_mobile_push` | on/off | Receive push notifications on registered devices |
 
-That is the full set: there are no quiet hours, digests, or per-tool notification overrides.
+Each linked chat connection has its own approval switch, delivery history, and test button.
 
 ---
 
