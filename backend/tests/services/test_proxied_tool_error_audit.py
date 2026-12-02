@@ -7,6 +7,7 @@ Regression: an upstream ``isError`` result lost ``isError`` and
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -14,9 +15,12 @@ from uuid import uuid4
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastmcp.tools import Tool
 from fastmcp.tools import ToolResult
 from mcp import types
+from sqlalchemy.engine import Engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from preloop.services.dynamic_fastmcp import DynamicFastMCP
 from preloop.services.dynamic_mcp_server import UserContext
@@ -516,7 +520,6 @@ async def test_scope_refusal_evidence_from_stub_upstream(
     scope: str | bool | None,
 ) -> None:
     """HTTP scope refusals keep their scope through transport, proxy and audit."""
-    from typing import Any
     from tests.services.test_mcp_client_pool import mock_mcp_session
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -611,8 +614,24 @@ async def test_cancelled_approval_wait_records_cancelled(
     assert _audit_kwargs(audit_service)["result"] == "cancelled"
 
 
+@pytest_asyncio.fixture
+async def approval_db_engine(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Engine]:
+    """Keep pooled approval connections on the event loop that opened them."""
+    engine = create_async_engine(db_engine.url.set(drivername="postgresql+asyncpg"))
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("preloop.models.db.session._async_session_factory", factory)
+    try:
+        yield db_engine
+    finally:
+        await engine.dispose()
+
+
 async def test_proxy_caller_stops_and_repeats_expired_request(
-    monkeypatch: pytest.MonkeyPatch, user_context: UserContext, db_engine: Any
+    monkeypatch: pytest.MonkeyPatch,
+    user_context: UserContext,
+    approval_db_engine: Engine,
 ) -> None:
     """Persist the original arguments, cancellation and retry through the MCP wrapper."""
     from sqlalchemy.orm import Session
@@ -621,6 +640,11 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
     from preloop.services.approval_helper import require_approval
     from preloop.services.approval_service import ApprovalService
 
+    db_engine = approval_db_engine
+    global_engine = MagicMock(
+        side_effect=AssertionError("used process-wide async pool")
+    )
+    monkeypatch.setattr("preloop.models.db.session.get_async_engine", global_engine)
     mcp, upstream, audit, server = _setup(monkeypatch, user_context, upstream=[])
     server.id = uuid4()
     account_id = UUID(user_context.account_id)
@@ -725,6 +749,7 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
             assert retry != expired
             assert request.rule_context["previous_expired_request_id"] == str(expired)
         upstream.call_tool.assert_not_awaited()
+        global_engine.assert_not_called()
     finally:
         with Session(db_engine) as db:
             db.delete(db.get(models.Account, account_id))
