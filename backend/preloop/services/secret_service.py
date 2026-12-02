@@ -62,6 +62,7 @@ TERMINAL_OAUTH_REFRESH_CODES = frozenset(
     }
 )
 CLAUDE_LOCAL_RECONNECT_CODES = frozenset({"setup_token_expired"})
+CLAUDE_RENEWAL_GUIDANCE_AFTER_MS = 30_000
 SAFE_OAUTH_ERROR_CODES = TERMINAL_OAUTH_REFRESH_CODES | frozenset(
     {"invalid_client", "invalid_request", "invalid_scope", "unauthorized_client"}
 )
@@ -117,11 +118,13 @@ class CredentialRefreshError(ValueError):
         provider: str,
         status_code: Optional[int] = None,
         code: Optional[str] = None,
+        copied_expiry_ms: Optional[int] = None,
     ) -> None:
         super().__init__(message)
         self.provider = provider
         self.status_code = status_code
         self.code = code
+        self.copied_expiry_ms = copied_expiry_ms
 
     def safe_summary(self) -> str:
         """Return a DB-safe summary that never embeds provider response bodies."""
@@ -133,6 +136,17 @@ class CredentialRefreshError(ValueError):
         """Explain provider re-authorization separately from transient failures."""
         prefix = "Model credentials could not be refreshed. "
         if self.claude_login_renewing:
+            if (
+                self.copied_expiry_ms is not None
+                and int(datetime.now(timezone.utc).timestamp() * 1000)
+                >= self.copied_expiry_ms + CLAUDE_RENEWAL_GUIDANCE_AFTER_MS
+            ):
+                return (
+                    "Preloop is still waiting for the renewed Claude Code login. "
+                    "Open Claude Code on the enrolled machine to renew the local login. "
+                    "On macOS, if Keychain is unavailable, unlock this Mac's Keychain. "
+                    'For a dedicated token, run `preloop agents reconnect "Claude Code" --setup-token`.'
+                )
             return "The Claude Code subscription login is being renewed. Retrying shortly may succeed."
         if self.claude_reconnect_required:
             dedicated = " --setup-token" if self.code == "setup_token_expired" else ""
@@ -1181,6 +1195,7 @@ class SecretService:
                     "Waiting for Claude Code to renew the stored login",
                     provider="anthropic",
                     code="missing_refresh_token",
+                    copied_expiry_ms=self._coerce_epoch_millis(payload.get("expires")),
                 )
             return payload
         self._raise_terminal_refresh_error(secret, "anthropic")

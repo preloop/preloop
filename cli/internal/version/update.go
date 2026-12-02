@@ -315,22 +315,16 @@ func CurrentBinaryPath() (string, error) {
 	return resolved, nil
 }
 
-// CanReplaceBinary reports whether this user can replace path in place:
-// the file itself is writable, and its directory accepts a sibling file
-// that can be renamed onto path.
+// CanReplaceBinary checks the read-only dev build guard and whether the
+// directory accepts a sibling file for the replacement rename.
 func CanReplaceBinary(path string) bool {
 	if path == "" {
 		return false
 	}
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o222 == 0 {
 		return false
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		return false
-	}
-	_ = file.Close()
 
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".preloop-write-test-*")

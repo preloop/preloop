@@ -26,8 +26,8 @@ func TestClaudeSetupTokenCapturesNativeOutputWithoutPrintingIt(t *testing.T) {
 	if payload["access"] != syntheticDedicatedToken || payload["setup_token"] != true || payload["refresh"] != nil {
 		t.Fatal("captured credential shape is incorrect")
 	}
-	if expiry := time.UnixMilli(coerceEpochMillis(payload["expires"])); time.Until(expiry) < claudeSetupTokenLifetime-time.Minute ||
-		time.Until(expiry) > claudeSetupTokenLifetime+time.Second {
+	if expiry := time.UnixMilli(coerceEpochMillis(payload["expires"])); time.Until(expiry) < claudeSetupTokenYear-time.Minute ||
+		time.Until(expiry) > claudeSetupTokenYear+time.Second {
 		t.Fatal("captured token expiry does not match the setup-token lifetime")
 	}
 }
@@ -44,16 +44,16 @@ func TestClaudeSetupTokenUsesReportedExpiry(t *testing.T) {
 func TestClaudeSetupTokenWithOlderLifetimeOutput(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
-		name, banner string
-		lifetime     time.Duration
+		banner string
+		expiry any
 	}{
-		{"omitted", "Your OAuth token", claudeSetupTokenLifetime},
-		{"under one day", "Your OAuth token (valid for less than a day):", 24 * time.Hour},
+		{"Your OAuth token", nil},
+		{"Your OAuth token (valid for less than a day):", now.Add(24 * time.Hour).UnixMilli()},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.banner, func(t *testing.T) {
 			payload, err := parseClaudeSetupToken([]byte(tc.banner+"\n"+syntheticDedicatedToken), now)
-			if err != nil || coerceEpochMillis(payload["expires"]) != now.Add(tc.lifetime).UnixMilli() {
-				t.Fatal("expected a usable expiry for this native setup-token banner")
+			if err != nil || payload["expires"] != tc.expiry {
+				t.Fatal("unexpected expiry for the reported lifetime")
 			}
 		})
 	}
@@ -204,5 +204,23 @@ func TestClaudeSetupTokenWarnsBeforeExpiry(t *testing.T) {
 	}
 	if notice := claudeSetupTokenExpiryNotice(state, now.Add(-14*24*time.Hour)); notice != "" {
 		t.Fatal("warning appeared earlier than fourteen days before expiry")
+	}
+}
+
+func TestClaudeSetupTokenUnknownExpiryWarnsByAge(t *testing.T) {
+	now := time.Now()
+	state := &localEnrollmentState{}
+	recordClaudeCredentialSource(state, claudeOAuthSourceSetupToken, 0)
+	var output bytes.Buffer
+	printClaudeSetupTokenExpiry(&output, state)
+	if !strings.Contains(output.String(), "expiry unknown") {
+		t.Fatal("the setup result must show that expiry is unknown")
+	}
+	if notice := claudeSetupTokenExpiryNotice(state, now.Add(89*24*time.Hour)); notice != "" {
+		t.Fatal("the age warning appeared too early")
+	}
+	notice := claudeSetupTokenExpiryNotice(state, now.Add(91*24*time.Hour))
+	if !strings.Contains(notice, "days old (expiry unknown)") || !strings.Contains(notice, "--setup-token") {
+		t.Fatal("the age warning must give the token age and renewal command")
 	}
 }

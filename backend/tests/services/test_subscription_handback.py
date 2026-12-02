@@ -588,12 +588,14 @@ def preloop_cli(tmp_path_factory: pytest.TempPathFactory) -> str:
     return binary
 
 
+@pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse", "PostToolUseFailure"])
 def test_claude_long_turn_crosses_expiry_with_slow_native_renewal(
     preloop_cli: str,
     tmp_path: Path,
     issuer: Issuer,
+    event: str,
 ) -> None:
-    """A PreToolUse hook keeps a single turn live even after its wait ends."""
+    """The watcher publishes a renewal that arrives after the tool hook exits."""
     claude = tmp_path / ".claude"
     claude.mkdir()
     settings = claude / "settings.json"
@@ -685,7 +687,8 @@ def test_claude_long_turn_crosses_expiry_with_slow_native_renewal(
         state_dir = tmp_path / ".preloop/agents/state"
         state_dir.mkdir(parents=True)
         name = hashlib.sha1(f"claude code\0{settings}".encode()).hexdigest()[:16]
-        expires = int(time.time() * 1000) + 3_000
+        after_tool = event != "PreToolUse"
+        expires = int(time.time() * 1000) + (250 if after_tool else 3_000)
         store.write_text(
             json.dumps(
                 {
@@ -716,9 +719,13 @@ def test_claude_long_turn_crosses_expiry_with_slow_native_renewal(
         thread.start()
         try:
             assert httpx.get(url + "/model", trust_env=False).status_code == 200
+            if after_tool:
+                # The only tool in this turn took the local login past expiry.
+                time.sleep(max(0, expires / 1000 - time.time() + 0.05))
             result = subprocess.run(
-                [preloop_cli, "agents", "subscription-sync"],
-                input='{"hook_event_name":"PreToolUse","session_id":"same-turn"}',
+                [preloop_cli, "agents", "subscription-sync"]
+                + (["--after-tool"] if after_tool else []),
+                input=json.dumps({"hook_event_name": event, "session_id": "same-turn"}),
                 env={
                     "HOME": str(tmp_path),
                     "PATH": os.defpath,
