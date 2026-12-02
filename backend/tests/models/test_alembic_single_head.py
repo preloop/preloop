@@ -752,4 +752,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert agent_approval.down_revision == personal.revision
     timeout_decision = script.get_revision("20270117_approval_timeout")
     assert timeout_decision.down_revision == agent_approval.revision
-    assert script.get_heads() == [timeout_decision.revision]
+    slack_app_id = script.get_revision("20270118_slack_app_id")
+    assert slack_app_id.down_revision == timeout_decision.revision
+    assert script.get_heads() == [slack_app_id.revision]
