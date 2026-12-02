@@ -34718,9 +34718,10 @@ components:
           - type: string
           - type: 'null'
           title: Decided By
-          description: 'Who decided an approval this call waited on: a person''s username,
-            ''AI review'' or ''policy''. Null when no approval was involved or it
-            expired. Hooks show it in the terminal.'
+          description: Approval attribution shown by the hook. A person's display
+            label (full name, username, or email), 'AI review', or 'policy' for an
+            automatic policy approval. Null when the call had no approval record or
+            the request expired.
         approval_outcome:
           anyOf:
           - $ref: '#/components/schemas/ApprovalOutcome'

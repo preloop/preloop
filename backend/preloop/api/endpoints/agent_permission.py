@@ -774,9 +774,10 @@ class AgentPermissionCheckResponse(BaseModel):
     decided_by: Optional[str] = Field(
         None,
         description=(
-            "Who decided an approval this call waited on: a person's username, "
-            "'AI review' or 'policy'. Null when no approval was involved or it "
-            "expired. Hooks show it in the terminal."
+            "Approval attribution shown by the hook. A person's display label "
+            "(full name, username, or email), 'AI review', or 'policy' for an "
+            "automatic policy approval. "
+            "Null when the call had no approval record or the request expired."
         ),
     )
     approval_outcome: ApprovalOutcome | None = Field(
@@ -1234,33 +1235,33 @@ async def _agent_permission_check(
                 elapsed_ms=elapsed_ms,
             )
         )
-    outcome = None
+    outcome, decided_by = None, None
     if request_id and not parked:
-        outcome = await run_db_off_loop(
-            lambda: _native_approval_outcome(identity, request_id)
+        outcome, decided_by = await run_db_off_loop(
+            lambda: _native_approval_details(identity, request_id)
         )
         # The response reports the decision this hook enforced.
         if outcome and (
             (outcome.status == "approved") != (decision == "allow")
             or (outcome.status == "expired") != timed_out
         ):
-            outcome = None
+            outcome, decided_by = None, None
     return AgentPermissionCheckResponse(
         decision=decision,
         reason=reason,
         request_id=request_id,
         timed_out=timed_out,
         operator_note=operator_note,
-        decided_by=outcome.decided_by if outcome else None,
+        decided_by=decided_by,
         approval_outcome=outcome,
         parked=parked,
     )
 
 
-def _native_approval_outcome(
+def _native_approval_details(
     identity: PermissionIdentity, request_id: str
-) -> ApprovalOutcome | None:
-    """Read the scoped approval for the hook without failing its verdict."""
+) -> tuple[ApprovalOutcome | None, str | None]:
+    """Read the held outcome and the hook's existing attribution label."""
     from sqlalchemy.exc import SQLAlchemyError
     from preloop.models.crud import crud_approval_request
 
@@ -1269,10 +1270,16 @@ def _native_approval_outcome(
             row = crud_approval_request.get(
                 db, id=UUID(request_id), account_id=identity.account_id
             )
-            return read_approval_outcome(db, row) if row is not None else None
+            if row is None:
+                return None, None
+            outcome = read_approval_outcome(db, row)
+            if outcome:
+                return outcome, outcome.decided_by
+            if row.status == "approved" and row.auto_approved_reason:
+                return None, "AI review" if row.decided_by_ai else "policy"
     except (ValueError, SQLAlchemyError):
         logger.warning("Could not read the native approval outcome")
-        return None
+    return None, None
 
 
 class ApprovalExpireRequest(BaseModel):
@@ -1355,14 +1362,14 @@ async def expire_approval_by_hook(
         comment = agent_visible_comment(updated) if updated is not None else None
     if updated is None:
         raise HTTPException(status_code=404, detail="Approval request not found")
-    outcome = await run_db_off_loop(
-        lambda: _native_approval_outcome(identity, str(updated.id))
+    outcome, decided_by = await run_db_off_loop(
+        lambda: _native_approval_details(identity, str(updated.id))
     )
     return ApprovalExpireResponse(
         approval_request_id=str(updated.id),
         status=updated.status,
         approver_comment=comment,
-        decided_by=outcome.decided_by if outcome else None,
+        decided_by=decided_by,
         approval_outcome=outcome,
     )
 

@@ -1278,7 +1278,7 @@ class TestGetApprovalRequestHistory:
 
     def test_history_success(self, mock_user, mock_approval_request, mock_db_session):
         """Events are returned ordered with actor identities resolved."""
-        actor_id = uuid.uuid4()
+        actor_id, second_actor_id = uuid.uuid4(), uuid.uuid4()
         events = [
             self._mock_event("approval_requested", "Approval requested"),
             self._mock_event(
@@ -1286,11 +1286,20 @@ class TestGetApprovalRequestHistory:
                 f"Approved by {actor_id} (1/1) via slack",
                 actor_id=actor_id,
             ),
+            self._mock_event(
+                "vote_received",
+                f"Approved by {second_actor_id} (2/2) via console",
+                actor_id=second_actor_id,
+            ),
         ]
         actor = MagicMock()
         actor.id = actor_id
         actor.email = "approver@example.com"
-        mock_db_session.query.return_value.filter.return_value.filter.return_value.first.return_value = actor
+        second_actor = MagicMock(id=second_actor_id, email="reviewer@example.com")
+        mock_db_session.query.return_value.filter.return_value.all.return_value = [
+            actor,
+            second_actor,
+        ]
 
         with (
             patch(
@@ -1309,11 +1318,13 @@ class TestGetApprovalRequestHistory:
                 db=mock_db_session,
             )
 
-        assert len(result) == 2
+        assert len(result) == 3
         assert result[0].event_type == "approval_requested"
         assert result[0].actor_email is None
         assert result[1].actor_email == "approver@example.com"
         assert result[1].detail == "Approved by approver@example.com (1/1) via slack"
+        assert result[2].detail == "Approved by reviewer@example.com (2/2) via console"
+        mock_db_session.query.assert_called_once()
         mock_event_crud.get_by_request.assert_called_once_with(
             mock_db_session, approval_request_id=mock_approval_request.id
         )
@@ -1346,7 +1357,7 @@ class TestGetApprovalRequestHistory:
                 actor_id=actor_id,
             )
         ]
-        mock_db_session.query.return_value.filter.return_value.filter.return_value.first.return_value = None
+        mock_db_session.query.return_value.filter.return_value.all.return_value = []
 
         with (
             patch(

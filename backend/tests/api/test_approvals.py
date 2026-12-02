@@ -331,8 +331,8 @@ def test_expire_by_hook_reports_a_decision_that_landed_first(
             ApprovalService, "expire_request", AsyncMock(return_value=declined)
         ),
         patch(
-            "preloop.api.endpoints.agent_permission._native_approval_outcome",
-            return_value=outcome,
+            "preloop.api.endpoints.agent_permission._native_approval_details",
+            return_value=(outcome, "Example Approver"),
         ),
     ):
         response = client.post(
@@ -395,8 +395,8 @@ def test_hook_expiry_applies_agent_comment_privacy(
             AsyncMock(return_value=row),
         ),
         patch(
-            "preloop.api.endpoints.agent_permission._native_approval_outcome",
-            return_value=None,
+            "preloop.api.endpoints.agent_permission._native_approval_details",
+            return_value=(None, None),
         ),
     ):
         response = client.post(

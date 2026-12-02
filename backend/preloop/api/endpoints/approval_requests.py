@@ -621,8 +621,10 @@ def get_approval_request_history(
     from preloop.models.crud import crud_user
 
     actors = {
-        actor_id: crud_user.get(db, id=actor_id, account_id=current_user.account_id)
-        for actor_id in actor_ids
+        user.id: user
+        for user in crud_user.get_by_ids(
+            db, account_id=current_user.account_id, user_ids=actor_ids
+        )
     }
 
     response: list[ApprovalEventResponse] = []
