@@ -3,6 +3,7 @@ package cmd
 // Reconcile the native login with the copy used by the Preloop gateway.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,7 +58,9 @@ var logClaudeOAuthSyncFailure = func(err error) {
 // readClaudeKeychainBlobForSync returns the active Keychain login, or "" when
 // there is none (and always "" off macOS). Tests replace it.
 var readClaudeKeychainBlobForSync = func() (string, error) {
-	return readClaudeOffboardKeychain()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return readClaudeKeychain(ctx)
 }
 
 // writeClaudeSubscriptionCredentialForSync writes a pulled bundle into the
@@ -101,13 +104,18 @@ var (
 )
 
 func init() {
-	agentsCmd.AddCommand(&cobra.Command{
+	worker := &cobra.Command{
 		Use:              "claude-oauth-renew",
 		Hidden:           true,
 		Args:             cobra.NoArgs,
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) { initializeCommandSelection(cmd) },
-		RunE:             func(*cobra.Command, []string) error { return runClaudeOAuthRenewalWorker() },
-	})
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			startedAt, _ := cmd.Flags().GetString("watch-started-at")
+			return runClaudeOAuthRenewalWorker(startedAt)
+		},
+	}
+	worker.Flags().String("watch-started-at", "", "Enrollment watch timestamp")
+	agentsCmd.AddCommand(worker)
 	toolHook := &cobra.Command{
 		Use:              "subscription-sync",
 		Hidden:           true,
@@ -139,15 +147,15 @@ func runClaudeSubscriptionToolHook(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func runClaudeOAuthRenewalWorker() error {
+func runClaudeOAuthRenewalWorker(startedAt string) error {
 	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
 		return nil
 	}
 	agent, state, ok := claudeEnrollmentForHook()
-	if !ok {
+	if !ok || (startedAt != "" && startedAt != state.ClaudeOAuthWatchStartedAt) {
 		return nil
 	}
-	before, err := evaluateClaudeOAuthLocalBundle(state, true)
+	before, err := evaluateClaudeOAuthLocalBundle(state, true, false)
 	if err != nil || before.Credential == nil {
 		return nil
 	}
@@ -161,12 +169,12 @@ func runClaudeOAuthRenewalWorker() error {
 
 // Native Claude Code owns renewal. A detached watcher can publish a login
 // that lands after the hook exits, including while a model request is retrying.
-var startClaudeOAuthRenewalWorker = func() error {
+var startClaudeOAuthRenewalWorker = func(startedAt string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	args := []string{"agents", "claude-oauth-renew"}
+	args := []string{"agents", "claude-oauth-renew", "--watch-started-at", startedAt}
 	if cfgFile != "" {
 		args = append(args, "--config", cfgFile)
 	}
@@ -280,7 +288,7 @@ func claudeCredentialFilePath() string {
 // evaluateClaudeOAuthLocalBundle honors the enrolled store. Legacy enrollments
 // try Keychain first and can use a valid file when Keychain is unavailable.
 // An explicitly enrolled Keychain must not be replaced by an unrelated file.
-func evaluateClaudeOAuthLocalBundle(state *localEnrollmentState, fullRead bool) (claudeOAuthLocalBundle, error) {
+func evaluateClaudeOAuthLocalBundle(state *localEnrollmentState, fullRead, allowKeychainPrompt bool) (claudeOAuthLocalBundle, error) {
 	syncedExpires := int64(0)
 	syncedMtime := int64(0)
 	if state != nil {
@@ -295,7 +303,11 @@ func evaluateClaudeOAuthLocalBundle(state *localEnrollmentState, fullRead bool) 
 	blob := ""
 	var keychainErr error
 	if state == nil || state.ClaudeOAuthCredentialSource != claudeOAuthSourceFile {
-		blob, keychainErr = readClaudeKeychainBlobForSync()
+		reader := readClaudeKeychainBlobForSync
+		if allowKeychainPrompt {
+			reader = readClaudeOffboardKeychain
+		}
+		blob, keychainErr = reader()
 		if state != nil && state.ClaudeOAuthCredentialSource == claudeOAuthSourceKeychain && (keychainErr != nil || strings.TrimSpace(blob) == "") {
 			return claudeOAuthLocalBundle{}, errClaudeOAuthKeychain
 		}
@@ -421,7 +433,7 @@ func syncClaudeOAuthCredentialsWithMode(
 		}
 		checkDue = localExpiring
 	}
-	bundle, err := evaluateClaudeOAuthLocalBundle(state, checkDue)
+	bundle, err := evaluateClaudeOAuthLocalBundle(state, checkDue, force)
 	if backoff && (err != nil || bundle.Credential == nil ||
 		bundle.Credential.ExpiresAtMS <= state.ClaudeOAuthFailedExpiresMS) {
 		return claudeOAuthSyncOutcome{Unchanged: true}, nil
@@ -557,7 +569,7 @@ func reconcileClaudeOAuthBundle(
 
 	switch {
 	case pull:
-		outcome, err := pullClaudeOAuthBundle(client, state, bundle, *best, groups, ids)
+		outcome, err := pullClaudeOAuthBundle(client, state, bundle, *best, groups, ids, force)
 		if err != nil {
 			return recordClaudeOAuthSyncFailure(state, err)
 		}
@@ -600,15 +612,24 @@ func reconcileClaudeOAuthBundle(
 func waitForClaudeNativeRotation(state *localEnrollmentState, before claudeOAuthLocalBundle, wait time.Duration) claudeOAuthLocalBundle {
 	deadline := time.Now().Add(wait)
 	interval := 150 * time.Millisecond
-	if wait == claudeOAuthNativeWatch {
+	worker := wait == claudeOAuthNativeWatch
+	if worker {
 		interval = 500 * time.Millisecond
 	}
 	for time.Now().Before(deadline) {
 		time.Sleep(min(interval, time.Until(deadline)))
-		if !claudeEnrollmentStateStillPresent(state) {
+		if worker {
+			enrollment, err := readLocalEnrollmentState(AgentConfig{Name: state.AgentName, ConfigPath: state.ConfigPath})
+			if err != nil || enrollment.ClaudeOAuthWatchStartedAt != state.ClaudeOAuthWatchStartedAt {
+				break
+			}
+			if before.Source == claudeOAuthSourceKeychain {
+				interval = min(2*interval, 4*time.Second)
+			}
+		} else if !claudeEnrollmentStateStillPresent(state) {
 			break
 		}
-		current, err := evaluateClaudeOAuthLocalBundle(state, true)
+		current, err := evaluateClaudeOAuthLocalBundle(state, true, false)
 		if err != nil || current.Source != before.Source || current.KeychainUnavailable {
 			break
 		}
@@ -631,7 +652,7 @@ func watchClaudeNativeRotation(state *localEnrollmentState) error {
 	if err := saveLocalEnrollmentState(state); err != nil {
 		return err
 	}
-	if err := startClaudeOAuthRenewalWorker(); err != nil {
+	if err := startClaudeOAuthRenewalWorker(state.ClaudeOAuthWatchStartedAt); err != nil {
 		state.ClaudeOAuthWatchStartedAt = ""
 		_ = saveLocalEnrollmentState(state)
 		return err
@@ -646,6 +667,7 @@ func pullClaudeOAuthBundle(
 	marker codexOAuthServerMarker,
 	groups []codexOAuthSyncGroup,
 	ids []string,
+	allowKeychainPrompt bool,
 ) (claudeOAuthSyncOutcome, error) {
 	modelID := strings.TrimSpace(marker.ModelID)
 	var exported exportedModelCredential
@@ -680,7 +702,7 @@ func pullClaudeOAuthBundle(
 	}
 	// A native Claude process can update the store while the export is in
 	// flight. Keep a login that appeared after we decided to pull.
-	current, err := evaluateClaudeOAuthLocalBundle(state, true)
+	current, err := evaluateClaudeOAuthLocalBundle(state, true, allowKeychainPrompt)
 	if err != nil {
 		return claudeOAuthSyncOutcome{}, err
 	}

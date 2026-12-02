@@ -32,8 +32,8 @@ are disabled. Existing enrollments can keep their local login. If a legacy
 gateway copy expires later than the local login and still has a refresh grant,
 the CLI can recover that pair first. A successful sync removes the shared
 refresh grant from Preloop. If both copies changed, the later expiry wins.
-Equal-expiry copies with different access tokens keep their access tokens.
-A successful sync can still remove a refresh grant from the server copy.
+At equal expiry, each copy keeps its access token. Sync asks the server to
+remove any legacy refresh grant from its copy, even if the access tokens differ.
 
 ## Unattended macOS
 

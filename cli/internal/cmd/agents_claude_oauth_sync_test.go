@@ -50,7 +50,7 @@ func newClaudeSyncFixture(t *testing.T) *claudeSyncFixture {
 	t.Helper()
 	home := testenv.SetTempHome(t)
 	previousWorker := startClaudeOAuthRenewalWorker
-	startClaudeOAuthRenewalWorker = func() error { return nil }
+	startClaudeOAuthRenewalWorker = func(string) error { return nil }
 	t.Cleanup(func() { startClaudeOAuthRenewalWorker = previousWorker })
 	prevKeychain := readClaudeKeychainBlobForSync
 	readClaudeKeychainBlobForSync = func() (string, error) { return "", nil }
@@ -387,7 +387,7 @@ func TestClaudeOAuthHookKeepsLocalLoginChangedDuringExport(t *testing.T) {
 
 	maybeSyncClaudeOAuthFromHook(false)
 
-	bundle, err := evaluateClaudeOAuthLocalBundle(f.state(), true)
+	bundle, err := evaluateClaudeOAuthLocalBundle(f.state(), true, false)
 	if err != nil || bundle.Credential == nil || bundle.Credential.ExpiresAtMS != claudeSyncServerExpires+1000 {
 		t.Fatal("pull overwrote a local login created while the request was in flight")
 	}
@@ -829,6 +829,37 @@ func TestClaudeOAuthToolHookWarnsWhenKeychainIsUnavailable(t *testing.T) {
 	}
 	if len(f.requestLog()) != 0 {
 		t.Fatal("a locked enrolled Keychain must not trigger a sync from the fallback file")
+	}
+}
+
+func TestClaudeOAuthManualSyncCanReadKeychainAfterHookTimeout(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	state := f.state()
+	state.ClaudeOAuthCredentialSource = claudeOAuthSourceKeychain
+	readClaudeKeychainBlobForSync = func() (string, error) {
+		return "", errors.New("timed out")
+	}
+	readClaudeOffboardKeychain = func() (string, error) {
+		return claudeKeychainBlob(claudeSyncLocalAccess, claudeSyncLocalRefresh, claudeSyncLocalExpires), nil
+	}
+	if _, err := syncClaudeOAuthCredentials(f.agent, state, true); err != nil || len(f.puts) != 1 {
+		t.Fatal("manual sync must use the interactive Keychain reader")
+	}
+}
+
+func TestClaudeOAuthSupersededWorkerSkipsKeychain(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	state := f.state()
+	state.ClaudeOAuthWatchStartedAt = "2026-01-02T00:00:00Z"
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	readClaudeKeychainBlobForSync = func() (string, error) {
+		t.Error("superseded worker read Keychain")
+		return "", nil
+	}
+	if err := runClaudeOAuthRenewalWorker("2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
 	}
 }
 

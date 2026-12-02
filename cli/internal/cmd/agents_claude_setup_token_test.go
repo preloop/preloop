@@ -43,14 +43,17 @@ func TestClaudeSetupTokenUsesReportedExpiry(t *testing.T) {
 
 func TestClaudeSetupTokenWithOlderLifetimeOutput(t *testing.T) {
 	now := time.Now()
-	for _, banner := range []string{
-		"Your OAuth token",
-		"Your OAuth token (valid for less than a day):",
+	for _, tc := range []struct {
+		banner string
+		expiry any
+	}{
+		{"Your OAuth token", nil},
+		{"Your OAuth token (valid for less than a day):", now.Add(24 * time.Hour).UnixMilli()},
 	} {
-		t.Run(banner, func(t *testing.T) {
-			payload, err := parseClaudeSetupToken([]byte(banner+"\n"+syntheticDedicatedToken), now)
-			if err != nil || payload["expires"] != nil {
-				t.Fatal("expected the expiry to remain unknown")
+		t.Run(tc.banner, func(t *testing.T) {
+			payload, err := parseClaudeSetupToken([]byte(tc.banner+"\n"+syntheticDedicatedToken), now)
+			if err != nil || payload["expires"] != tc.expiry {
+				t.Fatal("unexpected expiry for the reported lifetime")
 			}
 		})
 	}

@@ -188,7 +188,9 @@ func parseClaudeSetupToken(output []byte, received time.Time) (map[string]interf
 	if !bytes.Contains(output, []byte("Your OAuth token")) {
 		return nil, fmt.Errorf("Claude did not return a dedicated subscription token")
 	}
-	if match := claudeSetupTokenLifetimePattern.FindSubmatch(output); match != nil {
+	if bytes.Contains(output, []byte("valid for less than a day")) {
+		payload["expires"] = received.Add(24 * time.Hour).UnixMilli()
+	} else if match := claudeSetupTokenLifetimePattern.FindSubmatch(output); match != nil {
 		units := map[string]time.Duration{
 			"second": time.Second, "minute": time.Minute, "hour": time.Hour,
 			"day": 24 * time.Hour, "year": claudeSetupTokenYear,

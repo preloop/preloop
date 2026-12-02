@@ -537,6 +537,24 @@ func TestClaudeKeychainReadersHandleSecurityOutput(t *testing.T) {
 	}
 }
 
+func TestClaudeKeychainReadTimeoutIsForHooks(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS Keychain reader")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	script := []byte("#!/bin/sh\n/bin/sleep 1.1\nprintf '{}\\n'\n")
+	if err := os.WriteFile(filepath.Join(dir, "security"), script, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readClaudeKeychainBlobForSync(); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatal("hook must report a timed-out Keychain query")
+	}
+	if _, err := defaultReadClaudeOffboardKeychain(); err != nil {
+		t.Fatal("interactive read must wait for Keychain access")
+	}
+}
+
 func TestClaudeOffboardKeychainUpdatesExistingAccount(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("synthetic security shell fixture")

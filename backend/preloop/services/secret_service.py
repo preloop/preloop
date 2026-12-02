@@ -143,8 +143,9 @@ class CredentialRefreshError(ValueError):
             ):
                 return (
                     "Preloop is still waiting for the renewed Claude Code login. "
-                    "If Keychain is unavailable, unlock this Mac's "
-                    'Keychain or run `preloop agents reconnect "Claude Code" --setup-token`.'
+                    "Open Claude Code on the enrolled machine to renew the local login. "
+                    "On macOS, if Keychain is unavailable, unlock this Mac's Keychain. "
+                    'For a dedicated token, run `preloop agents reconnect "Claude Code" --setup-token`.'
                 )
             return "The Claude Code subscription login is being renewed. Retrying shortly may succeed."
         if self.claude_reconnect_required:

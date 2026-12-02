@@ -136,6 +136,7 @@ def test_onboarded_claude_renews_expired_subscription(
                 if grant == "access_only_recent":
                     assert "being renewed" in message
                 else:
+                    assert "Open Claude Code on the enrolled machine" in message
                     assert "unlock this Mac's Keychain" in message
                     assert (
                         'preloop agents reconnect "Claude Code" --setup-token'

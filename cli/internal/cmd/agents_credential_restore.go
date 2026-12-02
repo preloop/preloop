@@ -264,13 +264,18 @@ var readCodexOffboardKeychain = defaultReadCodexOffboardKeychain
 var writeOffboardCredentialStoreFile = writeOffboardCredentialFile
 
 func defaultReadClaudeOffboardKeychain() (string, error) {
+	return readClaudeKeychain(context.Background())
+}
+
+func readClaudeKeychain(ctx context.Context) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
 	output, err := exec.CommandContext(ctx, "security", "find-generic-password", "-s", "Claude Code-credentials", "-w").Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", errors.New("timed out reading the active Claude Code Keychain")
+		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 44 {
 			return "", nil
