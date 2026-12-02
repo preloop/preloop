@@ -1,4 +1,4 @@
-"""An upstream 401 on a subscription OAuth model names the sync, not /login."""
+"""An upstream Claude subscription 401 carries a terminal repair command."""
 
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -24,18 +24,22 @@ def _model(credential_type: str) -> SimpleNamespace:
     )
 
 
-def test_subscription_401_returns_sync_recovery_message() -> None:
+@pytest.mark.parametrize("setup_token", [False, True])
+def test_subscription_401_returns_terminal_recovery_message(setup_token: bool) -> None:
     with patch("preloop.sync.tasks.notify_admins"):
         error = OpenAIGatewayService._anthropic_passthrough_upstream_error(
-            401, _REVOKED, ai_model=_model("oauth_anthropic_claude_code")
+            401,
+            _REVOKED,
+            ai_model=_model("oauth_anthropic_claude_code"),
+            setup_token=setup_token,
         )
     assert error.status_code == 401
     assert "revoked" not in error.message.lower()
-    sync = 'preloop agents sync-credentials "Claude Code"'
-    assert sync in error.message
     assert "Model credentials could not be refreshed." in error.message
     assert "The subscription authorization is no longer valid." in error.message
-    assert error.message.index(sync) < error.message.index("--from-local")
+    flag = " --setup-token" if setup_token else ""
+    assert f'`preloop agents reconnect "Claude Code"{flag}`' in error.message
+    assert error.response_headers()["x-should-retry"] == "false"
 
 
 @pytest.mark.parametrize("credential_type", ["api_key", ""])

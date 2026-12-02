@@ -61,6 +61,12 @@ TERMINAL_OAUTH_REFRESH_CODES = frozenset(
         "token_revoked",
     }
 )
+CLAUDE_LOCAL_RECONNECT_CODES = frozenset(
+    {"missing_refresh_token", "setup_token_expired"}
+)
+SAFE_OAUTH_ERROR_CODES = TERMINAL_OAUTH_REFRESH_CODES | frozenset(
+    {"invalid_client", "invalid_request", "invalid_scope", "unauthorized_client"}
+)
 # Hashes identify consumed tokens without retaining plaintext token history.
 OAUTH_CONSUMED_REFRESH_HASHES = "consumed_refresh_token_hashes"
 OAUTH_REFRESH_HISTORY_LIMIT = 64
@@ -125,22 +131,21 @@ class CredentialRefreshError(ValueError):
         code = self.code or "unknown"
         return f"{self.provider} refresh failed (status={status}, code={code})"
 
-    def recovery_message(self, *, access_rejected: bool = False) -> str:
+    def recovery_message(self) -> str:
         """Explain provider re-authorization separately from transient failures."""
         prefix = "Model credentials could not be refreshed. "
-        if self.claude_reconnect_required and not access_rejected:
+        if self.claude_reconnect_required:
+            dedicated = " --setup-token" if self.code == "setup_token_expired" else ""
             return (
                 prefix + "The subscription authorization is no longer valid. "
-                'Run `preloop agents reconnect "Claude Code"`.'
+                f'Run `preloop agents reconnect "Claude Code"{dedicated}`.'
             )
         if self.code not in TERMINAL_OAUTH_REFRESH_CODES:
             return (
                 prefix
                 + "The provider refresh failed; retry later. Your enrollment is preserved."
             )
-        if self.provider == "anthropic":
-            agent, login = "Claude Code", "claude auth login --claudeai"
-        elif self.provider == "openai":
+        if self.provider == "openai":
             agent, login = "Codex CLI", "codex login"
         else:
             return (
@@ -161,7 +166,7 @@ class CredentialRefreshError(ValueError):
         """Report whether this Claude subscription needs a replacement grant."""
         return self.provider == "anthropic" and (
             self.code in TERMINAL_OAUTH_REFRESH_CODES
-            or self.code == "missing_refresh_token"
+            or self.code in CLAUDE_LOCAL_RECONNECT_CODES
         )
 
 
@@ -435,7 +440,8 @@ class SecretService:
         metadata = secret_ref.meta_data or {}
         return secret_ref.status == "revoked" or (
             secret_ref.status == "error"
-            and metadata.get("last_refresh_code") in TERMINAL_OAUTH_REFRESH_CODES
+            and metadata.get("last_refresh_code")
+            in TERMINAL_OAUTH_REFRESH_CODES | CLAUDE_LOCAL_RECONNECT_CODES
         )
 
     @staticmethod
@@ -503,9 +509,6 @@ class SecretService:
                 raise ValueError(
                     "Hand back the dedicated gateway login before replacing it with a local login"
                 )
-        if not refresh:
-            return history
-        fingerprint = self._refresh_token_fingerprint(refresh)
         # Existing installations have no token history yet. A terminal failure
         # still proves that the currently stored refresh token cannot be reused.
         if self.oauth_repair_required(secret_ref) and secret_ref.encrypted_value:
@@ -519,7 +522,7 @@ class SecretService:
                     failed_hash = self._refresh_token_fingerprint(failed_refresh)
                     if failed_hash not in history:
                         history.append(failed_hash)
-        if fingerprint in history:
+        if refresh and self._refresh_token_fingerprint(refresh) in history:
             raise ValueError(
                 "This subscription refresh token has already been consumed or revoked. "
                 "Sign in again and run preloop agents reconnect with --from-local; "
@@ -755,7 +758,6 @@ class SecretService:
         *,
         db: Optional[Session] = None,
         allow_refresh: bool = False,
-        proactive_claude_refresh: bool = False,
     ) -> Optional[ResolvedModelCredentials]:
         """Resolve typed credentials for an AI model."""
         if ai_model.credentials_secret:
@@ -771,7 +773,6 @@ class SecretService:
                     resolved,
                     db=db,
                     allow_refresh=allow_refresh,
-                    proactive_claude_refresh=proactive_claude_refresh,
                 )
             return ResolvedModelCredentials(
                 credential_type="api_key",
@@ -807,6 +808,13 @@ class SecretService:
         """Restore the matching local grant under the caller's secret row lock."""
         value = json.dumps({**payload, "refresh": refresh_token})
         self._validate_oauth_replacement(secret_ref, value)
+        if (secret_ref.meta_data or {}).get(
+            "last_refresh_code"
+        ) == "missing_refresh_token":
+            # A request without a grant could not have consumed it. A matching
+            # native snapshot can still supply the grant for this handoff.
+            self._clear_refresh_failure_metadata(secret_ref)
+            secret_ref.status = "active"
         crud_secret_reference.update(
             db,
             db_obj=secret_ref,
@@ -821,7 +829,6 @@ class SecretService:
         *,
         db: Optional[Session] = None,
         allow_refresh: bool = False,
-        proactive_claude_refresh: bool = False,
     ) -> Optional[ResolvedModelCredentials]:
         try:
             payload = json.loads(resolved_secret.value or "")
@@ -853,21 +860,27 @@ class SecretService:
         if (
             credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
             and allow_refresh
-            and self._anthropic_claude_code_refresh_required(
-                payload, proactive=proactive_claude_refresh
-            )
+            and self._anthropic_claude_code_refresh_required(payload)
         ):
             if db is None:
                 raise CredentialRefreshError(
                     "Subscription refresh requires a database lock",
                     provider="anthropic",
                 )
-            payload = self._refresh_anthropic_claude_code_ai_model_credentials(
-                ai_model,
-                payload,
-                db=db,
-                proactive=proactive_claude_refresh,
-            )
+            from preloop.models.crud import crud_ai_model
+
+            with crud_secret_reference.refresh_session(db) as refresh_db:
+                current = crud_ai_model.get(refresh_db, id=ai_model.id)
+                if current is None or current.credentials_secret is None:
+                    return None
+                if (
+                    current.credentials_secret_id != resolved_secret.secret_reference_id
+                    or current.credential_type != credential_type
+                ):
+                    return self.resolve_ai_model_credentials(current)
+                payload = self._refresh_anthropic_claude_code_ai_model_credentials(
+                    current, payload, db=refresh_db
+                )
 
         if credential_type == "api_key":
             api_key = str(payload.get("api_key") or payload.get("value") or "").strip()
@@ -937,6 +950,7 @@ class SecretService:
         secret_ref: SecretReference,
         *,
         refresh_required: Callable[[Dict[str, Any]], bool],
+        record_missing_refresh: bool = False,
     ) -> Dict[str, Any]:
         """Serialize OAuth refreshes on the secret row across workers.
 
@@ -961,13 +975,19 @@ class SecretService:
                 raise CredentialRefreshError(
                     "Subscription login unavailable", provider="subscription"
                 ) from None
-            needs_refresh = refresh_required(payload) and bool(
-                str(payload.get("refresh") or "").strip()
+            needs_refresh = refresh_required(payload) and (
+                bool(str(payload.get("refresh") or "").strip())
+                or (
+                    record_missing_refresh
+                    and payload.get("type")
+                    == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
+                    and payload.get("refresh_owner") != "gateway"
+                    and self._anthropic_claude_code_refresh_required(payload)
+                )
             )
-            if locked.status == "error":
-                metadata = locked.meta_data or {}
-                if metadata.get("last_refresh_code") in TERMINAL_OAUTH_REFRESH_CODES:
-                    needs_refresh = False
+            if refresh_required(payload):
+                provider = "anthropic" if record_missing_refresh else "openai"
+                self._raise_terminal_refresh_error(locked, provider)
             return payload, needs_refresh
 
         return crud_secret_reference.inspect_for_refresh(
@@ -1087,6 +1107,7 @@ class SecretService:
         payload = self._lock_and_reload_oauth_payload(
             db,
             secret,
+            record_missing_refresh=True,
             refresh_required=lambda current: (
                 self._anthropic_claude_code_refresh_required(
                     current, proactive=proactive
@@ -1100,20 +1121,33 @@ class SecretService:
         self._raise_terminal_refresh_error(secret, "anthropic")
 
         refresh_token = str(payload.get("refresh") or "").strip()
-        if not refresh_token:
-            if payload.get("refresh_owner") != "gateway" and (
+        try:
+            if refresh_token:
+                refreshed = self._refresh_anthropic_claude_code_token(refresh_token)
+            elif payload.get("refresh_owner") != "gateway" and (
                 self._anthropic_claude_code_refresh_required(payload)
             ):
                 raise CredentialRefreshError(
                     "Stored subscription has no refresh token",
                     provider="anthropic",
-                    code="missing_refresh_token",
+                    code=(
+                        "setup_token_expired"
+                        if payload.get("setup_token") is True
+                        else "missing_refresh_token"
+                    ),
                 )
-            return payload
-
-        try:
-            refreshed = self._refresh_anthropic_claude_code_token(refresh_token)
+            else:
+                return payload
         except CredentialRefreshError as exc:
+            failure = {
+                "last_refresh_error": exc.safe_summary(),
+                "last_refresh_status_code": exc.status_code,
+                "last_refresh_code": exc.code,
+                "last_refresh_failed_at": datetime.now(timezone.utc).isoformat(),
+            }
+            crud_secret_reference.record_subscription_event(
+                db, secret=secret, action="refresh_failed", failure=failure
+            )
             crud_secret_reference.update(
                 db,
                 db_obj=secret,
@@ -1122,12 +1156,7 @@ class SecretService:
                     "meta_data": {
                         **(secret.meta_data or {}),
                         "credential_type": ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
-                        "last_refresh_error": exc.safe_summary(),
-                        "last_refresh_status_code": exc.status_code,
-                        "last_refresh_code": exc.code,
-                        "last_refresh_failed_at": datetime.now(
-                            timezone.utc
-                        ).isoformat(),
+                        **failure,
                     },
                 },
             )
@@ -1193,7 +1222,9 @@ class SecretService:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib_error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "ignore")
-            code = self._extract_oauth_error_code(detail)
+            code = self._extract_oauth_error_code(
+                detail, allowed=SAFE_OAUTH_ERROR_CODES
+            )
             logger.warning("Anthropic OAuth refresh failed: status=%s", exc.code)
             raise CredentialRefreshError(
                 f"Anthropic Claude Code OAuth token refresh failed with status "
@@ -1202,12 +1233,19 @@ class SecretService:
                 status_code=exc.code,
                 code=code,
             ) from exc
-        except urllib_error.URLError as exc:
+        except (urllib_error.URLError, TimeoutError) as exc:
             raise CredentialRefreshError(
-                f"Anthropic Claude Code OAuth token refresh failed: {exc.reason}",
+                "Anthropic Claude Code OAuth token refresh could not reach the provider",
                 provider="anthropic",
             ) from exc
+        except (UnicodeError, ValueError):
+            payload = None
 
+        if not isinstance(payload, dict):
+            raise CredentialRefreshError(
+                "Anthropic Claude Code OAuth token refresh returned invalid JSON",
+                provider="anthropic",
+            )
         access = str(payload.get("access_token") or "").strip()
         refresh = str(payload.get("refresh_token") or refresh_token).strip()
         expires_in = payload.get("expires_in")
@@ -1224,7 +1262,9 @@ class SecretService:
         }
 
     @staticmethod
-    def _extract_oauth_error_code(detail: str) -> Optional[str]:
+    def _extract_oauth_error_code(
+        detail: str, *, allowed: frozenset[str] = TERMINAL_OAUTH_REFRESH_CODES
+    ) -> Optional[str]:
         try:
             payload = json.loads(detail)
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -1237,7 +1277,7 @@ class SecretService:
                 payload = nested
             for key in ("code", "error_code", "error"):
                 value = payload.get(key)
-                if isinstance(value, str) and value in TERMINAL_OAUTH_REFRESH_CODES:
+                if isinstance(value, str) and value in allowed:
                     return value
         return None
 

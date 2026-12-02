@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,11 +40,13 @@ func TestReconnectGroupsOnlyIncludeEnrolledSubscriptionModels(t *testing.T) {
 
 func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 	for _, tc := range []struct {
-		name, agent, wantError                                                  string
-		fromLocal, notEnrolled, notAuthenticated, loginFails, expired, noModels bool
+		name, agent, wantError                                                                              string
+		fromLocal, notEnrolled, notAuthenticated, loginFails, expired, noModels, setupToken, customEndpoint bool
 	}{
 		{name: "claude interactive", agent: "Claude Code"},
 		{name: "claude local", agent: "Claude Code", fromLocal: true},
+		{name: "claude dedicated", agent: "Claude Code", setupToken: true},
+		{name: "claude dedicated custom endpoint", agent: "Claude Code", setupToken: true, customEndpoint: true, wantError: "default Anthropic endpoint"},
 		{name: "codex interactive", agent: "Codex CLI"},
 		{name: "codex local", agent: "Codex CLI", fromLocal: true},
 		{name: "not enrolled", agent: "Claude Code", notEnrolled: true, wantError: "not enrolled"},
@@ -56,8 +60,10 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 			t.Setenv("PATH", "")
 			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
 			oldLogin, oldRead, oldToken, oldURL := runReconnectSubscriptionLogin, readReconnectSubscriptionCredential, FlagToken, FlagURL
+			oldSetupToken := acquireClaudeSetupToken
 			t.Cleanup(func() {
 				runReconnectSubscriptionLogin, readReconnectSubscriptionCredential, FlagToken, FlagURL = oldLogin, oldRead, oldToken, oldURL
+				acquireClaudeSetupToken = oldSetupToken
 			})
 			agent := AgentConfig{Name: tc.agent}
 			credentialType, source := anthropicClaudeCodeOAuthCredentialType, "claude_code"
@@ -82,7 +88,12 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 			}
 			statePath, _ := localEnrollmentStatePath(tc.agent, agent.ConfigPath)
 			stateBefore, _ := os.ReadFile(statePath)
-			requests, writes, logins := 0, 0, 0
+			requests, writes, logins, minted := 0, 0, 0, 0
+			const syntheticSetupToken = "sk-ant-oat01-synthetic-dedicated"
+			acquireClaudeSetupToken = func(context.Context, io.Reader, io.Writer) (map[string]interface{}, error) {
+				minted++
+				return map[string]interface{}{"access": syntheticSetupToken, "expires": time.Now().Add(claudeSetupTokenLifetime).UnixMilli(), "setup_token": true}, nil
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				switch {
@@ -91,11 +102,24 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ai-models":
 					models := []aiModelResponse{}
 					if !tc.noModels {
-						models = append(models, aiModelResponse{ID: "model", CredentialType: credentialType, CredentialsSecretID: "secret", MetaData: map[string]interface{}{"managed_agent_id": "agent"}})
+						model := aiModelResponse{ID: "model", CredentialType: credentialType, CredentialsSecretID: "secret", MetaData: map[string]interface{}{"managed_agent_id": "agent"}}
+						if tc.customEndpoint {
+							model.APIEndpoint = "https://models.example.com"
+						}
+						models = append(models, model)
 					}
 					_ = json.NewEncoder(w).Encode(models)
 				case r.Method == http.MethodPut && r.URL.Path == "/api/v1/ai-models/model":
 					writes++
+					if tc.setupToken {
+						var request struct {
+							Payload map[string]interface{} `json:"credential_payload"`
+						}
+						if json.NewDecoder(r.Body).Decode(&request) != nil || request.Payload["access"] != syntheticSetupToken ||
+							request.Payload["setup_token"] != true || request.Payload["refresh"] != nil {
+							t.Error("did not upload exactly one dedicated access token")
+						}
+					}
 					_ = json.NewEncoder(w).Encode(aiModelResponse{ID: "model", CredentialsSecretID: "secret"})
 				default:
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -132,6 +156,7 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 			}
 			cmd := &cobra.Command{}
 			cmd.Flags().Bool("from-local", tc.fromLocal, "")
+			cmd.Flags().Bool(claudeSetupTokenFlag, tc.setupToken, "")
 			var output bytes.Buffer
 			cmd.SetOut(&output)
 			err := runAgentsReconnect(cmd, []string{tc.agent})
@@ -143,8 +168,11 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 				t.Fatalf("error=%v writes=%d output=%q", err, writes, output.String())
 			}
 			wantLogins := 0
-			if !tc.fromLocal && !tc.notEnrolled && !tc.notAuthenticated && !tc.noModels {
+			if !tc.setupToken && !tc.fromLocal && !tc.notEnrolled && !tc.notAuthenticated && !tc.noModels {
 				wantLogins = 1
+			}
+			if (tc.setupToken && tc.wantError == "") != (minted == 1) || strings.Contains(output.String(), syntheticSetupToken) {
+				t.Fatal("dedicated flow was not isolated from the default or printed a token")
 			}
 			if logins != wantLogins || ((tc.notEnrolled || tc.notAuthenticated) && requests != 0) {
 				t.Fatalf("logins=%d want=%d requests=%d", logins, wantLogins, requests)
@@ -156,10 +184,16 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 				if json.Unmarshal(stateBefore, &beforeState) != nil || json.Unmarshal(stateAfter, &afterState) != nil {
 					t.Fatal("cannot read enrollment state")
 				}
-				if afterState.ClaudeOAuthCredentialSource != claudeOAuthSourceKeychain {
+				wantSource := claudeOAuthSourceKeychain
+				if tc.setupToken {
+					wantSource = claudeOAuthSourceSetupToken
+				}
+				if afterState.ClaudeOAuthCredentialSource != wantSource {
 					t.Fatal("reconnect did not record the native login source")
 				}
 				afterState.ClaudeOAuthCredentialSource = beforeState.ClaudeOAuthCredentialSource
+				afterState.ClaudeOAuthSyncedLocalExpiresMS = beforeState.ClaudeOAuthSyncedLocalExpiresMS
+				afterState.ClaudeOAuthSyncedServerExpiresMS = beforeState.ClaudeOAuthSyncedServerExpiresMS
 				if !reflect.DeepEqual(beforeState, afterState) {
 					t.Fatal("reconnect changed unrelated enrollment state")
 				}

@@ -1036,6 +1036,7 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.Bool("no-model-routing", false, "alias for --level tools (native with --approvals)")
 	flags.Bool("governance-only", false, "alias for --level native")
 	flags.Bool("import-mcp", false, "add existing remote MCP servers to your Preloop account")
+	flags.Bool(claudeSetupTokenFlag, false, claudeSetupTokenHelp)
 	flags.Bool("no-agent-control", false, "do not install the Agent Control file, plugin or sidecar (remote steer and stop)")
 	flags.Bool("report-extensions", true, "after onboarding, report installed plugins, skills, hooks and commands to your Preloop account (also PRELOOP_DISCOVERY_REPORT; see docs/guide/agent-discovery-reporting.md)")
 	flags.Bool("no-report-extensions", false, "do not send the extension report (also PRELOOP_DISCOVERY_REPORT=0)")
@@ -1342,6 +1343,19 @@ func isAutoApprove(cmd *cobra.Command) bool {
 }
 
 func runAgentsEnroll(cmd *cobra.Command, args []string) error {
+	setupToken, _ := cmd.Flags().GetBool(claudeSetupTokenFlag)
+	if setupToken {
+		canonical := ""
+		if len(args) == 1 {
+			canonical, _ = resolveAgentTypeName(args[0])
+		}
+		if canonical != "Claude Code" {
+			return fmt.Errorf("--setup-token requires an explicit Claude Code onboarding target")
+		}
+	}
+	if setupToken && (isUnattendedEnrollmentCommand(cmd) || modelRouteRequested(cmd)) {
+		return fmt.Errorf("--setup-token requires interactive Claude Code model onboarding")
+	}
 	if isUnattendedEnrollmentCommand(cmd) {
 		return runUnattendedEnrollment(cmd, args)
 	}
@@ -1409,6 +1423,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	acceptPolicyLoss, _ := cmd.Flags().GetBool(orgPolicyFlag)
 	opts := managedEnrollmentOptions{
 		AcceptClaudePolicyLoss: acceptPolicyLoss,
+		ClaudeSetupToken:       setupToken,
 		NoCredentialImport:     noCredentialImport,
 		DryRun:                 dryRun,
 		AutoApprove:            autoApprove,
@@ -2655,7 +2670,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		case detail == nil:
 			// No server enrollment was found.
 		default:
-			if (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore && !(isClaudeCodeAgent(agent) && claudeLoginIsEnvSourced(agent)) {
+			if (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore && !(isClaudeCodeAgent(agent) && claudeLoginIsAccessOnly(agent)) {
 				if err := preflightClaudeOffboardStore(client, agent, detail); err != nil {
 					return fmt.Errorf("%w. If this machine cannot hold the login (a read-only or shared credentials file), rerun with --no-login-restore and sign in again afterwards", err)
 				}

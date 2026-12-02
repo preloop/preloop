@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -339,4 +340,28 @@ func TestManualRemovalRendering(t *testing.T) {
 		t.Errorf("the unreadable-file block has no guide link:\n%s", text)
 	}
 	assertOnboardGolden(t, "manual_removal.golden", text)
+}
+
+func TestManualStepKeepsSubscriptionHookMergeCompact(t *testing.T) {
+	merge := realisticSettingsMerge()
+	hooks := map[string]interface{}{}
+	for _, event := range sessionHookEvents {
+		hooks[event] = []interface{}{map[string]interface{}{
+			"matcher": "",
+			"hooks": []interface{}{map[string]interface{}{
+				"command": "/usr/local/bin/preloop agents permission-hook session --source claude_code",
+				"timeout": 10,
+				"type":    "command",
+			}},
+		}}
+	}
+	merge["hooks"] = hooks
+	block := renderManualStepConfigBlock(manualFileChange{Format: "json", Merge: merge})
+	var result map[string]interface{}
+	if json.Unmarshal([]byte(block), &result) != nil || !configValuesEqual(result, merge) {
+		t.Fatal("compacting the merge block changed its contents")
+	}
+	if strings.Count(block, "\n") != strings.Count(renderConfigBlock("json", realisticSettingsMerge()), "\n")+1 {
+		t.Fatal("the generated lifecycle hooks need one line in the manual merge block")
+	}
 }

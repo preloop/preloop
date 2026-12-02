@@ -42,7 +42,10 @@ func gatewayCredentialCustody(upstream *managedGatewayUpstream) credentialCustod
 	if len(upstream.CredentialPayload) > 0 {
 		c.Kind = "provider credential bundle"
 	}
-	if isOAuthCredentialType(upstream.CredentialType) {
+	if upstream.CredentialSource == claudeOAuthSourceSetupToken {
+		c.Kind = "dedicated Claude subscription token"
+		c.Source = "Claude browser approval"
+	} else if isOAuthCredentialType(upstream.CredentialType) {
 		c.Kind = "subscription OAuth"
 		c.SubscriptionTransfer = true
 		c.SubscriptionLineage = true
@@ -136,7 +139,8 @@ func enrollmentSelectedUpstream(agent AgentConfig, upstream *managedGatewayUpstr
 			result.APIKey = ""
 			result.SourceAgent = "claude_code"
 			result.CredentialType = anthropicClaudeCodeOAuthCredentialType
-			result.CredentialPayload = credential.Payload()
+			result.CredentialSource = credential.Source
+			result.CredentialPayload = credential.gatewayPayload()
 		}
 	}
 	return result

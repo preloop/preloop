@@ -266,6 +266,7 @@ type managedEnrollmentOptions struct {
 	RemoveApprovals        bool
 	Level                  string
 	AcceptClaudePolicyLoss bool
+	ClaudeSetupToken       bool
 	NoCredentialImport     bool
 	Client                 *api.Client
 	DryRun                 bool
@@ -480,10 +481,12 @@ type managedGatewayUpstream struct {
 	CredentialType    string
 	CredentialSource  string
 	CredentialPayload map[string]interface{}
-	UsesAmbientAuth   bool
-	ManagedModelAlias string
-	ModelAliasGuess   string
-	BuiltInModel      *aiModelResponse
+	// Set by syncManagedGatewayAIModel when it writes a credential payload.
+	credentialUploaded bool
+	UsesAmbientAuth    bool
+	ManagedModelAlias  string
+	ModelAliasGuess    string
+	BuiltInModel       *aiModelResponse
 	// AllowServerCredentialReuse lets an explicit operator model pick reuse a
 	// credential already stored on the matching account AI model, even for
 	// agent kinds that do not otherwise qualify for Claude-style OAuth reuse.
@@ -2086,6 +2089,7 @@ func repairManagedOAuthSecretInPlace(
 			err,
 		)
 	}
+	upstream.credentialUploaded = true
 	return nil
 }
 
@@ -5846,6 +5850,7 @@ func syncManagedGatewayAIModel(
 	if client == nil || upstream == nil {
 		return nil, nil, nil
 	}
+	upstream.credentialUploaded = false
 	if upstream.BuiltInModel != nil {
 		return upstream.BuiltInModel, nil, nil
 	}
@@ -5860,7 +5865,18 @@ func syncManagedGatewayAIModel(
 		return nil, nil, fmt.Errorf("failed to list AI models: %w", err)
 	}
 
-	target := findReusableManagedGatewayAIModel(existing, upstream, agent)
+	candidates := existing
+	dedicated := upstream.CredentialSource == claudeOAuthSourceSetupToken
+	if dedicated {
+		candidates = nil
+		for _, model := range existing {
+			if managedAgent != nil && isClaudeSetupTokenEndpoint(model.APIEndpoint) &&
+				subscriptionModelTaggedForEnrollment(model, managedAgent.ID, upstream.CredentialType) {
+				candidates = append(candidates, model)
+			}
+		}
+	}
+	target := findReusableManagedGatewayAIModel(candidates, upstream, agent)
 	// An existing model may already own a collision-suffixed alias. Keep it
 	// stable on re-enrollment instead of requesting the occupied alias again.
 	if target != nil {
@@ -5941,7 +5957,10 @@ func syncManagedGatewayAIModel(
 		}
 		sameSecret := sharedSecret != "" &&
 			strings.TrimSpace(target.CredentialsSecretID) == sharedSecret
-		if targetHoldsLiveLineage {
+		if dedicated {
+			update["credential_type"] = upstream.CredentialType
+			update["credential_payload"] = upstream.CredentialPayload
+		} else if targetHoldsLiveLineage {
 			// Keep this row's own live secret. Do not attach a staler
 			// sibling and do not re-seed from a local bundle.
 		} else if sharedSecret != "" && !sameSecret {
@@ -5966,11 +5985,17 @@ func syncManagedGatewayAIModel(
 		if len(update) > 0 {
 			var updated aiModelResponse
 			if err := client.Put(api.RESTPrefix+"/ai-models/"+target.ID, update, &updated); err != nil {
+				if dedicated {
+					return nil, nil, fmt.Errorf("could not save the dedicated Claude subscription in Preloop")
+				}
 				return nil, nil, fmt.Errorf(
 					"failed to update AI model %q: %w",
 					target.Name,
 					err,
 				)
+			}
+			if _, uploaded := update["credential_payload"]; uploaded {
+				upstream.credentialUploaded = true
 			}
 			target = &updated
 			if len(update) == 1 {
@@ -6038,15 +6063,15 @@ func syncManagedGatewayAIModel(
 		managedAgent,
 		upstream.CredentialType,
 		"",
-	); sharedSibling != nil {
+	); sharedSibling != nil && (!dedicated || isClaudeSetupTokenEndpoint(sharedSibling.APIEndpoint)) {
 		sharedSecret := applySharedOAuthSecret(sharedSibling)
 		if sharedSecret != "" {
-			if err := repairManagedOAuthSecretInPlace(
-				client,
-				agent,
-				sharedSibling,
-				upstream,
-			); err != nil {
+			if dedicated {
+				if _, err := reconnectCredentialGroups(client, [][]aiModelResponse{{*sharedSibling}}, upstream.CredentialType, upstream.CredentialPayload); err != nil {
+					return nil, nil, err
+				}
+				upstream.credentialUploaded = true
+			} else if err := repairManagedOAuthSecretInPlace(client, agent, sharedSibling, upstream); err != nil {
 				return nil, nil, err
 			}
 			create.CredentialsSecretID = sharedSecret
@@ -6058,11 +6083,17 @@ func syncManagedGatewayAIModel(
 
 	var created aiModelResponse
 	if err := client.Post(api.RESTPrefix+"/ai-models", create, &created); err != nil {
+		if dedicated {
+			return nil, nil, fmt.Errorf("could not save the dedicated Claude subscription in Preloop")
+		}
 		return nil, nil, fmt.Errorf(
 			"failed to create AI model for %s: %w",
 			upstream.ManagedModelAlias,
 			err,
 		)
+	}
+	if len(create.CredentialsJSON) > 0 {
+		upstream.credentialUploaded = true
 	}
 	// The server can assign a suffix when the requested alias is occupied.
 	// Config, bindings, and validation must all use the persisted alias.
