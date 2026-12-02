@@ -73,9 +73,12 @@ func TestClaudeSimultaneousEqualExpiryDropsLegacyRefresh(t *testing.T) {
 	expiry := time.Now().Add(8 * time.Hour).Truncate(time.Second).UnixMilli()
 	f.marker["expires"] = expiry
 	f.writeLocal("sk-ant-oat01-synthetic-rotated", claudeSyncLocalRefresh, expiry)
-	maybeSyncClaudeOAuthFromHook(true)
-	if len(f.puts) != 1 || f.exportsTaken != 0 {
+	outcome, err := syncClaudeOAuthCredentials(f.agent, nil, false)
+	if err != nil || len(f.puts) != 1 || f.exportsTaken != 0 {
 		t.Fatal("expected one access-only update and no export for equal-expiry copies")
+	}
+	if outcome.Conflict {
+		t.Fatal("the sync must not report that the local copy had a later expiry")
 	}
 	payload, _ := f.puts[0]["credential_payload"].(map[string]any)
 	if payload["access"] != "sk-ant-oat01-synthetic-rotated" || payload["refresh"] != nil {

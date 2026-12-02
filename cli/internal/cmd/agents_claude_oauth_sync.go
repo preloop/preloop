@@ -578,7 +578,7 @@ func reconcileClaudeOAuthBundle(
 			}
 		}
 		outcome, err := pushClaudeOAuthGroups(client, state, bundle, groups, payload)
-		outcome.Conflict = conflict && err == nil
+		outcome.Conflict = conflict && !matchedExpiry && err == nil
 		return outcome, err
 	default:
 		if claudeEnrollmentStateStillPresent(state) {
