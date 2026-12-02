@@ -40,12 +40,13 @@ func TestReconnectGroupsOnlyIncludeEnrolledSubscriptionModels(t *testing.T) {
 
 func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 	for _, tc := range []struct {
-		name, agent, wantError                                                              string
-		fromLocal, notEnrolled, notAuthenticated, loginFails, expired, noModels, setupToken bool
+		name, agent, wantError                                                                              string
+		fromLocal, notEnrolled, notAuthenticated, loginFails, expired, noModels, setupToken, customEndpoint bool
 	}{
 		{name: "claude interactive", agent: "Claude Code"},
 		{name: "claude local", agent: "Claude Code", fromLocal: true},
 		{name: "claude dedicated", agent: "Claude Code", setupToken: true},
+		{name: "claude dedicated custom endpoint", agent: "Claude Code", setupToken: true, customEndpoint: true, wantError: "default Anthropic endpoint"},
 		{name: "codex interactive", agent: "Codex CLI"},
 		{name: "codex local", agent: "Codex CLI", fromLocal: true},
 		{name: "not enrolled", agent: "Claude Code", notEnrolled: true, wantError: "not enrolled"},
@@ -101,7 +102,11 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ai-models":
 					models := []aiModelResponse{}
 					if !tc.noModels {
-						models = append(models, aiModelResponse{ID: "model", CredentialType: credentialType, CredentialsSecretID: "secret", MetaData: map[string]interface{}{"managed_agent_id": "agent"}})
+						model := aiModelResponse{ID: "model", CredentialType: credentialType, CredentialsSecretID: "secret", MetaData: map[string]interface{}{"managed_agent_id": "agent"}}
+						if tc.customEndpoint {
+							model.APIEndpoint = "https://models.example.com"
+						}
+						models = append(models, model)
 					}
 					_ = json.NewEncoder(w).Encode(models)
 				case r.Method == http.MethodPut && r.URL.Path == "/api/v1/ai-models/model":
@@ -166,7 +171,7 @@ func TestRunAgentsReconnectPreservesEnrollmentAndConfig(t *testing.T) {
 			if !tc.setupToken && !tc.fromLocal && !tc.notEnrolled && !tc.notAuthenticated && !tc.noModels {
 				wantLogins = 1
 			}
-			if tc.setupToken != (minted == 1) || strings.Contains(output.String(), syntheticSetupToken) {
+			if (tc.setupToken && tc.wantError == "") != (minted == 1) || strings.Contains(output.String(), syntheticSetupToken) {
 				t.Fatal("dedicated flow was not isolated from the default or printed a token")
 			}
 			if logins != wantLogins || ((tc.notEnrolled || tc.notAuthenticated) && requests != 0) {

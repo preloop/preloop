@@ -3147,11 +3147,11 @@ class OpenAIGatewayService:
         """
         if (ai_model.provider_name or "").strip().lower() != "anthropic":
             return None
+        oauth_token = self._anthropic_oauth_passthrough_token(ai_model)
         base_url = self._anthropic_passthrough_base_url(ai_model)
         if base_url.endswith("/v1"):
             base_url = base_url[: -len("/v1")]
         url = f"{base_url}/v1/messages/count_tokens"
-        oauth_token = self._anthropic_oauth_passthrough_token(ai_model)
         if oauth_token is not None:
             return url, {"authorization": f"Bearer {oauth_token}"}
         credential_model = (
@@ -7191,10 +7191,13 @@ class OpenAIGatewayService:
     def _anthropic_passthrough_base_url(self, ai_model: GatewayModel) -> str:
         """Upstream base URL for the Anthropic passthrough.
 
-        A seat token is only ever sent to Anthropic itself, never to an
-        ``api_endpoint`` configured on the account's model row.
+        Seat and dedicated setup tokens are scoped to Anthropic's API.
         """
-        if self._seat_oauth_token() is None and ai_model.api_endpoint:
+        if (
+            not self._claude_setup_token
+            and self._seat_oauth_token() is None
+            and ai_model.api_endpoint
+        ):
             return str(ai_model.api_endpoint).rstrip("/")
         return ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
 
@@ -8812,7 +8815,12 @@ class OpenAIGatewayService:
                 **client_stream_options,
                 "include_usage": True,
             }
-        if api_base := checked_model_api_base(ai_model, provider=provider):
+        if (
+            supports_oauth
+            and (resolved_credentials.payload or {}).get("setup_token") is True
+        ):
+            kwargs["api_base"] = ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL
+        elif api_base := checked_model_api_base(ai_model, provider=provider):
             kwargs["api_base"] = api_base
         # Azure needs the resource root (not the pasted deployment URL) and
         # an api-version; both come from the stored model. Entra ID models

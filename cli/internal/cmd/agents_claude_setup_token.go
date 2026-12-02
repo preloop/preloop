@@ -85,6 +85,15 @@ func parseClaudeSetupToken(output []byte, started time.Time) (map[string]interfa
 	}, nil
 }
 
+func isClaudeSetupTokenEndpoint(endpoint string) bool {
+	switch normalizeAIModelEndpoint(endpoint) {
+	case "", "https://api.anthropic.com", "https://api.anthropic.com/v1":
+		return true
+	default:
+		return false
+	}
+}
+
 // Build the preview without reading the native grant or running setup-token.
 func plannedClaudeSetupTokenUpstream(model string) (*managedGatewayUpstream, error) {
 	alias := strings.TrimPrefix(strings.TrimSpace(model), "preloop/")

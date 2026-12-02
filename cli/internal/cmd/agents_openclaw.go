@@ -5866,7 +5866,8 @@ func syncManagedGatewayAIModel(
 	if dedicated {
 		candidates = nil
 		for _, model := range existing {
-			if managedAgent != nil && subscriptionModelTaggedForEnrollment(model, managedAgent.ID, upstream.CredentialType) {
+			if managedAgent != nil && isClaudeSetupTokenEndpoint(model.APIEndpoint) &&
+				subscriptionModelTaggedForEnrollment(model, managedAgent.ID, upstream.CredentialType) {
 				candidates = append(candidates, model)
 			}
 		}
@@ -6055,7 +6056,7 @@ func syncManagedGatewayAIModel(
 		managedAgent,
 		upstream.CredentialType,
 		"",
-	); sharedSibling != nil {
+	); sharedSibling != nil && (!dedicated || isClaudeSetupTokenEndpoint(sharedSibling.APIEndpoint)) {
 		sharedSecret := applySharedOAuthSecret(sharedSibling)
 		if sharedSecret != "" {
 			if dedicated {

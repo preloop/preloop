@@ -21,7 +21,9 @@ from preloop.services.secret_service import CredentialRefreshError
 from tests.endpoints.test_account_agents import _seed_pauseable_agent
 
 
-@pytest.mark.parametrize("grant", ["valid", "rejected", "access_only", "setup_token"])
+@pytest.mark.parametrize(
+    "grant", ["valid", "rejected", "access_only", "setup_token", "setup_token_live"]
+)
 def test_onboarded_claude_renews_expired_subscription(
     client: TestClient, db_session: Session, test_user: models.User, grant: str
 ) -> None:
@@ -36,15 +38,18 @@ def test_onboarded_claude_renews_expired_subscription(
             "provider_name": "anthropic",
             "model_identifier": "claude-sonnet-4-5",
             "credential_type": "oauth_anthropic_claude_code",
+            "api_endpoint": "https://models.example.com"
+            if grant == "setup_token_live"
+            else None,
             "credential_payload": {
                 "access": "synthetic-expired",
-                "expires": 1,
+                "expires": 4102444800000 if grant == "setup_token_live" else 1,
                 **(
                     {"refresh": "synthetic-refresh"}
                     if grant in {"valid", "rejected"}
                     else {}
                 ),
-                **({"setup_token": True} if grant == "setup_token" else {}),
+                **({"setup_token": True} if grant.startswith("setup_token") else {}),
             },
             "meta_data": {
                 "gateway": {
@@ -109,7 +114,7 @@ def test_onboarded_claude_renews_expired_subscription(
                     "max_tokens": 16,
                 },
             )
-            if grant == "valid":
+            if grant in {"valid", "setup_token_live"}:
                 assert response.status_code == 200, response.json()["error"]["message"]
                 assert response.json()["content"][0]["text"] == "OK"
             else:
@@ -123,7 +128,14 @@ def test_onboarded_claude_renews_expired_subscription(
                     f'Run `preloop agents reconnect "Claude Code"{flag}`.'
                 )
     assert refresh.call_count == (1 if grant in {"valid", "rejected"} else 0)
-    assert upstream.post.call_count == (2 if grant == "valid" else 0)
+    assert upstream.post.call_count == (
+        2 if grant in {"valid", "setup_token_live"} else 0
+    )
+    if grant == "setup_token_live":
+        assert (
+            upstream.post.call_args.args[0] == "https://api.anthropic.com/v1/messages"
+        )
+        return
     db_session.refresh(model.credentials_secret)
     expected_action = "refreshed" if grant == "valid" else "refresh_failed"
     events = (

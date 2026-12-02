@@ -130,6 +130,13 @@ func runAgentsReconnect(cmd *cobra.Command, args []string) error {
 	var payload map[string]interface{}
 	var source string
 	if setupToken {
+		for _, group := range groups {
+			for _, model := range group {
+				if !isClaudeSetupTokenEndpoint(model.APIEndpoint) {
+					return fmt.Errorf("--setup-token requires Claude subscription models that use the default Anthropic endpoint")
+				}
+			}
+		}
 		payload, err = acquireClaudeSetupToken(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
 		if err != nil {
 			return err

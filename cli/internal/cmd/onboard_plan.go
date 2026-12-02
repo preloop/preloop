@@ -406,7 +406,7 @@ func planManagedEnrollment(
 			)
 			upstream = preferExistingGatewayCustody(client, agent, upstream)
 		} else if selected := gatewayHints.SelectedAIModel; selected != nil &&
-			(selected.ProviderName != "anthropic" || selected.IsBuiltIn || normalizeAIModelEndpoint(selected.APIEndpoint) != "") {
+			(selected.ProviderName != "anthropic" || selected.IsBuiltIn || !isClaudeSetupTokenEndpoint(selected.APIEndpoint)) {
 			return nil, fmt.Errorf("--setup-token requires a Claude subscription model on the Anthropic endpoint")
 		}
 		plannedUpstream = upstream
