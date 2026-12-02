@@ -168,7 +168,9 @@ async def _personal_approval_due(
             # The original post can be unavailable for editing. A follow-up
             # in the same private conversation can still close the prompt.
             crud_chat.transition(db, row, "sending")
-            async with httpx.AsyncClient(trust_env=False) as client:
+            async with httpx.AsyncClient(
+                trust_env=False, verify=ssl.create_default_context()
+            ) as client:
                 await send_private_reply(
                     config,
                     row.external_user_id,

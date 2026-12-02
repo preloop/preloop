@@ -366,3 +366,64 @@ async def test_linked_member_can_test_delivery(
     status = chat.list_connections(f.db, f.user)["connections"][0]["approval_delivery"]
     assert status["last_delivered_at"]
     assert "last_failure" not in status
+
+
+@pytest.mark.asyncio
+async def test_mattermost_edit_refusal_uses_trusted_private_followup(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A definitive edit refusal sends a status-only DM with the local CA."""
+    from contextlib import asynccontextmanager
+    from typing import AsyncIterator
+
+    from preloop.services.chat_providers import ChatProviderError
+
+    f = fixture_db
+    connection = crud_chat.connections.update(
+        f.db, db_obj=f.connection, obj_in={"provider": "mattermost"}
+    )
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+    )
+    request = default_request(f)
+    monkeypatch.setattr(
+        chat_worker, "get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    assert chat_worker.enqueue_approval_notifications(
+        f.account.id, request.id, [f.user.id]
+    )
+    ca = object()
+    seen_cas = []
+
+    @asynccontextmanager
+    async def client(*, trust_env: bool, verify: object) -> AsyncIterator[object]:
+        assert not trust_env
+        seen_cas.append(verify)
+        yield object()
+
+    send = AsyncMock(side_effect=["original-post", "follow-up"])
+    monkeypatch.setattr(chat_worker, "send_private_reply", send)
+    assert await chat_worker.process_one(f.db, real_app)
+    row = crud_chat.work.get_multi(f.db, connection_id=connection.id)[0]
+    crud_approval_request.update(f.db, db_obj=request, obj_in={"status": "declined"})
+    crud_chat.work.update(
+        f.db, db_obj=row, obj_in={"next_attempt_at": datetime.utcnow()}
+    )
+
+    monkeypatch.setattr(chat_worker.ssl, "create_default_context", lambda: ca)
+    monkeypatch.setattr(chat_worker.httpx, "AsyncClient", client)
+    monkeypatch.setattr(
+        "preloop.services.chat_providers.edit_private_reply",
+        AsyncMock(side_effect=ChatProviderError("Cannot edit post")),
+    )
+    assert await chat_worker.process_one(f.db, real_app)
+    f.db.refresh(row)
+    assert row.status == "delivered"
+    assert row.provider_message_id == "original-post"
+    assert seen_cas == [ca]
+    assert send.await_args.args[1:] == (
+        f.identity.external_user_id,
+        f"Preloop approval {request.id}: declined.",
+    )
