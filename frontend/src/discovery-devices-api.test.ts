@@ -17,18 +17,16 @@ describe('discovery device helpers', () => {
     // protects=the extension page on accounts with many devices;
     // fails_when=one request carries every id and exceeds proxy URL limits;
     // no_claim=server-side filtering.
-    const fetchStub = sinon
-      .stub(window, 'fetch')
-      .callsFake(
-        async () =>
-          new Response(
-            JSON.stringify({
-              items: [{ fingerprint: 'x' }],
-              versions_visible: true,
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          )
-      );
+    const fetchStub = sinon.stub(window, 'fetch').callsFake(
+      async () =>
+        new Response(
+          JSON.stringify({
+            items: [{ fingerprint: 'x' }],
+            versions_visible: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+    );
     const ids = Array.from({ length: FINGERPRINT_BATCH * 2 + 1 }, (_, i) =>
       i.toString(16).padStart(64, '0')
     );
