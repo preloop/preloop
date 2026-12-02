@@ -140,14 +140,15 @@ type permissionCheckResponse struct {
 
 // approvalOutcome is the Preloop decision, separate from the native tool result.
 type approvalOutcome struct {
-	Required      bool   `json:"required"`
-	RequestID     string `json:"request_id"`
-	Status        string `json:"status"`
-	DecidedBy     string `json:"decided_by,omitempty"`
-	ResolvedAt    string `json:"resolved_at,omitempty"`
-	WaitedSeconds *int   `json:"waited_seconds,omitempty"`
-	Comment       string `json:"comment,omitempty"`
-	Reason        string `json:"reason,omitempty"`
+	AutoApprovedReason string `json:"auto_approved_reason,omitempty"`
+	Required           bool   `json:"required"`
+	RequestID          string `json:"request_id"`
+	Status             string `json:"status"`
+	DecidedBy          string `json:"decided_by,omitempty"`
+	ResolvedAt         string `json:"resolved_at,omitempty"`
+	WaitedSeconds      *int   `json:"waited_seconds,omitempty"`
+	Comment            string `json:"comment,omitempty"`
+	Reason             string `json:"reason,omitempty"`
 }
 
 // hookDecision is the normalized outcome the adapter maps into each agent's

@@ -1572,6 +1572,9 @@ class Settings(BaseSettings):
             "approval_window_seconds on the flow instead of moving this."
         ),
     )
+    approval_timeout_auto_approve_min_seconds: int = Field(
+        120, ge=60, description="Minimum window for a workflow that approves at timeout"
+    )
     approval_max_window_seconds: int = Field(
         2592000,
         description=(
@@ -2256,6 +2259,9 @@ class Settings(BaseSettings):
             ),
             approval_default_window_seconds=int(
                 os.getenv("APPROVAL_DEFAULT_WINDOW_SECONDS", "300")
+            ),
+            approval_timeout_auto_approve_min_seconds=int(
+                os.getenv("APPROVAL_TIMEOUT_AUTO_APPROVE_MIN_SECONDS", "120")
             ),
             approval_max_window_seconds=int(
                 os.getenv("APPROVAL_MAX_WINDOW_SECONDS", "2592000")

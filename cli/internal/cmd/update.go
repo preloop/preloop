@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -15,6 +17,8 @@ import (
 	"github.com/preloop/preloop/cli/internal/telemetry"
 	"github.com/preloop/preloop/cli/internal/version"
 )
+
+const postUpdateSetupCommand = "post-update-setup"
 
 // updateCmd implements `preloop update`.
 var updateCmd = &cobra.Command{
@@ -29,8 +33,8 @@ an exact published release.
 Use --check to print the latest version and exit without installing.
 Use --yes to skip confirmation and new setup (required when stdin is not a TTY).
 Existing runner services are always refreshed and restarted after an update.
-Interactive updates without --yes offer runner setup and discovered agent integration
-installation or reconciliation, including managed hooks and plugins.
+Interactive updates offer to refresh existing agent integrations at their current
+setup levels and offer new agents separately. --yes refreshes existing integrations.
 
 The connected instance supplies the eligible releases for all selection modes.
 PRELOOP_DISABLE_TELEMETRY skips version lookup for all three modes.`,
@@ -135,7 +139,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 // Use the installed release's service templates and defaults, rather than
 // those compiled into the updater that is still running.
 var updateSetupLifecycle = func(cmd *cobra.Command, binary string, yes bool) error {
-	args := []string{"update", "post-update-setup"}
+	args := []string{"update", postUpdateSetupCommand}
 	if yes || strings.TrimSpace(FlagToken) != "" {
 		args = append(args, "--yes")
 	}
@@ -160,7 +164,7 @@ var updateSetupLifecycle = func(cmd *cobra.Command, binary string, yes bool) err
 }
 
 var updateSetupCmd = &cobra.Command{
-	Use:    "post-update-setup",
+	Use:    postUpdateSetupCommand,
 	Hidden: true,
 	// Initialize selection without the root update notice: this command is
 	// already running as part of an update and must never trigger another one.
@@ -180,7 +184,14 @@ func runUpdateRunner(cmd *cobra.Command, args []string) error {
 		if err := runnerServiceAction("restart"); err != nil {
 			return fmt.Errorf("runner service restart failed: %w", err)
 		}
-		fmt.Fprintln(out, "Refreshed and restarted the runner service")
+		if cmd.Name() == postUpdateSetupCommand {
+			if err := verifyUpdatedRunner(cmd.Context()); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "Refreshed and verified the runner service")
+		} else {
+			fmt.Fprintln(out, "Refreshed and restarted the runner service")
+		}
 		return nil
 	}
 	yes, _ := cmd.Flags().GetBool("yes")
@@ -212,20 +223,41 @@ func runUpdateSetup(cmd *cobra.Command, args []string) error {
 	runtimeErr := reconcileRuntimePackages(cmd)
 	runnerErr := errors.Join(runtimeErr, runUpdateRunner(cmd, args), repairUpdatedClaudeEnrollment(cmd))
 	yes, _ := cmd.Flags().GetBool("yes")
-	if yes || !loginTerminal() || strings.TrimSpace(FlagToken) != "" ||
-		strings.TrimSpace(os.Getenv(config.EnvToken)) != "" {
+	if !yes && (!loginTerminal() || strings.TrimSpace(FlagToken) != "" ||
+		strings.TrimSpace(os.Getenv(config.EnvToken)) != "") {
 		return runnerErr
 	}
 	return errors.Join(runnerErr, updateAgentIntegrations(cmd))
 }
 
-var updateAgentIntegrations = func(cmd *cobra.Command) error {
-	fmt.Fprintln(cmd.OutOrStdout(), "\nAgent integrations: install missing integrations or refresh existing MCP config, hooks and plugins.")
-	discovered, err := discoverAgents(cmd.OutOrStdout(), true)
-	if err != nil {
-		return err
+var updateAgentIntegrations = updateAgentIntegrationsFromState
+
+var verifyUpdatedRunner = func(ctx context.Context) error {
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		state := runnerServiceState()
+		running := false
+		switch runtime.GOOS {
+		case "darwin":
+			for _, line := range strings.Split(state, "\n") {
+				if strings.HasPrefix(strings.TrimSpace(line), `"PID"`) {
+					running = true
+					break
+				}
+			}
+		case "linux":
+			running = state == "active"
+		case "windows":
+			running = strings.Contains(state, "(Running)")
+		}
+		if running {
+			return nil
+		}
+		if err := pauseSidecar(ctx); err != nil {
+			return err
+		}
 	}
-	return promptToOnboardDiscoveredAgentsWithIO(discovered, false, cmd.InOrStdin(), cmd.OutOrStdout())
+	return fmt.Errorf("replacement runner service did not start; run preloop runner status")
 }
 
 func repairUpdatedClaudeEnrollment(cmd *cobra.Command) error {

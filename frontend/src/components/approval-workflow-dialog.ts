@@ -52,6 +52,7 @@ export interface ApprovalWorkflow {
   approver_team_ids?: string[];
   approvals_required?: number;
   timeout_seconds?: number;
+  timeout_decision?: 'decline' | 'approve';
   escalation_user_ids?: string[];
   escalation_team_ids?: string[];
   ai_model?: string;
@@ -111,6 +112,7 @@ export class ApprovalWorkflowDialog extends LitElement {
   @state() private _description = '';
   @state() private _approvalType = 'standard';
   @state() private _timeoutSeconds = 300;
+  @state() private _timeoutDecision: 'decline' | 'approve' = 'decline';
   @state() private _isDefault = false;
   @state() private _asyncApprovalEnabled = false;
 
@@ -390,6 +392,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       this._slackChannel = destination?.channel_id || '';
       this._slackDms = destination?.dms ?? true;
       this._timeoutSeconds = this.policy.timeout_seconds || 300;
+      this._timeoutDecision = this.policy.timeout_decision ?? 'decline';
       this._isDefault = this.policy.is_default || false;
       this._asyncApprovalEnabled = this.policy?.async_approval_enabled ?? false;
 
@@ -424,6 +427,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     this._slackId = this._slackChannel = '';
     this._slackDms = true;
     this._timeoutSeconds = 300;
+    this._timeoutDecision = 'decline';
     this._isDefault = false;
     this._asyncApprovalEnabled = false;
     this._approverUserIds = [];
@@ -498,6 +502,7 @@ export class ApprovalWorkflowDialog extends LitElement {
         approval_type:
           this._approvalType === 'slack_bot' ? 'standard' : this._approvalType,
         timeout_seconds: this._timeoutSeconds,
+        timeout_decision: this._timeoutDecision,
         is_default: this._isDefault,
         async_approval_enabled: this._asyncApprovalEnabled,
       };
@@ -1175,6 +1180,23 @@ DENY if:
         </div>
 
         <sl-divider></sl-divider>
+
+        <div class="form-field">
+          <sl-select
+            label="If nobody answers in time"
+            help-text="Approve lets the tool run when the timer ends unless an approver declines it first."
+            .value=${this._timeoutDecision}
+            @sl-change=${(event: Event) => {
+              this._timeoutDecision =
+                (event.target as HTMLSelectElement).value === 'approve'
+                  ? 'approve'
+                  : 'decline';
+            }}
+          >
+            <sl-option value="decline">Decline</sl-option>
+            <sl-option value="approve">Approve</sl-option>
+          </sl-select>
+        </div>
 
         ${this._renderTypeSpecificFields()}
 

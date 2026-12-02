@@ -190,6 +190,7 @@ class NotificationPayloadBuilder:
         runtime_session_id: Optional[str] = None,
         external_url: Optional[str] = None,
         account_id: Optional[str] = None,
+        timeout_notice: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Build payload for new approval request.
 
@@ -213,6 +214,7 @@ class NotificationPayloadBuilder:
             runtime_session_id: Authenticated runtime session for non-native calls.
             external_url: Destination for external decisions.
             account_id: Account in which the request can be opened.
+            timeout_notice: Deadline for automatic approval, when enabled.
 
         Returns:
             APNs payload dictionary.
@@ -345,6 +347,8 @@ class NotificationPayloadBuilder:
 
         from preloop.utils.approval_origin import approval_origin_text
 
+        if timeout_notice:
+            body = f"{timeout_notice}\n{body}"
         origin_text = approval_origin_text(args, runtime_session_id)
         if origin_text:
             subtitle = f"{subtitle} · {origin_text}"

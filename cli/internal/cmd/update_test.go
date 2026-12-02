@@ -420,7 +420,7 @@ func TestUpdateSetupAlwaysOffersAgentsInteractively(t *testing.T) {
 		{name: "runner already installed", installed: true, tty: true, want: true},
 		{name: "runner declined", tty: true, want: true},
 		{name: "runner failure", installed: true, tty: true, fail: true, want: true},
-		{name: "yes skips new integrations", installed: true, tty: true, yes: true},
+		{name: "yes refreshes installed integrations", installed: true, tty: true, yes: true, want: true},
 		{name: "noninteractive", installed: true},
 		{name: "token auth", installed: true, tty: true, tokenAuth: true},
 		{name: "environment auth", installed: true, tty: true, envAuth: true},
@@ -466,14 +466,16 @@ func TestUpdateSetupAlwaysOffersAgentsInteractively(t *testing.T) {
 	}
 }
 
-func TestUpdateDiscoversAndOffersMissingAgentIntegrationsEveryTime(t *testing.T) {
+func TestUpdateRefreshesRecordedIntegrationsAtTheirLevels(t *testing.T) {
 	codexSpec, hermesSpec := specByName(t, "Codex CLI"), specByName(t, "Hermes")
 	home := setupDiscoveryHome(t)
 	agentSpecs = []agentSpec{codexSpec, hermesSpec}
-	codexKeychainPresenceProbe = func() bool { return false }
-	claudeKeychainPresenceProbe = func() bool { return false }
 	stubRuntimeProbes(t, map[string]string{"codex": "/synthetic/bin/codex", "hermes": "/synthetic/bin/hermes"})
-	for path, content := range map[string]string{".codex/config.toml": "", ".hermes/config.yaml": "model: openai/gpt-6.1-sol\n"} {
+	for path, content := range map[string]string{
+		".codex/config.toml":  "",
+		".codex/config.json":  "{}",
+		".hermes/config.yaml": "model: example/model\n",
+	} {
 		full := filepath.Join(home, path)
 		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
 			t.Fatal(err)
@@ -484,55 +486,89 @@ func TestUpdateDiscoversAndOffersMissingAgentIntegrationsEveryTime(t *testing.T)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			t.Errorf("declining setup mutated server: %s %s", r.Method, r.URL.Path)
+			t.Errorf("update unexpectedly mutated server: %s %s", r.Method, r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/v1/ai-models" {
-			fmt.Fprint(w, "[]")
-			return
-		}
 		fmt.Fprint(w, `{"items":[]}`)
 	}))
 	defer server.Close()
 	saveRunnerSetupClient(t, server.URL)
-	// `preloop update` only makes the offer on a terminal.
-	setStdinTerminal(t, true)
-	for i := 0; i < 3; i++ {
-		if i == 2 {
-			// A previously enrolled Hermes with a missing plugin must also be offered.
-			agent := AgentConfig{Name: "Hermes", ConfigPath: filepath.Join(home, ".hermes/config.yaml")}
-			if err := saveLocalEnrollmentState(&localEnrollmentState{AgentName: agent.Name, ConfigPath: agent.ConfigPath}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var out bytes.Buffer
-		cmd := &cobra.Command{}
-		cmd.SetOut(&out)
-		// Choose tools, select both agents, then decline the review.
-		cmd.SetIn(strings.NewReader("3\n1,2\nn\n"))
-		if err := updateAgentIntegrations(cmd); err != nil {
+	setFlagURL(t, server.URL)
+	t.Setenv(config.EnvToken, "")
+	oldTTY, oldRefresh := loginTerminal, refreshInstalledAgent
+	oldToken, oldAccount, oldProfile := FlagToken, FlagAccount, FlagProfile
+	FlagToken, FlagAccount, FlagProfile = "", "", ""
+	loginTerminal = func() bool { return true }
+	t.Cleanup(func() {
+		loginTerminal, refreshInstalledAgent = oldTTY, oldRefresh
+		FlagToken, FlagAccount, FlagProfile = oldToken, oldAccount, oldProfile
+	})
+
+	// Discovery chooses config.toml. The enrollment has the older exact path.
+	codexPath := filepath.Join(home, ".codex/config.json")
+	desktopPath := filepath.Join(home, "desktop", "mcp.json")
+	for _, state := range []localEnrollmentState{
+		{AgentName: "Codex CLI", ConfigPath: codexPath, Level: "native", ControlEnabled: true},
+		{AgentName: "Claude Desktop", ConfigPath: desktopPath, Level: "tools"},
+	} {
+		state.ManagedServerURL = server.URL + "/mcp/v1"
+		if err := saveLocalEnrollmentState(&state); err != nil {
 			t.Fatal(err)
-		}
-		if !strings.Contains(out.String(), "Set up 2 agents? [Y/n/e]:") || !strings.Contains(out.String(), "Nothing was changed.") {
-			t.Fatalf("update %d did not offer the review: %s", i, out.String())
-		}
-		for _, name := range []string{"Codex CLI", "Hermes"} {
-			if !strings.Contains(out.String(), "[x] "+name) {
-				t.Fatalf("update %d did not explicitly offer %s: %s", i, name, out.String())
-			}
-		}
-		if i == 2 && !strings.Contains(out.String(), "already onboarded") {
-			t.Fatalf("update %d did not say Hermes is already onboarded: %s", i, out.String())
 		}
 	}
-	for _, path := range []string{".codex/config.toml", ".hermes/config.yaml"} {
-		data, err := os.ReadFile(filepath.Join(home, path))
-		if err != nil {
-			t.Fatal(err)
+	var calls []string
+	refreshInstalledAgent = func(agent AgentConfig, opts managedEnrollmentOptions) error {
+		calls = append(calls, agent.Name)
+		if !opts.NoModelRouting || !opts.SkipLiveValidate || !opts.SkipConfirmation || !opts.NoSidecar {
+			t.Fatalf("unexpected refresh options for %s", agent.Name)
 		}
-		if strings.Contains(string(data), "preloop") {
-			t.Fatalf("declined integration was installed: %s", data)
+		switch agent.Name {
+		case "Codex CLI":
+			if agent.ConfigPath != codexPath || opts.Level != "native" || opts.NoAgentControl {
+				t.Fatalf("did not preserve Codex integration")
+			}
+		case "Claude Desktop":
+			if agent.ConfigPath != desktopPath || opts.Level != "tools" || !opts.NoAgentControl {
+				t.Fatalf("did not preserve desktop integration")
+			}
 		}
+		return nil
+	}
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("yes", false, "")
+	cmd.SetOut(&out)
+	cmd.SetIn(strings.NewReader("y\nn\n"))
+	if err := updateAgentIntegrations(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(calls, []string{"Claude Desktop", "Codex CLI"}) {
+		t.Fatalf("refreshed %v", calls)
+	}
+	for _, want := range []string{
+		"Installed agent integrations", "Claude Desktop (tools)", "Codex CLI (native)",
+		"Refresh these integrations at their current setup levels? [y/N]",
+		"Set up any newly discovered agents? [y/N]",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in %s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "What do you want to set up?") {
+		t.Fatalf("update opened first-time setup: %s", out.String())
+	}
+	t.Logf("Interactive update output:\n%s", out.String())
+	calls = nil
+	if err := cmd.Flags().Set("yes", "true"); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := updateAgentIntegrations(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || strings.Contains(out.String(), "[y/N]") {
+		t.Fatalf("--yes refreshed %v, output: %s", calls, out.String())
 	}
 }
 
@@ -582,7 +618,10 @@ profiles:
 	}
 	oldConfig, oldProfile, oldAccount, oldToken, oldURL := cfgFile, FlagProfile, FlagAccount, FlagToken, FlagURL
 	oldInstalled, oldInstall, oldAction, oldTTY := runnerServiceInstalled, setupInstallRunner, runnerServiceAction, loginTerminal
+	oldVerify := verifyUpdatedRunner
+	verifyUpdatedRunner = func(context.Context) error { return nil }
 	t.Cleanup(func() {
+		verifyUpdatedRunner = oldVerify
 		cfgFile, FlagProfile, FlagAccount, FlagToken, FlagURL = oldConfig, oldProfile, oldAccount, oldToken, oldURL
 		config.SetConfigFile(oldConfig)
 		config.Select(oldProfile, oldAccount)

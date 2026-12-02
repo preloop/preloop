@@ -117,6 +117,8 @@ def _decision_actor(request: Any) -> dict[str, Any]:
             "model": getattr(request, "ai_model", None),
             "confidence": getattr(request, "ai_confidence", None),
         }
+    if getattr(request, "auto_approved_reason", None) == "timeout":
+        return {"kind": ACTOR_SYSTEM, "id": None, "reason": "timeout"}
     if getattr(request, "auto_approved_reason", None):
         return {
             "kind": ACTOR_BYPASS,
@@ -138,6 +140,9 @@ def approval_created_data(request: Any) -> dict[str, Any]:
     """Body of ``approval.created``."""
     data = _approval_common(request)
     data["rule"] = _decision_rule(request)
+    timeout_notice = getattr(request, "timeout_approval_notice", None)
+    if isinstance(timeout_notice, str):
+        data["timeout_approval_notice"] = timeout_notice
     return data
 
 

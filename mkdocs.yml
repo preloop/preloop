@@ -179,6 +179,7 @@ nav:
   - Governance and approvals:
       - AI-driven approvals: guide/approvals/ai-approvals.md
       - Async approvals: guide/approvals/async-approvals.md
+      - Approval timeout decisions: guide/approvals/timeout-decisions.md
       - Per-tool justification: guide/approvals/justification.md
       - Conditional approval (CEL): guide/approvals/cel-expressions.md
       - Multi-channel notifications: guide/approvals/notifications.md

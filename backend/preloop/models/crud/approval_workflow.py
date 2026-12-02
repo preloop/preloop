@@ -1,9 +1,10 @@
 """CRUD operations for ApprovalWorkflow model."""
 
 import re
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Collection, Dict, List, Optional, Set, Union
 from uuid import UUID
 
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 from sqlalchemy.future import select
 
@@ -335,6 +336,45 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             setattr(workflow, field, value)
         db.flush()
         return workflow
+
+    def has_protected_tool_binding(
+        self,
+        db: Session,
+        *,
+        workflow_id: UUID,
+        account_id: str,
+        protected_tools: Collection[str],
+    ) -> bool:
+        """Check tool defaults and conditional rules for explicit bindings."""
+        tool = models.ToolConfiguration
+        rule = models.ToolAccessRule
+        name = func.lower(tool.tool_name)
+        protected = or_(
+            name.in_(protected_tools),
+            *(name.endswith(f"__{item}", autoescape=True) for item in protected_tools),
+        )
+        conditional = (
+            select(rule.id)
+            .where(
+                rule.account_id == account_id,
+                rule.tool_configuration_id == tool.id,
+                rule.approval_workflow_id == workflow_id,
+                rule.action == "require_approval",
+            )
+            .exists()
+        )
+        return (
+            db.scalar(
+                select(tool.id)
+                .where(
+                    tool.account_id == account_id,
+                    protected,
+                    or_(tool.approval_workflow_id == workflow_id, conditional),
+                )
+                .limit(1)
+            )
+            is not None
+        )
 
     def validate_configuration_references(
         self, db: Session, *, account_id: str, data: Dict[str, Any]

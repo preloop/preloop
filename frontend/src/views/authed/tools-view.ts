@@ -52,6 +52,7 @@ import {
   type ListViewMode,
 } from '../../utils/view-mode';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -115,6 +116,18 @@ interface ToolsLayout {
   open: string[];
   closed: string[];
 }
+
+interface NativeShellPreset {
+  name: string;
+  description: string;
+  rules: Array<{
+    id: string;
+    label: string;
+    checked_against: Array<{ command: string; matches: boolean }>;
+  }>;
+}
+
+const destructiveShellPresetPath = `${REST_API_PREFIX}/tools/presets/destructive-shell`;
 
 const EMPTY_LAYOUT: ToolsLayout = { sort: 'rules', open: [], closed: [] };
 
@@ -185,6 +198,11 @@ export class ToolsView extends LitElement {
   } | null = null;
   @state() private mcpServers: MCPServer[] = [];
   @state() private approvalPolicies: ApprovalWorkflow[] = [];
+  @state() private shellPreset: NativeShellPreset | null = null;
+  @state() private shellPresetWorkflow = '';
+  @state() private shellPresetBusy = false;
+  @state() private shellPresetError = '';
+
   @state() private loading = true;
   @state() private refreshing = false;
   private hasLoadedTools = false;
@@ -234,6 +252,16 @@ export class ToolsView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      .shell-preset-dialog sl-select {
+        margin-block-end: var(--sl-spacing-medium);
+      }
+      .shell-preset-dialog details {
+        padding: var(--sl-spacing-x-small) 0;
+      }
+      .shell-preset-dialog summary {
+        cursor: pointer;
+      }
+
       mcp-setup-dialog {
         display: contents;
       }
@@ -2154,7 +2182,16 @@ export class ToolsView extends LitElement {
         <sl-menu>
           ${this.approvalPolicies.map(
             (policy) => html`
-              <sl-menu-label>${policy.name}</sl-menu-label>
+              <sl-menu-label>
+                ${policy.name}
+                ${
+                  policy.timeout_decision === 'approve'
+                    ? html`<sl-badge pill class="chip" variant="neutral"
+                        >Approves on timeout</sl-badge
+                      >`
+                    : ''
+                }
+              </sl-menu-label>
               <sl-menu-item
                 data-workflow-edit=${policy.id}
                 @click=${() => this._openPolicyDialog(policy)}
@@ -2483,6 +2520,119 @@ export class ToolsView extends LitElement {
     `;
   }
 
+  private async _openShellPreset() {
+    this.shellPresetBusy = true;
+    try {
+      const response = await fetchWithAuth(destructiveShellPresetPath);
+      if (!response.ok) throw new Error('Could not load the shell preset.');
+      this.shellPreset = await response.json();
+      this.shellPresetWorkflow = '';
+      this.shellPresetError = '';
+    } catch (error) {
+      showToast((error as Error).message, 'danger');
+    } finally {
+      this.shellPresetBusy = false;
+    }
+  }
+
+  private async _installShellPreset() {
+    if (!this.shellPresetWorkflow || this.shellPresetBusy) return;
+    this.shellPresetBusy = true;
+    this.shellPresetError = '';
+    try {
+      const response = await fetchWithAuth(destructiveShellPresetPath, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          approval_workflow_id: this.shellPresetWorkflow,
+        }),
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(
+          typeof error?.detail === 'string'
+            ? error.detail
+            : 'Could not add the shell rules.'
+        );
+      }
+      const result = await response.json();
+      this.shellPreset = null;
+      showToast(
+        result.updated
+          ? `Updated ${result.updated} shell rules. Added ${result.created}.`
+          : result.created
+            ? `Added ${result.created} shell rules.`
+            : 'Shell rules are already installed.',
+        'success'
+      );
+      await this.loadData();
+    } catch (error) {
+      this.shellPresetError = (error as Error).message;
+    } finally {
+      this.shellPresetBusy = false;
+    }
+  }
+
+  private _renderShellPreset() {
+    const preset = this.shellPreset;
+    if (!preset) return nothing;
+    return html`
+      <sl-dialog
+        open
+        class="shell-preset-dialog"
+        label=${preset.name}
+        @sl-after-hide=${(event: Event) => {
+          if (event.target === event.currentTarget) this.shellPreset = null;
+        }}
+      >
+        <p>${preset.description}</p>
+        <sl-select
+          label="Approval workflow"
+          placeholder="Choose a workflow"
+          .value=${this.shellPresetWorkflow}
+          @sl-change=${(event: Event) => {
+            this.shellPresetWorkflow = (
+              event.target as HTMLSelectElement
+            ).value;
+          }}
+        >
+          ${this.approvalPolicies.map(
+            (workflow) =>
+              html`<sl-option value=${workflow.id}>${workflow.name}</sl-option>`
+          )}
+        </sl-select>
+        ${this.approvalPolicies.length ? nothing : html`<p>Create a workflow from the Workflows menu first.</p>`}
+        ${preset.rules.map(
+          (rule) => html`
+            <details>
+              <summary>${rule.label}</summary>
+              <p>Checked against</p>
+              <ul>
+                ${rule.checked_against.map(
+                  (example) => html`
+                    <li>
+                      <code>${example.command}</code> ·
+                      ${example.matches ? 'Matches' : 'Does not match'}
+                    </li>
+                  `
+                )}
+              </ul>
+            </details>
+          `
+        )}
+        ${this.shellPresetError ? html`<p role="alert">${this.shellPresetError}</p>` : nothing}
+        <sl-button
+          slot="footer"
+          variant="primary"
+          ?disabled=${!this.shellPresetWorkflow}
+          ?loading=${this.shellPresetBusy}
+          @click=${this._installShellPreset}
+          >Add rules</sl-button
+        >
+      </sl-dialog>
+    `;
+  }
+
   private _renderNativeTab() {
     const nativeTools = this._nativeTools();
     return html`
@@ -2491,6 +2641,15 @@ export class ToolsView extends LitElement {
         the Preloop hook that "preloop agents onboard --approvals" installs.
       </p>
       ${this._renderNativeApprovalDefaultsCard()}
+      <p>
+        <sl-button
+          size="small"
+          ?loading=${this.shellPresetBusy && !this.shellPreset}
+          @click=${this._openShellPreset}
+          >Destructive shell commands need approval</sl-button
+        >
+      </p>
+      ${this._renderShellPreset()}
       ${
         nativeTools.length === 0
           ? html`

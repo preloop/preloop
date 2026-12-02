@@ -946,7 +946,7 @@
                     latest.external_url !== approvalData.external_url;
                 approvalData = latest;
                 if (changed) displayApproval();
-                else document.getElementById('status').textContent = latest.execution_notice || latest.status;
+                else document.getElementById('status').textContent = approvalStatusText(latest);
                 clearTimeout(handoffPoll);
                 if (approvalData.status === 'pending') {
                     handoffPoll = setTimeout(loadApproval, 10000);
@@ -960,13 +960,18 @@
             }
         }
 
+        function approvalStatusText(data) {
+            if (data.auto_approved_reason === 'timeout') return 'Approved at timeout';
+            return (data.status === 'pending' && data.timeout_approval_notice) || data.execution_notice || data.status;
+        }
+
         function displayApproval() {
             document.getElementById('loading').style.display = 'none';
             document.getElementById('content').style.display = 'block';
 
             // Set status
             const statusEl = document.getElementById('status');
-            statusEl.textContent = approvalData.execution_notice || approvalData.status;
+            statusEl.textContent = approvalStatusText(approvalData);
             statusEl.className = `status-badge status-${approvalData.status}`;
 
             // Set tool info
@@ -1033,7 +1038,7 @@
                 showResult(
                     approvalData.status === 'approved' ? 'success' : 'warning',
                     `Request ${approvalData.status}`,
-                    approvalData.execution_notice || resolvedMessages[approvalData.status] || `This approval request has already been ${approvalData.status}.`
+                    approvalData.auto_approved_reason === 'timeout' ? 'Preloop automatically approved this call at timeout.' : approvalData.execution_notice || resolvedMessages[approvalData.status] || `This approval request has already been ${approvalData.status}.`
                 );
             }
         }

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -34,6 +34,9 @@ class ApprovalOutcome(BaseModel):
     waited_seconds: int | None = None
     comment: str | None = None
     reason: str | None = None
+    auto_approved_reason: Literal["timeout"] | None = Field(
+        None, exclude_if=lambda reason: reason is None
+    )
 
 
 def approval_user_label(
@@ -72,15 +75,15 @@ def read_approval_outcome(
     status = request.status
     if status not in ("approved", "declined", "expired", "cancelled"):
         return None
-    if (
-        isinstance(getattr(request, "auto_approved_reason", None), str)
-        and request.auto_approved_reason
-    ):
+    automatic = getattr(request, "auto_approved_reason", None)
+    if isinstance(automatic, str) and automatic and automatic != "timeout":
         return None
 
     decided_by = None
     if status in ("approved", "declined"):
-        if getattr(request, "decided_by_ai", False) is True:
+        if automatic == "timeout":
+            decided_by = "Preloop (approval timeout)"
+        elif getattr(request, "decided_by_ai", False) is True:
             decided_by = "AI review"
         else:
             vote = next(
@@ -145,4 +148,5 @@ def read_approval_outcome(
         waited_seconds=waited_seconds,
         comment=comment,
         reason=(comment or "Approval declined") if status == "declined" else None,
+        auto_approved_reason="timeout" if automatic == "timeout" else None,
     )

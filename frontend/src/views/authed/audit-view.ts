@@ -2089,6 +2089,9 @@ export class AuditView extends AuthedElement {
           )
         : '';
     const after = waited ? ` after ${waited}` : '';
+    if (resolved.details?.auto_approved_reason === 'timeout') {
+      return `automatically approved at timeout${after}`;
+    }
     if (resolved.action === 'approval_expired') {
       return `timed out${after}, nobody decided`;
     }
@@ -2337,7 +2340,11 @@ export class AuditView extends AuthedElement {
           ? this._getUserDisplay(approvalResolutionSubevent.details.approver_id)
           : 'A user';
         if (approvalResolutionSubevent.action === 'approval_approved') {
-          story += `${u} approved it. `;
+          story +=
+            approvalResolutionSubevent.details?.auto_approved_reason ===
+            'timeout'
+              ? 'Preloop automatically approved it at timeout. '
+              : `${u} approved it. `;
         } else if (approvalResolutionSubevent.action === 'approval_denied') {
           story += `${u} declined it`;
           if (approvalResolutionSubevent.details?.reason) {

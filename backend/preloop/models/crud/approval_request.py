@@ -111,6 +111,32 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         db.expunge(request)
         return request
 
+    def due_timeout_approvals(self, db: Session, *, now: datetime) -> list[UUID]:
+        """Find overdue opt-in requests whose deadlines are not frozen."""
+        halt = models.AccountHalt
+        frozen = (
+            select(halt.id)
+            .where(
+                halt.account_id == self.model.account_id,
+                halt.scope == "tools",
+                halt.is_active.is_(True),
+                self.model.expires_at >= func.timezone("UTC", halt.activated_at),
+            )
+            .exists()
+        )
+        return [
+            row.id
+            for row in db.query(self.model.id)
+            .filter(
+                self.model.status == "pending",
+                self.model.timeout_decision == "approve",
+                self.model.expires_at <= now,
+                ~frozen,
+            )
+            .order_by(self.model.expires_at, self.model.id)
+            .limit(200)
+        ]
+
     def expire_stale_pending(
         self,
         db: Session,
@@ -126,6 +152,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         now = now or datetime.utcnow()
         query = db.query(self.model.account_id).filter(
             self.model.status == "pending",
+            self.model.timeout_decision == "decline",
             self.model.expires_at <= now,
         )
         if account_id:
@@ -142,6 +169,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             pending = db.query(self.model).filter(
                 self.model.account_id == owner,
                 self.model.status == "pending",
+                self.model.timeout_decision == "decline",
                 self.model.expires_at <= now,
             )
             if execution_id:
@@ -311,6 +339,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         """SQL predicate for pending rows the expiry sweep would expire."""
         clause = and_(
             self.model.status == "pending",
+            self.model.timeout_decision == "decline",
             self.model.expires_at <= now,
             # Desktop control requests expire through the approvals service.
             self.model.tool_name != "desktop_control",
@@ -339,7 +368,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         expires_at = row.expires_at
         if row.status != "pending" or expires_at is None:
             return False
-        if row.tool_name == "desktop_control":
+        if row.tool_name == "desktop_control" or row.timeout_decision == "approve":
             return False
         expires_at = expires_at.replace(tzinfo=None)
         if expires_at > now:

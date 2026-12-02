@@ -124,13 +124,21 @@ def approval_message(
     if (
         not frozen
         and status == "pending"
+        and getattr(request, "timeout_decision", None) != "approve"
         and request.expires_at
         and request.expires_at <= datetime.utcnow()
     ):
         status = "expired"
     workflow = request.approval_workflow
     active = (
-        status == "pending" and not uses_external_link(workflow) and not recipient_voted
+        status == "pending"
+        and not uses_external_link(workflow)
+        and not recipient_voted
+        and (
+            frozen
+            or request.expires_at is None
+            or request.expires_at > datetime.utcnow()
+        )
     )
     context = request.rule_context or {}
     args = omit_preloop_markers(redact_dict(request.tool_args or {}))
@@ -174,17 +182,22 @@ def approval_message(
     votes = request.responses or []
     required = workflow.approvals_required or 1
     progress = sum(v.get("decision") == "approved" for v in votes)
-    final = [status.capitalize()]
+    timed_out = getattr(request, "auto_approved_reason", None) == "timeout"
+    final = ["Automatically approved at timeout" if timed_out else status.capitalize()]
     if status == "pending" and recipient_voted:
         final.append("Your response was recorded")
     if status == "pending" and required > 1:
         final.append(f"{progress} of {required} approved")
-    if deciders:
+    if deciders and not timed_out:
         final.append(", ".join(deciders)[:500])
     timing = []
     timestamp = request.expires_at if status == "pending" else request.resolved_at
     if status == "expired" and timestamp is None:
         timestamp = request.expires_at
+    if status == "pending" and not frozen:
+        notice = getattr(request, "timeout_approval_notice", None)
+        if isinstance(notice, str):
+            lines.append(notice)
     if frozen and status == "pending":
         final.append("Deadline paused")
     elif timestamp:

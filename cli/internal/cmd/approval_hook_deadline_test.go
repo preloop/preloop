@@ -256,3 +256,51 @@ func TestApprovalHookExpireSendsWaitBudgetWithinServerBound(t *testing.T) {
 		t.Errorf("decision=%+v", decision)
 	}
 }
+
+func TestNativeHooksHonorTimeoutApprovalBeforeHostDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		source, event string
+		budget, host  int
+	}{
+		{permissionSourceClaudeCode, "PreToolUse", 570, 600},
+		{permissionSourceCodexCLI, "PermissionRequest", 86400, 86430},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			home := t.TempDir()
+			testenv.SetHome(t, home)
+			shortHookDeadline(t)
+			if got := approvalHookWaitBudgetSeconds(tc.source, 86400); got != tc.budget {
+				t.Errorf("decision budget = %d, want %d", got, tc.budget)
+			}
+			if got := approvalHookHostTimeoutSeconds(tc.source, 86400); got != tc.host {
+				t.Errorf("host budget = %d, want %d", got, tc.host)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != permissionCheckPath {
+					t.Errorf("hook called unexpected path %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				time.Sleep(25 * time.Millisecond)
+				_ = json.NewEncoder(w).Encode(permissionCheckResponse{
+					Decision: "allow", RequestID: "timeout-request",
+					DecidedBy: "Preloop (approval timeout)",
+					ApprovalOutcome: &approvalOutcome{
+						RequestID: "timeout-request", Required: true, Status: "approved",
+						AutoApprovedReason: "timeout",
+					},
+				})
+			}))
+			defer server.Close()
+			writeTestPermissionCredential(t, home, tc.source, permissionHookCredential{
+				BaseURL: server.URL, Token: "agt_test", Source: tc.source,
+			})
+			raw := []byte(`{"hook_event_name":"` + tc.event + `","tool_name":"Bash","tool_input":{"command":"git restore example.txt"}}`)
+			decision := resolvePermissionDecision(tc.source, raw, false)
+			if decision.Behavior != "allow" || decision.ApprovalOutcome == nil ||
+				decision.ApprovalOutcome.AutoApprovedReason != "timeout" {
+				t.Fatalf("hook discarded timeout approval: %+v", decision)
+			}
+		})
+	}
+}

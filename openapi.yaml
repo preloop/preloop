@@ -9451,6 +9451,63 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/tools/presets/destructive-shell:
+    get:
+      tags:
+      - Tools
+      summary: Get Destructive Shell Preset
+      description: Preview the catalog rules and their matching examples.
+      operationId: get_destructive_shell_preset_api_v1_tools_presets_destructive_shell_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NativeShellPreset'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Tools
+      summary: Apply Destructive Shell Preset
+      description: Install the catalog's destructive shell rule set.
+      operationId: apply_destructive_shell_preset_api_v1_tools_presets_destructive_shell_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NativeShellPresetInstall'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NativeShellPresetResult'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/tools/rules:
     get:
       tags:
@@ -36503,6 +36560,12 @@ components:
           - type: string
           - type: 'null'
           title: Reason
+        auto_approved_reason:
+          anyOf:
+          - type: string
+            const: timeout
+          - type: 'null'
+          title: Auto Approved Reason
       type: object
       required:
       - request_id
@@ -36627,6 +36690,11 @@ components:
           - type: string
           - type: 'null'
           title: Execution Notice
+        timeout_approval_notice:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Timeout Approval Notice
         external_reference:
           anyOf:
           - type: string
@@ -36736,6 +36804,13 @@ components:
           - type: string
           - type: 'null'
           title: Ai Reasoning
+        timeout_decision:
+          type: string
+          enum:
+          - decline
+          - approve
+          title: Timeout Decision
+          default: decline
         auto_approved_reason:
           anyOf:
           - type: string
@@ -36797,7 +36872,7 @@ components:
 
             decision only if it reached a terminal decided state without an AI
 
-            judging it and without a bypass skipping it.'
+            or another automatic decision path.'
           readOnly: true
         approval_policy_id:
           type: string
@@ -37005,6 +37080,14 @@ components:
           - type: 'null'
           title: Approval Config
           description: Generic configuration for approval mechanism
+        timeout_decision:
+          type: string
+          enum:
+          - decline
+          - approve
+          title: Timeout Decision
+          description: Decision when the approval window closes unanswered
+          default: decline
         timeout_seconds:
           anyOf:
           - type: integer
@@ -37186,6 +37269,14 @@ components:
           - type: 'null'
           title: Approval Config
           description: Generic configuration for approval mechanism
+        timeout_decision:
+          type: string
+          enum:
+          - decline
+          - approve
+          title: Timeout Decision
+          description: Decision when the approval window closes unanswered
+          default: decline
         timeout_seconds:
           anyOf:
           - type: integer
@@ -37384,6 +37475,14 @@ components:
           - type: 'null'
           title: Approval Config
           description: Generic configuration for approval mechanism
+        timeout_decision:
+          type: string
+          enum:
+          - decline
+          - approve
+          title: Timeout Decision
+          description: Decision when the approval window closes unanswered
+          default: decline
         timeout_seconds:
           anyOf:
           - type: integer
@@ -57506,6 +57605,55 @@ components:
         is a keyword ruleset and works without a live provider. Tests register
 
         a ``fake`` backend.'
+    NativeShellPreset:
+      properties:
+        name:
+          type: string
+          title: Name
+        description:
+          type: string
+          title: Description
+        rules:
+          items:
+            $ref: '#/components/schemas/ShellStarterRule'
+          type: array
+          title: Rules
+      type: object
+      required:
+      - name
+      - description
+      - rules
+      title: NativeShellPreset
+      description: Installed together across the supported native shell tools.
+    NativeShellPresetInstall:
+      properties:
+        approval_workflow_id:
+          type: string
+          format: uuid
+          title: Approval Workflow Id
+      type: object
+      required:
+      - approval_workflow_id
+      title: NativeShellPresetInstall
+      description: Workflow that should handle the preset's approvals.
+    NativeShellPresetResult:
+      properties:
+        created:
+          type: integer
+          title: Created
+        updated:
+          type: integer
+          title: Updated
+        existing:
+          type: integer
+          title: Existing
+      type: object
+      required:
+      - created
+      - updated
+      - existing
+      title: NativeShellPresetResult
+      description: Counts of added, rebound and already current rules.
     NotificationPreferencesResponse:
       properties:
         preferred_channel:
@@ -68175,6 +68323,66 @@ components:
       title: SharedResourceRead
       description: The complete public recipient surface; secret fields cannot be
         serialized.
+    ShellExample:
+      properties:
+        command:
+          type: string
+          title: Command
+        matches:
+          type: boolean
+          title: Matches
+      type: object
+      required:
+      - command
+      - matches
+      title: ShellExample
+      description: Expected result of applying one starter rule to a shell command.
+    ShellStarterRule:
+      properties:
+        id:
+          type: string
+          title: Id
+        label:
+          type: string
+          title: Label
+        tool:
+          type: string
+          title: Tool
+        action:
+          type: string
+          enum:
+          - allow
+          - deny
+          - require_approval
+          title: Action
+        hint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Hint
+        condition:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Condition
+        default:
+          type: boolean
+          title: Default
+          default: false
+        checked_against:
+          items:
+            $ref: '#/components/schemas/ShellExample'
+          type: array
+          title: Checked Against
+      type: object
+      required:
+      - id
+      - label
+      - tool
+      - action
+      - checked_against
+      title: ShellStarterRule
+      description: A shell starter rule with examples shown during installation.
     SigningKeyListRead:
       properties:
         active_key_id:

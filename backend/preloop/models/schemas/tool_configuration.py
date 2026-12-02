@@ -121,6 +121,9 @@ class ApprovalWorkflowBase(BaseModel):
     approval_config: Optional[Dict[str, Any]] = Field(
         None, description="Generic configuration for approval mechanism"
     )
+    timeout_decision: Literal["decline", "approve"] = Field(
+        "decline", description="Decision when the approval window closes unanswered"
+    )
     timeout_seconds: Optional[int] = Field(
         300, description="How long to wait for approval (default: 5 minutes)"
     )
