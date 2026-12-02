@@ -342,59 +342,74 @@ seconds for approval and 30 seconds for the hook to finish.
 
 ## Deliver through Claude organization managed settings
 
-A Claude Team or Enterprise organization can route every seat through
-Preloop without onboarding each device. Preloop connects the organization,
-and the Claude admin pastes one JSON block into claude.ai.
+A Claude Team or Enterprise organization can deliver the Preloop MCP server
+to every member through server-managed settings. Model routing is optional
+and uses each seat's Claude subscription.
 
-1. In the Preloop console, open **Settings > Claude organization**. Enter
-   the Claude organization ID and, optionally, the email domains to accept.
-   You must be an account admin.
-2. Copy the JSON the page shows. It looks like this:
+1. In Preloop, open **Settings > Claude organization** as an account admin.
+   Enter the Claude organization ID and any email domains to accept for
+   model routing.
+2. Choose **Tool governance only** for Preloop MCP tool rules, approvals,
+   and audit. Choose **Tool governance and model routing** to send model
+   requests through Preloop as well. Both options include this MCP entry.
 
    ```json
    {
-     "env": {
-       "ANTHROPIC_BASE_URL": "https://preloop.example.com/anthropic",
-       "ANTHROPIC_CUSTOM_HEADERS": "X-Preloop-Claude-Org: <connection id>.<signature>"
+     "managedMcpServers": {
+       "preloop": {
+         "type": "http",
+         "url": "https://preloop.example.com/mcp/v1"
+       }
      }
    }
    ```
 
 3. In claude.ai, open **Organization settings > Claude Code > Managed
-   settings** and paste it, merging it into any settings already there.
+   settings** and merge the selected block into your existing settings.
+   If your organization maintains an `allowedMcpServers` list, add
+   `{"serverName": "preloop"}` to it.
+4. Members restart Claude Code and sign in to Preloop once from `/mcp`.
+   They sign in with their own Preloop account.
 
-How it works:
+Claude Code v2.1.259 or later supports `managedMcpServers`. With a saved
+Team or Enterprise login, Claude Code v2.1.315 or later applies the delivered
+settings without a security prompt when the machine's
+`forceLoginOrgUUID` is unset or permits that organization. Use `/status`
+to check effective policy sources and `claude doctor` to check the remote
+fetch outcome. [Verify settings delivery](https://code.claude.com/docs/en/server-managed-settings#verify-settings-delivery)
 
-- Every seat sends the `X-Preloop-Claude-Org` header from the pasted block.
-  Its value is signed by the Preloop server and names one connection. Only
-  admins of that Claude organization can put it in the org's managed
-  settings, so it is what ties seats to your Preloop account. Requests
-  without a valid header never trigger a lookup. Treat the value like a
-  routing credential; disconnecting and reconnecting retires it.
-- Claude Code sends each seat's own subscription OAuth token to the gateway.
-  The gateway asks Anthropic which account and organization the token
-  belongs to (cached for five minutes, keyed by a digest of the token). It
-  then forwards the request to Anthropic with that same token. Usage stays
-  on the seat's subscription and is attributed to the seat's email, linked
-  to the Preloop member with that email.
-- A base URL set in org managed settings does not stop Claude Code from
-  fetching the organization's managed settings, so the organization's policy
-  keeps applying. A base URL set in user settings does stop the fetch. Do
-  not also onboard these devices with `preloop agents onboard`.
-- A seat whose Claude organization differs from the connected one gets a
-  401 saying so. A seat
-  token is only ever sent to `api.anthropic.com`, and only Anthropic models
-  are served on this route.
-- Claude Code applies the org settings fully in interactive sessions after
-  the user accepts the managed-settings prompt. A device's first `claude -p`
-  run can still go to Anthropic directly.
+A custom `ANTHROPIC_BASE_URL` exported in the shell skips the organization
+settings fetch. Claude Code waits for confirmation from Anthropic before
+using a cached managed MCP server or cached routing environment variables.
+[Claude Code server-managed settings](https://code.claude.com/docs/en/server-managed-settings)
 
-What it does not cover yet: approval hooks and the Preloop MCP server run on
-the device and authenticate with a Preloop credential there. The page offers
-the hooks as an optional block. Add it only when every seat's device holds a
-Preloop hook credential, because the hook denies tool calls without one. Do
-not add `allowedMcpServers` just for Preloop: it is an allowlist and blocks
-every server it does not name.
+Governance for Claude Code's built-in tools and extension inventory require
+the Preloop CLI. Add the separate **Optional: approval hooks** block only
+after each device has a Preloop hook credential. The hooks deny tool calls
+when that credential is missing.
+
+### Seat model routing
+
+The routing block adds `ANTHROPIC_BASE_URL` and an
+`X-Preloop-Claude-Org` header via `ANTHROPIC_CUSTOM_HEADERS`. The signed
+header identifies the connection, and Anthropic's OAuth profile confirms
+that the request's bearer belongs to the connected organization. Treat the
+signed value like a routing credential. Disconnecting and reconnecting
+retires the old value. Remove the delivered routing settings in claude.ai
+when disconnecting an organization.
+
+Preloop forwards native Claude model requests only to Anthropic using the
+verified seat's own token. The connection's and seat's applicable model
+allowlists and budgets still apply. The gateway meters usage and attributes it
+to the seat's email, linking it to a Preloop member with that email when
+available. Subscription usage records tokens and any available API-equivalent
+cost. Use a price override if you want to charge that usage against a Preloop
+dollar budget.
+
+Routing refusals with a known connection appear under **Audit > Gateway
+requests**. Reload **Settings > Claude organization** to see how many routing
+failures are in the retained audit history, the latest error, and when it
+occurred.
 
 ---
 

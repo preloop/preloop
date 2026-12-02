@@ -8,6 +8,7 @@ import '../../../components/view-header';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
+import { formatLocalDateTime } from '../../../utils/date';
 import {
   ClaudeOrgApiError,
   claudeOrgApi,
@@ -295,7 +296,47 @@ export class ClaudeOrganizationView extends LitElement {
           >
         </div>
       </div>
+      ${
+        connection.failure_count
+          ? html`<div class="routing-failure">
+              <strong
+                >${connection.failure_count} routing
+                ${connection.failure_count === 1 ? 'failure' : 'failures'}</strong
+              >
+              ${
+                connection.last_error_at
+                  ? html`<time class="meta" datetime=${connection.last_error_at}
+                      >${formatLocalDateTime(connection.last_error_at)}</time
+                    >`
+                  : nothing
+              }
+              <p class="meta">Last error</p>
+              <p>${connection.last_error || 'Routing request failed.'}</p>
+            </div>`
+          : html`<p class="meta routing-failure">
+              No routing failures recorded.
+            </p>`
+      }
     </li>`;
+  }
+
+  private renderSettingsBlock(
+    label: string,
+    block: string,
+    settings: Record<string, unknown>
+  ) {
+    const text = JSON.stringify(settings, null, 2);
+    return html`<div class="code-head">
+        <h3>${label}</h3>
+        <sl-button
+          size="small"
+          data-action=${`copy-${block}`}
+          aria-label=${`Copy ${label}`}
+          @click=${() => this.copy(text, label)}
+          >Copy</sl-button
+        >
+      </div>
+      <pre data-block=${block}><code>${text}</code></pre>`;
   }
 
   private renderSettings() {
@@ -304,23 +345,23 @@ export class ClaudeOrganizationView extends LitElement {
       return html`<p role="alert">${this.settingsError}</p>`;
     if (!this.settings)
       return html`<p role="status">Loading managed settings…</p>`;
-    const managed = JSON.stringify(this.settings.managed_settings, null, 2);
     const hooks = JSON.stringify(this.settings.hooks_block, null, 2);
     return html`<section aria-label="Managed settings" class="settings">
       <h2>Paste into claude.ai managed settings</h2>
       <p class="meta">
         In claude.ai, open Organization settings, then Claude Code, then Managed
-        settings. Paste this JSON there.
+        settings. Choose one block and merge it into your existing settings.
       </p>
-      <div class="code-head">
-        <sl-button
-          size="small"
-          data-action="copy-managed"
-          @click=${() => this.copy(managed, 'Managed settings')}
-          >Copy</sl-button
-        >
-      </div>
-      <pre data-block="managed"><code>${managed}</code></pre>
+      ${this.renderSettingsBlock(
+        'Tool governance only',
+        'tool-governance',
+        this.settings.tool_governance_settings
+      )}
+      ${this.renderSettingsBlock(
+        'Tool governance and model routing',
+        'managed',
+        this.settings.managed_settings
+      )}
       ${
         this.settings.notes.length
           ? html`<ul class="notes">
@@ -328,6 +369,23 @@ export class ClaudeOrganizationView extends LitElement {
             </ul>`
           : nothing
       }
+      <p class="meta">
+        Members restart Claude Code and sign in to Preloop once from
+        <code>/mcp</code>.
+      </p>
+      <p class="meta">
+        Governance for Claude Code’s built-in tools and extension inventory
+        require the Preloop CLI.
+      </p>
+      <p class="meta">
+        Check effective policy sources in <code>/status</code> and the fetch
+        outcome in <code>claude doctor</code>. Exporting a custom
+        <code>ANTHROPIC_BASE_URL</code> in the shell skips the organization
+        settings fetch.
+        <a href="https://code.claude.com/docs/en/server-managed-settings"
+          >Claude Code documentation</a
+        >
+      </p>
       <sl-details summary="Optional: approval hooks">
         <p class="warning">
           Hooks need a Preloop credential on each device. Without one, they deny
@@ -350,10 +408,9 @@ export class ClaudeOrganizationView extends LitElement {
     return html`<view-header headerText="Claude organization"></view-header>
       <main>
         <p>
-          Deliver Preloop to every seat in your Claude Team or Enterprise
-          organization. Claude Code routes each seat through Preloop. Each seat
-          keeps using its own Claude subscription. Your organization policy
-          keeps applying. No setup is needed on each device for routing.
+          Deliver the Preloop MCP server to every seat in your Claude Team or
+          Enterprise organization. With model routing enabled, each seat
+          continues to use its own Claude subscription.
         </p>
         ${
           this.loading
@@ -445,6 +502,23 @@ export class ClaudeOrganizationView extends LitElement {
       .code-head {
         justify-content: flex-end;
         margin-bottom: var(--sl-spacing-x-small);
+      }
+      .code-head h3 {
+        margin: 0 auto 0 0;
+        font-size: var(--sl-font-size-medium);
+      }
+      .settings > .code-head {
+        margin-top: var(--sl-spacing-medium);
+      }
+      .routing-failure {
+        margin-top: var(--sl-spacing-small);
+        overflow-wrap: anywhere;
+      }
+      .routing-failure time {
+        margin-inline-start: var(--sl-spacing-small);
+      }
+      .routing-failure p {
+        margin: var(--sl-spacing-2x-small) 0 0;
       }
       pre {
         overflow: auto;

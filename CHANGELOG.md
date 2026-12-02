@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude organization seats can route native Claude models through Preloop on
+  their own subscription, even if the account's model inventory has only
+  agent-bound Claude subscriptions. Routing refusals appear in the audit
+  timeline and on the organization settings page.
+- Claude organization managed settings can deliver the Preloop MCP server with
+  per-member OAuth, with or without model routing.
+
 ## [1.1.0-rc.7] - 2026-12-02
 
 ### Security

@@ -136,12 +136,19 @@ def test_cache_is_bounded():
     assert len(cache._entries) == 2
 
 
-def test_managed_settings_block_is_routing_only():
+def test_managed_settings_blocks_use_oauth_mcp() -> None:
+    tool_settings = {
+        "managedMcpServers": {
+            "preloop": {"type": "http", "url": "https://preloop.example.com/mcp/v1"}
+        }
+    }
+    assert build_org_managed_settings("https://preloop.example.com/") == tool_settings
     assert build_org_managed_settings("https://preloop.example.com/", "c.sig") == {
+        **tool_settings,
         "env": {
             "ANTHROPIC_BASE_URL": "https://preloop.example.com/anthropic",
             "ANTHROPIC_CUSTOM_HEADERS": "X-Preloop-Claude-Org: c.sig",
-        }
+        },
     }
 
 

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import logging
 import uuid
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, false, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
@@ -56,7 +56,7 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
         db: Session,
         *,
         account_id: uuid.UUID,
-        ai_model_id: uuid.UUID,
+        ai_model_id: uuid.UUID | None,
         model_alias: str | None,
         api_key_id: uuid.UUID | None = None,
         gateway_subject_id: uuid.UUID | None = None,
@@ -67,6 +67,9 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
         policies are returned so the caller resolves those subjects only when
         needed, then filters by the resolved ID before checking any spend.
         """
+        matching_model_id = (
+            self.model.subject_id == ai_model_id if ai_model_id is not None else false()
+        )
         subjects = [
             and_(
                 self.model.subject_type.in_(tuple(ACCOUNT_LEVEL_SUBJECT_TYPES)),
@@ -76,7 +79,7 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
             and_(
                 self.model.subject_type == "ai_model",
                 or_(
-                    self.model.subject_id == ai_model_id,
+                    matching_model_id,
                     self.model.subject_id.is_(None),
                 ),
             ),
@@ -106,7 +109,7 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
                         self.model.model_alias == "",
                         and_(
                             self.model.subject_type == "ai_model",
-                            self.model.subject_id == ai_model_id,
+                            matching_model_id,
                         ),
                     ),
                 )

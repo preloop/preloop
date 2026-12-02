@@ -66,18 +66,23 @@ class ClaudeOrgConnectionRead(BaseModel):
     enabled: bool
     created_at: datetime
     updated_at: datetime
+    failure_count: int = 0
+    last_error: str | None = None
+    last_error_at: datetime | None = None
 
 
 class ClaudeOrgManagedSettings(BaseModel):
     """What the Claude admin pastes into claude.ai managed settings.
 
     Attributes:
-        managed_settings: Paste as-is (merge into any existing settings).
+        tool_governance_settings: Managed MCP delivery for tool governance.
+        managed_settings: Managed MCP delivery and model routing together.
         hooks_block: Optional; Preloop approval and session hooks. Only for
             devices that already hold a Preloop hook credential.
         notes: Plain-language caveats shown next to the JSON.
     """
 
+    tool_governance_settings: dict[str, Any]
     managed_settings: dict[str, Any]
     hooks_block: dict[str, Any]
     notes: list[str]

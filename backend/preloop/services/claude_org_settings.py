@@ -19,48 +19,37 @@ APPROVAL_STATUS_MESSAGE = "Waiting for Preloop approval"
 CONNECTION_HEADER_NAME = "X-Preloop-Claude-Org"
 
 NOTES = [
-    "Paste managed_settings into claude.ai > Organization settings > Claude Code "
-    "> Managed settings. If settings are already there, merge the env keys into "
-    "them.",
-    "The X-Preloop-Claude-Org header value identifies this connection. Treat it "
-    "like a credential for routing: anyone who can put it in their Claude "
-    "settings and who has a seat in this organization is attributed to it. "
+    "Treat the signed routing header value like a credential. "
     "Disconnecting and reconnecting retires the old value.",
-    "Seats keep their own Claude subscription: Preloop forwards each seat's "
-    "token to Anthropic and attributes the request to the seat's email.",
-    "Claude Code applies org settings fully in interactive sessions after the "
-    "user accepts the managed-settings prompt. The first `claude -p` run on a "
-    "device can still go to Anthropic directly.",
-    "Do not also onboard these devices with a user-level ANTHROPIC_BASE_URL: "
-    "Claude Code stops fetching org managed settings when the user sets one.",
-    "Do not add allowedMcpServers just for Preloop: it is an allowlist and "
-    "blocks every server not listed. If your settings already have one, add "
-    '{"serverName": "preloop"} to it.',
-    "hooks_block is optional. Every hook command needs a Preloop credential on "
-    "the device and denies tool calls without one, so add it only once every "
-    "seat's device holds that credential.",
+    "If you already maintain an allowedMcpServers list, add "
+    '{"serverName": "preloop"} to that list.',
 ]
 
 
-def build_org_managed_settings(base_url: str, connection_header: str) -> dict[str, Any]:
-    """Return the routing block for Claude org managed settings.
+def build_org_managed_settings(
+    base_url: str, connection_header: str | None = None
+) -> dict[str, Any]:
+    """Build managed MCP settings, optionally with seat routing.
 
     Args:
         base_url: The Preloop server's public base URL.
-        connection_header: Signed value naming this connection; every seat
-            sends it so the gateway knows which connection the seat uses.
+        connection_header: Signed value naming the connection for model routing.
 
     Returns:
         The settings object to paste.
     """
-    return {
-        "env": {
-            "ANTHROPIC_BASE_URL": f"{base_url.rstrip('/')}/anthropic",
+    base_url = base_url.rstrip("/")
+    settings: dict[str, Any] = {
+        "managedMcpServers": {"preloop": {"type": "http", "url": f"{base_url}/mcp/v1"}}
+    }
+    if connection_header is not None:
+        settings["env"] = {
+            "ANTHROPIC_BASE_URL": f"{base_url}/anthropic",
             "ANTHROPIC_CUSTOM_HEADERS": (
                 f"{CONNECTION_HEADER_NAME}: {connection_header}"
             ),
         }
-    }
+    return settings
 
 
 def build_org_hooks_block(executable: str = DEFAULT_HOOK_EXECUTABLE) -> dict[str, Any]:

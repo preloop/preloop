@@ -458,6 +458,7 @@ class ModelGatewayBudgetEnforcer:
                 and policy.model_alias != model_alias
                 and not (
                     policy.subject_type == "ai_model"
+                    and ai_model.id is not None
                     and policy.subject_id == ai_model.id
                 )
             ):

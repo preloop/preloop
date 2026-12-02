@@ -10,9 +10,13 @@ export interface ClaudeOrgConnection {
   enabled: boolean;
   created_at: string;
   updated_at: string;
+  failure_count: number;
+  last_error: string | null;
+  last_error_at: string | null;
 }
 
 export interface ClaudeOrgManagedSettings {
+  tool_governance_settings: Record<string, unknown>;
   managed_settings: Record<string, unknown>;
   hooks_block: Record<string, unknown>;
   notes: string[];
