@@ -38,6 +38,7 @@ from preloop.services.chat_providers import (
     verify_ingress,
     verify_slack_signature,
 )
+from preloop.services.chat_setup import SLACK_LIFECYCLE_EVENTS
 from preloop.utils.encryption import encrypt_value, decrypt_value
 from preloop.utils.permissions import require_permission, ensure_permission_in_oss
 
@@ -530,6 +531,43 @@ async def _read_ingress_body(request: Request) -> bytes:
     return bytes(raw)
 
 
+def _retire_uninstalled_slack(
+    db: Session, team: str, body: dict[str, Any], event: dict[str, Any]
+) -> None:
+    """Release a workspace after Slack reports the managed app's removal.
+
+    ``app_uninstalled`` retires every managed connection for the workspace;
+    ``tokens_revoked`` only those whose bot user lost its token. A connection
+    installed after the notice was raised is never retired by it, because
+    Slack retries an undelivered event for up to an hour.
+
+    Args:
+        db: Database session.
+        team: Verified Slack workspace ID.
+        body: Verified event envelope.
+        event: The lifecycle event.
+    """
+    event_time = body.get("event_time")
+    if not team or not isinstance(event_time, int | float):
+        return
+    bots: set[str] | None = None
+    if event.get("type") == "tokens_revoked":
+        tokens = event.get("tokens")
+        listed = tokens.get("bot") if isinstance(tokens, dict) else None
+        bots = {bot for bot in listed or [] if isinstance(bot, str)}
+        if not bots:
+            return
+    stale = []
+    for row in crud_chat.managed_slack_connections(db, team):
+        config = provider_config(row)
+        # Slack reports whole seconds; a same-second tie retires (fails closed).
+        if int(config.slack_installed_at) > event_time:
+            continue
+        if bots is None or config.bot_user_id in bots:
+            stale.append(row.id)
+    crud_chat.retire_slack_connections(db, team, stale)
+
+
 @router.post("/slack/events", response_model=dict[str, Any])
 def slack_app_ingress(
     request: Request, db: Session = Depends(get_db_session)
@@ -556,6 +594,10 @@ def slack_app_ingress(
             ).acknowledgement
     except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
         raise HTTPException(401, "Invalid Slack request") from exc
+    event = body.get("event") if body.get("type") == "event_callback" else None
+    if isinstance(event, dict) and event.get("type") in SLACK_LIFECYCLE_EVENTS:
+        _retire_uninstalled_slack(db, team, body, event)
+        return {"ok": True}
     matches = crud_chat.connections.get_multi(
         db,
         provider="slack",

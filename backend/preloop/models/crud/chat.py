@@ -374,6 +374,67 @@ class CRUDChat:
                 "Disable the existing Slack connection before connecting another workspace"
             )
 
+    def managed_slack_connections(
+        self, db: Session, workspace_id: str
+    ) -> list[models.ChatConnection]:
+        """Enabled managed-app connections that claim one Slack workspace."""
+        return (
+            db.query(models.ChatConnection)
+            .filter_by(
+                provider="slack",
+                workspace_id=workspace_id,
+                enabled=True,
+                slack_oauth_install=True,
+            )
+            .all()
+        )
+
+    def retire_slack_connections(
+        self, db: Session, workspace_id: str, connection_ids: list[uuid.UUID]
+    ) -> int:
+        """Disable managed Slack connections whose installation no longer exists.
+
+        Takes the same workspace lock as ``reserve_slack_connection`` so a
+        retirement and a new owner's Finish cannot interleave.
+
+        Args:
+            db: Database session.
+            workspace_id: Slack workspace the connections claim.
+            connection_ids: Connections to retire, already checked by the caller.
+
+        Returns:
+            The number of connections disabled.
+        """
+        if not connection_ids:
+            return 0
+        db.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended("slack:" + workspace_id, 0)
+                )
+            )
+        )
+        rows = (
+            db.query(models.ChatConnection)
+            .filter(models.ChatConnection.id.in_(connection_ids))
+            .filter_by(
+                workspace_id=workspace_id, enabled=True, slack_oauth_install=True
+            )
+            .with_for_update()
+            .all()
+        )
+        for row in rows:
+            row.enabled = False
+        if rows:
+            db.query(models.ChatConversationBinding).filter(
+                models.ChatConversationBinding.connection_id.in_(
+                    [row.id for row in rows]
+                ),
+                models.ChatConversationBinding.closed.is_(False),
+            ).update({"closed": True}, synchronize_session=False)
+        db.commit()
+        return len(rows)
+
     def complete_setup(
         self,
         db: Session,
