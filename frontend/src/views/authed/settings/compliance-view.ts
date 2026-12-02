@@ -797,7 +797,12 @@ export class ComplianceView extends LitElement {
   static readonly EXPORT_PAGE_LIMIT = 50;
 
   private async exportItems(): Promise<void> {
+    if (this.exportBlocked()) return;
     this.busy = 'export';
+    let failedPage = false;
+    const cursors = () =>
+      JSON.stringify(Object.values(this.slices).map((s) => s.next_cursor));
+    const stalled = (before: string) => cursors() === before;
     try {
       for (
         let i = 0;
@@ -809,24 +814,29 @@ export class ComplianceView extends LitElement {
         );
         await this.loadMore();
         // loadMore reports its own error; stop rather than loop on it.
-        if (
-          JSON.stringify(
-            Object.values(this.slices).map((s) => s.next_cursor)
-          ) === before
-        )
+        if (stalled(before)) {
+          failedPage = true;
           break;
+        }
       }
     } finally {
       this.busy = '';
     }
     const items = this.items();
-    const partial = this.hasMore()
-      ? `${items.length} rows; more rows exist that were not read`
-      : undefined;
+    const partial = failedPage
+      ? `${items.length} rows; a page failed to load, so more rows exist`
+      : this.hasMore()
+        ? `${items.length} rows; more rows exist that were not read`
+        : undefined;
     downloadBlob(
       new Blob([itemsCsv(items, this.asOf, partial)], { type: 'text/csv' }),
       `compliance-${TAB_IDS[this.tab]}-${this.stamp()}.csv`
     );
+  }
+
+  /** An export after a failed load would be incomplete without saying so. */
+  private exportBlocked(): boolean {
+    return this.failed.includes('list') || this.failed.includes('agents');
   }
 
   private exportDecisions(): void {
@@ -1202,7 +1212,12 @@ export class ComplianceView extends LitElement {
         <sl-button
           size="small"
           data-testid="export-csv"
-          ?disabled=${all.length === 0 || !!this.busy}
+          ?disabled=${all.length === 0 || !!this.busy || this.exportBlocked()}
+          title=${
+            this.exportBlocked()
+              ? 'Part of this tab failed to load. Retry before exporting.'
+              : ''
+          }
           ?loading=${this.busy === 'export'}
           @click=${() => this.exportItems()}
           >Export CSV</sl-button

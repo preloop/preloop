@@ -680,4 +680,52 @@ describe('Compliance view', () => {
         .textContent!.replace(/\s+/g, ' ')
     ).to.contain('40 reporting among the first 50 of 500 devices');
   });
+
+  it('blocks the export after a failed load and marks a failed page as partial', async () => {
+    // protects=no silently incomplete export; fails_when=a CSV is written
+    // after a failed request without saying it is partial; no_claim=none.
+    const failedAgents = await render(
+      deps({
+        agents: async () => {
+          throw new Error('boom');
+        },
+      })
+    );
+    const button = failedAgents.shadowRoot!.querySelector(
+      '[data-testid="export-csv"]'
+    ) as HTMLButtonElement & { disabled: boolean };
+    expect(button.disabled).to.be.true;
+
+    const el = await render(
+      deps({
+        extensions: async (state: string, _f: unknown, cursor?: string) => {
+          if (state !== 'unknown') return { items: [], next_cursor: null };
+          if (cursor) throw new Error('boom');
+          return { items: [AGG('first', 'unknown', 2)], next_cursor: 'c2' };
+        },
+      })
+    );
+    const blobs: Blob[] = [];
+    const create = sinon
+      .stub(URL, 'createObjectURL')
+      .callsFake((blob: Blob | MediaSource) => {
+        blobs.push(blob as Blob);
+        return 'blob:test';
+      });
+    const click = sinon.stub(HTMLAnchorElement.prototype, 'click');
+    try {
+      (
+        el.shadowRoot!.querySelector(
+          '[data-testid="export-csv"]'
+        ) as HTMLElement
+      ).click();
+      await waitUntil(() => blobs.length > 0);
+    } finally {
+      create.restore();
+      click.restore();
+    }
+    expect(await blobs[0].text()).to.contain(
+      '# Partial: 2 rows; a page failed'
+    );
+  });
 });
