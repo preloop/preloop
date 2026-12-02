@@ -304,7 +304,9 @@ func agentPlanDetails(agent agentPlan, width int) []planDetailLine {
 			add("no " + capabilityLabel(item.ID) + ": " + item.Reason)
 		}
 	}
-	if agent.Reonboard {
+	if agent.Archived {
+		add("set up again: reactivates the archived enrollment")
+	} else if agent.Reonboard {
 		add("already onboarded: refreshes the configuration")
 	}
 	for _, line := range agent.PlanLines {

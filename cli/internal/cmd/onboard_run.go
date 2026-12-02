@@ -478,6 +478,10 @@ func (r *onboardRun) plan() onboardPlan {
 			continue
 		}
 		described := describeEnrollmentPlan(state)
+		if remote := findManagedAgentForDiscovered(r.managed, described.Agent); remote != nil {
+			described.Archived = managedAgentLifecycleRevivalAction(remote.LifecycleState) == "reenroll"
+			described.Reonboard = true
+		}
 
 		if described.Reonboard && candidate.ReonboardRecommended && len(candidate.DriftReasons) > 0 {
 			described.PlanLines = append(described.PlanLines, "outdated: "+strings.Join(candidate.DriftReasons, " "))

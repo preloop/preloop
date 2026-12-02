@@ -41,6 +41,7 @@ from preloop.models.db.session import get_session_factory
 from preloop.services import operator_notes
 from preloop.services.agent_current_session import current_agent_session_id
 from preloop.services.agent_permission_service import request_agent_permission
+from preloop.services.approval_outcome import ApprovalOutcome, read_approval_outcome
 from preloop.services.session_hook_events import (
     is_prompt_event,
     record_prompt,
@@ -778,6 +779,9 @@ class AgentPermissionCheckResponse(BaseModel):
             "expired. Hooks show it in the terminal."
         ),
     )
+    approval_outcome: ApprovalOutcome | None = Field(
+        None, exclude_if=lambda outcome: outcome is None
+    )
     timed_out: bool = Field(
         False,
         description=(
@@ -1230,52 +1234,44 @@ async def _agent_permission_check(
                 elapsed_ms=elapsed_ms,
             )
         )
-    decided_by = None
-    if request_id and not timed_out and not parked:
-        decided_by = await run_db_off_loop(
-            lambda: _approval_decided_by(identity, request_id)
+    outcome = None
+    if request_id and not parked:
+        outcome = await run_db_off_loop(
+            lambda: _native_approval_outcome(identity, request_id)
         )
+        # The response reports the decision this hook enforced.
+        if outcome and (
+            (outcome.status == "approved") != (decision == "allow")
+            or (outcome.status == "expired") != timed_out
+        ):
+            outcome = None
     return AgentPermissionCheckResponse(
         decision=decision,
         reason=reason,
         request_id=request_id,
         timed_out=timed_out,
         operator_note=operator_note,
-        decided_by=decided_by,
+        decided_by=outcome.decided_by if outcome else None,
+        approval_outcome=outcome,
         parked=parked,
     )
 
 
-def _approval_decided_by(
+def _native_approval_outcome(
     identity: PermissionIdentity, request_id: str
-) -> Optional[str]:
-    """Name who decided the approval, for the terminal; never raises."""
-    try:
-        from preloop.models.crud import crud_user
-        from preloop.models.crud.approval_request import crud_approval_request
+) -> ApprovalOutcome | None:
+    """Read the scoped approval for the hook without failing its verdict."""
+    from sqlalchemy.exc import SQLAlchemyError
+    from preloop.models.crud import crud_approval_request
 
+    try:
         with get_session_factory()() as db:
             row = crud_approval_request.get(
-                db, id=UUID(str(request_id)), account_id=identity.account_id
+                db, id=UUID(request_id), account_id=identity.account_id
             )
-            if row is None or row.status not in ("approved", "declined"):
-                return None
-            if row.decided_by_ai:
-                return "AI review"
-            if row.auto_approved_reason:
-                return "policy"
-            wanted = row.status
-            for vote in reversed(row.responses or []):
-                if vote.get("decision") != wanted:
-                    continue
-                try:
-                    user = crud_user.get(db, id=UUID(str(vote.get("user_id"))))
-                except ValueError:
-                    return None
-                return getattr(user, "username", None) if user else None
-            return None
-    except Exception:
-        logger.warning("Could not resolve the approval decider")
+            return read_approval_outcome(db, row) if row is not None else None
+    except (ValueError, SQLAlchemyError):
+        logger.warning("Could not read the native approval outcome")
         return None
 
 
@@ -1294,6 +1290,9 @@ class ApprovalExpireResponse(BaseModel):
     approver_comment: Optional[str] = None
     decided_by: Optional[str] = Field(
         None, description="Who decided, when a decision landed before the expiry"
+    )
+    approval_outcome: ApprovalOutcome | None = Field(
+        None, exclude_if=lambda outcome: outcome is None
     )
 
 
@@ -1356,16 +1355,15 @@ async def expire_approval_by_hook(
         comment = agent_visible_comment(updated) if updated is not None else None
     if updated is None:
         raise HTTPException(status_code=404, detail="Approval request not found")
-    decided_by = None
-    if updated.status in ("approved", "declined"):
-        decided_by = await run_db_off_loop(
-            lambda: _approval_decided_by(identity, str(updated.id))
-        )
+    outcome = await run_db_off_loop(
+        lambda: _native_approval_outcome(identity, str(updated.id))
+    )
     return ApprovalExpireResponse(
         approval_request_id=str(updated.id),
         status=updated.status,
         approver_comment=comment,
-        decided_by=decided_by,
+        decided_by=outcome.decided_by if outcome else None,
+        approval_outcome=outcome,
     )
 
 

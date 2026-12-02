@@ -1,0 +1,148 @@
+"""Approval decisions returned to the calling agent."""
+
+import logging
+from contextvars import ContextVar
+from datetime import datetime, timezone
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import crud_user
+from preloop.models.schemas.approval_request import utc_isoformat
+from preloop.services.external_approval import hide_agent_comment
+
+logger = logging.getLogger(__name__)
+
+# A list belongs to one MCP call, including any gates in its middleware chain.
+mcp_approval_outcomes: ContextVar[list["ApprovalOutcome"] | None] = ContextVar(
+    "mcp_approval_outcomes", default=None
+)
+
+
+class ApprovalOutcome(BaseModel):
+    """Terminal decision for a call that required approval."""
+
+    required: Literal[True] = True
+    request_id: str
+    status: Literal["approved", "declined", "expired", "cancelled"]
+    decided_by: str | None = None
+    resolved_at: str | None = None
+    waited_seconds: int | None = None
+    comment: str | None = None
+    reason: str | None = None
+
+
+def approval_user_label(
+    db: Session,
+    account_id: str,
+    user_id: UUID | str | None,
+    *,
+    prefer_email: bool = False,
+) -> str:
+    """Resolve an account-scoped voter to a display label."""
+    fallback = "unidentified" if prefer_email else "Unknown approver"
+    if user_id is None or user_id == "anonymous":
+        return "anonymous"
+    try:
+        # Keep a failed lookup from poisoning the enclosing decision transaction.
+        with db.begin_nested():
+            user = crud_user.get(db, id=UUID(str(user_id)), account_id=account_id)
+            if user:
+                if prefer_email:
+                    return user.email or user.username or fallback
+                return (
+                    user.full_name or user.username or user.email or "Unknown approver"
+                )
+    except (ValueError, SQLAlchemyError):
+        logger.debug("Could not look up the approval voter", exc_info=True)
+    return fallback
+
+
+def read_approval_outcome(
+    db: Session,
+    request: models.ApprovalRequest,
+    *,
+    workflow: Any = None,
+) -> ApprovalOutcome | None:
+    """Read a terminal decision, honoring the workflow's comment visibility."""
+    status = request.status
+    if status not in ("approved", "declined", "expired", "cancelled"):
+        return None
+    if (
+        isinstance(getattr(request, "auto_approved_reason", None), str)
+        and request.auto_approved_reason
+    ):
+        return None
+
+    decided_by = None
+    if status in ("approved", "declined"):
+        if getattr(request, "decided_by_ai", False) is True:
+            decided_by = "AI review"
+        else:
+            vote = next(
+                (
+                    vote
+                    for vote in reversed(getattr(request, "responses", None) or [])
+                    if isinstance(vote, dict) and vote.get("decision") == status
+                ),
+                None,
+            )
+            decided_by = (
+                approval_user_label(db, str(request.account_id), vote.get("user_id"))
+                if vote is not None
+                else "Unknown approver"
+            )
+
+    resolved_at = getattr(request, "resolved_at", None)
+    if status == "expired" and not isinstance(resolved_at, datetime):
+        resolved_at = getattr(request, "expires_at", None)
+    requested_at = getattr(request, "requested_at", None)
+    waited_seconds = (
+        max(
+            0,
+            int(
+                (
+                    (
+                        resolved_at
+                        if resolved_at.tzinfo
+                        else resolved_at.replace(tzinfo=timezone.utc)
+                    )
+                    - (
+                        requested_at
+                        if requested_at.tzinfo
+                        else requested_at.replace(tzinfo=timezone.utc)
+                    )
+                ).total_seconds()
+            ),
+        )
+        if isinstance(requested_at, datetime) and isinstance(resolved_at, datetime)
+        else None
+    )
+    context = getattr(request, "rule_context", None)
+    hide_comment = (
+        isinstance(context, dict) and context.get("source") == "upstream_scope_refusal"
+    )
+    comment = None
+    if (
+        status != "expired"
+        and not hide_comment
+        and not hide_agent_comment(request, workflow)
+    ):
+        value = getattr(request, "approver_comment", None)
+        if isinstance(value, str) and value:
+            comment = value
+    return ApprovalOutcome(
+        request_id=str(request.id),
+        status=status,
+        decided_by=decided_by,
+        resolved_at=utc_isoformat(resolved_at)
+        if isinstance(resolved_at, datetime)
+        else None,
+        waited_seconds=waited_seconds,
+        comment=comment,
+        reason=(comment or "Approval declined") if status == "declined" else None,
+    )

@@ -704,3 +704,45 @@ func TestReceiptExpiredSpoolSweepIsBoundedAndBatched(t *testing.T) {
 		t.Errorf("remaining files = %d; want 2", remaining)
 	}
 }
+
+func TestApprovalOutcomeReachesNativeHookContext(t *testing.T) {
+	claude := loadOperatorNoteFixture(t, "claude-code.json")
+	codex := loadOperatorNoteFixture(t, "codex-cli.json")
+	for _, fixture := range []operatorNoteFixture{claude, codex} {
+		for _, testCase := range fixture.Cases {
+			t.Run(fixture.Harness+"/"+testCase.Name, func(t *testing.T) {
+				testenv.SetHome(t, t.TempDir())
+				status := "declined"
+				if testCase.Response["decision"] == "allow" {
+					status = "approved"
+				}
+				resp := map[string]interface{}{}
+				for key, value := range testCase.Response {
+					resp[key] = value
+				}
+				resp["approval_outcome"] = map[string]interface{}{
+					"required": true, "status": status, "request_id": "approval-example",
+					"decided_by": "Example Approver", "resolved_at": "2026-12-02T10:01:00+00:00",
+					"waited_seconds": 42, "comment": "Reviewed", "reason": "Reviewed",
+				}
+				out := runOperatorNoteHook(t, fixture.Source, testCase.HookEvent, testCase.Event, resp)
+				if fixture.Source == permissionSourceCodexCLI && testCase.HookEvent == "PermissionRequest" && status == "approved" {
+					if strings.Contains(out, "Preloop approval outcome") {
+						t.Fatalf("PermissionRequest allow has no model context field: %s", out)
+					}
+					preToolUse := map[string]interface{}{}
+					for key, value := range testCase.Event {
+						preToolUse[key] = value
+					}
+					preToolUse["hook_event_name"] = "PreToolUse"
+					out = runOperatorNoteHook(t, fixture.Source, "PreToolUse", preToolUse, map[string]interface{}{
+						"decision": "allow", "reason": "",
+					})
+				}
+				if !strings.Contains(out, "Preloop approval outcome") || !strings.Contains(out, `"waited_seconds\":42`) {
+					t.Fatalf("missing approval data: %s", out)
+				}
+			})
+		}
+	}
+}

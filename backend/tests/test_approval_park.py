@@ -192,11 +192,23 @@ class TestAnswerProjection:
         return SimpleNamespace(**base)
 
     def test_answer_carries_question_answer_and_who(self):
-        answer = approval_park.answer_from_request(self._request())
+        from preloop.services.approval_outcome import ApprovalOutcome
+
+        request = self._request()
+        outcome = ApprovalOutcome(
+            request_id=str(request.id),
+            status="approved",
+            decided_by="Example Approver",
+            resolved_at="2026-09-08T00:50:08+00:00",
+            waited_seconds=40,
+        )
+        answer = approval_park.answer_from_request(request, outcome=outcome)
+        assert answer["approval_outcome"] == outcome.model_dump()
+        assert "Approval wait: 40 seconds" in approval_park.answers_prompt_block(answer)
         assert answer["status"] == "approved"
         assert answer["question"] == "Waive CVE-2026-1234?"
         assert answer["answer"].startswith("Reachability checked")
-        assert answer["answered_by"] == "u-1"
+        assert answer["answered_by"] == "Example Approver"
         assert answer["answered_at"].startswith("2026-09-08T00:50:08")
 
     def test_structured_answer_fields_are_used_when_present(self):

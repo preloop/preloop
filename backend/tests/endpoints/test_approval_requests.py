@@ -1281,14 +1281,16 @@ class TestGetApprovalRequestHistory:
         actor_id = uuid.uuid4()
         events = [
             self._mock_event("approval_requested", "Approval requested"),
-            self._mock_event("vote_received", "Approved by actor", actor_id=actor_id),
+            self._mock_event(
+                "vote_received",
+                f"Approved by {actor_id} (1/1) via slack",
+                actor_id=actor_id,
+            ),
         ]
         actor = MagicMock()
         actor.id = actor_id
         actor.email = "approver@example.com"
-        mock_db_session.query.return_value.filter.return_value.all.return_value = [
-            actor
-        ]
+        mock_db_session.query.return_value.filter.return_value.filter.return_value.first.return_value = actor
 
         with (
             patch(
@@ -1311,6 +1313,7 @@ class TestGetApprovalRequestHistory:
         assert result[0].event_type == "approval_requested"
         assert result[0].actor_email is None
         assert result[1].actor_email == "approver@example.com"
+        assert result[1].detail == "Approved by approver@example.com (1/1) via slack"
         mock_event_crud.get_by_request.assert_called_once_with(
             mock_db_session, approval_request_id=mock_approval_request.id
         )
@@ -1335,12 +1338,15 @@ class TestGetApprovalRequestHistory:
         self, mock_user, mock_approval_request, mock_db_session
     ):
         """An actor that no longer resolves still renders the event."""
+        actor_id = uuid.uuid4()
         events = [
             self._mock_event(
-                "vote_received", "Approved by former user", actor_id=uuid.uuid4()
+                "vote_received",
+                f"Declined by {actor_id} (1 decline(s))",
+                actor_id=actor_id,
             )
         ]
-        mock_db_session.query.return_value.filter.return_value.all.return_value = []
+        mock_db_session.query.return_value.filter.return_value.filter.return_value.first.return_value = None
 
         with (
             patch(
@@ -1361,6 +1367,7 @@ class TestGetApprovalRequestHistory:
 
         assert len(result) == 1
         assert result[0].actor_email is None
+        assert result[0].detail == "Declined by unidentified (1 decline(s))"
 
 
 class TestViewedEventRecording:

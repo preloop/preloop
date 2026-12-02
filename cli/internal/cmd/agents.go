@@ -1805,7 +1805,7 @@ func runAgentsStatus(cmd *cobra.Command, args []string) error {
 	if len(detail.Agent.ManagedMCPServers) > 0 {
 		fmt.Printf("Managed MCP servers: %s\n", strings.Join(detail.Agent.ManagedMCPServers, ", "))
 	}
-	fmt.Printf("Durable credentials: %d\n", len(detail.Credentials))
+	printDurableCredentialStatus(os.Stdout, detail.Credentials)
 	if len(detail.Enrollments) > 0 {
 		latest := detail.Enrollments[0]
 		fmt.Printf("Latest enrollment: %s (%s)\n", latest.EnrollmentType, latest.Status)
@@ -1832,6 +1832,16 @@ func runAgentsStatus(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Model summary: %s\n", summary)
 	}
 	return nil
+}
+
+func printDurableCredentialStatus(out io.Writer, credentials []managedAgentCredentialSummary) {
+	active := 0
+	for _, credential := range credentials {
+		if credential.Status == "active" {
+			active++
+		}
+	}
+	fmt.Fprintf(out, "Active durable credentials: %d\n", active)
 }
 
 func runAgentsList(cmd *cobra.Command, args []string) error {

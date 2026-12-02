@@ -22,7 +22,9 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		if r.sel.withoutModel[onboardAgentID(agent.Agent)] {
 			fmt.Fprint(r.output, " (without model spend)")
 		}
-		if agent.Reonboard {
+		if agent.Archived {
+			fmt.Fprint(r.output, " (set up again)")
+		} else if agent.Reonboard {
 			fmt.Fprint(r.output, " (already onboarded)")
 		}
 		if agent.state != nil && !agent.state.opts.NoAgentControl && supportsAgentControlChannel(agent.Agent) {

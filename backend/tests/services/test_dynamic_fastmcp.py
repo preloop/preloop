@@ -1,7 +1,8 @@
 """Tests for DynamicFastMCP."""
 
 import inspect
-from typing import AsyncIterator
+import json
+from typing import Any, AsyncIterator
 import pytest
 from preloop.services.mcp_client_pool import MCPAuthenticationError
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -3609,6 +3610,79 @@ class TestPlaywrightBrowserStepDerivation:
             "index_browser_step": index_browser_step,
             "row": row,
         }
+
+    @pytest.mark.parametrize("status", ["approved", "declined", "expired", None])
+    async def test_proxied_result_carries_the_approval_separately(
+        self,
+        dynamic_mcp: DynamicFastMCP,
+        user_context: UserContext,
+        monkeypatch: pytest.MonkeyPatch,
+        status: str | None,
+    ) -> None:
+        """Exercise the normal tools/call wrapper and serialize its wire result."""
+        from preloop.services.approval_outcome import (
+            ApprovalOutcome,
+            mcp_approval_outcomes,
+        )
+
+        from preloop.services.mcp_client_pool import UpstreamToolContent
+
+        upstream = UpstreamToolContent(
+            [types.TextContent(type="text", text="Sample result")],
+            structured_content={"approval_outcomes": "upstream-owned", "ok": True},
+        )
+        mocks = self._proxy(
+            dynamic_mcp,
+            user_context,
+            monkeypatch,
+            tool_name="sample_tool",
+            upstream_result=upstream,
+        )
+        approved = status in (None, "approved")
+
+        async def gate(**kwargs: Any) -> tuple[bool, str]:
+            if status is not None:
+                outcomes = mcp_approval_outcomes.get()
+                assert outcomes is not None
+                outcomes.append(
+                    ApprovalOutcome(
+                        request_id=str(uuid4()),
+                        status=status,
+                        decided_by="Example Approver" if status != "expired" else None,
+                        waited_seconds=42,
+                    )
+                )
+            return approved, "" if approved else f"Approval {status}"
+
+        monkeypatch.setattr("preloop.services.approval_helper.require_approval", gate)
+        result = await dynamic_mcp.call_tool("sample_tool", {})
+        wire = result.to_mcp_result()
+        if approved:
+            mocks["client"].call_tool.assert_awaited_once()
+            assert result.content[0].text == "Sample result"
+        else:
+            mocks["client"].call_tool.assert_not_awaited()
+            assert result.is_error
+
+        if status is None:
+            assert len(result.content) == 1
+            assert result.structured_content == upstream.structured_content
+            assert result.meta is None
+        else:
+            block = result.content[-1].text
+            label, _, payload = block.partition("\n")
+            assert label == "Preloop approval outcome:"
+            decision = json.loads(payload)
+            assert decision["status"] == status
+            assert decision["required"] is True
+            assert wire.meta["preloop.dev/approval-outcomes"] == [decision]
+            if approved:
+                assert wire.structured_content == {
+                    "tool_result": upstream.structured_content,
+                    "approval_outcomes": [decision],
+                }
+
+        assert mcp_approval_outcomes.get() is None
 
     async def test_browser_navigate_records_a_tool_call_and_a_browser_step(
         self, dynamic_mcp, user_context, monkeypatch

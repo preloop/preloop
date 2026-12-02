@@ -18,7 +18,9 @@ from preloop.models.schemas.external_approval import ExternalApprovalResult
 
 # `Notification via {channel} to {recipients} ({status})` as stored for the
 # authenticated console timeline. Recipients may be emails or usernames.
-_NOTIFICATION_DETAIL = re.compile(r"^(Notification via \S+)(?: to (.+))? \(([^)]+)\)$")
+_NOTIFICATION_DETAIL = re.compile(
+    r"^(Notification via (?:Slack channel|Slack DM|\S+))(?: to (.+))? \(([^)]+)\)$"
+)
 _VOTE_DETAIL = re.compile(r"^(Approved|Declined) by (\S+)(.*)$")
 _EMAIL_RE = re.compile(r"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}", re.IGNORECASE)
 _UUID_RE = re.compile(
