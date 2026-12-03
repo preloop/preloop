@@ -335,6 +335,13 @@ class ExtensionPinSummary(BaseModel):
     pinned_at: datetime
 
 
+ContentScope = Literal["exact", "any"]
+#: How an approved decision treats content. ``pinned``: only reviewed hashes
+#: run; ``any_version``: chosen explicitly for a trusted source;
+#: ``legacy_any_version``: a name approval from before Approve pinned content.
+ApprovalMode = Literal["pinned", "any_version", "legacy_any_version"]
+
+
 class ExtensionApprovalFields(BaseModel):
     """Decision fields stored on the approval row."""
 
@@ -363,7 +370,10 @@ class ExtensionIdentity(BaseModel):
 
 
 class BulkExtensionApproval(BaseModel):
-    """A bounded state-only decision over explicit identities."""
+    """A bounded decision over explicit identities.
+
+    Approving pins each item's current content, as a single Approve does.
+    """
 
     model_config = ConfigDict(extra="forbid")
     extensions: list[ExtensionIdentity] = Field(min_length=1, max_length=500)
@@ -373,17 +383,30 @@ class BulkExtensionApproval(BaseModel):
 class ExtensionApprovalUpdate(ExtensionApprovalFields):
     """Replace a decision; null version constraint means any version.
 
-    ``pin`` approves this exact content: the approval and the pin are written
-    in one transaction, and the pin requires ``approval_state="approved"``.
+    Approving pins content by default (``content_scope="exact"``): with
+    ``pin`` only that hash, otherwise every hash the server holds for the
+    extension at decision time. Pins outside that set are replaced unless
+    ``keep_existing_pins`` is set. ``content_scope="any"`` records a name
+    approval that accepts any content; it needs a reason in ``note`` and
+    clears the pins. Both are written in one transaction.
     """
 
     pin: ExtensionPinCreate | None = None
+    content_scope: ContentScope | None = None
+    keep_existing_pins: bool = False
 
     @model_validator(mode="after")
     def pin_requires_approval(self) -> "ExtensionApprovalUpdate":
-        """Only an approved decision can be pinned to content."""
+        """Only an approved decision can be pinned or opened to any version."""
         if self.pin is not None and self.approval_state != "approved":
             raise ValueError("A pin requires approval_state 'approved'")
+        if self.content_scope == "any":
+            if self.approval_state != "approved":
+                raise ValueError("Any version requires approval_state 'approved'")
+            if self.pin is not None:
+                raise ValueError("Any version cannot also pin a content hash")
+            if not (self.note or "").strip():
+                raise ValueError("Approving any version needs a reason in note")
         return self
 
 
@@ -399,6 +422,8 @@ class ExtensionApprovalSummary(ExtensionApprovalFields):
     decided_by_user_id: UUID | None
     decided_at: datetime | None
     pins: list[ExtensionPinSummary] = Field(default_factory=list)
+    content_scope: ContentScope | None = None
+    approval_mode: ApprovalMode | None = None
 
 
 class DiscoveredExtensionSummary(BaseModel):
@@ -421,6 +446,7 @@ class DiscoveredExtensionSummary(BaseModel):
     first_seen_at: datetime
     last_seen_at: datetime
     approval_state: ApprovalState
+    approval_mode: ApprovalMode | None = None
     effective_state: EffectiveState
     content_hash: str | None
     content_hash_status: ContentHashStatus
@@ -452,6 +478,7 @@ class ExtensionAggregate(BaseModel):
         description="Worst per-device state among the devices counted in this row"
     )
     pin_count: int = 0
+    approval_mode: ApprovalMode | None = None
     content_hashes: list[ContentHashBucket] = Field(default_factory=list)
     capabilities: list[ExtensionCapability] = Field(default_factory=list)
     first_seen_at: datetime | None = None
@@ -514,6 +541,10 @@ class ExtensionPolicyEntry(BaseModel):
     content_hashes: list[Annotated[str, Field(pattern=HASH_PATTERN)]] = Field(
         default_factory=list
     )
+    #: Present only when the export is asked for it (``content_scope=true``):
+    #: older CLIs reject unknown fields. ``exact`` with no hashes still guards
+    #: content; null is a name approval from before Approve pinned content.
+    content_scope: ContentScope | None = None
 
 
 class ExtensionPolicyFile(BaseModel):
@@ -542,6 +573,8 @@ class ExtensionStateCounts(BaseModel):
     #: per-device effective state (content pins applied). One identity can be
     #: in two tabs when its devices differ. Absent on older servers.
     verdicts: dict[str, int] | None = None
+    #: Present identities approved by name before Approve pinned content.
+    legacy_any_version: int = 0
 
 
 class ExtensionDecisionEvent(BaseModel):
@@ -558,6 +591,7 @@ class ExtensionDecisionEvent(BaseModel):
     previous_state: str | None
     new_state: str | None
     content_hash: str | None
+    content_scope: ContentScope | None = None
     note: str | None
     decided_by_user_id: UUID | None
     decided_by: str | None

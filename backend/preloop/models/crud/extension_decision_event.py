@@ -29,6 +29,7 @@ class CRUDExtensionDecisionEvent:
         new_state: str | None = None,
         content_hash: str | None = None,
         note: str | None = None,
+        content_scope: str | None = None,
     ) -> models.ExtensionDecisionEvent:
         """Append one history row; the caller owns the transaction.
 
@@ -44,6 +45,7 @@ class CRUDExtensionDecisionEvent:
             new_state: Approval state after the change.
             content_hash: Pinned hash for pin actions.
             note: Decision or pin note.
+            content_scope: Scope of an approval after a state change.
 
         Returns:
             The flushed history row.
@@ -58,6 +60,7 @@ class CRUDExtensionDecisionEvent:
             new_state=new_state,
             content_hash=content_hash,
             note=note,
+            content_scope=content_scope,
             decided_by_user_id=decided_by_user_id,
             # Clock time, not transaction time: one request may append several.
             created_at=datetime.now(UTC),
@@ -116,6 +119,7 @@ class CRUDExtensionDecisionEvent:
                 "previous_state": row.previous_state,
                 "new_state": row.new_state,
                 "content_hash": row.content_hash,
+                "content_scope": row.content_scope,
                 "note": row.note,
                 "decided_by_user_id": row.decided_by_user_id,
                 "decided_by": full_name or username,

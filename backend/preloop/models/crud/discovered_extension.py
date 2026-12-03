@@ -21,8 +21,10 @@ from .extension_approval import (
     approval_join,
     crud_extension_approval,
     decode_cursor,
+    approval_mode as mode_of,
     effective_state,
     effective_state_sql,
+    legacy_any_version_sql,
     encode_cursor,
 )
 
@@ -337,7 +339,24 @@ class CRUDDiscoveredExtension:
             **counts,
             "total": sum(counts.values()),
             "verdicts": self._count_by_verdict(db, account_id=account_id),
+            "legacy_any_version": self._count_legacy(db, account_id=account_id),
         }
+
+    def _count_legacy(self, db: Session, *, account_id: UUID) -> int:
+        """Count present identities whose approval predates content pinning."""
+        model = models.DiscoveredExtension
+        keys = (
+            select(model.agent_kind, model.extension_kind, model.extension_id)
+            .join(models.ExtensionApproval, approval_join())
+            .where(
+                model.account_id == account_id,
+                model.present.is_(True),
+                legacy_any_version_sql(),
+            )
+            .distinct()
+            .subquery()
+        )
+        return int(db.scalar(select(func.count()).select_from(keys)) or 0)
 
     def _count_by_verdict(self, db: Session, *, account_id: UUID) -> dict[str, int]:
         """Count identities with any present device in each verdict.
@@ -392,11 +411,13 @@ class CRUDDiscoveredExtension:
         extension_id: str | None = None,
         capability: str | None = None,
         person_id: UUID | None = None,
+        approval_mode: str | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Return presence, raw approvals and content-pinned effective state.
 
         ``person_id`` keeps rows whose latest report came from that user's
-        sign-in or one of their API keys.
+        sign-in or one of their API keys. ``approval_mode`` accepts only
+        ``legacy_any_version``: approvals from before Approve pinned content.
 
         Name approval does not imply version compliance; callers evaluating a
         constraint can read version_constraint alongside observed version.
@@ -418,6 +439,9 @@ class CRUDDiscoveredExtension:
                 filters.append(column == value)
         if capability is not None:
             filters.append(model.capabilities.contains([capability]))
+        if approval_mode == "legacy_any_version":
+            # Every query below outer-joins the approval on its natural key.
+            filters.append(legacy_any_version_sql())
         if person_id is not None:
             sources = select(models.ApiKey.id).where(models.ApiKey.user_id == person_id)
             filters.append(
@@ -494,6 +518,7 @@ class CRUDDiscoveredExtension:
                     func.array_agg(func.distinct(model.workstation_fingerprint)),
                     func.array_agg(func.distinct(reporter)),
                     func.max(model.last_seen_at),
+                    func.max(approval.content_scope),
                 )
                 .outerjoin(approval, approval_join())
                 .outerjoin(observation, observation.id == model.last_observation_id)
@@ -565,6 +590,7 @@ class CRUDDiscoveredExtension:
                             else "approved"
                         ),
                         pin_count=len(pinned),
+                        approval_mode=mode_of(r[6], r[17], len(pinned)),
                         content_hashes=hash_buckets(
                             buckets.get(tuple(r[:3]), []), pinned
                         ),
@@ -607,6 +633,13 @@ class CRUDDiscoveredExtension:
                     ),
                     fingerprint=row.workstation_fingerprint,
                     approval_state=decision.approval_state if decision else "unknown",
+                    approval_mode=mode_of(
+                        decision.approval_state,
+                        decision.content_scope,
+                        len(pins.get(decision.id, [])),
+                    )
+                    if decision
+                    else None,
                     effective_state=effective_state(
                         row,
                         decision,

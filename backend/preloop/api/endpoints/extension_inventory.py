@@ -155,6 +155,10 @@ def list_extensions(
     extension_id: str | None = Query(default=None, pattern=IDENTIFIER_PATTERN),
     capability: CapabilityKey | None = None,
     person_id: UUID | None = None,
+    approval_mode: Literal["legacy_any_version"] | None = Query(
+        default=None,
+        description="Only extensions approved by name before Approve pinned content",
+    ),
     limit: int = Query(default=50, ge=1, le=500),
     cursor: str | None = Query(default=None, max_length=8192),
     current_user: models.User = Depends(get_current_active_user),
@@ -176,6 +180,7 @@ def list_extensions(
             extension_id=extension_id,
             capability=capability,
             person_id=person_id,
+            approval_mode=approval_mode,
             limit=limit,
             cursor=cursor,
         )
@@ -228,24 +233,35 @@ def extension_policy_account_ref(account_id: UUID) -> str:
 @router.get(
     "/agents/extension-approvals/export",
     response_model=ExtensionPolicyFile,
+    response_model_exclude_unset=True,
     response_model_by_alias=True,
 )
 @require_permission("view_agents")
 def export_approvals(
     account: Annotated[models.Account, Depends(get_account_for_user)],
+    content_scope: bool = Query(
+        default=False,
+        description=(
+            "Add each entry's content_scope. Off by default: CLIs before this "
+            "field reject unknown fields."
+        ),
+    ),
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> ExtensionPolicyFile:
     """Download every account decision as an offline policy file.
 
     ``content_hashes`` lists that approval's pinned hashes, oldest first.
-    An approval with no pins exports an empty list. The file has no notes,
-    user ids, credentials, or device data.
+    An approval with no pins exports an empty list. With ``content_scope``
+    each entry also says whether it covers exact content (``exact``), any
+    version (``any``), or is a name approval from before pinning (null).
+    The file has no notes, user ids, credentials, or device data.
     """
     ensure_permission_in_oss(db, current_user, "view_agents")
     rows = crud_extension_approval.list_all(db, account_id=account.id)
     pins = crud_extension_approval.pins_for(db, approval_ids=[row.id for row in rows])
     return ExtensionPolicyFile(
+        policy_schema="preloop.extension-policy.v1",
         account_ref=extension_policy_account_ref(account.id),
         generated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         entries=[
@@ -259,6 +275,7 @@ def export_approvals(
                     "content_hashes": [
                         pin["content_hash"] for pin in pins.get(row.id, [])
                     ],
+                    **({"content_scope": row.content_scope} if content_scope else {}),
                 }
             )
             for row in rows
@@ -300,6 +317,36 @@ def get_approval(
     )
 
 
+@router.get(
+    "/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}"
+    "/current-hashes"
+)
+@require_permission("view_agents")
+def current_hashes(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    agent_kind: str = Path(pattern=AGENT_KIND_PATTERN),
+    extension_kind: ExtensionKind = Path(),
+    extension_id: str = Path(pattern=IDENTIFIER_PATTERN),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, list[str]]:
+    """List the content hashes an Approve would pin right now, for the dialog."""
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    if len(extension_id.encode()) > 128:
+        raise HTTPException(
+            status_code=422, detail="Extension identifier exceeds 128 bytes"
+        )
+    probe = models.ExtensionApproval(
+        account_id=account.id,
+        agent_kind=agent_kind,
+        extension_kind=extension_kind,
+        extension_id=extension_id,
+    )
+    return {
+        "content_hashes": crud_extension_approval.current_hashes(db, approval=probe)
+    }
+
+
 @router.post("/agents/extension-approvals/bulk")
 @require_permission("manage_agents")
 def bulk_set_approvals(
@@ -313,9 +360,16 @@ def bulk_set_approvals(
     previous = crud_extension_approval.states_for(
         db, account_id=account.id, identities=payload.extensions
     )
-    count = crud_extension_approval.set_bulk_state(
-        db, account_id=account.id, decided_by_user_id=current_user.id, payload=payload
-    )
+    try:
+        count = crud_extension_approval.set_bulk_state(
+            db,
+            account_id=account.id,
+            decided_by_user_id=current_user.id,
+            payload=payload,
+        )
+    except (PinConflictError, PinStateError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     db.commit()
     for item in dict.fromkeys(payload.extensions):
         _audit_decision(
@@ -367,7 +421,7 @@ def set_approval(
             decided_by_user_id=current_user.id,
             payload=payload,
         )
-    except PinConflictError as exc:
+    except (PinConflictError, PinStateError) as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     result = ExtensionApprovalSummary.model_validate(
@@ -384,6 +438,8 @@ def set_approval(
             "approval_state": payload.approval_state,
             "version_constraint": payload.version_constraint,
             "note": payload.note,
+            "content_scope": result.content_scope,
+            "content_hashes": [pin.content_hash for pin in result.pins],
         },
     )
     evaluate_fleet_findings(db, account_id=account.id)
@@ -489,7 +545,7 @@ def delete_pin(
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> None:
-    """Unpin a hash; deleting the last pin returns to a name approval."""
+    """Unpin a hash; an exact approval with no pins approves no content yet."""
     ensure_permission_in_oss(db, current_user, "manage_agents")
     approval = _approval_or_404(db, account, agent_kind, extension_kind, extension_id)
     if not crud_extension_approval.delete_pin(

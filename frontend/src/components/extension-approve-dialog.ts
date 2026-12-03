@@ -1,0 +1,226 @@
+import { LitElement, css, html, nothing } from 'lit';
+import { customElement, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/radio/radio.js';
+import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
+import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
+import { consoleDialogStyles } from '../styles/console-dialog';
+import type { ExtensionContentScope } from '../extension-inventory-api';
+
+export interface ApproveDialogOptions {
+  /** The extension's display name. */
+  name: string;
+  /** Hashes an Approve pins now; an empty list means none reported yet. */
+  hashes: string[];
+  /** The approval already holds pins, so offer to keep them. */
+  hasPins?: boolean;
+  /** Hide "Approve any version", for example on "Pin current content". */
+  pinOnly?: boolean;
+  title?: string;
+}
+
+export interface ApproveDialogResult {
+  scope: ExtensionContentScope;
+  note: string | null;
+  keepExistingPins: boolean;
+}
+
+const short = (hash: string): string =>
+  hash.replace(/^sha256:/, '').slice(0, 12);
+
+/**
+ * Asks how to approve an extension: pin the content devices report now
+ * (the default), or, for a trusted source, any version with a reason.
+ */
+@customElement('extension-approve-dialog')
+export class ExtensionApproveDialog extends LitElement {
+  @state() options: ApproveDialogOptions | null = null;
+  @state() private isOpen = false;
+  @state() scope: ExtensionContentScope = 'exact';
+  @state() reason = '';
+  @state() keep = false;
+  @state() private tried = false;
+  private resolver: ((result: ApproveDialogResult | null) => void) | null =
+    null;
+
+  static styles = [
+    consoleDialogStyles,
+    css`
+      :host {
+        display: contents;
+      }
+      ul {
+        margin: var(--sl-spacing-x-small) 0;
+        padding-left: var(--sl-spacing-large);
+      }
+      code {
+        font-size: var(--console-text-meta, 13px);
+      }
+      .meta {
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        font-size: var(--console-text-meta, 13px);
+      }
+      sl-radio-group,
+      sl-textarea,
+      sl-checkbox {
+        display: block;
+        margin-top: var(--sl-spacing-small);
+      }
+    `,
+  ];
+
+  ask(options: ApproveDialogOptions): Promise<ApproveDialogResult | null> {
+    this.settle(null);
+    this.options = options;
+    this.scope = 'exact';
+    this.reason = '';
+    this.keep = false;
+    this.tried = false;
+    this.isOpen = true;
+    return new Promise((resolve) => {
+      this.resolver = resolve;
+    });
+  }
+
+  private settle(result: ApproveDialogResult | null): void {
+    const resolver = this.resolver;
+    this.resolver = null;
+    resolver?.(result);
+  }
+
+  /** Confirm; any version needs a reason first. */
+  confirm(): void {
+    if (this.scope === 'any' && !this.reason.trim()) {
+      this.tried = true;
+      return;
+    }
+    this.isOpen = false;
+    this.settle({
+      scope: this.scope,
+      note: this.scope === 'any' ? this.reason.trim() : null,
+      keepExistingPins: this.scope === 'exact' && this.keep,
+    });
+  }
+
+  cancel(): void {
+    this.isOpen = false;
+    this.settle(null);
+  }
+
+  private pinList() {
+    const hashes = this.options?.hashes ?? [];
+    if (!hashes.length)
+      return html`<p class="meta">
+        No device has reported this content yet. The first content any device
+        reports will need review.
+      </p>`;
+    return html`<p>
+        Pins
+        ${hashes.length === 1 ? 'the content' : `${hashes.length} versions`}
+        devices report now:
+      </p>
+      <ul class="hashes">
+        ${hashes.map(
+          (hash) => html`<li><code title=${hash}>${short(hash)}</code></li>`
+        )}
+      </ul>
+      <p class="meta">A changed version will need review.</p>`;
+  }
+
+  render() {
+    const options = this.options;
+    if (!options) return nothing;
+    const missing = this.tried && !this.reason.trim();
+    return html`<sl-dialog
+      label=${options.title ?? `Approve ${options.name}`}
+      ?open=${this.isOpen}
+      @sl-after-hide=${(event: Event) => {
+        if (event.target !== event.currentTarget) return;
+        if (this.isOpen) {
+          this.isOpen = false;
+          this.settle(null);
+        }
+      }}
+    >
+      ${
+        options.pinOnly
+          ? this.pinList()
+          : html`<sl-radio-group
+              label="What to approve"
+              .value=${this.scope}
+              @sl-change=${(event: Event) => {
+                this.scope = (event.target as HTMLInputElement)
+                  .value as ExtensionContentScope;
+              }}
+            >
+              <sl-radio value="exact">Approve this content</sl-radio>
+              <sl-radio value="any">Approve any version</sl-radio>
+            </sl-radio-group>`
+      }
+      ${options.pinOnly ? nothing : this.scope === 'exact' ? this.pinList() : nothing}
+      ${
+        this.scope === 'exact' && options.hasPins
+          ? html`<sl-checkbox
+              class="keep"
+              .checked=${this.keep}
+              @sl-change=${(event: Event) => {
+                this.keep = (event.target as HTMLInputElement).checked;
+              }}
+              >Keep previously approved versions too</sl-checkbox
+            >`
+          : nothing
+      }
+      ${
+        this.scope === 'any'
+          ? html`<p class="meta">
+                For a trusted source: any content under this name runs,
+                including changes nobody reviewed.
+              </p>
+              <sl-textarea
+                class="reason"
+                label="Reason"
+                required
+                maxlength="512"
+                rows="2"
+                .value=${this.reason}
+                help-text=${missing ? 'A reason is required.' : ''}
+                @sl-input=${(event: Event) => {
+                  this.reason = (event.target as HTMLTextAreaElement).value;
+                }}
+              ></sl-textarea>`
+          : nothing
+      }
+      <sl-button slot="footer" @click=${() => this.cancel()}>Cancel</sl-button>
+      <sl-button
+        slot="footer"
+        variant="primary"
+        data-testid="approve-dialog-confirm"
+        @click=${() => this.confirm()}
+        >${this.scope === 'any' ? 'Approve any version' : 'Approve'}</sl-button
+      >
+    </sl-dialog>`;
+  }
+}
+
+let singleton: ExtensionApproveDialog | null = null;
+
+/** Ask how to approve; resolves null when cancelled. */
+export function approveDialog(
+  options: ApproveDialogOptions
+): Promise<ApproveDialogResult | null> {
+  if (!singleton?.isConnected) {
+    singleton = document.createElement(
+      'extension-approve-dialog'
+    ) as ExtensionApproveDialog;
+    document.body.append(singleton);
+  }
+  return singleton.ask(options);
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'extension-approve-dialog': ExtensionApproveDialog;
+  }
+}

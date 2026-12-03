@@ -3112,6 +3112,17 @@ paths:
             format: uuid
           - type: 'null'
           title: Person Id
+      - name: approval_mode
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - const: legacy_any_version
+            type: string
+          - type: 'null'
+          description: Only extensions approved by name before Approve pinned content
+          title: Approval Mode
+        description: Only extensions approved by name before Approve pinned content
       - name: limit
         in: query
         required: false
@@ -3208,10 +3219,28 @@ paths:
 
         ``content_hashes`` lists that approval''s pinned hashes, oldest first.
 
-        An approval with no pins exports an empty list. The file has no notes,
+        An approval with no pins exports an empty list. With ``content_scope``
 
-        user ids, credentials, or device data.'
+        each entry also says whether it covers exact content (``exact``), any
+
+        version (``any``), or is a name approval from before pinning (null).
+
+        The file has no notes, user ids, credentials, or device data.'
       operationId: export_approvals_api_v1_agents_extension_approvals_export_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: content_scope
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: 'Add each entry''s content_scope. Off by default: CLIs before
+            this field reject unknown fields.'
+          default: false
+          title: Content Scope
+        description: 'Add each entry''s content_scope. Off by default: CLIs before
+          this field reject unknown fields.'
       responses:
         '200':
           description: Successful Response
@@ -3219,14 +3248,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ExtensionPolicyFile'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}:
     get:
@@ -3349,6 +3382,70 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}/current-hashes:
+    get:
+      tags:
+      - Agent discovery
+      summary: Current Hashes
+      description: List the content hashes an Approve would pin right now, for the
+        dialog.
+      operationId: current_hashes_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__current_hashes_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          title: Agent Kind
+      - name: extension_kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - plugin
+          - skill
+          - hook
+          - command
+          - mcp_server
+          - subagent
+          type: string
+          title: Extension Kind
+      - name: extension_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[^\x00-\x1f\x7f/\\]{1,128}$
+          title: Extension Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: array
+                  items:
+                    type: string
+                title: Response Current Hashes Api V1 Agents Extension Approvals  Agent
+                  Kind   Extension Kind   Extension Id  Current Hashes Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/extension-approvals/bulk:
     post:
       tags:
@@ -3457,7 +3554,8 @@ paths:
       tags:
       - Agent discovery
       summary: Delete Pin
-      description: Unpin a hash; deleting the last pin returns to a name approval.
+      description: Unpin a hash; an exact approval with no pins approves no content
+        yet.
       operationId: delete_pin_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__pins__pin_id__delete
       security:
       - bearerAuth: []
@@ -40249,7 +40347,10 @@ components:
       - extensions
       - approval_state
       title: BulkExtensionApproval
-      description: A bounded state-only decision over explicit identities.
+      description: 'A bounded decision over explicit identities.
+
+
+        Approving pins each item''s current content, as a single Approve does.'
     BundleManifest:
       properties:
         schema:
@@ -45334,6 +45435,15 @@ components:
           - unapproved
           - unknown
           title: Approval State
+        approval_mode:
+          anyOf:
+          - type: string
+            enum:
+            - pinned
+            - any_version
+            - legacy_any_version
+          - type: 'null'
+          title: Approval Mode
         effective_state:
           type: string
           enum:
@@ -47251,6 +47361,15 @@ components:
           type: integer
           title: Pin Count
           default: 0
+        approval_mode:
+          anyOf:
+          - type: string
+            enum:
+            - pinned
+            - any_version
+            - legacy_any_version
+          - type: 'null'
+          title: Approval Mode
         content_hashes:
           items:
             $ref: '#/components/schemas/ContentHashBucket'
@@ -47380,6 +47499,23 @@ components:
             $ref: '#/components/schemas/ExtensionPinSummary'
           type: array
           title: Pins
+        content_scope:
+          anyOf:
+          - type: string
+            enum:
+            - exact
+            - any
+          - type: 'null'
+          title: Content Scope
+        approval_mode:
+          anyOf:
+          - type: string
+            enum:
+            - pinned
+            - any_version
+            - legacy_any_version
+          - type: 'null'
+          title: Approval Mode
       type: object
       required:
       - approval_state
@@ -47417,6 +47553,18 @@ components:
           anyOf:
           - $ref: '#/components/schemas/ExtensionPinCreate'
           - type: 'null'
+        content_scope:
+          anyOf:
+          - type: string
+            enum:
+            - exact
+            - any
+          - type: 'null'
+          title: Content Scope
+        keep_existing_pins:
+          type: boolean
+          title: Keep Existing Pins
+          default: false
       additionalProperties: false
       type: object
       required:
@@ -47425,9 +47573,17 @@ components:
       description: 'Replace a decision; null version constraint means any version.
 
 
-        ``pin`` approves this exact content: the approval and the pin are written
+        Approving pins content by default (``content_scope="exact"``): with
 
-        in one transaction, and the pin requires ``approval_state="approved"``.'
+        ``pin`` only that hash, otherwise every hash the server holds for the
+
+        extension at decision time. Pins outside that set are replaced unless
+
+        ``keep_existing_pins`` is set. ``content_scope="any"`` records a name
+
+        approval that accepts any content; it needs a reason in ``note`` and
+
+        clears the pins. Both are written in one transaction.'
     ExtensionAttentionItem:
       properties:
         id:
@@ -47809,6 +47965,14 @@ components:
           - type: string
           - type: 'null'
           title: Content Hash
+        content_scope:
+          anyOf:
+          - type: string
+            enum:
+            - exact
+            - any
+          - type: 'null'
+          title: Content Scope
         note:
           anyOf:
           - type: string
@@ -48303,6 +48467,14 @@ components:
             pattern: ^sha256:[0-9a-f]{64}$
           type: array
           title: Content Hashes
+        content_scope:
+          anyOf:
+          - type: string
+            enum:
+            - exact
+            - any
+          - type: 'null'
+          title: Content Scope
       additionalProperties: false
       type: object
       required:
@@ -48360,6 +48532,10 @@ components:
             type: object
           - type: 'null'
           title: Verdicts
+        legacy_any_version:
+          type: integer
+          title: Legacy Any Version
+          default: 0
       type: object
       required:
       - approved

@@ -214,7 +214,7 @@ describe('extension-detail-view', () => {
   it('shows drift and a line diff of approved against current text', async () => {
     const el = await render(deps());
     expect(q(el, '[data-testid="content-changed"]')!.textContent).to.contain(
-      'Content changed since approval'
+      'Changed since approval'
     );
     (q(el, 'sl-button.compare') as HTMLElement).click();
     await waitUntil(() => q(el, '[data-testid="content-diff"]'));

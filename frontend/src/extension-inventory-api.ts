@@ -4,6 +4,31 @@ import { hasFleetPermission } from './device-fleet-api';
 import { hasPermission } from './permissions';
 
 export type ExtensionApprovalState = 'approved' | 'unapproved' | 'unknown';
+/**
+ * How an approved decision treats content: `pinned` runs only reviewed
+ * hashes, `any_version` was chosen for a trusted source, and
+ * `legacy_any_version` is a name approval from before Approve pinned content.
+ */
+export type ExtensionApprovalMode =
+  'pinned' | 'any_version' | 'legacy_any_version';
+export type ExtensionContentScope = 'exact' | 'any';
+
+/** Words for an approval mode; pinned is the default and gets none. */
+export function approvalModeLabel(
+  mode: ExtensionApprovalMode | null | undefined
+): string {
+  if (mode === 'any_version') return 'Any version';
+  if (mode === 'legacy_any_version')
+    return 'Approved (any version, from before pinning)';
+  return '';
+}
+
+/** Optional parts of an approve: scope, its reason, and pin handling. */
+export interface ApproveOptions {
+  contentScope?: ExtensionContentScope;
+  note?: string | null;
+  keepExistingPins?: boolean;
+}
 
 export interface ExtensionInventoryCollection {
   collect_enabled: boolean;
@@ -130,6 +155,8 @@ export interface ExtensionKey {
   capabilities?: ExtensionCapability[];
   /** Undefined means the decision could not be read; null means no constraint. */
   version_constraint?: string | null;
+  /** Absent on older servers; null when not approved. */
+  approval_mode?: ExtensionApprovalMode | null;
 }
 export interface InstalledExtension extends ExtensionKey {
   fingerprint: string;
@@ -193,6 +220,8 @@ export interface ExtensionFilters {
   capability?: ExtensionCapabilityKey;
   /** Only extensions whose latest report came from this user. */
   person_id?: string;
+  /** Only approvals from before Approve pinned content. */
+  approval_mode?: 'legacy_any_version';
   cursor?: string;
 }
 export interface ExtensionDecision {
@@ -200,6 +229,8 @@ export interface ExtensionDecision {
   version_constraint: string | null;
   note: string | null;
   pins?: ExtensionPin[];
+  content_scope?: ExtensionContentScope | null;
+  approval_mode?: ExtensionApprovalMode | null;
 }
 
 /** Resolve permissions before offering account-wide decisions. */
@@ -235,13 +266,14 @@ export interface ExtensionPolicyFile {
     approval_state: ExtensionApprovalState;
     version_constraint: string | null;
     content_hashes: string[];
+    content_scope?: ExtensionContentScope | null;
   }>;
 }
 
 /** Fetch the offline policy file. It has no notes, credentials, or device data. */
 export async function fetchExtensionPolicyText(): Promise<string> {
   const policy = await request<ExtensionPolicyFile>(
-    '/extension-approvals/export'
+    '/extension-approvals/export?content_scope=true'
   );
   return `${JSON.stringify(policy, null, 2)}\n`;
 }
@@ -362,6 +394,20 @@ async function getExtensionDecision(
   return response.json() as Promise<ExtensionDecision>;
 }
 
+/** The content hashes an Approve would pin right now. */
+export async function getCurrentHashes(
+  extension: Pick<
+    ExtensionKey,
+    'agent_kind' | 'extension_kind' | 'extension_id'
+  >
+): Promise<string[]> {
+  return (
+    await request<{ content_hashes: string[] }>(
+      `/extension-approvals/${approvalPath(extension as ExtensionKey)}/current-hashes`
+    )
+  ).content_hashes;
+}
+
 /** Approve one exact content hash under an approved extension. */
 export function addExtensionPin(
   extension: ExtensionKey,
@@ -388,13 +434,15 @@ export async function deleteExtensionPin(
 
 /** Preserve existing notes/constraints when the table changes only the state.
  *
- * With ``contentHash`` this is "Approve this exact content": the approval and
- * its pin are written in one request.
+ * Approving pins the content the server holds now unless ``options`` asks
+ * for any version. With ``contentHash`` this is "Approve this exact
+ * content": the approval and that one pin are written in one request.
  */
 export async function setExtensionApproval(
   extension: ExtensionKey,
   approval_state: ExtensionApprovalState,
-  contentHash?: string
+  contentHash?: string,
+  options: ApproveOptions = {}
 ): Promise<void> {
   const path = approvalPath(extension);
   invalidateVersionConstraints();
@@ -412,15 +460,20 @@ export async function setExtensionApproval(
     body: JSON.stringify({
       approval_state,
       version_constraint: existing?.version_constraint ?? null,
-      note: existing?.note ?? null,
+      note:
+        options.note !== undefined
+          ? options.note?.trim() || null
+          : (existing?.note ?? null),
       ...(contentHash
         ? { pin: { content_hash: contentHash, version: null, note: null } }
         : {}),
+      ...(options.contentScope ? { content_scope: options.contentScope } : {}),
+      ...(options.keepExistingPins ? { keep_existing_pins: true } : {}),
     }),
   });
 }
 
-/** Change account-wide states in one transaction, with no pin or constraint edits. */
+/** Change account-wide states in one transaction; approving pins each item's current content. */
 export async function setBulkExtensionApproval(
   rows: ExtensionKey[],
   approval_state: 'approved' | 'unapproved'

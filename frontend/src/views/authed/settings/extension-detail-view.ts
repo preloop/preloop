@@ -9,10 +9,12 @@ import '../../../components/view-header';
 import '../../../components/extension-content';
 import { diffHunks } from '../../../components/extension-content';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
+import { approveDialog } from '../../../components/extension-approve-dialog';
 import {
   detailStyles,
   factList,
   shortHash,
+  modeChip,
   stateChip,
   when,
   type Fact,
@@ -48,6 +50,7 @@ import {
   getExtensionDevices,
   getExtensionPins,
   getExtensions,
+  getCurrentHashes,
   setExtensionApproval,
   type ExtensionAggregate,
   type ExtensionFilters,
@@ -88,6 +91,8 @@ export interface ExtensionDetailDeps {
   decide: typeof decideExtension;
   approveContent: typeof setExtensionApproval;
   confirm: typeof confirmDialog;
+  askApprove: typeof approveDialog;
+  currentHashes: typeof getCurrentHashes;
 }
 
 export const DEFAULT_EXTENSION_DETAIL_DEPS: ExtensionDetailDeps = {
@@ -102,6 +107,8 @@ export const DEFAULT_EXTENSION_DETAIL_DEPS: ExtensionDetailDeps = {
   decide: decideExtension,
   approveContent: setExtensionApproval,
   confirm: confirmDialog,
+  askApprove: approveDialog,
+  currentHashes: getCurrentHashes,
 };
 
 interface Params {
@@ -330,28 +337,62 @@ export class ExtensionDetailView extends LitElement {
     const key = this.key;
     if (!key || !this.canManage || this.busy) return;
     const name = this.name();
+    if (next === 'approved') return this.approve(name);
     const ok = await this.deps.confirm({
-      title:
-        next === 'approved' ? `Approve ${name}?` : `Mark ${name} not allowed?`,
+      title: `Mark ${name} not allowed?`,
       message:
-        next === 'approved'
-          ? 'Every device that reports it will show it as approved.'
-          : 'It is recorded as not allowed for the whole account. Where extension blocking is delivered, devices block it.',
+        'It is recorded as not allowed for the whole account. Where extension blocking is delivered, devices block it.',
       detail: this.reason.trim()
         ? `Reason: ${this.reason.trim()}`
         : 'No reason given.',
-      confirmLabel: next === 'approved' ? 'Approve' : 'Not allowed',
-      variant: next === 'approved' ? 'primary' : 'danger',
+      confirmLabel: 'Not allowed',
+      variant: 'danger',
     });
     if (!ok) return;
     this.busy = true;
     try {
       await this.deps.decide(key, next, this.reason.trim() || null);
       this.reason = '';
+      showToast(`${name} marked not allowed.`, 'success');
+      await this.load();
+    } catch (error) {
       showToast(
-        next === 'approved'
-          ? `${name} approved.`
-          : `${name} marked not allowed.`,
+        error instanceof Error ? error.message : 'The decision was not saved.',
+        'danger'
+      );
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Approve pins current content, or any version with a reason. */
+  private async approve(name: string, pinOnly = false): Promise<void> {
+    const key = this.key;
+    if (!key) return;
+    const choice = await this.deps.askApprove({
+      name,
+      hashes: await this.deps.currentHashes(key),
+      hasPins: (this.data?.pins.length ?? 0) > 0,
+      pinOnly,
+      title: pinOnly ? `Pin current content of ${name}` : undefined,
+    });
+    if (!choice) return;
+    this.busy = true;
+    try {
+      await this.deps.decide(
+        key,
+        'approved',
+        choice.scope === 'any' ? choice.note : this.reason.trim() || null,
+        {
+          contentScope: choice.scope,
+          keepExistingPins: choice.keepExistingPins,
+        }
+      );
+      this.reason = '';
+      showToast(
+        choice.scope === 'any'
+          ? `${name} approved for any version.`
+          : `${name} approved.`,
         'success'
       );
       await this.load();
@@ -368,18 +409,33 @@ export class ExtensionDetailView extends LitElement {
   private async approveContent(contentHash: string): Promise<void> {
     const key = this.key;
     if (!key || !this.canManage) return;
-    const ok = await this.deps.confirm({
-      title: 'Approve this exact content?',
-      message: `Content ${shortHash(contentHash)} is approved; other content will show as changed.`,
-      confirmLabel: 'Approve content',
-    });
-    if (!ok) return;
+    let keepExistingPins = false;
+    if (this.data?.pins.length) {
+      // Approving new content replaces older pins unless asked to keep them.
+      const choice = await this.deps.askApprove({
+        name: this.name(),
+        hashes: [contentHash],
+        hasPins: true,
+        pinOnly: true,
+        title: 'Approve this exact content?',
+      });
+      if (!choice) return;
+      keepExistingPins = choice.keepExistingPins;
+    } else {
+      const ok = await this.deps.confirm({
+        title: 'Approve this exact content?',
+        message: `Content ${shortHash(contentHash)} is approved; other content will show as changed.`,
+        confirmLabel: 'Approve content',
+      });
+      if (!ok) return;
+    }
     this.busy = true;
     try {
       await this.deps.approveContent(
         { ...key, approval_state: 'approved' } as ExtensionKey,
         'approved',
-        contentHash
+        contentHash,
+        { keepExistingPins }
       );
       await this.load();
     } catch {
@@ -433,6 +489,7 @@ export class ExtensionDetailView extends LitElement {
                   ? stateChip(row.effective_state ?? row.approval_state)
                   : nothing
               }
+              ${modeChip(row?.effective_state === 'approved' ? row.approval_mode : null)}
               ${
                 row?.details?.name && row.details.name !== key.extension_id
                   ? html`<code title="Identifier">${key.extension_id}</code>`
@@ -849,6 +906,12 @@ export class ExtensionDetailView extends LitElement {
 
   private renderDecide(data: Loaded): TemplateResult {
     const current = data.row?.approval_state ?? 'unknown';
+    const mode = current === 'approved' ? data.row?.approval_mode : null;
+    // Approving again is how changed content gets reviewed and pinned.
+    const approvedAsIs =
+      current === 'approved' &&
+      data.row?.effective_state === 'approved' &&
+      mode !== 'legacy_any_version';
     if (!this.canManage)
       return html`<sl-card data-testid="extension-decide">
         <div slot="header" class="card-title">Decide</div>
@@ -871,10 +934,20 @@ export class ExtensionDetailView extends LitElement {
         <sl-button
           variant="primary"
           class="approve"
-          ?disabled=${this.busy || current === 'approved'}
+          ?disabled=${this.busy || approvedAsIs}
           @click=${() => void this.decide('approved')}
           >Approve</sl-button
         >
+        ${
+          mode === 'legacy_any_version'
+            ? html`<sl-button
+                class="pin-current"
+                ?disabled=${this.busy}
+                @click=${() => void this.approve(this.name(), true)}
+                >Pin current content</sl-button
+              >`
+            : nothing
+        }
         <sl-button
           variant="danger"
           outline

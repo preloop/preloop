@@ -76,9 +76,11 @@ that every device is in policy.
       ignore every hook in a settings file that names an event they do not
       know, including the approval hook. Re-run onboarding after upgrading
       Claude Code to add it;
-    - an approved skill, command or subagent with pinned content is denied
-      when the files on the device no longer match a pinned hash, or are too
-      large or unreadable to check. The hook hashes the definition Claude
+    - an approved skill, command or subagent is denied when the files on the
+      device no longer match the content it was approved with. Approve pins
+      that content; only **Approve any version**, chosen with a reason, and
+      name approvals from before pinning accept any content. Pinned content
+      that is too large or unreadable to check is denied too. The hook hashes the definition Claude
       Code would load (personal skills before project skills; project
       commands and subagents before personal ones) exactly as inventory
       does. Claude Code only runs the files on disk, so the approved copy
