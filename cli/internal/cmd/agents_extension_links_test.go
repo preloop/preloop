@@ -303,3 +303,33 @@ func TestLinkedCommandContentIsMarked(t *testing.T) {
 		t.Fatalf("linked command content: %+v", item)
 	}
 }
+
+// protects=an extension that is itself a link inherits the content exclusion
+// of the extension it points to; fails_when=a skill directory link or a
+// command link uploads the text of a pattern-excluded target.
+func TestLinkedEntryInheritsTargetExclusion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	home := t.TempDir()
+	writeInventoryFixture(t, home, ".claude/skills/kit/SKILL.md", linkedSkillBody)
+	writeInventoryFixture(t, home, ".claude/commands/other.md", "Other command.\n")
+	if err := os.Symlink("kit", filepath.Join(home, ".claude", "skills", "review-plan")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("other.md", filepath.Join(home, ".claude", "commands", "release.md")); err != nil {
+		t.Fatal(err)
+	}
+	exts, _ := collectInventoryExtensions(home, "claude-code", "salt", true)
+	skill := findExtension(t, exts, "skill", "review-plan")
+	command := findExtension(t, exts, "command", "release")
+	pairs := []contentPair{{Kind: "skill", ContentHash: skill.ContentHash}, {Kind: "command", ContentHash: command.ContentHash}}
+	capture := newContentCapture(home, pairs, []string{"skill:kit", "command:other"})
+	collectExtensionsWith(capture, home, "claude-code", "salt", true, false)
+	for _, pair := range pairs {
+		item := capture.items[pair]
+		if item == nil || item.Withheld != contentExcluded || item.hasText() {
+			t.Fatalf("%s through a link to an excluded target: %+v", pair.Kind, item)
+		}
+	}
+}

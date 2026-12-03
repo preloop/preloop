@@ -541,7 +541,10 @@ describe('extension-content-viewer', () => {
     expect(
       el.shadowRoot!.querySelector('.withheld-extension')?.textContent
     ).to.contain('.preloop-no-content');
-    expect(el.shadowRoot!.querySelector('.approve-content')).to.equal(null);
+    // Only an acknowledged unread approval is offered; see the test below.
+    const approve =
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.approve-content');
+    expect(approve?.disabled).to.equal(true);
   });
 
   it('diffs the pinned content against the content being read', async () => {

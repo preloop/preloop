@@ -338,6 +338,9 @@ func (r *extensionRoot) captureTree(kind, id, base, bound, hash string) {
 // by its marker file or by a pattern. Its bytes stay in the hash; its text
 // is not uploaded.
 func (r *extensionRoot) linkedExcluded(kind, bound, target string) bool {
+	if r.scan.capture == nil {
+		return false
+	}
 	relative, err := filepath.Rel(bound, target)
 	if err != nil || !filepath.IsLocal(relative) {
 		return true
@@ -345,6 +348,9 @@ func (r *extensionRoot) linkedExcluded(kind, bound, target string) bool {
 	owner := strings.Split(relative, string(filepath.Separator))[0]
 	if _, err := r.root.Lstat(filepath.Join(bound, owner, contentMarkerFile)); err == nil {
 		return true
+	}
+	if kind == "command" {
+		owner = strings.TrimSuffix(owner, filepath.Ext(owner))
 	}
 	return r.scan.capture.excluded(kind, owner)
 }
@@ -432,9 +438,9 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, bound, ha
 // captureCommand gathers one command file. shown is the file name in the
 // commands directory; name is where it was read, which differs when the
 // command is a followed link (link is then linkFollowed).
-func (r *extensionRoot) captureCommand(id, shown, name, link, hash string) {
+func (r *extensionRoot) captureCommand(id, shown, name, link, hash string, excluded bool) {
 	capture := r.scan.capture
-	pair, ok := capture.claim("command", id, hash, false)
+	pair, ok := capture.claim("command", id, hash, excluded)
 	if !ok {
 		return
 	}

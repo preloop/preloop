@@ -953,7 +953,9 @@ A file read through a followed link (a skill file or a command) is listed and
 uploaded like any other, with `link: "followed"`. When the link leads into
 another extension of the same directory that is excluded from content
 collection (its `.preloop-no-content` file or an exclusion pattern), only its
-digest is sent, with status `not_selected`. Before **Approve this exact
+digest is sent, with status `not_selected`. A skill directory or command file
+that is itself such a link is treated as the excluded extension it points to:
+it is reported as excluded and no text is sent. Before **Approve this exact
 content**, the console states how many entries make up the hash, how many of
 them can be read, which were read through a link and which links were not
 followed. When any entry cannot be read there, or no text is stored at all,

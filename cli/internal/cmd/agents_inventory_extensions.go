@@ -321,6 +321,9 @@ func (r *extensionRoot) localFilesIn(base, scope, project string, skills bool) {
 			}
 			path = resolved
 		}
+		// An entry that is itself a link is the extension it points to: that
+		// extension's content exclusions apply to it too.
+		targetExcluded := path != filepath.Join(base, entry.Name()) && r.linkedExcluded(map[bool]string{true: "skill", false: "command"}[skills], base, path)
 		info, err := r.stat(path)
 		if err != nil {
 			continue
@@ -340,7 +343,7 @@ func (r *extensionRoot) localFilesIn(base, scope, project string, skills bool) {
 			// The whole skill directory: scripts and references beside SKILL.md
 			// change behaviour as much as SKILL.md itself does.
 			hash, status = treeHash(r.root, path, base)
-			r.captureTree(kind, id, path, base, hash)
+			r.captureTreeWith(targetExcluded, kind, id, path, base, hash)
 		} else {
 			if !info.Mode().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".md") {
 				continue
@@ -350,7 +353,7 @@ func (r *extensionRoot) localFilesIn(base, scope, project string, skills bool) {
 			if path != filepath.Join(base, entry.Name()) {
 				link = linkFollowed
 			}
-			r.captureCommand(id, entry.Name(), path, link, hash)
+			r.captureCommand(id, entry.Name(), path, link, hash, targetExcluded)
 		}
 		details, local := r.markdownDetails(path, id, skills, "")
 		r.scan.add(inventoryExtension{Details: details, Local: local, Version: local.Version, Kind: kind, ID: id, SourceKind: "local", Scope: scope, ProjectRefHash: project, ContentHash: hash, HashStatus: status})
