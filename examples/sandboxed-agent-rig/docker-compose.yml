@@ -33,6 +33,9 @@ x-preloop-env: &preloop-env
   # The mocked provider lives on the rig's private network.
   MODEL_ENDPOINT_ALLOWED_CIDRS: ${RIG_SUBNET:-172.31.250.0/24}
   LOG_LEVEL: WARNING
+  # The rig registers a fresh account for every variant, more than the
+  # registration rate limit allows from one address. Test stack only.
+  RATE_LIMIT_ENABLED: "false"
 
 services:
   postgres:
