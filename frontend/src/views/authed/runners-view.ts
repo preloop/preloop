@@ -41,6 +41,7 @@ import { confirmDialog } from '../../components/confirm-dialog';
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
 import {
   discoveryCoverageText,
+  discoveryRowLines,
   discoveryScheduleText,
 } from '../../utils/discovery-freshness';
 import {
@@ -182,8 +183,7 @@ export class RunnersView extends LitElement {
           margin-top: var(--sl-spacing-2x-small);
           color: var(--sl-color-neutral-600);
           font-size: var(--console-text-meta, 13px);
-          white-space: normal;
-          min-width: 14rem;
+          white-space: nowrap;
         }
         .flow-grants {
           list-style: none;
@@ -1032,7 +1032,11 @@ export class RunnersView extends LitElement {
   private renderDiscoveryStatus(row: RunnerRecord) {
     const status = row.capabilities?.discovery_status;
     if (!status) return nothing;
+    // Short lines keep the table's columns where they were; the full
+    // sentences are in the title and on the device page.
     const title = [
+      discoveryScheduleText(status),
+      status.coverage ? discoveryCoverageText(status.coverage) : '',
       status.last_success
         ? `Last successful scan ${formatLocalDateTime(status.last_success)}`
         : '',
@@ -1041,14 +1045,13 @@ export class RunnersView extends LitElement {
         : '',
     ]
       .filter(Boolean)
-      .join('. ');
-    return html`<div class="discovery-status" data-testid="runner-discovery">
-      <span title=${title}>${discoveryScheduleText(status)}</span>
-      ${
-        status.coverage
-          ? html`<br /><span>${discoveryCoverageText(status.coverage)}</span>`
-          : nothing
-      }
+      .join('\n');
+    return html`<div
+      class="discovery-status"
+      data-testid="runner-discovery"
+      title=${title}
+    >
+      ${discoveryRowLines(status).map((line) => html`<div>${line}</div>`)}
     </div>`;
   }
 
@@ -1297,7 +1300,10 @@ export class RunnersView extends LitElement {
                               class=${row.id === this.linkedRunnerId ? 'linked' : ''}
                               aria-current=${row.id === this.linkedRunnerId ? 'true' : 'false'}
                             >
-                              <td>${this.renderRunnerIdentity(row)}</td>
+                              <td>
+                                ${this.renderRunnerIdentity(row)}
+                                ${this.renderDiscoveryStatus(row)}
+                              </td>
                               <td>
                                 <sl-badge
                                   class="chip presence"
@@ -1326,7 +1332,6 @@ export class RunnersView extends LitElement {
                                       `
                                     : nothing
                                 }
-                                ${this.renderDiscoveryStatus(row)}
                                 ${
                                   /*
                                    * An ephemeral runner is only worth pointing

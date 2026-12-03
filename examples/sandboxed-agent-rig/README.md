@@ -20,6 +20,15 @@ Guide for users: [Sandboxed and containerised agents](../../docs/guide/clients/s
 | `stale-login` | read-only bind mount | writable volume | a token the provider rejects | the rejected login is not reported as onboarded and its source is named; `--cancel` removes what onboarding created |
 | `subscription-picker` | writable home, then the read-only bind mount | writable volume | done inside the container (credentials file), settings name no model, account has an API-key model | the subscription login is the proposed model ahead of the account's API-key model; cancelling changes nothing |
 
+`./run.sh discovery-freshness` (not in the default set; it takes about eight
+minutes) starts a resident runner in the writable container, includes a project
+root with `preloop agents discover projects add .`, pins the project's skill after
+the runner's first scheduled report, edits the skill on disk and times how long
+the server takes to show it as changed, with no command after the edit. It fails
+past ten minutes. `measure_discovery_freshness.py` does the timing; with
+`--finding` against a server that has the fleet plugin it also waits for the open
+finding.
+
 The container user is uid 10001 in every variant, which is neither root nor a
 typical host user.
 

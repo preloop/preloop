@@ -211,7 +211,7 @@ describe('Device fleet', () => {
           completeness: 'partial',
           coverage: [
             {
-              fingerprint: device.device_key,
+              fingerprint: 'a'.repeat(64),
               collector_version: '1.1.0',
               completeness: 'partial',
               reasons: ['extension_symlink'],
@@ -261,6 +261,8 @@ describe('Device fleet', () => {
       'Scanned: runner user, 1 project root · incomplete: skills'
     );
     expect(text('finding-age')).to.match(/^Open for /);
+    const coverageCall = api.callsTo('/api/v1/agents/discovery-extensions')[0];
+    expect(coverageCall.search).to.contain('fingerprint=' + 'a'.repeat(64));
   });
   it('opens the requested finding from the device route', async () => {
     const finding = fleetExtensionFindings[1];

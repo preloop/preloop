@@ -739,7 +739,10 @@ export class DeviceFleetView extends LitElement {
     signal: AbortSignal
   ): Promise<void> {
     const [coverage, runners] = await Promise.all([
-      getDeviceCoverage(device.device_key).catch(() => null),
+      // Only fingerprinted devices have discovery reports to describe.
+      /^fp:[0-9a-f]{64}$/.test(device.device_key)
+        ? getDeviceCoverage(device.device_key.slice(3)).catch(() => null)
+        : null,
       Promise.all(
         device.runners.map((runner) =>
           getRunner(runner.id)
@@ -1411,14 +1414,12 @@ export class DeviceFleetView extends LitElement {
     const status = this.discovery?.runners[runnerId];
     if (!status) return nothing;
     return html`<span class="meta" data-testid="device-runner-discovery"
-        >${discoveryScheduleText(status)}</span
-      >${
+      >${discoveryScheduleText(status)}${
         status.coverage
-          ? html`<span class="meta"
-              >${discoveryCoverageText(status.coverage)}</span
-            >`
+          ? html`<br />${discoveryCoverageText(status.coverage)}`
           : nothing
-      }`;
+      }</span
+    >`;
   }
 
   /** How far the findings below can be trusted: the latest report's coverage. */

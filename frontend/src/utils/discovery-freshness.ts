@@ -109,3 +109,41 @@ export function reportCoverageText(coverage: {
     );
   return 'Partial: the report did not list every kind, so nothing absent from it counts as removed.';
 }
+
+/**
+ * The same facts in short lines for a table cell: "Scanned 2m ago",
+ * "Next in 22h", "1 project root", "Skills partial".
+ */
+export function discoveryRowLines(
+  status: RunnerDiscoveryStatus,
+  now: Date = new Date()
+): string[] {
+  if (
+    status.result === 'disabled on device' ||
+    status.result === 'disabled by account policy'
+  )
+    return ['Discovery off'];
+  const lines = [
+    status.last_success
+      ? `Discovery scan ${formatRelativeTime(status.last_success, now)}`
+      : 'No discovery scan yet',
+  ];
+  if (status.next_attempt) {
+    const next = formatFutureRelativeTime(status.next_attempt, now);
+    lines.push(next === 'expired' ? 'Next due' : `Next ${next}`);
+  }
+  const coverage = status.coverage;
+  if (coverage) {
+    if (coverage.profiles === 'all_users') lines.push('All profiles');
+    lines.push(
+      coverage.project_roots === 0
+        ? 'No project roots'
+        : `${coverage.project_roots} project root${coverage.project_roots === 1 ? '' : 's'}`
+    );
+    if (coverage.partial_kinds.length) {
+      const kinds = kindList(coverage.partial_kinds);
+      lines.push(`${kinds[0].toUpperCase()}${kinds.slice(1)} partial`);
+    }
+  }
+  return lines;
+}

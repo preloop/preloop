@@ -9,7 +9,7 @@
 #   ./run.sh              all variants
 #   ./run.sh ro-settings  one variant (writable, ro-settings, ro-everything,
 #                         wrong-owner, no-login, stale-login,
-#                         subscription-picker)
+#                         subscription-picker, discovery-freshness)
 #   KEEP=1 ./run.sh       leave the stack running afterwards
 #
 # It never contacts a real provider or a hosted Preloop.
@@ -648,6 +648,38 @@ PY
     FAILURES=$((FAILURES + 1))
   fi
   server_state | tee -a "$TRANSCRIPT"
+}
+
+# A pinned project skill changed inside a running sandbox must reach the
+# server unattended within ten minutes: no operator command after the edit.
+variant_discovery_freshness() {
+  local svc=agent-writable
+  begin discovery-freshness "a pinned project skill changes on disk; the runner reports it unattended"
+  compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/settings.json' <<'JSON'
+{"model": "claude-sonnet-4-5", "env": {"ANTHROPIC_BASE_URL": "http://mock-anthropic:8080"}}
+JSON
+  compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/.credentials.json' <<JSON
+{"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-synthetic-container-login-0001","refreshToken":"sk-ant-ort01-rig-synthetic-refresh-0001","expiresAt":$(( ($(date +%s) + 86400 * 30) * 1000 )),"scopes":["user:inference"],"subscriptionType":"team"}}
+JSON
+  run "$svc" "PRELOOP_CONFIRM=1 preloop agents onboard --agents claude-code --level native --no-runner --skip-live-validate >/dev/null 2>&1; grep -c 'permission-hook session' ~/.claude/settings.json"
+  expect_status 0
+  note "The project lives in the sandbox; Claude has never run there, so ~/.claude.json does not list it."
+  run "$svc" "mkdir -p ~/work/app/.claude/skills/review-check && printf -- '---\\nname: review-check\\ndescription: Checks a change before review.\\n---\\nList risky changes.\\n' > ~/work/app/.claude/skills/review-check/SKILL.md && cd ~/work/app && preloop agents discover projects add . && preloop agents discover projects list"
+  expect_status 0
+  expect "/home/agent/work/app	saved"
+  note "A resident runner, started the way a sandbox entrypoint would start it."
+  compose exec -d -e PRELOOP_TOKEN="$RIG_PRELOOP_TOKEN" "$svc" bash -c 'preloop runner fg > /tmp/runner.log 2>&1'
+  note "Pin the skill after the first scheduled report, wait, edit it, time the server's view."
+  compose cp measure_discovery_freshness.py "$svc":/tmp/measure_discovery_freshness.py >/dev/null
+  run "$svc" "python3 -I /tmp/measure_discovery_freshness.py http://preloop:8000 \"\$PRELOOP_TOKEN\" --budget 600"
+  expect_status 0
+  expect '"effective_state": "content_changed"'
+  run "$svc" "preloop runner status | grep '^discovery'"
+  expect "discovery_last_trigger: change"
+  expect "discovery_coverage: current user profile, 1 project root(s)"
+  note "A session start asks for a report; it is skipped while the last one is fresh."
+  run "$svc" "cd ~/work/app && claude -p 'Reply with the single word ACK.' --output-format text; ls -l --time-style=+%H:%M:%S ~/.preloop/discovery-nudge | cut -d' ' -f6-"
+  expect "discovery-nudge"
 }
 
 cleanup() {

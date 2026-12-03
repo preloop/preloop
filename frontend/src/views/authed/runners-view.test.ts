@@ -865,13 +865,15 @@ describe('RunnersView', () => {
       '[data-testid="runner-discovery"]'
     )!;
     const text = cell.textContent!.replace(/\s+/g, ' ');
-    expect(text).to.contain(
+    expect(text).to.contain('Discovery scan 2m ago');
+    expect(text).to.contain('Next in 6h');
+    expect(text).to.contain('2 project roots');
+    const title = cell.getAttribute('title')!;
+    expect(title).to.contain(
       'Last scan 2m ago, at a session start · next in 6h'
     );
-    expect(text).to.contain('Scanned: runner user, 2 project roots');
-    expect(cell.querySelector('span')?.getAttribute('title')).to.contain(
-      'Next attempt'
-    );
+    expect(title).to.contain('Scanned: runner user, 2 project roots');
+    expect(title).to.contain('Next attempt');
   });
 
   it('falls back to status when the server sends no presence', async () => {

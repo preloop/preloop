@@ -1,6 +1,7 @@
 import { expect } from '@open-wc/testing';
 import {
   discoveryCoverageText,
+  discoveryRowLines,
   discoveryScheduleText,
   findingAgeText,
   reportCoverageText,
@@ -89,5 +90,31 @@ describe('discovery freshness copy', () => {
     expect(
       reportCoverageText({ completeness: 'unknown', reasons: [] })
     ).to.equal('Unknown: the collector predates coverage reporting');
+  });
+
+  it('fits the runner row in short lines', () => {
+    expect(
+      discoveryRowLines(
+        {
+          result: 'reported',
+          last_success: '2026-12-03T11:58:00Z',
+          next_attempt: '2026-12-04T10:00:00Z',
+          coverage: {
+            profiles: 'current',
+            project_roots: 1,
+            partial_kinds: ['skill'],
+          },
+        },
+        NOW
+      )
+    ).to.deep.equal([
+      'Discovery scan 2m ago',
+      'Next in 22h',
+      '1 project root',
+      'Skills partial',
+    ]);
+    expect(
+      discoveryRowLines({ result: 'disabled on device' }, NOW)
+    ).to.deep.equal(['Discovery off']);
   });
 });
