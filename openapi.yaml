@@ -2953,6 +2953,7 @@ paths:
             - hook
             - command
             - mcp_server
+            - subagent
             type: string
           - type: 'null'
           title: Extension Kind
@@ -3072,6 +3073,7 @@ paths:
             - hook
             - command
             - mcp_server
+            - subagent
             type: string
           - type: 'null'
           title: Extension Kind
@@ -3253,6 +3255,7 @@ paths:
           - hook
           - command
           - mcp_server
+          - subagent
           type: string
           title: Extension Kind
       - name: extension_id
@@ -3310,6 +3313,7 @@ paths:
           - hook
           - command
           - mcp_server
+          - subagent
           type: string
           title: Extension Kind
       - name: extension_id
@@ -3412,6 +3416,7 @@ paths:
           - hook
           - command
           - mcp_server
+          - subagent
           type: string
           title: Extension Kind
       - name: extension_id
@@ -3481,6 +3486,7 @@ paths:
           - hook
           - command
           - mcp_server
+          - subagent
           type: string
           title: Extension Kind
       - name: extension_id
@@ -3864,6 +3870,7 @@ paths:
           - skill
           - hook
           - command
+          - subagent
           type: string
           title: Extension Kind
       - name: content_hash
@@ -35276,6 +35283,36 @@ components:
           description: Id the hook proposes for an approval this call may create,
             so it can expire that approval through POST /approvals/{id}/expire when
             its own deadline passes. Ignored when the id is taken.
+        extension_content_hash:
+          anyOf:
+          - type: string
+            pattern: ^sha256:[0-9a-f]{64}$
+          - type: 'null'
+          title: Extension Content Hash
+          description: Content hash of the skill, command or subagent the call invokes,
+            computed by the hook exactly as inventory hashes it. With runtime denial
+            on, an Approved definition whose hash is not pinned is denied.
+        extension_content_status:
+          anyOf:
+          - type: string
+            enum:
+            - too_large
+            - unreadable
+          - type: 'null'
+          title: Extension Content Status
+          description: Why the hook found the invoked definition but could not hash
+            it. An Approved definition with pinned content is then denied.
+        extension_content_kind:
+          anyOf:
+          - type: string
+            enum:
+            - skill
+            - command
+            - subagent
+          - type: 'null'
+          title: Extension Content Kind
+          description: Kind of the definition the hook resolved and hashed. A skill
+            and a command can share a name; only this kind's pins are compared.
         evaluation_phase:
           type: string
           enum:
@@ -42494,6 +42531,7 @@ components:
           - skill
           - hook
           - command
+          - subagent
           title: Extension Kind
         content_hash:
           type: string
@@ -42560,6 +42598,7 @@ components:
           - skill
           - hook
           - command
+          - subagent
           title: Extension Kind
         content_hash:
           type: string
@@ -42629,6 +42668,7 @@ components:
           - skill
           - hook
           - command
+          - subagent
           title: Extension Kind
         content_hash:
           type: string
@@ -44851,6 +44891,11 @@ components:
         onboarded:
           type: boolean
           title: Onboarded
+        enrolled:
+          items:
+            $ref: '#/components/schemas/EnrolledAgent'
+          type: array
+          title: Enrolled
       type: object
       required:
       - agent_kind
@@ -45157,6 +45202,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string
@@ -45960,6 +46006,27 @@ components:
       title: EnforcementPolicy
       description: Saved policy, or the explicit revision-zero defaults before first
         save.
+    EnrolledAgent:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        role:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Role
+          description: The agent's ``role`` tag, when set.
+      type: object
+      required:
+      - id
+      - name
+      title: EnrolledAgent
+      description: A managed agent onboarded on a device.
     Enrollment:
       properties:
         secret:
@@ -47066,6 +47133,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string
@@ -47222,6 +47290,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string
@@ -47445,6 +47514,7 @@ components:
           - skill
           - hook
           - command
+          - subagent
           title: Extension Kind
         content_hash:
           type: string
@@ -47945,6 +48015,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Kind
         id:
           type: string
@@ -48124,6 +48195,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string
@@ -74371,6 +74443,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string
@@ -74398,6 +74471,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string

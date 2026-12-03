@@ -9,7 +9,7 @@ x-agent: &agent
   build:
     context: ../..
     dockerfile: examples/sandboxed-agent-rig/agent/Dockerfile
-  image: preloop-sandbox-rig-agent:local
+  image: preloop-sandbox-rig-agent:${RIG_TAG:-local}
   depends_on:
     preloop:
       condition: service_healthy
@@ -62,7 +62,7 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
-    image: preloop-sandbox-rig-server:local
+    image: preloop-sandbox-rig-server:${RIG_TAG:-local}
     depends_on:
       postgres:
         condition: service_healthy
@@ -72,7 +72,7 @@ services:
     networks: [rig]
 
   preloop:
-    image: preloop-sandbox-rig-server:local
+    image: preloop-sandbox-rig-server:${RIG_TAG:-local}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -160,6 +160,15 @@ services:
       - wrong-owner-claude:/home/agent/.claude
       - wrong-owner-preloop:/home/agent/.preloop
 
+  # Extension enforcement: an ordinary writable home and project with skills,
+  # commands and custom subagents, an API key upstream on the mock.
+  agent-extensions:
+    <<: *agent
+    environment: *agent-env
+    volumes:
+      - extensions-claude:/home/agent/.claude
+      - extensions-preloop:/home/agent/.preloop
+
   # Variant 4: read-only settings and no Claude login anywhere.
   agent-no-login:
     <<: *agent
@@ -217,6 +226,8 @@ networks:
         - subnet: ${RIG_SUBNET:-172.31.250.0/24}
 
 volumes:
+  extensions-claude:
+  extensions-preloop:
   writable-claude:
   writable-preloop:
   ro-settings-preloop:

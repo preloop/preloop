@@ -178,7 +178,7 @@ Tool conditions do not accept `redact`. A `sensitive_data` rule does:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `unknown_tools` | string | `allow` | Unmatched MCP calls: `allow`, `deny`, or `require_approval` |
+| `unknown_tools` | string | `allow` | Unmatched MCP and Copilot Studio calls: `allow`, `deny`, or `require_approval` |
 | `require_approval_for_new_tools` | bool | `false` | Require approval once per account and MCP tool route |
 | `default_approval_workflow` | string | n/a | Workflow name, required for approval defaults or approve-once |
 | `inherit_from_parent` | bool | `true` | Not used; `apply` accepts any value and ignores it |
@@ -219,6 +219,13 @@ defaults:
 | Approve-once enabled and no rule matches | Registry pending: approval; approved: allow; denied: deny |
 | No rule matches and approve-once is disabled | `defaults.unknown_tools` |
 | Native agent tool (Bash, Edit, Read) | Existing rule and client-decision fallback |
+| External runtime tool (`copilot_studio` source) | `defaults.unknown_tools`; approve-once does not apply |
+
+An external runtime such as Copilot Studio cannot wait for a person. When a
+rule requires approval, the call is blocked and one approval request is
+created; the identical retry (same agent, tool and arguments) is blocked while
+the request is pending and allowed once after it is approved. A declined,
+cancelled or expired request never allows a call.
 
 To ask a human for every unmatched MCP call, use `unknown_tools: require_approval`
 and `default_approval_workflow: Review`, where `Review` is a workflow defined in

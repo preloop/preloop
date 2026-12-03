@@ -70,6 +70,11 @@ def test_decisions_chain_previous_state_and_audit(
     assert [a["action"] for a in audits] == ["updated", "updated"]
     assert audits[1]["old_value"]["approval_state"] == "approved"
     assert audits[1]["new_value"]["approval_state"] == "unapproved"
+    # The signed export names who decided, not only a user id column.
+    assert audits[1]["new_value"]["decided_by"] == {
+        "id": str(test_user.id),
+        "name": test_user.full_name or test_user.username or test_user.email,
+    }
 
 
 def test_pin_and_unpin_are_recorded(

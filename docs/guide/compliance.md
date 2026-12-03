@@ -31,7 +31,7 @@ that every device is in policy.
   | Approved | approved | approved, every reported version allowed |
 
   Search by name, filter by kind (agent types, plugins, skills, MCP servers,
-  commands, hooks) and by agent (every agent on a loaded row, so the list is
+  commands, subagents, hooks) and by agent (every agent on a loaded row, so the list is
   never empty while rows exist), and sort by devices, people, name, agent or
   first seen; the Name, Agent, Devices and People headers sort too. The table draws 25 rows at a time; **Show more** adds rows and reads
   the next page from the server when the loaded rows run out. Open a row to
@@ -41,7 +41,12 @@ that every device is in policy.
   allowed in one step, behind a confirmation. **Export CSV** reads every
   page of the current tab first and writes all of its rows, with an
   `# Compliance inventory as of` line; if the tab is too large to read in
-  full, a `# Partial:` line says so. The tab counts come from the same
+  full, a `# Partial:` line says so. Besides the counts, each row names its
+  devices (`device_names`), people (`people_names`) and the enrolled agents
+  of that kind with their `role` tag (`enrolled_agents`); a cell ends with
+  "N more" when the row carries fewer names than its count. If device names
+  did not load or only some devices are named, the `# Partial:` line says
+  that too. The tab counts come from the same
   per-device states as the rows, so an extension whose devices differ (some
   approved, some with changed content) is counted in both tabs. If a part of
   the page fails to load, it says so instead of showing an empty state.
@@ -60,7 +65,27 @@ that every device is in policy.
     fleet `unapproved_extension` rule opens a finding and notifies) or
     **Block** (`deny_unapproved_at_runtime`: the Preloop approval hook denies
     calls to it). Needs `manage_agents`; Warn also needs
-    `manage_device_fleet`.
+    `manage_device_fleet`. With Block on, for Claude Code:
+    - a skill or command the model runs (`Skill`), a custom subagent it starts
+      (`Agent` with `subagent_type`) and an MCP server it calls are denied
+      when they are not allowed. A plugin's skills, commands and subagents
+      (`plugin:name`) are denied with the plugin;
+    - a slash command the person types is checked before its text reaches
+      the model, through Claude Code's `UserPromptExpansion` hook. Onboarding
+      installs that hook only for Claude Code 2.1.116 or newer: older builds
+      ignore every hook in a settings file that names an event they do not
+      know, including the approval hook. Re-run onboarding after upgrading
+      Claude Code to add it;
+    - an approved skill, command or subagent with pinned content is denied
+      when the files on the device no longer match a pinned hash, or are too
+      large or unreadable to check. The hook hashes the definition Claude
+      Code would load (personal skills before project skills; project
+      commands and subagents before personal ones) exactly as inventory
+      does. Claude Code only runs the files on disk, so the approved copy
+      cannot be substituted: the refusal says the definition changed since
+      approval and asks for a review. Approving the new hash, or restoring
+      the reviewed files, lets it run again. Other approved extensions are
+      unaffected.
   - *Discovered agents must be onboarded*: the fleet `discovered_not_onboarded`
     rule, with its days and what happens if not (`manage_device_fleet`).
   - *Runner policy*: the account requirement, optional, required or forbidden
@@ -126,7 +151,7 @@ view of open findings stays on the [Device fleet](device-fleet.md) page.
 |---|---|---|
 | `GET /api/v1/agents/discovery-extensions/state-counts` | `view_agents` | Present extension identities by account decision |
 | `GET /api/v1/agents/extension-decisions?limit=[&agent_kind=&extension_kind=&extension_id=]` | `view_agents` | Recent decisions, newest first (at most 500); with all three keys, one extension's history |
-| `GET /api/v1/agents/discovery-devices[?person_id=]` | `view_agents` | Reporting devices with name, machine details, people (e-mail needs `view_users`) and agents |
+| `GET /api/v1/agents/discovery-devices[?person_id=]` | `view_agents` | Reporting devices with name, machine details, people (e-mail needs `view_users`) and agents, each with its `enrolled` managed agents (id, name, role) |
 | `GET /api/v1/agents/discovery-devices/{fingerprint}` | `view_agents` | One device |
 | `PUT /api/v1/agents/discovery-devices/{fingerprint}/label` | `manage_agents` | Sets or clears the device label; audited (`discovery_device_label`) |
 | `GET /api/v1/agents/agent-inventory` | `view_agents` | Agent types seen or decided, each evaluated: verdict, versions, devices |

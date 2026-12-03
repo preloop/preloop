@@ -25,7 +25,7 @@ from preloop.schemas.agent_approval import (
 from preloop.schemas.agent_discovery import AGENT_KIND_PATTERN
 from preloop.services.agent_policy import build_inventory
 from preloop.services.harness_inventory import viewer_is_account_admin
-from preloop.utils.audit import log_config_change
+from preloop.utils.audit import decision_actor, log_config_change
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 logger = logging.getLogger(__name__)
@@ -118,7 +118,11 @@ def _audit(
             config_type="agent_approval",
             action="updated",
             old_value={"agent_kind": agent_kind, "approval_state": old_state},
-            new_value={"agent_kind": agent_kind, **new_value},
+            new_value={
+                "agent_kind": agent_kind,
+                **new_value,
+                "decided_by": decision_actor(user),
+            },
         )
     except Exception as exc:
         logger.warning(

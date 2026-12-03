@@ -59,7 +59,8 @@ def extension_capabilities(
     """Derive the capability list for one extension's reported details.
 
     Args:
-        kind: The extension kind (skill, command, plugin, hook, mcp_server).
+        kind: The extension kind (skill, command, subagent, plugin, hook,
+            mcp_server).
         details: The stored details object, or None when none was reported.
 
     Returns:
@@ -70,7 +71,7 @@ def extension_capabilities(
     caps: dict[str, str] = {}
     known = False
     partly_unknown = False
-    if kind in {"skill", "command", "plugin"}:
+    if kind in {"skill", "command", "subagent", "plugin"}:
         tools = {_tool_base(tool) for tool in d.get("allowed_tools") or []}
         known = bool(d.get("tools_declared")) or bool(tools)
         if tools & SHELL_TOOLS:
@@ -134,7 +135,7 @@ def extension_capabilities(
         return [ExtensionCapability(key="unknown", label="Unknown")]
     if partly_unknown:
         caps["unknown"] = "Some components declare no tools"
-    elif not caps and kind in {"skill", "command"}:
+    elif not caps and kind in {"skill", "command", "subagent"}:
         caps["unknown"] = "Declares no tools"
     elif not caps:
         return [ExtensionCapability(key="unknown", label="Unknown")]

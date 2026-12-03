@@ -39,7 +39,7 @@ from preloop.schemas.discovered_extension import (
 )
 from preloop.schemas.extension_capabilities import CapabilityKey
 from preloop.services.fleet_findings import evaluate_fleet_findings
-from preloop.utils.audit import log_config_change
+from preloop.utils.audit import decision_actor, log_config_change
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 logger = logging.getLogger(__name__)
@@ -129,7 +129,11 @@ def _audit_decision(
             config_type="extension_approval",
             action=action,
             old_value={**identity, "approval_state": old_state},
-            new_value={**identity, **new_value},
+            new_value={
+                **identity,
+                **new_value,
+                "decided_by": decision_actor(user),
+            },
         )
     except Exception as exc:
         logger.warning(

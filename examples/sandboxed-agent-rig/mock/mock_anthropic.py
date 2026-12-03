@@ -5,6 +5,15 @@ Claude Code itself (JSON and server-sent events), lists models, and rejects
 any credential containing the word "stale" with the 401 a dead login gets.
 It never talks to a real provider and holds no real credential.
 
+A run can script one tool call in two ways. The header ``x-rig-tool`` (sent
+by Claude Code from ``ANTHROPIC_CUSTOM_HEADERS``) holds ``{"name": ...,
+"input": ...}``. The first turn that offers that tool answers with the call;
+later turns answer in text and name every ``RIG-MARKER-...`` string the
+request carried, so a transcript shows which definition bodies reached the
+model. With no such header, a prompt containing ``RIG_TOOL_CALL`` gets one
+Bash tool call, and the following turn echoes the tool result, so a real
+Claude Code runs its PreToolUse hooks.
+
 Run: python mock_anthropic.py --port 8080
 """
 
@@ -12,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -144,6 +154,42 @@ def _stream_chunks(message: dict[str, Any]) -> list[bytes]:
     return chunks
 
 
+_MARKER = re.compile(rb"RIG-MARKER-[A-Z0-9-]+")
+
+
+def _scripted_tool(headers: Any, body: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the scripted tool call for a first turn that offers the tool."""
+    raw = headers.get("x-rig-tool") or ""
+    if not raw:
+        return None
+    try:
+        tool = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    offered = {t.get("name") for t in body.get("tools") or []}
+    answered = any(
+        isinstance(m.get("content"), list)
+        and any(b.get("type") == "tool_result" for b in m["content"])
+        for m in body.get("messages") or []
+    )
+    if answered or tool.get("name") not in offered:
+        return None
+    return {
+        "type": "tool_use",
+        "id": "toolu_rig_0001",
+        "name": tool["name"],
+        "input": tool.get("input") or {},
+    }
+
+
+def _reply_text(raw: bytes, scripted: bool) -> str:
+    """ACK, plus the markers the request carried when a run asks for them."""
+    seen = sorted({m.decode() for m in _MARKER.findall(raw)})
+    if not scripted and not seen:
+        return "ACK"
+    return "ACK seen=" + (",".join(seen) or "none")
+
+
 def _sse(event: str, data: dict[str, Any]) -> bytes:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n".encode()
 
@@ -259,7 +305,15 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         model = str(body.get("model") or MODELS[0])
-        message = _reply(model, body)
+        if self.headers.get("x-rig-tool"):
+            tool = _scripted_tool(self.headers, body)
+            text = _reply_text(raw, True)
+            message = _message(model, text)
+            if tool is not None:
+                message["content"] = [tool]
+                message["stop_reason"] = "tool_use"
+        else:
+            message = _reply(model, body)
         if not body.get("stream"):
             self._send_json(200, message)
             return

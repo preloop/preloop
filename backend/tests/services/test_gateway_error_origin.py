@@ -52,9 +52,15 @@ _EXPECTED_401_MESSAGE = (
 
 
 @pytest.fixture(autouse=True)
-def _isolate_gateway_alert_state() -> Iterator[None]:
+def _isolate_gateway_alert_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[None]:
+    """Keep gateway error formatting tests from queuing alert deliveries."""
     from preloop.services.gateway_error_alerts import reset_alert_state_for_tests
 
+    monkeypatch.setattr(
+        "preloop.services.openai_gateway.enqueue_gateway_5xx_alert", MagicMock()
+    )
     reset_alert_state_for_tests()
     yield
     reset_alert_state_for_tests()

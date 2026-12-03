@@ -2620,18 +2620,22 @@ class ApprovalService:
     ) -> Dict[str, Any]:
         """Apply the account's redact rules to the stored argument copy.
 
-        The native park marker is Preloop control metadata, not a user
-        argument: it is kept out of redaction and reattached, so a
-        reference-only rule on a native tool cannot turn a refused park into
-        a resume or make its one-shot grant unspendable.
+        The native park and external grant markers are Preloop control
+        metadata, not user arguments: they are kept out of redaction and
+        reattached, so a reference-only rule cannot turn a refused park into
+        a resume or make a one-shot grant unspendable.
         """
         from preloop.services.native_flow_park import NATIVE_PARK_MARKER
+        from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
 
-        marker = (
-            tool_args.get(NATIVE_PARK_MARKER) if isinstance(tool_args, dict) else None
-        )
-        if isinstance(marker, dict):
-            user_args = {k: v for k, v in tool_args.items() if k != NATIVE_PARK_MARKER}
+        control = {
+            key: dict(value)
+            for key, value in (tool_args.items() if isinstance(tool_args, dict) else ())
+            if key in (NATIVE_PARK_MARKER, EXTERNAL_GRANT_MARKER)
+            and isinstance(value, dict)
+        }
+        if control:
+            user_args = {k: v for k, v in tool_args.items() if k not in control}
             stored = await self._storage_redacted_user_args(
                 account_id,
                 tool_name=tool_name,
@@ -2641,7 +2645,7 @@ class ApprovalService:
             )
             if not isinstance(stored, dict):
                 stored = {}
-            return {**stored, NATIVE_PARK_MARKER: dict(marker)}
+            return {**stored, **control}
         return await self._storage_redacted_user_args(
             account_id,
             tool_name=tool_name,
@@ -2729,6 +2733,7 @@ class ApprovalService:
         standing_bypass_text: Optional[str] = None,
         request_id: Optional[uuid.UUID] = None,
         registry_entry_id: Optional[uuid.UUID] = None,
+        external_grant: Optional[Dict[str, Any]] = None,
     ) -> ApprovalRequest:
         """Create approval request and send notifications through configured channels.
 
@@ -2755,10 +2760,19 @@ class ApprovalService:
             rule_context: Snapshot of the policy rule that required this
                 approval, built by services/approval_rule_context.py. Passed
                 straight through to the row; None when no rule was evaluated.
+            external_grant: One-time grant marker for an external runtime call
+                (``{"fingerprint", "source"}``). Only the external decision
+                path sets it; a marker inside ``tool_args`` from any caller is
+                always dropped, so no other path can plant a grant.
 
         Returns:
             Created approval request (may be already resolved if AI-driven)
         """
+        from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
+
+        tool_args = {k: v for k, v in tool_args.items() if k != EXTERNAL_GRANT_MARKER}
+        if external_grant is not None:
+            tool_args[EXTERNAL_GRANT_MARKER] = dict(external_grant)
         # Store raw tool_args for execution; redact only for logging/notifications
         # (see docs/architecture/security.md Redaction Policy)
         # Create approval request first

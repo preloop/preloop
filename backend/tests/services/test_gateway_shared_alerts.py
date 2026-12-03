@@ -62,6 +62,10 @@ class _Broker:
 
 @pytest.fixture(autouse=True)
 def isolate_local_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Wait for earlier deliveries before replacing alert worker state."""
+    # The single worker runs this barrier after any previously queued alerts.
+    # Their callbacks still look up the module's worker and semaphore.
+    alerts._ALERT_EXECUTOR.submit(lambda: None).result()
     alerts.reset_alert_state_for_tests()
     worker = alerts._SharedAlertWorker()
     monkeypatch.setattr(alerts, "_SHARED_WORKER", worker)
@@ -272,7 +276,7 @@ def test_reservation_runs_off_request_thread_with_bounded_queue(
             notify.assert_not_called()
             release.set()
             executor.shutdown(wait=True)
-            notify.assert_called_once()
+            notify.assert_called_once_with(subject="Failure", message="Detail")
     finally:
         release.set()
         executor.shutdown(wait=True)

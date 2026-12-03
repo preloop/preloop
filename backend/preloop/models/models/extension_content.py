@@ -39,7 +39,7 @@ class ExtensionContent(Base):
             name="uq_extension_content_account_hash",
         ),
         CheckConstraint(
-            "extension_kind IN ('plugin','skill','hook','command')",
+            "extension_kind IN ('plugin','skill','hook','command','subagent')",
             name="ck_extension_content_kind",
         ),
         CheckConstraint(

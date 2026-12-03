@@ -929,6 +929,12 @@ def _evaluate_loaded_access_rules(
     )
 
 
+#: Tool sources whose unmatched calls follow the account's unknown-tools
+#: default. Copilot Studio tools reach Preloop only through the external
+#: runtime provider, so, like MCP tools, a tool no rule names is unknown.
+UNKNOWN_TOOLS_DEFAULT_SOURCES = frozenset({"mcp", "copilot_studio"})
+
+
 def _unmatched_policy_decision(
     *,
     account_meta: dict[str, Any],
@@ -937,7 +943,7 @@ def _unmatched_policy_decision(
     decision: PolicyDecision,
     workflow: Any = None,
 ) -> PolicyDecision:
-    """Apply account defaults only to MCP tools that no rule decided."""
+    """Apply account defaults to MCP and Copilot Studio calls no rule decided."""
     from preloop.services.policy.defaults import (
         POLICY_DEFAULTS_META_KEY,
         parse_defaults,
@@ -945,7 +951,7 @@ def _unmatched_policy_decision(
 
     if tool_source is None and tool_config is not None:
         tool_source = getattr(tool_config, "tool_source", None)
-    if tool_source != "mcp":
+    if tool_source not in UNKNOWN_TOOLS_DEFAULT_SOURCES:
         return decision
     defaults = parse_defaults(account_meta.get(POLICY_DEFAULTS_META_KEY))
     action = defaults.unknown_tools
@@ -1273,7 +1279,7 @@ def evaluate_policy(
             effective_source = getattr(tool_config, "tool_source", None)
         workflow = (
             _defaults_workflow(db, account_id, account_meta)
-            if effective_source == "mcp"
+            if effective_source in UNKNOWN_TOOLS_DEFAULT_SOURCES
             else None
         )
         from preloop.services.policy.defaults import (
@@ -2022,7 +2028,7 @@ async def evaluate_policy_async(
             effective_source = getattr(tool_config, "tool_source", None)
         workflow = (
             await db.run_sync(_defaults_workflow, account_id, account_meta_data)
-            if effective_source == "mcp"
+            if effective_source in UNKNOWN_TOOLS_DEFAULT_SOURCES
             else None
         )
         from preloop.services.policy.defaults import (
