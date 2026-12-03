@@ -589,6 +589,7 @@
   "POST /api/v1/private/webhooks/{tracker_type}/{organization_id}": "deny",
   "POST /api/v1/projects": "deny",
   "POST /api/v1/projects/test-connection": "deny",
+  "POST /api/v1/projects/{project_id}/refresh": "deny",
   "POST /api/v1/projects/{project_id}/transfer": "deny",
   "POST /api/v1/retention/exports": "deny",
   "POST /api/v1/retention/holds": "deny",
