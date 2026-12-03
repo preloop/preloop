@@ -210,6 +210,10 @@ export class ClaudeOrganizationView extends LitElement {
       if (this.selectedId === connection.id) {
         this.selectedId = '';
         this.settings = null;
+        this.seats = null;
+        // The remaining organization's setup must stay reachable: with one
+        // left there is no Show setup button to pick it.
+        if (this.connections.length) void this.select(this.connections[0].id);
       }
     } catch (error) {
       if (generation === this.generation)

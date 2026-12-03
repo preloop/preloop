@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Settings > Claude organization is set up in three steps: connect, paste one
+  block into claude.ai, and check that it took effect. The check lists the
+  seats that routed through the gateway, from the new
+  `GET /api/v1/account/claude-org-connections/{connection_id}/seats`, and each
+  connection reports `seat_count` and `last_seat_at`. The organization ID
+  field accepts a pasted claude.ai URL or `/status` line.
+- Onboarding an existing agent offers account admins the Claude Team or
+  Enterprise path, which needs no install.
+- Compliance shows how data gets there on an account where nothing has been
+  reported, and keeps row decisions on screen at 1440 pixels.
+
 ### Fixed
 
 - Centrally managed Slack app: uninstalling the app from a workspace now

@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
 import './claude-organization-view';
 import type { ClaudeOrganizationView } from './claude-organization-view';
 import type { ClaudeOrgConnection } from '../../../services/claude-org-api';
@@ -348,5 +349,25 @@ describe('Claude organization settings', () => {
     );
     const pre = el.shadowRoot!.querySelector('[data-block="managed"]')!;
     expect(getComputedStyle(pre).whiteSpace).to.equal('pre-wrap');
+  });
+
+  it('shows the remaining organization after the selected one is disconnected', async () => {
+    rows = [row, { ...row, id: 'conn-2', name: 'Second Team' }];
+    const el = await view();
+    await waitUntil(
+      () => !!el.shadowRoot!.querySelector('[data-block="managed"]')
+    );
+    el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-connection="conn-1"] [data-action="disconnect"]'
+    )!.click();
+    await answerConfirmDialog(true);
+    await waitUntil(
+      () =>
+        !el.shadowRoot!.querySelector('[data-connection="conn-1"]') &&
+        !!el.shadowRoot!.querySelector('[data-block="managed"]')
+    );
+    expect(
+      el.shadowRoot!.querySelector('[data-connection="conn-2"]')!.className
+    ).to.equal('selected');
   });
 });
