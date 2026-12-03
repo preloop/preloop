@@ -129,6 +129,24 @@ def test_denial_reason_compares_only_the_hashed_kind() -> None:
     )
     reason = denial_reason(drifted, kinds, rows) if drifted else None
     assert reason and "changed since it was approved" in reason
+    # The other kind's Unapproved decision does not block the resolved one.
+    for approved, other in (("skill", "command"), ("command", "skill")):
+        mixed = [
+            pinned(approved, "deploy", PINNED),
+            decision(other, "deploy", "unapproved"),
+        ]
+        resolved = call_target(
+            "Skill", {"skill": "deploy"}, content_hash=PINNED, content_kind=approved
+        )
+        assert resolved and denial_reason(resolved, kinds, mixed) is None
+        blocked = call_target(
+            "Skill", {"skill": "deploy"}, content_hash=PINNED, content_kind=other
+        )
+        reason = denial_reason(blocked, kinds, mixed) if blocked else None
+        assert reason and "Unapproved" in reason
+        # Without a resolved kind both decisions still apply.
+        unknown = call_target("Skill", {"skill": "deploy"})
+        assert unknown and denial_reason(unknown, kinds, mixed)
 
 
 def test_denial_reason_names_unapproved_subagents_and_plugin_subagents() -> None:

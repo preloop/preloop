@@ -129,10 +129,10 @@ def denial_reason(
             and row.extension_id == target.extension_id
         )
         label = KIND_LABELS.get(row.extension_kind, row.extension_kind)
+        if same and target.content_kind and row.extension_kind != target.content_kind:
+            # The device resolved the other definition of this name.
+            continue
         if same and row.approval_state == "approved":
-            if target.content_kind and row.extension_kind != target.content_kind:
-                # The device hashed the other definition of this name.
-                continue
             reason = _drift_reason(target, label, getattr(row, "pinned_hashes", ()))
             if reason:
                 return reason
