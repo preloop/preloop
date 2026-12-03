@@ -221,6 +221,7 @@ describe('extension-detail-view', () => {
     const diff = q(el, '[data-testid="content-diff"]')!.textContent!;
     expect(diff).to.contain('- line one');
     expect(diff).to.contain('+ line two');
+    expect(q(el, '.diff-lines .added')!.textContent).to.equal('+ line two');
   });
 
   it('hides text and decisions without manage_agents', async () => {
