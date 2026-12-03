@@ -117,6 +117,13 @@ type permissionCheckRequest struct {
 	// ApprovalRequestID is the id the hook proposes for an approval this call
 	// creates, so it can expire that approval when its own deadline passes.
 	ApprovalRequestID string `json:"approval_request_id,omitempty"`
+	// ExtensionContentHash is the inventory hash of the skill, command or
+	// subagent a Claude Code call invokes, resolved on this device. With
+	// runtime denial on, Preloop denies an approved definition whose hash was
+	// never pinned. ExtensionContentStatus says why a found definition has no
+	// hash (too_large or unreadable).
+	ExtensionContentHash   string `json:"extension_content_hash,omitempty"`
+	ExtensionContentStatus string `json:"extension_content_status,omitempty"`
 }
 
 // permissionCheckResponse is the (blocking) response from permissionCheckPath.
@@ -307,6 +314,16 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 		return writeDecision(failureDecision(source, false, "failed to read hook event from stdin"))
 	}
 	eventRaw = raw
+	if source == permissionSourceClaudeCode {
+		if name, isExpansion := claudePromptExpansionCommand(raw); isExpansion {
+			// Typed slash commands answer in UserPromptExpansion's own format and
+			// carry no notes. Any other expansion is left to Claude Code.
+			if name == "" {
+				return nil
+			}
+			return writePromptExpansionDecision(cmd.OutOrStdout(), resolvePermissionDecision(source, raw, failOpen))
+		}
+	}
 	if source == permissionSourceCodexCLI {
 		var event map[string]interface{}
 		if err := json.Unmarshal(raw, &event); err != nil {
@@ -453,6 +470,9 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 		baseURL = config.DefaultAPIURL
 	}
 
+	if source == permissionSourceClaudeCode {
+		attachClaudeDefinitionHash(&req)
+	}
 	req.ApprovalRequestID = newApprovalRequestID()
 	deadline := permissionHookDeadline(cred)
 	resp, err := callPermissionCheck(baseURL, cred.Token, req, deadline)
@@ -833,6 +853,15 @@ func buildPermissionRequest(
 		req.ToolInput = coerceToolInput(event["tool_input"])
 		req.ClientDecision = "ask"
 	case permissionSourceClaudeCode:
+		if name, isExpansion := claudePromptExpansionCommand(raw); isExpansion {
+			// A typed slash command: only its extension decision applies.
+			if name != "" {
+				req.ToolName = "SlashCommand"
+				req.ToolInput = map[string]interface{}{"command": "/" + name}
+				req.ClientDecision = "allow"
+			}
+			break
+		}
 		req.ToolName = firstStringField(event, "tool_name")
 		req.ToolInput = coerceToolInput(event["tool_input"])
 		// Claude's PreToolUse fires on *every* call, so we honor the user's own

@@ -161,7 +161,7 @@ func newContentCapture(home string, wanted []contentPair, exclude []string) *con
 func (c *contentCapture) excluded(kind, id string) bool {
 	for _, pattern := range c.exclude {
 		pattern = strings.TrimSpace(pattern)
-		if prefix, rest, ok := strings.Cut(pattern, ":"); ok && (prefix == "skill" || prefix == "command" || prefix == "hook" || prefix == "plugin") {
+		if prefix, rest, ok := strings.Cut(pattern, ":"); ok && (prefix == "skill" || prefix == "command" || prefix == "subagent" || prefix == "hook" || prefix == "plugin") {
 			if prefix != kind {
 				continue
 			}
@@ -393,9 +393,14 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash stri
 }
 
 // captureCommand gathers one command file.
-func (r *extensionRoot) captureCommand(id, name, hash string) {
+// captureFile gathers a single-file definition: a command or a subagent definition.
+// An excluded file (its plugin opted out) is claimed but never read.
+func (r *extensionRoot) captureFile(excluded bool, kind, id, name, hash string) {
 	capture := r.scan.capture
-	pair, ok := capture.claim("command", id, hash, false)
+	if capture == nil {
+		return
+	}
+	pair, ok := capture.claim(kind, id, hash, excluded)
 	if !ok {
 		return
 	}
@@ -406,7 +411,7 @@ func (r *extensionRoot) captureCommand(id, name, hash string) {
 	size := info.Size()
 	record := extensionTreeRecord{Path: filepath.Base(name), Digest: strings.TrimPrefix(hash, "sha256:"), Size: size}
 	entry := contentFile{Path: record.Path, SHA256: record.Digest, Size: &size}
-	item := &contentItem{Kind: "command", ContentHash: hash}
+	item := &contentItem{Kind: kind, ContentHash: hash}
 	if size > contentFileLimit {
 		entry.Status = contentTooLarge
 	} else if data := readHashed(r.root, name, record); data == nil {
@@ -826,6 +831,9 @@ func sendInventoryReportWithContent(client inventoryReportClient, w io.Writer, r
 	}
 	if response.MCPServersOmitted > 0 {
 		fmt.Fprintf(w, "Server accepted partial extension inventory. It does not support the %d standalone MCP server entries omitted from the report.\n", response.MCPServersOmitted)
+	}
+	if response.SubagentsOmitted > 0 {
+		fmt.Fprintf(w, "Server accepted partial extension inventory. It does not support the %d subagent entries omitted from the report; update Preloop to review them.\n", response.SubagentsOmitted)
 	}
 	if response.ManagedConfigOmitted {
 		fmt.Fprintln(w, "Server accepted profile inventory. Machine-wide configuration was omitted because the server requires an installed candidate.")

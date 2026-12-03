@@ -1126,6 +1126,93 @@ def test_permission_check_denies_unapproved_skill_and_mcp(client, enabled: bool)
         assert decide.await_count == 3
 
 
+def test_permission_check_enforces_pins_agents_and_typed_commands(client):
+    """Runtime denial covers changed content, custom agents and typed commands.
+
+    The approved copy of a pinned skill keeps running; the same name with a
+    hash nobody reviewed is denied. A typed command is checked against its
+    decision without entering tool policy.
+    """
+    reviewed, changed = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    base = "/api/v1/agents/extension-approvals/claude_code"
+    for kind, ident, body in (
+        ("skill", "reviewer-kit", {"pin": {"content_hash": reviewed}}),
+        ("subagent", "reviewer", {"pin": {"content_hash": reviewed}}),
+        ("subagent", "rogue", None),
+        ("command", "receipt-info", None),
+    ):
+        state = "approved" if body else "unapproved"
+        saved = client.put(
+            f"{base}/{kind}/{ident}", json={"approval_state": state, **(body or {})}
+        )
+        assert saved.status_code == 200, saved.text
+    policy = client.put(
+        "/api/v1/agents/extension-policy/claude_code",
+        json={"options": {"deny_unapproved_at_runtime": True}},
+        headers={"If-Match": "0"},
+    )
+    assert policy.status_code == 200, policy.text
+    token = _issue_opencode_runtime_token(client)
+    decide = AsyncMock(return_value=("allow", "Approved via Preloop.", None, False))
+    calls = [
+        ("Skill", {"skill": "reviewer-kit"}, reviewed, None),
+        ("Skill", {"skill": "reviewer-kit"}, changed, None),
+        ("Agent", {"subagent_type": "reviewer"}, reviewed, None),
+        ("Agent", {"subagent_type": "reviewer"}, changed, None),
+        ("Agent", {"subagent_type": "rogue"}, None, None),
+        ("SlashCommand", {"command": "/receipt-info"}, None, "UserPromptExpansion"),
+        ("SlashCommand", {"command": "/other"}, None, "UserPromptExpansion"),
+    ]
+    with patch(
+        "preloop.api.endpoints.agent_permission.request_agent_permission", decide
+    ):
+        decisions = []
+        for name, args, content_hash, event in calls:
+            body: dict[str, Any] = {
+                "source": "claude_code",
+                "tool_name": name,
+                "tool_input": args,
+            }
+            if content_hash:
+                body["extension_content_hash"] = content_hash
+            if event:
+                body["hook_event_name"] = event
+            response = _post_permission_check(client, token, body)
+            assert response.status_code == 200, response.text
+            decisions.append(response.json())
+    assert [d["decision"] for d in decisions] == [
+        "allow",
+        "deny",
+        "allow",
+        "deny",
+        "deny",
+        "deny",
+        "allow",
+    ]
+    assert "changed since it was approved" in decisions[1]["reason"]
+    assert "custom subagent 'rogue'" in decisions[4]["reason"]
+    assert "command 'receipt-info'" in decisions[5]["reason"]
+    # Only the two allowed tool calls reached tool policy; a typed command
+    # that passes its decision is allowed without becoming a tool call.
+    assert decide.await_count == 2
+
+
+def test_permission_check_rejects_a_malformed_content_hash(client):
+    """The device-reported hash has the inventory's shape or is refused."""
+    token = _issue_opencode_runtime_token(client)
+    response = _post_permission_check(
+        client,
+        token,
+        {
+            "source": "claude_code",
+            "tool_name": "Skill",
+            "tool_input": {"skill": "x"},
+            "extension_content_hash": "md5:abc",
+        },
+    )
+    assert response.status_code == 422
+
+
 @pytest.mark.parametrize(
     ("decision", "outcome", "errors"),
     [("denied", "declined", 1), ("expired", "expired", 1), ("approved", "approved", 0)],

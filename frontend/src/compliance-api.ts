@@ -99,7 +99,8 @@ export interface ComplianceRow {
 /** One extension a finding names, with what the evaluator said about it. */
 export interface ExtensionFindingRef {
   agent_kind: string;
-  extension_kind: 'plugin' | 'skill' | 'hook' | 'command' | 'mcp_server';
+  extension_kind:
+    'plugin' | 'skill' | 'hook' | 'command' | 'mcp_server' | 'subagent';
   extension_id: string;
   reason: string;
   approval_state: string;
@@ -112,6 +113,7 @@ const EXTENSION_KINDS = new Set([
   'hook',
   'command',
   'mcp_server',
+  'subagent',
 ]);
 
 /** The decision key a finding names, or null when its evidence is incomplete. */
@@ -438,6 +440,7 @@ const EXTENSION_KIND_LABELS: Record<string, string> = {
   hook: 'Hook',
   command: 'Command',
   mcp_server: 'MCP server',
+  subagent: 'Subagent',
 };
 
 export function extensionKindLabel(kind: string): string {

@@ -388,3 +388,37 @@ func TestPreviousServerRejectsOnlyStandaloneMCPKind(t *testing.T) {
 		t.Fatalf("older server compatibility: calls=%d err=%v", calls, err)
 	}
 }
+
+func TestPreviousServerRejectsOnlySubagentKind(t *testing.T) {
+	extensions := []inventoryExtension{{Kind: "subagent", ID: "reviewer"}, {Kind: "mcp_server", ID: "example-server"}, {Kind: "command", ID: "receipt-info"}}
+	report := discoveryReportRequest{
+		Candidates: []discoveryReportCandidate{{AgentKind: "claude_code", Extensions: &extensions}},
+		Evidence: &inventoryReportEvidence{SchemaVersion: 4, Completeness: "complete", ExtensionCompleteness: "complete",
+			Applications:      []inventoryReportApplication{{AgentKind: "claude_code", Completeness: "complete", Extensions: &extensions}},
+			ScopeCompleteness: map[string]string{"user_config": "complete"}},
+	}
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(422)
+			fmt.Fprint(w, `{"detail":[{"type":"literal_error","loc":["body","candidates",0,"extensions",0,"kind"],"input":"subagent"}]}`)
+			return
+		}
+		var got discoveryReportRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+			return
+		}
+		if !reflect.DeepEqual(*got.Evidence.Applications[0].Extensions, extensions[1:]) || got.Evidence.Completeness != "partial" {
+			t.Errorf("incorrect accepted subset: %+v", got.Evidence.Applications[0].Extensions)
+		}
+		fmt.Fprint(w, `{"received":1}`)
+	}))
+	defer server.Close()
+	var result discoveryReportResponse
+	err := postInventoryReport(api.NewClientWithToken(server.URL, "example"), report, &result)
+	if err != nil || calls != 2 || result.SubagentsOmitted != 1 || result.MCPServersOmitted != 0 || len(extensions) != 3 {
+		t.Fatalf("older server compatibility: calls=%d err=%v result=%+v", calls, err, result)
+	}
+}

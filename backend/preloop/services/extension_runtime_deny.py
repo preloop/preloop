@@ -1,22 +1,43 @@
-"""Match a native tool call to an Unapproved extension; no database I/O.
+"""Match a native call to an extension decision; no database I/O.
 
 Preloop's PreToolUse hook already sends every native call to
 ``/agents/permission-check``. When an account turns on
-``deny_unapproved_at_runtime``, a Skill call naming an Unapproved skill or
-command, or an MCP call to an Unapproved server, is denied there. Agents keep
-their existing hook failure policy: when Preloop cannot be reached the hook
-fails closed unless it was installed with ``--fail-open``.
+``deny_unapproved_at_runtime``, these are denied there:
+
+- a Skill call naming an Unapproved skill or command, a typed slash command
+  (sent by the ``UserPromptExpansion`` hook as ``SlashCommand``) naming one,
+  an Agent call naming an Unapproved custom subagent, or an MCP call to an
+  Unapproved server;
+- a skill, command or subagent that is Approved with pinned content but
+  whose definition on the device now hashes to something nobody reviewed.
+
+Claude Code only runs the definition on disk, so a changed definition cannot
+fall back to the approved copy: it is denied until a lead pins the new hash or
+the reviewed files are restored. Agents keep their existing hook failure
+policy: when Preloop cannot be reached the hook fails closed unless it was
+installed with ``--fail-open``.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Mapping, Protocol
 
-SKILL_TOOLS = frozenset({"Skill"})
+SKILL_TOOLS = frozenset({"Skill", "SlashCommand"})
+AGENT_TOOLS = frozenset({"Agent", "Task"})
+KIND_LABELS = {
+    "mcp_server": "MCP server",
+    "skill": "skill",
+    "command": "command",
+    "subagent": "custom subagent",
+}
 
 
 class Decision(Protocol):
-    """Only these approval fields are read."""
+    """Only these approval fields are read.
+
+    An approved row may also carry ``pinned_hashes``, the reviewed content
+    hashes, read with ``getattr`` so plain approval rows still qualify.
+    """
 
     agent_kind: str
     extension_kind: str
@@ -26,18 +47,30 @@ class Decision(Protocol):
 
 @dataclass(frozen=True)
 class Target:
-    """The extension identity a tool call would use."""
+    """The extension identity a call would use, with its hash on the device."""
 
     kinds: tuple[str, ...]
     extension_id: str
+    content_hash: str | None = None
+    content_status: str | None = None
 
 
-def call_target(tool_name: str, tool_input: Mapping[str, Any]) -> Target | None:
-    """Return the skill or MCP server a native call invokes, if any.
+def call_target(
+    tool_name: str,
+    tool_input: Mapping[str, Any],
+    content_hash: str | None = None,
+    content_status: str | None = None,
+) -> Target | None:
+    """Return the skill, command, agent or MCP server a native call invokes.
 
     Args:
-        tool_name: Native tool name, e.g. ``Skill`` or ``mcp__github__search``.
+        tool_name: Native tool name, e.g. ``Skill``, ``Agent`` or
+            ``mcp__github__search``. ``SlashCommand`` is a typed command.
         tool_input: Native tool arguments.
+        content_hash: Hash of the invoked definition as the device hashed it
+            for inventory, when the hook could resolve it.
+        content_status: Why a definition the hook found has no hash
+            (``too_large`` or ``unreadable``).
 
     Returns:
         The identity to check, or None for ordinary tools.
@@ -45,7 +78,14 @@ def call_target(tool_name: str, tool_input: Mapping[str, Any]) -> Target | None:
     if tool_name in SKILL_TOOLS:
         name = tool_input.get("skill") or tool_input.get("command")
         if isinstance(name, str) and name.strip():
-            return Target(("skill", "command"), name.strip().lstrip("/"))
+            # A typed command carries its arguments after the name.
+            ident = name.strip().lstrip("/").split(None, 1)[0]
+            return Target(("skill", "command"), ident, content_hash, content_status)
+        return None
+    if tool_name in AGENT_TOOLS:
+        name = tool_input.get("subagent_type")
+        if isinstance(name, str) and name.strip():
+            return Target(("subagent",), name.strip(), content_hash, content_status)
         return None
     if tool_name.startswith("mcp__"):
         server = tool_name[len("mcp__") :].split("__", 1)[0]
@@ -57,15 +97,16 @@ def call_target(tool_name: str, tool_input: Mapping[str, Any]) -> Target | None:
 def denial_reason(
     target: Target, agent_kinds: Iterable[str], decisions: Iterable[Decision]
 ) -> str | None:
-    """Return a denial message when the target is Unapproved for this agent.
+    """Return a denial message when the target may not run for this agent.
 
-    A plugin skill (``plugin:skill``) is also denied when its plugin is
+    A plugin definition (``plugin:name``) is also denied when its plugin is
     Unapproved, matched on the plugin name before ``@marketplace``.
 
     Args:
         target: Identity from ``call_target``.
         agent_kinds: Approval agent kinds this caller counts as.
-        decisions: The account's decisions.
+        decisions: The account's decisions; approved rows may carry
+            ``pinned_hashes``.
 
     Returns:
         A user-facing reason, or None when the call may proceed to policy.
@@ -73,13 +114,21 @@ def denial_reason(
     kinds = set(agent_kinds)
     plugin = target.extension_id.split(":", 1)[0] if ":" in target.extension_id else ""
     for row in decisions:
-        if row.approval_state != "unapproved" or row.agent_kind not in kinds:
+        if row.agent_kind not in kinds:
             continue
-        if (
+        same = (
             row.extension_kind in target.kinds
             and row.extension_id == target.extension_id
-        ):
-            label = "MCP server" if row.extension_kind == "mcp_server" else "skill"
+        )
+        label = KIND_LABELS.get(row.extension_kind, row.extension_kind)
+        if same and row.approval_state == "approved":
+            reason = _drift_reason(target, label, getattr(row, "pinned_hashes", ()))
+            if reason:
+                return reason
+            continue
+        if row.approval_state != "unapproved":
+            continue
+        if same:
             return (
                 f"Blocked by Preloop: the {label} '{target.extension_id}' is "
                 "Unapproved for this account. Ask an administrator to review it "
@@ -87,7 +136,7 @@ def denial_reason(
             )
         if (
             plugin
-            and "skill" in target.kinds
+            and "mcp_server" not in target.kinds
             and row.extension_kind == "plugin"
             and row.extension_id.split("@", 1)[0] == plugin
         ):
@@ -96,3 +145,27 @@ def denial_reason(
                 f"provides '{target.extension_id}' is Unapproved for this account."
             )
     return None
+
+
+def _drift_reason(target: Target, label: str, pins: Iterable[str]) -> str | None:
+    """Deny an approved definition whose device hash is not a pinned one."""
+    reviewed = set(pins)
+    if not reviewed:
+        return None
+    if not target.content_hash:
+        if target.content_status not in ("too_large", "unreadable"):
+            return None
+        return (
+            f"Blocked by Preloop: the {label} '{target.extension_id}' could not "
+            f"be verified against its approved content ({target.content_status} "
+            "on this device). Ask your lead to review it in Extensions."
+        )
+    if target.content_hash in reviewed:
+        return None
+    short = target.content_hash.removeprefix("sha256:")[:12]
+    return (
+        f"Blocked by Preloop: the {label} '{target.extension_id}' changed since "
+        f"it was approved (content {short} is not a reviewed version). Claude "
+        "Code can only run the copy on disk, so ask your lead to review the "
+        "change in Extensions, or restore the approved files."
+    )

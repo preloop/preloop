@@ -36,6 +36,10 @@ def decision(
         ("mcp__plugin_x_y__ping", {}, None),
         ("Bash", {"command": "ls"}, None),
         ("Skill", {}, None),
+        ("SlashCommand", {"command": "/receipt-info now"}, ("skill", "receipt-info")),
+        ("Agent", {"subagent_type": "reviewer"}, ("subagent", "reviewer")),
+        ("Task", {"subagent_type": "kit:reviewer"}, ("subagent", "kit:reviewer")),
+        ("Agent", {"prompt": "no type"}, None),
     ],
 )
 def test_call_target(
@@ -70,6 +74,58 @@ def test_denial_reason_matches_only_unapproved_for_this_agent() -> None:
     assert plugin_skill and "bad@market" in (
         denial_reason(plugin_skill, kinds, rows) or ""
     )
+
+
+PINNED = "sha256:" + "a" * 64
+CHANGED = "sha256:" + "b" * 64
+
+
+def pinned(kind: str, identifier: str, *hashes: str) -> SimpleNamespace:
+    """Build an approved decision with its pinned hashes."""
+    row = decision(kind, identifier, "approved")
+    row.pinned_hashes = frozenset(hashes)
+    return row
+
+
+def test_denial_reason_denies_drift_from_an_approved_pin() -> None:
+    """An approved, pinned definition runs only with a reviewed hash."""
+    kinds = {"claude_code"}
+    rows = [
+        pinned("skill", "reviewer-kit", PINNED),
+        pinned("command", "receipt-info", PINNED),
+        pinned("subagent", "reviewer", PINNED),
+        decision("skill", "unpinned", "approved"),
+    ]
+    for tool, args in (
+        ("Skill", {"skill": "reviewer-kit"}),
+        ("Skill", {"skill": "receipt-info"}),
+        ("Agent", {"subagent_type": "reviewer"}),
+    ):
+        same = call_target(tool, args, content_hash=PINNED)
+        assert same and denial_reason(same, kinds, rows) is None
+        changed = call_target(tool, args, content_hash=CHANGED)
+        reason = denial_reason(changed, kinds, rows) if changed else None
+        assert reason and "changed since it was approved" in reason
+        assert "review" in reason and CHANGED[7:19] in reason
+        # Without a hash from the device there is nothing to compare.
+        unknown = call_target(tool, args)
+        assert unknown and denial_reason(unknown, kinds, rows) is None
+    # A name approval without pins keeps approving any content.
+    loose = call_target("Skill", {"skill": "unpinned"}, content_hash=CHANGED)
+    assert loose and denial_reason(loose, kinds, rows) is None
+
+
+def test_denial_reason_names_unapproved_subagents_and_plugin_subagents() -> None:
+    """Custom subagents and plugin-provided subagents follow their decisions."""
+    rows = [decision("subagent", "rogue"), decision("plugin", "bad@market")]
+    kinds = {"claude_code"}
+    rogue = call_target("Agent", {"subagent_type": "rogue"})
+    reason = denial_reason(rogue, kinds, rows) if rogue else None
+    assert reason and "custom subagent 'rogue'" in reason
+    bundled = call_target("Agent", {"subagent_type": "bad:helper"})
+    assert bundled and "bad@market" in (denial_reason(bundled, kinds, rows) or "")
+    builtin = call_target("Agent", {"subagent_type": "general-purpose"})
+    assert builtin and denial_reason(builtin, kinds, rows) is None
 
 
 def test_explain_states() -> None:
@@ -296,3 +352,14 @@ def test_unrepresentable_mcp_name_is_omitted_not_fatal(client: TestClient) -> No
         ],
     ).json()[0]
     assert status["status"] != "blocked"
+
+
+def test_denial_reason_denies_a_pinned_definition_the_device_cannot_hash() -> None:
+    """A pinned definition too large or unreadable to hash is not verified."""
+    rows = [pinned("skill", "reviewer-kit", PINNED)]
+    for status in ("too_large", "unreadable"):
+        target = call_target("Skill", {"skill": "reviewer-kit"}, content_status=status)
+        reason = denial_reason(target, {"claude_code"}, rows) if target else None
+        assert reason and "could not be verified" in reason
+    loose = call_target("Skill", {"skill": "other"}, content_status="too_large")
+    assert loose and denial_reason(loose, {"claude_code"}, rows) is None

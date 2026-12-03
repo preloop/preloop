@@ -801,7 +801,7 @@ func policyIdentity(entry policyEntryJSON) (string, string, string, string, stri
 		return "", "", "", "", "missing extension_kind"
 	}
 	switch *entry.ExtensionKind {
-	case "plugin", "skill", "hook", "command", "mcp_server":
+	case "plugin", "skill", "hook", "command", "mcp_server", "subagent":
 	default:
 		return "", "", "", "", "invalid extension_kind"
 	}

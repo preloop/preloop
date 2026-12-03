@@ -713,9 +713,9 @@ func TestExtensionContentPluginExclusionCoversBundledSkills(t *testing.T) {
 					}
 				}
 			}
-			// The plugin and its one bundled skill.
-			if excluded != 2 {
-				t.Fatalf("excluded markers = %d, want 2", excluded)
+			// The plugin, its one bundled skill and its one bundled command.
+			if excluded != 3 {
+				t.Fatalf("excluded markers = %d, want 3", excluded)
 			}
 			if !bytes.Contains(server.all(), []byte("Read before running.")) {
 				t.Fatal("the standalone skill should still be uploaded")
@@ -781,10 +781,11 @@ func TestExtensionContentOneBadItemDoesNotBlockTheRest(t *testing.T) {
 	defer picky.Close()
 	var out bytes.Buffer
 	result := sendExtensionContent(api.NewClientWithToken(picky.URL, "synthetic-token"), &out, report, "synthetic-salt", home, nil, false, nil)
-	if stored < 4 || result.Uploaded != stored || calls != stored+2 {
+	// Two commands are refused: the standalone one and the plugin's own.
+	if stored < 4 || result.Uploaded != stored || calls != stored+3 {
 		t.Fatalf("stored=%d uploaded=%d calls=%d output=%s", stored, result.Uploaded, calls, out.String())
 	}
-	if !strings.Contains(out.String(), "did not store 1 extension(s)") {
+	if !strings.Contains(out.String(), "did not store 2 extension(s)") {
 		t.Fatalf("the refused item was not reported: %s", out.String())
 	}
 }

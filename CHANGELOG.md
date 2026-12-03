@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Extension inventory reports Claude Code custom subagents
+  (`.claude/agents/*.md`, personal and project) and the commands and
+  subagents a plugin provides (`plugin:name`), each with its purpose, scope
+  and content hash, under the new `subagent` extension kind. An older server
+  that does not know the kind keeps the rest of the report.
+- With **Block** on for unapproved extensions, the Claude Code approval hook
+  also denies a custom subagent that is not allowed, a typed slash command
+  that is not allowed (through `UserPromptExpansion`, installed for Claude
+  Code 2.1.116 or newer), and an approved skill, command or subagent whose
+  files no longer match a pinned hash. The refusal names the definition and
+  asks for a review; approved neighbours keep running.
+
 ### Changed
 
 - Settings > Claude organization is set up in three steps: connect, paste one

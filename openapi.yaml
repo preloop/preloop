@@ -2953,6 +2953,7 @@ paths:
             - hook
             - command
             - mcp_server
+            - subagent
             type: string
           - type: 'null'
           title: Extension Kind
@@ -3072,6 +3073,7 @@ paths:
             - hook
             - command
             - mcp_server
+            - subagent
             type: string
           - type: 'null'
           title: Extension Kind
@@ -3253,6 +3255,7 @@ paths:
           - hook
           - command
           - mcp_server
+          - subagent
           type: string
           title: Extension Kind
       - name: extension_id
@@ -3310,6 +3313,7 @@ paths:
           - hook
           - command
           - mcp_server
+          - subagent
           type: string
           title: Extension Kind
       - name: extension_id
@@ -3412,6 +3416,7 @@ paths:
           - hook
           - command
           - mcp_server
+          - subagent
           type: string
           title: Extension Kind
       - name: extension_id
@@ -3481,6 +3486,7 @@ paths:
           - hook
           - command
           - mcp_server
+          - subagent
           type: string
           title: Extension Kind
       - name: extension_id
@@ -3864,6 +3870,7 @@ paths:
           - skill
           - hook
           - command
+          - subagent
           type: string
           title: Extension Kind
       - name: content_hash
@@ -35276,6 +35283,25 @@ components:
           description: Id the hook proposes for an approval this call may create,
             so it can expire that approval through POST /approvals/{id}/expire when
             its own deadline passes. Ignored when the id is taken.
+        extension_content_hash:
+          anyOf:
+          - type: string
+            pattern: ^sha256:[0-9a-f]{64}$
+          - type: 'null'
+          title: Extension Content Hash
+          description: Content hash of the skill, command or subagent the call invokes,
+            computed by the hook exactly as inventory hashes it. With runtime denial
+            on, an Approved definition whose hash is not pinned is denied.
+        extension_content_status:
+          anyOf:
+          - type: string
+            enum:
+            - too_large
+            - unreadable
+          - type: 'null'
+          title: Extension Content Status
+          description: Why the hook found the invoked definition but could not hash
+            it. An Approved definition with pinned content is then denied.
         evaluation_phase:
           type: string
           enum:
@@ -42494,6 +42520,7 @@ components:
           - skill
           - hook
           - command
+          - subagent
           title: Extension Kind
         content_hash:
           type: string
@@ -42560,6 +42587,7 @@ components:
           - skill
           - hook
           - command
+          - subagent
           title: Extension Kind
         content_hash:
           type: string
@@ -42629,6 +42657,7 @@ components:
           - skill
           - hook
           - command
+          - subagent
           title: Extension Kind
         content_hash:
           type: string
@@ -45157,6 +45186,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string
@@ -47066,6 +47096,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string
@@ -47222,6 +47253,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string
@@ -47445,6 +47477,7 @@ components:
           - skill
           - hook
           - command
+          - subagent
           title: Extension Kind
         content_hash:
           type: string
@@ -47945,6 +47978,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Kind
         id:
           type: string
@@ -48124,6 +48158,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string
@@ -59514,7 +59549,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -59531,7 +59565,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -72830,7 +72863,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;
@@ -74371,6 +74403,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string
@@ -74398,6 +74431,7 @@ components:
           - hook
           - command
           - mcp_server
+          - subagent
           title: Extension Kind
         extension_id:
           type: string

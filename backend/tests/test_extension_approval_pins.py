@@ -385,3 +385,61 @@ def test_http_aggregate_state_follows_filters_and_truncation(
     approved = aggregate(state="approved")
     assert approved["effective_state"] == "approved"
     assert approved["device_count"] == 40
+
+
+@pytest.mark.parametrize(
+    ("kind", "identifier", "scope"),
+    [
+        ("subagent", "reviewer", "project"),
+        ("subagent", "kit:helper", "user"),
+        ("command", "kit:release", "user"),
+    ],
+)
+def test_http_custom_subagents_and_commands_are_decidable(
+    client: TestClient, kind: str, identifier: str, scope: str
+) -> None:
+    """protects=custom subagents and plugin-provided commands reach inventory with
+    purpose, scope and hash, take a pinned approval and read content_changed
+    on drift; fails_when=the subagent kind is refused at report, decision or
+    filter time; no_claim=synthetic reports stand in for the collector.
+    """
+    project = {"project_ref_hash": "sha256:" + "d" * 64} if scope == "project" else {}
+    for fingerprint, content_hash in (("a" * 64, H1), ("b" * 64, H2)):
+        row = extension(
+            kind=kind,
+            id=identifier,
+            source_kind="local",
+            scope=scope,
+            content_hash=content_hash,
+            details={
+                "invocation": (
+                    "started by the model as a subagent"
+                    if kind == "subagent"
+                    else "/" + identifier
+                ),
+                "description": "Reviews pull requests.",
+                "tools_declared": True,
+                "allowed_tools": ["Read"],
+            },
+            **project,
+        )
+        payload = report([row])
+        payload["workstation_fingerprint"] = fingerprint
+        payload["evidence"]["schema_version"] = 5
+        response = client.post(REPORTS, json=payload)
+        assert response.status_code == 202, response.text
+    url = f"/api/v1/agents/extension-approvals/claude_code/{kind}/{identifier}"
+    response = client.put(
+        url, json={"approval_state": "approved", "pin": {"content_hash": H1}}
+    )
+    assert response.status_code == 200, response.text
+    items = client.get(EXTENSIONS, params={"kind": kind}).json()["items"]
+    assert {i["fingerprint"][0]: i["effective_state"] for i in items} == {
+        "a": "approved",
+        "b": "content_changed",
+    }
+    assert {i["scope"] for i in items} == {scope}
+    assert all(i["details"]["description"] == "Reviews pull requests." for i in items)
+    assert all(
+        [c["key"] for c in i["capabilities"]] == ["files_read"] for i in items
+    ), items[0].get("capabilities")

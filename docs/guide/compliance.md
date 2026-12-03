@@ -31,7 +31,7 @@ that every device is in policy.
   | Approved | approved | approved, every reported version allowed |
 
   Search by name, filter by kind (agent types, plugins, skills, MCP servers,
-  commands, hooks) and by agent (every agent on a loaded row, so the list is
+  commands, subagents, hooks) and by agent (every agent on a loaded row, so the list is
   never empty while rows exist), and sort by devices, people, name, agent or
   first seen; the Name, Agent, Devices and People headers sort too. The table draws 25 rows at a time; **Show more** adds rows and reads
   the next page from the server when the loaded rows run out. Open a row to
@@ -60,7 +60,27 @@ that every device is in policy.
     fleet `unapproved_extension` rule opens a finding and notifies) or
     **Block** (`deny_unapproved_at_runtime`: the Preloop approval hook denies
     calls to it). Needs `manage_agents`; Warn also needs
-    `manage_device_fleet`.
+    `manage_device_fleet`. With Block on, for Claude Code:
+    - a skill or command the model runs (`Skill`), a custom subagent it starts
+      (`Agent` with `subagent_type`) and an MCP server it calls are denied
+      when they are not allowed. A plugin's skills, commands and subagents
+      (`plugin:name`) are denied with the plugin;
+    - a slash command the person types is checked before its text reaches
+      the model, through Claude Code's `UserPromptExpansion` hook. Onboarding
+      installs that hook only for Claude Code 2.1.116 or newer: older builds
+      ignore every hook in a settings file that names an event they do not
+      know, including the approval hook. Re-run onboarding after upgrading
+      Claude Code to add it;
+    - an approved skill, command or subagent with pinned content is denied
+      when the files on the device no longer match a pinned hash, or are too
+      large or unreadable to check. The hook hashes the definition Claude
+      Code would load (personal skills before project skills; project
+      commands and subagents before personal ones) exactly as inventory
+      does. Claude Code only runs the files on disk, so the approved copy
+      cannot be substituted: the refusal says the definition changed since
+      approval and asks for a review. Approving the new hash, or restoring
+      the reviewed files, lets it run again. Other approved extensions are
+      unaffected.
   - *Discovered agents must be onboarded*: the fleet `discovered_not_onboarded`
     rule, with its days and what happens if not (`manage_device_fleet`).
   - *Runner policy*: the account requirement, optional, required or forbidden

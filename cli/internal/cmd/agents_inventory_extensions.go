@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	toml "github.com/pelletier/go-toml/v2"
+	"gopkg.in/yaml.v3"
 )
 
 const inventoryExtensionLimit = 200
@@ -63,6 +64,9 @@ type extensionScan struct {
 	hookHashes   map[string][]string
 	projectPaths map[string]string
 	unscanned    map[string]string
+	// want, when set, limits hashing to the one definition a runtime check
+	// resolves; see agents_extension_runtime.go. Inventory scans leave it "".
+	want string
 	// marketEntries holds each installed plugin's marketplace listing, keyed
 	// by "name@marketplace", read from the local marketplace checkout.
 	marketEntries map[string]map[string]json.RawMessage
@@ -79,6 +83,16 @@ func extensionHash(data []byte) string {
 }
 
 func (s *extensionScan) fail(code string) { s.errors[code] = true }
+
+// wants reports whether a definition id is hashed by this scan.
+func (s *extensionScan) wants(id string) bool { return s.want == "" || s.want == id }
+
+// wantsPlugin reports whether a plugin's tree is hashed by this scan: only the
+// plugin named before ":" in the wanted id.
+func (s *extensionScan) wantsPlugin(pluginID string) bool {
+	prefix, _, ok := strings.Cut(s.want, ":")
+	return s.want == "" || (ok && prefix == strings.Split(pluginID, "@")[0])
+}
 
 func (s *extensionScan) skipProject(path, reason string) {
 	s.fail(reason)
@@ -310,6 +324,12 @@ func (r *extensionRoot) localFiles(base, scope, project string, skills bool) {
 			continue
 		}
 		kind, id := "command", strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		if skills {
+			id = entry.Name()
+		}
+		if !r.scan.wants(id) {
+			continue
+		}
 		var hash, status string
 		if skills {
 			if !info.IsDir() {
@@ -330,11 +350,56 @@ func (r *extensionRoot) localFiles(base, scope, project string, skills bool) {
 				continue
 			}
 			hash, status = singleFileHash(r.root, path)
-			r.captureCommand(id, path, hash)
+			r.captureFile(false, "command", id, path, hash)
 		}
 		details, local := r.markdownDetails(path, id, skills, "")
 		r.scan.add(inventoryExtension{Details: details, Local: local, Version: local.Version, Kind: kind, ID: id, SourceKind: "local", Scope: scope, ProjectRefHash: project, ContentHash: hash, HashStatus: status})
 	}
+}
+
+// localAgents reports Claude Code custom subagent definitions, one Markdown file
+// each. Claude names an agent by its front matter name, falling back to the
+// file name, and that name is what an Agent call's subagent_type carries.
+func (r *extensionRoot) localAgents(base, scope, project string) {
+	for _, entry := range r.dirs(base) {
+		path := filepath.Join(base, entry.Name())
+		info, err := r.stat(path)
+		if err != nil || !info.Mode().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".md") {
+			continue
+		}
+		id := markdownFrontName(r.read(path), strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())))
+		if !r.scan.wants(id) {
+			continue
+		}
+		hash, status := singleFileHash(r.root, path)
+		r.captureFile(false, "subagent", id, path, hash)
+		details, local := r.markdownDetails(path, id, false, "")
+		details.Invocation = agentInvocation
+		r.scan.add(inventoryExtension{Details: details, Local: local, Version: local.Version, Kind: "subagent", ID: id, SourceKind: "local", Scope: scope, ProjectRefHash: project, ContentHash: hash, HashStatus: status})
+	}
+}
+
+// agentInvocation describes how Claude Code starts a custom subagent.
+const agentInvocation = "started by the model as a subagent"
+
+// markdownFrontName returns the front matter name, or fallback when the file
+// has none or it cannot be parsed.
+func markdownFrontName(data []byte, fallback string) string {
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if !strings.HasPrefix(text, "---\n") {
+		return fallback
+	}
+	end := strings.Index(text[4:], "\n---")
+	if end < 0 {
+		return fallback
+	}
+	var front struct {
+		Name string `yaml:"name"`
+	}
+	if yaml.Unmarshal([]byte(text[4:4+end]), &front) != nil || strings.TrimSpace(front.Name) == "" {
+		return fallback
+	}
+	return strings.TrimSpace(front.Name)
 }
 
 var extensionEventPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,31}$`)
@@ -548,7 +613,7 @@ func (r *extensionRoot) plugin(id, marketplace string, record map[string]json.Ra
 		}
 		if !filepath.IsLocal(path) {
 			r.scan.fail("extension_unsafe_path")
-		} else if _, err := r.stat(path); err == nil {
+		} else if _, err := r.stat(path); err == nil && r.scan.wantsPlugin(id) {
 			var manifest map[string]json.RawMessage
 			if codex {
 				manifest = r.document(filepath.Join(path, "plugin.json"))
@@ -629,6 +694,7 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 		}
 		root.localFiles(filepath.Join(".claude", "skills"), "user", "", true)
 		root.localFiles(filepath.Join(".claude", "commands"), "user", "", false)
+		root.localAgents(filepath.Join(".claude", "agents"), "user", "")
 		root.hooks(settings["hooks"], "user", "", ".claude/settings.json")
 		root.hookDirectory(filepath.Join(".claude", "hooks"), "user", "")
 		doc := root.document(".claude.json")
@@ -733,6 +799,7 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 				}
 				project.localFiles(filepath.Join(".claude", "skills"), "project", hash, true)
 				project.localFiles(filepath.Join(".claude", "commands"), "project", hash, false)
+				project.localAgents(filepath.Join(".claude", "agents"), "project", hash)
 				project.hooks(settings["hooks"], "project", hash, ".claude/settings.json")
 				project.hooks(localSettings["hooks"], "project", hash, ".claude/settings.local.json")
 				project.hookDirectory(filepath.Join(".claude", "hooks"), "project", hash)

@@ -13,7 +13,8 @@ import shlex
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Dict, Literal, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, List, Literal, Optional, Sequence
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Response, status
@@ -740,6 +741,25 @@ class AgentPermissionCheckRequest(BaseModel):
         ),
     )
 
+    extension_content_hash: Optional[str] = Field(
+        None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        description=(
+            "Content hash of the skill, command or subagent the call "
+            "invokes, computed by the hook exactly as inventory hashes it. "
+            "With runtime denial on, an Approved definition whose hash is not "
+            "pinned is denied."
+        ),
+    )
+
+    extension_content_status: Optional[Literal["too_large", "unreadable"]] = Field(
+        None,
+        description=(
+            "Why the hook found the invoked definition but could not hash it. "
+            "An Approved definition with pinned content is then denied."
+        ),
+    )
+
     evaluation_phase: Literal["permission_request", "pre_tool_use"] = Field(
         "permission_request",
         description=(
@@ -960,14 +980,22 @@ def _unapproved_extension_reason(
     source: Optional[str],
     tool_name: str,
     tool_input: Dict[str, Any],
+    content_hash: Optional[str] = None,
+    content_status: Optional[str] = None,
 ) -> Optional[str]:
-    """Deny a Skill or MCP call to an Unapproved extension when the account asks.
+    """Deny an Unapproved or changed extension when the account asks.
+
+    Covers Skill calls and typed commands (skills and commands), Agent calls
+    (custom subagents) and MCP calls. An Approved definition with pinned content
+    is denied when the device's hash is not one of the pins.
 
     Args:
         account_id: Caller's account.
         source: Hook adapter, e.g. ``claude_code`` or ``codex_cli``.
         tool_name: Native tool name.
         tool_input: Native tool arguments.
+        content_hash: Device hash of the invoked definition, when known.
+        content_status: Why a definition the device found has no hash.
 
     Returns:
         The denial reason, or None to continue with normal policy.
@@ -977,7 +1005,7 @@ def _unapproved_extension_reason(
     from preloop.services.agent_device_resolution import agent_kind_for_harness
     from preloop.services.extension_runtime_deny import call_target, denial_reason
 
-    target = call_target(tool_name, tool_input)
+    target = call_target(tool_name, tool_input, content_hash, content_status)
     if target is None:
         return None
     with get_session_factory()() as db:
@@ -988,7 +1016,39 @@ def _unapproved_extension_reason(
         harness = (source or "claude_code").strip() or "claude_code"
         kinds = {harness, agent_kind_for_harness(harness)}
         decisions = crud_extension_approval.list_all(db, account_id=account_id)
+        if target.content_hash or target.content_status:
+            decisions = _with_pins(db, target, kinds, decisions)
         return denial_reason(target, kinds, decisions)
+
+
+def _with_pins(
+    db: Session, target: Any, kinds: set[str], decisions: Sequence[Any]
+) -> List[Any]:
+    """Attach pinned hashes to the approved decisions for the call's target."""
+    matching = [
+        row
+        for row in decisions
+        if row.approval_state == "approved"
+        and row.agent_kind in kinds
+        and row.extension_kind in target.kinds
+        and row.extension_id == target.extension_id
+    ]
+    if not matching:
+        return list(decisions)
+    pins = crud_extension_approval.pins_for(db, approval_ids=[r.id for r in matching])
+    pinned = {
+        row.id: SimpleNamespace(
+            agent_kind=row.agent_kind,
+            extension_kind=row.extension_kind,
+            extension_id=row.extension_id,
+            approval_state=row.approval_state,
+            pinned_hashes=frozenset(
+                pin["content_hash"] for pin in pins.get(row.id, [])
+            ),
+        )
+        for row in matching
+    }
+    return [pinned.get(row.id, row) for row in decisions]
 
 
 async def _agent_permission_check(
@@ -1146,11 +1206,23 @@ async def _agent_permission_check(
 
     unapproved = await run_db_off_loop(
         lambda: _unapproved_extension_reason(
-            identity.account_id, payload.source, payload.tool_name, tool_input
+            identity.account_id,
+            payload.source,
+            payload.tool_name,
+            tool_input,
+            payload.extension_content_hash,
+            payload.extension_content_status,
         )
     )
     if unapproved is not None:
         return AgentPermissionCheckResponse(decision="deny", reason=unapproved)
+    if (
+        payload.hook_event_name == "UserPromptExpansion"
+        and payload.tool_name == "SlashCommand"
+    ):
+        # A command the person typed is not a tool call: only its extension
+        # decision applies, never tool policy or a human approval.
+        return AgentPermissionCheckResponse(decision="allow")
 
     decision, reason, request_id, timed_out = await request_agent_permission(
         base_url=_permission_check_base_url(),
