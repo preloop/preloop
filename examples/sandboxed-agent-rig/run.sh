@@ -7,9 +7,10 @@
 # of what a user sees are written to ./out with every key redacted.
 #
 #   ./run.sh              all variants
-#   ./run.sh ro-settings  one variant (writable, ro-settings, ro-everything,
-#                         wrong-owner, no-login, stale-login,
-#                         subscription-picker, extension-enforcement)
+#   ./run.sh ro-settings  one variant (writable, ro-settings, ro-native,
+#                         ro-everything, wrong-owner, no-login, stale-login,
+#                         subscription-picker, extension-enforcement,
+#                         team-compose)
 #   KEEP=1 ./run.sh       leave the stack running afterwards
 #
 # It never contacts a real provider or a hosted Preloop.
@@ -19,7 +20,7 @@ cd "$(dirname "$0")"
 export PRELOOP_DISABLE_TELEMETRY=true
 VARIANTS=("$@")
 if [ ${#VARIANTS[@]} -eq 0 ]; then
-  VARIANTS=(writable ro-settings ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement)
+  VARIANTS=(writable ro-settings ro-native ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement team-compose)
 fi
 OUT=out
 FAILURES=0
@@ -193,11 +194,12 @@ start_stack() {
   seed_settings ro-everything ""
   seed_settings no-login ""
   seed_settings stale-login ""
+  seed_settings team ""
   compose build --quiet
   compose up -d --wait postgres nats mock-anthropic preloop
   compose up -d --wait \
     agent-writable agent-ro-settings agent-ro-everything agent-wrong-owner agent-no-login agent-stale-login \
-    agent-extensions
+    agent-extensions agent-team
 }
 
 begin() {
@@ -285,15 +287,15 @@ JSON
   # Linux reports the foreign owner, Docker Desktop the read-only mount; the
   # probable host path is printed in both cases.
   expect "Host:  probably"
-  expect "replace it with the prepared file, or merge the block below"
-  expect "The block holds the agent key. It is shown once."
+  expect "copy this prepared file over it (it keeps the file's other settings):"
   expect "Saved (mode 0600, contains the agent key):"
+  expect "To merge by hand or apply it another way: --explain."
   expect "Waiting for local configuration: Claude Code is NOT onboarded yet."
   expect 'Finish:  preloop agents onboard --resume "Claude Code"'
   refute "Alternative A"
   refute "export ANTHROPIC_API_KEY"
-  expect_key_blocks 1
-  expect_manual_step_rows 44
+  expect_key_blocks 0
+  expect_manual_step_rows 39
   refute "✓ Onboarded"
   server_state | tee -a "$TRANSCRIPT"
 
@@ -390,9 +392,9 @@ variant_ro_everything() {
   run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --no-model-routing=false --approvals=false --agent-control --manual-output /tmp/preloop-setup"
   expect_status 3
   expect ">>  Claude Code   your turn: 3 files to change"
-  expect "Also create /home/agent/.claude.json from the prepared file:"
+  expect "Also:  /home/agent/.claude.json"
   expect "Preloop will store the access token from CLAUDE_CODE_OAUTH_TOKEN."
-  expect_key_blocks 1
+  expect_key_blocks 0
   expect "Resume token (not a secret; keep it, ~/.preloop is not writable)"
   expect "--resume-token"
 
@@ -835,6 +837,107 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+# --- Tool governance on a read-only settings file -------------------------
+# The case the native level hits without an image owner: the hooks go into
+# settings.json, which is read-only, so the step is one prepared file.
+variant_ro_native() {
+  local svc=agent-ro-settings
+  begin ro-native "native tool governance, settings.json bind-mounted read-only, no managed hook in the image"
+  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --level native"
+  expect_status 3
+  expect "Manual step for Claude Code"
+  expect "copy this prepared file over it (it keeps the file's other settings):"
+  expect 'Finish:  preloop agents onboard --resume "Claude Code"'
+  refute '"hooks"'
+  expect_key_blocks 0
+  expect_manual_step_rows 39
+  note "Giving up here: cancel removes what onboarding created."
+  run "$svc" "preloop agents onboard --cancel 'Claude Code'"
+  expect_status 0
+}
+
+# --- Claude Team in Docker Compose ------------------------------------------
+# examples/claude-team-compose: the image owner baked the hook bundle into
+# managed settings, so tool governance needs no change to the read-only
+# settings file; the account's extension overlay is installed by root the
+# way the image build installs it; status --check is the healthcheck.
+variant_team_compose() {
+  local svc=agent-team
+  begin team-compose "Claude Team image: managed hook bundle baked in, settings.json read-only, Team login kept"
+  compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/.credentials.json' <<JSON
+{"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-synthetic-container-login-0001","refreshToken":"sk-ant-ort01-rig-synthetic-refresh-0001","expiresAt":$(( ($(date +%s) + 86400 * 30) * 1000 )),"scopes":["user:inference"],"subscriptionType":"team"}}
+JSON
+  run "$svc" 'id -u; stat -c "%U %a %n" /etc/claude-code/managed-settings.json ~/.claude/settings.json; grep -c "agents permission-hook" /etc/claude-code/managed-settings.json'
+
+  note "The account restricts extensions and delivers them to devices (set in the console; here through the API)."
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" preloop python - <<'PY' | tee -a "$TRANSCRIPT"
+import json, os, urllib.request
+request = urllib.request.Request(
+    "http://127.0.0.1:8000/api/v1/agents/extension-policy/claude_code",
+    data=json.dumps({"options": {"disable_sideload_flags": True, "deliver_to_devices": True}}).encode(),
+    method="PUT",
+    headers={"Authorization": "Bearer " + os.environ["RIG_TOKEN"], "Content-Type": "application/json", "If-Match": "0"},
+)
+with urllib.request.urlopen(request, timeout=30) as response:
+    print("policy revision", json.load(response)["revision"])
+PY
+  note "Image owner: export the overlay and install it in managed settings (the Dockerfile's managed/ step)."
+  compose exec -T -u 0 -e PRELOOP_TOKEN="$RIG_PRELOOP_TOKEN" -e HOME=/tmp "$svc" bash -c \
+    'preloop agents managed-config claude-code-extensions --platform linux --output /tmp/managed >/dev/null && install -m 644 /tmp/managed/50-preloop-extensions.json /etc/claude-code/managed-settings.d/ && rm -rf /tmp/managed && ls /etc/claude-code/managed-settings.d' 2>&1 | redact | tee -a "$TRANSCRIPT"
+
+  run "$svc" "preloop agents status --check"
+  expect_status 1
+  expect "no agent is onboarded on this machine"
+
+  note "Before onboarding the managed hook has no credential: the tool call does not run."
+  run "$svc" "claude -p 'RIG_TOOL_CALL' --output-format text --allowedTools Bash"
+  refute "TOOL_RESULT: governed-tool-ran"
+
+  run_tty "$svc" '\n' "preloop agents onboard 'Claude Code' --level native"
+  expect_status 0
+  refute "Manual step"
+  refute "your turn"
+  refute "manual change required"
+  expect "Set up native for Claude Code."
+  run "$svc" 'grep -c . ~/.claude/settings.json; grep -c permission-hook ~/.claude/settings.json || true'
+
+  run "$svc" "preloop agents status --check"
+  expect_status 0
+  expect "ok    hooks    approval hook registered in managed /etc/claude-code/managed-settings.json"
+  expect "ok    mcp      connected to"
+  expect "ok    overlay  revision"
+  expect "off   routing  model calls use the agent's own login or key"
+
+  note "A real Claude Code: the Team login stays the model credential and every tool call passes the managed hook."
+  run "$svc" "claude -p 'Reply with the single word ACK.' --output-format text"
+  expect_status 0
+  run "$svc" "claude -p 'RIG_TOOL_CALL' --output-format text --allowedTools Bash"
+  expect "TOOL_RESULT: governed-tool-ran"
+
+  note "The account's restrictions change; the image still carries the old overlay, so the healthcheck fails."
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" preloop python - <<'PY' | tee -a "$TRANSCRIPT"
+import json, os, urllib.request
+request = urllib.request.Request(
+    "http://127.0.0.1:8000/api/v1/agents/extension-policy/claude_code",
+    data=json.dumps({"options": {"disable_sideload_flags": True, "disable_skill_shell": True, "deliver_to_devices": True}}).encode(),
+    method="PUT",
+    headers={"Authorization": "Bearer " + os.environ["RIG_TOKEN"], "Content-Type": "application/json", "If-Match": "1"},
+)
+with urllib.request.urlopen(request, timeout=30) as response:
+    print("policy revision", json.load(response)["revision"])
+PY
+  run "$svc" "preloop agents status --check"
+  expect_status 1
+  expect "is not the account's current revision"
+  note "Image owner: deliver the current overlay (or rebuild the image)."
+  compose exec -T -u 0 -e PRELOOP_TOKEN="$RIG_PRELOOP_TOKEN" -e HOME=/tmp "$svc" preloop agents enforcement sync 2>&1 | redact | tee -a "$TRANSCRIPT"
+  run "$svc" "preloop agents status --check"
+  expect_status 0
+
+  run "$svc" "preloop agents offboard 'Claude Code' --yes"
+  expect_status 0
+}
 
 start_stack
 for variant in "${VARIANTS[@]}"; do

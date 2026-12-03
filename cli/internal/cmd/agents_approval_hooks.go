@@ -438,6 +438,15 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 			}
 		}
 	case permissionSourceClaudeCode:
+		if managed := claudeManagedApprovalHookPath(); managed != "" {
+			// The image or device owner installed the hook in managed
+			// settings. A second user hook would gate every tool call twice,
+			// and the user file may be read-only: write the credential only.
+			if out != nil {
+				fmt.Fprintf(out, "  Approval hook: already in managed settings (%s); user settings left unchanged.\n", managed) //nolint:errcheck
+			}
+			return nil
+		}
 		// statusMessage replaces Claude Code's "running PreToolUse hook"
 		// spinner text while an approval is held.
 		if err := upsertNestedCommandHookWithStatus(configPath, "PreToolUse", "*", command, hostTimeoutSeconds, waitMessage); err != nil {

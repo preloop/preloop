@@ -5,11 +5,14 @@ Claude Code itself (JSON and server-sent events), lists models, and rejects
 any credential containing the word "stale" with the 401 a dead login gets.
 It never talks to a real provider and holds no real credential.
 
-A run can script one tool call: the header ``x-rig-tool`` (sent by Claude
-Code from ``ANTHROPIC_CUSTOM_HEADERS``) holds ``{"name": ..., "input": ...}``.
-The first turn that offers that tool answers with the call; later turns
-answer in text. Text answers name every ``RIG-MARKER-...`` string the request
-carried, so a transcript shows which definition bodies reached the model.
+A run can script one tool call in two ways. The header ``x-rig-tool`` (sent
+by Claude Code from ``ANTHROPIC_CUSTOM_HEADERS``) holds ``{"name": ...,
+"input": ...}``. The first turn that offers that tool answers with the call;
+later turns answer in text and name every ``RIG-MARKER-...`` string the
+request carried, so a transcript shows which definition bodies reached the
+model. With no such header, a prompt containing ``RIG_TOOL_CALL`` gets one
+Bash tool call, and the following turn echoes the tool result, so a real
+Claude Code runs its PreToolUse hooks.
 
 Run: python mock_anthropic.py --port 8080
 """
@@ -44,6 +47,10 @@ def _credential_kind(headers: Any) -> tuple[str, str]:
     return "none", ""
 
 
+TOOL_TRIGGER = "RIG_TOOL_CALL"
+TOOL_COMMAND = "echo governed-tool-ran"
+
+
 def _message(model: str, text: str) -> dict[str, Any]:
     return {
         "id": "msg_rig_0001",
@@ -55,6 +62,96 @@ def _message(model: str, text: str) -> dict[str, Any]:
         "stop_sequence": None,
         "usage": {"input_tokens": 12, "output_tokens": 3},
     }
+
+
+def _texts(content: Any) -> list[str]:
+    """Text of a message's content, including tool results."""
+    if isinstance(content, str):
+        return [content]
+    texts: list[str] = []
+    for block in content if isinstance(content, list) else []:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text":
+            texts.append(str(block.get("text") or ""))
+        elif block.get("type") == "tool_result":
+            texts.extend(_texts(block.get("content")))
+    return texts
+
+
+def _reply(model: str, body: dict[str, Any]) -> dict[str, Any]:
+    """ACK, or one Bash tool call when the prompt asks for it.
+
+    A prompt containing RIG_TOOL_CALL gets a Bash tool_use, so a real Claude
+    Code runs its PreToolUse hooks; the next turn echoes the tool result (or
+    the refusal Claude Code returned instead) as text.
+    """
+    messages = body.get("messages") or []
+    last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
+    content = last.get("content")
+    if isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") == "tool_result"
+        for block in content
+    ):
+        result = " ".join(_texts(content)).strip().splitlines() or [""]
+        return _message(model, "TOOL_RESULT: " + result[0][:300])
+    if any(TOOL_TRIGGER in text for text in _texts(content)):
+        message = _message(model, "")
+        message["content"] = [
+            {
+                "type": "tool_use",
+                "id": "toolu_rig_0001",
+                "name": "Bash",
+                "input": {"command": TOOL_COMMAND, "description": "Rig tool call"},
+            }
+        ]
+        message["stop_reason"] = "tool_use"
+        return message
+    return _message(model, "ACK")
+
+
+def _stream_chunks(message: dict[str, Any]) -> list[bytes]:
+    """The server-sent events for one complete message."""
+    start = dict(message, content=[], stop_reason=None)
+    start["usage"] = {"input_tokens": 12, "output_tokens": 0}
+    chunks = [_sse("message_start", {"type": "message_start", "message": start})]
+    for index, block in enumerate(message["content"]):
+        if block["type"] == "tool_use":
+            opening = dict(block, input={})
+            delta = {
+                "type": "input_json_delta",
+                "partial_json": json.dumps(block["input"]),
+            }
+        else:
+            opening = {"type": "text", "text": ""}
+            delta = {"type": "text_delta", "text": block["text"]}
+        chunks += [
+            _sse(
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": index,
+                    "content_block": opening,
+                },
+            ),
+            _sse(
+                "content_block_delta",
+                {"type": "content_block_delta", "index": index, "delta": delta},
+            ),
+            _sse("content_block_stop", {"type": "content_block_stop", "index": index}),
+        ]
+    chunks += [
+        _sse(
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": message["stop_reason"], "stop_sequence": None},
+                "usage": {"output_tokens": 3},
+            },
+        ),
+        _sse("message_stop", {"type": "message_stop"}),
+    ]
+    return chunks
 
 
 _MARKER = re.compile(rb"RIG-MARKER-[A-Z0-9-]+")
@@ -208,48 +305,19 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         model = str(body.get("model") or MODELS[0])
-        tool = _scripted_tool(self.headers, body)
-        text = _reply_text(raw, bool(self.headers.get("x-rig-tool")))
-        message = _message(model, text)
-        stop = "end_turn"
-        if tool is not None:
-            message["content"], message["stop_reason"] = [tool], "tool_use"
-            stop = "tool_use"
+        if self.headers.get("x-rig-tool"):
+            tool = _scripted_tool(self.headers, body)
+            text = _reply_text(raw, True)
+            message = _message(model, text)
+            if tool is not None:
+                message["content"] = [tool]
+                message["stop_reason"] = "tool_use"
+        else:
+            message = _reply(model, body)
         if not body.get("stream"):
             self._send_json(200, message)
             return
-        start = dict(message, content=[], stop_reason=None)
-        start["usage"] = {"input_tokens": 12, "output_tokens": 0}
-        if tool is None:
-            first = {"type": "text", "text": ""}
-            delta = {"type": "text_delta", "text": text}
-        else:
-            first = dict(tool, input={})
-            delta = {
-                "type": "input_json_delta",
-                "partial_json": json.dumps(tool["input"]),
-            }
-        chunks = [
-            _sse("message_start", {"type": "message_start", "message": start}),
-            _sse(
-                "content_block_start",
-                {"type": "content_block_start", "index": 0, "content_block": first},
-            ),
-            _sse(
-                "content_block_delta",
-                {"type": "content_block_delta", "index": 0, "delta": delta},
-            ),
-            _sse("content_block_stop", {"type": "content_block_stop", "index": 0}),
-            _sse(
-                "message_delta",
-                {
-                    "type": "message_delta",
-                    "delta": {"stop_reason": stop, "stop_sequence": None},
-                    "usage": {"output_tokens": 3},
-                },
-            ),
-            _sse("message_stop", {"type": "message_stop"}),
-        ]
+        chunks = _stream_chunks(message)
         payload = b"".join(chunks)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

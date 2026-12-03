@@ -126,11 +126,14 @@ func claudeConfigDir() (string, error) {
 // the hooks block of settings files is read; credential files are never
 // opened.
 func claudeApprovalHookInstalled() bool {
-	paths := []string{claudeManagedSettingsPath()}
-	if dir, err := claudeConfigDir(); err == nil {
-		paths = append([]string{filepath.Join(dir, "settings.json"), filepath.Join(dir, "settings.local.json")}, paths...)
+	if claudeManagedApprovalHookPath() != "" {
+		return true
 	}
-	for _, path := range paths {
+	dir, err := claudeConfigDir()
+	if err != nil {
+		return false
+	}
+	for _, path := range []string{filepath.Join(dir, "settings.json"), filepath.Join(dir, "settings.local.json")} {
 		doc, err := loadJSONDocumentOrEmpty(path)
 		if err != nil {
 			continue
@@ -140,6 +143,45 @@ func claudeApprovalHookInstalled() bool {
 		}
 	}
 	return false
+}
+
+// claudeManagedSettingsSources lists managed-settings.json and the *.json
+// drop-ins in managed-settings.d beside it, the managed sources Claude Code
+// merges on this platform.
+func claudeManagedSettingsSources() []string {
+	base := claudeManagedSettingsPath()
+	if base == "" {
+		return nil
+	}
+	paths := []string{base}
+	dropIns := filepath.Join(filepath.Dir(base), "managed-settings.d")
+	entries, err := os.ReadDir(dropIns)
+	if err != nil {
+		return paths
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
+			paths = append(paths, filepath.Join(dropIns, entry.Name()))
+		}
+	}
+	return paths
+}
+
+// claudeManagedApprovalHookPath returns the managed settings file that
+// registers the Preloop PreToolUse approval hook, or "" when none does. An
+// image or device owner installs it with the managed hook bundle
+// (`preloop agents managed-config claude-code`).
+func claudeManagedApprovalHookPath() string {
+	for _, path := range claudeManagedSettingsSources() {
+		doc, err := loadJSONDocumentOrEmpty(path)
+		if err != nil {
+			continue
+		}
+		if claudeHooksHaveApproval(doc) {
+			return path
+		}
+	}
+	return ""
 }
 
 func claudeHooksHaveApproval(doc map[string]interface{}) bool {
@@ -153,12 +195,32 @@ func claudeHooksHaveApproval(doc map[string]interface{}) bool {
 		for _, rawHook := range asArrayValue(entry["hooks"]) {
 			hook, _ := asObjectMap(rawHook)
 			command, _ := hook["command"].(string)
-			if hook["type"] == "command" && strings.Contains(command, "agents permission-hook --source "+permissionSourceClaudeCode) {
+			if hook["type"] == "command" && approvalHookCommandSource(command) == permissionSourceClaudeCode {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// approvalHookCommandSource returns the normalized --source of a
+// `preloop agents permission-hook --source <name>` approval command, or ""
+// for anything else (including the session, stop and activity hooks). The
+// managed hook bundle spells the source claude-code, onboarding claude_code;
+// the hook accepts both.
+func approvalHookCommandSource(command string) string {
+	_, rest, found := strings.Cut(command, "agents permission-hook --source ")
+	if !found {
+		return ""
+	}
+	rest = strings.TrimLeft(rest, `'"`)
+	end := strings.IndexFunc(rest, func(r rune) bool {
+		return !(r == '_' || r == '-' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
+	})
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	return normalizePermissionSource(rest)
 }
 
 // claudeHostExecEnvAllowed keeps the variables that carry Claude Code's own

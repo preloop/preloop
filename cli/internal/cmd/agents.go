@@ -402,10 +402,34 @@ run over several agents, when at least one step waits and no agent failed).`,
 }
 
 var agentsStatusCmd = &cobra.Command{
-	Use:   "status <agent>",
+	Use:   "status [agent]",
 	Short: "Show managed enrollment status for an agent",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runAgentsStatus,
+	Long: `Show managed enrollment status for an agent.
+
+With --check, check that what onboarding set up is in force now, one line
+per control: hooks (the approval hook is registered where the agent loads
+it and its credential is present), mcp (the agent's Preloop MCP entry
+connects with its own key), overlay (Claude Code: the account's extension
+overlay is delivered to managed settings, readable and usable) and routing
+(on or off; on fails when the configuration no longer points at the
+gateway). Without an agent name every agent onboarded on this machine is
+checked. The exit status is 1 when any expected control is not in force, so
+it works as a container healthcheck:
+
+  healthcheck:
+    test: ["CMD", "preloop", "agents", "status", "--check"]`,
+	Args: func(cmd *cobra.Command, args []string) error {
+		if check, _ := cmd.Flags().GetBool("check"); check {
+			return cobra.MaximumNArgs(1)(cmd, args)
+		}
+		return cobra.ExactArgs(1)(cmd, args)
+	},
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if check, _ := cmd.Flags().GetBool("check"); check {
+			return runAgentsStatusCheck(cmd, args)
+		}
+		return runAgentsStatus(cmd, args)
+	},
 }
 
 var agentsListCmd = &cobra.Command{
@@ -999,6 +1023,7 @@ func init() {
 	agentsEnrollCmd.Flags().Bool("pin-model-families", false, "Claude Code only: keep writing the opus/sonnet/haiku family pins and the Fable pair, also on Claude Code 2.1.321+ (default for API-key routes; use when subscription family autoregistration is disabled; the choice persists for refresh)")
 	agentsListCmd.Flags().Bool("json", false, "output managed agents as JSON")
 	agentsStatusCmd.Flags().Bool("json", false, "output allowlisted managed status as JSON")
+	agentsStatusCmd.Flags().Bool("check", false, "check hooks, MCP, the managed overlay and routing are in force; exit 1 when one is not")
 	agentsValidateCmd.Flags().Bool("live", false, "run a supported direct gateway route/accounting probe in addition to config validation (application behavior unverified)")
 	agentsInstallPluginCmd.Flags().Bool("dry-run", false, "print the runtime plugin installation command without running it")
 	agentsRestoreCmd.Flags().BoolP("yes", "y", false, "skip the restore confirmation prompt")
@@ -4435,10 +4460,13 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, opts manag
 	if err != nil {
 		return managedMCPEnrollmentPlan{}, err
 	}
-	if isClaudeCodeAgent(agent) && !opts.NoModelRouting {
+	if isClaudeCodeAgent(agent) && (!opts.NoModelRouting || opts.Approvals) {
+		// CLAUDE_CODE_SIMPLE switches every hook off, a managed one too.
 		if env, ok := asObjectMap(managedDoc["env"]); ok {
 			// Repair older enrollments even when model routing is skipped.
-			delete(env, "CLAUDE_CODE_SIMPLE")
+			if claudeSimpleValueTruthy(env["CLAUDE_CODE_SIMPLE"]) || !opts.Approvals {
+				delete(env, "CLAUDE_CODE_SIMPLE")
+			}
 		}
 	}
 	var removedPreloopServers []string
@@ -6588,6 +6616,11 @@ func writeJSONDocument(path string, doc map[string]interface{}) error {
 		// new entries, cannot be replaced by rename but can still be
 		// rewritten. Only an existing file is rewritten in place.
 		if inPlaceErr := writeExistingFileInPlace(target, data); inPlaceErr == nil {
+			return nil
+		}
+		// A read-only file that already holds exactly this document needs
+		// no write (tool governance with the hook in managed settings).
+		if current, readErr := loadJSONDocument(target); readErr == nil && configValuesEqual(current, doc) {
 			return nil
 		}
 		return fmt.Errorf("failed to write managed config: %w", err)

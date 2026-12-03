@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -389,6 +391,12 @@ func onboardingWriteTargets(agent AgentConfig, opts managedEnrollmentOptions) []
 	if opts.Level == "tools" && !opts.RemoveApprovals && isClaudeCodeAgent(agent) && !isClaudeCodeUserMCPConfig(agent) {
 		targets = nil
 	}
+	if claudeNativeLeavesSettings(agent, opts) {
+		// The approval hook is in managed settings and nothing else of
+		// native onboarding lives in settings.json: a read-only file is
+		// not a manual step.
+		targets = nil
+	}
 	switch {
 	case isClaudeCodeAgent(agent):
 		if userConfig := claudeUserConfigPath(agent); filepath.Clean(userConfig) != filepath.Clean(agent.ConfigPath) {
@@ -441,6 +449,55 @@ func onboardingWriteTargets(agent AgentConfig, opts managedEnrollmentOptions) []
 		})
 	}
 	return targets
+}
+
+// claudeNativeLeavesSettings reports whether native Claude Code onboarding
+// will not change settings.json: no model routing, the Preloop approval hook
+// already in managed settings, and no Preloop configuration in the file that
+// onboarding would replace or remove. Any trace of an earlier setup keeps the
+// file a target, so the review still says when it needs changing.
+func claudeNativeLeavesSettings(agent AgentConfig, opts managedEnrollmentOptions) bool {
+	if opts.Level != "native" || !opts.NoModelRouting || opts.RemoveApprovals ||
+		!isClaudeCodeAgent(agent) || isClaudeCodeUserMCPConfig(agent) ||
+		claudeManagedApprovalHookPath() == "" {
+		return false
+	}
+	data, err := os.ReadFile(agent.ConfigPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	text := string(data)
+	// CLAUDE_CODE_SIMPLE turns hooks off, the managed one included, so a
+	// file setting it must change.
+	var doc struct {
+		Env map[string]interface{} `json:"env"`
+	}
+	if json.Unmarshal(data, &doc) == nil && claudeSimpleValueTruthy(doc.Env["CLAUDE_CODE_SIMPLE"]) {
+		return false
+	}
+	for _, trace := range []string{"agt_", "agents permission-hook", "subscription-sync", "/anthropic", "preloop"} {
+		if strings.Contains(text, trace) {
+			return false
+		}
+	}
+	return true
+}
+
+// claudeSimpleValueTruthy reports whether a settings env value turns
+// CLAUDE_CODE_SIMPLE on; "0", "false" and "no" do not.
+func claudeSimpleValueTruthy(value interface{}) bool {
+	switch typed := value.(type) {
+	case string:
+		return envTruthy(typed)
+	case bool:
+		return typed
+	case float64:
+		return typed != 0
+	}
+	return false
 }
 
 func resolveAgentTypeLabel(agent AgentConfig) string {
