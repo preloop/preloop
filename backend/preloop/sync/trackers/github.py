@@ -6,6 +6,7 @@ Supports two authentication types:
 - github_app: GitHub App installation-based authentication (for SaaS)
 """
 
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
@@ -1257,6 +1258,78 @@ class GitHubTracker(BaseTracker):
                 )
             return organizations
 
+    @staticmethod
+    def _installation_project(repo: Dict[str, Any]) -> Dict[str, Any]:
+        """Normalize an installation repository for the project scanner."""
+        repository_id = str(repo["id"])
+        return {
+            "id": repository_id,
+            "identifier": repository_id,
+            "name": repo["name"],
+            "description": repo.get("description") or "",
+            "url": repo["html_url"],
+            "meta_data": {
+                "repository_id": repository_id,
+                "full_name": repo["full_name"],
+                "default_branch": repo.get("default_branch"),
+                "language": repo.get("language"),
+                "created_at": repo.get("created_at"),
+                "updated_at": repo.get("pushed_at"),
+                "stars": repo.get("stargazers_count", 0),
+            },
+        }
+
+    async def get_installation_project(
+        self, organization_id: str, repository_id: str
+    ) -> Dict[str, Any]:
+        """Look up one installation repository by its immutable GitHub ID.
+
+        Args:
+            organization_id: GitHub ID of the project's expected owner.
+            repository_id: GitHub repository ID taken from the project identifier.
+
+        Returns:
+            Repository data in the scanner's format.
+
+        Raises:
+            ValueError: The repository identifier is not a GitHub repository ID.
+            TrackerAuthenticationError: The client is missing App authentication.
+            TrackerPermissionError: The repository's owner differs from the binding.
+            TrackerResponseError: GitHub returned inconsistent or incomplete metadata.
+        """
+        if self.auth_type not in ("github_app", "oauth_app"):
+            raise TrackerAuthenticationError("GitHub App authentication is required")
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", repository_id):
+            raise ValueError("A numeric GitHub repository ID is required")
+
+        try:
+            repo = await self._request("GET", f"repositories/{repository_id}")
+        except ValueError as exc:
+            raise TrackerResponseError(
+                "GitHub returned invalid repository data"
+            ) from exc
+        if not isinstance(repo, dict) or str(repo.get("id")) != repository_id:
+            raise TrackerResponseError("GitHub returned an unexpected repository ID")
+        owner = repo.get("owner")
+        if not isinstance(owner, dict) or str(owner.get("id")) != organization_id:
+            raise TrackerPermissionError("Repository belongs to a different owner")
+        full_name = repo.get("full_name")
+        default_branch = repo.get("default_branch")
+        if (
+            not isinstance(full_name, str)
+            or len(full_name) > 255
+            or not re.fullmatch(r"[\w.-]+/[\w.-]+", full_name, re.ASCII)
+            or not isinstance(default_branch, str)
+            or not default_branch
+        ):
+            raise TrackerResponseError("GitHub returned incomplete repository metadata")
+        try:
+            return self._installation_project(repo)
+        except KeyError as exc:
+            raise TrackerResponseError(
+                "GitHub returned incomplete repository data"
+            ) from exc
+
     async def get_projects(self, organization_id: str) -> List[Dict[str, Any]]:
         """
         Get repositories (projects) for an organization from GitHub.
@@ -1291,23 +1364,7 @@ class GitHubTracker(BaseTracker):
 
                         # Filter by organization_id
                         if owner_id == organization_id:
-                            projects.append(
-                                {
-                                    "id": str(repo["id"]),
-                                    "identifier": str(repo["id"]),
-                                    "name": repo["name"],
-                                    "description": repo.get("description") or "",
-                                    "url": repo["html_url"],
-                                    "meta_data": {
-                                        "full_name": repo["full_name"],
-                                        "default_branch": repo.get("default_branch"),
-                                        "language": repo.get("language"),
-                                        "created_at": repo.get("created_at"),
-                                        "updated_at": repo.get("pushed_at"),
-                                        "stars": repo.get("stargazers_count", 0),
-                                    },
-                                }
-                            )
+                            projects.append(self._installation_project(repo))
 
                     # Handle pagination
                     if "next" in response.links:

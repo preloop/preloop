@@ -32,6 +32,7 @@ from preloop.models.crud.project import (
     find_same_repository_projects,
     lock_repository_identity,
     repository_host,
+    repository_metadata_values,
 )
 from preloop.models.db.session import release_transaction
 from preloop.models.models.project import KEY_PREFIXES_RECORDED_KEY
@@ -370,12 +371,6 @@ class TrackerClient:
                 proj_create_data = self.client.transform_project(
                     proj_data, organization.id
                 )
-                if (
-                    "meta_data" in proj_data
-                    and "full_name" in proj_data["meta_data"]
-                    and not proj_create_data.get("slug")
-                ):
-                    proj_create_data["slug"] = proj_data["meta_data"]["full_name"]
                 project_identifier = proj_create_data.get("identifier")
                 project_name = proj_create_data.get("name", "N/A")
 
@@ -413,35 +408,36 @@ class TrackerClient:
                 logger.info(
                     f"Project {project_name} ({project_identifier}) passed filters. Processing."
                 )
+                org_tracker = organization.tracker
+                if org_tracker.tracker_type in REPOSITORY_ID_TRACKER_TYPES:
+                    # Serialize the read and write with registration, refresh,
+                    # and transfer of the same repository.
+                    lock_repository_identity(
+                        db,
+                        account_id=self.tracker.account_id,
+                        host=repository_host(org_tracker),
+                        identifier=str(project_identifier),
+                    )
                 existing_project = crud_project.get_by_slug_or_identifier(
                     db,
                     slug_or_identifier=project_identifier,
                     organization_id=organization.id,
                     account_id=self.tracker.account_id,
                 )
+                proj_create_data.update(
+                    repository_metadata_values(
+                        proj_create_data,
+                        source_metadata=proj_data.get("meta_data"),
+                        existing_metadata=(
+                            existing_project.meta_data if existing_project else None
+                        ),
+                    )
+                )
                 if existing_project:
-                    # Same repository ID: this picks up renames. Merge rather
-                    # than replace meta_data so Preloop-owned keys such as
-                    # the repository transfer history survive a refresh.
-                    if isinstance(proj_create_data.get("meta_data"), dict):
-                        proj_create_data["meta_data"] = {
-                            **(existing_project.meta_data or {}),
-                            **proj_create_data["meta_data"],
-                        }
                     project = crud_project.update(
                         db, db_obj=existing_project, obj_in=proj_create_data
                     )
                 else:
-                    org_tracker = organization.tracker
-                    if org_tracker.tracker_type in REPOSITORY_ID_TRACKER_TYPES:
-                        # Serialize with API creates/transfers of this repo;
-                        # released by the commit in crud_project.create.
-                        lock_repository_identity(
-                            db,
-                            account_id=self.tracker.account_id,
-                            host=repository_host(org_tracker),
-                            identifier=str(project_identifier),
-                        )
                     registered = find_same_repository_projects(
                         db,
                         organization=organization,

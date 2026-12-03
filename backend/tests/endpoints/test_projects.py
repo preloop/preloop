@@ -46,8 +46,7 @@ def call_endpoint(func, **kwargs):
     if not inspect.iscoroutinefunction(original_func):
         return original_func(**kwargs)
 
-    # If we get here, both wrapper and original are async - run it
-    return asyncio.get_event_loop().run_until_complete(func(**kwargs))
+    return asyncio.run(original_func(**kwargs))
 
 
 @pytest.fixture

@@ -56,6 +56,7 @@ ROUTES = [
     ),
     (projects, "POST", "/projects", "create_projects", 201, "project_create"),
     (projects, "PUT", "/projects/{id}", "edit_projects", 200, "project_update"),
+    (projects, "POST", "/projects/{id}/refresh", "edit_projects", 400, "project_get"),
     (projects, "DELETE", "/projects/{id}", "delete_projects", 204, "project_delete"),
     (
         projects,
@@ -185,11 +186,14 @@ def route_operations(
     project = SimpleNamespace(
         id=uuid4(),
         organization_id=org.id,
+        organization=org,
         name="Example Project",
         identifier="example-project",
         description=None,
         settings={},
         tracker_settings={},
+        meta_data={},
+        slug=None,
         created_at=now,
         updated_at=now,
     )

@@ -11,6 +11,39 @@ from ..models.tracker import Tracker
 from .base import CRUDBase
 
 
+def repository_metadata_values(
+    provider_project: dict[str, Any],
+    *,
+    source_metadata: Any = None,
+    existing_metadata: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Prepare the repository slug and merge provider and Preloop metadata.
+
+    Args:
+        provider_project: Project values transformed by the tracker client.
+        source_metadata: Raw provider metadata used for the scanner's slug fallback.
+        existing_metadata: Metadata already stored on the project, if any.
+
+    Returns:
+        Project columns to write for the repository slug and metadata.
+    """
+    values = {
+        key: provider_project[key]
+        for key in ("slug", "meta_data")
+        if key in provider_project
+    }
+    if (
+        isinstance(source_metadata, dict)
+        and "full_name" in source_metadata
+        and not values.get("slug")
+    ):
+        values["slug"] = source_metadata["full_name"]
+    metadata = values.get("meta_data")
+    if isinstance(metadata, dict):
+        values["meta_data"] = {**(existing_metadata or {}), **metadata}
+    return values
+
+
 class CRUDProject(CRUDBase[Project]):
     """CRUD operations for Project model."""
 

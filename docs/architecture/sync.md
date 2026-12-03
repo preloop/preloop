@@ -95,6 +95,12 @@ unknown task; they must also be upgraded before the API starts publishing it.
 *   **Implementations:** Concrete classes for each supported tracker (Jira, GitHub, GitLab).
 *   **Features:** Handles authentication, API specifics, rate limiting, and error mapping for each tracker.
 
+GitHub App project registration and per-project refresh read the repository by
+its immutable GitHub ID. The API releases the database transaction for that
+request and uses the same repository transform and metadata merge as tracker
+polling. The write takes the repository identity lock used by polling and
+transfers. See [the projects API guide](../guide/github-repository-transfer.md#refresh-one-repository).
+
 ## Tracker Scope Rules
 
 For detailed rules on how Organizations and Projects limit scope during syncing and searching, see the [Tracker Scope documentation](https://docs.preloop.ai/admin/tracker-scope).
