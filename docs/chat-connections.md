@@ -56,9 +56,11 @@ not mean a worker or provider callback has connected.
 
 ## Slack setup
 
-Use the [app manifest](guide/approvals/slack.md#set-up-slack-with-an-app-manifest)
-on Preloop Cloud or when self-hosting. **Add to Slack** is available when the
-operator configures a managed app. Each Preloop account can have one enabled
+On Preloop Cloud, use [Add to Slack](guide/approvals/slack.md#connect-on-preloop-cloud).
+On a self-hosted instance, or to use your own Slack app, use the
+[app manifest](guide/approvals/slack.md#set-up-slack-with-an-app-manifest).
+Self-hosted instances offer **Add to Slack** when the operator configures a
+managed app. Each Preloop account can have one enabled
 Slack connection. To switch apps or workspaces, follow the
 [replacement steps](guide/approvals/slack.md#replace-a-slack-connection).
 
