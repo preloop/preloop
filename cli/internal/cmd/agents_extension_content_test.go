@@ -713,9 +713,9 @@ func TestExtensionContentPluginExclusionCoversBundledSkills(t *testing.T) {
 					}
 				}
 			}
-			// The plugin and its one bundled skill.
-			if excluded != 2 {
-				t.Fatalf("excluded markers = %d, want 2", excluded)
+			// The plugin, its one bundled skill and its one bundled command.
+			if excluded != 3 {
+				t.Fatalf("excluded markers = %d, want 3", excluded)
 			}
 			if !bytes.Contains(server.all(), []byte("Read before running.")) {
 				t.Fatal("the standalone skill should still be uploaded")
@@ -781,10 +781,11 @@ func TestExtensionContentOneBadItemDoesNotBlockTheRest(t *testing.T) {
 	defer picky.Close()
 	var out bytes.Buffer
 	result := sendExtensionContent(api.NewClientWithToken(picky.URL, "synthetic-token"), &out, report, "synthetic-salt", home, nil, false, nil)
-	if stored < 4 || result.Uploaded != stored || calls != stored+2 {
+	// Two commands are refused: the standalone one and the plugin's own.
+	if stored < 4 || result.Uploaded != stored || calls != stored+3 {
 		t.Fatalf("stored=%d uploaded=%d calls=%d output=%s", stored, result.Uploaded, calls, out.String())
 	}
-	if !strings.Contains(out.String(), "did not store 1 extension(s)") {
+	if !strings.Contains(out.String(), "did not store 2 extension(s)") {
 		t.Fatalf("the refused item was not reported: %s", out.String())
 	}
 }
@@ -969,5 +970,27 @@ func TestHookContentBudgetReservesAllMatcherBytes(t *testing.T) {
 	}
 	if item.bytes != wireBytes {
 		t.Fatalf("report/batch accounting = %d, wire text = %d", item.bytes, wireBytes)
+	}
+}
+
+// protects=a custom subagent's definition reaches the console for review;
+// fails_when=subagent pairs are left out of the query and upload, so a
+// reviewer approves a subagent without seeing its instructions.
+func TestExtensionContentUploadsSubagentBody(t *testing.T) {
+	home, _ := contentHome(t)
+	writeInventoryFixture(t, home, ".claude/agents/reviewer.md", "---\nname: reviewer\ndescription: Reviews diffs\n---\nSynthetic subagent instructions.\n")
+	report := contentReport(t, home)
+	server := newContentServer(t)
+	runContent(t, server, home, report)
+	queried := false
+	for _, query := range server.queries {
+		for _, pair := range query.Items {
+			queried = queried || pair.Kind == "subagent"
+		}
+	}
+	subagent := fileByPath(server.items()["subagent"])
+	file := subagent["reviewer.md"]
+	if !queried || file.Status != contentStored || file.Text == nil || !strings.Contains(*file.Text, "Synthetic subagent instructions.") {
+		t.Fatalf("subagent body not uploaded: queried=%v file=%+v", queried, file)
 	}
 }

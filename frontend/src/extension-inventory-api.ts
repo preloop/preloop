@@ -122,7 +122,8 @@ export interface ExtensionCapability {
 export interface ExtensionKey {
   details?: ExtensionDetails | null;
   agent_kind: string;
-  extension_kind: 'plugin' | 'skill' | 'hook' | 'command' | 'mcp_server';
+  extension_kind:
+    'plugin' | 'skill' | 'hook' | 'command' | 'mcp_server' | 'subagent';
   extension_id: string;
   approval_state: ExtensionApprovalState;
   /** Derived on the server from details; absent on older servers. */

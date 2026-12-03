@@ -279,5 +279,7 @@ class ExtensionIdentity(StrictModel):
     """One decision key to explain."""
 
     agent_kind: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_\-]{0,63}$")]
-    extension_kind: Literal["plugin", "skill", "hook", "command", "mcp_server"]
+    extension_kind: Literal[
+        "plugin", "skill", "hook", "command", "mcp_server", "subagent"
+    ]
     extension_id: Annotated[str, Field(min_length=1, max_length=128)]

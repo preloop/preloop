@@ -18,13 +18,14 @@ to a human (unless a require_approval rule already decided).
 import asyncio
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional, Tuple
 
 from sqlalchemy import String, and_, cast, func, select
 from sqlalchemy.exc import IntegrityError
 
-from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER
+from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER, strip_hook_markers
 from preloop.models import models
 from preloop.models.db.session import end_read_transaction, get_async_db_session
 from preloop.schemas.subject_governance import (
@@ -51,6 +52,10 @@ logger = logging.getLogger(__name__)
 # Tool source recorded for native agent tools, distinct from "mcp"/"builtin"
 # so central-policy rules and analytics can target them later.
 AGENT_TOOL_SOURCE = "agent"
+
+#: Tool source for calls decided for a Copilot Studio agent by an external
+#: runtime provider. Scoped rules and tool configurations use this value.
+COPILOT_STUDIO_TOOL_SOURCE = "copilot_studio"
 
 # Founder decision 2026-09-05: evaluate native access rules before honouring
 # the agent's client_decision allow. A matching rule wins over allow. A
@@ -541,6 +546,8 @@ async def apply_native_access_rules(
     flow_id: Optional[uuid.UUID] = None,
     flow_execution_id: Optional[uuid.UUID] = None,
     record_unapplied_approval_as_allow: bool = False,
+    tool_source: Optional[str] = None,
+    extra_bindings: Optional[dict] = None,
 ) -> Optional[Tuple[str, str, Optional[Any], Optional[dict]]]:
     """Evaluate blocked-tool and access rules for a native call.
 
@@ -556,13 +563,21 @@ async def apply_native_access_rules(
     ``record_unapplied_approval_as_allow`` is set, because that caller
     will let the command run without creating an approval. The returned
     decision is still no match.
+
+    ``tool_source`` overrides the source derived from the tool name, for
+    callers that decide another runtime's calls (``copilot_studio``). For
+    such a caller a deny from the account's unknown-tools default carries
+    ``rule_context={"source": "unknown_tools_default"}`` so it can be told
+    apart from a rule. ``extra_bindings`` adds condition roots next to
+    ``args``; they are evaluated in memory and not stored.
     """
     from preloop.services.policy_evaluator import evaluate_policy_async
 
     if config is not None and not bool(config.is_enabled):
         return ("deny", BLOCKED_TOOL_REASON, None, None)
-    mcp_identity = parse_mcp_tool_name(tool_name)
-    tool_source = "mcp" if mcp_identity else AGENT_TOOL_SOURCE
+    source_override = tool_source
+    mcp_identity = None if source_override else parse_mcp_tool_name(tool_name)
+    tool_source = source_override or ("mcp" if mcp_identity else AGENT_TOOL_SOURCE)
     decision = await evaluate_policy_async(
         db,
         tool_name,
@@ -592,10 +607,17 @@ async def apply_native_access_rules(
             else None,
             "tool_source": tool_source,
         },
+        extra_bindings=extra_bindings,
     )
     if not _honour_native_policy_decision(decision, tool_source=tool_source):
         return None
     ctx = getattr(decision, "rule_context", None)
+    if (
+        source_override
+        and ctx is None
+        and _native_decision_source(decision) == "unknown_tools_default"
+    ):
+        ctx = {"source": "unknown_tools_default"}
     action, approval_workflow_id, rule_description = decision
     if action not in ("allow", "deny", "require_approval"):
         return (
@@ -1105,3 +1127,249 @@ async def request_agent_permission(
             return ("deny", comment or "Approval expired", request_id, True)
 
     return ("deny", "Approval request timed out", request_id, True)
+
+
+#: Reason given while an external call waits for its first approval.
+EXTERNAL_APPROVAL_REQUESTED = "Approval requested. Ask again once it is approved."
+#: Reason given while an identical request is still undecided.
+EXTERNAL_APPROVAL_PENDING = "Approval is pending."
+
+
+@dataclass(frozen=True)
+class ExternalDecision:
+    """Verdict for one tool call of an agent that runs outside Preloop.
+
+    Attributes:
+        action: ``allow``, ``deny``, ``deny_unknown_tool`` (the account's
+            unknown-tools default denied it), ``approval_required`` (an
+            approval request was created now) or ``approval_pending`` (an
+            identical request is still undecided).
+        reason: Text that may be shown to the agent's user.
+        rule_context: Context of the rule that decided, when one did.
+        approval_request_id: Request created, pending or spent, if any.
+    """
+
+    action: str
+    reason: str
+    rule_context: Optional[dict] = None
+    approval_request_id: Optional[uuid.UUID] = None
+
+
+def external_call_fingerprint(tool_name: str, tool_input: Optional[dict]) -> str:
+    """Stable fingerprint of one external tool call.
+
+    Every argument counts; only Preloop's server-set markers
+    (:data:`HOOK_ONLY_MARKERS`) are left out, so a retry with any changed
+    value, including a caller argument whose name starts with ``_preloop``,
+    is a different call.
+
+    Args:
+        tool_name: Tool name as the runtime reported it.
+        tool_input: Tool arguments.
+
+    Returns:
+        A sha256 hex digest.
+    """
+    import hashlib
+    import json
+
+    clean = strip_hook_markers({str(k): v for k, v in (tool_input or {}).items()})
+    body = json.dumps(
+        {"tool": tool_name, "input": clean}, sort_keys=True, default=str
+    ).encode()
+    return hashlib.sha256(body).hexdigest()
+
+
+async def decide_external_tool_call(
+    *,
+    base_url: str,
+    account_id: str,
+    managed_agent_id: uuid.UUID,
+    managed_agent_name: Optional[str],
+    tool_name: str,
+    tool_input: Optional[dict],
+    tool_source: str,
+    grant_max_age_seconds: int,
+    extra_bindings: Optional[dict] = None,
+) -> ExternalDecision:
+    """Decide one tool call of an external runtime without ever waiting.
+
+    The runtime (for example Copilot Studio threat detection) needs an
+    answer within a second, so a call that needs a person is blocked and
+    the identical retry is allowed once after approval:
+
+    1. Access rules run as for native calls (:func:`apply_native_access_rules`
+       with ``tool_source``). Allow and deny return at once; a deny from the
+       account's unknown-tools default returns ``deny_unknown_tool``.
+    2. On ``require_approval`` an approved, unspent request for the same
+       agent, tool and fingerprint is consumed (single use, at most
+       ``grant_max_age_seconds`` old) and the call is allowed.
+    3. Otherwise an undecided identical request returns ``approval_pending``.
+    4. Otherwise one request is created with ``create_and_notify`` and
+       ``approval_required`` returned.
+
+    Declined, cancelled and expired requests never allow a call.
+    ``extra_bindings`` are condition inputs only; they are never written to
+    the approval request.
+
+    Args:
+        base_url: Preloop base URL for approval links.
+        account_id: Owning account.
+        managed_agent_id: Agent making the call.
+        managed_agent_name: Agent name shown to approvers.
+        tool_name: Tool name as the runtime reported it.
+        tool_input: Tool arguments.
+        tool_source: Tool source for rules and configurations.
+        grant_max_age_seconds: Oldest approval that may still be spent.
+        extra_bindings: Additional condition roots.
+
+    Returns:
+        The decision.
+    """
+    from preloop.models.crud.approval_request import crud_approval_request
+    from preloop.models.crud.tool_configuration import (
+        get_or_create_tool_configuration_async,
+        get_tool_config_by_name_and_source_async,
+    )
+    from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
+    from preloop.services.approval_service import ApprovalService
+
+    clean_input = strip_hook_markers(dict(tool_input or {}))
+    async with get_async_db_session() as db:
+        config = await get_tool_config_by_name_and_source_async(
+            db, account_id=account_id, tool_name=tool_name, tool_source=tool_source
+        )
+        outcome = await apply_native_access_rules(
+            db,
+            config=config,
+            tool_name=tool_name,
+            tool_input=clean_input,
+            account_id=account_id,
+            user_id=None,
+            managed_agent_id=managed_agent_id,
+            runtime_session_id=None,
+            tool_source=tool_source,
+            extra_bindings=extra_bindings,
+        )
+        if outcome is None:
+            await db.commit()
+            return ExternalDecision("allow", "No rule requires approval")
+        action, reason, rule_wf_id, rule_ctx = outcome
+        if action == "allow":
+            await db.commit()
+            return ExternalDecision("allow", reason, rule_ctx)
+        if action == "deny":
+            await db.commit()
+            unknown = (rule_ctx or {}).get("source") == "unknown_tools_default"
+            return ExternalDecision(
+                "deny_unknown_tool" if unknown else "deny", reason, rule_ctx
+            )
+
+        fingerprint = external_call_fingerprint(tool_name, clean_input)
+        # Resolve (and possibly create, which commits) the workflow and the
+        # tool configuration before taking the lock: a commit releases it.
+        if config is None:
+            config = await get_or_create_tool_configuration_async(
+                db,
+                obj_in=ToolConfigurationCreate(
+                    tool_name=tool_name,
+                    tool_source=tool_source,
+                    account_id=account_id,
+                    approval_workflow_id=None,
+                    is_enabled=True,
+                    custom_config={},
+                ),
+                account_id=account_id,
+            )
+        # Keep the id only: resolving the workflow may roll back on a race,
+        # which expires loaded rows.
+        config_id = config.id
+        if rule_wf_id is not None:
+            from preloop.models.crud.approval_workflow import (
+                get_approval_workflow_async,
+            )
+
+            workflow = await get_approval_workflow_async(
+                db, workflow_id=rule_wf_id, account_id=account_id
+            )
+            if workflow is None:
+                await db.commit()
+                return ExternalDecision(
+                    "deny", "Required approval workflow is unavailable", rule_ctx
+                )
+        else:
+            workflow = await resolve_workflow(
+                db, account_id, None, managed_agent_id=managed_agent_id
+            )
+        await db.commit()
+
+        # Serialise identical calls from here to the commit that records the
+        # request, so two concurrent first calls create one request, not two.
+        await db.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended(
+                        f"external-grant:{account_id}:{managed_agent_id}:"
+                        f"{tool_name}:{fingerprint}",
+                        0,
+                    )
+                )
+            )
+        )
+        existing = await db.run_sync(
+            lambda s: crud_approval_request.find_external_grant(
+                s,
+                account_id=account_id,
+                managed_agent_id=managed_agent_id,
+                tool_name=tool_name,
+                fingerprint=fingerprint,
+                source=tool_source,
+                max_age_seconds=grant_max_age_seconds,
+            )
+        )
+        if existing is not None and existing.status == "approved":
+            request_id = existing.id
+            consumed = await db.run_sync(
+                lambda s: crud_approval_request.consume_external_grant(
+                    s,
+                    request_id=request_id,
+                    account_id=account_id,
+                    fingerprint=fingerprint,
+                    max_age_seconds=grant_max_age_seconds,
+                    source=tool_source,
+                    commit=False,
+                )
+            )
+            if consumed:
+                await db.commit()
+                return ExternalDecision(
+                    "allow",
+                    f"Approved in Preloop (approval request {request_id}); "
+                    "allowed once",
+                    rule_ctx,
+                    request_id,
+                )
+        elif existing is not None:
+            await db.commit()
+            return ExternalDecision(
+                "approval_pending", EXTERNAL_APPROVAL_PENDING, rule_ctx, existing.id
+            )
+
+        approval_args = dict(clean_input)
+        # Recorded for another runtime: Preloop decides it but never runs it.
+        approval_args[TOOL_ORIGIN_MARKER] = "native"
+        approval = await ApprovalService(db, base_url).create_and_notify(
+            account_id=account_id,
+            tool_configuration_id=config_id,
+            approval_workflow=workflow,
+            tool_name=tool_name,
+            tool_args=approval_args,
+            managed_agent_id=managed_agent_id,
+            managed_agent_name=managed_agent_name,
+            rule_context=rule_ctx,
+            external_grant={"fingerprint": fingerprint, "source": tool_source},
+        )
+        await db.commit()
+        return ExternalDecision(
+            "approval_required", EXTERNAL_APPROVAL_REQUESTED, rule_ctx, approval.id
+        )

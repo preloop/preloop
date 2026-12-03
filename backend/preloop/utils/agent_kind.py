@@ -47,3 +47,9 @@ def normalize_agent_kind(value: Optional[str]) -> str:
 def is_valid_agent_kind(value: str) -> bool:
     """Report whether a normalized kind is a bare identifier."""
     return bool(AGENT_KIND_PATTERN.fullmatch(value))
+
+
+#: Agents built in Microsoft Copilot Studio whose tool calls an external
+#: runtime provider decides. They connect through no runtime session, so the
+#: kind is also used as their ``session_source_type``.
+COPILOT_STUDIO_AGENT_KIND = "copilot_studio"

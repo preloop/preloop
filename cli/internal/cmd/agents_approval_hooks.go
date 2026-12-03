@@ -443,6 +443,17 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 		if err := upsertNestedCommandHookWithStatus(configPath, "PreToolUse", "*", command, hostTimeoutSeconds, waitMessage); err != nil {
 			return err
 		}
+		// Typed slash commands never reach PreToolUse; UserPromptExpansion
+		// checks them before their body expands. A Claude Code that does not
+		// know the event ignores every hook in the file, so it is written only
+		// for a version that has it and removed otherwise.
+		if claudeCodeSupportsPromptExpansionHook() {
+			if err := upsertNestedCommandHook(configPath, claudePromptExpansionEvent, "", command, hostTimeoutSeconds); err != nil {
+				return err
+			}
+		} else if err := removeNestedCommandHook(configPath, claudePromptExpansionEvent, false); err != nil {
+			return err
+		}
 		// Lineage and the spawn-time id handoff (#1045): SessionStart
 		// registers the run and exports its id to child processes, and the
 		// first UserPromptSubmit sends the prompt the list title is cut from.
@@ -705,8 +716,10 @@ func removeApprovalHooks(agent AgentConfig, out io.Writer) error {
 		}
 	case permissionSourceClaudeCode:
 		// settings.json holds unrelated user settings, so never delete the file.
-		if err := removeNestedCommandHook(configPath, "PreToolUse", false); err != nil {
-			return err
+		for _, event := range []string{"PreToolUse", claudePromptExpansionEvent} {
+			if err := removeNestedCommandHook(configPath, event, false); err != nil {
+				return err
+			}
 		}
 		for _, event := range claudeSubscriptionToolHookEvents {
 			if err := removeNestedCommandHookMarked(configPath, event, claudeSubscriptionToolHookMarker, false); err != nil {

@@ -33,7 +33,7 @@ func extensionDisplayText(value string) string {
 }
 
 func runAgentsExtensionsShow(cmd *cobra.Command, args []string) error {
-	if !map[string]bool{"skill": true, "command": true, "plugin": true, "hook": true, "mcp_server": true}[args[0]] {
+	if !extensionKindNames[args[0]] {
 		return extensionUsage(cmd, "unknown extension kind")
 	}
 	apps, err := selectedExtensionApps(cmd)

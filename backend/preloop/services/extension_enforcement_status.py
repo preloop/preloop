@@ -17,7 +17,7 @@ from preloop.schemas.extension_policy import (
 )
 
 CLAUDE = "claude_code"
-RUNTIME_KINDS = frozenset({"skill", "command", "mcp_server"})
+RUNTIME_KINDS = frozenset({"skill", "command", "subagent", "mcp_server"})
 
 
 class _Identity(TypedDict):
