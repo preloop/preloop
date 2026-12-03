@@ -134,7 +134,9 @@ func TestDiscoveryWatchFingerprintSeesProjectSkillEdit(t *testing.T) {
 func TestDiscoverProjectsAddListRemove(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv(discoveryProjectsEnv, "/image/app"+string(os.PathListSeparator)+"relative/ignored")
+	t.Setenv("USERPROFILE", home)
+	baked := filepath.Join(t.TempDir(), "image-app")
+	t.Setenv(discoveryProjectsEnv, baked+string(os.PathListSeparator)+filepath.Join("relative", "ignored"))
 	project := t.TempDir()
 	var out bytes.Buffer
 	if err := runDiscoverProjects(&out, "add", []string{project}); err != nil {
@@ -144,14 +146,14 @@ func TestDiscoverProjectsAddListRemove(t *testing.T) {
 		t.Fatal("added a missing directory")
 	}
 	got := optedInDiscoveryProjects(nil)
-	if len(got) != 2 || !slices.Contains(got, project) || !slices.Contains(got, "/image/app") {
+	if len(got) != 2 || !slices.Contains(got, project) || !slices.Contains(got, baked) {
 		t.Fatalf("opted-in roots = %v", got)
 	}
 	out.Reset()
 	if err := runDiscoverProjects(&out, "list", nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), project+"\tsaved") || !strings.Contains(out.String(), "/image/app\tconfig or environment") {
+	if !strings.Contains(out.String(), project+"\tsaved") || !strings.Contains(out.String(), baked+"\tconfig or environment") {
 		t.Fatalf("list = %q", out.String())
 	}
 	if err := runDiscoverProjects(&out, "remove", []string{project}); err != nil {
