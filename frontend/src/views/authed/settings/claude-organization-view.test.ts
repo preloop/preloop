@@ -117,7 +117,7 @@ describe('Claude organization settings', () => {
     expect(text).not.to.include('No routing failures recorded.');
     expect(text).to.include('Seats pick this up on their next start.');
     expect(
-      el.shadowRoot!.querySelector('sl-details')!.getAttribute('summary')
+      el.shadowRoot!.querySelector('[data-hooks]')!.getAttribute('summary')
     ).to.equal('Optional: approval hooks');
     expect(text).to.include('Preloop credential on each device');
   });
@@ -163,6 +163,86 @@ describe('Claude organization settings', () => {
     expect(failure.textContent).to.include('Requested model is unavailable.');
     expect(failure.querySelector('time')!.dateTime).to.equal(
       '2026-01-02T18:15:00Z'
+    );
+  });
+
+  it('says what a bare upstream error was and that it passed', async () => {
+    // protects=an admin can tell a passing overload from a broken setup;
+    // fails_when=the failure shows only the upstream's one-word message;
+    // no_claim=retry behaviour.
+    rows = [
+      {
+        ...row,
+        failure_count: 1,
+        last_error: 'Error',
+        last_error_at: '2026-01-02T18:15:00Z',
+        last_error_status_code: 429,
+        last_error_type: 'rate_limit_error',
+        last_error_transient: true,
+      },
+    ];
+    const el = await view();
+    const failure = el
+      .shadowRoot!.querySelector('.routing-failure')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(failure).to.include('HTTP 429');
+    expect(failure).to.include('rate_limit_error');
+    expect(failure).to.include('Upstream message: Error');
+    expect(failure).to.include('Transient');
+  });
+
+  it('does not call a refusal transient', async () => {
+    // protects=a setup fault is never presented as passing; fails_when=a
+    // 401 refusal reads as transient; no_claim=none.
+    rows = [
+      {
+        ...row,
+        failure_count: 1,
+        last_error: 'Different Claude organization',
+        last_error_at: '2026-01-02T18:15:00Z',
+        last_error_status_code: 401,
+        last_error_type: 'org_mismatch',
+        last_error_transient: false,
+      },
+    ];
+    const el = await view();
+    const failure = el
+      .shadowRoot!.querySelector('.routing-failure')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(failure).to.include('HTTP 401');
+    expect(failure).to.include('Needs action');
+    expect(failure).not.to.include('Transient');
+  });
+
+  it('offers tools-only first and warns before the routing block', async () => {
+    // protects=an admin learns that routing stops Claude Code fetching the
+    // organization's own policy before pasting it; fails_when=the routing
+    // block is shown as an equal first choice with no warning;
+    // no_claim=Claude Code's own behaviour.
+    const el = await view();
+    await waitUntil(
+      () => !!el.shadowRoot!.querySelector('[data-block="tool-governance"]')
+    );
+    const shadow = el.shadowRoot!;
+    const routing = shadow.querySelector<HTMLElement>(
+      '[data-step="model-routing"]'
+    )!;
+    expect(routing).to.exist;
+    const warning = routing
+      .querySelector('[data-testid="routing-policy-warning"]')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(warning).to.include('stops fetching your organization');
+    expect(warning).to.include(
+      'Organization policy: not fetched with a custom ANTHROPIC_BASE_URL'
+    );
+    const details = routing.querySelector('sl-details')!;
+    expect(details.open).to.be.false;
+    expect(details.querySelector('[data-block="managed"]')).to.exist;
+    const order = [...shadow.querySelectorAll('[data-block]')].map((n) =>
+      n.getAttribute('data-block')
+    );
+    expect(order.indexOf('tool-governance')).to.be.lessThan(
+      order.indexOf('managed')
     );
   });
 

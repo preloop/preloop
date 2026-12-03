@@ -44,6 +44,7 @@ from preloop.services.claude_org_settings import (
     build_org_hooks_block,
     build_org_managed_settings,
 )
+from preloop.services.upstream_errors import is_transient_recorded_error
 
 router = APIRouter(
     prefix="/account/claude-org-connections",
@@ -113,7 +114,7 @@ def _utc(value: datetime) -> datetime:
 
 def _read_connection(
     connection: models.ClaudeOrgConnection,
-    failure: tuple[int, str | None, datetime] | None,
+    failure: tuple[int, str | None, datetime, int | None, str | None] | None,
     seats: tuple[int, datetime] | None = None,
 ) -> ClaudeOrgConnectionRead:
     """Add the latest routing failure and the seats seen to the admin response.
@@ -123,8 +124,15 @@ def _read_connection(
     """
     result = ClaudeOrgConnectionRead.model_validate(connection)
     if failure is not None:
-        result.failure_count, result.last_error, timestamp = failure
+        count, detail, timestamp, status_code, error_type = failure
+        result.failure_count, result.last_error = count, detail
         result.last_error_at = _utc(timestamp)
+        result.last_error_status_code = status_code
+        result.last_error_type = error_type
+        if status_code is not None:
+            result.last_error_transient = is_transient_recorded_error(
+                status_code, detail
+            )
     if seats is not None:
         result.seat_count, latest = seats
         result.last_seat_at = _utc(latest)

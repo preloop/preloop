@@ -39577,6 +39577,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -39612,6 +39613,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -39623,6 +39625,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -39705,6 +39708,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -39721,6 +39725,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -39731,6 +39736,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -39765,6 +39771,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -41866,6 +41873,21 @@ components:
             format: date-time
           - type: 'null'
           title: Last Error At
+        last_error_status_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Error Status Code
+        last_error_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Error Type
+        last_error_transient:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Last Error Transient
         seat_count:
           type: integer
           title: Seat Count
@@ -52744,6 +52766,11 @@ components:
             format: date-time
           - type: 'null'
           title: Last Request At
+        claude_seat_email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Claude Seat Email
       type: object
       required:
       - token_usage
@@ -59673,7 +59700,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -59690,7 +59716,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -73122,7 +73147,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

@@ -1,5 +1,6 @@
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/switch/switch.js';
@@ -381,14 +382,53 @@ export class ClaudeOrganizationView extends LitElement {
                     >`
                   : nothing
               }
-              <p class="meta">Last error</p>
-              <p class="error-text">
-                ${connection.last_error || 'Routing request failed.'}
-              </p>
+              ${this.renderLastError(connection)}
             </div>`
           : nothing
       }
     </li>`;
+  }
+
+  /** Status, type, upstream message and whether the failure passes. */
+  private renderLastError(connection: ClaudeOrgConnection) {
+    const status = connection.last_error_status_code;
+    const kind = connection.last_error_type;
+    const transient = connection.last_error_transient;
+    const facts = [
+      status ? `HTTP ${status}` : null,
+      kind && kind !== connection.last_error ? kind : null,
+    ].filter(Boolean);
+    return html`<p class="meta">
+        Last
+        error${facts.length ? html` · <code>${facts.join(' · ')}</code>` : nothing}
+        ${
+          transient === true
+            ? html`<sl-badge pill variant="neutral" data-transient="true"
+                >Transient</sl-badge
+              >`
+            : transient === false
+              ? html`<sl-badge pill variant="warning" data-transient="false"
+                  >Needs action</sl-badge
+                >`
+              : nothing
+        }
+      </p>
+      <p class="error-text">
+        ${
+          status
+            ? `Upstream message: ${connection.last_error || 'none'}`
+            : connection.last_error || 'Routing request failed.'
+        }
+      </p>
+      ${
+        transient === true
+          ? html`<p class="meta" data-testid="transient-note">
+              A rate limit, overload or dropped connection that passes on its
+              own; Claude Code retries it. Nothing to change unless it keeps
+              happening.
+            </p>`
+          : nothing
+      }`;
   }
 
   private renderSettingsBlock(
@@ -439,22 +479,34 @@ export class ClaudeOrganizationView extends LitElement {
           >.
         </li>
         <li>
-          Copy one of the blocks below, merge it with any settings already
-          there, and save.
+          Copy the tool governance block below, merge it with any settings
+          already there, and save. Start here.
         </li>
       </ol>
       ${this.renderSettingsBlock(
         'Tool governance only',
         'tool-governance',
         this.settings.tool_governance_settings,
-        'Delivers the Preloop MCP server to every seat. Model traffic keeps going straight to Anthropic.'
+        'Delivers the Preloop MCP server to every seat. Model traffic keeps going straight to Anthropic, and Claude Code keeps fetching your organization’s policy.'
       )}
-      ${this.renderSettingsBlock(
-        'Tool governance and model routing',
-        'managed',
-        this.settings.managed_settings,
-        'Also sends each seat’s model traffic through Preloop, for usage and budgets per person. Seats keep their own Claude subscription.'
-      )}
+      <div class="routing-step" data-step="model-routing">
+        <h4>Optional second step: model routing</h4>
+        <p class="warning" data-testid="routing-policy-warning">
+          With routing on, Claude Code stops fetching your organization’s own
+          policy from claude.ai: <code>/status</code> on a seat shows
+          “Organization policy: not fetched with a custom ANTHROPIC_BASE_URL”.
+          Controls set at the organization level in claude.ai stop applying to
+          routed seats. Managed settings pasted here still apply.
+        </p>
+        <sl-details summary="Show the routing block">
+          ${this.renderSettingsBlock(
+            'Tool governance and model routing',
+            'managed',
+            this.settings.managed_settings,
+            'Replaces the block above. Also sends each seat’s model traffic through Preloop, for usage and budgets per person. Seats keep their own Claude subscription.'
+          )}
+        </sl-details>
+      </div>
       ${
         this.settings.notes.length
           ? html`<ul class="notes">
@@ -464,7 +516,7 @@ export class ClaudeOrganizationView extends LitElement {
             </ul>`
           : nothing
       }
-      <sl-details summary="Optional: approval hooks">
+      <sl-details data-hooks summary="Optional: approval hooks">
         <p class="warning">
           Hooks need a Preloop credential on each device. Without one, they deny
           tool calls.
@@ -778,6 +830,12 @@ export class ClaudeOrganizationView extends LitElement {
       }
       .warning {
         color: var(--sl-color-warning-800);
+      }
+      .routing-step {
+        margin-top: var(--sl-spacing-large);
+      }
+      .routing-step h4 {
+        margin: 0 0 var(--sl-spacing-x-small);
       }
       [role='alert'] {
         color: var(--sl-color-danger-700);

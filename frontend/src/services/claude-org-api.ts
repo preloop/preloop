@@ -13,6 +13,12 @@ export interface ClaudeOrgConnection {
   failure_count: number;
   last_error: string | null;
   last_error_at: string | null;
+  /** HTTP status of the latest failure, as the seat received it. */
+  last_error_status_code?: number | null;
+  /** Upstream error type or Preloop's refusal reason. */
+  last_error_type?: string | null;
+  /** True for a rate limit, overload or dropped connection. */
+  last_error_transient?: boolean | null;
   /** Seats that have routed through the gateway; absent on older servers. */
   seat_count?: number;
   last_seat_at?: string | null;

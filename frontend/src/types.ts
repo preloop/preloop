@@ -543,6 +543,11 @@ export interface GatewayUsageBySession {
   started_at?: string | null;
   last_activity_at?: string | null;
   last_request_at: string | null;
+  /**
+   * Email of the Claude seat whose own subscription funded the session, when
+   * it was routed through a connected Claude organization.
+   */
+  claude_seat_email?: string | null;
   ended_at?: string | null;
 }
 
