@@ -715,3 +715,61 @@ def test_marker_planted_through_another_path_is_dropped(
     [row] = _requests(sync_engine, account)
     assert EXTERNAL_GRANT_MARKER not in row.tool_args
     assert _decide(account, agent).action == "approval_required"
+
+
+def test_concurrent_first_calls_one_request_when_config_is_created(
+    sync_engine, account, agent, async_sessions
+) -> None:
+    """protects=one request for two concurrent first calls when no tool
+    configuration exists yet and the account default requires approval (the
+    call creates the configuration, a commit); fails_when=that commit
+    releases the lock and two requests appear; no_claim=more than two
+    callers."""
+    from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY
+
+    with Session(sync_engine) as db:
+        db.add(
+            models.ApprovalWorkflow(
+                account_id=account.id, name="Review", approval_type="manual"
+            )
+        )
+        acct = db.get(models.Account, account.id)
+        acct.meta_data = {
+            POLICY_DEFAULTS_META_KEY: {
+                "unknown_tools": "require_approval",
+                "default_approval_workflow": "Review",
+            }
+        }
+        db.commit()
+
+    async def both() -> list[aps.ExternalDecision]:
+        kwargs: dict[str, Any] = dict(
+            base_url="http://preloop.test",
+            account_id=str(account.id),
+            managed_agent_id=agent.id,
+            managed_agent_name=agent.display_name,
+            tool_name=TOOL,
+            tool_input=dict(ARGS),
+            tool_source=COPILOT_STUDIO_TOOL_SOURCE,
+            grant_max_age_seconds=3600,
+        )
+        return list(
+            await asyncio.gather(
+                decide_external_tool_call(**kwargs),
+                decide_external_tool_call(**kwargs),
+            )
+        )
+
+    results = asyncio.run(both())
+    assert sorted(r.action for r in results) == [
+        "approval_pending",
+        "approval_required",
+    ]
+    assert len(_requests(sync_engine, account)) == 1
+    with Session(sync_engine) as db:
+        configs = (
+            db.query(models.ToolConfiguration)
+            .filter_by(account_id=account.id, tool_name=TOOL)
+            .count()
+        )
+    assert configs == 1
