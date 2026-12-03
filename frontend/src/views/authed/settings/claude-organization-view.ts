@@ -416,7 +416,7 @@ export class ClaudeOrganizationView extends LitElement {
       <p class="error-text">
         ${
           status
-            ? `Upstream message: ${connection.last_error || 'none'}`
+            ? `${transient ? 'Upstream message' : 'Message'}: ${connection.last_error || 'none'}`
             : connection.last_error || 'Routing request failed.'
         }
       </p>

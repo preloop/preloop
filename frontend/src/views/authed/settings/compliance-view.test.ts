@@ -1059,6 +1059,22 @@ describe('Compliance view', () => {
     );
   });
 
+  it('does not claim recorded-only when delivery did not load', async () => {
+    // protects=the card never asserts an overlay state it does not know;
+    // fails_when=a failed delivery fetch reads as "recorded, not blocked";
+    // no_claim=none.
+    const el = await render(
+      deps({
+        enforcement: async () => ({ runtimeDenial: false, delivery: null }),
+      })
+    );
+    const text = el
+      .shadowRoot!.querySelector('[data-testid="stat-enforcement"]')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('Managed overlay not loaded');
+    expect(text).not.to.contain('recorded, not blocked');
+  });
+
   it('states runtime denial and overlay delivery separately', async () => {
     // protects=the summary card agrees with a Block policy that refuses
     // calls; fails_when=the card says "Off" because the overlay is not

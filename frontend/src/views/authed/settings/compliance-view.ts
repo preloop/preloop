@@ -1159,7 +1159,7 @@ export class ComplianceView extends LitElement {
             >
             <span class="meta">have the current managed settings</span>`
         : html`<strong>Off</strong>`;
-    const recordedOnly = e.runtimeDenial === false && !d?.enabled;
+    const recordedOnly = e.runtimeDenial === false && d !== null && !d.enabled;
     return html`<div class="stat" data-testid="stat-enforcement">
       <span class="stat-label">Extension blocking (Claude Code)</span>
       <span class="stat-line" data-mechanism="runtime"

@@ -212,6 +212,9 @@ describe('Claude organization settings', () => {
     expect(failure).to.include('HTTP 401');
     expect(failure).to.include('Needs action');
     expect(failure).not.to.include('Transient');
+    // Preloop's own refusal is not a message from Anthropic.
+    expect(failure).to.include('Message: Different Claude organization');
+    expect(failure).not.to.include('Upstream message');
   });
 
   it('offers tools-only first and warns before the routing block', async () => {
