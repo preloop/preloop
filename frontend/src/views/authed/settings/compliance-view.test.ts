@@ -602,6 +602,55 @@ describe('Compliance view', () => {
     expect(el.shadowRoot!.querySelector('[data-testid="no-agents"]')).to.exist;
   });
 
+  it('shows how data gets here on an account where nothing was reported', async () => {
+    // protects=first run for a lead who installed nothing; fails_when=the
+    // page shows five zero counters and two empty tables, or hides the
+    // policy settings; no_claim=that the CLI install itself works.
+    const el = await fixture<ComplianceView>(
+      html`<compliance-view
+        .deps=${deps({
+          extensions: async () => ({ items: [], next_cursor: null }),
+          agents: async () =>
+            ({ items: [], counts: {}, versions_visible: true }) as never,
+          counts: async () => ({
+            approved: 0,
+            unapproved: 0,
+            unknown: 0,
+            total: 0,
+          }),
+        })}
+      ></compliance-view>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="nothing-reported"]')
+    );
+    const shadow = el.shadowRoot!;
+    const panel = shadow.querySelector('[data-testid="nothing-reported"]')!;
+    expect(
+      panel.querySelector('sl-copy-button')!.getAttribute('value')
+    ).to.contain('/install/cli');
+    expect(
+      panel.querySelector('a[href="/console/settings/claude-organization"]')
+    ).to.exist;
+    expect(shadow.querySelector('.strip')).to.equal(null);
+    expect(shadow.querySelector('[data-testid="no-agents"]')).to.equal(null);
+    expect(shadow.querySelector('#decisions')).to.equal(null);
+    expect(shadow.querySelector('compliance-policy-settings')).to.exist;
+  });
+
+  it('stacks row decisions in a shrink-to-fit cell', async () => {
+    // protects=the actions column stays on screen at 1440 (the seeded
+    // small-team stack pushed it past the table edge); fails_when=the two
+    // buttons sit side by side or the cell takes a share of the width.
+    // no_claim=layout at every width; the PR screenshots show 1440 and 390.
+    const el = await render(deps());
+    const cell = el.shadowRoot!.querySelector('td.row-actions')!;
+    const actions = cell.querySelector('.actions')!;
+    expect(getComputedStyle(actions).flexDirection).to.equal('column');
+    expect(cell.querySelectorAll('sl-button').length).to.equal(2);
+    expect(cell.getBoundingClientRect().width).to.be.lessThan(200);
+  });
+
   it('counts each tab from the server split and keeps decided agent types without devices', async () => {
     // protects=badges match rows; fails_when=content-changed rows count as
     // approved or a decided type with no devices vanishes; no_claim=none.

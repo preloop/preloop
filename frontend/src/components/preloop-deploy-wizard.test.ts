@@ -8,6 +8,8 @@ import {
 import sinon from 'sinon';
 
 import './preloop-deploy-wizard';
+import { invalidateUserProfileCache } from '../api';
+import { Router } from '../router';
 import type { PreloopDeployWizard } from './preloop-deploy-wizard';
 
 describe('PreloopDeployWizard custom agent path', () => {
@@ -347,6 +349,60 @@ describe('PreloopDeployWizard custom agent path', () => {
     expect((governEl as any).onboardingPath).to.equal('govern');
     expect(findCardByText(governEl, 'Autodiscover via CLI')).to.exist;
     expect(findCardByText(governEl, 'Connect a custom agent')).to.exist;
+  });
+
+  async function governAs(permissions: string[]) {
+    invalidateUserProfileCache();
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const body = String(input).includes('/auth/users/me')
+        ? {
+            id: 'user-1',
+            username: 'jane',
+            email: 'jane@example.com',
+            permissions,
+          }
+        : [];
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const el = (await fixture(
+      html`<preloop-deploy-wizard
+        initial-path="govern"
+      ></preloop-deploy-wizard>`
+    )) as PreloopDeployWizard;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await el.updateComplete;
+    return el;
+  }
+
+  it('offers account admins the Claude Team path that needs no install', async () => {
+    const el = await governAs(['manage_account']);
+    const card = findCardByText(el, 'Claude Team or Enterprise, no install');
+    expect(card).to.exist;
+    expect(card!.closest('[data-option="claude-org"]')).to.exist;
+    const cancelled = new Promise((resolve) =>
+      el.addEventListener('deploy-cancel', resolve, { once: true })
+    );
+    const go = sinon.stub(Router, 'go').returns(true);
+    try {
+      card!.click();
+      await cancelled;
+      expect(go.calledWith('/console/settings/claude-organization')).to.equal(
+        true
+      );
+    } finally {
+      go.restore();
+      invalidateUserProfileCache();
+    }
+  });
+
+  it('does not offer the Claude Team path to members who cannot use it', async () => {
+    const el = await governAs(['view_agents']);
+    expect(findCardByText(el, 'Claude Team or Enterprise, no install')).to.not
+      .exist;
+    invalidateUserProfileCache();
   });
 
   it('back from cli/custom returns to the govern sub-choice', async () => {

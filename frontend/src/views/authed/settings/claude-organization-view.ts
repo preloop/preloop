@@ -9,22 +9,32 @@ import consoleStyles from '../../../styles/console-styles.css?inline';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import { formatLocalDateTime } from '../../../utils/date';
+import { relativeTime } from '../../../utils/relative-time';
 import {
   ClaudeOrgApiError,
   claudeOrgApi,
+  parseClaudeOrgId,
   parseDomains,
 } from '../../../services/claude-org-api';
 import type {
   ClaudeOrgConnection,
   ClaudeOrgManagedSettings,
+  ClaudeOrgSeat,
 } from '../../../services/claude-org-api';
 
 const ADMIN_ONLY = 'Only account admins can manage Claude organizations.';
+/** Where the admin pastes the JSON; the same path Extension enforcement names. */
+const CLAUDE_ADMIN_URL = 'https://claude.ai/admin-settings/claude-code';
+const BAD_ORG_ID =
+  'Enter the organization UUID, for example 1b2c3d4e-0000-4000-8000-000000000000. You can paste the claude.ai admin URL or the Organization line from Claude Code /status.';
 
 function errorText(error: unknown, fallback: string): string {
   if (error instanceof ClaudeOrgApiError && error.status === 403)
     return ADMIN_ONLY;
-  return error instanceof Error && error.message ? error.message : fallback;
+  if (!(error instanceof Error) || !error.message) return fallback;
+  // Pydantic prefixes validator messages; the admin needs the sentence.
+  if (/must be a UUID/i.test(error.message)) return BAD_ORG_ID;
+  return error.message.replace(/^Value error,\s*/i, '');
 }
 
 @customElement('claude-organization-view')
@@ -42,6 +52,8 @@ export class ClaudeOrganizationView extends LitElement {
   @state() private selectedId = '';
   @state() private settings: ClaudeOrgManagedSettings | null = null;
   @state() private settingsError = '';
+  @state() private seats: ClaudeOrgSeat[] | null = null;
+  @state() private seatsError = '';
   private generation = 0;
 
   connectedCallback() {
@@ -86,6 +98,7 @@ export class ClaudeOrganizationView extends LitElement {
     this.selectedId = connectionId;
     this.settings = null;
     this.settingsError = '';
+    void this.loadSeats(connectionId);
     try {
       const result = await claudeOrgApi.managedSettings(connectionId);
       if (generation !== this.generation || this.selectedId !== connectionId)
@@ -100,14 +113,34 @@ export class ClaudeOrganizationView extends LitElement {
     }
   }
 
+  /** Seats seen through a connection: the proof the pasted block works. */
+  private async loadSeats(connectionId: string) {
+    const generation = this.generation;
+    this.seats = null;
+    this.seatsError = '';
+    try {
+      const rows = await claudeOrgApi.seats(connectionId);
+      if (generation !== this.generation || this.selectedId !== connectionId)
+        return;
+      this.seats = rows;
+    } catch (error) {
+      if (generation === this.generation && this.selectedId === connectionId)
+        this.seatsError = errorText(error, 'Unable to load the seats.');
+    }
+  }
+
   private async connect(event: Event) {
     event.preventDefault();
     const generation = this.generation;
     this.formError = '';
     const name = this.name.trim();
-    const orgId = this.orgId.trim();
-    if (!name || !orgId) {
+    if (!name || !this.orgId.trim()) {
       this.formError = 'Enter a name and a Claude organization ID.';
+      return;
+    }
+    const orgId = parseClaudeOrgId(this.orgId);
+    if (!orgId) {
+      this.formError = BAD_ORG_ID;
       return;
     }
     const domains = parseDomains(this.domains);
@@ -198,12 +231,20 @@ export class ClaudeOrganizationView extends LitElement {
     }
   }
 
+  private orgIdHelp() {
+    const raw = this.orgId.trim();
+    const parsed = parseClaudeOrgId(raw);
+    if (raw && parsed && parsed !== raw.toLowerCase())
+      return `Using ${parsed}.`;
+    if (raw && !parsed) return 'No organization UUID found in this text yet.';
+    return 'Paste the UUID, the claude.ai admin URL, or the Organization line from Claude Code /status.';
+  }
+
   private renderForm() {
     return html`<form
       aria-label="Connect a Claude organization"
       @submit=${this.connect}
     >
-      <h2>Connect an organization</h2>
       <sl-input
         label="Name"
         name="name"
@@ -217,7 +258,8 @@ export class ClaudeOrganizationView extends LitElement {
         label="Claude organization ID"
         name="claude_organization_uuid"
         placeholder="00000000-0000-0000-0000-000000000000"
-        help-text="A UUID. It is shown as the organization in the claude.ai admin URL, or in Claude Code /status."
+        help-text=${this.orgIdHelp()}
+        data-field="org-id"
         .value=${this.orgId}
         @sl-input=${(e: Event) => {
           this.orgId = (e.target as HTMLInputElement).value;
@@ -249,6 +291,29 @@ export class ClaudeOrganizationView extends LitElement {
     </form>`;
   }
 
+  /** One-line status: what the seats have done, or that none has yet. */
+  private seatSummary(connection: ClaudeOrgConnection) {
+    const count = connection.seat_count;
+    if (count === undefined) return nothing;
+    if (!count)
+      return html`<span class="meta" data-seat-summary
+        >No seat has routed yet</span
+      >`;
+    return html`<span class="meta" data-seat-summary
+      >${count} ${count === 1 ? 'seat' : 'seats'}
+      routed${
+        connection.last_seat_at
+          ? html` · last
+              <time
+                datetime=${connection.last_seat_at}
+                title=${formatLocalDateTime(connection.last_seat_at)}
+                >${relativeTime(connection.last_seat_at)}</time
+              >`
+          : nothing
+      }</span
+    >`;
+  }
+
   private renderConnection(connection: ClaudeOrgConnection) {
     const selected = connection.id === this.selectedId;
     return html`<li
@@ -259,16 +324,14 @@ export class ClaudeOrganizationView extends LitElement {
         <div class="info">
           <strong>${connection.name}</strong>
           <span class="meta"
-            >Organization
-            <code>${connection.claude_organization_uuid}</code></span
-          >
-          <span class="meta"
-            >${
+            >Organization <code>${connection.claude_organization_uuid}</code> ·
+            ${
               connection.allowed_email_domains.length
                 ? `Domains: ${connection.allowed_email_domains.join(', ')}`
                 : 'All email domains'
             }</span
           >
+          ${this.seatSummary(connection)}
         </div>
         <div class="actions">
           <sl-switch
@@ -278,14 +341,18 @@ export class ClaudeOrganizationView extends LitElement {
             @sl-change=${() => this.toggle(connection)}
             >Enabled</sl-switch
           >
+          ${
+            this.connections.length > 1 && !selected
+              ? html`<sl-button
+                  size="small"
+                  data-action="select"
+                  @click=${() => this.select(connection.id)}
+                  >Show setup</sl-button
+                >`
+              : nothing
+          }
           <sl-button
-            size="small"
-            data-action="select"
-            ?disabled=${selected}
-            @click=${() => this.select(connection.id)}
-            >Show settings</sl-button
-          >
-          <sl-button
+            class="destructive"
             size="small"
             variant="danger"
             outline
@@ -299,9 +366,9 @@ export class ClaudeOrganizationView extends LitElement {
       ${
         connection.failure_count
           ? html`<div class="routing-failure">
-              <strong
+              <sl-badge pill variant="danger"
                 >${connection.failure_count} routing
-                ${connection.failure_count === 1 ? 'failure' : 'failures'}</strong
+                ${connection.failure_count === 1 ? 'failure' : 'failures'}</sl-badge
               >
               ${
                 connection.last_error_at
@@ -311,11 +378,11 @@ export class ClaudeOrganizationView extends LitElement {
                   : nothing
               }
               <p class="meta">Last error</p>
-              <p>${connection.last_error || 'Routing request failed.'}</p>
+              <p class="error-text">
+                ${connection.last_error || 'Routing request failed.'}
+              </p>
             </div>`
-          : html`<p class="meta routing-failure">
-              No routing failures recorded.
-            </p>`
+          : nothing
       }
     </li>`;
   }
@@ -323,11 +390,16 @@ export class ClaudeOrganizationView extends LitElement {
   private renderSettingsBlock(
     label: string,
     block: string,
-    settings: Record<string, unknown>
+    settings: Record<string, unknown>,
+    description: string
   ) {
     const text = JSON.stringify(settings, null, 2);
-    return html`<div class="code-head">
-        <h3>${label}</h3>
+    return html`<div class="block">
+      <div class="code-head">
+        <div>
+          <h4>${label}</h4>
+          <p class="meta">${description}</p>
+        </div>
         <sl-button
           size="small"
           data-action=${`copy-${block}`}
@@ -336,7 +408,14 @@ export class ClaudeOrganizationView extends LitElement {
           >Copy</sl-button
         >
       </div>
-      <pre data-block=${block}><code>${text}</code></pre>`;
+      <pre data-block=${block}><code>${text}</code></pre>
+    </div>`;
+  }
+
+  private renderStepHead(step: number, title: string) {
+    return html`<h3 class="step">
+      <span class="step-number" aria-hidden="true">${step}</span>${title}
+    </h3>`;
   }
 
   private renderSettings() {
@@ -347,45 +426,40 @@ export class ClaudeOrganizationView extends LitElement {
       return html`<p role="status">Loading managed settings…</p>`;
     const hooks = JSON.stringify(this.settings.hooks_block, null, 2);
     return html`<section aria-label="Managed settings" class="settings">
-      <h2>Paste into claude.ai managed settings</h2>
-      <p class="meta">
-        In claude.ai, open Organization settings, then Claude Code, then Managed
-        settings. Choose one block and merge it into your existing settings.
-      </p>
+      ${this.renderStepHead(2, 'Paste one block into claude.ai')}
+      <ol class="how">
+        <li>
+          Sign in to claude.ai as an organization owner and open
+          <a href=${CLAUDE_ADMIN_URL} target="_blank" rel="noopener"
+            >Admin settings › Claude Code › Managed settings</a
+          >.
+        </li>
+        <li>
+          Copy one of the blocks below, merge it with any settings already
+          there, and save.
+        </li>
+      </ol>
       ${this.renderSettingsBlock(
         'Tool governance only',
         'tool-governance',
-        this.settings.tool_governance_settings
+        this.settings.tool_governance_settings,
+        'Delivers the Preloop MCP server to every seat. Model traffic keeps going straight to Anthropic.'
       )}
       ${this.renderSettingsBlock(
         'Tool governance and model routing',
         'managed',
-        this.settings.managed_settings
+        this.settings.managed_settings,
+        'Also sends each seat’s model traffic through Preloop, for usage and budgets per person. Seats keep their own Claude subscription.'
       )}
       ${
         this.settings.notes.length
           ? html`<ul class="notes">
-              ${this.settings.notes.map((note) => html`<li>${note}</li>`)}
+              ${this.settings.notes.map(
+                (note) => html`<li class="meta">${note}</li>`
+              )}
             </ul>`
           : nothing
       }
-      <p class="meta">
-        Members restart Claude Code and sign in to Preloop once from
-        <code>/mcp</code>.
-      </p>
-      <p class="meta">
-        Governance for Claude Code’s built-in tools and extension inventory
-        require the Preloop CLI.
-      </p>
-      <p class="meta">
-        Check effective policy sources in <code>/status</code> and the fetch
-        outcome in <code>claude doctor</code>. Exporting a custom
-        <code>ANTHROPIC_BASE_URL</code> in the shell skips the organization
-        settings fetch.
-        <a href="https://code.claude.com/docs/en/server-managed-settings"
-          >Claude Code documentation</a
-        >
-      </p>
       <sl-details summary="Optional: approval hooks">
         <p class="warning">
           Hooks need a Preloop credential on each device. Without one, they deny
@@ -404,38 +478,140 @@ export class ClaudeOrganizationView extends LitElement {
     </section>`;
   }
 
-  render() {
-    return html`<view-header headerText="Claude organization"></view-header>
-      <main>
-        <p>
-          Deliver the Preloop MCP server to every seat in your Claude Team or
-          Enterprise organization. With model routing enabled, each seat
-          continues to use its own Claude subscription.
-        </p>
+  private renderSeats() {
+    if (!this.selectedId || !this.settings) return nothing;
+    const seats = this.seats;
+    return html`<section aria-label="Check that it took effect" class="verify">
+      ${this.renderStepHead(3, 'Check that it took effect')}
+      <p class="meta">
+        Each member restarts Claude Code and accepts the managed settings prompt
+        once. To use Preloop tools, they sign in to Preloop from
+        <code>/mcp</code>, so each one needs a Preloop login:
+        <a href="/console/settings/invitations">invite them</a>. In Claude Code,
+        <code>/status</code> lists “Enterprise managed settings (remote)” when
+        the block arrived; exporting a custom <code>ANTHROPIC_BASE_URL</code> in
+        the shell stops that fetch.
+        <a
+          href="https://code.claude.com/docs/en/server-managed-settings"
+          target="_blank"
+          rel="noopener"
+          >Claude Code documentation</a
+        >
+      </p>
+      ${
+        this.seatsError
+          ? html`<p role="alert">${this.seatsError}</p>`
+          : seats === null
+            ? html`<p role="status" class="meta">Loading seats…</p>`
+            : seats.length === 0
+              ? html`<div class="empty-state" data-testid="no-seats">
+                  No seat has routed through Preloop yet. With model routing, a
+                  seat appears here on its first request.
+                </div>`
+              : html`<table class="styled-table" data-testid="seats">
+                  <thead>
+                    <tr>
+                      <th scope="col">Seat</th>
+                      <th scope="col">Preloop member</th>
+                      <th scope="col" class="hide-narrow">First seen</th>
+                      <th scope="col">Last seen</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${seats.map(
+                      (seat) =>
+                        html`<tr>
+                          <td>${seat.email ?? 'Email not reported'}</td>
+                          <td>
+                            ${
+                              seat.linked_user_id
+                                ? html`<a
+                                    href=${`/console/settings/users/${seat.linked_user_id}`}
+                                    >Member</a
+                                  >`
+                                : html`<span class="meta">Not a member</span>`
+                            }
+                          </td>
+                          <td class="hide-narrow">
+                            <time
+                              datetime=${seat.first_seen_at}
+                              title=${formatLocalDateTime(seat.first_seen_at)}
+                              >${relativeTime(seat.first_seen_at)}</time
+                            >
+                          </td>
+                          <td>
+                            <time
+                              datetime=${seat.last_seen_at}
+                              title=${formatLocalDateTime(seat.last_seen_at)}
+                              >${relativeTime(seat.last_seen_at)}</time
+                            >
+                          </td>
+                        </tr>`
+                    )}
+                  </tbody>
+                </table>`
+      }
+      <p class="meta">
+        Governing Claude Code’s built-in tools and listing extensions on
+        Compliance still need the Preloop CLI on each device.
+      </p>
+    </section>`;
+  }
+
+  private renderBody() {
+    const connected = this.connections.length > 0;
+    return html`
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      <section class="card" aria-label="Connected organizations">
+        ${this.renderStepHead(
+          1,
+          connected
+            ? 'Connected organization'
+            : 'Connect your Claude organization'
+        )}
         ${
-          this.loading
-            ? html`<p role="status">Loading Claude organizations…</p>`
-            : this.denied
-              ? html`<p role="alert" data-state="denied">${ADMIN_ONLY}</p>`
-              : html`
-                  ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
-                  ${this.renderForm()}
-                  <h2>Connected organizations</h2>
-                  ${
-                    this.connections.length
-                      ? html`<ul class="connections">
-                          ${this.connections.map((row) =>
-                            this.renderConnection(row)
-                          )}
-                        </ul>`
-                      : html`<p class="meta">
-                          No Claude organization is connected yet.
-                        </p>`
-                  }
-                  ${this.renderSettings()}
-                `
+          connected
+            ? html`<ul class="connections">
+                ${this.connections.map((row) => this.renderConnection(row))}
+              </ul>`
+            : this.renderForm()
         }
-      </main>`;
+      </section>
+      ${
+        connected
+          ? html`<div class="card">${this.renderSettings()}</div>
+              ${
+                this.settings
+                  ? html`<div class="card">${this.renderSeats()}</div>`
+                  : nothing
+              }
+              <sl-details
+                class="card add-another"
+                summary="Connect another organization"
+                ?open=${!!this.formError}
+                >${this.renderForm()}</sl-details
+              >`
+          : nothing
+      }
+    `;
+  }
+
+  render() {
+    return html`<view-header
+        headerText="Claude organization"
+        description="Route every seat of a Claude Team or Enterprise organization through Preloop with one block pasted into claude.ai. Nothing is installed on developers’ machines, and each seat keeps its own Claude subscription."
+      ></view-header>
+      <div class="column-layout">
+        <div class="main-column">
+          ${
+            this.loading
+              ? html`<p role="status">Loading Claude organizations…</p>`
+              : this.denied
+                ? html`<p role="alert" data-state="denied">${ADMIN_ONLY}</p>`
+                : this.renderBody()
+          }
+        </div>
+      </div>`;
   }
 
   static styles = [
@@ -446,40 +622,76 @@ export class ClaudeOrganizationView extends LitElement {
       :host {
         display: block;
       }
-      main {
-        max-width: 850px;
-        padding: var(--sl-spacing-large);
+      .main-column {
+        max-width: 880px;
       }
-      form,
-      .settings {
+      .card {
+        display: block;
         background: var(--console-surface);
-        border-radius: var(--sl-border-radius-medium);
+        border: var(--console-card-border, none);
+        border-radius: var(
+          --console-card-radius,
+          var(--sl-border-radius-large)
+        );
+        box-shadow: var(--console-card-shadow, none);
         padding: var(--sl-spacing-large);
-        margin: var(--sl-spacing-large) 0;
       }
-      h2 {
-        font-size: var(--sl-font-size-large);
-        margin: var(--sl-spacing-large) 0 var(--sl-spacing-small);
+      sl-details.card {
+        padding: 0;
       }
-      form h2,
-      .settings h2 {
-        margin-top: 0;
+      sl-details.card::part(base) {
+        background: transparent;
+        border: none;
+      }
+      h3.step {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+        margin: 0 0 var(--sl-spacing-medium);
+      }
+      .step-number {
+        display: inline-grid;
+        place-items: center;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        font-size: 12px;
+        background: color-mix(
+          in srgb,
+          var(--sl-color-primary-500) 16%,
+          transparent
+        );
+        color: var(--sl-color-primary-800);
+      }
+      h4 {
+        margin: 0;
+        font-size: var(--console-text-body);
+        font-weight: 600;
       }
       sl-input {
         margin-bottom: var(--sl-spacing-medium);
       }
       .meta {
         color: var(--console-meta-color, var(--sl-color-neutral-600));
-        font-size: var(--sl-font-size-small);
+        font-size: var(--console-text-meta);
+      }
+      p.meta {
+        margin: var(--sl-spacing-2x-small) 0 var(--sl-spacing-small);
+      }
+      a {
+        color: var(--console-link-color);
       }
       .connections {
         list-style: none;
         padding: 0;
         margin: 0;
       }
-      .connections li {
-        border-bottom: 1px solid var(--console-hairline);
-        padding: var(--sl-spacing-medium) 0;
+      .connections li + li {
+        border-top: 1px solid var(--console-hairline);
+        padding-top: var(--sl-spacing-medium);
+        margin-top: var(--sl-spacing-medium);
       }
       .row {
         display: flex;
@@ -491,6 +703,7 @@ export class ClaudeOrganizationView extends LitElement {
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-2x-small);
+        min-width: 0;
       }
       .actions,
       .code-head {
@@ -499,16 +712,25 @@ export class ClaudeOrganizationView extends LitElement {
         align-items: center;
         flex-wrap: wrap;
       }
+      /* Destructive actions sit last, apart from the everyday ones. */
+      .actions .destructive {
+        margin-inline-start: var(--sl-spacing-large);
+      }
       .code-head {
-        justify-content: flex-end;
+        justify-content: space-between;
+        align-items: flex-start;
+        flex-wrap: nowrap;
         margin-bottom: var(--sl-spacing-x-small);
       }
-      .code-head h3 {
-        margin: 0 auto 0 0;
-        font-size: var(--sl-font-size-medium);
+      .block {
+        margin-top: var(--sl-spacing-large);
       }
-      .settings > .code-head {
-        margin-top: var(--sl-spacing-medium);
+      .how {
+        margin: 0;
+        padding-inline-start: 1.2em;
+      }
+      .how li + li {
+        margin-top: var(--sl-spacing-2x-small);
       }
       .routing-failure {
         margin-top: var(--sl-spacing-small);
@@ -520,22 +742,49 @@ export class ClaudeOrganizationView extends LitElement {
       .routing-failure p {
         margin: var(--sl-spacing-2x-small) 0 0;
       }
+      .error-text {
+        color: var(--sl-color-neutral-600);
+        font-size: var(--console-text-meta);
+      }
+      /* A copyable block is the one box allowed inside a card. Long values
+         (the signed routing header) wrap instead of running off the edge. */
       pre {
-        overflow: auto;
-        font-size: var(--sl-font-size-small);
+        background: var(--console-page);
+        border-radius: var(--sl-border-radius-medium);
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        font-size: var(--console-text-meta);
         margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
       code {
         overflow-wrap: anywhere;
       }
       .notes {
         margin: var(--sl-spacing-medium) 0;
+        padding-inline-start: 1.2em;
+      }
+      .verify table {
+        margin: var(--sl-spacing-small) 0;
+      }
+      .empty-state {
+        padding: var(--sl-spacing-large) 0;
+        text-align: center;
+        color: var(--console-meta-color);
       }
       .warning {
         color: var(--sl-color-warning-800);
       }
       [role='alert'] {
         color: var(--sl-color-danger-700);
+      }
+      @media (max-width: 640px) {
+        .hide-narrow {
+          display: none;
+        }
+        .actions .destructive {
+          margin-inline-start: 0;
+        }
       }
     `,
   ];

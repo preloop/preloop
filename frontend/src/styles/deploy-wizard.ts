@@ -111,6 +111,12 @@ export const deployWizardStyles = css`
     width: 100%;
   }
 
+  /* An option that spans the grid, so a third card never sits alone. */
+  .wizard-card-wide {
+    grid-column: 1 / -1;
+    display: grid;
+  }
+
   .wizard-option-button {
     align-items: start;
     background: transparent;

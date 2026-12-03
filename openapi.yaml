@@ -4573,6 +4573,52 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/account/claude-org-connections/{connection_id}/seats:
+    get:
+      tags:
+      - Claude Organization Connections
+      - Claude Organization Connections
+      summary: List Claude Org Seats
+      description: 'Seats that have called the gateway through this connection, newest
+        first.
+
+
+        Capped at 200 rows; ``seat_count`` on the connection is the full count.'
+      operationId: list_claude_org_seats_api_v1_account_claude_org_connections__connection_id__seats_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ClaudeOrgSeat'
+                title: Response List Claude Org Seats Api V1 Account Claude Org Connections  Connection
+                  Id  Seats Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/account/claude-org-connections/{connection_id}/managed-settings:
     get:
       tags:
@@ -41741,6 +41787,16 @@ components:
             format: date-time
           - type: 'null'
           title: Last Error At
+        seat_count:
+          type: integer
+          title: Seat Count
+          default: 0
+        last_seat_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Seat At
       type: object
       required:
       - id
@@ -41893,6 +41949,38 @@ components:
       title: ClaudeOrgPolicy
       description: Local file evidence. Only known key names and restriction IDs cross
         devices.
+    ClaudeOrgSeat:
+      properties:
+        email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email
+        linked_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Linked User Id
+        first_seen_at:
+          type: string
+          format: date-time
+          title: First Seen At
+        last_seen_at:
+          type: string
+          format: date-time
+          title: Last Seen At
+      type: object
+      required:
+      - email
+      - linked_user_id
+      - first_seen_at
+      - last_seen_at
+      title: ClaudeOrgSeat
+      description: "A Claude seat that has called the gateway through a connection.\n\
+        \nAttributes:\n    email: The seat's email as Claude reports it.\n    linked_user_id:\
+        \ The Preloop member with the same email, if any.\n    first_seen_at: First\
+        \ routed request.\n    last_seen_at: Latest routed request."
     ClaudeSubscriptionSyncBundle:
       properties:
         access:
