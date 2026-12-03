@@ -4460,7 +4460,8 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, opts manag
 	if err != nil {
 		return managedMCPEnrollmentPlan{}, err
 	}
-	if isClaudeCodeAgent(agent) && !opts.NoModelRouting {
+	if isClaudeCodeAgent(agent) && (!opts.NoModelRouting || opts.Approvals) {
+		// CLAUDE_CODE_SIMPLE switches every hook off, a managed one too.
 		if env, ok := asObjectMap(managedDoc["env"]); ok {
 			// Repair older enrollments even when model routing is skipped.
 			delete(env, "CLAUDE_CODE_SIMPLE")

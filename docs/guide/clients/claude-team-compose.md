@@ -6,7 +6,7 @@ This guide sets up Claude Code agents that run in Docker Compose for a team on a
 
 - **Your settings file stays yours.** `~/.claude/settings.json` is bind-mounted read-only and owned by another user. Tool governance never changes it, so there is no manual step.
 - **The subscription stays the model credential.** By default Preloop governs tools only. Model calls go from Claude Code to Anthropic on the member's Team seat, as before.
-- **The controls are in the image.** The image owner bakes the Preloop hook bundle and the account's extension restrictions into Claude Code's managed settings at build time. They are root-owned, and nothing inside the container can turn them off.
+- **The controls are in the image.** The image owner bakes the Preloop hook bundle and the account's extension restrictions into Claude Code's managed settings at build time. They are root-owned, so the agent user cannot edit or remove them. One setting still switches every hook off, managed ones included: `CLAUDE_CODE_SIMPLE`. Onboarding removes it from `settings.json`, and `status --check` fails while it is set in the environment or in any settings file.
 - **Each role checks itself.** `preloop agents status --check` is the container healthcheck. It exits non-zero when a control is not in force.
 
 The files are in [`examples/claude-team-compose`](https://github.com/preloop/preloop/tree/main/examples/claude-team-compose): a `Dockerfile`, a `docker-compose.yml` with two roles (`orchestrator` and `reviewer`), a sample read-only `settings/settings.json`, and a `managed/` directory for the extension overlay.
@@ -41,7 +41,7 @@ Then build:
 docker compose build
 ```
 
-Rebuild the image whenever the account's restrictions change. Until you do, `status --check` fails with `overlay ... is not the account's current revision`, and the containers report unhealthy. On a host where you can run a privileged command in the running container, `docker compose exec -u 0 <role> preloop agents enforcement sync` delivers the current revision without a rebuild. A rebuild undoes it.
+Rebuild the image whenever the account's restrictions change. Until you do, `status --check` fails with `overlay ... is not the account's current revision`, and the containers report unhealthy. To deliver the current revision without a rebuild, run the sync as root with an onboarded role's Preloop login: `docker compose exec -u 0 -e HOME=/home/agent <role> preloop agents enforcement sync`. Root needs that `HOME` to read the role's `~/.preloop`; alternatively pass `-e PRELOOP_TOKEN=<token>`. Recreating the container from the image undoes it.
 
 ## 2. Each role: sign in and onboard once
 

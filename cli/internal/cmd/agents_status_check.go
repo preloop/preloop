@@ -190,21 +190,11 @@ func checkAgentHooks(agent AgentConfig, state *localEnrollmentState) statusCheck
 	if _, err := resolvePermissionHookCredential(source); err != nil {
 		credentialErr = err
 	}
-	location := ""
-	switch source {
-	case permissionSourceClaudeCode:
-		location = claudeApprovalHookLocation()
-	default:
-		if path, err := approvalHookConfigPath(source); err == nil {
-			if data, readErr := os.ReadFile(path); readErr == nil && strings.Contains(string(data), "agents permission-hook") {
-				location = path
-			}
-		}
-	}
+	location := agentApprovalHookLocation(agent, source)
 	// Only a per-agent hook credential says onboarding installed hooks:
 	// for Claude Code the resolver also falls back to the MCP key.
 	hookCredentials, _ := loadPermissionHookCredentials(source)
-	expected := state.Level == "native" || len(hookCredentials) > 0 || location != ""
+	expected := previousOnboardingLevel(state) == "native" || len(hookCredentials) > 0 || location != ""
 	if !expected {
 		return statusCheck{"hooks", checkOff, "approval hooks are not part of this setup (level " + state.Level + ")"}
 	}
@@ -212,8 +202,8 @@ func checkAgentHooks(agent AgentConfig, state *localEnrollmentState) statusCheck
 		return statusCheck{"hooks", checkFail, "the approval hook is not registered in any settings file the agent loads"}
 	}
 	if source == permissionSourceClaudeCode {
-		if os.Getenv("CLAUDE_CODE_SIMPLE") != "" {
-			return statusCheck{"hooks", checkFail, "CLAUDE_CODE_SIMPLE is set, which turns hooks off"}
+		if where := claudeSimpleModeSource(); where != "" {
+			return statusCheck{"hooks", checkFail, "CLAUDE_CODE_SIMPLE is set in " + where + ", which turns every hook off"}
 		}
 		if claudeManagedHooksOnly() && !strings.HasPrefix(location, "managed ") {
 			return statusCheck{"hooks", checkFail, "managed settings allow only managed hooks, so the hook in " + location + " is ignored; install the managed hook bundle"}
@@ -223,6 +213,84 @@ func checkAgentHooks(agent AgentConfig, state *localEnrollmentState) statusCheck
 		return statusCheck{"hooks", checkFail, "registered in " + location + " but its credential is missing: " + credentialErr.Error()}
 	}
 	return statusCheck{"hooks", checkOK, "approval hook registered in " + location}
+}
+
+// agentApprovalHookLocation names where the agent's approval gate is
+// installed, or "" when it is not. Plugin-based agents report their control
+// file; command hooks count only the approval command, not session or
+// activity hooks.
+func agentApprovalHookLocation(agent AgentConfig, source string) string {
+	switch source {
+	case permissionSourceClaudeCode:
+		return claudeApprovalHookLocation()
+	case permissionSourceCodexCLI:
+		if codexApprovalInstalled() {
+			return "Codex CLI hooks"
+		}
+		return ""
+	case permissionSourceOpenCode:
+		if openCodeApprovalInstalled() {
+			return "the OpenCode plugin"
+		}
+		return ""
+	case permissionSourceCopilotCLI:
+		if installed, err := copilotApprovalHookInstalled(); err == nil && installed {
+			return "Copilot CLI hooks"
+		}
+		return ""
+	}
+	if strings.Contains(strings.ToLower(agent.Name), "deepseek") {
+		if deepSeekApprovalInstalled() {
+			return "the DeepSeek plugin"
+		}
+		return ""
+	}
+	path, err := approvalHookConfigPath(source)
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	text := string(data)
+	for {
+		index := strings.Index(text, "agents permission-hook --source ")
+		if index < 0 {
+			return ""
+		}
+		if approvalHookCommandSource(text[index:]) == source {
+			return path
+		}
+		text = text[index+1:]
+	}
+}
+
+// claudeSimpleModeSource names where a truthy CLAUDE_CODE_SIMPLE comes from
+// (the environment, or the env block of a settings file Claude Code loads),
+// or "" when hooks are not switched off that way.
+func claudeSimpleModeSource() string {
+	if envTruthy(os.Getenv("CLAUDE_CODE_SIMPLE")) {
+		return "the environment"
+	}
+	paths := []string{}
+	if dir, err := claudeConfigDir(); err == nil {
+		paths = append(paths, filepath.Join(dir, "settings.json"), filepath.Join(dir, "settings.local.json"))
+	}
+	for _, path := range append(paths, claudeManagedSettingsSources()...) {
+		doc, err := loadJSONDocumentOrEmpty(path)
+		if err != nil {
+			continue
+		}
+		value, _ := asObjectMap(doc["env"])
+		if text, ok := value["CLAUDE_CODE_SIMPLE"].(string); ok && envTruthy(text) {
+			return path
+		}
+		if flag, ok := value["CLAUDE_CODE_SIMPLE"].(bool); ok && flag {
+			return path
+		}
+	}
+	return ""
 }
 
 // claudeApprovalHookLocation names where Claude Code would load the Preloop
@@ -362,19 +430,19 @@ func checkClaudeOverlay(deps statusCheckDeps) statusCheck {
 }
 
 func overlayDeliveryHint() string {
-	return "rebuild the image with the current overlay, or run `sudo preloop agents enforcement sync`"
+	return "rebuild the image with the current overlay, or deliver it as root with the agent's login: `sudo -E HOME=$HOME preloop agents enforcement sync`"
 }
 
 // checkAgentRouting reports whether model calls go through the Preloop
 // gateway, and fails when onboarding routed them but the configuration no
 // longer does.
 func checkAgentRouting(agent AgentConfig, state *localEnrollmentState) statusCheck {
-	routed := state.Level == "spend" && !state.ModelRoutingDisabled
+	routed := previousOnboardingLevel(state) == "spend" && !state.ModelRoutingDisabled
 	if !routed {
 		return statusCheck{"routing", checkOff, "model calls use the agent's own login or key"}
 	}
 	if !isClaudeCodeAgent(agent) {
-		return statusCheck{"routing", checkOK, "on (model calls go through the Preloop gateway)"}
+		return statusCheck{"routing", checkWarn, "on; the route is not checked for this agent (run preloop agents validate --live)"}
 	}
 	base := strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL"))
 	if doc, err := loadAgentConfigDocument(agent); err == nil && base == "" {

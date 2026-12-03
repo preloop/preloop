@@ -469,7 +469,9 @@ func claudeNativeLeavesSettings(agent AgentConfig, opts managedEnrollmentOptions
 		return false
 	}
 	text := string(data)
-	for _, trace := range []string{"agt_", "agents permission-hook", "subscription-sync", "/anthropic", "preloop"} {
+	// CLAUDE_CODE_SIMPLE turns hooks off, the managed one included, so a
+	// file setting it must change.
+	for _, trace := range []string{"agt_", "agents permission-hook", "subscription-sync", "/anthropic", "preloop", "CLAUDE_CODE_SIMPLE"} {
 		if strings.Contains(text, trace) {
 			return false
 		}

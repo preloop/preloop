@@ -95,6 +95,11 @@ func TestInstallApprovalHooksDefersToManagedHook(t *testing.T) {
 	if !strings.Contains(out.String(), "managed settings") {
 		t.Errorf("the deferral is not explained: %q", out.String())
 	}
+	for _, unwanted := range []string{"Mobile approvals: installed", "Operator notes: SessionStart"} {
+		if strings.Contains(out.String(), unwanted) {
+			t.Errorf("reports hooks it did not install (%q): %q", unwanted, out.String())
+		}
+	}
 }
 
 // protects=the Compose path: an image owner baked the Preloop hook into
@@ -170,6 +175,7 @@ func TestNativeWriteTargetsSkipCleanSettingsWithManagedHook(t *testing.T) {
 		`{"env":{"ANTHROPIC_BASE_URL":"https://preloop.example.com/anthropic"}}`,
 		`{"env":{"ANTHROPIC_API_KEY":"agt_SYNTHETIC"}}`,
 		`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"preloop agents permission-hook session --source claude_code"}]}]}}`,
+		`{"env":{"CLAUDE_CODE_SIMPLE":"1"}}`,
 	} {
 		writeJSONFile(t, settings, held)
 		if !hasSettings() {
@@ -181,5 +187,32 @@ func TestNativeWriteTargetsSkipCleanSettingsWithManagedHook(t *testing.T) {
 	opts.Level = "spend"
 	if !hasSettings() {
 		t.Error("model routing writes settings.json, managed hook or not")
+	}
+}
+
+// protects=with the managed hook and no settings.json at all, a blocked
+// side file is the only manual step; fails_when=the step names a file with
+// an empty path or asks to create settings.json; no_claim=a chmod stands in
+// for a read-only directory.
+func TestManagedHookMissingSettingsHandsOverOnlySideFile(t *testing.T) {
+	skipIfRootOrWindows(t)
+	f := newReadOnlySettingsFixture(t)
+	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
+	dir := pointManagedSettings(t)
+	if err := os.WriteFile(filepath.Join(dir, "managed-settings.json"), []byte(managedHookBundleJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	settingsDir := filepath.Dir(f.home.agent.ConfigPath)
+	_ = os.Chmod(settingsDir, 0o755)
+	_ = os.Remove(f.home.agent.ConfigPath)
+	_ = os.Chmod(settingsDir, 0o555)
+	sel := testSelection("native")
+	sel.AgentControl = true
+	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "\nlater\n", false)
+	real.run.single = true
+	_ = real.run.execute()
+	output := real.out.String()
+	if strings.Contains(output, "File:  \n") || strings.Contains(output, "/.merge") || strings.Contains(output, "File:  "+f.home.agent.ConfigPath) {
+		t.Fatalf("settings.json, which nothing changes, is handed over:\n%s", output)
 	}
 }

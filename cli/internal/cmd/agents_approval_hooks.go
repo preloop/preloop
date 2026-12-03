@@ -445,7 +445,7 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 			if out != nil {
 				fmt.Fprintf(out, "  Approval hook: already in managed settings (%s); user settings left unchanged.\n", managed) //nolint:errcheck
 			}
-			break
+			return nil
 		}
 		// statusMessage replaces Claude Code's "running PreToolUse hook"
 		// spinner text while an approval is held.

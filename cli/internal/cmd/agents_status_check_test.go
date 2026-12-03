@@ -204,3 +204,63 @@ func TestStatusCheckRoutingOn(t *testing.T) {
 		t.Fatalf("routing = %s (%s)", got.State, got.Detail)
 	}
 }
+
+// protects=a truthy CLAUDE_CODE_SIMPLE, from the environment or a settings
+// file, fails the hooks check, and a falsy one does not; fails_when=the
+// settings-file value passes or CLAUDE_CODE_SIMPLE=0 fails; no_claim=Claude
+// Code's own parsing of the value.
+func TestStatusCheckClaudeSimpleMode(t *testing.T) {
+	host := newStatusCheckHost(t)
+	t.Setenv("CLAUDE_CODE_SIMPLE", "0")
+	if got := checkByName(t, checkAgentStatus(host.agent, host.state, host.deps), "hooks"); got.State != checkOK {
+		t.Fatalf("CLAUDE_CODE_SIMPLE=0 fails: %s", got.Detail)
+	}
+	writeJSONFile(t, host.agent.ConfigPath, `{"env":{"CLAUDE_CODE_SIMPLE":"1"}}`)
+	got := checkByName(t, checkAgentStatus(host.agent, host.state, host.deps), "hooks")
+	if got.State != checkFail || !strings.Contains(got.Detail, host.agent.ConfigPath) {
+		t.Fatalf("CLAUDE_CODE_SIMPLE in settings.json = %s (%s)", got.State, got.Detail)
+	}
+	t.Setenv("CLAUDE_CODE_SIMPLE", "true")
+	writeJSONFile(t, host.agent.ConfigPath, `{}`)
+	if got := checkByName(t, checkAgentStatus(host.agent, host.state, host.deps), "hooks"); got.State != checkFail {
+		t.Fatalf("CLAUDE_CODE_SIMPLE=true in the environment = %s", got.State)
+	}
+}
+
+// protects=routing uses the legacy level rule and does not call an
+// unchecked non-Claude route ok; fails_when=an enrollment with no recorded
+// level and routing on reports off, or a routed Codex CLI reports ok;
+// no_claim=the per-agent gateway configuration.
+func TestStatusCheckRoutingLegacyAndUnchecked(t *testing.T) {
+	host := newStatusCheckHost(t)
+	legacy := &localEnrollmentState{}
+	if got := checkAgentRouting(host.agent, legacy); got.State != checkFail {
+		t.Fatalf("a legacy routed enrollment without the gateway URL = %s (%s)", got.State, got.Detail)
+	}
+	codex := AgentConfig{Name: "Codex CLI", ConfigPath: filepath.Join(t.TempDir(), "config.toml")}
+	if got := checkAgentRouting(codex, &localEnrollmentState{Level: "spend"}); got.State != checkWarn {
+		t.Fatalf("an unchecked Codex route = %s", got.State)
+	}
+}
+
+// protects=a command-hook config counts only the approval command;
+// fails_when=a file holding only session hooks is reported as the approval
+// hook, or the approval command is missed; no_claim=plugin-based agents,
+// which use their own helpers.
+func TestAgentApprovalHookLocationIgnoresSessionHooks(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	agent := AgentConfig{Name: "Cursor", ConfigPath: filepath.Join(home, ".cursor", "mcp.json")}
+	path, err := approvalHookConfigPath(permissionSourceCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, path, `{"hooks":{"sessionStart":[{"command":"preloop agents permission-hook session --source cursor"}]}}`)
+	if got := agentApprovalHookLocation(agent, permissionSourceCursor); got != "" {
+		t.Fatalf("session hooks counted as the approval hook: %q", got)
+	}
+	writeJSONFile(t, path, `{"hooks":{"sessionStart":[{"command":"preloop agents permission-hook session --source cursor"}],"preToolUse":[{"command":"preloop agents permission-hook --source cursor"}]}}`)
+	if got := agentApprovalHookLocation(agent, permissionSourceCursor); got != path {
+		t.Fatalf("approval hook not found: %q", got)
+	}
+}

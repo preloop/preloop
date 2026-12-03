@@ -213,11 +213,14 @@ func approvalHookCommandSource(command string) string {
 	if !found {
 		return ""
 	}
-	fields := strings.Fields(rest)
-	if len(fields) == 0 {
-		return ""
+	rest = strings.TrimLeft(rest, `'"`)
+	end := strings.IndexFunc(rest, func(r rune) bool {
+		return !(r == '_' || r == '-' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
+	})
+	if end >= 0 {
+		rest = rest[:end]
 	}
-	return normalizePermissionSource(strings.Trim(fields[0], `'"`))
+	return normalizePermissionSource(rest)
 }
 
 // claudeHostExecEnvAllowed keeps the variables that carry Claude Code's own

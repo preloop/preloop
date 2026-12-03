@@ -525,9 +525,10 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 			change.Merge = finalDocument
 			change.Remove = nil
 		}
-		if in.ConfigExisted && len(change.Merge) == 0 && len(change.Remove) == 0 {
+		if configProbe == nil || (in.ConfigExisted && len(change.Merge) == 0 && len(change.Remove) == 0) {
 			// Nothing to change in a read-only file, for example when the
-			// image owner put the approval hook in managed settings.
+			// image owner put the approval hook in managed settings; no
+			// probe means onboarding never planned to write it.
 			primaryUntouched = true
 		} else {
 			plan.Files = append(plan.Files, change)
