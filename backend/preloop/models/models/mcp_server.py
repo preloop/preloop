@@ -30,7 +30,10 @@ class MCPServer(Base):
 
     # Ownership
     account_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("account.id"), nullable=False, index=True
+        UUID(as_uuid=True),
+        ForeignKey("account.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     # Server configuration

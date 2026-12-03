@@ -34,11 +34,13 @@ class CiPrincipal(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     credential_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("project.id", ondelete="RESTRICT"), index=True
+        UUID(as_uuid=True),
+        ForeignKey("project.id", deferrable=True, initially="IMMEDIATE"),
+        index=True,
     )
     flow_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("flow.id", ondelete="RESTRICT"),
+        ForeignKey("flow.id", deferrable=True, initially="IMMEDIATE"),
         nullable=True,
         index=True,
     )

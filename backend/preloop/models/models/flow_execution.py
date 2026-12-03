@@ -191,7 +191,7 @@ class FlowExecution(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     ci_principal_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("ci_principal.id", ondelete="RESTRICT"),
+        ForeignKey("ci_principal.id", deferrable=True, initially="IMMEDIATE"),
         nullable=True,
         index=True,
     )
@@ -203,7 +203,10 @@ class FlowExecution(Base):
     )
     ci_review_binding = Column(JSONB, nullable=True)
     flow_id = Column(
-        UUID(as_uuid=True), ForeignKey("flow.id"), nullable=False, index=True
+        UUID(as_uuid=True),
+        ForeignKey("flow.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     trigger_event_id = Column(
         String, nullable=True, index=True
@@ -322,7 +325,7 @@ class FlowExecution(Base):
     # resume without a consumed park claim (or a RESUMING claim with no child).
     resume_execution_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("flow_execution.id"),
+        ForeignKey("flow_execution.id", deferrable=True, initially="IMMEDIATE"),
         nullable=True,
         index=True,
     )
@@ -403,7 +406,7 @@ class FlowExecution(Base):
     # Retry tracking
     retry_of_execution_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("flow_execution.id"),
+        ForeignKey("flow_execution.id", deferrable=True, initially="IMMEDIATE"),
         nullable=True,
         index=True,
     )  # Links to the original execution this is a retry of

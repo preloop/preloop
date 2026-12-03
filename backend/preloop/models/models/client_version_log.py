@@ -23,7 +23,7 @@ class ClientVersionLog(Base):
     )
     account_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("account.id"),
+        ForeignKey("account.id", ondelete="CASCADE"),
         nullable=True,
         index=True,
     )
