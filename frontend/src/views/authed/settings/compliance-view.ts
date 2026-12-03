@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -64,6 +65,7 @@ import {
 } from '../../../device-fleet-api';
 import {
   getDeliverySummary,
+  getEnforcementPolicy,
   type DeliverySummary,
 } from '../../../extension-enforcement-api';
 import {
@@ -140,7 +142,7 @@ export interface ComplianceDeps {
   directory: () => Promise<DiscoveryDeviceList>;
   counts: () => Promise<ExtensionStateCounts>;
   decisions: () => Promise<DecisionRow[]>;
-  enforcement: () => Promise<DeliverySummary | null>;
+  enforcement: () => Promise<EnforcementState | null>;
   fleetSummary: () => Promise<FleetCoverage | null>;
   setExtensions: (
     rows: ExtensionKey[],
@@ -149,6 +151,20 @@ export interface ComplianceDeps {
   setAgent: (kind: string, update: AgentPolicyUpdate) => Promise<unknown>;
   ignoreCandidate: (id: string) => Promise<unknown>;
   confirm: (title: string, message: string, label: string) => Promise<boolean>;
+}
+
+/**
+ * How Claude Code extensions are enforced, one entry per mechanism.
+ *
+ * Runtime denial is the Preloop hook refusing calls to unapproved
+ * extensions; the managed overlay is the settings file delivered to devices.
+ * Either can be on without the other, so the card states both.
+ */
+export interface EnforcementState {
+  /** Whether the hook denies unapproved calls; null when it did not load. */
+  runtimeDenial: boolean | null;
+  /** Overlay delivery across devices; null when it did not load. */
+  delivery: DeliverySummary | null;
 }
 
 export const defaultDeps: ComplianceDeps = {
@@ -185,7 +201,19 @@ export const defaultDeps: ComplianceDeps = {
       ...agents.map(agentDecisionRow),
     ]).slice(0, 50);
   },
-  enforcement: () => getDeliverySummary().catch(() => null),
+  enforcement: async () => {
+    const [policy, delivery] = await Promise.all([
+      getEnforcementPolicy().catch(() => null),
+      getDeliverySummary().catch(() => null),
+    ]);
+    if (!policy && !delivery) return null;
+    return {
+      runtimeDenial: policy
+        ? !!policy.options.deny_unapproved_at_runtime
+        : null,
+      delivery,
+    };
+  },
   fleetSummary: async () => {
     const [fleet, findings] = await Promise.all([
       getDeviceFleet(),
@@ -259,7 +287,7 @@ export class ComplianceView extends LitElement {
   @state() private agents: AgentInventory | null = null;
   @state() private counts: ExtensionStateCounts | null = null;
   @state() private decisions: DecisionRow[] = [];
-  @state() private enforcement: DeliverySummary | null = null;
+  @state() private enforcement: EnforcementState | null = null;
   @state() private fleet: FleetCoverage | null = null;
   /** Parts of the page whose request failed, so absence is not implied. */
   @state() private failed: Array<
@@ -350,6 +378,10 @@ export class ComplianceView extends LitElement {
           display: block;
           font-size: var(--console-stat-value);
           font-weight: 600;
+        }
+        .stat-line {
+          display: block;
+          font-size: var(--console-text-body);
         }
         .stat-sub {
           display: block;
@@ -1102,28 +1134,48 @@ export class ComplianceView extends LitElement {
           }</span
         >
       </div>
+      ${e ? this.renderEnforcementStat(e) : nothing}
+    </section>`;
+  }
+
+  /** One line per enforcement mechanism, so neither hides the other. */
+  private renderEnforcementStat(e: EnforcementState) {
+    const d = e.delivery;
+    const runtime =
+      e.runtimeDenial === null
+        ? html`<span class="meta">not loaded</span>`
+        : e.runtimeDenial
+          ? html`<strong>On</strong>
+              <span class="meta"
+                >· the Preloop hook refuses calls to unapproved skills,
+                commands, subagents and MCP servers</span
+              >`
+          : html`<strong>Off</strong>`;
+    const overlay = !d
+      ? html`<span class="meta">not loaded</span>`
+      : d.enabled
+        ? html`<strong
+              >${d.delivered_current} of ${d.governed_devices} devices</strong
+            >
+            <span class="meta">have the current managed settings</span>`
+        : html`<strong>Off</strong>`;
+    const recordedOnly = e.runtimeDenial === false && d !== null && !d.enabled;
+    return html`<div class="stat" data-testid="stat-enforcement">
+      <span class="stat-label">Extension blocking (Claude Code)</span>
+      <span class="stat-line" data-mechanism="runtime"
+        >Runtime denial ${runtime}</span
+      >
+      <span class="stat-line" data-mechanism="overlay"
+        >Managed overlay ${overlay}</span
+      >
       ${
-        e
-          ? html`<div class="stat" data-testid="stat-enforcement">
-              <span class="stat-label">Extension blocking (Claude Code)</span>
-              <span class="stat-value"
-                >${
-                  e.enabled
-                    ? `${e.delivered_current} of ${e.governed_devices}`
-                    : 'Off'
-                }</span
-              >
-              <span class="stat-sub"
-                >${
-                  e.enabled
-                    ? 'devices have the current block list'
-                    : 'Not allowed extensions are recorded, not blocked'
-                }</span
-              >
-            </div>`
+        recordedOnly
+          ? html`<span class="stat-sub"
+              >Not allowed extensions are recorded, not blocked</span
+            >`
           : nothing
       }
-    </section>`;
+    </div>`;
   }
 
   private renderToolbar(items: ComplianceItem[]) {
@@ -1525,7 +1577,11 @@ export class ComplianceView extends LitElement {
                       </tr>
                     </thead>
                     <tbody>
-                      ${items.map((item) => this.renderRow(item))}
+                      ${repeat(
+                        items,
+                        (item) => item.key,
+                        (item) => this.renderRow(item)
+                      )}
                     </tbody>
                   </table>
                 </div>`

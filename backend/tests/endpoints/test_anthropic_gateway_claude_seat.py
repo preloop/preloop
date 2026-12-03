@@ -947,3 +947,88 @@ def test_seats_are_counted_and_listed_newest_first(client, db_session, test_user
 def test_seats_of_unknown_connection_is_404(client, db_session, test_user):
     _connect(client, db_session, test_user)
     assert client.get(f"{API}/{uuid.uuid4()}/seats").status_code == 404
+
+
+def test_routing_failure_reports_status_type_and_whether_it_was_transient(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A bare upstream "Error" still tells the admin what happened.
+
+    An upstream 429 whose message is only "Error" reads as an unexplained
+    failure; the status code, the error type and the transient flag are what
+    let an admin tell a passing overload from a broken setup.
+    """
+    from preloop.services.model_gateway_errors import ModelGatewayAPIError
+
+    connection = _connect(client, db_session, test_user)
+    seat.audit_seat_rejection(
+        db_session,
+        account_id=test_user.account_id,
+        api_key_id=uuid.UUID(connection["api_key_id"]),
+        endpoint="/anthropic/v1/messages",
+        error=ModelGatewayAPIError(
+            provider="anthropic",
+            status_code=429,
+            message="Error",
+            code="rate_limit_error",
+        ),
+    )
+
+    row = client.get(API).json()[0]
+    assert row["failure_count"] == 1
+    assert row["last_error"] == "Error"
+    assert row["last_error_status_code"] == 429
+    assert row["last_error_type"] == "rate_limit_error"
+    assert row["last_error_transient"] is True
+
+
+def test_refused_seat_failure_is_not_transient(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    profiles: StubProfiles,
+) -> None:
+    """A refusal the admin must fix is never presented as passing."""
+    connection = _connect(client, db_session, test_user)
+    profiles.profiles[SEAT_TOKEN] = SeatProfile(
+        "acct-2", "member@example.org", OTHER_ORG
+    )
+    assert _call(client, connection=connection)[0].status_code == 401
+
+    row = client.get(API).json()[0]
+    assert row["last_error_status_code"] == 401
+    assert row["last_error_type"] == "org_mismatch"
+    assert row["last_error_transient"] is False
+
+
+def test_seat_session_names_the_seat_subscription(
+    client, db_session, test_user, profiles
+) -> None:
+    """A routed seat's session row says whose subscription paid for it.
+
+    The connection's binding key is an API key, so without this the session
+    reads as "Api Key <id>" at $0.00, which looks like unpriced key traffic.
+    """
+    from preloop.models.crud import crud_api_usage
+    from preloop.services.model_gateway_usage import ModelGatewayUsageService
+
+    connection = _connect(client, db_session, test_user)
+    profiles.profiles[SEAT_TOKEN] = SeatProfile(
+        account_uuid="acct-1", email="jane.doe@example.com", organization_uuid=ORG
+    )
+    response, _, _ = _call(
+        client, connection=connection, **{"x-claude-code-session-id": "sess-seat-2"}
+    )
+    assert response.status_code == 200, response.text
+
+    now = datetime.now(timezone.utc)
+    rows = crud_api_usage.get_gateway_usage_by_session(
+        db_session,
+        account_id=str(test_user.account_id),
+        start_date=now - timedelta(hours=1),
+        end_date=now + timedelta(minutes=1),
+    )
+    [row] = [r for r in rows if r["runtime_session_id"]]
+    assert row["claude_seat_email"] == "jane.doe@example.com"
+    schema = ModelGatewayUsageService._session_row_to_schema(row)
+    assert schema.claude_seat_email == "jane.doe@example.com"

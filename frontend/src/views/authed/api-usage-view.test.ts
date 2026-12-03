@@ -161,6 +161,29 @@ describe('ApiUsageView', () => {
             ],
             usage_by_session: [
               {
+                runtime_session_id: 'runtime-session-seat',
+                session_source_type: 'api_key',
+                session_source_id: 'key-1:seat-session-1',
+                runtime_principal_type: 'api_key',
+                runtime_principal_id: 'key-1',
+                runtime_principal_name: 'Claude organization: Example Team',
+                claude_seat_email: 'jane.doe@example.com',
+                flow_execution_id: null,
+                flow_id: null,
+                flow_name: null,
+                model_alias: 'anthropic/claude-opus-5-5',
+                provider_name: 'anthropic',
+                request_count: 3,
+                token_usage: {
+                  prompt_tokens: 40500,
+                  completion_tokens: 19,
+                  total_tokens: 40519,
+                },
+                estimated_cost: 0,
+                last_activity_at: '2026-03-09T18:15:00Z',
+                last_request_at: '2026-03-09T18:15:00Z',
+              },
+              {
                 runtime_session_id: 'runtime-session-1',
                 runtime_session_name: 'Triage Assistant',
                 session_source_type: 'flow_execution',
@@ -504,6 +527,14 @@ describe('ApiUsageView', () => {
     expect(content).to.contain('Recent runtime sessions');
     expect(content).to.contain('Workspace Agent');
     expect(content).to.contain('Codex');
+    // A Claude seat routed through a connected organization is funded by
+    // the seat's own subscription, not by the connection's binding key.
+    const seatRow = [
+      ...(element.shadowRoot?.querySelectorAll('.session-primary') ?? []),
+    ].find((row) => row.textContent?.includes('Example Team'));
+    const seatText = seatRow?.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(seatText).to.contain('Claude subscription · jane.doe@example.com');
+    expect(seatText).not.to.contain('Api Key');
     expect(content).to.contain('Budget snapshot');
     expect(content).to.contain('$12.50');
     expect(content).to.contain('Captured interactions');
