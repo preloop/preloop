@@ -562,7 +562,7 @@ When a server explicitly rejects the standalone MCP server extension kind, the
 CLI keeps supported extensions, marks affected inventories partial, and reports
 the number omitted. A partial profile with an unknown reason stays partial.
 
-Extension identifiers (plugin, skill, command, MCP server and hook event names, versions,
+Extension identifiers (plugin, skill, command, subagent, MCP server and hook event names, versions,
 and marketplace names) are sent in clear. Marketplace and git URLs, hook
 commands, file contents and paths are not part of this inventory record. Hook
 commands and file text are uploaded separately as
@@ -581,6 +581,7 @@ only by SHA-256 hashes; project references use the config-path hashing scheme
 | Claude Code | Skill | `.claude/skills/<name>/SKILL.md` | Directory identifier, front matter name and description, invocation, script count, tree hash |
 | Claude Code | Hook | `hooks` in `.claude/settings.json`; JSON event mappings in `.claude/hooks/` | Event, matchers, command counts, executable basenames, Preloop classification, aggregate hash |
 | Claude Code | Command | `.claude/commands/*.md` | File stem, front matter description, slash invocation, file hash |
+| Claude Code | Subagent | `.claude/agents/*.md` (personal and project); plugin `agents/*.md` as `<plugin>:<name>` | Front matter name and description, invocation, declared tools, file hash |
 | Claude Code | MCP server | User `mcpServers` and project-local `projects.<root>.mcpServers` in `.claude.json`; `.mcp.json` in known or explicit project roots | Server identifier, scope, configuration hash; no commands, arguments, environment values, headers or URLs |
 | Codex CLI | Plugin | `.codex/plugins/cache/<marketplace>/<name>/<version>/`, `[plugins]` in `.codex/config.toml` | Name and marketplace, manifest version, description, author name, component counts, source hash, enabled state |
 | Codex CLI | Skill | `.agents/skills/<name>/`, legacy `.codex/skills/<name>/`, and `.codex/skills/.system/<name>/` | One row per skill directory, front matter name and description, invocation, script count, tree hash |
@@ -786,12 +787,13 @@ name and description across the selected inventory.
 
 ```sh
 preloop agents extensions show skill careful --agent claude-code
+preloop agents extensions show subagent reviewer --agent claude-code
 preloop agents extensions show hook PreToolUse --agent claude-code
 preloop agents extensions show plugin reviewer@community --agent claude-code
 ```
 
 The first line states `Local only: nothing is sent to Preloop.` This command
-prints full skill or command text, hook command strings, plugin manifest details
+prints full skill, command or subagent text, hook command strings, plugin manifest details
 and the local file list, within the collector's existing bounded reads. It
 never authenticates, uploads, calls a model, or executes an extension. Use
 `--project .` in the repository for project extensions. The console provides a

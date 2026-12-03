@@ -1745,6 +1745,117 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             db.flush()
         return db_obj
 
+    def upsert_external_agent(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        session_source_type: str,
+        session_source_id: str,
+        agent_kind: str,
+        display_name: str,
+        tags: Optional[dict[str, str]] = None,
+        commit: bool = True,
+    ) -> ManagedAgent:
+        """Record an agent that an external runtime reports, once per identity.
+
+        An external runtime (for example a Copilot Studio threat detection
+        callback) names the agent on every call. The first call inserts one
+        row under ``(account, session_source_type, session_source_id)`` with
+        ``enrolled_via="external_runtime"``; later calls only refresh
+        ``last_seen_at`` and the display name. Only the first insert counts
+        against the account's agent capacity, so an account at its limit
+        keeps the agents it already has. Two concurrent first calls end with
+        one row: the loser of the insert adopts the winner's row.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            session_source_type: Runtime that reports the agent.
+            session_source_id: Agent identity inside that runtime.
+            agent_kind: Product kind shown in the agent list.
+            display_name: Operator-facing name; blank keeps the stored one.
+            tags: Tags merged into the stored tags.
+            commit: Commit the transaction (otherwise flush).
+
+        Returns:
+            The managed agent row.
+
+        Raises:
+            Exception: Whatever the edition's capacity authorizer raises when
+                a new agent would exceed the plan (none in the open edition).
+        """
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        from .capacity import authorize_capacity
+
+        now = _utc_now()
+        name = (display_name or "").strip()[:255]
+        existing = self.get_by_source(
+            db,
+            account_id=str(account_id),
+            session_source_type=session_source_type,
+            session_source_id=session_source_id,
+        )
+        if existing is None:
+            try:
+                authorize_capacity(db, str(account_id), "agents")
+            except Exception:
+                # A concurrent first call may have inserted the agent while
+                # this one waited on the capacity lock: adopt it, since only
+                # a new agent counts against capacity.
+                existing = self.get_by_source(
+                    db,
+                    account_id=str(account_id),
+                    session_source_type=session_source_type,
+                    session_source_id=session_source_id,
+                )
+                if existing is None:
+                    raise
+        if existing is None:
+            stmt = (
+                pg_insert(ManagedAgent)
+                .values(
+                    account_id=account_id,
+                    runtime_session_id=None,
+                    agent_kind=normalize_managed_agent_kind(
+                        session_source_type, agent_kind=agent_kind
+                    ),
+                    session_source_type=session_source_type,
+                    session_source_id=session_source_id,
+                    display_name=name or session_source_id[:255],
+                    enrolled_via="external_runtime",
+                    managed_mcp_servers=[],
+                    tags=dict(tags or {}),
+                    lifecycle_state="active",
+                    lifecycle_updated_at=now,
+                    last_seen_at=now,
+                )
+                .on_conflict_do_nothing(constraint="uq_managed_agent_account_source")
+            )
+            db.execute(stmt)
+            db.flush()
+            existing = self.get_by_source(
+                db,
+                account_id=str(account_id),
+                session_source_type=session_source_type,
+                session_source_id=session_source_id,
+            )
+            if existing is None:  # pragma: no cover - insert or conflict wins
+                raise RuntimeError("External agent row was not created")
+        else:
+            existing.last_seen_at = now
+            if name and existing.display_name != name:
+                existing.display_name = name
+            if tags:
+                existing.tags = {**(existing.tags or {}), **tags}
+        if commit:
+            db.commit()
+            db.refresh(existing)
+        else:
+            db.flush()
+        return existing
+
     def list_for_account(
         self,
         db: Session,

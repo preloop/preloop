@@ -97,6 +97,7 @@ type discoveryReportResponse struct {
 	Created              int  `json:"created"`
 	Updated              int  `json:"updated"`
 	MCPServersOmitted    int  `json:"-"`
+	SubagentsOmitted     int  `json:"-"`
 	ManagedConfigOmitted bool `json:"-"`
 	LegacyEvidence       bool `json:"-"`
 	DetailsOmitted       bool `json:"-"`
@@ -311,7 +312,7 @@ func (p preparedDiscoveryReport) send(client *api.Client, w io.Writer) (discover
 		}
 		return summary, fmt.Errorf("failed to send discovery report: %w", err)
 	}
-	summary.Extensions -= resp.MCPServersOmitted
+	summary.Extensions -= resp.MCPServersOmitted + resp.SubagentsOmitted
 	disclosure := "inventory metadata, extension identifiers, descriptions and hashes"
 	deps, _ := discoveryInventoryProbes(p.projects)
 	if resp.DetailsOmitted || deps.NoExtensionDetails {

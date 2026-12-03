@@ -10,7 +10,18 @@ from typing import Any, Optional
 TOOL_ORIGIN_MARKER = "_preloop_tool_origin"
 
 
-HOOK_ONLY_MARKERS = ("_preloop_origin", "_preloop_source", TOOL_ORIGIN_MARKER)
+#: Server-set marker on an approval that is a one-time grant for one tool call
+#: of an external runtime. Value: ``{"fingerprint": str, "source": str}``. Only
+#: ``decide_external_tool_call`` writes it; caller input is stripped of it.
+EXTERNAL_GRANT_MARKER = "_preloop_external_grant"
+
+
+HOOK_ONLY_MARKERS = (
+    "_preloop_origin",
+    "_preloop_source",
+    TOOL_ORIGIN_MARKER,
+    EXTERNAL_GRANT_MARKER,
+)
 
 
 def strip_hook_markers(arguments: dict[str, Any]) -> dict[str, Any]:

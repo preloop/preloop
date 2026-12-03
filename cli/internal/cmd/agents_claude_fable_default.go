@@ -37,7 +37,7 @@ import (
 const claudeCodeFirstBuiltinFableVersion = "2.1.321"
 
 // Native installs point claude at a versioned binary. npm installs expose
-// the version in the package manifest adjacent to cli.js. A custom wrapper
+// the version in the package manifest beside cli.js or above bin/. A custom wrapper
 // has unknown version and uses the existing conservative catalog default.
 var claudeCodeInstalledVersion = probeClaudeCodeInstalledVersion
 
@@ -54,13 +54,17 @@ func probeClaudeCodeInstalledVersion() string {
 	if version := parseHarnessVersion(name); version != "" && version == name {
 		return version
 	}
-	manifest, err := os.ReadFile(filepath.Join(filepath.Dir(target), "package.json"))
-	if err != nil {
-		return ""
-	}
-	var pkg struct{ Name, Version string }
-	if json.Unmarshal(manifest, &pkg) == nil && pkg.Name == "@anthropic-ai/claude-code" {
-		return pkg.Version
+	// Older packages run cli.js beside the manifest; current ones run
+	// bin/claude.exe, one directory below it.
+	for _, dir := range []string{filepath.Dir(target), filepath.Dir(filepath.Dir(target))} {
+		manifest, err := os.ReadFile(filepath.Join(dir, "package.json"))
+		if err != nil {
+			continue
+		}
+		var pkg struct{ Name, Version string }
+		if json.Unmarshal(manifest, &pkg) == nil && pkg.Name == "@anthropic-ai/claude-code" {
+			return pkg.Version
+		}
 	}
 	return ""
 }

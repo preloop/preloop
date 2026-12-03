@@ -158,6 +158,7 @@ func (r *extensionRoot) markdownDetails(path, id string, skill bool, plugin stri
 		UserInvocable          *bool          `yaml:"user-invocable"`
 		DisableModelInvocation bool           `yaml:"disable-model-invocation"`
 		AllowedTools           any            `yaml:"allowed-tools"`
+		Tools                  any            `yaml:"tools"`
 		License                string         `yaml:"license"`
 		Hooks                  map[string]any `yaml:"hooks"`
 		Version                any            `yaml:"version"`
@@ -178,6 +179,10 @@ func (r *extensionRoot) markdownDetails(path, id string, skill bool, plugin stri
 	details.Name, _ = r.scan.detailText(front.Name)
 	// Bodies never leave the device in a report; only front matter does.
 	details.Description, details.DescriptionWithheld = r.scan.descriptionText(front.Description)
+	if front.AllowedTools == nil && !skill {
+		// Custom agents declare their tools as "tools".
+		front.AllowedTools = front.Tools
+	}
 	if front.AllowedTools != nil {
 		details.ToolsDeclared = true
 		details.AllowedTools = r.scan.safeTools(toolList(front.AllowedTools))
@@ -327,6 +332,23 @@ func (s *extensionScan) hookCommand(command, scope string) extensionHookCommand 
 	return extensionHookCommand{Executable: safe, PreloopManaged: managed, Script: script, InProject: inProject}
 }
 
+// bundleFile records a command or agent a plugin provides as its own row,
+// named "plugin:name" as Claude Code invokes it.
+func (r *extensionRoot) bundleFile(ext *inventoryExtension, pluginBase, file, kind, name string) {
+	id := strings.Split(ext.ID, "@")[0] + ":" + name
+	if !r.scan.wants(id) {
+		return
+	}
+	hash, status := singleFileHash(r.root, file)
+	_, markerErr := r.root.Lstat(filepath.Join(pluginBase, contentMarkerFile))
+	r.captureFile(markerErr == nil || (r.scan.capture != nil && r.scan.capture.excluded("plugin", ext.ID)), kind, id, file, hash)
+	d, local := r.markdownDetails(file, name, false, ext.ID)
+	if kind == "subagent" {
+		d.Invocation = agentInvocation
+	}
+	ext.Bundled = append(ext.Bundled, inventoryExtension{Version: local.Version, Kind: kind, ID: id, Details: d, Local: local, ContentHash: hash, HashStatus: status})
+}
+
 // componentRoots augments conventional plugin directories with manifest paths.
 // Only paths inside this install are accepted, never sibling or absolute paths.
 func (r *extensionRoot) componentRoots(manifest map[string]json.RawMessage, field, fallback string) []string {
@@ -430,19 +452,25 @@ func (r *extensionRoot) pluginDetails(path string, manifest map[string]json.RawM
 			details.BundleNames.Skills = append(details.BundleNames.Skills, id)
 			d, local := r.markdownDetails(skillPath, id, true, ext.ID)
 			addTools(d.AllowedTools, d.ToolsDeclared)
-			hash, status := treeHash(r.root, skillPath)
-			r.captureBundledSkill(ext.ID, path, strings.Split(ext.ID, "@")[0]+":"+id, skillPath, hash)
-			ext.Bundled = append(ext.Bundled, inventoryExtension{Version: local.Version, Kind: "skill", ID: strings.Split(ext.ID, "@")[0] + ":" + id, Details: d, Local: local, ContentHash: hash, HashStatus: status})
+			if bundledID := strings.Split(ext.ID, "@")[0] + ":" + id; r.scan.wants(bundledID) {
+				hash, status := treeHash(r.root, skillPath)
+				r.captureBundledSkill(ext.ID, path, bundledID, skillPath, hash)
+				ext.Bundled = append(ext.Bundled, inventoryExtension{Version: local.Version, Kind: "skill", ID: bundledID, Details: d, Local: local, ContentHash: hash, HashStatus: status})
+			}
 		}
 		if strings.HasSuffix(rel, ".md") && componentContains(rel, commands, false) {
 			details.Bundles.Commands++
-			details.BundleNames.Commands = append(details.BundleNames.Commands, strings.TrimSuffix(filepath.Base(rel), ".md"))
+			name := strings.TrimSuffix(filepath.Base(rel), ".md")
+			details.BundleNames.Commands = append(details.BundleNames.Commands, name)
 			addTools(r.componentTools(file))
+			r.bundleFile(ext, path, file, "command", name)
 		}
 		if strings.HasSuffix(rel, ".md") && componentContains(rel, agents, false) {
 			details.Bundles.Agents++
-			details.BundleNames.Agents = append(details.BundleNames.Agents, strings.TrimSuffix(filepath.Base(rel), ".md"))
+			name := strings.TrimSuffix(filepath.Base(rel), ".md")
+			details.BundleNames.Agents = append(details.BundleNames.Agents, name)
 			addTools(r.componentTools(file))
+			r.bundleFile(ext, path, file, "subagent", markdownFrontName(r.read(file), name))
 		}
 	}
 	hookDocs := []map[string]json.RawMessage{}

@@ -22,6 +22,7 @@ export const EXTENSION_KIND_LABELS: Record<
   hook: 'Hook',
   command: 'Command',
   mcp_server: 'MCP server',
+  subagent: 'Subagent',
 };
 
 export const SOURCE_LABELS: Record<ExtensionSource, string> = {

@@ -30,6 +30,24 @@ def _get_audit_service():
     return get_audit_service()
 
 
+def decision_actor(user: User) -> dict[str, str]:
+    """Name the person behind a decision for its audit row.
+
+    The row's ``user_id`` column already holds the id; this copy travels in
+    ``details`` so an exported archive names the decider without a user list.
+
+    Args:
+        user: The user who decided.
+
+    Returns:
+        ``id`` and ``name`` (full name, else username, else e-mail).
+    """
+    return {
+        "id": str(user.id),
+        "name": str(user.full_name or user.username or user.email),
+    }
+
+
 def log_config_change(
     db: Session,
     *,

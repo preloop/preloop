@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Extension inventory reports Claude Code custom subagents
+  (`.claude/agents/*.md`, personal and project) and the commands and
+  subagents a plugin provides (`plugin:name`), each with its purpose, scope
+  and content hash, under the new `subagent` extension kind. An older server
+  that does not know the kind keeps the rest of the report.
+- With **Block** on for unapproved extensions, the Claude Code approval hook
+  also denies a custom subagent that is not allowed, a typed slash command
+  that is not allowed (through `UserPromptExpansion`, installed for Claude
+  Code 2.1.116 or newer), and an approved skill, command or subagent whose
+  files no longer match a pinned hash. The refusal names the definition and
+  asks for a review; approved neighbours keep running.
+
 ### Changed
 
 - Settings > Claude organization is set up in three steps: connect, paste one
@@ -30,6 +44,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   successful discovery, what started it, the next scheduled attempt and what it
   covered. Device findings show how long they have been open and how complete
   the latest report was.
+- Device findings name who and what they are about: the finding evidence and
+  its audit row carry an `attribution` block with the device name, the
+  enrolled agents of that kind (id, name and `role` tag) and the associated
+  people, and the audit row adds the time the finding opened and a system
+  actor. Extension and agent-type decision audit rows add `decided_by` (id and
+  name). Both travel in the signed period export.
+- The Compliance CSV adds `device_names`, `people_names` and
+  `enrolled_agents` columns, so a row with one device and one person names
+  them instead of showing `1`. Device agents in
+  `GET /api/v1/agents/discovery-devices` list their `enrolled` agents.
 
 ### Fixed
 

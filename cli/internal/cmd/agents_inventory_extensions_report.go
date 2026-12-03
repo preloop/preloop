@@ -138,14 +138,19 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 	}
 	rejectedSchema := false
 	rejectedReasons := false
-	rejectedMCP := false
-	rejectedKinds := false
+	// A server from before per-kind reconciliation rejects kind_completeness.
+	// The report stays valid without those claims, which only ever widened
+	// what it removes.
+	rejectedKindCompleteness := false
+	// A server older than a kind refuses the whole report; resend without
+	// the kinds it named so everything else is still recorded.
+	rejectedKinds := map[string]bool{}
 	for _, detail := range validation.Detail {
 		if detail.Type == "extra_forbidden" && len(detail.Loc) > 0 && detail.Loc[len(detail.Loc)-1] == "kind_completeness" {
-			rejectedKinds = true
+			rejectedKindCompleteness = true
 		}
-		if detail.Type == "literal_error" && detail.Input == "mcp_server" && extensionKindLocation(detail.Loc) {
-			rejectedMCP = true
+		if kind, ok := detail.Input.(string); ok && detail.Type == "literal_error" && (kind == "mcp_server" || kind == "subagent") && extensionKindLocation(detail.Loc) {
+			rejectedKinds[kind] = true
 		}
 		if len(detail.Loc) == 3 && detail.Loc[0] == "body" && detail.Loc[1] == "evidence" && detail.Loc[2] == "extension_errors" && detail.Type == "extra_forbidden" {
 			rejectedReasons = true
@@ -154,9 +159,7 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 			rejectedSchema = true
 		}
 	}
-	// A server from before per-kind reconciliation: the report stays valid
-	// without the per-kind claims, which only ever widened what it removes.
-	if rejectedKinds {
+	if rejectedKindCompleteness {
 		evidence := *report.Evidence
 		evidence.Applications = slices.Clone(evidence.Applications)
 		for i := range evidence.Applications {
@@ -165,14 +168,25 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 		report.Evidence = &evidence
 		return postInventoryReport(client, report, response)
 	}
-	if !rejectedSchema && rejectedMCP {
+	if !rejectedSchema && len(rejectedKinds) > 0 {
+		dropped := map[string]int{}
+		for _, candidate := range report.Candidates {
+			if candidate.Extensions != nil {
+				for _, ext := range *candidate.Extensions {
+					if rejectedKinds[ext.Kind] {
+						dropped[ext.Kind]++
+					}
+				}
+			}
+		}
 		compatible, omitted := projectReportExtensions(report, func(exts []inventoryExtension) []inventoryExtension {
-			return slices.DeleteFunc(exts, func(ext inventoryExtension) bool { return ext.Kind == "mcp_server" })
+			return slices.DeleteFunc(exts, func(ext inventoryExtension) bool { return rejectedKinds[ext.Kind] })
 		})
 		if omitted > 0 {
 			err := postInventoryReport(client, compatible, response)
 			if err == nil {
-				response.MCPServersOmitted = omitted
+				response.MCPServersOmitted += dropped["mcp_server"]
+				response.SubagentsOmitted += dropped["subagent"]
 			}
 			return err
 		}
