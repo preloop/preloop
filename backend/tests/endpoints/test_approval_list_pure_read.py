@@ -1,6 +1,5 @@
 """The approval list is a pure read; a periodic sweep writes expiry."""
 
-import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -112,7 +111,9 @@ def test_list_performs_no_write_and_projects_expiry(
     assert requests["stale"].status == "pending"
 
 
-def test_periodic_sweep_writes_expiry(
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approval_db_engine")
+async def test_periodic_sweep_writes_expiry(
     db_session: Session, requests: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The scheduled task stores the expired status the read projected."""
@@ -129,8 +130,15 @@ def test_periodic_sweep_writes_expiry(
     monkeypatch.setattr(tasks, "get_db_session", lambda: _Shared())
     monkeypatch.setattr(db_session, "close", lambda: None)
 
+    def reject_global_pool() -> None:
+        pytest.fail("The expiry sweep must use the test loop's database pool")
+
+    monkeypatch.setattr(
+        "preloop.models.db.session.get_async_engine", reject_global_pool
+    )
+
     assert "expire_stale_approvals" in tasks.DISPATCHABLE_TASKS
-    assert asyncio.run(tasks.expire_stale_approvals()) >= 1
+    assert await tasks.expire_stale_approvals() >= 1
 
     db_session.refresh(requests["stale"])
     db_session.refresh(requests["live"])

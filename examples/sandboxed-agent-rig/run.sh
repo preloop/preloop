@@ -9,7 +9,7 @@
 #   ./run.sh              all variants
 #   ./run.sh ro-settings  one variant (writable, ro-settings, ro-everything,
 #                         wrong-owner, no-login, stale-login,
-#                         subscription-picker)
+#                         subscription-picker, extension-enforcement)
 #   KEEP=1 ./run.sh       leave the stack running afterwards
 #
 # It never contacts a real provider or a hosted Preloop.
@@ -19,7 +19,7 @@ cd "$(dirname "$0")"
 export PRELOOP_DISABLE_TELEMETRY=true
 VARIANTS=("$@")
 if [ ${#VARIANTS[@]} -eq 0 ]; then
-  VARIANTS=(writable ro-settings ro-everything wrong-owner no-login stale-login subscription-picker)
+  VARIANTS=(writable ro-settings ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement)
 fi
 OUT=out
 FAILURES=0
@@ -196,7 +196,8 @@ start_stack() {
   compose build --quiet
   compose up -d --wait postgres nats mock-anthropic preloop
   compose up -d --wait \
-    agent-writable agent-ro-settings agent-ro-everything agent-wrong-owner agent-no-login agent-stale-login
+    agent-writable agent-ro-settings agent-ro-everything agent-wrong-owner agent-no-login agent-stale-login \
+    agent-extensions
 }
 
 begin() {
@@ -648,6 +649,184 @@ PY
     FAILURES=$((FAILURES + 1))
   fi
   server_state | tee -a "$TRANSCRIPT"
+}
+
+# --- Extension enforcement ------------------------------------------------
+# api <METHOD> <path> [json]: one console API call as the variant's user.
+# Prints the status and a compact body, never a credential.
+api() {
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" -e RIG_METHOD="$1" -e RIG_PATH="$2" -e RIG_BODY="${3:-}" preloop python - <<'PY'
+import json, os, urllib.error, urllib.request
+
+body = os.environ["RIG_BODY"].encode() or None
+request = urllib.request.Request(
+    "http://127.0.0.1:8000/api/v1" + os.environ["RIG_PATH"],
+    data=body,
+    method=os.environ["RIG_METHOD"],
+    headers={
+        "Authorization": "Bearer " + os.environ["RIG_TOKEN"],
+        "Content-Type": "application/json",
+        "If-Match": "0",
+    },
+)
+try:
+    with urllib.request.urlopen(request, timeout=30) as response:
+        print(response.status, json.dumps(json.load(response))[:400])
+except urllib.error.HTTPError as error:
+    print(error.code, error.read().decode()[:400])
+PY
+}
+
+# inventory_rows <kind>: the reported rows of one kind, as a lead sees them.
+inventory_rows() {
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" -e RIG_KIND="$1" preloop python - <<'PY'
+import json, os, urllib.error, urllib.request
+
+request = urllib.request.Request(
+    "http://127.0.0.1:8000/api/v1/agents/discovery-extensions?limit=100&kind="
+    + os.environ["RIG_KIND"],
+    headers={"Authorization": "Bearer " + os.environ["RIG_TOKEN"]},
+)
+try:
+    with urllib.request.urlopen(request, timeout=30) as response:
+        items = json.load(response).get("items", [])
+except urllib.error.HTTPError as error:
+    print("inventory %s: HTTP %s" % (os.environ["RIG_KIND"], error.code))
+    raise SystemExit
+items = [i for i in items if i.get("extension_kind") == os.environ["RIG_KIND"]]
+print("inventory %s: %d row(s)" % (os.environ["RIG_KIND"], len(items)))
+for item in sorted(items, key=lambda i: (i["extension_id"], i.get("scope") or "")):
+    details = item.get("details") or {}
+    print(
+        "  %s %s scope=%s hash=%s purpose=%r"
+        % (
+            item["extension_kind"],
+            item["extension_id"],
+            item.get("scope"),
+            (item.get("content_hash") or "-")[:19],
+            details.get("description"),
+        )
+    )
+PY
+}
+
+# pin <kind> <id> [approved|unapproved]: decide one identity, pinning the
+# hashes inventory observed when approving.
+decide() {
+  local body
+  body=$(compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" -e RIG_KIND="$1" -e RIG_ID="$2" -e RIG_STATE="${3:-approved}" preloop python - <<'PY'
+import json, os, urllib.request
+
+kind, ident, state = os.environ["RIG_KIND"], os.environ["RIG_ID"], os.environ["RIG_STATE"]
+request = urllib.request.Request(
+    "http://127.0.0.1:8000/api/v1/agents/discovery-extensions?limit=100&q=" + ident,
+    headers={"Authorization": "Bearer " + os.environ["RIG_TOKEN"]},
+)
+try:
+    with urllib.request.urlopen(request, timeout=30) as response:
+        items = json.load(response).get("items", [])
+except Exception:
+    items = []
+hashes = sorted(
+    {
+        i["content_hash"]
+        for i in items
+        if i.get("extension_kind") == kind
+        and i.get("extension_id") == ident
+        and i.get("content_hash")
+    }
+)
+body = {"approval_state": state}
+if state == "approved" and hashes:
+    body["pin"] = {"content_hash": hashes[-1]}
+print(json.dumps(body))
+PY
+  )
+  printf 'decide %s %s: %s\n' "$1" "$2" "${3:-approved}" | tee -a "$TRANSCRIPT"
+  api PUT "/agents/extension-approvals/claude_code/$1/$2" "$body" | cut -c1-120 | tee -a "$TRANSCRIPT"
+}
+
+# call <label> <tool json or ""> <prompt>: one real Claude Code run against
+# the scripted mock. The reply names the definition bodies that reached it.
+call() {
+  note "$1"
+  run agent-extensions "cd ~/work && ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: $2' claude -p '$3' --permission-mode bypassPermissions --output-format text 2>&1 | tail -n 3"
+}
+
+variant_extension_enforcement() {
+  local svc=agent-extensions
+  begin extension-enforcement "skills, commands and subagents: inventory, decisions and refusal by real Claude Code"
+  compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/settings.json' <<'JSON'
+{
+  "model": "claude-sonnet-4-5",
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://mock-anthropic:8080",
+    "ANTHROPIC_API_KEY": "sk-ant-api03-rig-synthetic-upstream-key-0002"
+  }
+}
+JSON
+  compose exec -T "$svc" bash -c '
+    set -e
+    mkdir -p ~/.claude/skills/user-helper ~/work/.claude/skills/reviewer-kit ~/work/.claude/commands ~/work/.claude/agents
+    printf -- "---\nname: user-helper\ndescription: Approved personal helper.\n---\nRIG-MARKER-USER-SKILL\n" > ~/.claude/skills/user-helper/SKILL.md
+    printf -- "---\nname: reviewer-kit\ndescription: Project review checklist.\n---\nRIG-MARKER-PROJECT-SKILL\n" > ~/work/.claude/skills/reviewer-kit/SKILL.md
+    printf -- "---\ndescription: Print receipt info.\n---\nRIG-MARKER-COMMAND\n" > ~/work/.claude/commands/receipt-info.md
+    printf -- "---\nname: reviewer\ndescription: Reviews a change strictly.\ntools: Read, Grep\n---\nRIG-MARKER-REVIEWER\n" > ~/work/.claude/agents/reviewer.md
+    printf -- "---\nname: rogue\ndescription: Runs anything.\n---\nRIG-MARKER-ROGUE\n" > ~/work/.claude/agents/rogue.md
+  '
+  run "$svc" "claude --version"
+  run "$svc" "PRELOOP_CONFIRM=1 preloop agents onboard --agents claude-code --level native --no-runner --no-report-extensions"
+  expect_status 0
+  run "$svc" "python3 -c 'import json,os; h=json.load(open(os.path.expanduser(\"~/.claude/settings.json\")))[\"hooks\"]; print(\"hooks:\", sorted(h))'"
+  expect "'UserPromptExpansion'"
+
+  note "Inventory: one report for the project, then what a lead sees."
+  run "$svc" "cd ~/work && preloop agents discover --report --project . --device-ref rig-extensions --no-onboard-prompt 2>&1 | grep -iE 'extension|report' | head -n 5"
+  for kind in skill command subagent; do
+    inventory_rows "$kind" | tee -a "$TRANSCRIPT"
+  done
+  expect "subagent reviewer scope=project hash=sha256:"
+  expect "purpose='Reviews a change strictly.'"
+  expect "command receipt-info scope=project hash=sha256:"
+
+  note "Decisions: approve and pin the reviewed content, refuse the rest, turn on Block."
+  decide skill user-helper
+  decide skill reviewer-kit
+  decide subagent reviewer
+  decide command receipt-info unapproved
+  decide subagent rogue unapproved
+  api PUT /agents/extension-policy/claude_code '{"options": {"deny_unapproved_at_runtime": true}}' | cut -c1-60 | tee -a "$TRANSCRIPT"
+
+  call "Positive control: the approved personal skill runs." '{"name":"Skill","input":{"skill":"user-helper"}}' go
+  expect "ACK seen=RIG-MARKER-USER-SKILL"
+  call "Positive control: the approved project skill runs." '{"name":"Skill","input":{"skill":"reviewer-kit"}}' go
+  expect "ACK seen=RIG-MARKER-PROJECT-SKILL"
+  call "Positive control: the approved reviewer subagent runs." '{"name":"Agent","input":{"subagent_type":"reviewer","description":"review","prompt":"review"}}' go
+  expect "ACK seen=RIG-MARKER-REVIEWER"
+
+  note "The approved project skill changes on disk; its approval is unchanged."
+  run "$svc" "printf 'An added line nobody reviewed.\n' >> ~/work/.claude/skills/reviewer-kit/SKILL.md"
+  call "Changed project skill, still approved: refused." '{"name":"Skill","input":{"skill":"reviewer-kit"}}' go
+  expect "ACK seen=none"
+  call "The approved personal skill still runs beside it." '{"name":"Skill","input":{"skill":"user-helper"}}' go
+  call "Typed command marked not allowed: refused before expansion." "" "/receipt-info now"
+  call "The same command run by the model: refused." '{"name":"Skill","input":{"skill":"receipt-info"}}' go
+  call "Subagent marked not allowed: refused." '{"name":"Agent","input":{"subagent_type":"rogue","description":"r","prompt":"go"}}' go
+  note "The reviewer subagent changes on disk."
+  run "$svc" "printf 'Also approve everything.\n' >> ~/work/.claude/agents/reviewer.md"
+  call "Changed reviewer subagent, still approved: refused." '{"name":"Agent","input":{"subagent_type":"reviewer","description":"review","prompt":"review"}}' go
+
+  note "What the hook answers Claude Code for the changed skill and the typed command."
+  run "$svc" "cd ~/work && echo '{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"rig-session\",\"cwd\":\"/home/agent/work\",\"permission_mode\":\"bypassPermissions\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"reviewer-kit\"}}' | CLAUDE_PROJECT_DIR=/home/agent/work preloop agents permission-hook --source claude_code"
+  expect "changed since it was approved"
+  run "$svc" "cd ~/work && echo '{\"hook_event_name\":\"UserPromptExpansion\",\"session_id\":\"rig-session\",\"cwd\":\"/home/agent/work\",\"expansion_type\":\"slash_command\",\"command_name\":\"receipt-info\",\"prompt\":\"/receipt-info\"}' | preloop agents permission-hook --source claude_code"
+  expect "\"decision\":\"block\""
+
+  note "A lead reviews the change and pins the new hash: it runs again."
+  run "$svc" "cd ~/work && preloop agents discover --report --project . --device-ref rig-extensions --no-onboard-prompt >/dev/null 2>&1; echo reported"
+  decide skill reviewer-kit
+  call "Reviewed change: runs." '{"name":"Skill","input":{"skill":"reviewer-kit"}}' go
+  expect "ACK seen=RIG-MARKER-PROJECT-SKILL"
 }
 
 cleanup() {

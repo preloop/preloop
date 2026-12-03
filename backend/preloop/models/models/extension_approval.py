@@ -30,7 +30,7 @@ class ExtensionApproval(Base):
         ),
         CheckConstraint("approval_state IN ('approved','unapproved','unknown')"),
         CheckConstraint(
-            "extension_kind IN ('plugin','skill','hook','command','mcp_server')",
+            "extension_kind IN ('plugin','skill','hook','command','mcp_server','subagent')",
             name="extension_approval_extension_kind_check",
         ),
     )

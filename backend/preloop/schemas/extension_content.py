@@ -9,7 +9,7 @@ from preloop.schemas.agent_discovery import HEX_SHA256_PATTERN
 from preloop.schemas.discovered_extension import HASH_PATTERN
 from preloop.services import extension_content as policy
 
-ContentKind = Literal["plugin", "skill", "hook", "command"]
+ContentKind = Literal["plugin", "skill", "hook", "command", "subagent"]
 
 FileStatus = Literal[
     "stored",

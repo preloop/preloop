@@ -198,6 +198,11 @@ def test_decision_is_evaluated_recorded_and_audited(
         )
     ).all()
     assert len(audits) == 2
+    assert all(
+        a.user_id == test_user.id
+        and a.details["new_value"]["decided_by"]["id"] == str(test_user.id)
+        for a in audits
+    )
 
 
 @pytest.mark.parametrize(

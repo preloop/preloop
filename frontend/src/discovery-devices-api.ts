@@ -18,10 +18,19 @@ export interface DevicePerson {
   email: string | null;
 }
 
+export interface EnrolledAgent {
+  id: string;
+  name: string;
+  /** The agent's `role` tag, when set. */
+  role: string | null;
+}
+
 export interface DeviceAgent {
   agent_kind: string;
   version: string | null;
   onboarded: boolean;
+  /** Managed agents onboarded on this device; absent from older servers. */
+  enrolled?: EnrolledAgent[];
 }
 
 export type DeviceNameSource =

@@ -17,7 +17,7 @@ from pydantic import (
     model_validator,
 )
 
-ExtensionKind = Literal["plugin", "skill", "hook", "command", "mcp_server"]
+ExtensionKind = Literal["plugin", "skill", "hook", "command", "mcp_server", "subagent"]
 ApprovalState = Literal["approved", "unapproved", "unknown"]
 EffectiveState = Literal[
     "approved", "unapproved", "unknown", "content_changed", "content_unverified"
@@ -168,7 +168,8 @@ class ExtensionDetails(BaseModel):
     def safe_invocation(cls, value: str) -> str:
         """Allow only the documented generated invocation grammar."""
         if value and not re.fullmatch(
-            r"(?:(?:/[A-Za-z0-9_:.-]+|\$[A-Za-z0-9_:.-]+ \(or /skills\))(?:; loaded by the model when relevant)?|loaded by the model when relevant|Runs on [A-Za-z][A-Za-z0-9_-]{0,31})",
+            r"(?:(?:/[A-Za-z0-9_:.-]+|\$[A-Za-z0-9_:.-]+ \(or /skills\))(?:; loaded by the model when relevant)?|loaded by the model when relevant|started by the model as a subagent"
+            r"|Runs on [A-Za-z][A-Za-z0-9_-]{0,31})",
             value,
         ):
             raise ValueError("Invalid invocation")
@@ -289,10 +290,12 @@ class ExtensionMetadata(BaseModel):
                 details.transport or details.command or details.url_host
             ):
                 raise ValueError("Only MCP servers have a transport")
-            if self.kind not in {"skill", "command", "plugin"} and (
+            if self.kind not in {"skill", "command", "subagent", "plugin"} and (
                 details.tools_declared or details.allowed_tools
             ):
-                raise ValueError("Only skills, commands and plugins declare tools")
+                raise ValueError(
+                    "Only skills, commands, subagents and plugins declare tools"
+                )
             if self.kind not in {"skill", "command", "plugin"} and details.hook_events:
                 raise ValueError(
                     "Only skills, commands and plugins register hook events"

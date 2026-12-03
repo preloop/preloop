@@ -176,7 +176,7 @@ func newContentCapture(home string, wanted []contentPair, exclude []string) *con
 func (c *contentCapture) excluded(kind, id string) bool {
 	for _, pattern := range c.exclude {
 		pattern = strings.TrimSpace(pattern)
-		if prefix, rest, ok := strings.Cut(pattern, ":"); ok && (prefix == "skill" || prefix == "command" || prefix == "hook" || prefix == "plugin") {
+		if prefix, rest, ok := strings.Cut(pattern, ":"); ok && (prefix == "skill" || prefix == "command" || prefix == "subagent" || prefix == "hook" || prefix == "plugin") {
 			if prefix != kind {
 				continue
 			}
@@ -435,12 +435,17 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, bound, ha
 	}
 }
 
-// captureCommand gathers one command file. shown is the file name in the
-// commands directory; name is where it was read, which differs when the
-// command is a followed link (link is then linkFollowed).
-func (r *extensionRoot) captureCommand(id, shown, name, link, hash string, excluded bool) {
+// captureFile gathers a single-file definition: a command or a subagent.
+// shown is the file name reported to the reviewer. It differs from name when
+// the file was read through a followed link (link is then linkFollowed).
+// An excluded file (its plugin opted out, or a followed link's target did)
+// is claimed but never read.
+func (r *extensionRoot) captureFile(excluded bool, kind, id, shown, name, link, hash string) {
 	capture := r.scan.capture
-	pair, ok := capture.claim("command", id, hash, excluded)
+	if capture == nil {
+		return
+	}
+	pair, ok := capture.claim(kind, id, hash, excluded)
 	if !ok {
 		return
 	}
@@ -451,7 +456,7 @@ func (r *extensionRoot) captureCommand(id, shown, name, link, hash string, exclu
 	size := info.Size()
 	record := extensionTreeRecord{Path: shown, Digest: strings.TrimPrefix(hash, "sha256:"), Size: size}
 	entry := contentFile{Path: record.Path, SHA256: record.Digest, Size: &size, Link: link}
-	item := &contentItem{Kind: "command", ContentHash: hash}
+	item := &contentItem{Kind: kind, ContentHash: hash}
 	if size > contentFileLimit {
 		entry.Status = contentTooLarge
 	} else if data := readHashed(r.root, name, record); data == nil {
@@ -625,7 +630,7 @@ func reportedContentPairs(report discoveryReportRequest) []contentPair {
 		for _, ext := range *candidate.Extensions {
 			// MCP servers have inventory hashes but no uploadable content.
 			switch ext.Kind {
-			case "plugin", "skill", "hook", "command":
+			case "plugin", "skill", "hook", "command", "subagent":
 			default:
 				continue
 			}
@@ -886,6 +891,9 @@ func sendInventoryReportWithContent(client inventoryReportClient, w io.Writer, r
 	}
 	if response.MCPServersOmitted > 0 {
 		fmt.Fprintf(w, "Server accepted partial extension inventory. It does not support the %d standalone MCP server entries omitted from the report.\n", response.MCPServersOmitted)
+	}
+	if response.SubagentsOmitted > 0 {
+		fmt.Fprintf(w, "Server accepted partial extension inventory. It does not support the %d subagent entries omitted from the report; update Preloop to review them.\n", response.SubagentsOmitted)
 	}
 	if response.ManagedConfigOmitted {
 		fmt.Fprintln(w, "Server accepted profile inventory. Machine-wide configuration was omitted because the server requires an installed candidate.")

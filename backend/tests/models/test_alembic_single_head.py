@@ -758,4 +758,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert device.down_revision == permission_pool.revision
     slack_app_id = script.get_revision("20270118_slack_app_id")
     assert slack_app_id.down_revision == device.revision
-    assert script.get_heads() == [slack_app_id.revision]
+    agent_extensions = script.get_revision("20270119_subagent_extensions")
+    assert agent_extensions.down_revision == slack_app_id.revision
+    assert script.get_heads() == [agent_extensions.revision]

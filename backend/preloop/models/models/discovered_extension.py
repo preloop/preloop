@@ -60,7 +60,7 @@ class DiscoveredExtension(Base):
             postgresql_using="gin",
         ).ddl_if(dialect="postgresql"),
         CheckConstraint(
-            "extension_kind IN ('plugin','skill','hook','command','mcp_server')",
+            "extension_kind IN ('plugin','skill','hook','command','mcp_server','subagent')",
             name="discovered_extension_extension_kind_check",
         ),
         CheckConstraint("scope IN ('user','project')"),
