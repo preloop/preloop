@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Enterprise path, which needs no install.
 - Compliance shows how data gets there on an account where nothing has been
   reported, and keeps row decisions on screen at 1440 pixels.
+- Device findings name who and what they are about: the finding evidence and
+  its audit row carry an `attribution` block with the device name, the
+  enrolled agents of that kind (id, name and `role` tag) and the associated
+  people, and the audit row adds the time the finding opened and a system
+  actor. Extension and agent-type decision audit rows add `decided_by` (id and
+  name). Both travel in the signed period export.
+- The Compliance CSV adds `device_names`, `people_names` and
+  `enrolled_agents` columns, so a row with one device and one person names
+  them instead of showing `1`. Device agents in
+  `GET /api/v1/agents/discovery-devices` list their `enrolled` agents.
 ## [1.1.0-rc.9] - 2026-12-03
 
 ### Changed

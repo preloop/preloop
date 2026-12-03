@@ -44851,6 +44851,11 @@ components:
         onboarded:
           type: boolean
           title: Onboarded
+        enrolled:
+          items:
+            $ref: '#/components/schemas/EnrolledAgent'
+          type: array
+          title: Enrolled
       type: object
       required:
       - agent_kind
@@ -45960,6 +45965,27 @@ components:
       title: EnforcementPolicy
       description: Saved policy, or the explicit revision-zero defaults before first
         save.
+    EnrolledAgent:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        role:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Role
+          description: The agent's ``role`` tag, when set.
+      type: object
+      required:
+      - id
+      - name
+      title: EnrolledAgent
+      description: A managed agent onboarded on a device.
     Enrollment:
       properties:
         secret:

@@ -41,7 +41,12 @@ that every device is in policy.
   allowed in one step, behind a confirmation. **Export CSV** reads every
   page of the current tab first and writes all of its rows, with an
   `# Compliance inventory as of` line; if the tab is too large to read in
-  full, a `# Partial:` line says so. The tab counts come from the same
+  full, a `# Partial:` line says so. Besides the counts, each row names its
+  devices (`device_names`), people (`people_names`) and the enrolled agents
+  of that kind with their `role` tag (`enrolled_agents`); a cell ends with
+  "N more" when the row carries fewer names than its count. If device names
+  did not load or only some devices are named, the `# Partial:` line says
+  that too. The tab counts come from the same
   per-device states as the rows, so an extension whose devices differ (some
   approved, some with changed content) is counted in both tabs. If a part of
   the page fails to load, it says so instead of showing an empty state.
@@ -126,7 +131,7 @@ view of open findings stays on the [Device fleet](device-fleet.md) page.
 |---|---|---|
 | `GET /api/v1/agents/discovery-extensions/state-counts` | `view_agents` | Present extension identities by account decision |
 | `GET /api/v1/agents/extension-decisions?limit=[&agent_kind=&extension_kind=&extension_id=]` | `view_agents` | Recent decisions, newest first (at most 500); with all three keys, one extension's history |
-| `GET /api/v1/agents/discovery-devices[?person_id=]` | `view_agents` | Reporting devices with name, machine details, people (e-mail needs `view_users`) and agents |
+| `GET /api/v1/agents/discovery-devices[?person_id=]` | `view_agents` | Reporting devices with name, machine details, people (e-mail needs `view_users`) and agents, each with its `enrolled` managed agents (id, name, role) |
 | `GET /api/v1/agents/discovery-devices/{fingerprint}` | `view_agents` | One device |
 | `PUT /api/v1/agents/discovery-devices/{fingerprint}/label` | `manage_agents` | Sets or clears the device label; audited (`discovery_device_label`) |
 | `GET /api/v1/agents/agent-inventory` | `view_agents` | Agent types seen or decided, each evaluated: verdict, versions, devices |
