@@ -1,6 +1,6 @@
 """CRUD operations for ApprovalRequest model."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 from uuid import UUID
 from sqlalchemy import Text, and_, cast, func, or_
@@ -13,6 +13,10 @@ from preloop.models import models
 
 from ..models.approval_request import ApprovalRequest
 from .base import CRUDBase
+
+#: ``tool_args`` key marking an approval as a one-time grant for one external
+#: runtime tool call. Value: ``{"fingerprint": str, "source": str}``.
+EXTERNAL_GRANT_MARKER = "_preloop_external_grant"
 
 NOTE_PENDING_APPROVAL_LIMIT = 3
 
@@ -710,6 +714,115 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                         "native_grant": {
                             "consumed_at": datetime.now(timezone.utc).isoformat(),
                             "execution_id": str(execution_id),
+                        }
+                    }
+                },
+                synchronize_session=False,
+            )
+        )
+        if commit:
+            db.commit()
+        return bool(count)
+
+    def find_external_grant(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        managed_agent_id: Any,
+        tool_name: str,
+        fingerprint: str,
+    ) -> Optional[ApprovalRequest]:
+        """Latest open or spendable approval for one external tool call.
+
+        An external runtime cannot wait for a person, so the call is blocked
+        and the identical retry is let through once the request is approved.
+        This returns the newest request of this agent and tool whose
+        ``tool_args`` carry :data:`EXTERNAL_GRANT_MARKER` with this
+        fingerprint and that is still pending (not past ``expires_at``) or
+        approved and not yet spent. Declined, cancelled and expired requests
+        are never returned, so they can never allow a call.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            managed_agent_id: Agent that made the call.
+            tool_name: Tool name as the runtime reported it.
+            fingerprint: Fingerprint of the tool name and arguments.
+
+        Returns:
+            The request, or None.
+        """
+        now = datetime.utcnow()
+        model = self.model
+        return (
+            db.query(model)
+            .filter(
+                model.account_id == account_id,
+                model.managed_agent_id == managed_agent_id,
+                model.tool_name == tool_name,
+                model.tool_args[EXTERNAL_GRANT_MARKER]["fingerprint"].astext
+                == fingerprint,
+                or_(
+                    and_(
+                        model.status == "pending",
+                        or_(model.expires_at.is_(None), model.expires_at > now),
+                    ),
+                    and_(model.status == "approved", model.tool_result.is_(None)),
+                ),
+            )
+            .order_by(model.requested_at.desc(), model.id.desc())
+            .first()
+        )
+
+    def consume_external_grant(
+        self,
+        db: Session,
+        *,
+        request_id: Any,
+        account_id: Any,
+        fingerprint: str,
+        max_age_seconds: int,
+        commit: bool = True,
+    ) -> bool:
+        """Spend one approved external tool call, at most once.
+
+        Same technique as :meth:`consume_native_grant`: a conditional UPDATE
+        on ``status='approved' AND tool_result IS NULL`` and the stored
+        fingerprint, so two concurrent identical retries let exactly one
+        through. An approval resolved more than ``max_age_seconds`` ago is
+        not spent.
+
+        Args:
+            db: Database session.
+            request_id: Approval request id.
+            account_id: Owning account, so one account cannot spend another's.
+            fingerprint: Fingerprint of the call being made now.
+            max_age_seconds: Oldest approval (by ``resolved_at``) still valid.
+            commit: Commit the update.
+
+        Returns:
+            True when this call consumed the grant.
+        """
+        now = datetime.utcnow()
+        oldest = now - timedelta(seconds=max(0, int(max_age_seconds)))
+        count = (
+            db.query(self.model)
+            .filter(
+                self.model.id == request_id,
+                self.model.account_id == account_id,
+                self.model.status == "approved",
+                self.model.tool_result.is_(None),
+                self.model.resolved_at.isnot(None),
+                self.model.resolved_at >= oldest,
+                self.model.tool_args[EXTERNAL_GRANT_MARKER]["fingerprint"].astext
+                == fingerprint,
+            )
+            .update(
+                {
+                    "tool_result": {
+                        "external_grant": {
+                            "consumed_at": datetime.now(timezone.utc).isoformat()
                         }
                     }
                 },
