@@ -69,6 +69,13 @@ class ClaudeOrgConnectionRead(BaseModel):
     failure_count: int = 0
     last_error: str | None = None
     last_error_at: datetime | None = None
+    #: HTTP status of the latest failure, as the seat received it.
+    last_error_status_code: int | None = None
+    #: Error type of the latest failure (upstream type or refusal reason).
+    last_error_type: str | None = None
+    #: Whether the latest failure is one that passes on its own (a rate
+    #: limit, an overload or a dropped connection) rather than a setup fault.
+    last_error_transient: bool | None = None
     seat_count: int = 0
     last_seat_at: datetime | None = None
 

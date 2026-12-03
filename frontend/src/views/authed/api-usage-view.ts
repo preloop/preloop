@@ -1625,26 +1625,30 @@ export class ApiUsageView extends LitElement {
         ${session.provider_name ? `\u00b7 ${session.provider_name}` : ''}
       </div>
       ${
-        sourceId
-          ? html`
-              <div class="session-meta">
-                ${
-                  flowBacked
-                    ? html`Flow execution:
-                        <a
-                          class="session-link"
-                          href=${`/console/flows/executions/${sourceId}`}
-                          title=${sourceId}
-                          >${this.shortSourceId(sourceId)}</a
-                        >`
-                    : html`${this.getSessionSourceLabel(sourceType)}
-                        <code title=${sourceId}
-                          >${this.shortSourceId(sourceId)}</code
-                        >`
-                }
-              </div>
-            `
-          : ''
+        session.claude_seat_email
+          ? html`<div class="session-meta" data-funding="claude-seat">
+              Claude subscription · ${session.claude_seat_email}
+            </div>`
+          : sourceId
+            ? html`
+                <div class="session-meta">
+                  ${
+                    flowBacked
+                      ? html`Flow execution:
+                          <a
+                            class="session-link"
+                            href=${`/console/flows/executions/${sourceId}`}
+                            title=${sourceId}
+                            >${this.shortSourceId(sourceId)}</a
+                          >`
+                      : html`${this.getSessionSourceLabel(sourceType)}
+                          <code title=${sourceId}
+                            >${this.shortSourceId(sourceId)}</code
+                          >`
+                  }
+                </div>
+              `
+            : ''
       }
     </div>`;
   }
@@ -1669,6 +1673,7 @@ export class ApiUsageView extends LitElement {
             session.provider_name,
             this.getSessionSourceId(session),
             this.getSessionSourceLabel(this.getSessionSourceType(session)),
+            session.claude_seat_email,
           ]
             .filter(Boolean)
             .join(' '),

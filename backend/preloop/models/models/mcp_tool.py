@@ -26,7 +26,10 @@ class MCPTool(Base):
 
     # Foreign key to MCP server
     mcp_server_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("mcp_server.id"), nullable=False, index=True
+        UUID(as_uuid=True),
+        ForeignKey("mcp_server.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     # Tool definition

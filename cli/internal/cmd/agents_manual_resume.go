@@ -172,8 +172,13 @@ func resumeManualEnrollment(
 		registration, err := loadJSONDocument(claudeUserConfigPath(agent))
 		token := manualMCPBearer(registration)
 		if err != nil || token == "" {
-			printManualLine(output, "Apply the managed MCP registration in %s, then resume onboarding.", claudeUserConfigPath(agent))
-			return &manualNotAppliedError{Agent: displayName, Problems: 1}
+			// Onboarding wrote this side file itself. It goes missing when a
+			// container is recreated and the file is not on a volume.
+			if !restoreClaudeUserRegistration(state, agent, output) {
+				return &manualNotAppliedError{Agent: displayName, Problems: 1}
+			}
+			registration, _ = loadJSONDocument(claudeUserConfigPath(agent))
+			token = manualMCPBearer(registration)
 		}
 		if sha256Hex(token) != state.TokenSHA256 && !containsString(replacements, token) {
 			replacements = append(replacements, token)

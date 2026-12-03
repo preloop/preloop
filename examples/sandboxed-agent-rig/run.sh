@@ -7,7 +7,7 @@
 # of what a user sees are written to ./out with every key redacted.
 #
 #   ./run.sh              all variants
-#   ./run.sh ro-settings  one variant (writable, ro-settings, ro-native,
+#   ./run.sh ro-settings  one variant (writable, ro-settings, ro-native, recreate,
 #                         ro-everything, wrong-owner, no-login, stale-login,
 #                         subscription-picker, extension-enforcement,
 #                         approve-pins, team-compose, discovery-freshness)
@@ -20,7 +20,7 @@ cd "$(dirname "$0")"
 export PRELOOP_DISABLE_TELEMETRY=true
 VARIANTS=("$@")
 if [ ${#VARIANTS[@]} -eq 0 ]; then
-  VARIANTS=(writable ro-settings ro-native ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins team-compose)
+  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins team-compose)
 fi
 OUT=out
 FAILURES=0
@@ -100,6 +100,15 @@ refute() {
 
 # expect_key_blocks <n>: the agent key may appear in at most <n> blocks of
 # the transcript (a block is text between blank lines).
+# refute_since <marker> <text>: <text> must not appear after the last line
+# containing <marker>.
+refute_since() {
+  if awk -v m="$1" 'index($0, m) { found = NR } { line[NR] = $0 } END { for (i = found; i <= NR; i++) print line[i] }' "$TRANSCRIPT" | grep -qF -- "$2"; then
+    echo "RIG FAILURE ($CURRENT): output after '$1' must not contain: $2" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
 expect_key_blocks() {
   local blocks
   blocks=$(awk 'BEGIN { RS = "" } /agt_/ { count++ } END { print count + 0 }' "$TRANSCRIPT")
@@ -207,11 +216,12 @@ start_stack() {
   seed_settings no-login ""
   seed_settings stale-login ""
   seed_settings team ""
+  seed_settings recreate ""
   compose build --quiet
   compose up -d --wait postgres nats mock-anthropic preloop
   compose up -d --wait \
     agent-writable agent-ro-settings agent-ro-everything agent-wrong-owner agent-no-login agent-stale-login \
-    agent-extensions agent-team
+    agent-extensions agent-team agent-recreate
 }
 
 begin() {
@@ -1005,6 +1015,83 @@ variant_ro_native() {
   note "Giving up here: cancel removes what onboarding created."
   run "$svc" "preloop agents onboard --cancel 'Claude Code'"
   expect_status 0
+}
+
+# --- Recreating the container ----------------------------------------------
+# The owner applies the hooks, then the container is recreated the way
+# Compose does it. ~/.claude.json was not on a volume, so the managed MCP
+# registration onboarding wrote there is gone. Resume puts it back; cancel
+# does not ask the owner to remove hooks that hold no key.
+recreate_owner_applies() {
+  local svc=agent-recreate
+  host "cp <prepared settings.json from the sandbox> state/recreate/claude/settings.json"
+  compose exec -T "$svc" bash -c 'cat "$(ls -d ~/.preloop/manual-setup/* | grep -v -- -offboard | head -1)/settings.json"' > "$OUT/.recreate.result.json"
+  # Overwrite in place: a single-file bind mount follows the inode.
+  python3 - "$OUT/.recreate.result.json" state/recreate/claude/settings.json <<'PY'
+import sys
+with open(sys.argv[2], "r+") as handle:
+    handle.seek(0)
+    handle.write(open(sys.argv[1]).read())
+    handle.truncate()
+PY
+  host "docker compose up -d --force-recreate agent-recreate"
+  compose up -d --wait --force-recreate "$svc" >/dev/null 2>&1
+  run "$svc" 'ls ~/.claude.json 2>&1; ls ~/.preloop'
+  expect "cannot access '/home/agent/.claude.json'"
+}
+
+variant_recreate() {
+  local svc=agent-recreate
+  begin recreate "settings.json read-only, ~/.preloop on a volume, ~/.claude.json not: the container is recreated mid-setup"
+  run "$svc" "claude --version"
+  expect "2.1.332"
+  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --level native"
+  expect_status 3
+  expect "Manual step for Claude Code"
+  recreate_owner_applies
+
+  note "Resume after the recreate: the registration is written back, nothing new for the owner."
+  run "$svc" "preloop agents onboard --resume 'Claude Code'"
+  expect_status 0
+  expect "Re-applied the managed MCP registration in /home/agent/.claude.json"
+  expect "✓ Onboarded Claude Code"
+  refute "Apply the managed MCP registration"
+  run "$svc" "preloop agents status --check"
+  expect_status 0
+  expect "ok    mcp"
+  note "Real Claude Code reads the re-applied registration."
+  run "$svc" "claude mcp list"
+  expect "preloop: http://preloop:8000/mcp/v1"
+
+  note "Discovery reads the MCP sources status --check and extensions read."
+  run "$svc" "preloop agents discover --no-onboard-prompt"
+  expect "managed=1"
+  expect "preloop (user, ~/.claude.json)"
+  refute "No MCP servers configured"
+
+  note "A skill linked from a kit in the home is inventoried with its origin."
+  run "$svc" 'mkdir -p ~/kit/review-guide ~/.claude/skills && printf -- "---\nname: review-guide\ndescription: Review guide.\n---\nReview the change.\n" > ~/kit/review-guide/SKILL.md && ln -s ~/kit/review-guide ~/.claude/skills/review-guide && preloop agents extensions --kind skill'
+  expect_status 0
+  expect "skill  review-guide  -        local   user"
+  expect "Note: skill review-guide is linked from ~/kit/review-guide"
+  expect "Scan complete."
+  refute "extension_symlink"
+
+  note "Start over: offboard, reset the host file, and stop at the owner step again."
+  run "$svc" "preloop agents offboard 'Claude Code' --yes --server-only --remove-mcp-servers no"
+  host "reset state/recreate/claude/settings.json"
+  seed_settings recreate ""
+  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --level native"
+  expect_status 3
+  recreate_owner_applies
+  run "$svc" "preloop agents onboard --cancel 'Claude Code'"
+  expect_status 0
+  expect "the Preloop hooks in /home/agent/.claude/settings.json can stay"
+  refute_since "onboard --cancel" "Remove these keys: hooks"
+  note "Onboarding again reuses the hooks: no new owner step."
+  run_tty "$svc" '\n' "preloop agents onboard 'Claude Code' --level native"
+  expect_status 0
+  expect "✓ Onboarded Claude Code"
 }
 
 # --- Claude Team in Docker Compose ------------------------------------------

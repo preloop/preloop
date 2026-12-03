@@ -347,8 +347,12 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
 
     def claude_seat_failure_summaries(
         self, db: Session, *, account_id: UUID, api_key_ids: list[UUID]
-    ) -> dict[str, tuple[int, str | None, datetime]]:
-        """Return the retained failure count and latest error per connection key."""
+    ) -> dict[str, tuple[int, str | None, datetime, int | None, str | None]]:
+        """Return the retained failure count and latest error per connection key.
+
+        Each value is ``(count, error_detail, timestamp, status_code,
+        error_type)`` for the latest failure.
+        """
         if not api_key_ids:
             return {}
         api_key_id = AuditLog.details["api_key_id"].as_string()
@@ -357,6 +361,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                 api_key_id.label("api_key_id"),
                 func.count().over(partition_by=api_key_id).label("failure_count"),
                 AuditLog.details["error_detail"].as_string().label("error_detail"),
+                AuditLog.details["status_code"].as_string().label("status_code"),
+                AuditLog.details["error_type"].as_string().label("error_type"),
                 AuditLog.timestamp,
                 func.row_number()
                 .over(
@@ -376,7 +382,13 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             .subquery()
         )
         return {
-            row.api_key_id: (row.failure_count, row.error_detail, row.timestamp)
+            row.api_key_id: (
+                row.failure_count,
+                row.error_detail,
+                row.timestamp,
+                int(row.status_code) if (row.status_code or "").isdigit() else None,
+                row.error_type,
+            )
             for row in db.execute(select(failures).where(failures.c.rank == 1))
         }
 

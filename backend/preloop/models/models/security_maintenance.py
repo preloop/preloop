@@ -48,17 +48,17 @@ class SecurityMaintenanceRelease(Base):
     sbom_input_ref: Mapped[str] = mapped_column(String(512), nullable=False)
     audit_flow_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("flow.id", ondelete="RESTRICT"),
+        ForeignKey("flow.id", deferrable=True, initially="IMMEDIATE"),
         nullable=False,
     )
     implementation_flow_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("flow.id", ondelete="RESTRICT"),
+        ForeignKey("flow.id", deferrable=True, initially="IMMEDIATE"),
         nullable=False,
     )
     recheck_flow_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("flow.id", ondelete="RESTRICT"),
+        ForeignKey("flow.id", deferrable=True, initially="IMMEDIATE"),
         nullable=True,
     )
     accepted_baseline_id: Mapped[UUID | None] = mapped_column(
@@ -73,7 +73,7 @@ class SecurityMaintenanceRelease(Base):
     )
     approval_workflow_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("approval_workflow.id", ondelete="RESTRICT"),
+        ForeignKey("approval_workflow.id", deferrable=True, initially="IMMEDIATE"),
         nullable=False,
     )
     approval_owner_user_id: Mapped[UUID | None] = mapped_column(
@@ -220,7 +220,7 @@ class SecurityMaintenanceBaseline(Base):
     )
     audit_execution_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("flow_execution.id", ondelete="RESTRICT"),
+        ForeignKey("flow_execution.id", deferrable=True, initially="IMMEDIATE"),
         nullable=False,
     )
     result_digest: Mapped[str] = mapped_column(String(64), nullable=False)

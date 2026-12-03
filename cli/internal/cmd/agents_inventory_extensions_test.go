@@ -168,7 +168,15 @@ func TestExtensionInventoryUnsafeFiles(t *testing.T) {
 			case "unbound-hook":
 				writeInventoryFixture(t, home, ".claude/hooks/script.sh", "echo private")
 			}
-			_, codes := collectInventoryExtensions(home, "claude-code", "", false)
+			exts, codes := collectInventoryExtensions(home, "claude-code", "", false)
+			if mode == "symlink" {
+				// A skill linked outside the home is listed without content;
+				// only that item is incomplete.
+				if evil := findExtension(t, exts, "skill", "evil"); evil.HashStatus != contentHashUnreadable || evil.ContentHash != "" || len(codes) != 0 {
+					t.Fatalf("outside link: %+v %v", evil, codes)
+				}
+				return
+			}
 			if len(codes) == 0 {
 				t.Fatal("unsafe/incomplete scan claimed complete")
 			}

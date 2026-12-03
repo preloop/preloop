@@ -745,3 +745,22 @@ def classify_recorded_error(
     if status_code >= 500:
         return ERROR_CLASS_UPSTREAM_ERROR
     return None
+
+
+def is_transient_recorded_error(status_code: int, error_detail: Optional[str]) -> bool:
+    """Whether a recorded failure is one that passes without anyone acting.
+
+    A rate limit, an overload, a dropped connection or a network fault is
+    transient; an authentication refusal, an exhausted quota or a policy
+    refusal is not.
+
+    Args:
+        status_code: The HTTP status the client received.
+        error_detail: The recorded error message, if any.
+
+    Returns:
+        True when the failure's class is a known transient one.
+    """
+    return (
+        classify_recorded_error(status_code, error_detail) in _RETRYABLE_ERROR_CLASSES
+    )

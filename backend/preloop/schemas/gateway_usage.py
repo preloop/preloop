@@ -299,6 +299,9 @@ class GatewayUsageBySession(BaseModel):
     token_usage: GatewayTokenUsage
     estimated_cost: float = 0.0
     last_request_at: Optional[datetime] = None
+    #: Email of the Claude seat whose own subscription funded this session,
+    #: when it was routed through a connected Claude organization.
+    claude_seat_email: Optional[str] = None
 
 
 class GatewayUsageSearchResultItem(BaseModel):

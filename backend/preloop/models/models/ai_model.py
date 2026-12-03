@@ -58,7 +58,10 @@ class AIModel(Base):
 
     # Ownership and sharing
     account_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("account.id"), nullable=True, index=True
+        UUID(as_uuid=True),
+        ForeignKey("account.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
     )
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Subscription-OAuth opt-in: the user who allowed their own hosted flow

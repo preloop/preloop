@@ -44,6 +44,10 @@ type AgentConfig struct {
 	OnboardingState    string            `json:"onboarding_state,omitempty"`
 	// Aggregate raw-config facts preserve unknown entries the legacy parser drops.
 	inventoryRoutes *inventoryMCPRoutes
+	// scopedMCPServers are the MCP servers Claude Code reads outside its
+	// settings file, for the discovery listing only; see
+	// agents_discovery_claude_mcp.go. They are never onboarding imports.
+	scopedMCPServers []scopedMCPServer
 	// AuthState is the pre-onboarding readiness probe result
 	// (ready / not_logged_in / unknown) — see detectAgentAuthState.
 	AuthState  string `json:"auth_state,omitempty"`
@@ -1221,18 +1225,7 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 				}
 			}
 		}
-		if serverCount > 0 {
-			fmt.Printf("     MCP Servers (%d):\n", serverCount)
-			for name := range agent.MCPServers {
-				if agent.orgPolicy != nil && agent.orgPolicy.excludesLocalMCP(name, agent.MCPServers[name]) {
-					fmt.Printf("       - %s (%s)\n", name, excludedByOrg)
-				} else {
-					fmt.Printf("       - %s\n", name)
-				}
-			}
-		} else {
-			fmt.Println("     No MCP servers configured")
-		}
+		writeDiscoveredMCPServers(os.Stdout, agent)
 		fmt.Println()
 	}
 
@@ -3899,12 +3892,12 @@ func discoverAgentsWithAuth(w io.Writer, printWarnings, checkAuth bool) ([]Agent
 				}
 				continue
 			}
-			discovered = append(discovered, AgentConfig{
+			discovered = append(discovered, withClaudeScopedMCPServers(home, AgentConfig{
 				Name:            spec.Name,
 				ConfigPath:      fullPath,
 				MCPServers:      servers,
 				inventoryRoutes: inventoryReadConfigRoutes(spec.Name, fullPath),
-			})
+			}))
 			discovered[len(discovered)-1] = prepare(discovered[len(discovered)-1])
 			discoveredSpec = true
 			break
@@ -3913,12 +3906,12 @@ func discoverAgentsWithAuth(w io.Writer, printWarnings, checkAuth bool) ([]Agent
 			continue
 		}
 		if fallbackPath, ok := detectInstalledAgent(home, spec); ok {
-			discovered = append(discovered, prepare(AgentConfig{
+			discovered = append(discovered, prepare(withClaudeScopedMCPServers(home, AgentConfig{
 				Name:            spec.Name,
 				ConfigPath:      fallbackPath,
 				MCPServers:      map[string]MCPDef{},
 				inventoryRoutes: inventoryReadConfigRoutes(spec.Name, fallbackPath),
-			}))
+			})))
 		}
 	}
 	return discovered, nil

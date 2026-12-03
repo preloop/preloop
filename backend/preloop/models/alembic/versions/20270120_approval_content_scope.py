@@ -7,7 +7,7 @@ pinned content: their meaning does not change, and the console offers to pin
 them.
 
 Revision ID: 20270120_approval_scope
-Revises: 20270119_subagent_extensions
+Revises: 20270120_account_delete_fks
 Create Date: 2026-12-03
 """
 
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270120_approval_scope"
-down_revision = "20270119_subagent_extensions"
+down_revision = "20270120_account_delete_fks"
 branch_labels = None
 depends_on = None
 

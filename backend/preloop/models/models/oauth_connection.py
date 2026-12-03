@@ -75,6 +75,8 @@ class OAuthConnectionTransaction(Base):
             ["oauth_token.id", "oauth_token.account_id"],
             name="fk_oauth_transaction_grant_tenant",
             use_alter=True,
+            deferrable=True,
+            initially="IMMEDIATE",
         ),
         ForeignKeyConstraint(
             ["tracker_id", "account_id"],

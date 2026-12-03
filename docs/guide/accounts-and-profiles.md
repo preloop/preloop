@@ -152,3 +152,17 @@ read a version (for example against a server that does not return one).
 Moving an action to `require_permit` can remove access. The console enables
 the save only after it has shown the preview, and sends the preview's
 `preview_token` so the server can check that the preview was seen.
+
+Deleting a subaccount removes everything it owns. Any `DELETE` that the
+database refuses because other records still refer to the row answers 409
+instead of 500:
+
+```json
+{
+  "detail": "This cannot be deleted while other records still refer to it (ci_principal). Remove or detach those records first.",
+  "blocked_by": {"table": "ci_principal", "constraint": "ci_principal_project_id_fkey"}
+}
+```
+
+`blocked_by` names the referring table and the constraint; it never carries
+row values. The server logs the same names at warning level.

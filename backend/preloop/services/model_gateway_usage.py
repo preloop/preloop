@@ -817,6 +817,7 @@ class ModelGatewayUsageService:
             token_usage=GatewayTokenUsage.from_row(row),
             estimated_cost=row["estimated_cost"],
             last_request_at=row["last_request_at"],
+            claude_seat_email=row.get("claude_seat_email"),
         )
 
     @staticmethod

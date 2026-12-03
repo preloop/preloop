@@ -70,7 +70,7 @@ class Flow(Base):
     review_instructions = Column(Text, nullable=True)
     ai_model_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("ai_model.id"),
+        ForeignKey("ai_model.id", deferrable=True, initially="IMMEDIATE"),
         nullable=True,
     )
     agent_type = Column(String, nullable=False, default="openhands")
@@ -176,7 +176,7 @@ class Flow(Base):
     is_enabled = Column(Boolean, default=True, nullable=False)
     account_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("account.id"),
+        ForeignKey("account.id", ondelete="CASCADE"),
         nullable=True,
         index=True,
     )

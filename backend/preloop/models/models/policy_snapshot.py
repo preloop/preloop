@@ -34,7 +34,10 @@ class PolicySnapshot(Base):
 
     # Ownership
     account_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("account.id"), nullable=False, index=True
+        UUID(as_uuid=True),
+        ForeignKey("account.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     # Version identification
@@ -50,7 +53,7 @@ class PolicySnapshot(Base):
 
     # Metadata
     created_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("user.id"), nullable=True
+        UUID(as_uuid=True), ForeignKey("user.id", ondelete="SET NULL"), nullable=True
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, index=True

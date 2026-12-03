@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 
 # Use TYPE_CHECKING to avoid circular imports
-from typing import TYPE_CHECKING, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from sqlalchemy import (
     Boolean,
@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     SmallInteger,
     String,
+    event,
     func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
@@ -340,3 +341,24 @@ class Account(Base):
             .filter(Subscription.account_id == self.id, Subscription.status == "active")
             .first()
         )
+
+
+@event.listens_for(Session, "before_flush")
+def _defer_keys_for_account_delete(
+    session: Session, flush_context: Any, instances: Any
+) -> None:
+    """Check deferrable keys at commit when a flush deletes an account.
+
+    Deleting an account cascades to everything it owns. Some of those rows
+    are protected by keys that refuse to lose a row another row still points
+    at (a flow a CI identity runs, a CI identity its executions name). One
+    cascading delete reaches the protected row before the rows pointing at
+    it, so those keys are ``DEFERRABLE INITIALLY IMMEDIATE`` and are deferred
+    here: by commit both sides are gone, and a reference that survives still
+    fails. Deleting one such row on its own is unaffected.
+    """
+    if not any(isinstance(obj, Account) for obj in session.deleted):
+        return
+    connection = session.connection()
+    if connection.dialect.name == "postgresql":
+        connection.exec_driver_sql("SET CONSTRAINTS ALL DEFERRED")

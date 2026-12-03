@@ -1170,6 +1170,99 @@ describe('Compliance view', () => {
     expect(options).to.have.members(['claude_code', 'codex_cli']);
   });
 
+  it('keeps a row button bound to its own item when the rows re-order', async () => {
+    // protects=an Approve press names the row it was pressed on;
+    // fails_when=rows are rendered by index, so a button held across a
+    // refresh or re-sort now belongs to another item (Approve on one skill
+    // opened "Approve <other item>?"); no_claim=server ordering.
+    const extensions = async (state: string) => ({
+      items:
+        state === 'unknown'
+          ? [
+              AGG('review-check', 'unknown', 9),
+              AGG('ref-bad', 'unknown', 1, { extension_kind: 'mcp_server' }),
+            ]
+          : [],
+      next_cursor: null,
+    });
+    const d = deps({
+      extensions,
+      agents: async () =>
+        ({ items: [], counts: {}, versions_visible: true }) as never,
+      confirm: sinon.stub().resolves(false),
+    });
+    const el = await render(d);
+    expect(rows(el)[0]).to.equal('ext:claude_code/skill/review-check');
+    const approve = el.shadowRoot!.querySelector<HTMLElement>(
+      'tr[data-item="ext:claude_code/skill/review-check"] [data-action="approve"]'
+    )!;
+    el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-sort="name"]'
+    )!.click();
+    await el.updateComplete;
+    expect(rows(el)[0]).to.equal('ext:claude_code/mcp_server/ref-bad');
+    approve.click();
+    await waitUntil(() => (d.confirm as sinon.SinonStub).called);
+    expect((d.confirm as sinon.SinonStub).firstCall.args[0]).to.equal(
+      'Approve review-check (Skill)?'
+    );
+    expect(approve.closest('tr')!.getAttribute('data-item')).to.equal(
+      'ext:claude_code/skill/review-check'
+    );
+  });
+
+  it('does not claim recorded-only when delivery did not load', async () => {
+    // protects=the card never asserts an overlay state it does not know;
+    // fails_when=a failed delivery fetch reads as "recorded, not blocked";
+    // no_claim=none.
+    const el = await render(
+      deps({
+        enforcement: async () => ({ runtimeDenial: false, delivery: null }),
+      })
+    );
+    const text = el
+      .shadowRoot!.querySelector('[data-testid="stat-enforcement"]')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('Managed overlay not loaded');
+    expect(text).not.to.contain('recorded, not blocked');
+  });
+
+  it('states runtime denial and overlay delivery separately', async () => {
+    // protects=the summary card agrees with a Block policy that refuses
+    // calls; fails_when=the card says "Off" because the overlay is not
+    // delivered while runtime denial is on; no_claim=hook installation.
+    const card = async (policy: { deny: boolean; deliver: boolean }) => {
+      const el = await render(
+        deps({
+          enforcement: async () => ({
+            runtimeDenial: policy.deny,
+            delivery: {
+              enabled: policy.deliver,
+              devices: [],
+              delivered_current: 2,
+              not_delivered: 1,
+              stale: 0,
+              governed_devices: 3,
+            },
+          }),
+        })
+      );
+      return el
+        .shadowRoot!.querySelector('[data-testid="stat-enforcement"]')!
+        .textContent!.replace(/\s+/g, ' ');
+    };
+    const blockOnly = await card({ deny: true, deliver: false });
+    expect(blockOnly).to.contain('Runtime denial On');
+    expect(blockOnly).to.contain('Preloop hook');
+    expect(blockOnly).to.contain('Managed overlay Off');
+    expect(blockOnly).not.to.contain('recorded, not blocked');
+    const both = await card({ deny: true, deliver: true });
+    expect(both).to.contain('Managed overlay 2 of 3 devices');
+    const none = await card({ deny: false, deliver: false });
+    expect(none).to.contain('Runtime denial Off');
+    expect(none).to.contain('recorded, not blocked');
+  });
+
   it('shows the agent as its own column and sorts by it', async () => {
     // protects=agent is a sortable column, not only a subtitle;
     // fails_when=the column is missing or sorting ignores it; no_claim=none.

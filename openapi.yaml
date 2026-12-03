@@ -41974,6 +41974,21 @@ components:
             format: date-time
           - type: 'null'
           title: Last Error At
+        last_error_status_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Error Status Code
+        last_error_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Error Type
+        last_error_transient:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Last Error Transient
         seat_count:
           type: integer
           title: Seat Count
@@ -52927,6 +52942,11 @@ components:
             format: date-time
           - type: 'null'
           title: Last Request At
+        claude_seat_email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Claude Seat Email
       type: object
       required:
       - token_usage

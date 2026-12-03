@@ -3022,7 +3022,64 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             for row in rows
         ]
         self._resolve_missing_session_agents(db, account_id=account_id, rows=result)
+        self._attach_claude_seats(
+            db,
+            account_id=account_id,
+            start_date=start_date,
+            end_date=end_date,
+            rows=result,
+        )
         return result
+
+    @staticmethod
+    def _attach_claude_seats(
+        db: Session,
+        *,
+        account_id: str,
+        start_date: datetime,
+        end_date: datetime,
+        rows: list[dict[str, Any]],
+    ) -> None:
+        """Name the Claude seat whose own subscription funded each session.
+
+        A seat routed through a connected Claude organization authenticates
+        with the connection's binding key, so its session otherwise reads as
+        API key traffic. The seat's email is on each usage row it made.
+        ``claude_seat_email`` is set on every row, None for other sessions.
+
+        Args:
+            db: Database session.
+            account_id: Account the rows belong to.
+            start_date: Inclusive lower bound of the window.
+            end_date: Exclusive upper bound of the window.
+            rows: Session rows from :meth:`get_gateway_usage_by_session`.
+        """
+        session_ids = {
+            row["runtime_session_id"] for row in rows if row["runtime_session_id"]
+        }
+        seats: dict[str, Optional[str]] = {}
+        if session_ids:
+            seat_rows = (
+                db.query(
+                    ApiUsage.runtime_session_id,
+                    func.max(
+                        ApiUsage.meta_data["gateway_subject_email"].as_string()
+                    ).label("email"),
+                )
+                .filter(
+                    ApiUsage.account_id == account_id,
+                    ApiUsage.action_type == literal_column("'model_gateway'"),
+                    ApiUsage.runtime_session_id.in_(session_ids),
+                    ApiUsage.timestamp >= start_date,
+                    ApiUsage.timestamp < end_date,
+                    ApiUsage.meta_data["auth_method"].as_string() == "claude_seat",
+                )
+                .group_by(ApiUsage.runtime_session_id)
+                .all()
+            )
+            seats = {str(r.runtime_session_id): r.email for r in seat_rows}
+        for row in rows:
+            row["claude_seat_email"] = seats.get(row["runtime_session_id"] or "")
 
     @staticmethod
     def _resolve_missing_session_agents(

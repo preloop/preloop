@@ -5,12 +5,19 @@ package cmd
 // Some skill kits install one checkout and link each skill into the agent's
 // skills directory: either the skill directory itself is a symlink, or it is
 // a real directory whose SKILL.md and helper files are absolute symlinks into
-// the checkout. Discovery follows such a link only while its target stays
-// inside the extension directory it was found in (the skills or commands
-// directory of the agent, or a plugin's own install tree) and on the device the
-// link itself is stored on. A link anywhere else in the home, such as a file
-// under ~/.ssh, is never followed: it contributes its path alone, and the scan
-// reports partial coverage for it.
+// the checkout. Discovery follows a link inside an extension only while its
+// target stays inside the extension directory it was found in (the skills or
+// commands directory of the agent, or a plugin's own install tree) and on the
+// device the link itself is stored on. A link anywhere else in the home, such
+// as a file under ~/.ssh, is never followed: it contributes its path alone, and
+// the scan reports partial coverage for it.
+//
+// An entry that is itself a link (a skill directory or command file linked in
+// from a kit such as ~/kit) may point anywhere in the scanned root, the home or
+// the project, except into a hidden top-level directory; inside the agent's
+// own directory only its skills, commands and agents directories. It is read there, read-only, and listed with its origin. An
+// entry link that leads anywhere else is listed without content (hash status
+// unreadable); only that extension is incomplete.
 
 import (
 	"os"
@@ -22,7 +29,7 @@ const (
 	// extensionLinkHops bounds how many links one path may pass through.
 	extensionLinkHops = 8
 
-	linkFollowed    = "followed"
+	linkFollowed = "followed"
 	// linkOutsideRoot: the target is outside the extension directory the link
 	// was found in. The wire value predates that narrower boundary.
 	linkOutsideRoot = "outside_root"
@@ -174,4 +181,45 @@ func (r *extensionRoot) readLinked(path string) []byte {
 		path = resolved
 	}
 	return r.read(path)
+}
+
+// resolveEntryLink resolves an extension entry that is itself a link: a skill
+// directory or a command file linked in from a kit checkout. Such a target may
+// lie anywhere in the scanned root (the home or the project), except in a
+// hidden top-level directory other than the agent's own, such as ~/.ssh. Links
+// inside the target are then followed only within the target itself. It
+// returns the symlink-free root-relative path, or a refusal reason.
+func (r *extensionRoot) resolveEntryLink(path, base string) (string, string) {
+	if resolved, _, reason := extensionRealPath(r.root, path, base); reason == "" {
+		return resolved, ""
+	}
+	resolved, _, reason := extensionRealPath(r.root, path, ".")
+	if reason != "" {
+		return "", reason
+	}
+	parts := splitRootPath(resolved)
+	first := parts[0]
+	if resolved == "" || first == "." || (strings.HasPrefix(first, ".") && first != splitRootPath(base)[0]) {
+		return "", linkOutsideRoot
+	}
+	// Inside the agent's own directory only its extension directories may be
+	// linked: the rest holds credentials (.credentials.json, auth.json) and
+	// settings.
+	if strings.HasPrefix(first, ".") && (len(parts) < 3 || !extensionLinkSubtrees[parts[1]]) {
+		return "", linkOutsideRoot
+	}
+	return resolved, ""
+}
+
+// extensionLinkSubtrees are the directories of an agent's own hidden
+// directory an entry link may lead into.
+var extensionLinkSubtrees = map[string]bool{"skills": true, "commands": true, "agents": true}
+
+// linkOrigin is where a followed entry link leads, for the local listing:
+// home-relative inside the home, otherwise absolute.
+func (r *extensionRoot) linkOrigin(resolved string) string {
+	if filepath.Clean(r.root.Name()) == filepath.Clean(r.scan.home) {
+		return "~/" + filepath.ToSlash(resolved)
+	}
+	return filepath.Join(r.root.Name(), resolved)
 }
