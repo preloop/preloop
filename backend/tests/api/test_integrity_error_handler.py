@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import fastapi
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 
 from preloop.utils.integrity_errors import integrity_error_diagnostics
@@ -97,32 +99,37 @@ def test_other_integrity_errors_stay_500_but_are_named_in_the_log(
     assert "constraint=ie_child_parent_fkey" in logged
 
 
-class _AsyncpgError(Exception):
-    """asyncpg's exception: names are attributes on the exception itself."""
+def test_diagnostics_read_asyncpg_errors(db_engine: Engine) -> None:
+    """A real violation through SQLAlchemy's asyncpg adapter keeps its names."""
 
-    sqlstate = "23503"
-    constraint_name = "flow_account_id_fkey"
-    table_name = "flow"
+    async def violate() -> IntegrityError:
+        engine = create_async_engine(db_engine.url.set(drivername="postgresql+asyncpg"))
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text("CREATE TEMP TABLE ie_p (id int PRIMARY KEY)"))
+                await conn.execute(
+                    text(
+                        "CREATE TEMP TABLE ie_c (p int CONSTRAINT ie_c_p_fkey "
+                        "REFERENCES ie_p (id))"
+                    )
+                )
+                await conn.execute(text("INSERT INTO ie_p VALUES (1)"))
+                await conn.execute(text("INSERT INTO ie_c VALUES (1)"))
+                try:
+                    await conn.execute(text("DELETE FROM ie_p"))
+                except IntegrityError as exc:
+                    return exc
+                raise AssertionError("the delete should have been refused")
+        finally:
+            await engine.dispose()
 
-
-class _AdaptedAsyncpgError(Exception):
-    """SQLAlchemy's asyncpg adapter: no ``diag``, the driver error on ``orig``."""
-
-    pgcode = "23503"
-    sqlstate = "23503"
-
-    def __init__(self) -> None:
-        super().__init__("foreign key violation")
-        self.orig = _AsyncpgError()
-
-
-def test_diagnostics_read_asyncpg_errors() -> None:
-    exc = IntegrityError("DELETE FROM account", {}, _AdaptedAsyncpgError())
+    exc = asyncio.run(violate())
+    assert not hasattr(exc.orig, "diag")  # not the psycopg shape
     diag = integrity_error_diagnostics(exc)
     assert (diag.sqlstate, diag.constraint, diag.table) == (
         "23503",
-        "flow_account_id_fkey",
-        "flow",
+        "ie_c_p_fkey",
+        "ie_c",
     )
 
 
