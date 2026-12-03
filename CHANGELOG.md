@@ -43,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `enrolled_agents` columns, so a row with one device and one person names
   them instead of showing `1`. Device agents in
   `GET /api/v1/agents/discovery-devices` list their `enrolled` agents.
+
+### Fixed
+
+- Claude Code subscription routing on macOS keeps working when Claude Code
+  renews its login from a session that cannot write the Keychain, such as an
+  SSH session. The renewed login saved to the credentials file is now synced.
+
 ## [1.1.0-rc.9] - 2026-12-03
 
 ### Changed
