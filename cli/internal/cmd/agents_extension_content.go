@@ -584,7 +584,7 @@ func reportedContentPairs(report discoveryReportRequest) []contentPair {
 		for _, ext := range *candidate.Extensions {
 			// MCP servers have inventory hashes but no uploadable content.
 			switch ext.Kind {
-			case "plugin", "skill", "hook", "command":
+			case "plugin", "skill", "hook", "command", "subagent":
 			default:
 				continue
 			}

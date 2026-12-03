@@ -124,6 +124,9 @@ type permissionCheckRequest struct {
 	// hash (too_large or unreadable).
 	ExtensionContentHash   string `json:"extension_content_hash,omitempty"`
 	ExtensionContentStatus string `json:"extension_content_status,omitempty"`
+	// ExtensionContentKind is the kind of the definition that was hashed: a
+	// skill and a command can share a name.
+	ExtensionContentKind string `json:"extension_content_kind,omitempty"`
 }
 
 // permissionCheckResponse is the (blocking) response from permissionCheckPath.

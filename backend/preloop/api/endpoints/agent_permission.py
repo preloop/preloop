@@ -760,6 +760,14 @@ class AgentPermissionCheckRequest(BaseModel):
         ),
     )
 
+    extension_content_kind: Optional[Literal["skill", "command", "subagent"]] = Field(
+        None,
+        description=(
+            "Kind of the definition the hook resolved and hashed. A skill and "
+            "a command can share a name; only this kind's pins are compared."
+        ),
+    )
+
     evaluation_phase: Literal["permission_request", "pre_tool_use"] = Field(
         "permission_request",
         description=(
@@ -982,6 +990,7 @@ def _unapproved_extension_reason(
     tool_input: Dict[str, Any],
     content_hash: Optional[str] = None,
     content_status: Optional[str] = None,
+    content_kind: Optional[str] = None,
 ) -> Optional[str]:
     """Deny an Unapproved or changed extension when the account asks.
 
@@ -996,6 +1005,7 @@ def _unapproved_extension_reason(
         tool_input: Native tool arguments.
         content_hash: Device hash of the invoked definition, when known.
         content_status: Why a definition the device found has no hash.
+        content_kind: Kind of the definition the device hashed.
 
     Returns:
         The denial reason, or None to continue with normal policy.
@@ -1005,7 +1015,9 @@ def _unapproved_extension_reason(
     from preloop.services.agent_device_resolution import agent_kind_for_harness
     from preloop.services.extension_runtime_deny import call_target, denial_reason
 
-    target = call_target(tool_name, tool_input, content_hash, content_status)
+    target = call_target(
+        tool_name, tool_input, content_hash, content_status, content_kind
+    )
     if target is None:
         return None
     with get_session_factory()() as db:
@@ -1212,6 +1224,7 @@ async def _agent_permission_check(
             tool_input,
             payload.extension_content_hash,
             payload.extension_content_status,
+            payload.extension_content_kind,
         )
     )
     if unapproved is not None:

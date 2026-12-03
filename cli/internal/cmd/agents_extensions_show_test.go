@@ -52,3 +52,19 @@ func TestExtensionsShowLocalOnly(t *testing.T) {
 		t.Fatalf("show made %d network calls", spy.calls)
 	}
 }
+
+// protects=the local-review command the console prints for a subagent row
+// runs; fails_when=show or --kind reject the subagent kind.
+func TestExtensionsShowAndFilterSubagents(t *testing.T) {
+	home := extensionHome(t)
+	writeInventoryFixture(t, home, ".claude/agents/reviewer.md", "---\nname: reviewer\ndescription: Reviews diffs\n---\nSYNTHETIC SUBAGENT BODY")
+	writeInventoryFixture(t, home, ".claude/skills/careful/SKILL.md", "---\nname: careful\ndescription: Review changes\n---\nBody")
+	stdout, _, err := runExtensions(t, "show", "subagent", "reviewer", "--agent", "claude-code")
+	if err != nil || !strings.Contains(stdout, "SYNTHETIC SUBAGENT BODY") {
+		t.Fatalf("show subagent: %q %v", stdout, err)
+	}
+	stdout, _, err = runExtensions(t, "--kind", "subagent", "--agent", "claude-code", "--json")
+	if err != nil || !strings.Contains(stdout, `"reviewer"`) || strings.Contains(stdout, `"careful"`) {
+		t.Fatalf("--kind subagent: %q %v", stdout, err)
+	}
+}

@@ -115,6 +115,22 @@ def test_denial_reason_denies_drift_from_an_approved_pin() -> None:
     assert loose and denial_reason(loose, kinds, rows) is None
 
 
+def test_denial_reason_compares_only_the_hashed_kind() -> None:
+    """A skill and a command sharing a name keep separate pins."""
+    kinds = {"claude_code"}
+    rows = [pinned("command", "deploy", PINNED), pinned("skill", "deploy", CHANGED)]
+    for kind, current in (("skill", CHANGED), ("command", PINNED)):
+        target = call_target(
+            "Skill", {"skill": "deploy"}, content_hash=current, content_kind=kind
+        )
+        assert target and denial_reason(target, kinds, rows) is None
+    drifted = call_target(
+        "Skill", {"skill": "deploy"}, content_hash=PINNED, content_kind="skill"
+    )
+    reason = denial_reason(drifted, kinds, rows) if drifted else None
+    assert reason and "changed since it was approved" in reason
+
+
 def test_denial_reason_names_unapproved_subagents_and_plugin_subagents() -> None:
     """Custom subagents and plugin-provided subagents follow their decisions."""
     rows = [decision("subagent", "rogue"), decision("plugin", "bad@market")]

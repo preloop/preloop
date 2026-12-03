@@ -35302,6 +35302,17 @@ components:
           title: Extension Content Status
           description: Why the hook found the invoked definition but could not hash
             it. An Approved definition with pinned content is then denied.
+        extension_content_kind:
+          anyOf:
+          - type: string
+            enum:
+            - skill
+            - command
+            - subagent
+          - type: 'null'
+          title: Extension Content Kind
+          description: Kind of the definition the hook resolved and hashed. A skill
+            and a command can share a name; only this kind's pins are compared.
         evaluation_phase:
           type: string
           enum:

@@ -86,7 +86,19 @@ func resolveClaudeDefinition(home, projectDir string, kinds []string, name strin
 	if root := scan.open(home); root != nil {
 		if plugin {
 			settings := root.document(filepath.Join(".claude", "settings.json"))
-			for _, ext := range root.claudePlugins(root.extensionEnabled(settings), true) {
+			overrides := claudeProjectPluginOverrides(scan, projectDir, home)
+			for _, ext := range root.claudePlugins(root.extensionEnabled(settings), false) {
+				if ext.Scope == "project" {
+					// A project or local install applies only to its own project.
+					if path := scan.projectPaths[ext.ProjectRefHash]; projectDir == "" || !sameDirectory(path, projectDir) {
+						continue
+					}
+				} else if value, ok := overrides[ext.ID]; ok {
+					ext.Enabled = "false"
+					if value {
+						ext.Enabled = "true"
+					}
+				}
 				if ext.Enabled == "false" {
 					continue
 				}
@@ -127,6 +139,26 @@ func resolveClaudeDefinition(home, projectDir string, kinds []string, name strin
 	return claudeDefinition{}, false
 }
 
+// claudeProjectPluginOverrides is the project's enabledPlugins map, with the
+// local settings file applied over the shared one.
+func claudeProjectPluginOverrides(scan *extensionScan, projectDir, home string) map[string]bool {
+	overrides := map[string]bool{}
+	if projectDir == "" || !filepath.IsAbs(projectDir) || sameDirectory(home, projectDir) {
+		return overrides
+	}
+	project := scan.open(projectDir)
+	if project == nil {
+		return overrides
+	}
+	defer project.root.Close()
+	for _, file := range []string{"settings.json", "settings.local.json"} {
+		for id, value := range project.extensionEnabled(project.document(filepath.Join(".claude", file))) {
+			overrides[id] = value
+		}
+	}
+	return overrides
+}
+
 func sameDirectory(a, b string) bool {
 	left, errLeft := os.Stat(a)
 	right, errRight := os.Stat(b)
@@ -160,10 +192,12 @@ func attachClaudeDefinitionHash(req *permissionCheckRequest) {
 	}
 	if def.Hash != "" && def.Status == contentHashOK {
 		req.ExtensionContentHash = def.Hash
+		req.ExtensionContentKind = def.Kind
 		return
 	}
 	if def.Status == contentHashTooLarge || def.Status == contentHashUnreadable {
 		req.ExtensionContentStatus = def.Status
+		req.ExtensionContentKind = def.Kind
 	}
 }
 

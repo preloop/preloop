@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -248,11 +249,11 @@ func TestPreToolUseCarriesDefinitionHash(t *testing.T) {
 		got := (*seen)[len(*seen)-1]
 		switch tc.tool {
 		case "Agent":
-			if got.ExtensionContentHash != tc.want {
+			if got.ExtensionContentHash != tc.want || got.ExtensionContentKind != "subagent" {
 				t.Fatalf("agent hash %q want %q", got.ExtensionContentHash, tc.want)
 			}
 		case "Skill":
-			if !strings.HasPrefix(got.ExtensionContentHash, "sha256:") {
+			if !strings.HasPrefix(got.ExtensionContentHash, "sha256:") || got.ExtensionContentKind != "skill" {
 				t.Fatalf("skill hash missing: %+v", got)
 			}
 		default:
@@ -267,6 +268,9 @@ func TestPreToolUseCarriesDefinitionHash(t *testing.T) {
 // beside no manifest; fails_when=current npm layouts read as an unknown
 // version and the typed-command gate is never installed.
 func TestProbeClaudeCodeVersionNpmLayouts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("npm installs a claude.cmd shim on Windows; these are the symlinked Unix layouts")
+	}
 	for _, binary := range []string{"cli.js", "bin/claude.exe"} {
 		t.Run(binary, func(t *testing.T) {
 			root := t.TempDir()
@@ -289,4 +293,37 @@ func TestProbeClaudeCodeVersionNpmLayouts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// protects=a pinned plugin definition is hashed when the plugin applies to the
+// project through a project install or a project-level enable; fails_when=the
+// resolver reads only user installs and the home enabledPlugins map, so the
+// hook sends no hash and a changed definition runs.
+func TestResolveClaudeDefinitionHonoursProjectPlugins(t *testing.T) {
+	plugin := ".claude/plugins/marketplaces/community/plugins/reviewer"
+	t.Run("project install", func(t *testing.T) {
+		home, project := projectSkillFixture(t)
+		writeInventoryFixture(t, home, plugin+"/agents/checker.md", "---\nname: checker\n---\nCheck.\n")
+		def, ok := resolveClaudeDefinition(home, project, []string{"subagent"}, "reviewer:checker")
+		if !ok || !strings.HasPrefix(def.Hash, "sha256:") {
+			t.Fatalf("project-scope plugin definition not resolved: %+v %v", def, ok)
+		}
+		if _, ok := resolveClaudeDefinition(home, t.TempDir(), []string{"subagent"}, "reviewer:checker"); ok {
+			t.Fatal("a project install resolved in another project")
+		}
+	})
+	t.Run("project enable", func(t *testing.T) {
+		home, project := extensionHome(t), t.TempDir()
+		writeClaudePlugin(t, home, "reviewer", "community", "1.0.0")
+		writeInventoryFixture(t, home, plugin+"/commands/audit.md", "Audit.\n")
+		writeInventoryFixture(t, home, ".claude/settings.json", `{"enabledPlugins":{"reviewer@community":false}}`)
+		if _, ok := resolveClaudeDefinition(home, project, []string{"skill", "command"}, "reviewer:audit"); ok {
+			t.Fatal("a disabled plugin resolved")
+		}
+		writeInventoryFixture(t, project, ".claude/settings.local.json", `{"enabledPlugins":{"reviewer@community":true}}`)
+		def, ok := resolveClaudeDefinition(home, project, []string{"skill", "command"}, "reviewer:audit")
+		if !ok || def.Kind != "command" || !strings.HasPrefix(def.Hash, "sha256:") {
+			t.Fatalf("project-enabled plugin not resolved: %+v %v", def, ok)
+		}
+	})
 }

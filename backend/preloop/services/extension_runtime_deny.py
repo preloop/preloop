@@ -53,6 +53,7 @@ class Target:
     extension_id: str
     content_hash: str | None = None
     content_status: str | None = None
+    content_kind: str | None = None
 
 
 def call_target(
@@ -60,6 +61,7 @@ def call_target(
     tool_input: Mapping[str, Any],
     content_hash: str | None = None,
     content_status: str | None = None,
+    content_kind: str | None = None,
 ) -> Target | None:
     """Return the skill, command, agent or MCP server a native call invokes.
 
@@ -71,6 +73,9 @@ def call_target(
             for inventory, when the hook could resolve it.
         content_status: Why a definition the hook found has no hash
             (``too_large`` or ``unreadable``).
+        content_kind: Kind of the definition the hook resolved and hashed.
+            A skill and a command can share a name, so only that kind's
+            pins are compared.
 
     Returns:
         The identity to check, or None for ordinary tools.
@@ -80,7 +85,10 @@ def call_target(
         if isinstance(name, str) and name.strip():
             # A typed command carries its arguments after the name.
             ident = name.strip().lstrip("/").split(None, 1)[0]
-            return Target(("skill", "command"), ident, content_hash, content_status)
+            kind = content_kind if content_kind in ("skill", "command") else None
+            return Target(
+                ("skill", "command"), ident, content_hash, content_status, kind
+            )
         return None
     if tool_name in AGENT_TOOLS:
         name = tool_input.get("subagent_type")
@@ -122,6 +130,9 @@ def denial_reason(
         )
         label = KIND_LABELS.get(row.extension_kind, row.extension_kind)
         if same and row.approval_state == "approved":
+            if target.content_kind and row.extension_kind != target.content_kind:
+                # The device hashed the other definition of this name.
+                continue
             reason = _drift_reason(target, label, getattr(row, "pinned_hashes", ()))
             if reason:
                 return reason

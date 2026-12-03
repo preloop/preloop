@@ -89,7 +89,7 @@ func init() {
 	agentsExtensionsCmd.PersistentFlags().Bool("json", false, "print JSON instead of text")
 	agentsExtensionsCmd.PersistentFlags().StringArray("project", nil, "include a project root (repeatable; use . for the current directory)")
 	agentsExtensionsCmd.PersistentFlags().Bool("all-users", false, "scan bounded local profiles; requires elevated administrator rights")
-	agentsExtensionsCmd.Flags().StringArray("kind", nil, "extension kind to show: plugin, skill, hook, command, or mcp_server (repeatable)")
+	agentsExtensionsCmd.Flags().StringArray("kind", nil, "extension kind to show: plugin, skill, hook, command, subagent, or mcp_server (repeatable)")
 	agentsExtensionsCheckCmd.Flags().String("policy-file", "", "path to an offline extension policy file")
 	agentsExtensionsCheckCmd.Flags().Bool("online", false, "fetch the account policy; sends no local inventory")
 	agentsExtensionsCheckCmd.Flags().String("fail-on", "unapproved", "failure threshold: unapproved or unknown")
@@ -348,6 +348,9 @@ func extensionAppByID(id string) (extensionApp, bool) {
 	return extensionApp{}, false
 }
 
+// extensionKindNames are the kinds --kind and show accept.
+var extensionKindNames = map[string]bool{"plugin": true, "skill": true, "hook": true, "command": true, "subagent": true, "mcp_server": true}
+
 func selectedExtensionKinds(cmd *cobra.Command) (map[string]bool, error) {
 	values, err := cmd.Flags().GetStringArray("kind")
 	if err != nil {
@@ -356,10 +359,9 @@ func selectedExtensionKinds(cmd *cobra.Command) (map[string]bool, error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
-	allowed := map[string]bool{"plugin": true, "skill": true, "hook": true, "command": true, "mcp_server": true}
 	kinds := map[string]bool{}
 	for _, value := range values {
-		if !allowed[value] {
+		if !extensionKindNames[value] {
 			return nil, fmt.Errorf("unknown extension kind %q", value)
 		}
 		kinds[value] = true
