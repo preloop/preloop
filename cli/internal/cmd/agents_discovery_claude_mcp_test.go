@@ -88,7 +88,8 @@ func TestClaudeDiscoveryKeepsLocalServersPerProject(t *testing.T) {
 		t.Fatalf("JSON mcp_server_count %d, want 2", count)
 	}
 
-	writeInventoryFixture(t, home, ".claude.json", `{"projects":{"/p":"bad"}}`)
+	bad, _ := json.Marshal(map[string]interface{}{"projects": map[string]interface{}{filepath.Join(home, "p"): "bad"}})
+	writeInventoryFixture(t, home, ".claude.json", string(bad))
 	agent = withClaudeScopedMCPServers(home, AgentConfig{Name: "Claude Code", ConfigPath: filepath.Join(home, ".claude", "settings.json")})
 	if routes := inventoryDiscoveryRoutes(agent); routes.Completeness != "partial" {
 		t.Fatalf("a malformed project entry left the routes %q", routes.Completeness)
