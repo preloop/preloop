@@ -390,7 +390,7 @@ variant_ro_everything() {
   run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --no-model-routing=false --approvals=false --agent-control --manual-output /tmp/preloop-setup"
   expect_status 3
   expect ">>  Claude Code   your turn: 3 files to change"
-  expect "Also /home/agent/.claude.json: create it from this prepared file:"
+  expect "Also:  /home/agent/.claude.json"
   expect "Preloop will store the access token from CLAUDE_CODE_OAUTH_TOKEN."
   expect_key_blocks 0
   expect "Resume token (not a secret; keep it, ~/.preloop is not writable)"

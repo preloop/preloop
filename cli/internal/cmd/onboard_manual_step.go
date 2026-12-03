@@ -220,8 +220,9 @@ func renderManualStep(step *manualStep, index, total, width int) string {
 				continue
 			}
 			action, prepared := manualPreparedFileAction(file, step.BundleDir)
-			writeWrapped(&out, "  ", "    ", fmt.Sprintf("Also %s: %s", file.Path, action), width)
-			writePathLine(&out, 4, prepared, width)
+			writeWrapped(&out, "  Also:  ", "         ", file.Path, width)
+			writeWrapped(&out, "  Do:    ", "         ", action, width)
+			writePathLine(&out, 9, prepared, width)
 		}
 	} else {
 		for position, file := range step.Plan.Files {

@@ -250,7 +250,7 @@ func TestManualStepPrintsOtherFilesOnlyWhenNothingWasSaved(t *testing.T) {
 	if got := keyParagraphs(saved, syntheticAgentKey); got != 0 {
 		t.Errorf("with a saved bundle the key is printed in %d blocks:\n%s", got, saved)
 	}
-	if !strings.Contains(strings.Join(strings.Fields(saved), " "), "Also /home/jane/.claude.json: create it from this prepared file: /home/jane/.preloop/manual-setup/claude-code-000000000000/claude.merge.json") {
+	if !strings.Contains(strings.Join(strings.Fields(saved), " "), "Also: /home/jane/.claude.json Do: create it from this prepared file: /home/jane/.preloop/manual-setup/claude-code-000000000000/claude.merge.json") {
 		t.Errorf("the second file's prepared copy is not named:\n%s", saved)
 	}
 	printedOnly := unixPaths(renderManualStep(syntheticManualStep("Claude Code", false), 1, 1, 80))

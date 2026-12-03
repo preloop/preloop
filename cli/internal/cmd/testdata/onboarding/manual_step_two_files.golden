@@ -3,8 +3,9 @@ Manual step for Claude Code
   Host:  probably ./state/claude/settings.json
   Do:    copy this prepared file over it (it keeps the file's other settings):
          /home/jane/.preloop/manual-setup/claude-code-000000000000/settings.json
-  Also /home/jane/.claude.json: create it from this prepared file:
-    /home/jane/.preloop/manual-setup/claude-code-000000000000/claude.merge.json
+  Also:  /home/jane/.claude.json
+  Do:    create it from this prepared file:
+     /home/jane/.preloop/manual-setup/claude-code-000000000000/claude.merge.json
 Waiting for local configuration: Claude Code is NOT onboarded yet.
   Saved (mode 0600, contains the agent key):
     /home/jane/.preloop/manual-setup/claude-code-000000000000
