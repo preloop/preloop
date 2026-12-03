@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Enterprise path, which needs no install.
 - Compliance shows how data gets there on an account where nothing has been
   reported, and keeps row decisions on screen at 1440 pixels.
+
+### Fixed
+
+- Claude Code subscription routing on macOS keeps working when Claude Code
+  renews its login from a session that cannot write the Keychain, such as an
+  SSH session. The renewed login saved to the credentials file is now synced.
+
 ## [1.1.0-rc.9] - 2026-12-03
 
 ### Changed
@@ -43,9 +50,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Claude Code subscription routing on macOS keeps working when Claude Code
-  renews its login from a session that cannot write the Keychain, such as an
-  SSH session. The renewed login saved to the credentials file is now synced.
 - MCP servers keep their delegated-introspection settings: saving a bearer
   token in the console starts from the stored `auth_config` instead of sending
   the token alone (which dropped `introspection`, `on_insufficient_scope` and

@@ -128,3 +128,45 @@ func TestClaudeScenarioKeychainRenewalSavedToFile(t *testing.T) {
 		}
 	}
 }
+
+// The detached watcher keeps polling a locked Keychain and publishes a
+// renewal that Claude saves to the credentials file after the hook returned.
+func TestClaudeScenarioWatcherFollowsFileWhileKeychainLocked(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	expired := time.Now().Add(-time.Minute).UnixMilli()
+	_ = os.Remove(f.credPath)
+	f.stampSynced(expired)
+	f.marker["expires"] = expired
+	f.marker["has_refresh_token"] = false
+	state := f.state()
+	state.ClaudeOAuthCredentialSource = claudeOAuthSourceKeychain
+	state.ClaudeOAuthWatchStartedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	readClaudeKeychainBlobForSync = func() (string, error) {
+		calls++
+		if calls == 1 {
+			return claudeKeychainBlob(claudeSyncLocalAccess, claudeSyncLocalRefresh, expired), nil
+		}
+		return "", errors.New("User interaction is not allowed")
+	}
+	go func() {
+		time.Sleep(2 * time.Second)
+		f.writeLocal("sk-ant-oat01-synthetic-watched", "sk-ant-ort01-synthetic-watched", time.Now().Add(8*time.Hour).UnixMilli())
+	}()
+	if err := runClaudeOAuthRenewalWorker(state.ClaudeOAuthWatchStartedAt); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.puts) != 1 {
+		t.Fatalf("watcher did not publish the file renewal: %v", f.requestLog())
+	}
+	payload, _ := f.puts[0]["credential_payload"].(map[string]any)
+	if payload["access"] != "sk-ant-oat01-synthetic-watched" || payload["refresh"] != nil {
+		t.Fatal("watcher must publish only the renewed access token")
+	}
+	if f.state().ClaudeOAuthCredentialSource != claudeOAuthSourceKeychain {
+		t.Fatal("the enrolled store must stay the Keychain")
+	}
+}

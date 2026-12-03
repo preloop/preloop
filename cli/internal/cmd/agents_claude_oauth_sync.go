@@ -293,7 +293,10 @@ func claudeCredentialFilePath() string {
 // An explicitly enrolled Keychain must not be replaced by an unrelated file.
 func evaluateClaudeOAuthLocalBundle(state *localEnrollmentState, fullRead, allowKeychainPrompt bool) (claudeOAuthLocalBundle, error) {
 	bundle, err := evaluateClaudeOAuthEnrolledStore(state, fullRead, allowKeychainPrompt)
-	if state == nil || state.ClaudeOAuthCredentialSource == claudeOAuthSourceFile {
+	// Only an explicitly enrolled Keychain with a recorded sync gets the
+	// fallback. Legacy enrollments still require explicit source selection.
+	if state == nil || state.ClaudeOAuthCredentialSource != claudeOAuthSourceKeychain ||
+		state.ClaudeOAuthSyncedLocalExpiresMS <= 0 {
 		return bundle, err
 	}
 	// When Claude Code cannot write the Keychain (an SSH session, a locked

@@ -48,9 +48,12 @@ When Claude Code cannot write the Keychain, for example when it was started
 from an SSH session, it saves the renewed login to `~/.claude/.credentials.json`.
 The hooks publish that file's access token if the file was written after the
 last sync and expires later than every other copy. The enrollment keeps the
-Keychain as its store.
+Keychain as its store. This applies to enrollments that recorded the Keychain
+as their store. The CLI cannot prove the file belongs to the same Claude
+account, which is why it requires both conditions.
 
-The hook shows recovery instructions if it cannot read the Keychain. After
+When no newer credentials-file login is available, the hook shows recovery
+instructions if it cannot read the Keychain. After
 30 seconds past the copied login's expiry, a gateway retry also shows those
 instructions. Unlock this Mac's Keychain in the enrolled user's session or run
 `preloop agents reconnect "Claude Code" --setup-token` for an unattended host.

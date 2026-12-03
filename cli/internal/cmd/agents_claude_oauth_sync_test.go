@@ -1030,12 +1030,8 @@ func TestClaudeOAuthHookDoesNotSelectFileWhenLegacyKeychainIsLocked(t *testing.T
 	if err := saveLocalEnrollmentState(state); err != nil {
 		t.Fatal(err)
 	}
-	// A newer file that predates the last sync must not replace the login.
+	// A newer but unrelated file must not replace a legacy enrollment's login.
 	f.writeLocal("sk-ant-oat01-unrelated", "unrelated-refresh", claudeSyncServerExpires)
-	markClaudeFileSynced(t, f, state)
-	if err := saveLocalEnrollmentState(state); err != nil {
-		t.Fatal(err)
-	}
 	before, err := os.ReadFile(f.credPath)
 	if err != nil {
 		t.Fatal(err)
