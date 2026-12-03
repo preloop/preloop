@@ -496,8 +496,28 @@ describe('extension-content-viewer', () => {
       .click();
     await el.updateComplete;
     expect(root.querySelector('.withheld-file')?.textContent).to.contain(
-      'outside the scanned home or project'
+      'outside the extension directory'
     );
+  });
+
+  // protects=withheld content can still be pinned, as an acknowledged
+  // unread approval; fails_when=a content-changed device whose new content
+  // is withheld has no way to pin it.
+  it('offers an acknowledged unread approval for withheld content', async () => {
+    const { el } = await mount({
+      [H2]: content(H2, { withheld: 'excluded', verification: 'none' }),
+    });
+    const approve =
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.approve-content')!;
+    expect(approve.textContent).to.contain('unread');
+    expect(approve.disabled).to.equal(true);
+    const box = el.shadowRoot!.querySelector<HTMLInputElement>(
+      '.acknowledge-partial'
+    )!;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(approve.disabled).to.equal(false);
   });
 
   it('approves fully covered content without an acknowledgement', async () => {

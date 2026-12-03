@@ -71,6 +71,9 @@ type extensionScan struct {
 type extensionRoot struct {
 	root *os.Root
 	scan *extensionScan
+	// linkBound is the directory links may lead into while one extension
+	// directory is read; empty refuses every link. See agents_extension_links.go.
+	linkBound string
 }
 
 func extensionHash(data []byte) string {
@@ -303,6 +306,10 @@ func (s *extensionScan) projectHash(project string) string {
 }
 
 func (r *extensionRoot) localFiles(base, scope, project string, skills bool) {
+	r.withLinkBound(base, func() { r.localFilesIn(base, scope, project, skills) })
+}
+
+func (r *extensionRoot) localFilesIn(base, scope, project string, skills bool) {
 	for _, entry := range r.dirs(base) {
 		path := filepath.Join(base, entry.Name())
 		if entry.Type()&os.ModeSymlink != 0 {
@@ -332,14 +339,18 @@ func (r *extensionRoot) localFiles(base, scope, project string, skills bool) {
 			kind, id = "skill", entry.Name()
 			// The whole skill directory: scripts and references beside SKILL.md
 			// change behaviour as much as SKILL.md itself does.
-			hash, status = treeHash(r.root, path)
-			r.captureTree(kind, id, path, hash)
+			hash, status = treeHash(r.root, path, base)
+			r.captureTree(kind, id, path, base, hash)
 		} else {
 			if !info.Mode().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".md") {
 				continue
 			}
 			hash, status = singleFileHash(r.root, path)
-			r.captureCommand(id, path, hash)
+			link := ""
+			if path != filepath.Join(base, entry.Name()) {
+				link = linkFollowed
+			}
+			r.captureCommand(id, entry.Name(), path, link, hash)
 		}
 		details, local := r.markdownDetails(path, id, skills, "")
 		r.scan.add(inventoryExtension{Details: details, Local: local, Version: local.Version, Kind: kind, ID: id, SourceKind: "local", Scope: scope, ProjectRefHash: project, ContentHash: hash, HashStatus: status})
@@ -571,9 +582,9 @@ func (r *extensionRoot) plugin(id, marketplace string, record map[string]json.Ra
 			if version := extensionString(manifest["version"]); version != "" {
 				ext.Version = version
 			}
-			ext.ContentHash, ext.HashStatus = treeHash(r.root, path)
-			r.captureTree("plugin", id, path, ext.ContentHash)
-			r.pluginDetails(path, manifest, &ext)
+			ext.ContentHash, ext.HashStatus = treeHash(r.root, path, path)
+			r.captureTree("plugin", id, path, path, ext.ContentHash)
+			r.withLinkBound(path, func() { r.pluginDetails(path, manifest, &ext) })
 		}
 	}
 	if ext.HashStatus == "" {

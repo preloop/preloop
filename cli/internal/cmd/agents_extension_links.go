@@ -5,11 +5,12 @@ package cmd
 // Some skill kits install one checkout and link each skill into the agent's
 // skills directory: either the skill directory itself is a symlink, or it is
 // a real directory whose SKILL.md and helper files are absolute symlinks into
-// the checkout. Discovery follows such a link only while it stays inside the
-// root being scanned (the profile home or the project) and on the device the
-// link itself is stored on. A link that leaves the root, crosses a device, dangles or loops is
-// never followed: it contributes its path alone, and the scan reports partial
-// coverage for it.
+// the checkout. Discovery follows such a link only while its target stays
+// inside the extension directory it was found in (the skills or commands
+// directory of the agent, or a plugin's own install tree) and on the device the
+// link itself is stored on. A link anywhere else in the home, such as a file
+// under ~/.ssh, is never followed: it contributes its path alone, and the scan
+// reports partial coverage for it.
 
 import (
 	"os"
@@ -22,6 +23,8 @@ const (
 	extensionLinkHops = 8
 
 	linkFollowed    = "followed"
+	// linkOutsideRoot: the target is outside the extension directory the link
+	// was found in. The wire value predates that narrower boundary.
 	linkOutsideRoot = "outside_root"
 	linkOtherDevice = "other_device"
 	linkDangling    = "dangling"
@@ -33,10 +36,14 @@ const (
 var sameDevice = sameDeviceOS
 
 // extensionRealPath resolves name, a root-relative path that may pass through
-// symlinks, to the symlink-free root-relative path of the entry it names. It
-// returns that path with the entry's Lstat info, or a refusal reason: one of
+// symlinks, to the symlink-free root-relative path of the entry it names. The
+// result must lie strictly inside bound, a root-relative directory. It returns
+// that path with the entry's Lstat info, or a refusal reason: one of
 // linkOutsideRoot, linkOtherDevice, linkDangling or linkLoop.
-func extensionRealPath(root *os.Root, name string) (string, os.FileInfo, string) {
+func extensionRealPath(root *os.Root, name, bound string) (string, os.FileInfo, string) {
+	if bound == "" {
+		return "", nil, linkOutsideRoot
+	}
 	origin, err := root.Lstat(name)
 	if err != nil {
 		return "", nil, linkDangling
@@ -88,8 +95,9 @@ func extensionRealPath(root *os.Root, name string) (string, os.FileInfo, string)
 		}
 		remaining = append(splitRootPath(target), remaining...)
 	}
-	if done == "" {
-		// A link to the root itself would make the whole home one extension.
+	if relative, err := filepath.Rel(bound, done); err != nil || !filepath.IsLocal(relative) {
+		// Outside the extension directory: elsewhere in the home, or the
+		// directory itself.
 		return "", nil, linkOutsideRoot
 	}
 	info, err := root.Lstat(done)
@@ -128,10 +136,11 @@ func rootRelativePath(root *os.Root, target string) (string, bool) {
 }
 
 // resolve returns the symlink-free path for a root-relative path whose
-// components may be links. The path is returned unchanged when nothing on it
-// is a link. A refused link is recorded as extension_symlink.
+// components may be links, inside the current link bound. The path is returned
+// unchanged when nothing on it is a link. A refused link is recorded as
+// extension_symlink.
 func (r *extensionRoot) resolve(path string) (string, bool) {
-	resolved, _, reason := extensionRealPath(r.root, path)
+	resolved, _, reason := extensionRealPath(r.root, path, r.linkBound)
 	if reason != "" {
 		if reason == linkDangling {
 			if _, err := r.root.Lstat(path); os.IsNotExist(err) {
@@ -143,6 +152,14 @@ func (r *extensionRoot) resolve(path string) (string, bool) {
 		return "", false
 	}
 	return resolved, true
+}
+
+// withLinkBound runs fn with links followed only into bound.
+func (r *extensionRoot) withLinkBound(bound string, fn func()) {
+	previous := r.linkBound
+	r.linkBound = bound
+	defer func() { r.linkBound = previous }()
+	fn()
 }
 
 // readLinked reads a definition file that may itself be a link, as a relinked

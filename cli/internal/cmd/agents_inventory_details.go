@@ -448,7 +448,7 @@ func (r *extensionRoot) pluginDetails(path string, manifest map[string]json.RawM
 			details.BundleNames.Skills = append(details.BundleNames.Skills, id)
 			d, local := r.markdownDetails(skillPath, id, true, ext.ID)
 			addTools(d.AllowedTools, d.ToolsDeclared)
-			hash, status := treeHash(r.root, skillPath)
+			hash, status := treeHash(r.root, skillPath, path)
 			r.captureBundledSkill(ext.ID, path, strings.Split(ext.ID, "@")[0]+":"+id, skillPath, hash)
 			ext.Bundled = append(ext.Bundled, inventoryExtension{Version: local.Version, Kind: "skill", ID: strings.Split(ext.ID, "@")[0] + ":" + id, Details: d, Local: local, ContentHash: hash, HashStatus: status})
 		}

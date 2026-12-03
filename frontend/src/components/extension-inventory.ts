@@ -113,7 +113,7 @@ export const EXTENSION_REASONS: Record<string, ReasonText> = {
     command: 'preloop agents discover --report --project .',
   },
   extension_symlink: {
-    text: 'An extension path is a symbolic link that leaves the scanned home or project, crosses to another disk, dangles or loops. Such links are not followed, so its contents were not listed.',
+    text: 'An extension path is a symbolic link that leaves its extension directory, crosses to another disk, dangles or loops. Such links are not followed, so its contents were not listed.',
     step: 'Replace the link with the real folder if it should be inventoried.',
   },
   extension_unsafe_path: {
@@ -997,8 +997,12 @@ export class ExtensionInventory extends LitElement {
                         size="small"
                         class="pin"
                         ?disabled=${!!this.busy}
-                        @click=${() => this.act(row, () => this.pinAdder(row, bucket.content_hash as string))}
-                        >Pin this content</sl-button
+                        @click=${() => {
+                          // Pinning goes through the reader and its coverage
+                          // check, as the device row's exact approval does.
+                          this.reading = bucket.content_hash as string;
+                        }}
+                        >Review and pin</sl-button
                       >`
                     : nothing
               }

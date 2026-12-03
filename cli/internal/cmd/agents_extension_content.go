@@ -324,16 +324,32 @@ func (r *extensionRoot) captureBundledSkill(pluginID, pluginBase, id, base, hash
 		return
 	}
 	_, markerErr := r.root.Lstat(filepath.Join(pluginBase, contentMarkerFile))
-	r.captureTreeWith(markerErr == nil || capture.excluded("plugin", pluginID), "skill", id, base, hash)
+	r.captureTreeWith(markerErr == nil || capture.excluded("plugin", pluginID), "skill", id, base, pluginBase, hash)
 }
 
 // captureTree gathers a skill or plugin directory: every hashed entry is
 // listed, and text is attached to the entries an approver reads.
-func (r *extensionRoot) captureTree(kind, id, base, hash string) {
-	r.captureTreeWith(false, kind, id, base, hash)
+func (r *extensionRoot) captureTree(kind, id, base, bound, hash string) {
+	r.captureTreeWith(false, kind, id, base, bound, hash)
 }
 
-func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash string) {
+// linkedExcluded reports whether a file read through a link lies in another
+// extension of the same directory that is excluded from content collection,
+// by its marker file or by a pattern. Its bytes stay in the hash; its text
+// is not uploaded.
+func (r *extensionRoot) linkedExcluded(kind, bound, target string) bool {
+	relative, err := filepath.Rel(bound, target)
+	if err != nil || !filepath.IsLocal(relative) {
+		return true
+	}
+	owner := strings.Split(relative, string(filepath.Separator))[0]
+	if _, err := r.root.Lstat(filepath.Join(bound, owner, contentMarkerFile)); err == nil {
+		return true
+	}
+	return r.scan.capture.excluded(kind, owner)
+}
+
+func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, bound, hash string) {
 	capture := r.scan.capture
 	if capture == nil {
 		return
@@ -343,7 +359,7 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash stri
 	if !ok {
 		return
 	}
-	again, status, records := treeHashRecords(r.root, base, true)
+	again, status, records := treeHashRecords(r.root, base, bound, true)
 	if status != contentHashOK || again != hash {
 		// The directory changed since it was hashed; the next report retries.
 		return
@@ -382,6 +398,8 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash stri
 			switch {
 			case kind == "plugin" && !pluginTextSelected(record.Path):
 				entry.Status = contentNotSelected
+			case record.Link == linkFollowed && kind != "plugin" && r.linkedExcluded(kind, bound, record.Target):
+				entry.Status = contentNotSelected
 			case record.Size > contentFileLimit:
 				entry.Status = contentTooLarge
 			case stored >= contentExtensionFiles:
@@ -411,8 +429,10 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash stri
 	}
 }
 
-// captureCommand gathers one command file.
-func (r *extensionRoot) captureCommand(id, name, hash string) {
+// captureCommand gathers one command file. shown is the file name in the
+// commands directory; name is where it was read, which differs when the
+// command is a followed link (link is then linkFollowed).
+func (r *extensionRoot) captureCommand(id, shown, name, link, hash string) {
 	capture := r.scan.capture
 	pair, ok := capture.claim("command", id, hash, false)
 	if !ok {
@@ -423,8 +443,8 @@ func (r *extensionRoot) captureCommand(id, name, hash string) {
 		return
 	}
 	size := info.Size()
-	record := extensionTreeRecord{Path: filepath.Base(name), Digest: strings.TrimPrefix(hash, "sha256:"), Size: size}
-	entry := contentFile{Path: record.Path, SHA256: record.Digest, Size: &size}
+	record := extensionTreeRecord{Path: shown, Digest: strings.TrimPrefix(hash, "sha256:"), Size: size}
+	entry := contentFile{Path: record.Path, SHA256: record.Digest, Size: &size, Link: link}
 	item := &contentItem{Kind: "command", ContentHash: hash}
 	if size > contentFileLimit {
 		entry.Status = contentTooLarge

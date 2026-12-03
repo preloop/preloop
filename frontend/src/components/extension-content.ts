@@ -42,7 +42,7 @@ export const UNFOLLOWED_LINK_TEXT: Record<
   string
 > = {
   outside_root:
-    'Symlink to a place outside the scanned home or project. Not followed, so its target was not read and is not part of the hash.',
+    'Symlink to a place outside the extension directory (the skills or commands directory, or the plugin). Not followed, so its target was not read and is not part of the hash.',
   other_device:
     'Symlink to another disk. Not followed, so its target was not read and is not part of the hash.',
   dangling: 'Symlink whose target does not exist. Nothing was read.',
@@ -460,7 +460,9 @@ export class ExtensionContentViewer extends LitElement {
         }
         ${
           file.status !== 'symlink' && file.link === 'followed'
-            ? 'It was read through a link inside the scanned home or project, and its bytes are part of the hash.'
+            ? file.status === 'not_selected'
+              ? 'It is read through a link into an extension that is excluded from content collection on the device, so only its digest was sent. Its bytes are part of the hash.'
+              : 'It was read through a link inside the extension directory, and its bytes are part of the hash.'
             : nothing
         }
       </p>`;
@@ -481,7 +483,7 @@ export class ExtensionContentViewer extends LitElement {
           file.link === 'followed'
             ? html`<span
                 class="meta link-followed"
-                title="A symlink on the device. Its target, inside the scanned home or project, was read and is part of the hash."
+                title="A symlink on the device. Its target, inside the extension directory, was read and is part of the hash."
                 >Read through a link</span
               >`
             : nothing
@@ -817,7 +819,7 @@ export class ExtensionContentViewer extends LitElement {
         ${
           coverage.linked
             ? html`${plural(coverage.linked, 'file was', 'files were')} read
-              through a link inside the scanned home or project and
+              through a link inside the extension directory and
               ${coverage.linked === 1 ? 'is' : 'are'} part of the hash.`
             : nothing
         }
@@ -969,8 +971,10 @@ export class ExtensionContentViewer extends LitElement {
       ${!pinned && !content.withheld ? this.coverageNote(content) : nothing}
       <div class="actions">
         ${
-          this.canManage && !pinned && !content.withheld
-            ? this.approveButton(contentCoverage(content).partial)
+          this.canManage && !pinned
+            ? content.withheld
+              ? this.approveButton(true, 'Approve this exact content unread')
+              : this.approveButton(contentCoverage(content).partial)
             : nothing
         }
         ${others.map(

@@ -9,6 +9,8 @@ import (
 	"testing"
 )
 
+var skillsDir = filepath.Join(".claude", "skills")
+
 const linkedSkillBody = "---\nname: review-plan\ndescription: Review a plan before building it.\nallowed-tools:\n  - Bash\n  - Read\n---\n# Review\n"
 
 // relinkedHome lays out a home the way a skill kit's relinker does: one
@@ -72,7 +74,7 @@ func TestRelinkedSkillReportsFrontMatter(t *testing.T) {
 // not change the hash.
 func TestRelinkedSkillHashCoversTargets(t *testing.T) {
 	home, checkout := relinkedHome(t)
-	first, status := treeHash(openTestRoot(t, home), filepath.Join(".claude", "skills", "review-plan"))
+	first, status := treeHash(openTestRoot(t, home), filepath.Join(".claude", "skills", "review-plan"), skillsDir)
 	if status != contentHashOK {
 		t.Fatalf("status %s", status)
 	}
@@ -80,13 +82,13 @@ func TestRelinkedSkillHashCoversTargets(t *testing.T) {
 	writeInventoryFixture(t, copied, "s/SKILL.md", linkedSkillBody)
 	writeInventoryFixture(t, copied, "s/notes.md", "# Notes\n")
 	writeInventoryFixture(t, copied, "s/bin/run", "#!/bin/sh\necho run\n")
-	if inPlace, _ := treeHash(openTestRoot(t, copied), "s"); inPlace != first {
+	if inPlace, _ := treeHash(openTestRoot(t, copied), "s", "."); inPlace != first {
 		t.Fatalf("linked tree %s differs from the same files in place %s", first, inPlace)
 	}
 	if err := os.WriteFile(filepath.Join(checkout, "notes.md"), []byte("# Changed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if second, _ := treeHash(openTestRoot(t, home), filepath.Join(".claude", "skills", "review-plan")); second == first {
+	if second, _ := treeHash(openTestRoot(t, home), filepath.Join(".claude", "skills", "review-plan"), skillsDir); second == first {
 		t.Fatal("a change behind a link left the hash unchanged")
 	}
 }
@@ -141,7 +143,7 @@ func TestExtensionLinksRefused(t *testing.T) {
 			if err := os.Symlink(tc.target, filepath.Join(skill, "SKILL.md")); err != nil {
 				t.Fatal(err)
 			}
-			_, _, reason := extensionRealPath(openTestRoot(t, home), filepath.Join(".claude", "skills", "s", "SKILL.md"))
+			_, _, reason := extensionRealPath(openTestRoot(t, home), filepath.Join(".claude", "skills", "s", "SKILL.md"), skillsDir)
 			if reason != tc.reason {
 				t.Fatalf("reason %q, want %q", reason, tc.reason)
 			}
@@ -222,19 +224,82 @@ func TestExtensionLinkDeviceIsTheLinks(t *testing.T) {
 		compared = append(compared, a.Name()+">"+b.Name())
 		return true
 	}
-	if _, _, reason := extensionRealPath(openTestRoot(t, home), link); reason != "" {
+	if _, _, reason := extensionRealPath(openTestRoot(t, home), link, skillsDir); reason != "" {
 		t.Fatalf("reason %q", reason)
 	}
 	if !slices.Equal(compared, []string{"SKILL.md>SKILL.md"}) {
 		t.Fatalf("compared %v, want the link against its target", compared)
 	}
 	sameDevice = func(os.FileInfo, os.FileInfo) bool { return false }
-	if _, _, reason := extensionRealPath(openTestRoot(t, home), link); reason != linkOtherDevice {
+	if _, _, reason := extensionRealPath(openTestRoot(t, home), link, skillsDir); reason != linkOtherDevice {
 		t.Fatalf("reason %q, want %q", reason, linkOtherDevice)
 	}
 	// A path with no link on it is never refused for its device.
 	plain := filepath.Join(".claude", "skills", "kit", "review-plan", "SKILL.md")
-	if _, _, reason := extensionRealPath(openTestRoot(t, home), plain); reason != "" {
+	if _, _, reason := extensionRealPath(openTestRoot(t, home), plain, skillsDir); reason != "" {
 		t.Fatalf("plain path refused: %q", reason)
+	}
+}
+
+// protects=a skill cannot pull unrelated home files into its hash or upload
+// through a link: only targets inside the skills directory are followed;
+// fails_when=a link to a credentials file elsewhere in the home is read.
+func TestExtensionLinkIntoHomeIsRefused(t *testing.T) {
+	home, _ := relinkedHome(t)
+	writeInventoryFixture(t, home, ".ssh/id_note", "home-secret-marker\n")
+	link := filepath.Join(home, ".claude", "skills", "review-plan", "notes-link.md")
+	if err := os.Symlink(filepath.Join(home, ".ssh", "id_note"), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, reason := extensionRealPath(openTestRoot(t, home), filepath.Join(skillsDir, "review-plan", "notes-link.md"), skillsDir); reason != linkOutsideRoot {
+		t.Fatalf("reason %q, want %q", reason, linkOutsideRoot)
+	}
+	exts, _ := collectInventoryExtensions(home, "claude-code", "salt", true)
+	skill := findExtension(t, exts, "skill", "review-plan")
+	capture := newContentCapture(home, []contentPair{{Kind: "skill", ContentHash: skill.ContentHash}}, nil)
+	collectExtensionsWith(capture, home, "claude-code", "salt", true, false)
+	files := fileByPath(capture.items[contentPair{Kind: "skill", ContentHash: skill.ContentHash}])
+	if entry := files["notes-link.md"]; entry.Status != contentSymlink || entry.Link != linkOutsideRoot || entry.Text != nil {
+		t.Fatalf("home file behind a link: %+v", entry)
+	}
+}
+
+// protects=a link into another extension that is excluded from content
+// collection keeps that extension's text on the device; fails_when=the
+// excluded text is uploaded through the link.
+func TestLinkIntoExcludedExtensionKeepsItsText(t *testing.T) {
+	home, _ := relinkedHome(t)
+	writeInventoryFixture(t, home, ".claude/skills/kit/"+contentMarkerFile, "")
+	exts, _ := collectInventoryExtensions(home, "claude-code", "salt", true)
+	skill := findExtension(t, exts, "skill", "review-plan")
+	capture := newContentCapture(home, []contentPair{{Kind: "skill", ContentHash: skill.ContentHash}}, nil)
+	collectExtensionsWith(capture, home, "claude-code", "salt", true, false)
+	files := fileByPath(capture.items[contentPair{Kind: "skill", ContentHash: skill.ContentHash}])
+	if entry := files["SKILL.md"]; entry.Status != contentNotSelected || entry.Text != nil || entry.Link != linkFollowed || entry.SHA256 == "" {
+		t.Fatalf("excluded extension's file: %+v", entry)
+	}
+}
+
+// protects=a linked command is uploaded under its own name and marked as
+// read through a link; fails_when=the target's name or no marker is sent.
+func TestLinkedCommandContentIsMarked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	home := t.TempDir()
+	writeInventoryFixture(t, home, ".claude/commands/kit/release-source.md", "---\ndescription: Cut a release.\n---\nRelease.\n")
+	if err := os.Symlink(filepath.Join(home, ".claude", "commands", "kit", "release-source.md"), filepath.Join(home, ".claude", "commands", "release.md")); err != nil {
+		t.Fatal(err)
+	}
+	exts, _ := collectInventoryExtensions(home, "claude-code", "salt", true)
+	command := findExtension(t, exts, "command", "release")
+	if command.Details == nil || command.Details.Description != "Cut a release." {
+		t.Fatalf("linked command details: %+v", command.Details)
+	}
+	capture := newContentCapture(home, []contentPair{{Kind: "command", ContentHash: command.ContentHash}}, nil)
+	collectExtensionsWith(capture, home, "claude-code", "salt", true, false)
+	item := capture.items[contentPair{Kind: "command", ContentHash: command.ContentHash}]
+	if item == nil || item.Files[0].Path != "release.md" || item.Files[0].Link != linkFollowed || item.Files[0].Text == nil {
+		t.Fatalf("linked command content: %+v", item)
 	}
 }

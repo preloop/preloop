@@ -36,8 +36,10 @@ var (
 )
 
 type extensionTreeWalk struct {
-	root    *os.Root
-	base    string
+	root *os.Root
+	base string
+	// bound is the directory a followed link must stay inside.
+	bound   string
 	entries [][]byte
 	total   int64
 	scanned int
@@ -121,7 +123,7 @@ func (w *extensionTreeWalk) walk(rel, dir string, depth int, linked bool) error 
 		}
 		entryLinked := linked
 		if info.Mode()&os.ModeSymlink != 0 {
-			target, targetInfo, reason := extensionRealPath(w.root, full)
+			target, targetInfo, reason := extensionRealPath(w.root, full, w.bound)
 			if reason != "" {
 				// Not followed: the link's path is the whole contribution.
 				if len(w.entries) == extensionHashFileLimit {
@@ -174,19 +176,21 @@ func (w *extensionTreeWalk) walk(rel, dir string, depth int, linked bool) error 
 // treeHash returns the canonical tree digest of base inside root, or an empty
 // hash with status "too_large" or "unreadable". Entries are sorted by their
 // slash-separated relative path as raw bytes, so listing order never matters.
-func treeHash(root *os.Root, base string) (string, string) {
-	hash, status, _ := treeHashRecords(root, base, false)
+// Links are followed only into bound: the extension directory base was found
+// in, or base itself for a plugin.
+func treeHash(root *os.Root, base, bound string) (string, string) {
+	hash, status, _ := treeHashRecords(root, base, bound, false)
 	return hash, status
 }
 
 // treeHashRecords is treeHash that can also return the hashed entries, sorted
 // by path, so the content collector lists exactly the files behind the hash.
-func treeHashRecords(root *os.Root, base string, keep bool) (string, string, []extensionTreeRecord) {
+func treeHashRecords(root *os.Root, base, bound string, keep bool) (string, string, []extensionTreeRecord) {
 	info, err := root.Lstat(base)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return "", contentHashUnreadable, nil
 	}
-	w := &extensionTreeWalk{root: root, base: base, keep: keep}
+	w := &extensionTreeWalk{root: root, base: base, bound: bound, keep: keep}
 	if err := w.walk("", base, 0, false); err != nil {
 		if errors.Is(err, errExtensionTooLarge) {
 			return "", contentHashTooLarge, nil
