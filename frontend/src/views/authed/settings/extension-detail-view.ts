@@ -689,6 +689,17 @@ export class ExtensionDetailView extends LitElement {
     </sl-card>`;
   }
 
+  private renderDiffLines(lines: ContentFileChange['lines']): TemplateResult {
+    const rows = diffHunks(lines).map((line) => {
+      const prefix = { added: '+ ', removed: '- ', gap: '', context: '  ' }[
+        line.type
+      ];
+      const text = prefix + line.text;
+      return html`<div class=${line.type}>${text}</div>`;
+    });
+    return html`<pre class="diff-lines">${rows}</pre>`;
+  }
+
   private renderDiff(): TemplateResult | typeof nothing {
     const diff = this.diff;
     if (!diff) return nothing;
@@ -711,13 +722,7 @@ export class ExtensionDetailView extends LitElement {
             >
             ${
               file.lines.length
-                ? html`<pre class="diff-lines">
-${diffHunks(file.lines).map(
-  (line) =>
-    html`<div class=${line.type}>
-      ${line.type === 'added' ? '+ ' : line.type === 'removed' ? '- ' : line.type === 'gap' ? '' : '  '}${line.text}
-    </div>`
-)}</pre>`
+                ? this.renderDiffLines(file.lines)
                 : html`<p class="meta">No readable text on one side.</p>`
             }
           </div>`
