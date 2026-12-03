@@ -63,7 +63,7 @@ def test_blocked_delete_is_409_naming_what_refers_to_it(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     client = _client(app, violation)
-    with caplog.at_level(logging.ERROR, logger="preloop.api.app"):
+    with caplog.at_level(logging.WARNING, logger="preloop.api.app"):
         response = client.delete("/api/v1/test-integrity-error")
 
     assert response.status_code == 409
@@ -95,3 +95,51 @@ def test_other_integrity_errors_stay_500_but_are_named_in_the_log(
     assert response.json() == {"detail": "Internal server error"}
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "constraint=ie_child_parent_fkey" in logged
+
+
+class _AsyncpgError(Exception):
+    """asyncpg's exception: names are attributes on the exception itself."""
+
+    sqlstate = "23503"
+    constraint_name = "flow_account_id_fkey"
+    table_name = "flow"
+
+
+class _AdaptedAsyncpgError(Exception):
+    """SQLAlchemy's asyncpg adapter: no ``diag``, the driver error on ``orig``."""
+
+    pgcode = "23503"
+    sqlstate = "23503"
+
+    def __init__(self) -> None:
+        super().__init__("foreign key violation")
+        self.orig = _AsyncpgError()
+
+
+def test_diagnostics_read_asyncpg_errors() -> None:
+    exc = IntegrityError("DELETE FROM account", {}, _AdaptedAsyncpgError())
+    diag = integrity_error_diagnostics(exc)
+    assert (diag.sqlstate, diag.constraint, diag.table) == (
+        "23503",
+        "flow_account_id_fkey",
+        "flow",
+    )
+
+
+def test_blocked_delete_logs_a_warning_not_an_error(
+    app: fastapi.FastAPI,
+    violation: IntegrityError,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = _client(app, violation)
+    with caplog.at_level(logging.WARNING, logger="preloop.api.app"):
+        client.delete("/api/v1/test-integrity-error")
+        client.post("/api/v1/test-integrity-error")
+    lines = [
+        (r.levelno, r.getMessage())
+        for r in caplog.records
+        if "IntegrityError" in r.getMessage()
+    ]
+    assert [level for level, _ in lines] == [logging.WARNING, logging.ERROR]
+    assert lines[0][1].startswith("Blocked delete") and "status=409" in lines[0][1]
+    assert lines[1][1].startswith("Unhandled") and "status=500" in lines[1][1]

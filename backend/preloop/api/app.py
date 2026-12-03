@@ -1841,10 +1841,19 @@ def create_app() -> FastAPI:
         """
         diag = integrity_error_diagnostics(exc)
         method = request.scope.get("method", "WEBSOCKET")
-        logger.error(
-            "Unhandled IntegrityError in %s %s: sqlstate=%s constraint=%s table=%s",
+        blocked_delete = (
+            not isinstance(request, WebSocket)
+            and method == "DELETE"
+            and diag.sqlstate == FOREIGN_KEY_VIOLATION
+        )
+        # A blocked delete is an expected client outcome, not a server fault.
+        logger.log(
+            logging.WARNING if blocked_delete else logging.ERROR,
+            "%s IntegrityError in %s %s: status=%s sqlstate=%s constraint=%s table=%s",
+            "Blocked delete" if blocked_delete else "Unhandled",
             method,
             request.url.path,
+            409 if blocked_delete else 500,
             diag.sqlstate,
             diag.constraint,
             diag.table,
@@ -1853,7 +1862,7 @@ def create_app() -> FastAPI:
             if request.application_state != WebSocketState.DISCONNECTED:
                 await request.close(code=1011, reason="Internal server error")
             return None
-        if method == "DELETE" and diag.sqlstate == FOREIGN_KEY_VIOLATION:
+        if blocked_delete:
             return JSONResponse(
                 status_code=409,
                 content={

@@ -38,10 +38,14 @@ def integrity_error_diagnostics(exc: IntegrityError) -> IntegrityDiagnostics:
         not expose it.
     """
     orig = getattr(exc, "orig", None)
+    # psycopg reports names on ``orig.diag``; asyncpg on its own exception,
+    # which SQLAlchemy's asyncpg adapter keeps as ``orig.orig``.
     diag = getattr(orig, "diag", None)
+    raw = getattr(orig, "orig", orig)
     sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
     return IntegrityDiagnostics(
-        sqlstate=sqlstate,
-        constraint=getattr(diag, "constraint_name", None),
-        table=getattr(diag, "table_name", None),
+        sqlstate=sqlstate or getattr(raw, "sqlstate", None),
+        constraint=getattr(diag, "constraint_name", None)
+        or getattr(raw, "constraint_name", None),
+        table=getattr(diag, "table_name", None) or getattr(raw, "table_name", None),
     )

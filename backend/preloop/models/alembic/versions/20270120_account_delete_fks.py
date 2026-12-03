@@ -137,7 +137,13 @@ def _replace(key: _Key, ondelete: Optional[str], deferrable: bool) -> None:
 
 
 def upgrade() -> None:
-    """Make every key an account delete crosses cascade, null or defer."""
+    """Make every key an account delete crosses cascade, null or defer.
+
+    Each key is dropped and re-added, which takes ACCESS EXCLUSIVE on its
+    table and re-validates it with one scan. A busy table fails the upgrade
+    after the lock timeout instead of queueing writes behind it; rerun it.
+    """
+    op.execute("SET LOCAL lock_timeout = '5s'")
     for key in _KEYS:
         _replace(key, key.new, key.deferrable)
     op.execute(_TRIGGER_FUNCTION % _CREATOR_GONE)
@@ -145,6 +151,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Restore the previous actions and the stricter trigger."""
+    op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute(_TRIGGER_FUNCTION % "")
     for key in _KEYS:
         _replace(key, key.old, False)
