@@ -84,6 +84,7 @@ import {
   getExtensionStateCounts,
   itemReasonLabel,
   itemsCsv,
+  type ItemNames,
   mergeDecisions,
   sortItems,
   type ComplianceItem,
@@ -1000,9 +1001,31 @@ export class ComplianceView extends LitElement {
         ? `${items.length} rows; more rows exist that were not read`
         : undefined;
     downloadBlob(
-      new Blob([itemsCsv(items, this.asOf, partial)], { type: 'text/csv' }),
+      new Blob(
+        [itemsCsv(items, this.asOf, partial, (item) => this.csvNames(item))],
+        { type: 'text/csv' }
+      ),
       `compliance-${TAB_IDS[this.tab]}-${this.stamp()}.csv`
     );
+  }
+
+  /** Device, person and enrolled-agent names for one CSV row. */
+  private csvNames(item: ComplianceItem): ItemNames {
+    const devices = this.namedDevices(item);
+    const agents = new Map<string, string>();
+    for (const device of devices) {
+      for (const agent of device.agents) {
+        if (agent.agent_kind !== item.agentKind) continue;
+        for (const e of agent.enrolled ?? []) {
+          agents.set(e.id, e.role ? `${e.name} (${e.role})` : e.name);
+        }
+      }
+    }
+    return {
+      devices: devices.map((d) => d.name ?? d.fingerprint.slice(0, 12)),
+      people: this.namedPeople(item).map((p) => p.name),
+      agents: [...agents.values()],
+    };
   }
 
   /** An export after a failed load would be incomplete without saying so. */

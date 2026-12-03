@@ -28,12 +28,23 @@ class DevicePerson(BaseModel):
     )
 
 
+class EnrolledAgent(BaseModel):
+    """A managed agent onboarded on a device."""
+
+    id: UUID
+    name: str
+    role: str | None = Field(
+        default=None, description="The agent's ``role`` tag, when set."
+    )
+
+
 class DeviceAgent(BaseModel):
     """An agent type seen on a device."""
 
     agent_kind: str
     version: str | None = None
     onboarded: bool
+    enrolled: list[EnrolledAgent] = Field(default_factory=list)
 
 
 class DiscoveryDevice(BaseModel):

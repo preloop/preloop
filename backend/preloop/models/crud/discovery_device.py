@@ -121,7 +121,9 @@ class CRUDDiscoveryDevice:
             Dicts with ``fingerprint``, ``label``, ``name`` (None when the
             server holds no name), ``name_source``, ``os``, ``people``
             (list of :func:`person_view`), ``agents`` (``agent_kind``,
-            ``version``, ``onboarded``), ``extension_count``,
+            ``version``, ``onboarded``, ``enrolled``: the managed agents
+            onboarded there with ``id``, ``name`` and ``role`` taken from the
+            agent's ``role`` tag), ``extension_count``,
             ``first_seen_at``, ``last_seen_at`` and ``runner_ids``; most
             recently seen first.
         """
@@ -144,8 +146,14 @@ class CRUDDiscoveryDevice:
 
         candidate, agent = models.DiscoveredAgentCandidate, models.ManagedAgent
         hostnames: dict[str, str] = {}
-        for row, owner_id, enrolled_host in db.execute(
-            select(candidate, agent.owner_user_id, agent.enrollment_hostname)
+        for row, owner_id, enrolled_host, enrolled_name, enrolled_tags in db.execute(
+            select(
+                candidate,
+                agent.owner_user_id,
+                agent.enrollment_hostname,
+                agent.display_name,
+                agent.tags,
+            )
             .outerjoin(agent, agent.id == candidate.managed_agent_id)
             .where(
                 candidate.account_id == account_id,
@@ -166,9 +174,22 @@ class CRUDDiscoveryDevice:
                     "version": row.agent_version,
                     "onboarded": row.status == "onboarded"
                     or bool(held and held["onboarded"]),
+                    "enrolled": held["enrolled"] if held else [],
                 }
             elif row.status == "onboarded":
                 held["onboarded"] = True
+            enrolled = item["agents"][row.agent_kind]["enrolled"]
+            if enrolled_name is not None and all(
+                e["id"] != row.managed_agent_id for e in enrolled
+            ):
+                role = (enrolled_tags or {}).get("role")
+                enrolled.append(
+                    {
+                        "id": row.managed_agent_id,
+                        "name": enrolled_name,
+                        "role": role if isinstance(role, str) else None,
+                    }
+                )
             if owner_id is not None:
                 user_ids[row.workstation_fingerprint].add(owner_id)
             if enrolled_host:
@@ -251,6 +272,7 @@ class CRUDDiscoveryDevice:
                         "agent_kind": kind,
                         "version": version if isinstance(version, str) else None,
                         "onboarded": True,
+                        "enrolled": [],
                     }
                 else:
                     held["onboarded"] = True
@@ -297,6 +319,8 @@ class CRUDDiscoveryDevice:
                 p["id"] for p in item["people"]
             }:
                 continue
+            for entry in item["agents"].values():
+                entry["enrolled"].sort(key=lambda e: (e["name"].lower(), str(e["id"])))
             item["agents"] = sorted(
                 item["agents"].values(), key=lambda a: a["agent_kind"]
             )

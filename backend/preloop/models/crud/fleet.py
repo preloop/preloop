@@ -58,6 +58,15 @@ class CRUDFleetFinding:
         """
         if state not in {"open", "resolved", "unknown", "suppressed"}:
             raise ValueError("Invalid finding state")
+        attribution = self._attribution(
+            db,
+            account_id=account_id,
+            device_key=device_key,
+            user_id=user_id,
+            agent_kind=evidence.get("agent_kind"),
+        )
+        if attribution is not None:
+            evidence = {**evidence, "attribution": attribution}
         model = models.FleetFinding
         values = dict(
             id=uuid4(),
@@ -121,11 +130,73 @@ class CRUDFleetFinding:
                     "evidence": evidence,
                     "limitation": limitation,
                     "evaluated_at": now.isoformat(),
+                    "opened_at": row.opened_at.astimezone(UTC).isoformat(),
+                    "attribution": attribution,
+                    # Findings are raised by evaluation, never by a person.
+                    "actor": {"type": "system", "name": "fleet evaluation"},
                 },
                 commit=False,
             )
         db.flush()
         return row, changed
+
+    def _attribution(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        device_key: str | None,
+        user_id: UUID | None,
+        agent_kind: Any,
+    ) -> dict[str, Any] | None:
+        """Name the device, enrolled agents and people behind a finding.
+
+        Args:
+            db: Active session.
+            account_id: Tenant of the finding.
+            device_key: ``fp:<fingerprint>`` for device findings, else None.
+            user_id: The person the evaluator associated, if any.
+            agent_kind: Agent kind from the evidence; narrows the agents.
+
+        Returns:
+            ``device`` (key and name), ``agents`` (id, name, role) and
+            ``people`` (id, name), or None when nothing can be named.
+        """
+        from preloop.models.crud.discovery_device import (
+            crud_discovery_device,
+            person_view,
+        )
+
+        if not (device_key and device_key.startswith("fp:")) and user_id is None:
+            return None
+        device: dict[str, Any] | None = None
+        if device_key and device_key.startswith("fp:"):
+            found = crud_discovery_device.directory(
+                db, account_id=account_id, fingerprints=[device_key[3:]]
+            )
+            device = found[0] if found else None
+        people = {
+            str(p["id"]): str(p["name"]) for p in (device or {}).get("people", [])
+        }
+        if user_id is not None and str(user_id) not in people:
+            user = db.get(models.User, user_id)
+            if user is not None and user.account_id == account_id:
+                people[str(user_id)] = str(person_view(user)["name"])
+        agents = [
+            {"id": str(e["id"]), "name": e["name"], "role": e["role"]}
+            for a in (device or {}).get("agents", [])
+            if not isinstance(agent_kind, str) or a["agent_kind"] == agent_kind
+            for e in a.get("enrolled", [])
+        ]
+        return {
+            "device": {"key": device_key, "name": (device or {}).get("name")}
+            if device_key
+            else None,
+            "agents": agents,
+            "people": [
+                {"id": key, "name": name} for key, name in sorted(people.items())
+            ],
+        }
 
     def list_account_ids(self, db: Session) -> list[UUID]:
         """List tenants with settings or durable findings for scheduled evaluation."""

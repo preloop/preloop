@@ -649,21 +649,41 @@ export const ITEM_CSV_COLUMNS = [
   'people',
   'versions',
   'first_seen',
+  'device_names',
+  'people_names',
+  'enrolled_agents',
 ] as const;
+
+/** Names for one CSV row, from the device directory the page holds. */
+export interface ItemNames {
+  devices: string[];
+  people: string[];
+  /** Enrolled agents of the row's agent kind, as "Name (role)". */
+  agents: string[];
+}
+
+/** Names joined for a cell, with the remainder counted when names run out. */
+function namesCell(names: string[], total: number | null): string {
+  const more =
+    total !== null && total > names.length ? total - names.length : 0;
+  return [...names, ...(more ? [`${more} more`] : [])].join('; ');
+}
 
 /** The inventory as CSV, one row per item; the first line records when. */
 export function itemsCsv(
   items: ComplianceItem[],
   asOf: Date,
-  partial?: string
+  partial?: string,
+  names?: (item: ComplianceItem) => ItemNames
 ): string {
   const label = Object.fromEntries(VERDICTS.map((v) => [v.key, v.label]));
   const lines = [
     `# Compliance inventory as of ${asOf.toISOString()}`,
     ...(partial ? [`# Partial: ${partial}`] : []),
     ITEM_CSV_COLUMNS.join(','),
-    ...items.map((item) =>
-      [
+    ...items.map((item) => {
+      const named = names?.(item) ?? { devices: [], people: [], agents: [] };
+      return [
         label[item.verdict],
         itemReasonLabel(item.reason),
         item.type === 'agent' ? 'agent type' : 'extension',
@@ -675,10 +695,13 @@ export function itemsCsv(
         item.people === null ? '' : String(item.people),
         item.versions.join('; '),
         item.firstSeen ?? '',
+        namesCell(named.devices, item.devices),
+        namesCell(named.people, item.people),
+        named.agents.join('; '),
       ]
         .map(csvCell)
-        .join(',')
-    ),
+        .join(',');
+    }),
   ];
   return lines.join('\n') + '\n';
 }

@@ -319,6 +319,32 @@ describe('compliance items', () => {
     );
   });
 
+  it('names devices, people and enrolled agents in the CSV', () => {
+    // protects=an export a reviewer can act on; fails_when=the CSV reduces
+    // the person and device to a count of 1; no_claim=names past the sample.
+    const items = [extensionItem(AGG('alpha', 'unapproved', 3))];
+    const csv = itemsCsv(
+      items,
+      new Date('2026-12-01T00:00:00Z'),
+      undefined,
+      () => ({
+        devices: ['build-host.example.com'],
+        people: ['Jane Doe'],
+        agents: ['Example reviewer (reviewer)'],
+      })
+    )
+      .trim()
+      .split('\n');
+    expect(csv[1].split(',').slice(-3)).to.deep.equal([
+      'device_names',
+      'people_names',
+      'enrolled_agents',
+    ]);
+    expect(csv[2]).to.contain(
+      'build-host.example.com; 2 more,Jane Doe; 1 more,Example reviewer (reviewer)'
+    );
+  });
+
   it('describes agent decisions with their version rules', () => {
     // protects=the audit trail wording; fails_when=a version rule is dropped
     // from history; no_claim=none.
