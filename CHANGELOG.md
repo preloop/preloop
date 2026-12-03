@@ -60,6 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A partial discovery report no longer keeps every removed extension open.
   Reports say per extension kind whether that kind was fully listed, so an
   unreadable linked skill no longer keeps an uninstalled plugin's finding open.
+- Claude Code subscription routing on macOS keeps working when Claude Code
+  renews its login from a session that cannot write the Keychain, such as an
+  SSH session. The renewed login saved to the credentials file is now synced.
+
 ## [1.1.0-rc.9] - 2026-12-03
 
 ### Changed
