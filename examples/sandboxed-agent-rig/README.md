@@ -13,7 +13,7 @@ Guide for users: [Sandboxed and containerised agents](../../docs/guide/clients/s
 | Variant | Settings file | `~/.preloop` | Claude login | Shows |
 | --- | --- | --- | --- | --- |
 | `writable` | writable volume | writable volume | done inside the container (credentials file) | the ordinary case: one review, one Enter, step lines, receipt, extension report, one real request; cancelling changes nothing; no terminal prints the plan and refuses |
-| `ro-settings` | single file bind-mounted read-only from the host | writable volume | done inside the container (credentials file) | the manual step as one block (at most 45 rows, the key in one block), manual merge, resume that names what is missing, a trailing comma located by line, one real request, discovery report, offboard with printed removal |
+| `ro-settings` | single file bind-mounted read-only from the host | writable volume | done inside the container (credentials file) | the manual step as one prepared file to copy (under 40 rows, the key not printed), manual merge, resume that names what is missing, a trailing comma located by line, one real request, discovery report, offboard with printed removal |
 | `ro-everything` | read-only bind mount, read-only root filesystem | not writable | `CLAUDE_CODE_OAUTH_TOKEN` in the environment | resume token, `--manual-output`, the environment-variable form with `--from-env` |
 | `wrong-owner` | writable mount, file owned by another uid (0644) | writable volume | none (API key upstream) | owner handoff, gateway probe, and a native `claude -p` using the same registered model |
 | `no-login` | read-only bind mount | writable volume | none | MCP-only review choice and resume with a replacement key issued through the console API |
@@ -29,6 +29,7 @@ typical host user.
 ./run.sh                 # all variants
 ./run.sh ro-settings     # one variant (writable, ro-settings, ro-everything, wrong-owner, no-login, stale-login)
 KEEP=1 ./run.sh          # leave the stack up to look around
+COMPOSE_PROJECT_NAME=rig2 RIG_SUBNET=172.31.251.0/24 ./run.sh   # beside another rig
 ```
 
 Requirements: Docker with Compose v2, `bash`, `python3`. The first run builds

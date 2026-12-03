@@ -525,7 +525,13 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 			change.Merge = finalDocument
 			change.Remove = nil
 		}
-		plan.Files = append(plan.Files, change)
+		if in.ConfigExisted && len(change.Merge) == 0 && len(change.Remove) == 0 {
+			// Nothing to change in a read-only file, for example when the
+			// image owner put the approval hook in managed settings.
+			primaryUntouched = true
+		} else {
+			plan.Files = append(plan.Files, change)
+		}
 	}
 
 	if isClaudeCodeAgent(agent) {

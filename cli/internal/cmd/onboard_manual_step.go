@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -59,14 +60,16 @@ func writeManualFileHeader(out io.Writer, file manualFileChange, step *manualSte
 	} else if file.HostHint != "" {
 		writeWrapped(out, "  Host:  ", "         ", file.HostHint, width)
 	}
-	prepared := ""
-	if step.BundleSaved && file.Exists && file.full != nil {
-		prepared = filepath.Join(step.BundleDir, manualBundleFullName(file))
+	if step.BundleSaved {
+		// The prepared file is the step: copying one file is less to get
+		// wrong than merging a block, and the block (which holds the agent
+		// key) stays off the screen. Merging by hand is in --explain.
+		action, prepared := manualPreparedFileAction(file, step.BundleDir)
+		writeWrapped(out, "  Do:    ", "         ", action, width)
+		writePathLine(out, 9, prepared, width)
+		return
 	}
 	switch {
-	case prepared != "":
-		writeWrapped(out, "  Do:    ", "         ", "replace it with the prepared file, or merge the block below", width)
-		writePathLine(out, 9, prepared, width)
 	case file.Exists:
 		writeWrapped(out, "  Do:    ", "         ", "merge the block below into the file and keep everything else", width)
 	default:
@@ -74,6 +77,21 @@ func writeManualFileHeader(out io.Writer, file manualFileChange, step *manualSte
 	}
 	if len(file.Remove) > 0 {
 		writeWrapped(out, "         ", "         ", "and remove these keys if present: "+strings.Join(file.Remove, ", "), width)
+	}
+}
+
+// manualPreparedFileAction says what to do with a saved prepared file and
+// which one: the complete result to copy over an existing file, the
+// content of a new file, or, when no complete result could be prepared,
+// the block to merge.
+func manualPreparedFileAction(file manualFileChange, bundleDir string) (string, string) {
+	switch {
+	case file.Exists && file.full != nil:
+		return "copy this prepared file over it (it keeps the file's other settings):", filepath.Join(bundleDir, manualBundleFullName(file))
+	case file.Exists:
+		return "merge this prepared block into it and keep everything else:", filepath.Join(bundleDir, manualBundleMergeName(file))
+	default:
+		return "create it from this prepared file:", filepath.Join(bundleDir, manualBundleMergeName(file))
 	}
 }
 
@@ -127,12 +145,12 @@ func renderManualStepConfigBlock(file manualFileChange) string {
 		}
 	}
 	if len(hooks) != len(events) {
-		return block
+		return compactHooksPerEvent(block, hooks)
 	}
 	for event, marker := range events {
 		entries := asArrayValue(hooks[event])
 		if len(entries) != 1 || len(stripNestedEntriesMatching(entries, marker)) != 0 {
-			return block
+			return compactHooksPerEvent(block, hooks)
 		}
 	}
 	pretty, prettyErr := json.MarshalIndent(hooks, "  ", "  ")
@@ -149,10 +167,44 @@ func renderManualStepConfigBlock(file manualFileChange) string {
 	return block
 }
 
-// renderManualStep is the default presentation of a manual step: the file,
-// where it probably lives on the host, one block to copy, and how to finish
-// or cancel. The block holds the agent key and is the only place it is
-// printed when the prepared files could be saved.
+// compactHooksPerEvent prints each hook event of the block on one line, so
+// the native hook set (about ten events) takes ten rows instead of a
+// hundred. The result is the same JSON.
+func compactHooksPerEvent(block string, hooks map[string]interface{}) string {
+	pretty, err := json.MarshalIndent(hooks, "  ", "  ")
+	if err != nil {
+		return block
+	}
+	events := make([]string, 0, len(hooks))
+	for event := range hooks {
+		events = append(events, event)
+	}
+	sort.Strings(events)
+	var compact strings.Builder
+	compact.WriteString("{\n")
+	for position, event := range events {
+		name, nameErr := json.Marshal(event)
+		value, valueErr := json.Marshal(hooks[event])
+		if nameErr != nil || valueErr != nil {
+			return block
+		}
+		fmt.Fprintf(&compact, "    %s: %s", name, value)
+		if position < len(events)-1 {
+			compact.WriteString(",")
+		}
+		compact.WriteString("\n")
+	}
+	compact.WriteString("  }")
+	const prefix = "  \"hooks\": "
+	return strings.Replace(block, prefix+string(pretty), prefix+compact.String(), 1)
+}
+
+// renderManualStep is the default presentation of a manual step: what to
+// do with each file (copy one prepared file when it could be saved, else
+// one block to merge), and how to finish. Every other form of the change
+// and what it does not enable is printed with --explain and saved in
+// INSTRUCTIONS.txt. When the prepared files are saved the agent key is not
+// printed at all.
 func renderManualStep(step *manualStep, index, total, width int) string {
 	var out strings.Builder
 	if total > 1 {
@@ -161,56 +213,41 @@ func renderManualStep(step *manualStep, index, total, width int) string {
 		fmt.Fprintf(&out, "Manual step for %s\n", step.DisplayName)
 	}
 	primary := manualStepPrimaryFile(step.Plan)
-	for position, file := range step.Plan.Files {
-		if position != primary && step.BundleSaved {
-			continue
-		}
-		if position != primary {
-			// Nothing could be saved, so this file's content has to be
-			// printed too or it would exist nowhere.
-			fmt.Fprintln(&out)
-		}
-		writeManualFileHeader(&out, file, step, width)
-		fmt.Fprintln(&out, renderManualStepConfigBlock(file))
-	}
 	if step.BundleSaved {
+		writeManualFileHeader(&out, step.Plan.Files[primary], step, width)
 		for position, file := range step.Plan.Files {
 			if position == primary {
 				continue
 			}
-			action := "Also create"
-			if file.Exists {
-				action = "Also merge into"
+			action, prepared := manualPreparedFileAction(file, step.BundleDir)
+			writeWrapped(&out, "  ", "    ", fmt.Sprintf("Also %s: %s", file.Path, action), width)
+			writePathLine(&out, 4, prepared, width)
+		}
+	} else {
+		for position, file := range step.Plan.Files {
+			if position != primary {
+				// Nothing could be saved, so every file's content has to be
+				// printed or it would exist nowhere.
+				fmt.Fprintln(&out)
 			}
-			writeWrapped(&out, "  ", "    ", fmt.Sprintf("%s %s from the prepared file:", action, file.Path), width)
-			writeWrapped(&out, "    ", "    ", filepath.Join(step.BundleDir, manualBundleMergeName(file)), width)
+			writeManualFileHeader(&out, file, step, width)
+			fmt.Fprintln(&out, renderManualStepConfigBlock(file))
 		}
 	}
 
 	fmt.Fprintf(&out, "Waiting for local configuration: %s is NOT onboarded yet.\n", step.DisplayName)
-	fmt.Fprintln(&out, "  The block holds the agent key. It is shown once.")
-	if len(step.Plan.Env) > 0 || step.Plan.SettingsFlag != "" || len(step.Plan.Limitations) > 0 {
-		// The environment-variable form, the per-session form and what each
-		// does not enable.
-		where := "--explain"
-		if step.BundleSaved {
-			where = "--explain or INSTRUCTIONS.txt below"
-		}
-		if step.BundleError == nil {
-			writeWrapped(&out, "  ", "  ", "Other ways to apply it, and their limits: "+where+".", width)
-		}
-	}
 	switch {
 	case step.BundleSaved:
 		writeWrapped(&out, "  ", "    ", "Saved (mode 0600, contains the agent key): "+step.BundleDir, width)
+		writeWrapped(&out, "  ", "  ", "Delete it once applied. To merge by hand or apply it another way: --explain.", width)
 	case step.BundleError != nil:
 		// Only the block above is on screen: say so, and where the rest is.
-		writeWrapped(&out, "  ", "    ", fmt.Sprintf("Could not save the prepared files to %s: %v. The block above exists only on this screen: copy it now. The other ways to apply it are printed with --explain.", step.BundleDir, step.BundleError), width)
+		writeWrapped(&out, "  ", "    ", fmt.Sprintf("Could not save the prepared files to %s: %v. The block above holds the agent key and exists only on this screen: copy it now. Other ways to apply it are printed with --explain.", step.BundleDir, step.BundleError), width)
+	default:
+		writeWrapped(&out, "  ", "  ", "The block holds the agent key. It is shown once. Other ways to apply it, and their limits: --explain.", width)
 	}
 	if step.ExpiresAt != "" {
-		writeWrapped(&out, "  ", "  ", fmt.Sprintf("This pending setup expires %s; after that Preloop removes the key and what this run created.", step.ExpiresAt), width)
-	} else {
-		writeWrapped(&out, "  ", "  ", "A pending setup that is never resumed expires and Preloop removes the key and what this run created.", width)
+		writeWrapped(&out, "  ", "  ", fmt.Sprintf("Expires %s; then Preloop removes the key and this setup.", step.ExpiresAt), width)
 	}
 	if step.ResumeToken != "" {
 		writeWrapped(&out, "  ", "  ", "Resume token (not a secret; keep it, ~/.preloop is not writable). It is part of the Finish command below.", width)

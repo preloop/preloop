@@ -34,7 +34,7 @@ func manualStepText(t *testing.T, output string) string {
 
 // protects=the manual step a person sees by default; fails_when=on a
 // read-only settings file it prints more than 45 rows at 80 columns, the
-// agent key appears in more than one block, the other forms of the change
+// agent key is printed although the prepared files were saved, the other forms of the change
 // (environment variables, claude --settings) or the list of what each does
 // not enable are printed, a security line is missing (the key is shown
 // once, the saved directory and its mode, the expiry, the
@@ -72,18 +72,16 @@ func TestManualStepIsOneBlockByDefault(t *testing.T) {
 	}
 	step := manualStepText(t, output)
 	step = step[:strings.Index(step, "Press Enter when the change is in place, or type later:")]
-	if got := keyParagraphs(output, syntheticAgentKey); got != 1 {
-		t.Errorf("the agent key appears in %d blocks, want 1:\n%s", got, output)
+	if got := keyParagraphs(output, syntheticAgentKey); got != 0 {
+		t.Errorf("the prepared files were saved, yet the agent key is printed in %d blocks:\n%s", got, output)
 	}
 	for _, want := range []string{
 		"File:  /home/jane/.claude/settings.json",
-		"replace it with the prepared file, or merge the block below",
-		`"ANTHROPIC_API_KEY": "` + syntheticAgentKey + `"`,
+		"copy this prepared file over it (it keeps the file's other settings):",
 		"Waiting for local configuration: Claude Code is NOT onboarded yet.",
-		"The block holds the agent key. It is shown once.",
 		"Saved (mode 0600, contains the agent key): /home/jane/.preloop/manual-setup/",
-		"This pending setup expires 2026-11-29T12:00:00Z; after that Preloop removes",
-		"Other ways to apply it, and their limits: --explain or INSTRUCTIONS.txt below.",
+		"Expires 2026-11-29T12:00:00Z; then Preloop removes the key and this setup.",
+		"To merge by hand or apply it another way: --explain.",
 		`Finish:  preloop agents onboard --resume "Claude Code"`,
 		`Cancel:  preloop agents onboard --cancel "Claude Code"`,
 	} {
@@ -139,18 +137,34 @@ func realisticSettingsMerge() map[string]interface{} {
 }
 
 // protects=the size of the manual step; fails_when=for the block onboarding
-// really asks for, with a host path as long as a checkout path and a second
-// file to change, the step is more than 45 rows at 80 columns, or any line
-// that can wrap is longer than 80; no_claim=the paths are hand-made; the
-// sandbox rig measures the same on a real read-only mount.
-func TestManualStepFitsFortyFiveRows(t *testing.T) {
+// really asks for at the native level (routing env plus the full native hook
+// set), with a host path as long as a checkout path and a second file to
+// change, the step is 40 rows or more at 80 columns with the prepared files
+// saved (70 without them, when the whole block must be printed), or any line that can wrap is longer than 80;
+// no_claim=the paths are hand-made; the sandbox rig measures the same on a
+// real read-only mount.
+func TestManualStepFitsUnderFortyRows(t *testing.T) {
+	unsaved := syntheticManualStep("Claude Code", false)
+	unsaved.Plan.Files = unsaved.Plan.Files[:1]
+	unsaved.Plan.Files[0].Merge = realisticNativeSettingsMerge()
+	unsavedText := unixPaths(renderManualStep(unsaved, 1, 1, 80))
+	// Without saved files every byte of the block must be on screen; one
+	// line per hook event keeps it to about half of the indented form.
+	if rows := renderedRows(unsavedText, 80); rows > 70 {
+		t.Errorf("without saved files the manual step is %d rows, limit 70:\n%s", rows, unsavedText)
+	}
+	var parsed map[string]interface{}
+	blockText := unsavedText[strings.Index(unsavedText, "\n{")+1 : strings.Index(unsavedText, "\n}\n")+2]
+	if err := json.Unmarshal([]byte(blockText), &parsed); err != nil || !configValuesEqual(parsed, realisticNativeSettingsMerge()) {
+		t.Errorf("the compact block is not the same JSON (%v):\n%s", err, blockText)
+	}
 	step := syntheticManualStep("Claude Code", true)
-	step.Plan.Files[0].Merge = realisticSettingsMerge()
+	step.Plan.Files[0].Merge = realisticNativeSettingsMerge()
 	step.Plan.Files[0].HostSource = "/home/jane/src/preloop/examples/sandboxed-agent-rig/state/ro-settings/claude/settings.json"
 	step.Plan.Limitations = []string{"synthetic limitation"}
 	text := unixPaths(renderManualStep(step, 1, 1, 80))
-	if rows := renderedRows(text, 80); rows > 45 {
-		t.Errorf("the manual step is %d rows, limit 45:\n%s", rows, text)
+	if rows := renderedRows(text, 80); rows >= 40 {
+		t.Errorf("the manual step is %d rows, limit 39:\n%s", rows, text)
 	}
 	for _, line := range strings.Split(text, "\n") {
 		// The block is printed verbatim and paths are kept whole; everything
@@ -171,6 +185,30 @@ func unixPaths(text string) string {
 		return text
 	}
 	return strings.ReplaceAll(text, `\`, "/")
+}
+
+// realisticNativeSettingsMerge adds the hooks native onboarding installs in
+// Claude Code's settings file to the routing block.
+func realisticNativeSettingsMerge() map[string]interface{} {
+	merge := realisticSettingsMerge()
+	hook := func(command string, timeout int, matcher string) []interface{} {
+		return []interface{}{map[string]interface{}{"matcher": matcher, "hooks": []interface{}{map[string]interface{}{
+			"command": "/usr/local/bin/preloop agents permission-hook " + command + "--source claude_code", "timeout": timeout, "type": "command",
+		}}}}
+	}
+	merge["hooks"] = map[string]interface{}{
+		"Notification":       hook("activity ", 5, ""),
+		"PostToolUse":        hook("activity ", 5, "*"),
+		"PostToolUseFailure": hook("activity ", 5, "*"),
+		"PreToolUse":         hook("", 600, "*"),
+		"SessionEnd":         hook("session-end ", 10, ""),
+		"SessionStart":       hook("session ", 10, ""),
+		"Stop":               hook("stop ", 10, ""),
+		"SubagentStart":      hook("activity ", 5, ""),
+		"SubagentStop":       hook("activity ", 5, ""),
+		"UserPromptSubmit":   hook("session ", 10, ""),
+	}
+	return merge
 }
 
 func syntheticManualStep(name string, saved bool) *manualStep {
@@ -201,18 +239,18 @@ func syntheticManualStep(name string, saved bool) *manualStep {
 	return step
 }
 
-// protects=the key is printed once when the prepared files could be saved,
+// protects=the key is not printed when the prepared files could be saved,
 // and nothing is withheld when they could not; fails_when=with a saved
-// bundle a second file's block (and so the key a second time) is printed
+// bundle any file's block (and so the key) is printed
 // instead of naming its prepared file, or without one a file's content is
 // missing from the output; no_claim=hand-made steps; the paths are not
 // checked to exist.
 func TestManualStepPrintsOtherFilesOnlyWhenNothingWasSaved(t *testing.T) {
 	saved := unixPaths(renderManualStep(syntheticManualStep("Claude Code", true), 1, 1, 80))
-	if got := keyParagraphs(saved, syntheticAgentKey); got != 1 {
-		t.Errorf("with a saved bundle the key appears in %d blocks:\n%s", got, saved)
+	if got := keyParagraphs(saved, syntheticAgentKey); got != 0 {
+		t.Errorf("with a saved bundle the key is printed in %d blocks:\n%s", got, saved)
 	}
-	if !strings.Contains(strings.Join(strings.Fields(saved), " "), "Also create /home/jane/.claude.json from the prepared file: /home/jane/.preloop/manual-setup/claude-code-000000000000/claude.merge.json") {
+	if !strings.Contains(strings.Join(strings.Fields(saved), " "), "Also /home/jane/.claude.json: create it from this prepared file: /home/jane/.preloop/manual-setup/claude-code-000000000000/claude.merge.json") {
 		t.Errorf("the second file's prepared copy is not named:\n%s", saved)
 	}
 	printedOnly := unixPaths(renderManualStep(syntheticManualStep("Claude Code", false), 1, 1, 80))
