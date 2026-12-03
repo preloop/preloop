@@ -36,19 +36,22 @@ type inventoryMCPCounts struct {
 type inventoryApp struct {
 	ClaudeOrgPolicy *claudeOrgPolicy `json:"claude_org_policy,omitempty"`
 	// configPath is local correlation data and never appears in inventory JSON.
-	configPath    string
-	enrolled      bool
-	Extensions    []inventoryExtension `json:"extensions"`
-	Completeness  string               `json:"completeness"`
-	AppID         string               `json:"app_id"`
-	ProfileRef    string               `json:"profile_ref,omitempty"`
-	Presence      string               `json:"presence"`
-	EvidenceKinds []string             `json:"evidence_kinds"`
-	Usage         string               `json:"usage"`
-	Auth          string               `json:"auth"`
-	MCPCounts     inventoryMCPCounts   `json:"mcp_counts"`
-	MCPRoutes     inventoryMCPRoutes   `json:"mcp_routes"`
-	Controls      []inventoryControl   `json:"controls"`
+	configPath   string
+	enrolled     bool
+	Extensions   []inventoryExtension `json:"extensions"`
+	Completeness string               `json:"completeness"`
+	// KindCompleteness is set when the extension collector ran: per kind,
+	// whether that kind's list is complete despite errors in another kind.
+	KindCompleteness map[string]string  `json:"kind_completeness,omitempty"`
+	AppID            string             `json:"app_id"`
+	ProfileRef       string             `json:"profile_ref,omitempty"`
+	Presence         string             `json:"presence"`
+	EvidenceKinds    []string           `json:"evidence_kinds"`
+	Usage            string             `json:"usage"`
+	Auth             string             `json:"auth"`
+	MCPCounts        inventoryMCPCounts `json:"mcp_counts"`
+	MCPRoutes        inventoryMCPRoutes `json:"mcp_routes"`
+	Controls         []inventoryControl `json:"controls"`
 }
 
 type inventoryEnvelope struct {
@@ -255,6 +258,9 @@ func collectAgentInventory(deps inventoryProbeDependencies) inventoryEnvelope {
 		}
 		var extensionErrors []string
 		app.Extensions, extensionErrors = scan.collect(deps.ProfileOnly, deps.ExtensionProjects...)
+		if id == "claude-code" || id == "codex-cli" {
+			app.KindCompleteness = scan.kindCompleteness()
+		}
 		if app.ClaudeOrgPolicy != nil {
 			app.ClaudeOrgPolicy.summarize()
 		}

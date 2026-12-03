@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from preloop.schemas.discovered_extension import ExtensionMetadata
+from preloop.schemas.discovered_extension import ExtensionKind, ExtensionMetadata
 
 AGENT_KIND_PATTERN = r"^[a-z0-9][a-z0-9_\-]{0,63}$"
 HEX_SHA256_PATTERN = r"^[0-9a-f]{64}$"
@@ -109,6 +109,11 @@ class ObservedApplication(SafeEvidenceModel):
     profile_ref: str | None = Field(default=None, pattern=HEX_SHA256_PATTERN)
     completeness: Literal["complete", "partial", "failed"] | None = None
     extensions: list[ExtensionMetadata] | None = Field(default=None, max_length=200)
+    # Per extension kind, whether that kind's list is complete. A partial app
+    # can still prove the removal of a kind its collector fully enumerated.
+    kind_completeness: (
+        dict[ExtensionKind, Literal["complete", "partial", "failed"]] | None
+    ) = Field(default=None, max_length=5)
     app_version: str | None = Field(default=None, pattern=VERSION_PATTERN)
     surface: Literal["cli", "desktop", "editor", "extension", "other", "unknown"] = (
         "unknown"
@@ -212,6 +217,8 @@ class DiscoveryEvidence(SafeEvidenceModel):
         for application in data.get("applications", []):
             if application.get("claude_org_policy") is None:
                 application.pop("claude_org_policy", None)
+            if application.get("kind_completeness") is None:
+                application.pop("kind_completeness", None)
             if application.get("config_scope") == "user_config":
                 application.pop("config_scope", None)
             for control in application.get("controls", []):
@@ -302,13 +309,19 @@ class DiscoveryEvidence(SafeEvidenceModel):
             ):
                 raise ValueError("Extension decision metadata requires schema 5")
             if self.schema_version < 3 and (
-                app.extensions is not None or app.completeness is not None
+                app.extensions is not None
+                or app.completeness is not None
+                or app.kind_completeness is not None
             ):
                 raise ValueError("Extensions require schema version 3")
             if app.config_scope == "managed_config":
                 if "managed_config" not in self.scan_scope:
                     raise ValueError("Managed configuration requires its scan scope")
-                if app.extensions is not None or app.completeness is not None:
+                if (
+                    app.extensions is not None
+                    or app.completeness is not None
+                    or app.kind_completeness is not None
+                ):
                     raise ValueError(
                         "Managed configuration does not collect extensions"
                     )

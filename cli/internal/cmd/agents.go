@@ -1139,6 +1139,9 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		if asJSON {
 			reportOut = os.Stderr
 		}
+		// Saved and configured project roots ride every report from here.
+		cfg, _ := config.Load()
+		projects = normalizeDiscoveryProjects(append(projects, optedInDiscoveryProjects(cfg)...))
 		if err := sendDiscoveryReport(client, reportOut, deviceRef, projects...); err != nil {
 			return err
 		}

@@ -837,6 +837,45 @@ describe('RunnersView', () => {
     );
   });
 
+  it('shows the discovery schedule apart from flow placement', async () => {
+    const now = Date.now();
+    const iso = (minutes: number) =>
+      new Date(now + minutes * 60000).toISOString();
+    const element = await renderWith([
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'sandbox',
+        status: 'online',
+        capabilities: {
+          discovery_status: {
+            result: 'reported',
+            last_success: iso(-2),
+            next_attempt: iso(5 * 60 + 30),
+            trigger: 'session_start',
+            coverage: {
+              profiles: 'current',
+              project_roots: 2,
+              partial_kinds: [],
+            },
+          },
+        },
+      },
+    ]);
+    const cell = element.shadowRoot!.querySelector(
+      '[data-testid="runner-discovery"]'
+    )!;
+    const text = cell.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('Discovery scan 2m ago');
+    expect(text).to.contain('Next in 6h');
+    expect(text).to.contain('2 project roots');
+    const title = cell.getAttribute('title')!;
+    expect(title).to.contain(
+      'Last scan 2m ago, at a session start · next in 6h'
+    );
+    expect(title).to.contain('Scanned: runner user, 2 project roots');
+    expect(title).to.contain('Next attempt');
+  });
+
   it('falls back to status when the server sends no presence', async () => {
     const element = await renderWith([
       {

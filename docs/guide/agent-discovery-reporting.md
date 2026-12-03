@@ -121,6 +121,50 @@ redaction and all account, device and per-extension opt-outs. Use
 prints its disclosure in the runner service log before sending. A failed content
 query or upload uses the same retry schedule; already stored hashes are not resent.
 
+### Project roots and changes between scheduled reports
+
+Claude Code lists only the projects it has already run in, and a sandbox often
+starts with an empty list, so the runner does not find project skills, commands,
+hooks or MCP servers until the project is included. Include a project root once
+per device:
+
+```sh
+preloop agents discover projects add .
+preloop agents discover projects list
+preloop agents discover projects remove /work/app
+```
+
+Saved roots live in `~/.preloop/discovery-projects.json`. An image owner can bake
+them in instead, with `runner.discovery.projects` (a list of absolute paths) in
+the Preloop config or `PRELOOP_DISCOVERY_PROJECTS` (a path list, `:`-separated
+on Linux and macOS) in the runner's environment. Every report from the device
+scans the union: the runner's scheduled and early reports and
+`preloop agents discover --report`. An elevated runner that scans all user
+profiles keeps each profile's own project registry and ignores these roots.
+
+Between scheduled reports the runner reports early, at most every two minutes,
+when:
+
+- **something changed on disk.** Every minute it compares the names, sizes,
+  modification times and modes under the user's and each included project's
+  `.claude/skills`, `.claude/commands`, `.claude/hooks`, Claude settings files,
+  `.mcp.json`, the installed-plugin registry and the Codex and `.agents` skill
+  directories. It reads no file content for this check and stops after 20,000
+  entries. `~/.claude.json` is left out because Claude rewrites it on every
+  start.
+- **a session started** and the last successful report is more than ten minutes
+  old. Preloop's SessionStart hook touches `~/.preloop/discovery-nudge`. It
+  makes that one small write and never waits for the report.
+
+An early report resets the daily schedule. A failed report keeps the normal
+retry backoff and is not retried early.
+
+`preloop runner status`, the runner's row in the console and the device page
+show the last successful report, what started it, the next scheduled attempt and
+what it covered: the runner user's profile or all profiles, how many project
+roots, and any extension kinds the report could not fully list. This schedule is
+separate from the "Next run" line, which describes where flows run.
+
 Set `enabled: false` to stop automatic discovery on that device. An explicit
 `PRELOOP_DISCOVERY_REPORT=0` (also `false`, `no` or `off`) in the service environment
 also opts out. The runner reads
@@ -606,8 +650,22 @@ preloop agents discover --inventory --project .
 preloop agents discover --report --project .
 ```
 
-Use the same project selection for local checks and reporting. `--project` cannot
+Use the same project selection for local checks and reporting. Roots saved with
+`preloop agents discover projects add` are added to every `--report`. `--project` cannot
 be combined with `--all-users`; the all-users scan remains profile-local.
+
+### Removal and partial reports
+
+Each application in a report says, per extension kind (plugin, skill, hook,
+command, MCP server), whether its list of that kind is complete. A failure while
+reading skills, for example an unreadable linked skill, makes only the skill
+list partial. The server then marks a plugin, command, hook or MCP server absent
+from the report as removed, while skills absent from it stay as they were. A
+failure that can hide any kind, such as an unreadable project root, a malformed
+plugin registry or the extension limit, makes every kind partial. Reports from
+older CLIs carry no per-kind claims, and a partial report from them still removes
+nothing. The device page shows the latest report's time and which kinds it did
+not fully list next to the device's findings.
 Completeness covers the supported locations and selected roots, not all projects
 on disk or extensions loaded at runtime. Unrelated discovery candidates do not
 change extension completeness for Claude Code and Codex CLI.

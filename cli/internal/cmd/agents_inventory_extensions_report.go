@@ -70,7 +70,7 @@ func addDiscoveryExtensions(report *discoveryReportRequest, salt, home string, d
 		if policy != nil {
 			evidence.SchemaVersion = 6
 		}
-		evidence.Applications = append(evidence.Applications, inventoryReportApplication{ClaudeOrgPolicy: policy, AgentKind: candidate.AgentKind, ConfigPathHash: candidate.ConfigPathHash, ProfileRef: ref, Installed: "unknown", Configured: "unknown", Completeness: app.Completeness, Extensions: &app.Extensions})
+		evidence.Applications = append(evidence.Applications, inventoryReportApplication{ClaudeOrgPolicy: policy, AgentKind: candidate.AgentKind, ConfigPathHash: candidate.ConfigPathHash, ProfileRef: ref, Installed: "unknown", Configured: "unknown", Completeness: app.Completeness, KindCompleteness: app.KindCompleteness, Extensions: &app.Extensions})
 		if app.Completeness != "complete" {
 			evidence.Completeness = "partial"
 			evidence.Errors = []string{"unavailable"}
@@ -138,10 +138,17 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 	}
 	rejectedSchema := false
 	rejectedReasons := false
+	// A server from before per-kind reconciliation rejects kind_completeness.
+	// The report stays valid without those claims, which only ever widened
+	// what it removes.
+	rejectedKindCompleteness := false
 	// A server older than a kind refuses the whole report; resend without
 	// the kinds it named so everything else is still recorded.
 	rejectedKinds := map[string]bool{}
 	for _, detail := range validation.Detail {
+		if detail.Type == "extra_forbidden" && len(detail.Loc) > 0 && detail.Loc[len(detail.Loc)-1] == "kind_completeness" {
+			rejectedKindCompleteness = true
+		}
 		if kind, ok := detail.Input.(string); ok && detail.Type == "literal_error" && (kind == "mcp_server" || kind == "subagent") && extensionKindLocation(detail.Loc) {
 			rejectedKinds[kind] = true
 		}
@@ -151,6 +158,15 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 		if len(detail.Loc) == 3 && detail.Loc[0] == "body" && detail.Loc[1] == "evidence" && detail.Loc[2] == "schema_version" && detail.Type == "literal_error" {
 			rejectedSchema = true
 		}
+	}
+	if rejectedKindCompleteness {
+		evidence := *report.Evidence
+		evidence.Applications = slices.Clone(evidence.Applications)
+		for i := range evidence.Applications {
+			evidence.Applications[i].KindCompleteness = nil
+		}
+		report.Evidence = &evidence
+		return postInventoryReport(client, report, response)
 	}
 	if !rejectedSchema && len(rejectedKinds) > 0 {
 		dropped := map[string]int{}
@@ -292,6 +308,7 @@ func downgradeInventoryReport(report discoveryReportRequest) discoveryReportRequ
 		}
 		app.Extensions, app.Controls = nil, nil
 		app.Completeness, app.ConfigScope = "", ""
+		app.KindCompleteness = nil
 		legacyApps = append(legacyApps, app)
 	}
 	evidence.Applications = legacyApps

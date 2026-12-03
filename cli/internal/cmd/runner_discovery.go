@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -28,7 +29,40 @@ type runnerDiscoveryState struct {
 	Result          string    `json:"result"`
 	Failures        int       `json:"failures"`
 	IntervalSeconds int       `json:"interval_seconds,omitempty"`
+	// WatchFingerprint summarizes the watched extension paths at the last
+	// successful report; a different value triggers an early report.
+	WatchFingerprint string `json:"watch_fingerprint,omitempty"`
+	// Trigger says what started the last attempt: startup, schedule, change
+	// or session_start.
+	Trigger  string                   `json:"trigger,omitempty"`
+	Coverage *runnerDiscoveryCoverage `json:"coverage,omitempty"`
 }
+
+// runnerDiscoveryCoverage is what the last successful report scanned.
+type runnerDiscoveryCoverage struct {
+	// Profiles is "current" (the runner's own profile) or "all_users".
+	Profiles     string   `json:"profiles"`
+	ProjectRoots int      `json:"project_roots"`
+	PartialKinds []string `json:"partial_kinds"`
+}
+
+// runnerDiscoveryStatus is the heartbeat's view of the schedule, so the
+// console can show the last successful scan and the next attempt.
+type runnerDiscoveryStatus struct {
+	Result          string                   `json:"result"`
+	LastSuccess     *time.Time               `json:"last_success,omitempty"`
+	NextAttempt     *time.Time               `json:"next_attempt,omitempty"`
+	IntervalSeconds int                      `json:"interval_seconds,omitempty"`
+	Trigger         string                   `json:"trigger,omitempty"`
+	Coverage        *runnerDiscoveryCoverage `json:"coverage,omitempty"`
+}
+
+// Early reports wait at least this long after the previous attempt, so an
+// editor saving repeatedly produces one report, not one a minute.
+const runnerDiscoveryEarlyGap = 2 * time.Minute
+
+// A session start asks for a report when the last one is older than this.
+const runnerDiscoverySessionFreshness = 10 * time.Minute
 
 type runnerDiscoverySchedule struct {
 	runnerDiscoveryState
@@ -152,6 +186,24 @@ type runnerDiscoveryFailure struct {
 
 var lastRunnerDiscoveryFailure atomic.Pointer[runnerDiscoveryFailure]
 
+var lastRunnerDiscoveryStatus atomic.Pointer[runnerDiscoveryStatus]
+
+func (state runnerDiscoveryState) status() *runnerDiscoveryStatus {
+	if state.Result == "" {
+		return nil
+	}
+	status := &runnerDiscoveryStatus{Result: state.Result, IntervalSeconds: state.IntervalSeconds, Trigger: state.Trigger, Coverage: state.Coverage}
+	if !state.LastSuccess.IsZero() {
+		last := state.LastSuccess
+		status.LastSuccess = &last
+	}
+	if !state.NextAttempt.IsZero() && (state.Result == "reported" || state.Failures > 0) {
+		next := state.NextAttempt
+		status.NextAttempt = &next
+	}
+	return status
+}
+
 func (state runnerDiscoveryState) failure() *runnerDiscoveryFailure {
 	if state.Result != "failed; retry scheduled" {
 		return nil
@@ -243,21 +295,45 @@ func saveRunnerDiscoveryState(state runnerDiscoveryState) error {
 	return os.Rename(file.Name(), path)
 }
 
-func runRunnerDiscoveryReport(client runnerDiscoveryClient, salt, deviceRef string) error {
+func runRunnerDiscoveryReport(client runnerDiscoveryClient, salt, deviceRef string, projects []string) (*runnerDiscoveryCoverage, error) {
 	allUsers := inventoryProfiles.Elevated()
-	report, _, err := collectDiscoveryInventoryReport(salt, deviceRef, allUsers)
-	if err != nil {
-		return err
+	coverage := &runnerDiscoveryCoverage{Profiles: "current", PartialKinds: []string{}}
+	if allUsers {
+		// Profile scans read each user's own registry only; explicit roots
+		// would mix one user's project into another's profile.
+		coverage.Profiles, projects = "all_users", nil
 	}
+	coverage.ProjectRoots = len(projects)
+	report, _, err := collectDiscoveryInventoryReport(salt, deviceRef, allUsers, projects...)
+	if err != nil {
+		return nil, err
+	}
+	partial := map[string]bool{}
+	if report.Evidence != nil {
+		for _, app := range report.Evidence.Applications {
+			for kind, state := range app.KindCompleteness {
+				if state != "complete" {
+					partial[kind] = true
+				}
+			}
+		}
+	}
+	for kind := range partial {
+		coverage.PartialKinds = append(coverage.PartialKinds, kind)
+	}
+	sort.Strings(coverage.PartialKinds)
 	// A salt rotation also updates the next heartbeat's device identity. If the
 	// server still has the old fingerprint, this attempt fails closed and the
 	// retry follows the heartbeat, without using an operator login.
 	runnerFingerprint.Store(report.WorkstationFingerprint)
 	_, content, err := sendInventoryReportWithContent(client, os.Stderr, report, salt, allUsers, nil, nil)
 	if err == nil && content.Failed {
-		return errors.New("extension content incomplete; retry scheduled")
+		return nil, errors.New("extension content incomplete; retry scheduled")
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return coverage, nil
 }
 
 // runnerDiscoveryWorker separates the clock and I/O so tests can advance days
@@ -267,7 +343,29 @@ type runnerDiscoveryWorker struct {
 	policy      runnerDiscoveryPolicy
 	nextPolicy  time.Time
 	fetchPolicy func(*runnerDiscoveryPolicy) error
-	report      func(string) error
+	report      func(string) (*runnerDiscoveryCoverage, error)
+	// watch fingerprints the watched extension paths; nil disables early
+	// reports. nudged returns when a session last started (zero if never).
+	watch  func() string
+	nudged func() time.Time
+}
+
+// earlyTrigger names why a report should run before its schedule, or "".
+func (w *runnerDiscoveryWorker) earlyTrigger(now time.Time) (string, string) {
+	s := w.schedule
+	if w.watch == nil || s.LastRun.IsZero() || s.Failures > 0 || now.Sub(s.LastRun) < runnerDiscoveryEarlyGap {
+		return "", ""
+	}
+	fingerprint := w.watch()
+	if s.WatchFingerprint != "" && fingerprint != s.WatchFingerprint {
+		return "change", fingerprint
+	}
+	if w.nudged != nil {
+		if started := w.nudged(); started.After(s.LastRun) && now.Sub(s.LastSuccess) >= runnerDiscoverySessionFreshness {
+			return "session_start", fingerprint
+		}
+	}
+	return "", fingerprint
 }
 
 func (w *runnerDiscoveryWorker) tick(now time.Time, cfg config.RunnerDiscoveryConfig, configErr error) {
@@ -308,8 +406,26 @@ func (w *runnerDiscoveryWorker) tick(now time.Time, cfg config.RunnerDiscoveryCo
 		s.NextAttempt = s.LastSuccess.Add(runnerDiscoveryJitter(interval, s.random()))
 		s.IntervalSeconds = int(interval / time.Second)
 	}
-	if s.due(now, interval) {
-		s.completed(now, interval, w.report(w.policy.Salt))
+	trigger, fingerprint := w.earlyTrigger(now)
+	if trigger == "" && !s.due(now, interval) {
+		return
+	}
+	if trigger == "" {
+		trigger = "schedule"
+		if s.LastRun.IsZero() {
+			trigger = "startup"
+		}
+	}
+	if fingerprint == "" && w.watch != nil {
+		fingerprint = w.watch()
+	}
+	// Fingerprint before collecting, so an edit during the scan triggers
+	// another report rather than being absorbed into this one.
+	coverage, err := w.report(w.policy.Salt)
+	s.Trigger = trigger
+	s.completed(now, interval, err)
+	if err == nil {
+		s.WatchFingerprint, s.Coverage = fingerprint, coverage
 	}
 }
 
@@ -327,6 +443,7 @@ func startRunnerDiscovery(state *runnerState) func() {
 		saved = runnerDiscoveryState{RunnerID: state.ID, Server: server}
 	}
 	lastRunnerDiscoveryFailure.Store(saved.failure())
+	lastRunnerDiscoveryStatus.Store(saved.status())
 	now := time.Now().UTC()
 	startupFraction := rand.Float64()
 	schedule := newRunnerDiscoverySchedule(now, saved, func() float64 { return startupFraction })
@@ -337,7 +454,29 @@ func startRunnerDiscovery(state *runnerState) func() {
 		fetchPolicy: func(policy *runnerDiscoveryPolicy) error {
 			return client.client.Get(api.RESTPrefix+"/runners/"+state.ID+"/discovery-policy", policy)
 		},
-		report: func(salt string) error { return runRunnerDiscoveryReport(client, salt, state.DeviceRef) },
+		report: func(salt string) (*runnerDiscoveryCoverage, error) {
+			cfg, _ := config.Load()
+			return runRunnerDiscoveryReport(client, salt, state.DeviceRef, optedInDiscoveryProjects(cfg))
+		},
+		watch: func() string {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return ""
+			}
+			cfg, _ := config.Load()
+			return discoveryWatchFingerprint(home, optedInDiscoveryProjects(cfg))
+		},
+		nudged: func() time.Time {
+			path, err := discoveryNudgePath()
+			if err != nil {
+				return time.Time{}
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				return time.Time{}
+			}
+			return info.ModTime().UTC()
+		},
 	}
 	if saved.Failures > 0 {
 		worker.nextPolicy = schedule.NextAttempt
@@ -360,6 +499,7 @@ func startRunnerDiscovery(state *runnerState) func() {
 			worker.tick(time.Now().UTC(), local, loadErr)
 			if schedule.runnerDiscoveryState != saved {
 				lastRunnerDiscoveryFailure.Store(schedule.failure())
+				lastRunnerDiscoveryStatus.Store(schedule.status())
 				if saveRunnerDiscoveryState(schedule.runnerDiscoveryState) == nil {
 					saved = schedule.runnerDiscoveryState
 				}
@@ -396,6 +536,26 @@ func printRunnerDiscoveryStatus(out io.Writer) {
 	}
 	if !state.LastSuccess.IsZero() {
 		fmt.Fprintf(out, "discovery_last_success: %s\n", state.LastSuccess.Format(time.RFC3339))
+	}
+	if status := state.status(); result == state.Result && status != nil && status.NextAttempt != nil && state.Failures == 0 {
+		fmt.Fprintf(out, "discovery_next_attempt: %s\n", status.NextAttempt.Format(time.RFC3339))
+	}
+	if state.Trigger != "" {
+		fmt.Fprintf(out, "discovery_last_trigger: %s\n", state.Trigger)
+	}
+	if c := state.Coverage; c != nil {
+		scope := "current user profile"
+		if c.Profiles == "all_users" {
+			scope = "all user profiles"
+		}
+		fmt.Fprintf(out, "discovery_coverage: %s, %d project root(s)", scope, c.ProjectRoots)
+		if len(c.PartialKinds) > 0 {
+			fmt.Fprintf(out, "; incomplete: %s", strings.Join(c.PartialKinds, ", "))
+		}
+		fmt.Fprintln(out)
+	}
+	if projects := optedInDiscoveryProjects(cfg); len(projects) == 0 {
+		fmt.Fprintln(out, "Include a project's skills and hooks: preloop agents discover projects add <dir>")
 	}
 	fmt.Fprintln(out, "Turn off discovery: set runner.discovery.enabled: false in your Preloop config.")
 }

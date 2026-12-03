@@ -1008,6 +1008,7 @@ func runnerHeartbeatMessage(concurrency int) map[string]any {
 	msg := publicationHeartbeat()
 	if !runnerOnce.registersEphemeral() {
 		msg["discovery_failure"] = lastRunnerDiscoveryFailure.Load()
+		msg["discovery_status"] = lastRunnerDiscoveryStatus.Load()
 	}
 	addRunnerFingerprint(msg)
 	msg["docker_available"] = advertisedDockerAvailable()

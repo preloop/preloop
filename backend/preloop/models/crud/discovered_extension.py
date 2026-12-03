@@ -5,7 +5,8 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import String, and_, case, func, literal, or_, select, tuple_
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select, tuple_
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -162,11 +163,33 @@ class CRUDDiscoveredExtension:
                 for profile in evidence.profiles
                 if profile.profile_ref == profile_ref
             )
-            if complete:
-                for key, row in existing.items():
-                    if key not in seen:
-                        row.present = False
-                        row.last_observation_id = observation_id
+            # A kind the collector fully enumerated proves its removals even
+            # when another kind (an unreadable linked skill, say) was partial.
+            usable = evidence.completeness != "failed" and all(
+                profile.completeness != "failed"
+                for profile in evidence.profiles
+                if profile.profile_ref == profile_ref
+            )
+            complete_kinds = {
+                kind
+                for kind in (
+                    "plugin",
+                    "skill",
+                    "hook",
+                    "command",
+                    "mcp_server",
+                )
+                if usable
+                and all(
+                    app.completeness == "complete"
+                    or (app.kind_completeness or {}).get(kind) == "complete"
+                    for app in apps
+                )
+            }
+            for key, row in existing.items():
+                if key not in seen and (complete or key[0] in complete_kinds):
+                    row.present = False
+                    row.last_observation_id = observation_id
             db.flush()
 
     def coverage(
@@ -204,12 +227,31 @@ class CRUDDiscoveredExtension:
                 model.evidence["extension_errors"],
                 model.evidence["errors"],
                 model.ended_at,
+                # Only the small per-kind claims, not the extension lists.
+                func.jsonb_path_query_array(
+                    model.evidence,
+                    cast("$.applications[*].kind_completeness", JSONPATH),
+                ),
             ).join(latest, latest.c.id == model.id)
         )
         result = []
         for row in rows:
             device, collector, version, state, user_scope, errors, generic = row[:7]
             reported_at = row[7]
+            # None: the collector made no per-kind claims (older CLIs).
+            claims = [claim for claim in row[8] or [] if claim]
+            partial_kinds = (
+                sorted(
+                    {
+                        kind
+                        for claim in claims
+                        for kind, state in claim.items()
+                        if state != "complete"
+                    }
+                )
+                if claims
+                else None
+            )
             completeness = (
                 "unknown"
                 if (version or 1) < 3 or not user_scope
@@ -223,6 +265,7 @@ class CRUDDiscoveredExtension:
                     "collector_version": collector,
                     "completeness": completeness,
                     "reasons": errors or generic or [],
+                    "partial_kinds": partial_kinds,
                     "reported_at": reported_at,
                 }
             )

@@ -40,6 +40,11 @@ import { unifiedWebSocketManager } from '../../services/unified-websocket-manage
 import { confirmDialog } from '../../components/confirm-dialog';
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
 import {
+  discoveryCoverageText,
+  discoveryRowLines,
+  discoveryScheduleText,
+} from '../../utils/discovery-freshness';
+import {
   AUTO_RUNNER_POOL,
   presenceTooltip,
   runnerPresence,
@@ -174,6 +179,12 @@ export class RunnersView extends LitElement {
     [
       unsafeCSS(consoleStyles),
       css`
+        .discovery-status {
+          margin-top: var(--sl-spacing-2x-small);
+          color: var(--sl-color-neutral-600);
+          font-size: var(--console-text-meta, 13px);
+          white-space: nowrap;
+        }
         .flow-grants {
           list-style: none;
           margin: var(--sl-spacing-2x-small) 0 0;
@@ -1014,6 +1025,36 @@ export class RunnersView extends LitElement {
     `;
   }
 
+  /**
+   * Discovery freshness: the last successful scan, the next attempt and what
+   * the scan covered. Distinct from flow placement ("Next run").
+   */
+  private renderDiscoveryStatus(row: RunnerRecord) {
+    const status = row.capabilities?.discovery_status;
+    if (!status) return nothing;
+    // Short lines keep the table's columns where they were; the full
+    // sentences are in the title and on the device page.
+    const title = [
+      discoveryScheduleText(status),
+      status.coverage ? discoveryCoverageText(status.coverage) : '',
+      status.last_success
+        ? `Last successful scan ${formatLocalDateTime(status.last_success)}`
+        : '',
+      status.next_attempt
+        ? `Next attempt ${formatLocalDateTime(status.next_attempt)}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    return html`<div
+      class="discovery-status"
+      data-testid="runner-discovery"
+      title=${title}
+    >
+      ${discoveryRowLines(status).map((line) => html`<div>${line}</div>`)}
+    </div>`;
+  }
+
   /** "online" is a wire value; "Online" is what a person reads. */
   private statusLabel(status: string): string {
     const raw = (status || '').trim();
@@ -1259,7 +1300,10 @@ export class RunnersView extends LitElement {
                               class=${row.id === this.linkedRunnerId ? 'linked' : ''}
                               aria-current=${row.id === this.linkedRunnerId ? 'true' : 'false'}
                             >
-                              <td>${this.renderRunnerIdentity(row)}</td>
+                              <td>
+                                ${this.renderRunnerIdentity(row)}
+                                ${this.renderDiscoveryStatus(row)}
+                              </td>
                               <td>
                                 <sl-badge
                                   class="chip presence"

@@ -277,6 +277,11 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 	// but after registration and notes, inside what is left of the budget.
 	// Best effort: never touches stdout or the hook result.
 	isPrompt := strings.EqualFold(event.HookEventName, "UserPromptSubmit") || strings.EqualFold(event.HookEventName, "beforeSubmitPrompt")
+	if !isPrompt {
+		// A session start in a sandbox is when its project is in use: ask a
+		// running runner for a fresh discovery report. One small write.
+		nudgeRunnerDiscovery()
+	}
 	var additionalContext, compatibilityNotice string
 	if !sessionHookRegisterOnly(cmd) {
 		defer func() {

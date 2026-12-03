@@ -47685,6 +47685,20 @@ components:
             type: string
           type: array
           title: Reasons
+        partial_kinds:
+          anyOf:
+          - items:
+              type: string
+              enum:
+              - plugin
+              - skill
+              - hook
+              - command
+              - mcp_server
+              - subagent
+            type: array
+          - type: 'null'
+          title: Partial Kinds
         reported_at:
           anyOf:
           - type: string
@@ -58387,6 +58401,26 @@ components:
             maxItems: 200
           - type: 'null'
           title: Extensions
+        kind_completeness:
+          anyOf:
+          - additionalProperties:
+              type: string
+              enum:
+              - complete
+              - partial
+              - failed
+            propertyNames:
+              enum:
+              - plugin
+              - skill
+              - hook
+              - command
+              - mcp_server
+              - subagent
+            type: object
+            maxProperties: 5
+          - type: 'null'
+          title: Kind Completeness
         app_version:
           anyOf:
           - type: string

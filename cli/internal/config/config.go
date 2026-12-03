@@ -79,6 +79,10 @@ type DiscoveryConfig struct {
 type RunnerDiscoveryConfig struct {
 	Enabled  *bool  `mapstructure:"enabled"`
 	Interval string `mapstructure:"interval"`
+	// Projects are project roots the runner includes in every scheduled
+	// report, in addition to those saved with 'preloop agents discover
+	// projects add'. An image owner can set them in a read-only config.
+	Projects []string `mapstructure:"projects"`
 }
 
 type RunnerConfig struct {

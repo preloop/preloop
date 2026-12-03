@@ -23,6 +23,15 @@ Guide for users: [Sandboxed and containerised agents](../../docs/guide/clients/s
 | `subscription-picker` | writable home, then the read-only bind mount | writable volume | done inside the container (credentials file), settings name no model, account has an API-key model | the subscription login is the proposed model ahead of the account's API-key model; cancelling changes nothing |
 | `team-compose` | read-only bind mount; the image is `examples/claude-team-compose` with the Preloop hook bundle in managed settings | writable volumes (home and `~/.preloop`) | a Team login, pointed at the mock | the managed hook refuses a tool call before onboarding; native onboarding with no manual step; `status --check` ok; the same tool call runs; a stale overlay fails the check until `enforcement sync` |
 
+`./run.sh discovery-freshness` (not in the default set; it takes about eight
+minutes) starts a resident runner in the writable container, includes a project
+root with `preloop agents discover projects add .`, pins the project's skill after
+the runner's first scheduled report, edits the skill on disk and times how long
+the server takes to show it as changed, with no command after the edit. It fails
+past ten minutes. `measure_discovery_freshness.py` does the timing; with
+`--finding` against a server that has the fleet plugin it also waits for the open
+finding.
+
 The container user is uid 10001 in every variant, which is neither root nor a
 typical host user.
 

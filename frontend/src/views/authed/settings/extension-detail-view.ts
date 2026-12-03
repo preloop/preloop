@@ -713,11 +713,11 @@ export class ExtensionDetailView extends LitElement {
               file.lines.length
                 ? html`<pre class="diff-lines">
 ${diffHunks(file.lines).map(
-                      (line) =>
-                        html`<div class=${line.type}>
-                          ${line.type === 'added' ? '+ ' : line.type === 'removed' ? '- ' : line.type === 'gap' ? '' : '  '}${line.text}
-                        </div>`
-                    )}</pre>`
+  (line) =>
+    html`<div class=${line.type}>
+      ${line.type === 'added' ? '+ ' : line.type === 'removed' ? '- ' : line.type === 'gap' ? '' : '  '}${line.text}
+    </div>`
+)}</pre>`
                 : html`<p class="meta">No readable text on one side.</p>`
             }
           </div>`

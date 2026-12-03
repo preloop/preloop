@@ -75,7 +75,7 @@ func TestRunnerDiscoveryContentPrivacy(t *testing.T) {
 			}))
 			defer server.Close()
 			client := runnerDiscoveryClient{api.NewClientWithToken(server.URL, "runner-only"), "fixture-runner"}
-			err := runRunnerDiscoveryReport(client, testDiscoverySalt, "fixture-device")
+			_, err := runRunnerDiscoveryReport(client, testDiscoverySalt, "fixture-device", nil)
 			if (err != nil) != (mode == "offline") {
 				t.Fatalf("unexpected report error: %v", err)
 			}

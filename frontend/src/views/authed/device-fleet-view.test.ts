@@ -114,12 +114,14 @@ describe('Device fleet', () => {
   function setup(
     enabled = true,
     permissions: string[] = ['view_device_fleet', 'manage_device_fleet'],
-    findings: FleetFinding[] = device.findings
+    findings: FleetFinding[] = device.findings,
+    extraRoutes: Parameters<typeof mockApi>[0]['routes'] = []
   ) {
     api = mockApi({
       capabilities: enabled ? ['fleet_coverage'] : [],
       profile: { permissions },
       routes: [
+        ...(extraRoutes ?? []),
         {
           path: '/api/v1/fleet/device-fleet',
           body: {
@@ -190,6 +192,83 @@ describe('Device fleet', () => {
       'release-check (hook): Content changed',
       'build-tools (plugin): Version outside constraint',
     ]);
+  });
+  it('shows how fresh and how complete discovery is for the device', async () => {
+    history.replaceState(
+      {},
+      '',
+      '?device=' + encodeURIComponent(device.device_key)
+    );
+    const now = Date.now();
+    const iso = (minutes: number) =>
+      new Date(now + minutes * 60000).toISOString();
+    setup(true, ['view_device_fleet'], device.findings, [
+      {
+        path: '/api/v1/agents/discovery-extensions',
+        body: {
+          items: [],
+          next_cursor: null,
+          completeness: 'partial',
+          coverage: [
+            {
+              fingerprint: 'a'.repeat(64),
+              collector_version: '1.1.0',
+              completeness: 'partial',
+              reasons: ['extension_symlink'],
+              partial_kinds: ['skill'],
+              reported_at: iso(-3),
+            },
+          ],
+        },
+      },
+      {
+        path: '/api/v1/runners',
+        body: [
+          { id: 'runner-elsewhere', name: 'Other', capabilities: null },
+          {
+            id: 'runner-1',
+            name: 'Example runner',
+            capabilities: {
+              discovery_status: {
+                result: 'reported',
+                last_success: iso(-3),
+                next_attempt: iso(23 * 60 + 30),
+                trigger: 'change',
+                coverage: {
+                  profiles: 'current',
+                  project_roots: 1,
+                  partial_kinds: ['skill'],
+                },
+              },
+            },
+          },
+        ],
+      },
+    ]);
+    const view = await mount();
+    await waitUntil(() =>
+      view.shadowRoot.querySelector('[data-testid="device-report-coverage"]')
+    );
+    const text = (id: string) =>
+      (
+        view.shadowRoot.querySelector(`[data-testid="${id}"]`) as HTMLElement
+      ).textContent!.replace(/\s+/g, ' ');
+    expect(text('device-report-coverage')).to.contain('Latest report 3m ago');
+    expect(text('device-report-coverage')).to.contain(
+      'Partial: skills not fully listed'
+    );
+    expect(text('device-runners')).to.contain(
+      'Last scan 3m ago, after a change · next in 1d'
+    );
+    expect(text('device-runners')).to.contain(
+      'Scanned: runner user, 1 project root · incomplete: skills'
+    );
+    expect(text('finding-age')).to.match(/^Open for /);
+    const coverageCall = api.callsTo('/api/v1/agents/discovery-extensions')[0];
+    expect(coverageCall.search).to.contain('fingerprint=' + 'a'.repeat(64));
+    // One runner list, not one request per runner.
+    expect(api.callsTo('/api/v1/runners')).to.have.length(1);
+    expect(api.callsTo(/^\/api\/v1\/runners\/.+/)).to.have.length(0);
   });
   it('opens the requested finding from the device route', async () => {
     const finding = fleetExtensionFindings[1];

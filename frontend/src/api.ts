@@ -1,3 +1,4 @@
+import type { RunnerDiscoveryStatus } from './utils/discovery-freshness';
 import {
   readOverviewInput,
   invalidateOverviewLoads,
@@ -6404,6 +6405,8 @@ export interface RunnerRecord {
   /** Whether the owner approves each flow before it runs here. */
   flow_execution_consent?: 'ask_me' | 'always' | 'never';
   capabilities?: {
+    /** The runner's discovery schedule and what its last report covered. */
+    discovery_status?: RunnerDiscoveryStatus;
     discovery_failure?: {
       reason: string;
       http_status?: number;
