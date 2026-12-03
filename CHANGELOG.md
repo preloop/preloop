@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-rc.10] - 2026-12-03
+
 ### Added
 
 - Extension inventory reports Claude Code custom subagents
