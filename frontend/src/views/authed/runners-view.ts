@@ -40,6 +40,10 @@ import { unifiedWebSocketManager } from '../../services/unified-websocket-manage
 import { confirmDialog } from '../../components/confirm-dialog';
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
 import {
+  discoveryCoverageText,
+  discoveryScheduleText,
+} from '../../utils/discovery-freshness';
+import {
   AUTO_RUNNER_POOL,
   presenceTooltip,
   runnerPresence,
@@ -174,6 +178,13 @@ export class RunnersView extends LitElement {
     [
       unsafeCSS(consoleStyles),
       css`
+        .discovery-status {
+          margin-top: var(--sl-spacing-2x-small);
+          color: var(--sl-color-neutral-600);
+          font-size: var(--console-text-meta, 13px);
+          white-space: normal;
+          min-width: 14rem;
+        }
         .flow-grants {
           list-style: none;
           margin: var(--sl-spacing-2x-small) 0 0;
@@ -1014,6 +1025,33 @@ export class RunnersView extends LitElement {
     `;
   }
 
+  /**
+   * Discovery freshness: the last successful scan, the next attempt and what
+   * the scan covered. Distinct from flow placement ("Next run").
+   */
+  private renderDiscoveryStatus(row: RunnerRecord) {
+    const status = row.capabilities?.discovery_status;
+    if (!status) return nothing;
+    const title = [
+      status.last_success
+        ? `Last successful scan ${formatLocalDateTime(status.last_success)}`
+        : '',
+      status.next_attempt
+        ? `Next attempt ${formatLocalDateTime(status.next_attempt)}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('. ');
+    return html`<div class="discovery-status" data-testid="runner-discovery">
+      <span title=${title}>${discoveryScheduleText(status)}</span>
+      ${
+        status.coverage
+          ? html`<br /><span>${discoveryCoverageText(status.coverage)}</span>`
+          : nothing
+      }
+    </div>`;
+  }
+
   /** "online" is a wire value; "Online" is what a person reads. */
   private statusLabel(status: string): string {
     const raw = (status || '').trim();
@@ -1288,6 +1326,7 @@ export class RunnersView extends LitElement {
                                       `
                                     : nothing
                                 }
+                                ${this.renderDiscoveryStatus(row)}
                                 ${
                                   /*
                                    * An ephemeral runner is only worth pointing

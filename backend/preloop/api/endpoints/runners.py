@@ -106,6 +106,7 @@ from preloop.cra.persist import (
 )
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.schemas.ai_model import AIModelCreate, AIModelRead
+from preloop.schemas.discovered_extension import ExtensionKind
 from preloop.models.crud import crud_ai_model
 from preloop.services.runner_model_proxy import RunnerModelConnection
 
@@ -292,6 +293,50 @@ class RunnerDiscoveryFailure(BaseModel):
     ]
     http_status: int | None = Field(default=None, ge=100, le=599, strict=True)
     next_attempt: AwareDatetime
+
+
+class RunnerDiscoveryCoverage(BaseModel):
+    """What the runner's last successful discovery report scanned."""
+
+    model_config = ConfigDict(extra="forbid")
+    profiles: Literal["current", "all_users"]
+    project_roots: int = Field(ge=0, le=100, strict=True)
+    partial_kinds: list[ExtensionKind] = Field(default_factory=list, max_length=5)
+
+
+class RunnerDiscoveryStatus(BaseModel):
+    """The runner's discovery schedule: fixed words and times, never paths."""
+
+    model_config = ConfigDict(extra="forbid")
+    result: Literal[
+        "reported",
+        "failed; retry scheduled",
+        "disabled on device",
+        "disabled by account policy",
+        "configuration unavailable; collection skipped",
+    ]
+    last_success: AwareDatetime | None = None
+    next_attempt: AwareDatetime | None = None
+    interval_seconds: int | None = Field(default=None, ge=0, le=604800, strict=True)
+    trigger: Literal["startup", "schedule", "change", "session_start"] | None = None
+    coverage: RunnerDiscoveryCoverage | None = None
+
+
+def _merge_discovery_status(capabilities: dict[str, Any], raw: dict[str, Any]) -> bool:
+    """Apply the heartbeat's discovery schedule. Ignore malformed or old ones."""
+    if "discovery_status" not in raw:
+        return False
+    if raw["discovery_status"] is None:
+        return capabilities.pop("discovery_status", None) is not None
+    try:
+        status = RunnerDiscoveryStatus.model_validate(raw["discovery_status"])
+    except ValidationError:
+        return False
+    value = status.model_dump(mode="json", exclude_none=True)
+    if capabilities.get("discovery_status") == value:
+        return False
+    capabilities["discovery_status"] = value
+    return True
 
 
 def _merge_discovery_failure(capabilities: dict[str, Any], raw: dict[str, Any]) -> bool:
@@ -1327,12 +1372,16 @@ async def runner_ws(
                         "authorized_directories",
                         "docker_available",
                         "discovery_failure",
+                        "discovery_status",
                     )
                 ):
                     # Each advertisement replaces only its own key: a
                     # heartbeat that carries one must not drop the other.
                     merged = dict(runner.capabilities or {})
                     discovery_changed = _merge_discovery_failure(merged, raw)
+                    discovery_changed = (
+                        _merge_discovery_status(merged, raw) or discovery_changed
+                    )
                     if "host_exec_profiles" in raw:
                         merged.update(normalize_host_exec_advertisements(raw))
                     if "authorized_directories" in raw:

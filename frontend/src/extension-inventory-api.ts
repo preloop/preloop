@@ -172,6 +172,8 @@ export interface ExtensionCoverage {
   reasons: string[];
   /** When the device's latest report ended; absent on older servers. */
   reported_at?: string | null;
+  /** Kinds that report did not fully list; null when it made no per-kind claims. */
+  partial_kinds?: string[] | null;
 }
 export interface ExtensionPage {
   coverage?: ExtensionCoverage[];
@@ -249,6 +251,14 @@ export async function getExtensionCount(): Promise<number> {
     .count;
 }
 
+/** Coverage of one device's latest report, without its extension rows. */
+export async function getDeviceCoverage(
+  fingerprint: string
+): Promise<ExtensionCoverage | null> {
+  const params = new URLSearchParams({ limit: '1', fingerprint });
+  const page = await request<ExtensionPage>(`/discovery-extensions?${params}`);
+  return page.coverage?.find((row) => row.fingerprint === fingerprint) ?? null;
+}
 export async function getExtensions(
   filters: ExtensionFilters = {}
 ): Promise<ExtensionPage> {

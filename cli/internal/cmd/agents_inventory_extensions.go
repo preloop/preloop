@@ -56,10 +56,15 @@ type extensionScan struct {
 	localDisplay bool
 	// capture is set only by the content pass of a report; see
 	// agents_extension_content.go. A plain scan reads no extension text.
-	capture      *contentCapture
-	hookContent  map[string][]contentHookSource
-	extensions   []inventoryExtension
-	errors       map[string]bool
+	capture     *contentCapture
+	hookContent map[string][]contentHookSource
+	extensions  []inventoryExtension
+	errors      map[string]bool
+	// phase names the extension kind being collected. A failure inside a
+	// phase leaves the other kinds' lists complete; a failure outside any
+	// phase (registries, plugins, project roots) affects every kind.
+	phase        string
+	kindErrors   map[string]bool
 	hookHashes   map[string][]string
 	projectPaths map[string]string
 	unscanned    map[string]string
@@ -78,7 +83,50 @@ func extensionHash(data []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func (s *extensionScan) fail(code string) { s.errors[code] = true }
+func (s *extensionScan) fail(code string) {
+	s.errors[code] = true
+	if s.kindErrors == nil {
+		s.kindErrors = map[string]bool{}
+	}
+	if s.phase == "" {
+		s.kindErrors["*"] = true
+	} else {
+		s.kindErrors[s.phase] = true
+	}
+}
+
+// failAll records a failure that can hide extensions of any kind.
+func (s *extensionScan) failAll(code string) {
+	phase := s.phase
+	s.phase = ""
+	s.fail(code)
+	s.phase = phase
+}
+
+// inPhase runs collect with failures attributed to one extension kind.
+func (s *extensionScan) inPhase(kind string, collect func()) {
+	previous := s.phase
+	s.phase = kind
+	defer func() { s.phase = previous }()
+	collect()
+}
+
+// extensionKinds are the kinds a report reconciles independently.
+var extensionKinds = []string{"command", "hook", "mcp_server", "plugin", "skill"}
+
+// kindCompleteness says, per extension kind, whether this scan's list of that
+// kind is complete. The server may then reconcile removals of a complete kind
+// even when another kind's collection was partial.
+func (s *extensionScan) kindCompleteness() map[string]string {
+	result := make(map[string]string, len(extensionKinds))
+	for _, kind := range extensionKinds {
+		result[kind] = "complete"
+		if s.kindErrors["*"] || s.kindErrors[kind] {
+			result[kind] = "partial"
+		}
+	}
+	return result
+}
 
 func (s *extensionScan) skipProject(path, reason string) {
 	s.fail(reason)
@@ -249,7 +297,7 @@ func extensionIdentifier(value string) string {
 
 func (s *extensionScan) add(ext inventoryExtension) {
 	if len(s.extensions) == inventoryExtensionLimit {
-		s.fail("extension_limit")
+		s.failAll("extension_limit")
 		return
 	}
 	if s.orgPolicy != nil {
@@ -627,12 +675,14 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 				installedProjects[plugin.ProjectRefHash+"\x00"+plugin.ID] = true
 			}
 		}
-		root.localFiles(filepath.Join(".claude", "skills"), "user", "", true)
-		root.localFiles(filepath.Join(".claude", "commands"), "user", "", false)
-		root.hooks(settings["hooks"], "user", "", ".claude/settings.json")
-		root.hookDirectory(filepath.Join(".claude", "hooks"), "user", "")
+		scan.inPhase("skill", func() { root.localFiles(filepath.Join(".claude", "skills"), "user", "", true) })
+		scan.inPhase("command", func() { root.localFiles(filepath.Join(".claude", "commands"), "user", "", false) })
+		scan.inPhase("hook", func() {
+			root.hooks(settings["hooks"], "user", "", ".claude/settings.json")
+			root.hookDirectory(filepath.Join(".claude", "hooks"), "user", "")
+		})
 		doc := root.document(".claude.json")
-		root.mcpServers(doc["mcpServers"], "user", "", ".claude.json")
+		scan.inPhase("mcp_server", func() { root.mcpServers(doc["mcpServers"], "user", "", ".claude.json") })
 		if !profileOnly {
 			var projects map[string]json.RawMessage
 			if raw := doc["projects"]; raw != nil && json.Unmarshal(raw, &projects) != nil {
@@ -707,7 +757,7 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 				project := scan.open(path)
 				if project == nil {
 					// Local-scope definitions live in the readable user registry.
-					root.mcpServers(local["mcpServers"], "project", hash, ".claude.json")
+					scan.inPhase("mcp_server", func() { root.mcpServers(local["mcpServers"], "project", hash, ".claude.json") })
 					scan.skipProject(path, "extension_unreadable")
 					continue
 				}
@@ -731,23 +781,29 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 						scan.add(plugin)
 					}
 				}
-				project.localFiles(filepath.Join(".claude", "skills"), "project", hash, true)
-				project.localFiles(filepath.Join(".claude", "commands"), "project", hash, false)
-				project.hooks(settings["hooks"], "project", hash, ".claude/settings.json")
-				project.hooks(localSettings["hooks"], "project", hash, ".claude/settings.local.json")
-				project.hookDirectory(filepath.Join(".claude", "hooks"), "project", hash)
-				mcp := project.document(".mcp.json")
-				project.mcpServers(mcp["mcpServers"], "project", hash, ".mcp.json")
-				// Claude's local scope is project-bound, as for local plugins.
-				// Local definitions override same-name project definitions.
-				root.mcpServers(local["mcpServers"], "project", hash, ".claude.json")
+				scan.inPhase("skill", func() { project.localFiles(filepath.Join(".claude", "skills"), "project", hash, true) })
+				scan.inPhase("command", func() { project.localFiles(filepath.Join(".claude", "commands"), "project", hash, false) })
+				scan.inPhase("hook", func() {
+					project.hooks(settings["hooks"], "project", hash, ".claude/settings.json")
+					project.hooks(localSettings["hooks"], "project", hash, ".claude/settings.local.json")
+					project.hookDirectory(filepath.Join(".claude", "hooks"), "project", hash)
+				})
+				scan.inPhase("mcp_server", func() {
+					mcp := project.document(".mcp.json")
+					project.mcpServers(mcp["mcpServers"], "project", hash, ".mcp.json")
+					// Claude's local scope is project-bound, as for local plugins.
+					// Local definitions override same-name project definitions.
+					root.mcpServers(local["mcpServers"], "project", hash, ".claude.json")
+				})
 				project.root.Close()
 			}
 		}
 	} else {
 		root.codexPlugins()
-		root.localFiles(filepath.Join(".codex", "skills"), "user", "", true)
-		root.localFiles(filepath.Join(".agents", "skills"), "user", "", true)
+		scan.inPhase("skill", func() {
+			root.localFiles(filepath.Join(".codex", "skills"), "user", "", true)
+			root.localFiles(filepath.Join(".agents", "skills"), "user", "", true)
+		})
 		if !profileOnly {
 			for _, path := range explicitProjects {
 				project := scan.open(path)
@@ -756,19 +812,23 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 					continue
 				}
 				hash := scan.projectHash(path)
-				project.localFiles(filepath.Join(".codex", "skills"), "project", hash, true)
-				project.localFiles(filepath.Join(".agents", "skills"), "project", hash, true)
-				project.codexMCPConfig(filepath.Join(".codex", "config.toml"), "project", hash)
+				scan.inPhase("skill", func() {
+					project.localFiles(filepath.Join(".codex", "skills"), "project", hash, true)
+					project.localFiles(filepath.Join(".agents", "skills"), "project", hash, true)
+				})
+				scan.inPhase("mcp_server", func() { project.codexMCPConfig(filepath.Join(".codex", "config.toml"), "project", hash) })
 				project.root.Close()
 			}
 		}
-		doc := root.document(filepath.Join(".codex", "hooks.json"))
-		if hooks, ok := doc["hooks"]; ok {
-			root.hooks(hooks, "user", "", ".codex/hooks.json")
-		} else if doc != nil {
-			data, _ := json.Marshal(doc)
-			root.hooks(data, "user", "", ".codex/hooks.json")
-		}
+		scan.inPhase("hook", func() {
+			doc := root.document(filepath.Join(".codex", "hooks.json"))
+			if hooks, ok := doc["hooks"]; ok {
+				root.hooks(hooks, "user", "", ".codex/hooks.json")
+			} else if doc != nil {
+				data, _ := json.Marshal(doc)
+				root.hooks(data, "user", "", ".codex/hooks.json")
+			}
+		})
 		if data := root.read(filepath.Join(".codex", "config.toml")); data != nil {
 			var doc map[string]any
 			if toml.Unmarshal(data, &doc) != nil {
@@ -785,7 +845,7 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 			}
 		}
 	}
-	scan.captureHooks()
+	scan.inPhase("hook", scan.captureHooks)
 	for _, plugin := range append([]inventoryExtension{}, scan.extensions...) {
 		for _, bundled := range plugin.Bundled {
 			bundled.Scope = plugin.Scope

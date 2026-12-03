@@ -12,6 +12,18 @@ import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { Router } from '../../router';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { formatRelativeTime } from '../../utils/date';
+import {
+  discoveryCoverageText,
+  discoveryScheduleText,
+  findingAgeText,
+  reportCoverageText,
+  type RunnerDiscoveryStatus,
+} from '../../utils/discovery-freshness';
+import {
+  getDeviceCoverage,
+  type ExtensionCoverage,
+} from '../../extension-inventory-api';
+import { getRunner } from '../../api';
 import { agentKindLabel } from '../../utils/agent-kinds';
 import { userHref } from '../../utils/user-href';
 import {
@@ -200,6 +212,11 @@ export class DeviceFleetView extends LitElement {
   @state() private notice = '';
   @state() private page: DeviceFleetPage | null = null;
   @state() private device: DeviceFleetDevice | null = null;
+  /** Freshness of this device's discovery: latest report and runner schedules. */
+  @state() private discovery: {
+    coverage: ExtensionCoverage | null;
+    runners: Record<string, RunnerDiscoveryStatus>;
+  } | null = null;
   @state() private rules: FleetRule[] = [];
   @state() private credentials: FleetDeviceCredential[] = [];
   @state() private credentialsFailed = false;
@@ -686,6 +703,8 @@ export class DeviceFleetView extends LitElement {
       if (controller.signal.aborted) return;
       this.page = page;
       this.device = device;
+      this.discovery = null;
+      if (device) void this.loadDiscovery(device, controller.signal);
       this.rules = rules?.items || [];
       this.unknownRules = rules?.unknown || {};
       this.saveError = '';
@@ -710,6 +729,33 @@ export class DeviceFleetView extends LitElement {
     } finally {
       if (!controller.signal.aborted) this.loading = false;
     }
+  }
+  /**
+   * Best effort: the latest report's coverage and each runner's discovery
+   * schedule. A device page stays readable when either is unavailable.
+   */
+  private async loadDiscovery(
+    device: DeviceFleetDevice,
+    signal: AbortSignal
+  ): Promise<void> {
+    const [coverage, runners] = await Promise.all([
+      getDeviceCoverage(device.device_key).catch(() => null),
+      Promise.all(
+        device.runners.map((runner) =>
+          getRunner(runner.id)
+            .then((record) => [
+              runner.id,
+              record.capabilities?.discovery_status,
+            ])
+            .catch(() => [runner.id, undefined])
+        )
+      ),
+    ]);
+    if (signal.aborted) return;
+    const statuses: Record<string, RunnerDiscoveryStatus> = {};
+    for (const [id, status] of runners)
+      if (status) statuses[id as string] = status as RunnerDiscoveryStatus;
+    this.discovery = { coverage, runners: statuses };
   }
   /** The map is its own request, so a slow graph never holds the table. */
   /** ``quiet``: a background refresh keeps the current map on failure. */
@@ -1361,6 +1407,30 @@ export class DeviceFleetView extends LitElement {
     </li>`;
   }
 
+  private renderRunnerDiscovery(runnerId: string) {
+    const status = this.discovery?.runners[runnerId];
+    if (!status) return nothing;
+    return html`<span class="meta" data-testid="device-runner-discovery"
+        >${discoveryScheduleText(status)}</span
+      >${
+        status.coverage
+          ? html`<span class="meta"
+              >${discoveryCoverageText(status.coverage)}</span
+            >`
+          : nothing
+      }`;
+  }
+
+  /** How far the findings below can be trusted: the latest report's coverage. */
+  private renderReportCoverage() {
+    const coverage = this.discovery?.coverage;
+    if (!coverage) return nothing;
+    return html`<p class="meta" data-testid="device-report-coverage">
+      Latest report ${this.timestamp(coverage.reported_at ?? null)} ·
+      ${reportCoverageText(coverage)}
+    </p>`;
+  }
+
   private renderDevice(device: DeviceFleetDevice) {
     const { governed, ungoverned } = hostedAgents(device);
     const findings = [...device.findings].sort(
@@ -1424,6 +1494,7 @@ export class DeviceFleetView extends LitElement {
                             >Last heartbeat
                             ${this.timestamp(runner.last_heartbeat ?? null)}</span
                           >
+                          ${this.renderRunnerDiscovery(runner.id)}
                         </div>
                         ${this.runnerChip(runner.state)}
                       </li>`
@@ -1484,6 +1555,7 @@ export class DeviceFleetView extends LitElement {
               : nothing
           }
         </div>
+        ${this.renderReportCoverage()}
         ${
           findings.length
             ? html`${findings.some((f) => f.rule === 'unapproved_extension') ? html`<p class="meta">${inventoryLimitation}</p>` : nothing}
@@ -1517,8 +1589,17 @@ export class DeviceFleetView extends LitElement {
                                 : nothing
                           }
                           <span class="meta"
-                            >Opened ${this.timestamp(finding.opened_at)} ·
-                            checked
+                            >${
+                              isOpen(finding)
+                                ? html`<span
+                                    data-testid="finding-age"
+                                    title=${finding.opened_at}
+                                    >${findingAgeText(finding.opened_at)}</span
+                                  >`
+                                : html`Opened
+                                  ${this.timestamp(finding.opened_at)}`
+                            }
+                            · checked
                             ${this.timestamp(finding.last_evaluated_at)}</span
                           >
                           <details>

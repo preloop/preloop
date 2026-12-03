@@ -19,6 +19,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Enterprise path, which needs no install.
 - Compliance shows how data gets there on an account where nothing has been
   reported, and keeps row decisions on screen at 1440 pixels.
+- A runner reports discovery soon after a change instead of waiting for the
+  next daily attempt: within about two minutes of an edit under a watched
+  extension path, and at a session start when its last report is over ten
+  minutes old. `preloop agents discover projects add <dir>` (or
+  `runner.discovery.projects`, or `PRELOOP_DISCOVERY_PROJECTS`) includes a
+  project root in every report from the device, so project skills in a sandbox
+  are scanned without an operator.
+- The runner row, the device page and `preloop runner status` show the last
+  successful discovery, what started it, the next scheduled attempt and what it
+  covered. Device findings show how long they have been open and how complete
+  the latest report was.
+
+### Fixed
+
+- A partial discovery report no longer keeps every removed extension open.
+  Reports say per extension kind whether that kind was fully listed, so an
+  unreadable linked skill no longer keeps an uninstalled plugin's finding open.
 ## [1.1.0-rc.9] - 2026-12-03
 
 ### Changed

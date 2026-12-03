@@ -47604,6 +47604,19 @@ components:
             type: string
           type: array
           title: Reasons
+        partial_kinds:
+          anyOf:
+          - items:
+              type: string
+              enum:
+              - plugin
+              - skill
+              - hook
+              - command
+              - mcp_server
+            type: array
+          - type: 'null'
+          title: Partial Kinds
         reported_at:
           anyOf:
           - type: string
@@ -58304,6 +58317,25 @@ components:
             maxItems: 200
           - type: 'null'
           title: Extensions
+        kind_completeness:
+          anyOf:
+          - additionalProperties:
+              type: string
+              enum:
+              - complete
+              - partial
+              - failed
+            propertyNames:
+              enum:
+              - plugin
+              - skill
+              - hook
+              - command
+              - mcp_server
+            type: object
+            maxProperties: 5
+          - type: 'null'
+          title: Kind Completeness
         app_version:
           anyOf:
           - type: string
@@ -59514,7 +59546,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -59531,7 +59562,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -72830,7 +72860,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

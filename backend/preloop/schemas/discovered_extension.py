@@ -474,6 +474,9 @@ class ExtensionCoverage(BaseModel):
     collector_version: str | None = None
     completeness: Literal["complete", "partial", "unknown"]
     reasons: list[str] = Field(default_factory=list)
+    #: Extension kinds the latest report did not fully enumerate; None when
+    #: the collector made no per-kind claims.
+    partial_kinds: list[ExtensionKind] | None = None
     reported_at: datetime | None = None
 
 

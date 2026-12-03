@@ -967,6 +967,7 @@ def test_coverage_uses_latest_device_reasons_and_is_account_scoped(
             "collector_version": "1.1.0-rc.1",
             "completeness": "partial",
             "reasons": ["extension_project_unscanned"],
+            "partial_kinds": None,
         }
     ]
     stored = crud_discovered_extension.coverage(
@@ -1278,3 +1279,87 @@ def test_extension_search_preserves_group_approval_state(
     assert row["source_kinds"] == ["git", "local"]
     assert row["effective_state"] == "content_changed"
     assert {item["content_hash"] for item in row["content_hashes"]} == {pinned, changed}
+
+
+def _partial_skills(
+    extensions: list[dict[str, Any]], *, at: datetime
+) -> dict[str, Any]:
+    """A report whose skill collection failed while other kinds completed."""
+    payload = report(extensions, completeness="partial", at=at)
+    app = payload["evidence"]["applications"][0]
+    app["kind_completeness"] = {
+        "command": "complete",
+        "hook": "complete",
+        "mcp_server": "complete",
+        "plugin": "complete",
+        "skill": "partial",
+    }
+    payload["evidence"]["extension_completeness"] = "partial"
+    payload["evidence"]["extension_errors"] = ["extension_symlink"]
+    return payload
+
+
+def test_complete_kind_reconciles_removal_despite_partial_skill_scan(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects=per-kind removal; fails_when=a skill error keeps an uninstalled
+    plugin present; no_claim=synthetic collector claims.
+    """
+    db, account = db_session, test_user.account_id
+    skill = extension(kind="skill", id="linked", source_kind="local")
+    store(db, account, report([extension(), skill]))
+    # The plugin was uninstalled; the linked skill could not be read.
+    store(db, account, _partial_skills([], at=NOW + timedelta(minutes=1)))
+    rows = db.scalars(
+        select(models.DiscoveredExtension).where(
+            models.DiscoveredExtension.account_id == account
+        )
+    ).all()
+    present = {row.extension_kind: row.present for row in rows}
+    assert present == {"plugin": False, "skill": True}
+
+
+def test_partial_report_without_kind_claims_still_keeps_everything(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Older collectors send no per-kind claims; partial still proves nothing."""
+    db, account = db_session, test_user.account_id
+    store(db, account, report())
+    payload = report([], completeness="partial", at=NOW + timedelta(minutes=1))
+    store(db, account, payload)
+    assert len(crud_discovered_extension.list_for_account(db, account_id=account)[0])
+
+
+def test_kind_completeness_is_validated_and_dropped_for_old_schemas() -> None:
+    """Only extension kinds and completeness values are accepted."""
+    payload = _partial_skills([], at=NOW)
+    evidence = DiscoveryEvidence.model_validate(payload["evidence"])
+    assert evidence.applications[0].kind_completeness == {
+        "command": "complete",
+        "hook": "complete",
+        "mcp_server": "complete",
+        "plugin": "complete",
+        "skill": "partial",
+    }
+    bad = _partial_skills([], at=NOW)
+    bad["evidence"]["applications"][0]["kind_completeness"] = {"agent": "complete"}
+    with pytest.raises(ValidationError):
+        DiscoveryEvidence.model_validate(bad["evidence"])
+    dumped = evidence.model_dump(mode="json")
+    assert dumped["applications"][0]["kind_completeness"]["skill"] == "partial"
+
+
+def test_coverage_names_partial_kinds_of_latest_report(
+    db_session: Session, test_user: models.User
+) -> None:
+    """The console can say which kinds a partial report still covered."""
+    db, account = db_session, test_user.account_id
+    store(db, account, _partial_skills([extension()], at=NOW))
+    (row,) = crud_discovered_extension.coverage(db, account_id=account)
+    assert row["completeness"] == "partial"
+    assert row["partial_kinds"] == ["skill"]
+    assert row["reasons"] == ["extension_symlink"]
+    store(db, account, report(at=NOW + timedelta(minutes=1)))
+    (row,) = crud_discovered_extension.coverage(db, account_id=account)
+    assert row["completeness"] == "complete"
+    assert row["partial_kinds"] is None

@@ -93,7 +93,7 @@ func TestRunnerDiscoveryWorkerOptOutAndOffline(t *testing.T) {
 			*p = runnerDiscoveryPolicy{Enabled: enabled, Salt: testDiscoverySalt}
 			return nil
 		},
-		report: func(salt string) error { reports++; return nil },
+		report: func(salt string) (*runnerDiscoveryCoverage, error) { reports++; return &runnerDiscoveryCoverage{}, nil },
 	}
 	no := false
 	w.tick(now.Add(time.Hour), config.RunnerDiscoveryConfig{Enabled: &no}, nil)
@@ -170,7 +170,7 @@ func TestRunnerDiscoveryReportReadOnly(t *testing.T) {
 	}))
 	defer server.Close()
 	client := runnerDiscoveryClient{api.NewClientWithToken(server.URL, "runner-only"), "device-1"}
-	if err := runRunnerDiscoveryReport(client, testDiscoverySalt, "fixture-machine"); err != nil {
+	if _, err := runRunnerDiscoveryReport(client, testDiscoverySalt, "fixture-machine", nil); err != nil {
 		t.Fatal(err)
 	}
 	if sent != 1 {
@@ -285,7 +285,7 @@ func TestRunnerDiscoveryAllUsersUsesProfileCoverage(t *testing.T) {
 		_, _ = w.Write([]byte(`{"received":1}`))
 	}))
 	defer server.Close()
-	if err := runRunnerDiscoveryReport(runnerDiscoveryClient{api.NewClientWithToken(server.URL, "runner-only"), "device-1"}, testDiscoverySalt, "fixture-device"); err != nil {
+	if _, err := runRunnerDiscoveryReport(runnerDiscoveryClient{api.NewClientWithToken(server.URL, "runner-only"), "device-1"}, testDiscoverySalt, "fixture-device", nil); err != nil {
 		t.Fatal(err)
 	}
 	if received.Evidence == nil || len(received.Evidence.Profiles) != 2 || received.Evidence.Completeness != "partial" {
@@ -398,7 +398,7 @@ func TestRunnerDiscoveryRejectsMissingSalt(t *testing.T) {
 	w := runnerDiscoveryWorker{
 		schedule:    newRunnerDiscoverySchedule(now, runnerDiscoveryState{}, func() float64 { return 0 }),
 		fetchPolicy: func(p *runnerDiscoveryPolicy) error { *p = runnerDiscoveryPolicy{Enabled: true}; return nil },
-		report:      func(string) error { t.Fatal("collected without an account privacy salt"); return nil },
+		report:      func(string) (*runnerDiscoveryCoverage, error) { t.Fatal("collected without an account privacy salt"); return nil, nil },
 	}
 	w.tick(now.Add(time.Hour), config.RunnerDiscoveryConfig{}, nil)
 	if w.schedule.Failures != 1 {

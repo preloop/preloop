@@ -457,3 +457,36 @@ def test_runner_delivery_report_is_bound_to_its_device(
         url, json={**report, "workstation_fingerprint": runner.workstation_fingerprint}
     )
     assert anonymous.status_code == 401
+
+
+def test_discovery_status_heartbeat_is_bounded_and_clearable() -> None:
+    """The runner view shows last success, next attempt and covered scope."""
+    from preloop.api.endpoints.runners import _merge_discovery_status
+
+    capabilities: dict = {"docker_available": True}
+    status = {
+        "result": "reported",
+        "last_success": "2026-11-01T00:00:00Z",
+        "next_attempt": "2026-11-02T00:10:00Z",
+        "interval_seconds": 86400,
+        "trigger": "change",
+        "coverage": {
+            "profiles": "current",
+            "project_roots": 2,
+            "partial_kinds": ["skill"],
+        },
+    }
+    assert _merge_discovery_status(capabilities, {"discovery_status": status})
+    assert capabilities["discovery_status"] == status
+    for message in (
+        {},
+        {"discovery_status": status},
+        {"discovery_status": {**status, "result": "private text"}},
+        {"discovery_status": {**status, "trigger": "/home/user/project"}},
+        {"discovery_status": {**status, "coverage": {"profiles": "x"}}},
+        {"discovery_status": {**status, "unexpected": 1}},
+    ):
+        assert not _merge_discovery_status(capabilities, message)
+        assert capabilities["discovery_status"] == status
+    assert _merge_discovery_status(capabilities, {"discovery_status": None})
+    assert capabilities == {"docker_available": True}

@@ -35,6 +35,9 @@ type inventoryReportApplication struct {
 	Controls        []inventoryReportControl `json:"controls,omitempty"`
 	Extensions      *[]inventoryExtension    `json:"extensions,omitempty"`
 	Completeness    string                   `json:"completeness,omitempty"`
+	// KindCompleteness lets the server reconcile removals of one extension
+	// kind when another kind's collection was partial.
+	KindCompleteness map[string]string `json:"kind_completeness,omitempty"`
 }
 type inventoryReportEvidence struct {
 	ExtensionErrors       []string                     `json:"extension_errors,omitempty"`
@@ -111,7 +114,7 @@ func buildAllUsersReport(salt, machineID, observationID string, scan inventoryEn
 		if policy != nil {
 			evidence.SchemaVersion = 6
 		}
-		evidence.Applications = append(evidence.Applications, inventoryReportApplication{ClaudeOrgPolicy: policy, Extensions: &app.Extensions, Completeness: app.Completeness, AgentKind: kind, ConfigPathHash: hash, ProfileRef: app.ProfileRef, Installed: "unknown", Configured: inventoryConfiguredState(app), Controls: inventoryReportControls(app.Controls)})
+		evidence.Applications = append(evidence.Applications, inventoryReportApplication{ClaudeOrgPolicy: policy, Extensions: &app.Extensions, Completeness: app.Completeness, KindCompleteness: app.KindCompleteness, AgentKind: kind, ConfigPathHash: hash, ProfileRef: app.ProfileRef, Installed: "unknown", Configured: inventoryConfiguredState(app), Controls: inventoryReportControls(app.Controls)})
 		report.Candidates = append(report.Candidates, discoveryReportCandidate{Extensions: &app.Extensions, AgentKind: kind, ConfigPathHash: hash, MCPServerCount: app.MCPCounts.Servers, Enrolled: app.enrolled})
 
 	}

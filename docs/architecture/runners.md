@@ -177,6 +177,17 @@ the runner's device, or binds it on the first report if none was stored.
 Inventory reports reuse the normal ingestion transaction and post-commit
 fleet findings hook. Content uses the shared validation and encrypted storage. They do not grant the token general REST access.
 
+Between scheduled reports the worker reports early, at most every two minutes,
+when a bounded stat-only fingerprint of the watched extension paths changes, or
+when the SessionStart hook has touched `discovery-nudge` beside the runner state
+and the last success is over ten minutes old. Opted-in project roots
+(`discovery-projects.json`, `runner.discovery.projects`,
+`PRELOOP_DISCOVERY_PROJECTS`) are passed to the collector for current-user
+reports. Each heartbeat carries `discovery_status` (fixed result words, the last
+success, next attempt, trigger and covered scope: profile mode, project root
+count and partial extension kinds). The server validates it with a closed model
+and stores it in the runner's capabilities beside `discovery_failure`.
+
 Account controls are stored under `meta_data.runner_discovery` through CRUD and
 exposed to administrators with `manage_policies`. Account opt-out is enforced on
 the report POST as well as in the collector. The separate local
