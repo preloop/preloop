@@ -17,14 +17,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Settings > Compliance names devices and people (hostname, owner, OS, an
-  admin-editable label) and links to new device, person and extension pages;
+- Compliance names devices and people instead of counting them: each
+  extension row lists its devices and people by name with links (three
+  inline, the rest behind "N more"), and the agent is a sortable column.
+  New device and extension pages, and a devices, agents and extensions
+  section on each person's page. An extension page shows what it does, its
+  origin, where it is, its decision history with reasons, drift since
+  approval with a text diff, and the stored text.
+  Devices show their hostname, owner and OS, and an admin can set a label;
   extensions can be filtered by agent.
 - Documentation has an Integrations section, and the Slack guide covers the
   app-manifest path, the managed app and both approval routes.
 
 ### Fixed
 
+- MCP servers keep their delegated-introspection settings: saving a bearer
+  token in the console starts from the stored `auth_config` instead of sending
+  the token alone (which dropped `introspection`, `on_insufficient_scope` and
+  `approval_workflow`), `PUT /api/v1/mcp-servers/{id}` accepts an
+  `introspection` block without `auth_type`, and an `auth_type` change that
+  would strand stored introspection is refused.
 - Claude Code subscription routing stays live across long tool calls: the
   CLI syncs the renewed login after each tool finishes and model requests retry
   while the copied login is renewed. When the macOS Keychain cannot be read,
@@ -91,13 +103,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Compliance names devices and people instead of counting them: each
-  extension row lists its devices and people by name with links (three
-  inline, the rest behind "N more"), and the agent is a sortable column.
-  New device and extension pages, and a devices, agents and extensions
-  section on each person's page. An extension page shows what it does, its
-  origin, where it is, its decision history with reasons, drift since
-  approval with a text diff, and the stored text.
 - Discovery reports carry a `device` block by default: hostname, signed-in
   OS user, OS version, hardware model and serial number where the OS
   exposes them without elevation. The account's inventory switch still
