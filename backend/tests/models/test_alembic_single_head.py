@@ -762,4 +762,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert agent_extensions.down_revision == slack_app_id.revision
     account_delete = script.get_revision("20270120_account_delete_fks")
     assert account_delete.down_revision == agent_extensions.revision
-    assert script.get_heads() == [account_delete.revision]
+    approval_scope = script.get_revision("20270120_approval_scope")
+    assert approval_scope.down_revision == account_delete.revision
+    assert script.get_heads() == [approval_scope.revision]
