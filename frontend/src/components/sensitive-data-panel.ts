@@ -1074,6 +1074,16 @@ export class SensitiveDataPanel extends LitElement {
       result.matches,
       this._form.types
     );
+    const matches = segments(this._testedText, result.matches).map((part) =>
+      part.type
+        ? html`<mark data-type=${part.type}
+            >${part.text}<span class="tag">${part.type}</span></mark
+          >`
+        : part.text
+    );
+    const storedText = stored.blocked
+      ? 'The call is blocked, nothing is forwarded or stored.'
+      : stored.text;
     return html`<div data-testid="sensitive-test-result">
       <p>
         Found
@@ -1084,21 +1094,9 @@ export class SensitiveDataPanel extends LitElement {
           )
           .join(', ')}.
       </p>
-      <pre aria-label="Matches">
-${segments(this._testedText, result.matches).map((part) =>
-  part.type
-    ? html`<mark data-type=${part.type}
-        >${part.text}<span class="tag">${part.type}</span></mark
-      >`
-    : part.text
-)}</pre>
+      <pre aria-label="Matches">${matches}</pre>
       <p><strong>Stored as</strong></p>
-      <pre data-testid="sensitive-stored">
-${
-  stored.blocked
-    ? 'The call is blocked, nothing is forwarded or stored.'
-    : stored.text
-}</pre>
+      <pre data-testid="sensitive-stored">${storedText}</pre>
     </div>`;
   }
 
