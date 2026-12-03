@@ -370,6 +370,9 @@ and uses each seat's Claude subscription.
    [Managed MCP server precedence](https://code.claude.com/docs/en/managed-mcp#how-provided-servers-load)
 4. Members restart Claude Code and sign in to Preloop once from `/mcp`.
    They sign in with their own Preloop account.
+5. Check that it took effect under **Check that it took effect** on the same
+   page. With model routing, each seat is listed with its email and when it
+   was first and last seen, from its first request through the gateway.
 
 Claude Code v2.1.259 or later supports `managedMcpServers`. With a saved
 Team or Enterprise login, Claude Code v2.1.315 or later applies the delivered

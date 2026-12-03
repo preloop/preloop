@@ -659,7 +659,7 @@ export class ExtensionEnforcement extends LitElement {
                             Sign in to claude.ai as an organization owner.
                           </li>
                           <li>
-                            Open Admin settings → Claude Code → Managed
+                            Open Organization settings → Claude Code → Managed
                             settings.
                           </li>
                           <li>

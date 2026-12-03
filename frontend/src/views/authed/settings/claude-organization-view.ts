@@ -431,7 +431,7 @@ export class ClaudeOrganizationView extends LitElement {
         <li>
           Sign in to claude.ai as an organization owner and open
           <a href=${CLAUDE_ADMIN_URL} target="_blank" rel="noopener"
-            >Admin settings › Claude Code › Managed settings</a
+            >Organization settings › Claude Code › Managed settings</a
           >.
         </li>
         <li>
