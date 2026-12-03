@@ -305,6 +305,15 @@ func (s *extensionScan) projectHash(project string) string {
 func (r *extensionRoot) localFiles(base, scope, project string, skills bool) {
 	for _, entry := range r.dirs(base) {
 		path := filepath.Join(base, entry.Name())
+		if entry.Type()&os.ModeSymlink != 0 {
+			// A linked skill or command is read where it points, if that is
+			// inside this root; see agents_extension_links.go.
+			resolved, ok := r.resolve(path)
+			if !ok {
+				continue
+			}
+			path = resolved
+		}
 		info, err := r.stat(path)
 		if err != nil {
 			continue

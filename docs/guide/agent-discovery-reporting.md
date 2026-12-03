@@ -763,10 +763,17 @@ text behind that hash are uploaded separately, addressed by the same hash.
 | Plugin | Tree hash of the plugin's install directory |
 
 The tree hash lists one entry per regular file, `<relative path>\0<lowercase
-hex sha256 of the bytes>\n`, with `/` as the separator on every OS. A symlink is
-never followed; it contributes `<relative path>\0symlink\n`. The pin therefore
-covers the link's name but not where it points: re-pointing a link, or changing
-the file it points to, does not change the hash. Entries are sorted
+hex sha256 of the bytes>\n`, with `/` as the separator on every OS. A symlink
+is followed when its target, after every link on the way is resolved, is inside
+the root being scanned (the profile home for user extensions, the project for
+project extensions) and on the device the link is stored on, in at most 8 links. A followed link
+contributes what it points to under the link's own path, exactly as if the file
+or directory were stored there, so a skill kit that links each skill (or each
+file of a skill) into `.claude/skills` from one checkout in the same home is
+hashed, described and reviewed like a copied skill. Any other symlink, one that
+leaves the root, crosses a device, dangles or loops, is not followed and
+contributes `<relative path>\0symlink\n`: the pin covers the link's name but
+not where it points, and the scan reports `extension_symlink`. Entries are sorted
 by path as raw bytes, concatenated, and hashed: `sha256:<lowercase hex>`. Changing
 one byte of any file or renaming a file changes the hash; directory listing order
 does not.
@@ -931,7 +938,14 @@ is done to it first, how to turn it off and who can read it.
 Never uploaded, and marked in the file list with the reason:
 
 - a binary file (not valid UTF-8, or containing a NUL byte): `binary`;
-- a symlink, which is never followed: `symlink`;
+- a symlink that was not followed (above): `symlink`, with `link` set to
+  `outside_root`, `other_device`, `dangling` or `loop`.
+
+A file read through a followed link is listed and uploaded like any other,
+with `link: "followed"`. Before **Approve this exact content**, the console
+states how many entries make up the hash, how many of them can be read, which
+were read through a link and which links were not followed. When any entry
+cannot be read there, approving needs an explicit acknowledgement.
 - a file over 256 KiB: `too_large`;
 - a file that contains a private key block: `private_key`;
 - a file that changed or could not be read while it was collected: `unreadable`;

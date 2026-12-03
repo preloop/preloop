@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -106,10 +107,18 @@ func (s *extensionScan) detailText(value string) (string, bool) {
 }
 
 func (r *extensionRoot) fileList(base string) []string {
-	files := []string{}
+	files, _ := r.linkedFileList(base)
+	return files
+}
+
+// linkedFileList lists the regular files under base. Links inside the root
+// are followed (agents_extension_links.go): files holds where each file was
+// read and logical the path under base it appears at.
+func (r *extensionRoot) linkedFileList(base string) (files, logical []string) {
+	files, logical = []string{}, []string{}
 	visited := 0
-	var walk func(string, int)
-	walk = func(path string, depth int) {
+	var walk func(string, string, int)
+	walk = func(path, shown string, depth int) {
 		if depth > 16 || len(files) >= 1000 || visited >= 2000 {
 			r.scan.fail("extension_limit")
 			return
@@ -121,23 +130,32 @@ func (r *extensionRoot) fileList(base string) []string {
 			}
 			visited++
 			name := filepath.Join(path, entry.Name())
+			display := filepath.Join(shown, entry.Name())
+			if entry.Type()&os.ModeSymlink != 0 {
+				resolved, ok := r.resolve(name)
+				if !ok {
+					continue
+				}
+				name = resolved
+			}
 			info, err := r.stat(name)
 			if err != nil {
 				continue
 			}
 			if info.IsDir() {
-				walk(name, depth+1)
+				walk(name, display, depth+1)
 			} else if info.Mode().IsRegular() {
 				if len(files) >= 1000 {
 					r.scan.fail("extension_limit")
 					return
 				}
 				files = append(files, name)
+				logical = append(logical, display)
 			}
 		}
 	}
-	walk(base, 0)
-	return files
+	walk(base, base, 0)
+	return files, logical
 }
 
 func (r *extensionRoot) markdownDetails(path, id string, skill bool, plugin string) (*inventoryExtensionDetails, *extensionLocalDetail) {
@@ -145,7 +163,7 @@ func (r *extensionRoot) markdownDetails(path, id string, skill bool, plugin stri
 	if skill {
 		file = filepath.Join(path, "SKILL.md")
 	}
-	data := r.read(file)
+	data := r.readLinked(file)
 	details := &inventoryExtensionDetails{}
 	local := &extensionLocalDetail{}
 	if r.scan.localDisplay {
@@ -232,12 +250,12 @@ func (r *extensionRoot) markdownDetails(path, id string, skill bool, plugin stri
 			}
 			details.Invocation += "loaded by the model when relevant"
 		}
-		files := r.fileList(path)
+		files, logical := r.linkedFileList(path)
 		count := 0
 		// Skills ship executables in scripts/ (the documented place) or bin/.
 		for _, dir := range []string{"scripts", "bin"} {
 			prefix := filepath.Join(path, dir) + string(filepath.Separator)
-			for _, name := range files {
+			for _, name := range logical {
 				if strings.HasPrefix(name, prefix) {
 					count++
 				}

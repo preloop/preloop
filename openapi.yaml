@@ -42392,6 +42392,17 @@ components:
               minimum: 1.0
           type: object
           title: Redactions
+        link:
+          anyOf:
+          - type: string
+            enum:
+            - followed
+            - outside_root
+            - other_device
+            - dangling
+            - loop
+          - type: 'null'
+          title: Link
       additionalProperties: false
       type: object
       required:
@@ -59514,7 +59525,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -59531,7 +59541,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -69691,6 +69700,17 @@ components:
           type: boolean
           title: Verified
           default: false
+        link:
+          anyOf:
+          - type: string
+            enum:
+            - followed
+            - outside_root
+            - other_device
+            - dangling
+            - loop
+          - type: 'null'
+          title: Link
       type: object
       required:
       - path
@@ -72830,7 +72850,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

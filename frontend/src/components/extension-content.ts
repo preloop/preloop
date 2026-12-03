@@ -4,12 +4,14 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import {
   getExtensionContent,
   type ExtensionContent,
   type ExtensionContentFile,
   type ExtensionContentFileStatus,
   type ExtensionContentHook,
+  type ExtensionContentLink,
 } from '../extension-content-api';
 import type { ExtensionKey } from '../extension-inventory-api';
 import { diffLines, toDiffLines, type DiffLine } from '../utils/line-diff';
@@ -25,13 +27,76 @@ export const WITHHELD_FILE_TEXT: Record<
 > = {
   binary: 'Binary file. Binaries are never uploaded.',
   too_large: 'Over 256 KiB. Not uploaded.',
-  symlink: 'Symlink. Links are not followed, so its target was not read.',
+  symlink:
+    'Symlink, not followed by the CLI that reported it, so its target was not read and is not part of the hash.',
   private_key: 'Contains a private key block. Such a file is never uploaded.',
   over_budget: 'Not uploaded: this extension reached its 1 MiB text cap.',
   not_selected:
     'Listed only. For a plugin, text is collected for its manifest, skills, commands and hook definitions.',
   unreadable: 'Changed or could not be read while the device collected it.',
 };
+
+/** Why a symlink was not followed. Its target is outside the hash. */
+export const UNFOLLOWED_LINK_TEXT: Record<
+  Exclude<ExtensionContentLink, 'followed'>,
+  string
+> = {
+  outside_root:
+    'Symlink to a place outside the scanned home or project. Not followed, so its target was not read and is not part of the hash.',
+  other_device:
+    'Symlink to another disk. Not followed, so its target was not read and is not part of the hash.',
+  dangling: 'Symlink whose target does not exist. Nothing was read.',
+  loop: 'Symlink in a loop or a chain of more than 8 links. Not followed.',
+};
+
+/** What a pin on this content covers, and what a reader can check here. */
+export interface ContentCoverage {
+  /** Files and hook commands whose bytes are part of the hash. */
+  hashed: number;
+  /** Of those, the ones whose text is shown here. */
+  readable: number;
+  /** Hashed but listed without text, by status. */
+  listedOnly: Record<string, number>;
+  /** Symlinks not followed: their targets are outside the hash. */
+  unfollowed: number;
+  /** Files read through a followed link. */
+  linked: number;
+  partial: boolean;
+}
+
+export function contentCoverage(content: ExtensionContent): ContentCoverage {
+  const listedOnly: Record<string, number> = {};
+  let hashed = 0;
+  let readable = 0;
+  let unfollowed = 0;
+  let linked = 0;
+  for (const file of content.files) {
+    if (file.status === 'symlink') {
+      unfollowed++;
+      continue;
+    }
+    hashed++;
+    if (file.link === 'followed') linked++;
+    if (file.status === 'stored' && file.text !== null) readable++;
+    else listedOnly[file.status] = (listedOnly[file.status] ?? 0) + 1;
+  }
+  for (const hook of content.hooks) {
+    hashed++;
+    if (hook.status === 'stored' && hook.command !== null) readable++;
+    else listedOnly[hook.status] = (listedOnly[hook.status] ?? 0) + 1;
+  }
+  return {
+    hashed,
+    readable,
+    listedOnly,
+    unfollowed,
+    linked,
+    partial: readable < hashed || unfollowed > 0,
+  };
+}
+
+const plural = (count: number, one: string, many: string): string =>
+  `${count} ${count === 1 ? one : many}`;
 
 const shortHash = (value: string): string => `${value.slice(0, 19)}…`;
 const isMarkdown = (path: string): boolean => /\.(md|markdown)$/i.test(path);
@@ -136,6 +201,8 @@ export class ExtensionContentViewer extends LitElement {
   @state() private compareContent: ExtensionContent | null = null;
   @state() private compareStatus: 'idle' | 'loading' | 'ready' | 'absent' =
     'idle';
+  /** The reader accepted approving content they could not fully read. */
+  @state() private acknowledged = false;
   private requestId = 0;
 
   static styles = [
@@ -312,6 +379,7 @@ export class ExtensionContentViewer extends LitElement {
     this.compareStatus = 'idle';
     this.openPath = '';
     this.raw = null;
+    this.acknowledged = false;
     if (!this.contentHash || !this.extension || !this.canManage) {
       this.status = 'idle';
       return;
@@ -384,9 +452,16 @@ export class ExtensionContentViewer extends LitElement {
     if (file.status !== 'stored' || file.text === null)
       return html`<p class="note withheld-file">
         <strong>${file.path}:</strong> ${
-          WITHHELD_FILE_TEXT[
-            file.status as Exclude<ExtensionContentFileStatus, 'stored'>
-          ]
+          file.status === 'symlink' && file.link && file.link !== 'followed'
+            ? UNFOLLOWED_LINK_TEXT[file.link]
+            : WITHHELD_FILE_TEXT[
+                file.status as Exclude<ExtensionContentFileStatus, 'stored'>
+              ]
+        }
+        ${
+          file.status !== 'symlink' && file.link === 'followed'
+            ? 'It was read through a link inside the scanned home or project, and its bytes are part of the hash.'
+            : nothing
         }
       </p>`;
     const markdown = isMarkdown(file.path);
@@ -402,6 +477,15 @@ export class ExtensionContentViewer extends LitElement {
     return html`
       <div class="actions">
         <code>${file.path}</code>
+        ${
+          file.link === 'followed'
+            ? html`<span
+                class="meta link-followed"
+                title="A symlink on the device. Its target, inside the scanned home or project, was read and is part of the hash."
+                >Read through a link</span
+              >`
+            : nothing
+        }
         ${
           file.verified
             ? html`<span class="meta verified">Matches its hash</span>`
@@ -469,12 +553,21 @@ export class ExtensionContentViewer extends LitElement {
                 ${child.name}
               </button>
               ${
+                child.file.link === 'followed'
+                  ? html`<span class="meta">linked</span>`
+                  : nothing
+              }
+              ${
                 child.file.status === 'stored'
                   ? total(child.file.redactions)
                     ? html`<span class="meta">redacted</span>`
                     : nothing
                   : html`<span class="meta"
-                      >${child.file.status.replace(/_/g, ' ')}</span
+                      >${
+                        child.file.status === 'symlink'
+                          ? 'link not followed'
+                          : child.file.status.replace(/_/g, ' ')
+                      }</span
                     >`
               }
             </li>`
@@ -702,6 +795,84 @@ export class ExtensionContentViewer extends LitElement {
     return html`<div class=${line.type}>${sign}${line.text}</div>`;
   }
 
+  /**
+   * Which files the hash is made of and how many of them the reader can
+   * check here. Shown before the approve button, so that a pin on content
+   * that was only partly readable is a decision, not an accident.
+   */
+  private coverageNote(content: ExtensionContent): TemplateResult {
+    const coverage = contentCoverage(content);
+    const listed = Object.entries(coverage.listedOnly)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([status, count]) => `${count} ${status.replace(/_/g, ' ')}`)
+      .join(', ');
+    const entries = content.hooks.length ? 'hook commands' : 'files';
+    return html`<div class="coverage" role="note">
+      <p class="note coverage-summary">
+        <strong
+          >${coverage.partial ? 'Partial coverage.' : 'Full coverage.'}</strong
+        >
+        This hash is made of ${plural(coverage.hashed, 'entry', 'entries')}
+        (${entries}); ${coverage.readable} of them can be read here.
+        ${
+          coverage.linked
+            ? html`${plural(coverage.linked, 'file was', 'files were')} read
+              through a link inside the scanned home or project and
+              ${coverage.linked === 1 ? 'is' : 'are'} part of the hash.`
+            : nothing
+        }
+      </p>
+      ${
+        listed
+          ? html`<p class="note coverage-listed">
+              Listed without text (${listed}): their bytes are in the hash, but
+              you cannot read them here.
+            </p>`
+          : nothing
+      }
+      ${
+        coverage.unfollowed
+          ? html`<p class="note coverage-unfollowed">
+              <strong
+                >${plural(coverage.unfollowed, 'symlink was', 'symlinks were')}
+                not followed.</strong
+              >
+              Only the link's name is in the hash. What it points to can change
+              without changing the hash or this pin.
+            </p>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  /** The approve button, gated by an acknowledgement when coverage is partial. */
+  private approveButton(
+    partial: boolean,
+    label = 'Approve this exact content'
+  ) {
+    return html`${
+        partial
+          ? html`<sl-checkbox
+              size="small"
+              class="acknowledge-partial"
+              ?checked=${this.acknowledged}
+              @sl-change=${(event: Event) => {
+                this.acknowledged = (event.target as HTMLInputElement).checked;
+              }}
+              >I approve content I could not fully read here</sl-checkbox
+            >`
+          : nothing
+      }
+      <sl-button
+        size="small"
+        variant="primary"
+        class="approve-content"
+        ?disabled=${this.busy || (partial && !this.acknowledged)}
+        @click=${() => this.approve()}
+        >${label}</sl-button
+      >`;
+  }
+
   private absent(): TemplateResult {
     return html`<div class="absent">
       <p class="note">
@@ -716,6 +887,13 @@ export class ExtensionContentViewer extends LitElement {
         <code>preloop agents extensions show</code> command given for this
         extension.
       </p>
+      ${
+        this.canManage && !this.pinnedHashes.includes(this.contentHash)
+          ? html`<div class="actions">
+              ${this.approveButton(true, 'Approve this exact content unread')}
+            </div>`
+          : nothing
+      }
     </div>`;
   }
 
@@ -788,17 +966,11 @@ export class ExtensionContentViewer extends LitElement {
       ${content.hooks.length ? this.matcherNote(content) : nothing}
       ${content.hooks.map((hook) => this.hook(hook))}
       ${content.files.length ? this.files(content) : nothing}
+      ${!pinned && !content.withheld ? this.coverageNote(content) : nothing}
       <div class="actions">
         ${
           this.canManage && !pinned && !content.withheld
-            ? html`<sl-button
-                size="small"
-                variant="primary"
-                class="approve-content"
-                ?disabled=${this.busy}
-                @click=${() => this.approve()}
-                >Approve this exact content</sl-button
-              >`
+            ? this.approveButton(contentCoverage(content).partial)
             : nothing
         }
         ${others.map(

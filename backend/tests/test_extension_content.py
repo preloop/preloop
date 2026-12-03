@@ -1142,3 +1142,27 @@ def test_hook_upload_limit_counts_each_incoming_matcher_once(
     assert read(client, item).json()["stored_bytes"] == policy.MAX_ITEM_BYTES + 8
     item["hooks"][0]["matcher"] += "x"
     assert upload(client, [item]).json()["rejected"][0]["reason"] == "too_large"
+
+
+def test_link_states_are_stored_and_returned(client: TestClient) -> None:
+    """protects=the viewer learns which files were read through a followed
+    link and which links were not followed; fails_when=the marker is refused
+    or dropped, or contradicts the status; no_claim=the collector is synthetic.
+    """
+    followed = {**stored_file("SKILL.md", SKILL_BODY), "link": "followed"}
+    refused = {"path": "outside.md", "status": "symlink", "link": "outside_root"}
+    item = skill_item([followed, refused, stored_file("notes.md", "# Notes\n")])
+    inventory(client, [item])
+    response = upload(client, [item])
+    assert response.status_code == 200, response.text
+    files = {f["path"]: f for f in read(client, item).json()["files"]}
+    assert files["SKILL.md"]["link"] == "followed"
+    assert files["SKILL.md"]["verified"] is True
+    assert files["outside.md"]["link"] == "outside_root"
+    assert files["notes.md"]["link"] is None
+
+    contradicting = skill_item(
+        [{**stored_file("SKILL.md", SKILL_BODY), "link": "loop"}]
+    )
+    inventory(client, [contradicting])
+    assert upload(client, [contradicting]).status_code == 422

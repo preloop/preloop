@@ -87,6 +87,9 @@ type contentFile struct {
 	Status     string         `json:"status"`
 	Text       *string        `json:"text,omitempty"`
 	Redactions map[string]int `json:"redactions,omitempty"`
+	// Link is "followed" for a file read through a symlink inside the scanned
+	// root, or why a symlink was not followed. Absent for a plain file.
+	Link string `json:"link,omitempty"`
 }
 
 type contentHook struct {
@@ -111,6 +114,18 @@ type contentItem struct {
 	bytes      int
 	redactions int
 	withheld   int
+}
+
+// dropLinks removes the link markers, reporting whether there were any.
+func (item *contentItem) dropLinks() bool {
+	dropped := false
+	for i := range item.Files {
+		if item.Files[i].Link != "" {
+			item.Files[i].Link = ""
+			dropped = true
+		}
+	}
+	return dropped
 }
 
 func (item *contentItem) hasText() bool {
@@ -353,7 +368,11 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash stri
 	stored := 0
 	for _, index := range order {
 		record := records[index]
-		entry := contentFile{Path: record.Path}
+		entry := contentFile{Path: record.Path, Link: record.Link}
+		source := filepath.Join(base, filepath.FromSlash(record.Path))
+		if record.Target != "" {
+			source = record.Target
+		}
 		switch {
 		case record.Symlink:
 			entry.Status = contentSymlink
@@ -368,7 +387,7 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash stri
 			case stored >= contentExtensionFiles:
 				entry.Status = contentOverBudget
 			default:
-				data := readHashed(r.root, filepath.Join(base, filepath.FromSlash(record.Path)), record)
+				data := readHashed(r.root, source, record)
 				if data == nil {
 					entry.Status = contentUnreadable
 					break
@@ -557,7 +576,8 @@ func extensionContentNotice(w io.Writer, count, retentionDays int) {
   Before upload, on this device: credentials are replaced with [REDACTED:type]
   and home directory paths are removed. Redaction lowers the chance that a
   secret is stored; it is not a guarantee. A file with a private key, a binary,
-  a symlink or a file over 256 KiB is never uploaded.
+  a symlink leaving the scanned directory or a file over 256 KiB is never
+  uploaded.
   Stored encrypted for your account only, readable by people who can approve
   extensions, deleted %d days after the last report.
   Turn it off: --no-extension-content, %s=1, or
@@ -721,7 +741,13 @@ func sendExtensionContent(client inventoryReportClient, w io.Writer, report disc
 				single := request
 				single.Items = []*contentItem{item}
 				var one contentUploadResponse
-				if postErr := client.Post(contentUploadPath, single, &one); postErr != nil {
+				postErr := client.Post(contentUploadPath, single, &one)
+				if errors.As(postErr, &invalid) && invalid.StatusCode == 422 && item.dropLinks() {
+					// A server from before link markers refuses the field; the
+					// files and their hash are unchanged without it.
+					postErr = client.Post(contentUploadPath, single, &one)
+				}
+				if postErr != nil {
 					var apiErr *api.APIError
 					if errors.As(postErr, &apiErr) && apiErr.StatusCode == 422 {
 						rejected++
@@ -734,8 +760,16 @@ func sendExtensionContent(client inventoryReportClient, w io.Writer, report disc
 				response.Rejected = append(response.Rejected, one.Rejected...)
 			}
 		} else if errors.As(err, &invalid) && invalid.StatusCode == 422 {
-			rejected++
-			err = nil
+			if sendable[start].dropLinks() {
+				var retry contentUploadResponse
+				if err = client.Post(contentUploadPath, request, &retry); err == nil {
+					response = retry
+				}
+			}
+			if errors.As(err, &invalid) && invalid.StatusCode == 422 {
+				rejected++
+				err = nil
+			}
 		}
 		if err != nil {
 			var apiErr *api.APIError
