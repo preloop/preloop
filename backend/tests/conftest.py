@@ -2,6 +2,7 @@
 
 import inspect
 import os
+from collections.abc import AsyncIterator
 from typing import Any, Generator
 from unittest.mock import MagicMock, patch
 
@@ -13,9 +14,12 @@ use_worker_database(os.environ)
 # isort: split
 import fastapi
 import pytest
+import pytest_asyncio
 from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from preloop.api.app import create_app
@@ -219,6 +223,20 @@ def db_engine():
     # NOTE: Tables are created via Alembic, not here!
     # This prevents accidental schema recreation during tests.
     yield engine
+
+
+@pytest_asyncio.fixture
+async def approval_db_engine(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Engine]:
+    """Keep pooled approval connections on the event loop that opened them."""
+    engine = create_async_engine(db_engine.url.set(drivername="postgresql+asyncpg"))
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("preloop.models.db.session._async_session_factory", factory)
+    try:
+        yield db_engine
+    finally:
+        await engine.dispose()
 
 
 @pytest.fixture(scope="function")
