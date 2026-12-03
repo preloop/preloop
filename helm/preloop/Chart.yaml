@@ -6,10 +6,10 @@ description: The open-source AI agent control plane and software factory. MCP fi
 type: application
 
 # Chart version
-version: 1.1.0-rc.8
+version: 1.1.0-rc.9
 
 # Application version
-appVersion: "1.1.0-rc.8"
+appVersion: "1.1.0-rc.9"
 
 # Keywords for the chart
 keywords:

@@ -19,9 +19,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Enterprise path, which needs no install.
 - Compliance shows how data gets there on an account where nothing has been
   reported, and keeps row decisions on screen at 1440 pixels.
+## [1.1.0-rc.9] - 2026-12-03
+
+### Changed
+
+- `preloop update --yes` no longer refreshes existing agent integrations; run
+  `preloop update` interactively to refresh them. On Linux the CLI replaces
+  itself by rename, so self-update works from this release on.
+
+### Added
+
+- Compliance names devices and people instead of counting them: each
+  extension row lists its devices and people by name with links (three
+  inline, the rest behind "N more"), and the agent is a sortable column.
+  New device and extension pages, and a devices, agents and extensions
+  section on each person's page. An extension page shows what it does, its
+  origin, where it is, its decision history with reasons, drift since
+  approval with a text diff, and the stored text.
+  Devices show their hostname, owner and OS, and an admin can set a label;
+  extensions can be filtered by agent.
+- Documentation has an Integrations section, and the Slack guide covers the
+  app-manifest path, the managed app and both approval routes.
 
 ### Fixed
 
+- MCP servers keep their delegated-introspection settings: saving a bearer
+  token in the console starts from the stored `auth_config` instead of sending
+  the token alone (which dropped `introspection`, `on_insufficient_scope` and
+  `approval_workflow`), `PUT /api/v1/mcp-servers/{id}` accepts an
+  `introspection` block without `auth_type`, and an `auth_type` change that
+  would strand stored introspection is refused.
+- Claude Code subscription routing stays live across long tool calls: the
+  CLI syncs the renewed login after each tool finishes and model requests retry
+  while the copied login is renewed. When the macOS Keychain cannot be read,
+  the hook shows the command to recover instead of retrying silently. Run
+  `preloop update` to install the new hooks.
+- Permission checks keep their own database capacity, so a saturated
+  connection pool no longer turns them into 503 denials. Transactions are
+  released before approval delivery, embedding calls and chat transport waits,
+  and pool saturation and permission-check errors are now metrics.
+- Agent launches no longer leave copies of the startup script and prompt in the
+  agent's environment.
+- Slack setup: administrators can name the app and replace an existing
+  connection (saved workflows move with it), used link codes are cleared, test
+  messages are not sent twice, Slack messages show decline reasons and API key
+  names, and a failed provider sign-in callback shows a recovery page.
 - Centrally managed Slack app: uninstalling the app from a workspace now
   disables the Preloop connection that owned it. A later installation in that
   workspace for another account receives the workspace's events, and the old
@@ -73,13 +115,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Compliance names devices and people instead of counting them: each
-  extension row lists its devices and people by name with links (three
-  inline, the rest behind "N more"), and the agent is a sortable column.
-  New device and extension pages, and a devices, agents and extensions
-  section on each person's page. An extension page shows what it does, its
-  origin, where it is, its decision history with reasons, drift since
-  approval with a text diff, and the stored text.
 - Discovery reports carry a `device` block by default: hostname, signed-in
   OS user, OS version, hardware model and serial number where the OS
   exposes them without elevation. The account's inventory switch still
