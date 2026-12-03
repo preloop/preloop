@@ -9,8 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.1.0-rc.9] - 2026-12-03
 
+### Changed
+
+- `preloop update --yes` no longer refreshes existing agent integrations; run
+  `preloop update` interactively to refresh them. On Linux the CLI replaces
+  itself by rename, so self-update works from this release on.
+
+### Added
+
+- Settings > Compliance names devices and people (hostname, owner, OS, an
+  admin-editable label) and links to new device, person and extension pages;
+  extensions can be filtered by agent.
+- Documentation has an Integrations section, and the Slack guide covers the
+  app-manifest path, the managed app and both approval routes.
+
 ### Fixed
 
+- Claude Code subscription routing stays live across long tool calls: the
+  CLI syncs the renewed login after each tool finishes and model requests retry
+  while the copied login is renewed. When the macOS Keychain cannot be read,
+  the hook shows the command to recover instead of retrying silently. Run
+  `preloop update` to install the new hooks.
+- Permission checks keep their own database capacity, so a saturated
+  connection pool no longer turns them into 503 denials. Transactions are
+  released before approval delivery, embedding calls and chat transport waits,
+  and pool saturation and permission-check errors are now metrics.
+- Agent launches no longer leave copies of the startup script and prompt in the
+  agent's environment.
+- Slack setup: administrators can name the app and replace an existing
+  connection (saved workflows move with it), used link codes are cleared, test
+  messages are not sent twice, Slack messages show decline reasons and API key
+  names, and a failed provider sign-in callback shows a recovery page.
 - Centrally managed Slack app: uninstalling the app from a workspace now
   disables the Preloop connection that owned it. A later installation in that
   workspace for another account receives the workspace's events, and the old
