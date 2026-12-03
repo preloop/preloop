@@ -478,8 +478,15 @@ func cleanLocalAfterAbandonedSetup(state *manualResumeState, output io.Writer) {
 		RuntimePrincipalID: state.RuntimePrincipalID,
 	}
 	local, _ := loadLocalEnrollmentState(agent)
+	forgetRevokedLocalKey(agent, state.TokenSHA256)
 	plan := planLocalOffboard(agent, local, state.BaseURL)
 	switch {
+	case plan.Readable && plan.StillManaged && !(plan.Probe.Writable && plan.Desired != nil) &&
+		isClaudeCodeAgent(agent) && onlyPreloopHooksRemain(agent, state.BaseURL):
+		// The hook commands hold no key, and onboarding again reuses them, so
+		// there is nothing the owner must do now.
+		printManualLine(output, "  This machine: the Preloop hooks in %s can stay: they hold no key, and onboarding again reuses them.", agent.ConfigPath)
+		printManualLine(output, "  Until then, calls Claude Code would ask permission for are refused. Remove the \"hooks\" block only if this machine will not be onboarded again: %s#offboarding", manualSetupDocsURL)
 	case !plan.Readable:
 		printManualLine(output, "  This machine: %s could not be checked (%s). If it holds the Preloop block, remove it; the key in it no longer works.", agent.ConfigPath, plan.ReadProblem)
 	case !plan.StillManaged:

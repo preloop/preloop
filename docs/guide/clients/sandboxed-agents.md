@@ -57,7 +57,7 @@ To use manual mode on a machine where the files are writable, pass `--manual`.
 
 ## Worked example: Claude Code in Docker Compose
 
-The setup: Claude Code runs as a non-root user, `~/.claude/settings.json` is bind-mounted read-only from the host, `~/.preloop` is a named volume, and the `preloop` binary is in the image.
+The setup: Claude Code runs as a non-root user, `~/.claude/settings.json` is bind-mounted read-only from the host, the home directory is a named volume (so `~/.claude.json` and `~/.preloop` survive the container being recreated), and the `preloop` binary is in the image.
 
 ```dockerfile title="Dockerfile"
 FROM node:22-bookworm-slim
@@ -84,12 +84,15 @@ services:
       - ./workspace:/workspace
       # Read-only: the container cannot change the host's settings.
       - /home/jane/.claude/settings.json:/home/jane/.claude/settings.json:ro
-      # Writable and persistent: Preloop state, resume state, hook credential.
-      - preloop-state:/home/jane/.preloop
+      # Writable and persistent: ~/.claude.json (the managed MCP server
+      # entry), and ~/.preloop (Preloop state, resume state, hook credential).
+      - agent-home:/home/jane
 
 volumes:
-  preloop-state:
+  agent-home:
 ```
+
+Keep `~/.claude.json` on a volume. Onboarding writes the managed MCP server entry there, and Claude Code keeps its own state in it. If it lives in the container's filesystem, `docker compose up --force-recreate` (or any change that makes Compose recreate the container) drops it. Mount the whole home rather than the single file: a single-file bind mount breaks when a program replaces the file instead of rewriting it.
 
 Docker needs the host file to exist before it can mount it. If you have no settings file yet, create one that contains `{}`.
 
@@ -208,7 +211,7 @@ Delete the saved instructions afterwards. They contain the agent key.
 If the real request fails, the agent is reported as `NOT onboarded`, the pending setup is kept, and you can fix the cause and resume again.
 
 !!! note "Files inside the container"
-    Files that were writable (for example `~/.claude.json` with the managed MCP server entry, and the Agent Control file) are written by onboarding as usual. In this example they live in the container's own filesystem, so they are lost when the container is recreated. Put them on a volume if you need them to last. When one of them is read-only too, the manual step names it with the prepared file to use for it (its own numbered entry, with the content, is in `INSTRUCTIONS.txt` and in `--explain`); when nothing could be saved, its content is printed as well. Resume checks those entries and reports them as optional: model routing does not depend on them.
+    Files that were writable (for example `~/.claude.json` with the managed MCP server entry, and the Agent Control file) are written by onboarding as usual. Keep them on a volume, as this example does with the home directory. If the container is recreated while `~/.claude.json` is in its own filesystem, resume writes the managed MCP server entry back from the key kept under `~/.preloop` when the file is writable, and prepares the complete file for the owner when it is not. When that key is gone too, resume says to cancel and onboard again. When one of them is read-only too, the manual step names it with the prepared file to use for it (its own numbered entry, with the content, is in `INSTRUCTIONS.txt` and in `--explain`); when nothing could be saved, its content is printed as well. Resume checks those entries and reports them as optional: model routing does not depend on them.
 
 ## Alternative: environment variables
 
@@ -372,6 +375,12 @@ preloop agents onboard --cancel "Claude Code"
 Cancelled the pending setup for Claude Code.
   Preloop: removed 1 agent key(s) and 1 model(s) it created; agent deleted.
   This machine: /home/agent/.claude/settings.json does not point at Preloop; nothing to change.
+```
+
+When the read-only file already holds the Preloop hooks and nothing else of the setup, cancel leaves them in place: they hold no key, and onboarding again reuses them without a new owner step. Until then, Claude Code refuses the tool calls it would ask permission for. Remove the `hooks` block only if the machine will not be onboarded again.
+
+```text
+  This machine: the Preloop hooks in /home/agent/.claude/settings.json can stay: they hold no key, and onboarding again reuses them.
 ```
 
 When `~/.preloop` is not writable, add `--resume-token <token>` so the CLI knows which setup to cancel.

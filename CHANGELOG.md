@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Resuming a manual setup after the container was recreated no longer stops at
+  "Apply the managed MCP registration" when `~/.claude.json` was lost: resume
+  writes the managed MCP server entry back when the file is writable, and
+  prepares the complete file for the owner when it is not. Cancelling no longer
+  asks the owner to remove Preloop hooks that hold no key; onboarding again
+  reuses them. The sandboxed agents guide keeps `~/.claude.json` on a volume.
+- A skill or command linked into `~/.claude/skills` from elsewhere in the home
+  or project is inventoried with its origin instead of being dropped and
+  marking the whole scan `extension_symlink`. A link that leads outside those
+  roots is listed without content, and only that item is incomplete.
+- `preloop agents discover` lists the Claude Code MCP servers in
+  `~/.claude.json` and project `.mcp.json` files, the same sources as
+  `agents extensions` and `agents status --check`, so it no longer reports
+  "No MCP servers configured" and `managed=0` beside a working managed server.
+
 ## [1.1.0-rc.10] - 2026-12-03
 
 ### Added

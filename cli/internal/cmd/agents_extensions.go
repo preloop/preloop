@@ -571,7 +571,18 @@ func extensionSummary(count int, reasons []string) string {
 // Scan notes are local diagnostics. Raw project roots never enter reports.
 func writeExtensionScanNotes(w io.Writer, groups []extensionGroup) error {
 	for _, group := range groups {
-		for _, note := range group.scanNotes {
+		notes := append([]string{}, group.scanNotes...)
+		for _, ext := range group.extensions {
+			if ext.Local == nil || ext.Local.LinkOrigin == "" {
+				continue
+			}
+			if ext.Local.LinkRefused != "" {
+				notes = append(notes, fmt.Sprintf("%s %s links to %s, outside the home and project: not read", ext.Kind, ext.ID, ext.Local.LinkOrigin))
+			} else {
+				notes = append(notes, fmt.Sprintf("%s %s is linked from %s", ext.Kind, ext.ID, ext.Local.LinkOrigin))
+			}
+		}
+		for _, note := range notes {
 			if _, err := fmt.Fprintln(w, "Note: "+note); err != nil {
 				return err
 			}

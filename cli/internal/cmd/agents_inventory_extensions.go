@@ -376,58 +376,109 @@ func (r *extensionRoot) localFiles(base, scope, project string, skills bool) {
 func (r *extensionRoot) localFilesIn(base, scope, project string, skills bool) {
 	for _, entry := range r.dirs(base) {
 		path := filepath.Join(base, entry.Name())
+		kindName := map[bool]string{true: "skill", false: "command"}[skills]
+		// bound is where links inside the extension may lead, origin where
+		// an entry link that leaves the extension directory points.
+		bound, origin := base, ""
 		if entry.Type()&os.ModeSymlink != 0 {
 			// A linked skill or command is read where it points, if that is
 			// inside this root; see agents_extension_links.go.
-			resolved, ok := r.resolve(path)
-			if !ok {
+			resolved, reason := r.resolveEntryLink(path, base)
+			switch {
+			case reason == linkDangling:
+				if _, err := r.root.Lstat(path); err == nil {
+					r.scan.fail("extension_symlink")
+				}
 				continue
+			case reason != "":
+				// Listed under its name, without content: only this item
+				// is incomplete.
+				r.refusedEntryLink(path, entry.Name(), kindName, scope, project, reason)
+				continue
+			}
+			if relative, err := filepath.Rel(base, resolved); err != nil || !filepath.IsLocal(relative) {
+				bound, origin = resolved, r.linkOrigin(resolved)
+				if !skills {
+					bound = filepath.Dir(resolved)
+				}
 			}
 			path = resolved
 		}
 		// An entry that is itself a link is the extension it points to: that
 		// extension's content exclusions apply to it too.
-		targetExcluded := path != filepath.Join(base, entry.Name()) && r.linkedExcluded(map[bool]string{true: "skill", false: "command"}[skills], base, path)
-		info, err := r.stat(path)
-		if err != nil {
-			continue
+		targetExcluded := path != filepath.Join(base, entry.Name()) && r.linkedExcluded(kindName, base, path)
+		if origin != "" && r.scan.capture != nil {
+			_, markerErr := r.root.Lstat(filepath.Join(bound, contentMarkerFile))
+			targetExcluded = markerErr == nil || r.scan.capture.excluded(kindName, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
 		}
-		kind, id := "command", strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-		if skills {
-			id = entry.Name()
-		}
-		if !r.scan.wants(id) {
-			continue
-		}
-		var hash, status string
-		if skills {
-			if !info.IsDir() {
-				continue
-			}
-			// Codex's .system is a container, not a skill itself.
-			if r.scan.agent == "codex-cli" && base == filepath.Join(".codex", "skills") && entry.Name() == ".system" {
-				r.localFiles(path, scope, project, true)
-				continue
-			}
-			kind, id = "skill", entry.Name()
-			// The whole skill directory: scripts and references beside SKILL.md
-			// change behaviour as much as SKILL.md itself does.
-			hash, status = treeHash(r.root, path, base)
-			r.captureTreeWith(targetExcluded, kind, id, path, base, hash)
-		} else {
-			if !info.Mode().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".md") {
-				continue
-			}
-			hash, status = singleFileHash(r.root, path)
-			link := ""
-			if path != filepath.Join(base, entry.Name()) {
-				link = linkFollowed
-			}
-			r.captureFile(targetExcluded, "command", id, entry.Name(), path, link, hash)
-		}
-		details, local := r.markdownDetails(path, id, skills, "")
-		r.scan.add(inventoryExtension{Details: details, Local: local, Version: local.Version, Kind: kind, ID: id, SourceKind: "local", Scope: scope, ProjectRefHash: project, ContentHash: hash, HashStatus: status})
+		r.withLinkBound(bound, func() { r.localEntry(path, entry.Name(), base, bound, origin, scope, project, skills, targetExcluded) })
 	}
+}
+
+// refusedEntryLink lists an extension whose entry links outside the roots a
+// scan reads. Its content is not read, so its hash status is unreadable.
+func (r *extensionRoot) refusedEntryLink(path, name, kind, scope, project, reason string) {
+	id := name
+	if kind == "command" {
+		if !strings.EqualFold(filepath.Ext(name), ".md") {
+			return
+		}
+		id = strings.TrimSuffix(name, filepath.Ext(name))
+	}
+	if !r.scan.wants(id) {
+		return
+	}
+	target, _ := r.root.Readlink(path)
+	local := &extensionLocalDetail{LinkRefused: reason}
+	if r.scan.localDisplay {
+		local.LinkOrigin = target
+	}
+	r.scan.add(inventoryExtension{Local: local, Kind: kind, ID: id, SourceKind: "local", Scope: scope, ProjectRefHash: project, HashStatus: contentHashUnreadable})
+}
+
+// localEntry inventories one skill directory or command file.
+func (r *extensionRoot) localEntry(path, name, base, bound, origin, scope, project string, skills, targetExcluded bool) {
+	info, err := r.stat(path)
+	if err != nil {
+		return
+	}
+	kind, id := "command", strings.TrimSuffix(name, filepath.Ext(name))
+	if skills {
+		kind, id = "skill", name
+	}
+	if !r.scan.wants(id) {
+		return
+	}
+	var hash, status string
+	if skills {
+		if !info.IsDir() {
+			return
+		}
+		// Codex's .system is a container, not a skill itself.
+		if r.scan.agent == "codex-cli" && base == filepath.Join(".codex", "skills") && name == ".system" {
+			r.localFiles(path, scope, project, true)
+			return
+		}
+		// The whole skill directory: scripts and references beside SKILL.md
+		// change behaviour as much as SKILL.md itself does.
+		hash, status = treeHash(r.root, path, bound)
+		r.captureTreeWith(targetExcluded, kind, id, path, bound, hash)
+	} else {
+		if !info.Mode().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".md") {
+			return
+		}
+		hash, status = singleFileHash(r.root, path)
+		link := ""
+		if path != filepath.Join(base, name) {
+			link = linkFollowed
+		}
+		r.captureFile(targetExcluded, "command", id, name, path, link, hash)
+	}
+	details, local := r.markdownDetails(path, id, skills, "")
+	if r.scan.localDisplay {
+		local.LinkOrigin = origin
+	}
+	r.scan.add(inventoryExtension{Details: details, Local: local, Version: local.Version, Kind: kind, ID: id, SourceKind: "local", Scope: scope, ProjectRefHash: project, ContentHash: hash, HashStatus: status})
 }
 
 // localAgents reports Claude Code custom subagent definitions, one Markdown file

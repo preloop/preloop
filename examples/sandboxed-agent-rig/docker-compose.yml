@@ -136,6 +136,16 @@ services:
       - ./state/ro-settings/claude/settings.json:/home/agent/.claude/settings.json:ro
       - ro-settings-preloop:/home/agent/.preloop
 
+  # Recreating the container: settings.json read-only from the host and
+  # ~/.preloop on a volume, but ~/.claude.json in the container's own
+  # filesystem, so `docker compose up --force-recreate` drops it.
+  agent-recreate:
+    <<: *agent
+    environment: *agent-env
+    volumes:
+      - ./state/recreate/claude/settings.json:/home/agent/.claude/settings.json:ro
+      - recreate-preloop:/home/agent/.preloop
+
   # Variant 2, a locked-down sandbox: read-only root filesystem, read-only
   # settings, nothing writable but /tmp. ~/.preloop cannot be written, so the
   # resume token is printed. The login arrives as a long-lived token in the
@@ -231,6 +241,7 @@ volumes:
   writable-claude:
   writable-preloop:
   ro-settings-preloop:
+  recreate-preloop:
   wrong-owner-claude:
   wrong-owner-preloop:
   no-login-preloop:

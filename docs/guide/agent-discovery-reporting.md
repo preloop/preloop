@@ -836,8 +836,20 @@ hashed, described and reviewed like a copied skill. Any other symlink, one that
 leads elsewhere in the home (such as `~/.ssh`), crosses a device, dangles or
 loops, is not followed and
 contributes `<relative path>\0symlink\n`: the pin covers the link's name but
-not where it points, and the scan reports `extension_symlink`. Entries are sorted
-by path as raw bytes, concatenated, and hashed: `sha256:<lowercase hex>`. Changing
+not where it points, and the scan reports `extension_symlink`.
+
+A skill directory or command file that is itself a link, as when a skill is
+linked from a kit such as `~/kit` into `~/.claude/skills`, may point anywhere in
+the home (for a user skill) or the project (for a project skill), except into a
+hidden top-level directory other than the agent's own, such as `~/.ssh`. It is
+read there, read-only, hashed like a copied skill, and `preloop agents
+extensions` names its origin (`Note: skill review-guide is linked from
+~/kit/review-guide`). Links inside it are followed only within its own tree. An
+entry link that leads anywhere else is listed under its name with content hash
+status `unreadable` and no text. Only that extension is incomplete; the scan
+is not marked partial for it.
+
+Entries are sorted by path as raw bytes, concatenated, and hashed: `sha256:<lowercase hex>`. Changing
 one byte of any file or renaming a file changes the hash; directory listing order
 does not.
 

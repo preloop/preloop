@@ -14,6 +14,7 @@ Guide for users: [Sandboxed and containerised agents](../../docs/guide/clients/s
 | --- | --- | --- | --- | --- |
 | `writable` | writable volume | writable volume | done inside the container (credentials file) | the ordinary case: one review, one Enter, step lines, receipt, extension report, one real request; cancelling changes nothing; no terminal prints the plan and refuses |
 | `ro-settings` | single file bind-mounted read-only from the host | writable volume | done inside the container (credentials file) | the manual step as one prepared file to copy (under 40 rows, the key not printed), manual merge, resume that names what is missing, a trailing comma located by line, one real request, discovery report, offboard with printed removal |
+| `recreate` | single file bind-mounted read-only from the host | writable volume | none | the container is recreated after the owner step, dropping `~/.claude.json`: resume writes the managed MCP registration back and real Claude Code lists it; discovery counts it (`managed=1`); a skill linked from `~/kit` is inventoried with its origin and the scan stays complete; cancel says the key-free hooks can stay, and onboarding again reuses them |
 | `ro-everything` | read-only bind mount, read-only root filesystem | not writable | `CLAUDE_CODE_OAUTH_TOKEN` in the environment | resume token, `--manual-output`, the environment-variable form with `--from-env` |
 | `ro-native` | single file bind-mounted read-only from the host | writable volume | done inside the container | native tool governance without a managed hook: the manual step is one prepared file (under 40 rows, the key not printed); cancel |
 | `wrong-owner` | writable mount, file owned by another uid (0644) | writable volume | none (API key upstream) | owner handoff, gateway probe, and a native `claude -p` using the same registered model |
@@ -39,7 +40,7 @@ typical host user.
 
 ```bash
 ./run.sh                 # all variants
-./run.sh ro-settings     # one variant (writable, ro-settings, ro-native, ro-everything, wrong-owner, no-login, stale-login, subscription-picker, extension-enforcement, team-compose)
+./run.sh ro-settings     # one variant (writable, ro-settings, ro-native, recreate, ro-everything, wrong-owner, no-login, stale-login, subscription-picker, extension-enforcement, team-compose)
 KEEP=1 ./run.sh          # leave the stack up to look around
 RIG_SUBNET=172.31.239.0/24 RIG_TAG=rig2 COMPOSE_PROJECT_NAME=rig2 ./run.sh  # beside another rig
 ```
