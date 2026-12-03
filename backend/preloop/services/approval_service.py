@@ -2630,9 +2630,7 @@ class ApprovalService:
 
         control = {
             key: dict(value)
-            for key, value in (
-                tool_args.items() if isinstance(tool_args, dict) else ()
-            )
+            for key, value in (tool_args.items() if isinstance(tool_args, dict) else ())
             if key in (NATIVE_PARK_MARKER, EXTERNAL_GRANT_MARKER)
             and isinstance(value, dict)
         }

@@ -549,9 +549,7 @@ def test_caller_preloop_prefixed_arguments_count(
     fingerprint, while server markers are not; fails_when=such an argument
     is hidden from a deny rule or two calls differing in it share a grant;
     no_claim=other server markers added later."""
-    _rule(
-        sync_engine, account, action="deny", expression='has(args._preloop_x)'
-    )
+    _rule(sync_engine, account, action="deny", expression="has(args._preloop_x)")
     assert _decide(account, agent, {**ARGS, "_preloop_x": 1}).action == "deny"
     assert external_call_fingerprint(TOOL, {"_preloop_x": 1}) != (
         external_call_fingerprint(TOOL, {"_preloop_x": 2})

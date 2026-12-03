@@ -829,8 +829,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 self.model.resolved_at >= oldest,
                 self.model.tool_args[EXTERNAL_GRANT_MARKER]["fingerprint"].astext
                 == fingerprint,
-                self.model.tool_args[EXTERNAL_GRANT_MARKER]["source"].astext
-                == source,
+                self.model.tool_args[EXTERNAL_GRANT_MARKER]["source"].astext == source,
             )
             .update(
                 {
