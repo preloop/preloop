@@ -5,13 +5,14 @@ import logging
 import uuid
 from typing import Any, List, Optional
 
+from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_accessible_projects
+from preloop.api.heavy_routes import heavy_route
 from preloop.api.traffic_attribution import mark_empty_after_create
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
@@ -32,7 +33,6 @@ from preloop.schemas.project import (
 )
 from preloop.services.managed_credentials import tracker_credential_source
 from preloop.services.project_repository import (
-    GitHubAppRepository,
     github_app_repository,
     lookup_repository_project,
     repository_error,
@@ -125,18 +125,6 @@ def _project_response(project: Project) -> dict[str, Any]:
     }
 
 
-def _registration_lookup_target(
-    db: Session, project: ProjectCreate, account_id: str
-) -> GitHubAppRepository:
-    """Resolve the registration binding before releasing the DB connection."""
-    organization = _get_organization_in_account(db, project.organization_id, account_id)
-    if organization is None:
-        raise HTTPException(404, "Organization not found")
-    target = github_app_repository(db, organization, project.identifier)
-    release_transaction(db)
-    return target
-
-
 def _registration_error(exc: HTTPException) -> dict[str, str]:
     """Convert a repository lookup failure to the registration response shape."""
     if isinstance(exc, RateLimitExceeded):
@@ -160,52 +148,42 @@ def _registration_error(exc: HTTPException) -> dict[str, str]:
         },
     },
 )
+@heavy_route
 @require_permission("create_projects")
-async def create_project(
+def create_project(
     project: ProjectCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
     """Register a project and attempt a live lookup of its GitHub repository."""
-    await run_in_threadpool(
-        ensure_permission_in_oss, db, current_user, "create_projects"
-    )
+    ensure_permission_in_oss(db, current_user, "create_projects")
     account_id = str(current_user.account_id)
+    organization = _get_organization_in_account(db, project.organization_id, account_id)
+    if organization is None:
+        raise HTTPException(404, "Organization not found")
+
     target = None
     provider_project = None
     metadata_error = None
     try:
-        target = await run_in_threadpool(
-            _registration_lookup_target, db, project, account_id
-        )
-        provider_project = await lookup_repository_project(target, account_id)
+        target = github_app_repository(db, organization, project.identifier)
     except HTTPException as exc:
-        if exc.status_code == 404:
-            raise
         metadata_error = _registration_error(exc)
-    return await run_in_threadpool(
-        _insert_project,
-        db,
-        project,
-        account_id,
-        target,
-        provider_project,
-        metadata_error,
-    )
 
-
-def _insert_project(
-    db: Session,
-    project: ProjectCreate,
-    account_id: str,
-    target: GitHubAppRepository | None,
-    provider_project: dict[str, Any] | None,
-    metadata_error: dict[str, str] | None,
-) -> dict[str, Any]:
-    """Register under the repository identity lock and serialize the result."""
-    organization = _get_organization_in_account(db, project.organization_id, account_id)
-    if not organization:
-        raise HTTPException(status_code=404, detail="Organization not found")
+    if target is not None:
+        _ensure_registration_available(db, organization, project.identifier, account_id)
+        release_transaction(db)
+        try:
+            provider_project = from_thread.run(
+                lookup_repository_project, target, account_id
+            )
+        except HTTPException as exc:
+            metadata_error = _registration_error(exc)
+        organization = _get_organization_in_account(
+            db, project.organization_id, account_id
+        )
+        if organization is None:
+            raise HTTPException(404, "Organization not found")
 
     # Both duplicate checks below and the insert run under this lock, held
     # until crud_project.create commits, so concurrent creates or transfers
@@ -218,15 +196,7 @@ def _insert_project(
             identifier=str(project.identifier),
         )
 
-    # Check if project with this identifier already exists in the organization
-    existing_project = crud_project.get_by_identifier(
-        db, organization_id=project.organization_id, identifier=project.identifier
-    )
-    if existing_project:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Project with identifier '{project.identifier}' already exists in this organization",
-        )
+    _ensure_registration_available(db, organization, project.identifier, account_id)
 
     # Create new project using CRUD operation
     # Note: Adapter code to handle the tracker_configurations from the old model
@@ -241,33 +211,6 @@ def _insert_project(
         "tracker_settings": project.tracker_configurations or {},
         "meta_data": {},
     }
-
-    # A repository keeps its ID when it moves between organisations. A second
-    # registration under the new owner would split its issues and reviews
-    # across two records and make webhook routing ambiguous (#1159).
-    registered = find_same_repository_projects(
-        db,
-        organization=organization,
-        identifier=project.identifier,
-        account_id=account_id,
-    )
-    if registered:
-        existing = registered[0]
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "repository_already_registered",
-                "message": (
-                    f"Repository '{project.identifier}' is already registered as "
-                    f"project {existing.id} in another organization. If the "
-                    "repository moved, preview and apply the move with "
-                    f"POST /api/v1/projects/{existing.id}/transfer instead of "
-                    "creating a second project."
-                ),
-                "existing_project_id": str(existing.id),
-                "existing_organization_id": str(existing.organization_id),
-            },
-        )
 
     if provider_project is not None:
         try:
@@ -284,6 +227,47 @@ def _insert_project(
         **_project_response(crud_project.create(db, obj_in=project_data)),
         "repository_metadata_error": metadata_error,
     }
+
+
+def _ensure_registration_available(
+    db: Session, organization: Organization, identifier: str, account_id: str
+) -> None:
+    """Reject duplicate registrations within or across organizations."""
+    existing_project = crud_project.get_by_identifier(
+        db, organization_id=str(organization.id), identifier=identifier
+    )
+    if existing_project:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Project with identifier '{identifier}' already exists in this organization",
+        )
+
+    # A repository keeps its ID when it moves between organisations. A second
+    # registration under the new owner would split its issues and reviews
+    # across two records and make webhook routing ambiguous (#1159).
+    registered = find_same_repository_projects(
+        db,
+        organization=organization,
+        identifier=identifier,
+        account_id=account_id,
+    )
+    if registered:
+        existing = registered[0]
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "repository_already_registered",
+                "message": (
+                    f"Repository '{identifier}' is already registered as "
+                    f"project {existing.id} in another organization. If the "
+                    "repository moved, preview and apply the move with "
+                    f"POST /api/v1/projects/{existing.id}/transfer instead of "
+                    "creating a second project."
+                ),
+                "existing_project_id": str(existing.id),
+                "existing_organization_id": str(existing.organization_id),
+            },
+        )
 
 
 #: A list that is empty this soon after a create in its scope is recorded.
@@ -633,45 +617,6 @@ def update_project(
     return _project_response(updated_project)
 
 
-def _refresh_lookup_target(
-    db: Session, project_id: str, current_user: User
-) -> GitHubAppRepository:
-    """Authorize the refresh and resolve its binding before the network call."""
-    ensure_permission_in_oss(db, current_user, "edit_projects")
-    project = _get_project_in_account(db, project_id, current_user.account_id)
-    if project is None:
-        raise HTTPException(404, "Project not found")
-    target = github_app_repository(db, project.organization, project.identifier)
-    release_transaction(db)
-    return target
-
-
-def _save_repository_refresh(
-    db: Session,
-    project_id: str,
-    account_id: str,
-    target: GitHubAppRepository,
-    provider_project: dict[str, Any],
-) -> dict[str, Any]:
-    """Write verified metadata after checking that the binding still matches."""
-    lock_repository_identity(
-        db, account_id=account_id, host=target.host, identifier=target.repository_id
-    )
-    project = _get_project_in_account(db, project_id, account_id)
-    if project is None:
-        raise HTTPException(404, "Project not found")
-    if github_app_repository(db, project.organization, project.identifier) != target:
-        raise repository_error(
-            409,
-            "repository_binding_changed",
-            "The repository binding changed during the GitHub lookup. Retry the refresh.",
-        )
-    values = repository_metadata_values(
-        provider_project, existing_metadata=project.meta_data
-    )
-    return _project_response(crud_project.update(db, db_obj=project, obj_in=values))
-
-
 @router.post(
     "/projects/{project_id}/refresh",
     response_model=ProjectResponse,
@@ -690,21 +635,39 @@ def _save_repository_refresh(
         503: {"description": "GitHub rate limited the lookup"},
     },
 )
+@heavy_route
 @require_permission("edit_projects")
-async def refresh_project_repository(
+def refresh_project_repository(
     project_id: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
     """Refresh the slug and verified metadata for one GitHub App repository."""
+    ensure_permission_in_oss(db, current_user, "edit_projects")
     account_id = str(current_user.account_id)
-    target = await run_in_threadpool(
-        _refresh_lookup_target, db, project_id, current_user
+    project = _get_project_in_account(db, project_id, account_id)
+    if project is None:
+        raise HTTPException(404, "Project not found")
+    target = github_app_repository(db, project.organization, project.identifier)
+    release_transaction(db)
+    provider_project = from_thread.run(lookup_repository_project, target, account_id)
+
+    lock_repository_identity(
+        db, account_id=account_id, host=target.host, identifier=target.repository_id
     )
-    provider_project = await lookup_repository_project(target, account_id)
-    return await run_in_threadpool(
-        _save_repository_refresh, db, project_id, account_id, target, provider_project
+    project = _get_project_in_account(db, project_id, account_id)
+    if project is None:
+        raise HTTPException(404, "Project not found")
+    if github_app_repository(db, project.organization, project.identifier) != target:
+        raise repository_error(
+            409,
+            "repository_binding_changed",
+            "The repository binding changed during the GitHub lookup. Retry the refresh.",
+        )
+    values = repository_metadata_values(
+        provider_project, existing_metadata=project.meta_data
     )
+    return _project_response(crud_project.update(db, db_obj=project, obj_in=values))
 
 
 @router.delete("/projects/{project_id}", status_code=204)
@@ -854,8 +817,6 @@ def _list_destination_repositories(
     GitHub App client may read its installation from the database; only the
     HTTP listing is handed to the event loop.
     """
-    from anyio import from_thread
-
     from preloop.sync.scanner.core import TrackerClient
 
     client = TrackerClient(tracker).client

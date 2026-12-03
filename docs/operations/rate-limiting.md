@@ -2,7 +2,7 @@
 
 Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
 
-Preloop throttles its public and authentication endpoints. Every
+Preloop throttles public, authentication and selected authenticated endpoints. Every
 rule is a fixed window: at most *limit* requests per *window* seconds for one
 identity. A refused request gets HTTP 429:
 
@@ -34,6 +34,7 @@ Content-Type: application/json
 | `telemetry.otlp_ingest` | `POST /api/v1/telemetry/otlp/v1/{metrics,logs,traces}` | API key | 600 / 60 s (`PRELOOP_OTLP_INGEST_RATE_LIMIT`) |
 | `notifications.test_push` | `POST /api/v1/notification-preferences/me/test-push` | user | 5 / 60 s |
 | `trackers.connection_test` | `POST /api/v1/trackers/test-and-list-orgs`, `POST /api/v1/trackers/list-projects-for-org`, `POST /api/v1/trackers` | user | 20 / 60 s |
+| `projects.repository_metadata_lookup` | `POST /api/v1/projects`, `POST /api/v1/projects/{project_id}/refresh` (one budget for GitHub App repository lookups) | account | 60 / 60 s |
 | `account.deletion_request` | `POST /api/v1/account/deletion-request` | client address, and separately the signed-in account or the address a signed-out request names | 3 / 3600 s |
 | `account.deletion_confirm` | `POST /api/v1/account/deletion-request/confirm` | client address | 10 / 3600 s |
 | `result.validation.capability` | internal native-result validation | launch capability | 10 / 86400 s |
@@ -59,6 +60,10 @@ change, so the limit does not reveal whether the address has an account.
 Refusals keep each endpoint's own message in `detail`. OTLP ingest keeps the
 OTLP status envelope (`{"code": 429, "message": "Rate limit exceeded"}`) with
 `Retry-After`, because exporters parse that body.
+
+When the repository lookup budget is exhausted, a project refresh returns
+`429` with `Retry-After`. Registration still returns `201` with
+`repository_metadata_error.code` set to `rate_limited`.
 
 ¹ These two rules key on the leftmost `X-Forwarded-For` address, as before,
 not on the trusted-proxy walk described below.
@@ -106,7 +111,7 @@ follows:
 | Account recovery and sign-up | `auth.reset_password`, `auth.register`, `auth.email_send`, `account.deletion_request`, `account.deletion_confirm` | Same rule, in-process counters |
 | OAuth authorization and client registration | `oauth.authorize`, `oauth.register` | Same rule, in-process counters |
 | Public approval links | `approval.public.ip`, `approval.public.request` | Same rule, in-process counters |
-| Passkey challenges, telemetry ingest, test push, tracker tests | `auth.passkey_challenge`, `telemetry.otlp_ingest`, `notifications.test_push`, `trackers.connection_test` | Same rule, in-process counters |
+| Passkey challenges, telemetry ingest, test push, tracker tests, repository lookups | `auth.passkey_challenge`, `telemetry.otlp_ingest`, `notifications.test_push`, `trackers.connection_test`, `projects.repository_metadata_lookup` | Same rule, in-process counters |
 | Second-factor proofs | the fixed MFA budgets | Refused: the proof is not accepted |
 
 The first six classes neither fail open nor fail closed. A request is never
@@ -139,11 +144,9 @@ it if that address is larger than the burst listed.
 | `oauth.register` | One request the first time an MCP client connects | New MCP clients per address per hour |
 | `approval.public.*` | An approver opening a link, reloading it and deciding; several approvers behind one address | Approval notifications delivered to one address per minute |
 
-Requests that carry an API key, a CLI or console bearer token or a CI
-identity are not counted by any of these rules: only endpoints that issue
-credentials or are reachable without one have a rule. Automation that
-authenticates with a key therefore cannot spend the sign-in budget of people
-behind the same address.
+Password sign-ins use the sign-in budgets. Authenticated operations such as
+tracker tests and repository lookups use their own budgets, independent of
+the sign-in budget for the same client address.
 
 A refused request does not end a session. The console keeps the user signed
 in when `POST /api/v1/auth/refresh` answers 429 and tries again on the next

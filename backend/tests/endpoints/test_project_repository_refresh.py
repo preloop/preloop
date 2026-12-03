@@ -337,4 +337,140 @@ def test_registration_and_refresh_share_the_account_lookup_budget(
 
     assert response.status_code == 429, response.text
     assert int(response.headers["Retry-After"]) > 0
+    rate_limited_registration = client.post(
+        "/api/v1/projects",
+        json={
+            "name": "Other project",
+            "identifier": "987654322",
+            "organization_id": str(organization.id),
+        },
+    )
+    assert rate_limited_registration.status_code == 201
+    result = rate_limited_registration.json()
+    assert result["repository_slug"] is None
+    assert result["repository_metadata_error"]["code"] == "rate_limited"
     _assert_only_repository_lookup(github_lookup)
+
+
+@pytest.mark.parametrize("existing_in_same_org", [True, False])
+def test_duplicate_registration_skips_github_lookup(
+    client: TestClient,
+    db_session: Session,
+    organization: models.Organization,
+    test_tracker: models.Tracker,
+    github_lookup: AsyncMock,
+    existing_in_same_org: bool,
+) -> None:
+    """Reject duplicate registrations before spending the provider lookup budget."""
+    existing_org = organization
+    if not existing_in_same_org:
+        existing_org = crud.crud_organization.create(
+            db_session,
+            obj_in={
+                "name": "another-example-org",
+                "identifier": "3004",
+                "tracker_id": test_tracker.id,
+            },
+        )
+    existing = crud.crud_project.create(
+        db_session,
+        obj_in={
+            "name": "Existing project",
+            "identifier": REPOSITORY_ID,
+            "organization_id": existing_org.id,
+            "slug": "example-org/existing",
+            "meta_data": {"default_branch": "main"},
+        },
+    )
+    response = client.post(
+        "/api/v1/projects",
+        json={
+            "name": "Duplicate project",
+            "identifier": REPOSITORY_ID,
+            "organization_id": str(organization.id),
+        },
+    )
+
+    assert response.status_code == (400 if existing_in_same_org else 409), response.text
+    if not existing_in_same_org:
+        detail = response.json()["detail"]
+        assert detail["code"] == "repository_already_registered"
+        assert detail["existing_project_id"] == str(existing.id)
+    github_lookup.assert_not_awaited()
+    stored = crud.crud_project.get(db_session, existing.id)
+    assert stored.slug == "example-org/existing"
+    assert stored.meta_data == {"default_branch": "main"}
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    [
+        ("installation_missing", 409, "installation_unavailable"),
+        ("invalid_id", 422, "invalid_repository_id"),
+        ("authentication", 502, "installation_authentication_failed"),
+        ("timeout", 502, "github_lookup_failed"),
+        ("upstream_error", 502, "github_lookup_failed"),
+        ("upstream_rate_limit", 503, "github_rate_limited"),
+    ],
+)
+def test_refresh_reports_lookup_failure(
+    client: TestClient,
+    db_session: Session,
+    organization: models.Organization,
+    github_lookup: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    status: int,
+    code: str,
+) -> None:
+    """Report stable API errors for an unavailable binding or lookup."""
+    from preloop.sync.exceptions import TrackerAuthenticationError
+
+    if failure == "installation_missing":
+        crud.crud_tracker.update(
+            db_session,
+            db_obj=organization.tracker,
+            obj_in={"oauth_installation_id": None},
+        )
+    elif failure == "authentication":
+        monkeypatch.setattr(
+            GitHubTracker,
+            "_get_installation_token",
+            AsyncMock(side_effect=TrackerAuthenticationError("provider-only detail")),
+        )
+    elif failure == "timeout":
+        monkeypatch.setattr(
+            GitHubTracker,
+            "get_installation_project",
+            AsyncMock(side_effect=TimeoutError()),
+        )
+    elif failure in ("upstream_error", "upstream_rate_limit"):
+        github_lookup.return_value = httpx.Response(
+            429 if failure == "upstream_rate_limit" else 500,
+            text="provider-only detail",
+        )
+    project = crud.crud_project.create(
+        db_session,
+        obj_in={
+            "name": "Project display name",
+            "organization_id": organization.id,
+            "identifier": "example-org/current-name"
+            if failure == "invalid_id"
+            else REPOSITORY_ID,
+            "slug": "example-org/old-name",
+            "meta_data": {"default_branch": "main"},
+        },
+    )
+
+    response = client.post(f"/api/v1/projects/{project.id}/refresh")
+
+    assert response.status_code == status, response.text
+    assert response.json()["detail"]["code"] == code
+    assert "provider-only detail" not in response.text
+    if failure in ("upstream_error", "upstream_rate_limit"):
+        _assert_only_repository_lookup(github_lookup)
+    else:
+        github_lookup.assert_not_awaited()
+    stored = crud.crud_project.get(db_session, project.id)
+    assert stored.slug == "example-org/old-name"
+    assert stored.meta_data == {"default_branch": "main"}
