@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Code 2.1.116 or newer), and an approved skill, command or subagent whose
   files no longer match a pinned hash. The refusal names the definition and
   asks for a review; approved neighbours keep running.
+- `preloop agents status --check`: hooks, MCP connection, the managed
+  extension overlay and model routing for each onboarded agent, exiting 1
+  when one is not in force, for use as a container healthcheck.
+- `examples/claude-team-compose` and its guide: a Claude Team image for
+  Docker Compose with the Preloop hook bundle and extension overlay baked
+  into managed settings, the CLI at a fixed path and a writable `~/.preloop`
+  volume. Tool governance needs no change to a read-only `settings.json`
+  and keeps the subscription as the model credential.
 
 ### Changed
 
@@ -53,16 +61,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them instead of showing `1`. Device agents in
   `GET /api/v1/agents/discovery-devices` list their `enrolled` agents.
 
-### Added
+### Fixed
 
-- `preloop agents status --check`: hooks, MCP connection, the managed
-  extension overlay and model routing for each onboarded agent, exiting 1
-  when one is not in force, for use as a container healthcheck.
-- `examples/claude-team-compose` and its guide: a Claude Team image for
-  Docker Compose with the Preloop hook bundle and extension overlay baked
-  into managed settings, the CLI at a fixed path and a writable `~/.preloop`
-  volume. Tool governance needs no change to a read-only `settings.json`
-  and keeps the subscription as the model credential.
+- Claude Code subscription routing on macOS keeps working when Claude Code
+  renews its login from a session that cannot write the Keychain, such as an
+  SSH session. The renewed login saved to the credentials file is now synced.
+
 ## [1.1.0-rc.9] - 2026-12-03
 
 ### Changed
