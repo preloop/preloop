@@ -477,6 +477,31 @@ describe('Compliance view', () => {
       ),
     ].map((r) => r.getAttribute('data-item'));
 
+  it('offers subagents as an extension kind and asks the server for them', async () => {
+    // protects=custom subagent definitions are filterable like other kinds;
+    // fails_when=the kind is missing from the filter or confused with agent
+    // types; no_claim=the server's own filtering.
+    const d = deps();
+    const el = await render(d);
+    const kind = el.shadowRoot!.querySelector<HTMLElement>(
+      'sl-select[data-filter="kind"]'
+    )!;
+    const options = [...kind.querySelectorAll('sl-option')].map((o) => [
+      o.getAttribute('value'),
+      o.textContent?.trim(),
+    ]);
+    expect(options).to.deep.include(['subagent', 'Subagents']);
+    expect(options).to.deep.include(['agent', 'Agent types']);
+    (kind as unknown as { value: string }).value = 'subagent';
+    kind.dispatchEvent(new Event('sl-change'));
+    const extensions = d.extensions as sinon.SinonSpy;
+    await waitUntil(() =>
+      extensions
+        .getCalls()
+        .some((call) => call.args[1]?.extension_kind === 'subagent')
+    );
+  });
+
   it('lists one row per item, undecided first, with counts and a page limit', async () => {
     // protects=the owner's complaint (one row per device); fails_when=items
     // repeat per device, undecided extensions are hidden or the table draws

@@ -1165,10 +1165,14 @@ export class ComplianceView extends LitElement {
       ></sl-input>
       ${select('kind', 'All kinds', [
         ['agent', 'Agent types'],
-        ...(['plugin', 'skill', 'mcp_server', 'command', 'hook'].map((k) => [
-          k,
-          `${extensionKindLabel(k)}s`,
-        ]) as [string, string][]),
+        ...([
+          'plugin',
+          'skill',
+          'mcp_server',
+          'command',
+          'subagent',
+          'hook',
+        ].map((k) => [k, `${extensionKindLabel(k)}s`]) as [string, string][]),
       ])}
       ${select('agent', 'All agents', agents)}
       <sl-select
