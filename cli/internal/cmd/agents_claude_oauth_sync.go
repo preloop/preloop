@@ -82,6 +82,9 @@ type claudeOAuthLocalBundle struct {
 	// KeychainUnavailable requires manual source selection for legacy
 	// enrollments. A locked Keychain does not prove a file shares its lineage.
 	KeychainUnavailable bool
+	// FileFallback marks a renewal Claude saved to the file instead of the
+	// enrolled Keychain; it does not change the enrolled store.
+	FileFallback bool
 }
 
 type claudeOAuthSyncOutcome = codexOAuthSyncOutcome
@@ -289,6 +292,48 @@ func claudeCredentialFilePath() string {
 // try Keychain first and can use a valid file when Keychain is unavailable.
 // An explicitly enrolled Keychain must not be replaced by an unrelated file.
 func evaluateClaudeOAuthLocalBundle(state *localEnrollmentState, fullRead, allowKeychainPrompt bool) (claudeOAuthLocalBundle, error) {
+	bundle, err := evaluateClaudeOAuthEnrolledStore(state, fullRead, allowKeychainPrompt)
+	if state == nil || state.ClaudeOAuthCredentialSource == claudeOAuthSourceFile {
+		return bundle, err
+	}
+	// When Claude Code cannot write the Keychain (an SSH session, a locked
+	// login keychain, a process without a GUI session), it saves its renewed
+	// login to the credentials file instead. Use that file when Claude wrote
+	// it after the last sync and it expires later than every other copy.
+	if file := claudeRenewedFileBundle(state); file.Credential != nil {
+		if err != nil || bundle.Credential == nil || bundle.KeychainUnavailable ||
+			file.Credential.ExpiresAtMS > bundle.Credential.ExpiresAtMS {
+			return file, nil
+		}
+	}
+	return bundle, err
+}
+
+func claudeRenewedFileBundle(state *localEnrollmentState) claudeOAuthLocalBundle {
+	path := claudeCredentialFilePath()
+	info, err := os.Stat(path)
+	if err != nil || info.ModTime().UnixNano() <= state.ClaudeOAuthSyncedFileMtimeNS {
+		return claudeOAuthLocalBundle{}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return claudeOAuthLocalBundle{}
+	}
+	cred := parseClaudeOAuthCredentialBlob(string(data), 0)
+	if cred == nil || strings.TrimSpace(cred.RefreshToken) == "" || cred.ExpiresAtMS <= 0 {
+		return claudeOAuthLocalBundle{}
+	}
+	cred.ExpiresAtMS = oauthPayloadEpochMillis(cred.ExpiresAtMS)
+	if cred.ExpiresAtMS <= state.ClaudeOAuthSyncedLocalExpiresMS || cred.ExpiresAtMS <= time.Now().UnixMilli() {
+		return claudeOAuthLocalBundle{}
+	}
+	return claudeOAuthLocalBundle{
+		Credential: cred, MtimeNS: info.ModTime().UnixNano(), Newer: true, Source: claudeOAuthSourceFile,
+		FileFallback: true,
+	}
+}
+
+func evaluateClaudeOAuthEnrolledStore(state *localEnrollmentState, fullRead, allowKeychainPrompt bool) (claudeOAuthLocalBundle, error) {
 	syncedExpires := int64(0)
 	syncedMtime := int64(0)
 	if state != nil {
@@ -594,7 +639,9 @@ func reconcileClaudeOAuthBundle(
 		return outcome, err
 	default:
 		if claudeEnrollmentStateStillPresent(state) {
-			state.ClaudeOAuthCredentialSource = bundle.Source
+			if !bundle.FileFallback {
+				state.ClaudeOAuthCredentialSource = bundle.Source
+			}
 			state.ClaudeOAuthServerCheckedAt = time.Now().UTC().Format(time.RFC3339Nano)
 			state.ClaudeOAuthSyncModelIDs = ids
 			if state.ClaudeOAuthSyncedServerExpiresMS <= 0 && best != nil {
@@ -630,7 +677,12 @@ func waitForClaudeNativeRotation(state *localEnrollmentState, before claudeOAuth
 			break
 		}
 		current, err := evaluateClaudeOAuthLocalBundle(state, true, false)
-		if err != nil || current.Source != before.Source || current.KeychainUnavailable {
+		if err != nil || current.KeychainUnavailable {
+			// A locked Keychain can still be followed by a renewal that
+			// Claude saves to the credentials file. Keep watching.
+			continue
+		}
+		if current.Source != before.Source && !current.FileFallback {
 			break
 		}
 		if current.Credential != nil && current.Credential.ExpiresAtMS > before.Credential.ExpiresAtMS &&
@@ -741,7 +793,9 @@ func pullClaudeOAuthBundle(
 		return claudeOAuthSyncOutcome{}, errors.New("claude code oauth sync: could not confirm the stored login")
 	}
 	state.ClaudeOAuthSyncedLocalExpiresMS = exported.Expires
-	state.ClaudeOAuthCredentialSource = bundle.Source
+	if !bundle.FileFallback {
+		state.ClaudeOAuthCredentialSource = bundle.Source
+	}
 	state.ClaudeOAuthSyncedServerExpiresMS = exported.Expires
 	state.ClaudeOAuthSyncedFileMtimeNS = mtimeNS
 	state.ClaudeOAuthServerCheckedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -789,7 +843,9 @@ func pushClaudeOAuthGroups(
 		return outcome, failErr
 	}
 	state.ClaudeOAuthSyncedLocalExpiresMS = bundle.Credential.ExpiresAtMS
-	state.ClaudeOAuthCredentialSource = bundle.Source
+	if !bundle.FileFallback {
+		state.ClaudeOAuthCredentialSource = bundle.Source
+	}
 	state.ClaudeOAuthSyncedServerExpiresMS = bundle.Credential.ExpiresAtMS
 	state.ClaudeOAuthSyncedFileMtimeNS = bundle.MtimeNS
 	state.ClaudeOAuthServerCheckedAt = time.Now().UTC().Format(time.RFC3339Nano)

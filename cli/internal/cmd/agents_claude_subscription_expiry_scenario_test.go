@@ -2,6 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -80,5 +83,48 @@ func TestClaudeScenarioToolCadenceAcrossRenewal(t *testing.T) {
 	}
 	if len(f.puts) != 1 {
 		t.Fatalf("want exactly one publish, got %d", len(f.puts))
+	}
+}
+
+// Observed on macOS: a headless Claude Code started from an SSH session
+// cannot write the login Keychain, so it saves the renewed login to
+// ~/.claude/.credentials.json. The hooks must publish that renewal while
+// the enrollment keeps the Keychain as its store.
+func TestClaudeScenarioKeychainRenewalSavedToFile(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	expired := time.Now().Add(-time.Minute).UnixMilli()
+	_ = os.Remove(f.credPath)
+	f.stampSynced(expired)
+	f.marker["expires"] = expired
+	f.marker["has_refresh_token"] = false
+	state := f.state()
+	state.ClaudeOAuthCredentialSource = claudeOAuthSourceKeychain
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	for _, locked := range []bool{false, true} {
+		readClaudeKeychainBlobForSync = func() (string, error) {
+			if locked {
+				return "", errors.New("User interaction is not allowed")
+			}
+			return claudeKeychainBlob(claudeSyncLocalAccess, claudeSyncLocalRefresh, expired), nil
+		}
+		renewed := time.Now().Add(8 * time.Hour).UnixMilli()
+		if locked {
+			renewed += 1000
+		}
+		access := fmt.Sprintf("sk-ant-oat01-synthetic-file-%v", locked)
+		f.writeLocal(access, "sk-ant-ort01-synthetic-file", renewed)
+		runClaudeToolHookEvent(t, "PreToolUse")
+		payload := map[string]any{}
+		if len(f.puts) > 0 {
+			payload, _ = f.puts[len(f.puts)-1]["credential_payload"].(map[string]any)
+		}
+		if payload["access"] != access || payload["refresh"] != nil {
+			t.Fatalf("locked=%v: renewal saved to the file was not published: %v", locked, f.requestLog())
+		}
+		if f.state().ClaudeOAuthCredentialSource != claudeOAuthSourceKeychain {
+			t.Fatal("the enrolled store must stay the Keychain")
+		}
 	}
 }
