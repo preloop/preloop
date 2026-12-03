@@ -894,8 +894,8 @@ Each device row reports an `effective_state`:
 | `approved` | | some | null | `content_unverified` |
 
 The lifecycle: Approve pins every hash present devices report at that moment (at most 50,
-most widely installed first; `POST .../bulk` does the same per item and answers
-409 if a request would pass the limit)
+most widely installed first; `POST .../bulk` does the same per item, so it
+stays within the limit; only `keep_existing_pins` past 50 answers 409)
 (`GET .../{extension_id}/current-hashes` lists them first). When a device reports
 new content it reads `content_changed`, the runtime hook denies it, and it stays
 that way until someone with `manage_agents` approves it again. Approving again
