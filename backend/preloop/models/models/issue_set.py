@@ -29,7 +29,10 @@ class IssueSet(Base):
 
     # Foreign key to the AI model that generated or is associated with this set.
     ai_model_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("ai_model.id"), nullable=True, index=True
+        UUID(as_uuid=True),
+        ForeignKey("ai_model.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
 
     # Additional metadata about the issue set.

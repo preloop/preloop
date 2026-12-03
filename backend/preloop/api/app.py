@@ -25,6 +25,7 @@ from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
@@ -38,6 +39,10 @@ from preloop.api.middleware.cli_checkin import CliCheckinReleaseMiddleware
 from preloop.api.middleware.server_version import ServerVersionMiddleware
 from preloop.api.permission_check_monitor import PermissionCheckMiddleware
 from preloop.config import settings
+from preloop.utils.integrity_errors import (
+    FOREIGN_KEY_VIOLATION,
+    integrity_error_diagnostics,
+)
 from preloop.models.db.session import get_db_session
 from preloop.models.db.setup import setup_database
 from preloop.models.sentry import init_sentry
@@ -1823,6 +1828,57 @@ def create_app() -> FastAPI:
                 )
             },
             headers={"Retry-After": "1"},
+        )
+
+    @app.exception_handler(SQLAlchemyIntegrityError)
+    async def integrity_error_handler(
+        request: Request | WebSocket, exc: SQLAlchemyIntegrityError
+    ) -> JSONResponse | None:
+        """Name the violated constraint, and answer a blocked delete with 409.
+
+        Only catalog names are logged and returned (SQLSTATE, constraint and
+        table), never the statement or the row values.
+        """
+        diag = integrity_error_diagnostics(exc)
+        method = request.scope.get("method", "WEBSOCKET")
+        blocked_delete = (
+            not isinstance(request, WebSocket)
+            and method == "DELETE"
+            and diag.sqlstate == FOREIGN_KEY_VIOLATION
+        )
+        # A blocked delete is an expected client outcome, not a server fault.
+        logger.log(
+            logging.WARNING if blocked_delete else logging.ERROR,
+            "%s IntegrityError in %s %s: status=%s sqlstate=%s constraint=%s table=%s",
+            "Blocked delete" if blocked_delete else "Unhandled",
+            method,
+            request.url.path,
+            409 if blocked_delete else 500,
+            diag.sqlstate,
+            diag.constraint,
+            diag.table,
+        )
+        if isinstance(request, WebSocket):
+            if request.application_state != WebSocketState.DISCONNECTED:
+                await request.close(code=1011, reason="Internal server error")
+            return None
+        if blocked_delete:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": (
+                        "This cannot be deleted while other records still refer "
+                        f"to it ({diag.table or 'unknown table'}). Remove or "
+                        "detach those records first."
+                    ),
+                    "blocked_by": {
+                        "table": diag.table,
+                        "constraint": diag.constraint,
+                    },
+                },
+            )
+        return JSONResponse(
+            status_code=500, content={"detail": "Internal server error"}
         )
 
     @app.exception_handler(StarletteHTTPException)

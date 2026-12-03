@@ -66,7 +66,7 @@ class WebhookEndpoint(Base):
 
     ci_principal_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("ci_principal.id", ondelete="RESTRICT"),
+        ForeignKey("ci_principal.id", deferrable=True, initially="IMMEDIATE"),
         nullable=True,
         index=True,
     )

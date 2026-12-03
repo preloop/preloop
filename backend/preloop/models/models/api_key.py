@@ -109,7 +109,7 @@ class ApiKey(Base):
     credential_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     ci_principal_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("ci_principal.id", ondelete="RESTRICT"),
+        ForeignKey("ci_principal.id", deferrable=True, initially="IMMEDIATE"),
         nullable=True,
         index=True,
     )

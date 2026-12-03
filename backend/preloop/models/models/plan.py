@@ -31,7 +31,10 @@ class Plan(Base):
     features = Column(JSONB, nullable=False)
     stripe_product_id = Column(String, nullable=True, unique=True)
     account_id = Column(
-        UUID(as_uuid=True), ForeignKey("account.id"), nullable=True, index=True
+        UUID(as_uuid=True),
+        ForeignKey("account.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
     )
     is_custom = Column(Boolean, default=False, nullable=False)
 
@@ -47,9 +50,17 @@ class Subscription(Base):
         UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
     )
     account_id = Column(
-        UUID(as_uuid=True), ForeignKey("account.id"), nullable=False, index=True
+        UUID(as_uuid=True),
+        ForeignKey("account.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
-    plan_id = Column(String, ForeignKey("plan.id"), nullable=False, index=True)
+    plan_id = Column(
+        String,
+        ForeignKey("plan.id", deferrable=True, initially="IMMEDIATE"),
+        nullable=False,
+        index=True,
+    )
     status = Column(String, nullable=False, default="active")
     current_period_start = Column(DateTime(timezone=True), nullable=False)
     current_period_end = Column(DateTime(timezone=True), nullable=False)
@@ -72,7 +83,10 @@ class MonthlyUsage(Base):
         UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
     )
     subscription_id = Column(
-        UUID(as_uuid=True), ForeignKey("subscription.id"), nullable=False, index=True
+        UUID(as_uuid=True),
+        ForeignKey("subscription.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     billing_cycle_start = Column(Date, nullable=False)
     billing_cycle_end = Column(Date, nullable=False)
