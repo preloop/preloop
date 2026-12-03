@@ -404,6 +404,7 @@ def test_consume_external_grant_single_use_under_concurrency(
                     account_id=account.id,
                     fingerprint=fingerprint,
                     max_age_seconds=3600,
+                    source=COPILOT_STUDIO_TOOL_SOURCE,
                 )
             )
 
@@ -431,6 +432,7 @@ def test_consume_external_grant_rejects_other_fingerprint_and_account(
             account_id=account.id,
             fingerprint=external_call_fingerprint(TOOL, {"to": "x"}),
             max_age_seconds=3600,
+            source=COPILOT_STUDIO_TOOL_SOURCE,
         )
         assert not crud_approval_request.consume_external_grant(
             db,
@@ -438,6 +440,7 @@ def test_consume_external_grant_rejects_other_fingerprint_and_account(
             account_id=uuid.uuid4(),
             fingerprint=external_call_fingerprint(TOOL, ARGS),
             max_age_seconds=3600,
+            source=COPILOT_STUDIO_TOOL_SOURCE,
         )
 
 
@@ -452,3 +455,153 @@ def test_fingerprint_ignores_key_order_and_preloop_markers() -> None:
     )
     assert base != external_call_fingerprint(TOOL, {"a": 2, "b": [1, 2]})
     assert base != external_call_fingerprint("Other", {"a": 1, "b": [1, 2]})
+
+
+def test_concurrent_first_calls_create_one_request(
+    sync_engine, account, agent, async_sessions
+) -> None:
+    """protects=two concurrent identical first calls create one approval
+    request (one gets approval_required, the other approval_pending);
+    fails_when=both create a request; no_claim=ordering between them."""
+    _rule(sync_engine, account, action="require_approval", expression="true")
+
+    async def both() -> list[aps.ExternalDecision]:
+        kwargs: dict[str, Any] = dict(
+            base_url="http://preloop.test",
+            account_id=str(account.id),
+            managed_agent_id=agent.id,
+            managed_agent_name=agent.display_name,
+            tool_name=TOOL,
+            tool_input=dict(ARGS),
+            tool_source=COPILOT_STUDIO_TOOL_SOURCE,
+            grant_max_age_seconds=3600,
+        )
+        return list(
+            await asyncio.gather(
+                decide_external_tool_call(**kwargs),
+                decide_external_tool_call(**kwargs),
+            )
+        )
+
+    results = asyncio.run(both())
+    assert sorted(r.action for r in results) == [
+        "approval_pending",
+        "approval_required",
+    ]
+    assert len(_requests(sync_engine, account)) == 1
+
+
+def test_approved_grant_wins_over_newer_pending_duplicate(
+    sync_engine, account, agent, async_sessions
+) -> None:
+    """protects=an approved, unspent grant is spent even when a newer
+    pending request with the same fingerprint exists; fails_when=the newer
+    pending row masks the approval; no_claim=how the duplicate arose."""
+    _rule(sync_engine, account, action="require_approval", expression="true")
+    first = _decide(account, agent)
+    with Session(sync_engine) as db:
+        original = db.get(models.ApprovalRequest, first.approval_request_id)
+        db.add(
+            models.ApprovalRequest(
+                account_id=account.id,
+                tool_configuration_id=original.tool_configuration_id,
+                approval_workflow_id=original.approval_workflow_id,
+                managed_agent_id=agent.id,
+                tool_name=TOOL,
+                tool_args=dict(original.tool_args),
+                status="pending",
+                requested_at=datetime.utcnow() + timedelta(seconds=5),
+                approval_token=f"dup-{uuid.uuid4()}",
+            )
+        )
+        db.commit()
+    _resolve(sync_engine, first.approval_request_id, "approved")
+    allowed = _decide(account, agent)
+    assert allowed.action == "allow"
+    assert allowed.approval_request_id == first.approval_request_id
+
+
+def test_grant_from_another_source_is_not_spent(
+    sync_engine, account, agent, async_sessions
+) -> None:
+    """protects=a grant is spent only by the tool source that created it;
+    fails_when=an approval whose marker names another source allows the
+    call; no_claim=other sources' own grant handling."""
+    _rule(sync_engine, account, action="require_approval", expression="true")
+    first = _decide(account, agent)
+    with Session(sync_engine) as db:
+        row = db.get(models.ApprovalRequest, first.approval_request_id)
+        args = dict(row.tool_args)
+        args[EXTERNAL_GRANT_MARKER] = {
+            **args[EXTERNAL_GRANT_MARKER],
+            "source": "mcp",
+        }
+        row.tool_args = args
+        db.commit()
+    _resolve(sync_engine, first.approval_request_id, "approved")
+    assert _decide(account, agent).action == "approval_required"
+
+
+def test_caller_preloop_prefixed_arguments_count(
+    sync_engine, account, agent, async_sessions
+) -> None:
+    """protects=caller arguments named _preloop* are seen by rules and the
+    fingerprint, while server markers are not; fails_when=such an argument
+    is hidden from a deny rule or two calls differing in it share a grant;
+    no_claim=other server markers added later."""
+    _rule(
+        sync_engine, account, action="deny", expression='has(args._preloop_x)'
+    )
+    assert _decide(account, agent, {**ARGS, "_preloop_x": 1}).action == "deny"
+    assert external_call_fingerprint(TOOL, {"_preloop_x": 1}) != (
+        external_call_fingerprint(TOOL, {"_preloop_x": 2})
+    )
+    assert external_call_fingerprint(TOOL, {"a": 1}) == external_call_fingerprint(
+        TOOL, {"a": 1, EXTERNAL_GRANT_MARKER: {"fingerprint": "planted"}}
+    )
+
+
+def test_upsert_adopts_concurrent_winner_when_capacity_refuses(
+    sync_engine, account
+) -> None:
+    """protects=a known agent is never refused for capacity, even when the
+    capacity check fails because a concurrent first call just inserted it;
+    fails_when=the loser raises instead of adopting the row;
+    no_claim=the edition's real capacity authorizer."""
+    kwargs: dict[str, Any] = dict(
+        account_id=account.id,
+        session_source_type=COPILOT_STUDIO_AGENT_KIND,
+        session_source_id="env-1:cap",
+        agent_kind=COPILOT_STUDIO_AGENT_KIND,
+        display_name="Cap",
+    )
+    with Session(sync_engine, expire_on_commit=False) as db:
+        winner = crud_managed_agent.upsert_external_agent(db, **kwargs)
+    calls = {"n": 0}
+    real_get = crud_managed_agent.get_by_source
+
+    def miss_once(*args: Any, **kw: Any) -> Any:
+        calls["n"] += 1
+        return None if calls["n"] == 1 else real_get(*args, **kw)
+
+    with (
+        Session(sync_engine, expire_on_commit=False) as db,
+        patch.object(crud_managed_agent, "get_by_source", side_effect=miss_once),
+        patch(
+            "preloop.models.crud.capacity.authorize_capacity",
+            side_effect=RuntimeError("agent limit reached"),
+        ),
+    ):
+        adopted = crud_managed_agent.upsert_external_agent(db, **kwargs)
+    assert adopted.id == winner.id
+    with (
+        Session(sync_engine) as db,
+        patch(
+            "preloop.models.crud.capacity.authorize_capacity",
+            side_effect=RuntimeError("agent limit reached"),
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        crud_managed_agent.upsert_external_agent(
+            db, **{**kwargs, "session_source_id": "env-1:new"}
+        )

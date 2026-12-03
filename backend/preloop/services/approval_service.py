@@ -2620,18 +2620,24 @@ class ApprovalService:
     ) -> Dict[str, Any]:
         """Apply the account's redact rules to the stored argument copy.
 
-        The native park marker is Preloop control metadata, not a user
-        argument: it is kept out of redaction and reattached, so a
-        reference-only rule on a native tool cannot turn a refused park into
-        a resume or make its one-shot grant unspendable.
+        The native park and external grant markers are Preloop control
+        metadata, not user arguments: they are kept out of redaction and
+        reattached, so a reference-only rule cannot turn a refused park into
+        a resume or make a one-shot grant unspendable.
         """
         from preloop.services.native_flow_park import NATIVE_PARK_MARKER
+        from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
 
-        marker = (
-            tool_args.get(NATIVE_PARK_MARKER) if isinstance(tool_args, dict) else None
-        )
-        if isinstance(marker, dict):
-            user_args = {k: v for k, v in tool_args.items() if k != NATIVE_PARK_MARKER}
+        control = {
+            key: dict(value)
+            for key, value in (
+                tool_args.items() if isinstance(tool_args, dict) else ()
+            )
+            if key in (NATIVE_PARK_MARKER, EXTERNAL_GRANT_MARKER)
+            and isinstance(value, dict)
+        }
+        if control:
+            user_args = {k: v for k, v in tool_args.items() if k not in control}
             stored = await self._storage_redacted_user_args(
                 account_id,
                 tool_name=tool_name,
@@ -2641,7 +2647,7 @@ class ApprovalService:
             )
             if not isinstance(stored, dict):
                 stored = {}
-            return {**stored, NATIVE_PARK_MARKER: dict(marker)}
+            return {**stored, **control}
         return await self._storage_redacted_user_args(
             account_id,
             tool_name=tool_name,

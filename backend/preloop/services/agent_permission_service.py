@@ -25,7 +25,7 @@ from typing import Any, Optional, Tuple
 from sqlalchemy import String, and_, cast, func, select
 from sqlalchemy.exc import IntegrityError
 
-from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER
+from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER, strip_hook_markers
 from preloop.models import models
 from preloop.models.db.session import end_read_transaction, get_async_db_session
 from preloop.schemas.subject_governance import (
@@ -1158,8 +1158,10 @@ class ExternalDecision:
 def external_call_fingerprint(tool_name: str, tool_input: Optional[dict]) -> str:
     """Stable fingerprint of one external tool call.
 
-    Every argument counts; only Preloop's own ``_preloop`` markers are left
-    out, so a retry with any changed value is a different call.
+    Every argument counts; only Preloop's server-set markers
+    (:data:`HOOK_ONLY_MARKERS`) are left out, so a retry with any changed
+    value, including a caller argument whose name starts with ``_preloop``,
+    is a different call.
 
     Args:
         tool_name: Tool name as the runtime reported it.
@@ -1171,11 +1173,7 @@ def external_call_fingerprint(tool_name: str, tool_input: Optional[dict]) -> str
     import hashlib
     import json
 
-    clean = {
-        str(key): value
-        for key, value in (tool_input or {}).items()
-        if not str(key).startswith("_preloop")
-    }
+    clean = strip_hook_markers({str(k): v for k, v in (tool_input or {}).items()})
     body = json.dumps(
         {"tool": tool_name, "input": clean}, sort_keys=True, default=str
     ).encode()
@@ -1239,11 +1237,7 @@ async def decide_external_tool_call(
     from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
     from preloop.services.approval_service import ApprovalService
 
-    clean_input = {
-        key: value
-        for key, value in (tool_input or {}).items()
-        if not str(key).startswith("_preloop")
-    }
+    clean_input = strip_hook_markers(dict(tool_input or {}))
     async with get_async_db_session() as db:
         config = await get_tool_config_by_name_and_source_async(
             db, account_id=account_id, tool_name=tool_name, tool_source=tool_source
@@ -1275,6 +1269,19 @@ async def decide_external_tool_call(
             )
 
         fingerprint = external_call_fingerprint(tool_name, clean_input)
+        # Serialise identical calls until this transaction ends, so two
+        # concurrent first calls create one request, not two.
+        await db.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended(
+                        f"external-grant:{account_id}:{managed_agent_id}:"
+                        f"{tool_name}:{fingerprint}",
+                        0,
+                    )
+                )
+            )
+        )
         existing = await db.run_sync(
             lambda s: crud_approval_request.find_external_grant(
                 s,
@@ -1282,6 +1289,7 @@ async def decide_external_tool_call(
                 managed_agent_id=managed_agent_id,
                 tool_name=tool_name,
                 fingerprint=fingerprint,
+                source=tool_source,
             )
         )
         if existing is not None and existing.status == "approved":
@@ -1293,6 +1301,7 @@ async def decide_external_tool_call(
                     account_id=account_id,
                     fingerprint=fingerprint,
                     max_age_seconds=grant_max_age_seconds,
+                    source=tool_source,
                     commit=False,
                 )
             )
@@ -1358,6 +1367,7 @@ async def decide_external_tool_call(
             managed_agent_name=managed_agent_name,
             rule_context=rule_ctx,
         )
+        await db.commit()
         return ExternalDecision(
             "approval_required", EXTERNAL_APPROVAL_REQUESTED, rule_ctx, approval.id
         )

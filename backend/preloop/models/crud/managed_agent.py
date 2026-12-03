@@ -1798,7 +1798,21 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             session_source_id=session_source_id,
         )
         if existing is None:
-            authorize_capacity(db, str(account_id), "agents")
+            try:
+                authorize_capacity(db, str(account_id), "agents")
+            except Exception:
+                # A concurrent first call may have inserted the agent while
+                # this one waited on the capacity lock: adopt it, since only
+                # a new agent counts against capacity.
+                existing = self.get_by_source(
+                    db,
+                    account_id=str(account_id),
+                    session_source_type=session_source_type,
+                    session_source_id=session_source_id,
+                )
+                if existing is None:
+                    raise
+        if existing is None:
             stmt = (
                 pg_insert(ManagedAgent)
                 .values(

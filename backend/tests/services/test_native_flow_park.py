@@ -709,3 +709,44 @@ async def test_park_marker_survives_reference_only_redaction(monkeypatch) -> Non
     }
     assert native_flow_park.NATIVE_PARK_MARKER not in seen["args"]
     assert native_flow_park.is_native_park(SimpleNamespace(tool_args=stored))
+
+
+@pytest.mark.asyncio
+async def test_external_grant_marker_survives_reference_only_redaction(
+    monkeypatch,
+) -> None:
+    """protects=an external grant stays spendable under a reference-only
+    redaction rule; fails_when=the marker is redacted into the reference
+    record; no_claim=the redaction rule engine itself."""
+    from preloop.services.approval_service import ApprovalService
+    from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
+
+    service = ApprovalService(MagicMock(), "http://localhost")
+    seen: dict = {}
+
+    async def reference_only(_account_id, *, tool_name, tool_args, **_kw):
+        seen["args"] = tool_args
+        return {"_reference": "ref-1"}
+
+    monkeypatch.setattr(service, "_storage_redacted_user_args", reference_only)
+    marker = {"fingerprint": "f", "source": "copilot_studio"}
+    stored = await service._storage_redacted_tool_args(
+        uuid.uuid4(),
+        tool_name="Send-an-email",
+        tool_args={"to": "a@example.test", EXTERNAL_GRANT_MARKER: marker},
+        managed_agent_id=None,
+    )
+    assert stored == {"_reference": "ref-1", EXTERNAL_GRANT_MARKER: marker}
+    assert EXTERNAL_GRANT_MARKER not in seen["args"]
+
+
+def test_external_grant_marker_is_stripped_from_caller_input() -> None:
+    """protects=callers cannot plant an external grant marker through the
+    MCP approval path; fails_when=strip_hook_markers keeps it;
+    no_claim=other marker names."""
+    from preloop.utils.approval_origin import (
+        EXTERNAL_GRANT_MARKER,
+        strip_hook_markers,
+    )
+
+    assert strip_hook_markers({"a": 1, EXTERNAL_GRANT_MARKER: {"x": 1}}) == {"a": 1}

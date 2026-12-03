@@ -12,11 +12,11 @@ from sqlalchemy.future import select
 from preloop.models import models
 
 from ..models.approval_request import ApprovalRequest
+from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
+
 from .base import CRUDBase
 
-#: ``tool_args`` key marking an approval as a one-time grant for one external
-#: runtime tool call. Value: ``{"fingerprint": str, "source": str}``.
-EXTERNAL_GRANT_MARKER = "_preloop_external_grant"
+__all__ = ["EXTERNAL_GRANT_MARKER"]
 
 NOTE_PENDING_APPROVAL_LIMIT = 3
 
@@ -732,6 +732,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         managed_agent_id: Any,
         tool_name: str,
         fingerprint: str,
+        source: str,
     ) -> Optional[ApprovalRequest]:
         """Latest open or spendable approval for one external tool call.
 
@@ -741,7 +742,10 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         ``tool_args`` carry :data:`EXTERNAL_GRANT_MARKER` with this
         fingerprint and that is still pending (not past ``expires_at``) or
         approved and not yet spent. Declined, cancelled and expired requests
-        are never returned, so they can never allow a call.
+        are never returned, so they can never allow a call. An approved,
+        unspent request is returned before a pending one, so a later duplicate
+        cannot mask a decision already made. The marker's ``source`` must equal
+        ``source``.
 
         Args:
             db: Database session.
@@ -749,6 +753,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             managed_agent_id: Agent that made the call.
             tool_name: Tool name as the runtime reported it.
             fingerprint: Fingerprint of the tool name and arguments.
+            source: Tool source that created the grant.
 
         Returns:
             The request, or None.
@@ -763,6 +768,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 model.tool_name == tool_name,
                 model.tool_args[EXTERNAL_GRANT_MARKER]["fingerprint"].astext
                 == fingerprint,
+                model.tool_args[EXTERNAL_GRANT_MARKER]["source"].astext == source,
                 or_(
                     and_(
                         model.status == "pending",
@@ -771,7 +777,11 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                     and_(model.status == "approved", model.tool_result.is_(None)),
                 ),
             )
-            .order_by(model.requested_at.desc(), model.id.desc())
+            .order_by(
+                (model.status == "approved").desc(),
+                model.requested_at.desc(),
+                model.id.desc(),
+            )
             .first()
         )
 
@@ -783,6 +793,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         account_id: Any,
         fingerprint: str,
         max_age_seconds: int,
+        source: str,
         commit: bool = True,
     ) -> bool:
         """Spend one approved external tool call, at most once.
@@ -799,6 +810,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             account_id: Owning account, so one account cannot spend another's.
             fingerprint: Fingerprint of the call being made now.
             max_age_seconds: Oldest approval (by ``resolved_at``) still valid.
+            source: Tool source that must have created the grant.
             commit: Commit the update.
 
         Returns:
@@ -817,6 +829,8 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 self.model.resolved_at >= oldest,
                 self.model.tool_args[EXTERNAL_GRANT_MARKER]["fingerprint"].astext
                 == fingerprint,
+                self.model.tool_args[EXTERNAL_GRANT_MARKER]["source"].astext
+                == source,
             )
             .update(
                 {
