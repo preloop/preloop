@@ -55,6 +55,7 @@ import {
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { tableScrollStyles } from '../../../styles/table-scroll';
 import { relativeTime } from '../../../utils/relative-time';
+import { cliInstallCommand } from '../../../utils/cli-install';
 import { downloadBlob } from '../../../utils/records-format';
 import {
   fleetAccess,
@@ -295,6 +296,26 @@ export class ComplianceView extends LitElement {
         .honesty {
           margin: calc(-1 * var(--sl-spacing-small)) 0 var(--sl-spacing-large);
         }
+        .first-run h2 {
+          margin-top: 0;
+        }
+        .first-run .command {
+          display: flex;
+          align-items: center;
+          gap: var(--sl-spacing-x-small);
+          background: var(--console-page);
+          border-radius: var(--sl-border-radius-medium);
+          padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+          margin: var(--sl-spacing-medium) 0;
+          font-size: var(--console-text-meta);
+        }
+        .first-run .command code {
+          flex: 1;
+          overflow-wrap: anywhere;
+        }
+        .first-run a {
+          color: var(--console-link-color);
+        }
         .strip {
           display: grid;
           grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
@@ -384,7 +405,7 @@ export class ComplianceView extends LitElement {
           outline: var(--sl-focus-ring);
         }
         .name-cell {
-          min-width: 16rem;
+          min-width: 12rem;
         }
         .item-link {
           font-weight: 500;
@@ -439,6 +460,15 @@ export class ComplianceView extends LitElement {
           gap: var(--sl-spacing-2x-small);
           justify-content: flex-end;
         }
+        /* Row decisions stack, so the column a lead acts in stays on screen
+           at 1440 instead of past the right edge of the table. */
+        td.row-actions {
+          width: 1%;
+        }
+        td.row-actions .actions {
+          flex-direction: column;
+          align-items: stretch;
+        }
         .drill td {
           padding-top: 0;
         }
@@ -486,12 +516,23 @@ export class ComplianceView extends LitElement {
         [id] {
           scroll-margin-top: var(--sl-spacing-large);
         }
+        /* Versions per device are in the open row; the summary column goes
+           first when the table would otherwise push its actions off screen. */
+        @media (max-width: 1500px) {
+          .hide-medium {
+            display: none;
+          }
+        }
         @media (max-width: 640px) {
           .hide-narrow {
             display: none;
           }
           .bar sl-input {
             max-width: none;
+          }
+          .strip {
+            grid-template-columns: 1fr 1fr;
+            gap: var(--sl-spacing-small) var(--sl-spacing-medium);
           }
         }
       `,
@@ -671,6 +712,51 @@ export class ComplianceView extends LitElement {
 
   private hasMore(): boolean {
     return Object.values(this.slices).some((s) => s.next_cursor);
+  }
+
+  /**
+   * Nothing has ever been reported: no agent type, nothing in any tab, and
+   * every request answered. Five zeros and two empty tables say nothing a
+   * new account can act on, so the page shows how data gets here instead.
+   */
+  private nothingReported(): boolean {
+    if (this.failed.length || !this.agents || !this.counts) return false;
+    return (
+      this.agents.items.length === 0 &&
+      VERDICTS.every((v) => this.tabCount(v.key) === 0)
+    );
+  }
+
+  private renderNothingReported() {
+    const command = cliInstallCommand();
+    return html`<section
+      class="section content-card first-run"
+      data-testid="nothing-reported"
+      aria-labelledby="first-run-title"
+    >
+      <h2 id="first-run-title">Nothing reported yet</h2>
+      <p>
+        This page lists the agents and extensions the Preloop CLI finds on each
+        device, so you can approve them or mark them not allowed. Run the
+        installer on a developer’s machine to see the first device here.
+      </p>
+      <div class="command">
+        <code>${command}</code>
+        <sl-copy-button
+          value=${command}
+          copy-label="Copy install command"
+        ></sl-copy-button>
+      </div>
+      <p class="meta">
+        On Claude Team or Enterprise, you can route every seat through Preloop
+        without installing anything:
+        <a href="/console/settings/claude-organization">Claude organization</a>.
+        Those seats show up in usage and tool calls; their extensions appear
+        here once the CLI runs on the device.
+        <a href="/console/settings/device-fleet">Device fleet</a> shows which
+        machines report.
+      </p>
+    </section>`;
   }
 
   private tabCount(verdict: Verdict): number | null {
@@ -1397,7 +1483,9 @@ export class ComplianceView extends LitElement {
                         <th scope="col">Why it is here</th>
                         ${this.sortHeader('devices', 'Devices')}
                         ${this.sortHeader('people', 'People', 'hide-narrow')}
-                        <th scope="col" class="hide-narrow">Versions</th>
+                        <th scope="col" class="hide-narrow hide-medium">
+                          Versions
+                        </th>
                         <th scope="col" class="hide-narrow">First seen</th>
                         <th scope="col">
                           <span class="visually-hidden">Actions</span>
@@ -1665,7 +1753,7 @@ export class ComplianceView extends LitElement {
         <td class="hide-narrow" data-col="people">
           ${this.renderPeopleNames(item)}
         </td>
-        <td class="hide-narrow" title=${item.versions.join(', ')}>
+        <td class="hide-narrow hide-medium" title=${item.versions.join(', ')}>
           ${versions || html`<span class="meta">Not reported</span>`}${
             item.versions.length > 3
               ? html` <span class="meta">+${item.versions.length - 3}</span>`
@@ -1675,7 +1763,7 @@ export class ComplianceView extends LitElement {
         <td class="nowrap hide-narrow">
           ${relativeTime(item.firstSeen ?? '', '—')}
         </td>
-        <td>${this.renderRowActions(item)}</td>
+        <td class="row-actions">${this.renderRowActions(item)}</td>
       </tr>
       ${
         open
@@ -1897,7 +1985,7 @@ export class ComplianceView extends LitElement {
     return html`
       <view-header
         headerText="Compliance"
-        description="What runs on your organisation's devices, what you approved, and who decided."
+        description="What runs on your organization's devices, what you approved, and who decided."
         width="wide"
       ></view-header>
       <div class="column-layout wide">
@@ -1914,8 +2002,10 @@ export class ComplianceView extends LitElement {
                     ></sl-alert
                   >`
                 : this.canView
-                  ? html`${this.renderStrip()} ${this.renderInventory()}
-                    ${this.renderAgentPolicy()}`
+                  ? this.nothingReported()
+                    ? this.renderNothingReported()
+                    : html`${this.renderStrip()} ${this.renderInventory()}
+                      ${this.renderAgentPolicy()}`
                   : html`<div class="empty-state" data-testid="no-access">
                       You need permission to view agents to see what is in use.
                     </div>`
@@ -1926,7 +2016,10 @@ export class ComplianceView extends LitElement {
             @compliance-settings-changed=${() => this.load()}
           ></compliance-policy-settings>
           ${
-            !this.loading && !this.error && this.canView
+            !this.loading &&
+            !this.error &&
+            this.canView &&
+            !(this.nothingReported() && this.decisions.length === 0)
               ? this.renderDecisions()
               : nothing
           }

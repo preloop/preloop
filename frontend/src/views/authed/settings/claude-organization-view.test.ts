@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
 import './claude-organization-view';
 import type { ClaudeOrganizationView } from './claude-organization-view';
 import type { ClaudeOrgConnection } from '../../../services/claude-org-api';
@@ -17,6 +18,8 @@ const row: ClaudeOrgConnection = {
   failure_count: 0,
   last_error: null,
   last_error_at: null,
+  seat_count: 0,
+  last_seat_at: null,
 };
 const toolSettings = {
   managedMcpServers: {
@@ -43,18 +46,21 @@ describe('Claude organization settings', () => {
   let listStatus: number;
   let posted: unknown;
   let fetchStub: sinon.SinonStub;
+  let seats: unknown[];
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-token');
     rows = [row];
     listStatus = 200;
     posted = undefined;
+    seats = [];
     fetchStub = sinon
       .stub(window, 'fetch')
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input);
         const method = init?.method ?? 'GET';
         if (path.endsWith('/managed-settings')) return json(managed);
+        if (path.endsWith('/seats')) return json(seats);
         if (method === 'POST') {
           posted = JSON.parse(init!.body as string);
           const created = { ...row, id: 'conn-2', ...(posted as object) };
@@ -108,7 +114,7 @@ describe('Claude organization settings', () => {
       el.shadowRoot!.querySelector('[data-block="tool-governance"]')!
         .textContent
     ).to.equal(JSON.stringify(toolSettings, null, 2));
-    expect(text).to.include('No routing failures recorded.');
+    expect(text).not.to.include('No routing failures recorded.');
     expect(text).to.include('Seats pick this up on their next start.');
     expect(
       el.shadowRoot!.querySelector('sl-details')!.getAttribute('summary')
@@ -217,5 +223,151 @@ describe('Claude organization settings', () => {
     const denied = el.shadowRoot!.querySelector('[data-state="denied"]');
     expect(denied!.textContent).to.include('account admins');
     expect(el.shadowRoot!.querySelector('form')).to.equal(null);
+  });
+
+  it('numbers the steps and collapses the form once connected', async () => {
+    const el = await view();
+    await waitUntil(
+      () => !!el.shadowRoot!.querySelector('[data-testid="no-seats"]')
+    );
+    const steps = [...el.shadowRoot!.querySelectorAll('h3.step')].map((h) =>
+      h.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(steps).to.deep.equal([
+      '1Connected organization',
+      '2Paste one block into claude.ai',
+      '3Check that it took effect',
+    ]);
+    const details = el.shadowRoot!.querySelector('sl-details.add-another')!;
+    expect(details.getAttribute('summary')).to.equal(
+      'Connect another organization'
+    );
+    expect(details.querySelector('form')).to.exist;
+    expect(details.hasAttribute('open')).to.equal(false);
+    expect(
+      el.shadowRoot!.querySelector('[data-seat-summary]')!.textContent
+    ).to.include('No seat has routed yet');
+    // Before any seat routed there is nothing to reassure about.
+    expect(el.shadowRoot!.textContent).not.to.include('No routing failures');
+  });
+
+  it('shows the connect form first when nothing is connected', async () => {
+    rows = [];
+    const el = await view();
+    const first = el.shadowRoot!.querySelector('section.card')!;
+    expect(first.querySelector('h3.step')!.textContent).to.include(
+      'Connect your Claude organization'
+    );
+    expect(first.querySelector('form')).to.exist;
+    expect(el.shadowRoot!.querySelector('sl-details.add-another')).to.equal(
+      null
+    );
+  });
+
+  it('lists the seats that routed, newest first, with their member link', async () => {
+    rows = [{ ...row, seat_count: 2, last_seat_at: new Date().toISOString() }];
+    seats = [
+      {
+        email: 'jane.doe@example.com',
+        linked_user_id: 'user-1',
+        first_seen_at: '2026-01-01T00:00:00Z',
+        last_seen_at: new Date().toISOString(),
+      },
+      {
+        email: 'sam.lee@example.com',
+        linked_user_id: null,
+        first_seen_at: '2026-01-01T00:00:00Z',
+        last_seen_at: '2026-01-02T00:00:00Z',
+      },
+    ];
+    const el = await view();
+    await waitUntil(
+      () => !!el.shadowRoot!.querySelector('[data-testid="seats"]')
+    );
+    const cells = [
+      ...el.shadowRoot!.querySelectorAll('[data-testid="seats"] tbody tr'),
+    ].map((tr) => tr.querySelector('td')!.textContent!.trim());
+    expect(cells).to.deep.equal([
+      'jane.doe@example.com',
+      'sam.lee@example.com',
+    ]);
+    expect(
+      el
+        .shadowRoot!.querySelector<HTMLAnchorElement>(
+          '[data-testid="seats"] a'
+        )!
+        .getAttribute('href')
+    ).to.equal('/console/settings/users/user-1');
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-seat-summary]')!
+        .textContent!.replace(/\s+/g, ' ')
+    ).to.match(/2 seats routed · last just now/);
+  });
+
+  it('takes the org UUID out of a pasted admin URL', async () => {
+    rows = [];
+    const el = await view();
+    const inputs = el.shadowRoot!.querySelectorAll('sl-input');
+    (inputs[0] as HTMLInputElement).value = 'Example Team';
+    inputs[0].dispatchEvent(new Event('sl-input'));
+    (inputs[1] as HTMLInputElement).value =
+      `https://claude.ai/admin-settings/organization?org=${ORG.toUpperCase()}`;
+    inputs[1].dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    expect(inputs[1].getAttribute('help-text')).to.equal(`Using ${ORG}.`);
+    el.shadowRoot!.querySelector('form')!.dispatchEvent(
+      new Event('submit', { cancelable: true })
+    );
+    await settle();
+    expect(posted).to.deep.include({ claude_organization_uuid: ORG });
+  });
+
+  it('refuses text without a UUID before calling the server', async () => {
+    rows = [];
+    const el = await view();
+    const inputs = el.shadowRoot!.querySelectorAll('sl-input');
+    (inputs[0] as HTMLInputElement).value = 'Example Team';
+    inputs[0].dispatchEvent(new Event('sl-input'));
+    (inputs[1] as HTMLInputElement).value = 'Example Team org';
+    inputs[1].dispatchEvent(new Event('sl-input'));
+    el.shadowRoot!.querySelector('form')!.dispatchEvent(
+      new Event('submit', { cancelable: true })
+    );
+    await settle();
+    await el.updateComplete;
+    expect(posted).to.equal(undefined);
+    expect(el.shadowRoot!.querySelector('.form-error')!.textContent).to.include(
+      'Enter the organization UUID'
+    );
+  });
+
+  it('wraps long JSON values instead of cutting them off', async () => {
+    const el = await view();
+    await waitUntil(
+      () => !!el.shadowRoot!.querySelector('[data-block="managed"]')
+    );
+    const pre = el.shadowRoot!.querySelector('[data-block="managed"]')!;
+    expect(getComputedStyle(pre).whiteSpace).to.equal('pre-wrap');
+  });
+
+  it('shows the remaining organization after the selected one is disconnected', async () => {
+    rows = [row, { ...row, id: 'conn-2', name: 'Second Team' }];
+    const el = await view();
+    await waitUntil(
+      () => !!el.shadowRoot!.querySelector('[data-block="managed"]')
+    );
+    el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-connection="conn-1"] [data-action="disconnect"]'
+    )!.click();
+    await answerConfirmDialog(true);
+    await waitUntil(
+      () =>
+        !el.shadowRoot!.querySelector('[data-connection="conn-1"]') &&
+        !!el.shadowRoot!.querySelector('[data-block="managed"]')
+    );
+    expect(
+      el.shadowRoot!.querySelector('[data-connection="conn-2"]')!.className
+    ).to.equal('selected');
   });
 });

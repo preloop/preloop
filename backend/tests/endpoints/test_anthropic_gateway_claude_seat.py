@@ -9,6 +9,7 @@ mocked; no network.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -874,3 +875,75 @@ def test_managed_settings_json(client, db_session, test_user):
         in (hooks["PreToolUse"][0]["hooks"][0]["command"])
     )
     assert all("allowedMcpServers" not in note for note in body["notes"])
+
+
+def _subject(account_id, connection, *, sub: str, email: str, minutes_ago: int):
+    seen = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    return GatewaySubject(
+        account_id=account_id,
+        api_key_id=uuid.UUID(connection["api_key_id"]),
+        external_subject=sub,
+        email=email,
+        first_seen_at=seen,
+        last_seen_at=seen,
+    )
+
+
+def test_list_reports_no_seats_before_any_seat_routes(client, db_session, test_user):
+    _connect(client, db_session, test_user)
+
+    row = client.get(API).json()[0]
+
+    assert row["seat_count"] == 0
+    assert row["last_seat_at"] is None
+
+
+def test_seats_are_counted_and_listed_newest_first(client, db_session, test_user):
+    connection = _connect(client, db_session, test_user)
+    for sub, email, minutes in (
+        ("claude:a", "jane.doe@example.com", 30),
+        ("claude:b", test_user.email.lower(), 2),
+    ):
+        row = _subject(
+            test_user.account_id, connection, sub=sub, email=email, minutes_ago=minutes
+        )
+        if email == test_user.email.lower():
+            row.linked_user_id = test_user.id
+        db_session.add(row)
+    # A subject of another key in the same account is not this org's seat.
+    other = crud_api_key.create_runtime_key(
+        db_session,
+        name="other",
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        scopes=[],
+    )[0]
+    stranger = _subject(
+        test_user.account_id,
+        {"api_key_id": str(other.id)},
+        sub="sso:x",
+        email="other@example.com",
+        minutes_ago=1,
+    )
+    db_session.add(stranger)
+    db_session.commit()
+
+    row = client.get(API).json()[0]
+    assert row["seat_count"] == 2
+    assert row["last_seat_at"] is not None
+
+    seats = client.get(f"{API}/{connection['id']}/seats")
+    assert seats.status_code == 200, seats.text
+    body = seats.json()
+    assert [s["email"] for s in body] == [
+        test_user.email.lower(),
+        "jane.doe@example.com",
+    ]
+    assert body[0]["linked_user_id"] == str(test_user.id)
+    assert body[1]["linked_user_id"] is None
+    assert body[0]["last_seen_at"].endswith(("Z", "+00:00"))
+
+
+def test_seats_of_unknown_connection_is_404(client, db_session, test_user):
+    _connect(client, db_session, test_user)
+    assert client.get(f"{API}/{uuid.uuid4()}/seats").status_code == 404

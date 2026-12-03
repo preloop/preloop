@@ -21,7 +21,10 @@ import {
   replaceManagedAgentModelBindings,
   updateManagedAgent,
   removeAccountAgent,
+  getUserProfile,
+  hasPermission,
 } from '../api';
+import { Router } from '../router';
 import type { ManagedAgentModelBindingSyncItem } from '../api';
 import type { AIModel, ManagedAgentSummary } from '../types';
 import type { GuideIntent } from '../utils/guide-steps';
@@ -76,6 +79,8 @@ export class PreloopDeployWizard extends LitElement {
 
   @property({ type: Boolean, attribute: 'hide-cancel' })
   hideCancel = false;
+
+  @state() private canConnectClaudeOrg = false;
 
   @property({ type: String, attribute: 'initial-path' })
   initialPath: OnboardingPath = 'choose';
@@ -184,6 +189,18 @@ export class PreloopDeployWizard extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    // Only account admins can connect a Claude organization; the option is
+    // not offered to anyone the settings page would refuse.
+    void getUserProfile()
+      .then((user) => {
+        this.canConnectClaudeOrg = hasPermission(
+          user.permissions,
+          'manage_account'
+        );
+      })
+      .catch(() => {
+        this.canConnectClaudeOrg = false;
+      });
     this.onboardingPath = this.savedOnboardingStep();
     if (this.initialPath === 'deploy') {
       this.deploySubStep = 'type';
@@ -1015,6 +1032,27 @@ agent.invoke(
               this.requestUpdate();
             }
           )}
+          ${
+            this.canConnectClaudeOrg
+              ? html`<div class="wizard-card-wide" data-option="claude-org">
+                  ${this.renderOptionCard(
+                    'building',
+                    'Claude Team or Enterprise, no install',
+                    'Paste one block into claude.ai managed settings and every seat uses Preloop. Nothing to install on developer machines.',
+                    () => {
+                      this.dispatchEvent(
+                        new CustomEvent('deploy-cancel', {
+                          bubbles: true,
+                          composed: true,
+                        })
+                      );
+                      const path = '/console/settings/claude-organization';
+                      if (!Router.go(path)) window.location.assign(path);
+                    }
+                  )}
+                </div>`
+              : nothing
+          }
         </div>
 
         ${this.renderActions(!hideGovernBack)}

@@ -69,6 +69,26 @@ class ClaudeOrgConnectionRead(BaseModel):
     failure_count: int = 0
     last_error: str | None = None
     last_error_at: datetime | None = None
+    seat_count: int = 0
+    last_seat_at: datetime | None = None
+
+
+class ClaudeOrgSeat(BaseModel):
+    """A Claude seat that has called the gateway through a connection.
+
+    Attributes:
+        email: The seat's email as Claude reports it.
+        linked_user_id: The Preloop member with the same email, if any.
+        first_seen_at: First routed request.
+        last_seen_at: Latest routed request.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    email: str | None
+    linked_user_id: uuid.UUID | None
+    first_seen_at: datetime
+    last_seen_at: datetime
 
 
 class ClaudeOrgManagedSettings(BaseModel):

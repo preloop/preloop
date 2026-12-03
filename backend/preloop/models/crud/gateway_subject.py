@@ -61,6 +61,45 @@ class CRUDGatewaySubject(CRUDBase[GatewaySubject]):
             )
         ).scalar_one_or_none()
 
+    def list_for_key(
+        self, db: Session, *, account_id: Any, api_key_id: Any, limit: int = 200
+    ) -> list[GatewaySubject]:
+        """List the subjects one key has seen, most recently seen first."""
+        return list(
+            db.execute(
+                select(GatewaySubject)
+                .where(
+                    GatewaySubject.account_id == account_id,
+                    GatewaySubject.api_key_id == api_key_id,
+                )
+                .order_by(GatewaySubject.last_seen_at.desc())
+                .limit(limit)
+            ).scalars()
+        )
+
+    def summaries_for_keys(
+        self, db: Session, *, account_id: Any, api_key_ids: list[Any]
+    ) -> dict[str, tuple[int, datetime]]:
+        """Return ``{api_key_id: (subject count, latest last_seen_at)}``.
+
+        Keys that have seen no subject are absent from the result.
+        """
+        if not api_key_ids:
+            return {}
+        rows = db.execute(
+            select(
+                GatewaySubject.api_key_id,
+                func.count(),
+                func.max(GatewaySubject.last_seen_at),
+            )
+            .where(
+                GatewaySubject.account_id == account_id,
+                GatewaySubject.api_key_id.in_(api_key_ids),
+            )
+            .group_by(GatewaySubject.api_key_id)
+        )
+        return {str(key): (count, latest) for key, count, latest in rows}
+
     def list_for_account(
         self, db: Session, *, account_id: Any, limit: int = 500
     ) -> list[GatewaySubject]:

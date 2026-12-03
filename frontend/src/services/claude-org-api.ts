@@ -13,6 +13,17 @@ export interface ClaudeOrgConnection {
   failure_count: number;
   last_error: string | null;
   last_error_at: string | null;
+  /** Seats that have routed through the gateway; absent on older servers. */
+  seat_count?: number;
+  last_seat_at?: string | null;
+}
+
+/** A Claude seat the gateway has seen through a connection. */
+export interface ClaudeOrgSeat {
+  email: string | null;
+  linked_user_id: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
 }
 
 export interface ClaudeOrgManagedSettings {
@@ -88,7 +99,22 @@ export const claudeOrgApi = {
     request(`/${id(connectionId)}`, 'DELETE'),
   managedSettings: (connectionId: string): Promise<ClaudeOrgManagedSettings> =>
     request(`/${id(connectionId)}/managed-settings`),
+  seats: (connectionId: string): Promise<ClaudeOrgSeat[]> =>
+    request(`/${id(connectionId)}/seats`),
 };
+
+const UUID_PATTERN =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/**
+ * The Claude organization UUID in whatever the admin pasted: the bare UUID,
+ * a claude.ai admin URL, or a Claude Code `/status` line. Lowercased, or
+ * null when the text holds no UUID.
+ */
+export function parseClaudeOrgId(value: string): string | null {
+  const match = value.match(UUID_PATTERN);
+  return match ? match[0].toLowerCase() : null;
+}
 
 /** Splits "example.com, Example.org" into ["example.com", "example.org"]. */
 export function parseDomains(value: string): string[] {

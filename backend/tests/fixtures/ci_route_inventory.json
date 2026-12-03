@@ -55,6 +55,7 @@
   "GET /api/v1/account/approval-readiness": "deny",
   "GET /api/v1/account/claude-org-connections": "deny",
   "GET /api/v1/account/claude-org-connections/{connection_id}/managed-settings": "deny",
+  "GET /api/v1/account/claude-org-connections/{connection_id}/seats": "deny",
   "GET /api/v1/account/details": "deny",
   "GET /api/v1/account/extension-content/settings": "deny",
   "GET /api/v1/account/extension-inventory/settings": "deny",

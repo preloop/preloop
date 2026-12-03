@@ -27,12 +27,14 @@ from preloop.models.crud import (
     crud_api_key,
     crud_audit_log,
     crud_claude_org_connection,
+    crud_gateway_subject,
     crud_user,
 )
 from preloop.models.db.session import get_db_session
 from preloop.schemas.claude_org_connection import (
     ClaudeOrgConnectionCreate,
     ClaudeOrgConnectionRead,
+    ClaudeOrgSeat,
     ClaudeOrgConnectionUpdate,
     ClaudeOrgManagedSettings,
 )
@@ -104,16 +106,37 @@ def _summary(connection: models.ClaudeOrgConnection) -> dict[str, Any]:
     }
 
 
+def _utc(value: datetime) -> datetime:
+    """Treat a naive database timestamp as UTC."""
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
 def _read_connection(
     connection: models.ClaudeOrgConnection,
     failure: tuple[int, str | None, datetime] | None,
+    seats: tuple[int, datetime] | None = None,
 ) -> ClaudeOrgConnectionRead:
-    """Include the latest retained routing failure in the admin response."""
+    """Add the latest routing failure and the seats seen to the admin response.
+
+    The seat count is how an admin learns that the pasted settings took
+    effect: a seat is recorded on its first request through the gateway.
+    """
     result = ClaudeOrgConnectionRead.model_validate(connection)
     if failure is not None:
         result.failure_count, result.last_error, timestamp = failure
-        result.last_error_at = timestamp.replace(tzinfo=timezone.utc)
+        result.last_error_at = _utc(timestamp)
+    if seats is not None:
+        result.seat_count, latest = seats
+        result.last_seat_at = _utc(latest)
     return result
+
+
+def _seat_summaries(
+    db: Session, account_id: Any, connections: list[models.ClaudeOrgConnection]
+) -> dict[str, tuple[int, datetime]]:
+    return crud_gateway_subject.summaries_for_keys(
+        db, account_id=account_id, api_key_ids=[row.api_key_id for row in connections]
+    )
 
 
 @router.get("", response_model=List[ClaudeOrgConnectionRead])
@@ -130,8 +153,14 @@ def list_claude_org_connections(
         account_id=current_user.account_id,
         api_key_ids=[row.api_key_id for row in connections],
     )
+    seats = _seat_summaries(db, current_user.account_id, connections)
     return [
-        _read_connection(row, failures.get(str(row.api_key_id))) for row in connections
+        _read_connection(
+            row,
+            failures.get(str(row.api_key_id)),
+            seats.get(str(row.api_key_id)),
+        )
+        for row in connections
     ]
 
 
@@ -205,7 +234,12 @@ def update_claude_org_connection(
     failures = crud_audit_log.claude_seat_failure_summaries(
         db, account_id=current_user.account_id, api_key_ids=[connection.api_key_id]
     )
-    return _read_connection(connection, failures.get(str(connection.api_key_id)))
+    seats = _seat_summaries(db, current_user.account_id, [connection])
+    return _read_connection(
+        connection,
+        failures.get(str(connection.api_key_id)),
+        seats.get(str(connection.api_key_id)),
+    )
 
 
 @router.delete("/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -230,6 +264,31 @@ def delete_claude_org_connection(
         db.add(api_key)
     _audit(db, current_user, AUDIT_DELETED, connection_id, summary)
     db.commit()
+
+
+@router.get("/{connection_id}/seats", response_model=List[ClaudeOrgSeat])
+def list_claude_org_seats(
+    connection_id: UUID,
+    current_user: models.User = Depends(require_account_admin),
+    db: Session = Depends(get_db_session),
+) -> List[ClaudeOrgSeat]:
+    """Seats that have called the gateway through this connection, newest first.
+
+    Capped at 200 rows; ``seat_count`` on the connection is the full count.
+    """
+    connection = _get_owned(db, current_user.account_id, connection_id)
+    subjects = crud_gateway_subject.list_for_key(
+        db, account_id=current_user.account_id, api_key_id=connection.api_key_id
+    )
+    return [
+        ClaudeOrgSeat(
+            email=row.email,
+            linked_user_id=row.linked_user_id,
+            first_seen_at=_utc(row.first_seen_at),
+            last_seen_at=_utc(row.last_seen_at),
+        )
+        for row in subjects
+    ]
 
 
 @router.get(
