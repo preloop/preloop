@@ -179,7 +179,7 @@ func buildDiscoveryReport(salt, machineID, home string, agents []AgentConfig) di
 		report.Candidates = append(report.Candidates, discoveryReportCandidate{
 			AgentKind:      kind,
 			ConfigPathHash: configPathHash(salt, home, agent.ConfigPath),
-			MCPServerCount: len(agent.MCPServers),
+			MCPServerCount: discoveredMCPServerCount(agent),
 			Enrolled:       agent.IsOnboarded,
 		})
 	}

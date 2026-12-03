@@ -106,12 +106,13 @@ func withClaudeScopedMCPServers(home string, agent AgentConfig) AgentConfig {
 		var local struct {
 			MCPServers json.RawMessage `json:"mcpServers"`
 		}
-		if json.Unmarshal(registry.Projects[root], &local) == nil {
-			if servers, ok := parse(local.MCPServers); ok {
-				add("local", shown, servers)
-			} else {
-				routes.Completeness = "partial"
-			}
+		if json.Unmarshal(registry.Projects[root], &local) != nil {
+			routes.Completeness = "partial"
+		} else if servers, ok := parse(local.MCPServers); ok {
+			// Local scope is per project: key and label it by the root.
+			add("local", root+" in "+shown, servers)
+		} else {
+			routes.Completeness = "partial"
 		}
 		projectFile := filepath.Join(root, ".mcp.json")
 		projectData, err := os.ReadFile(projectFile)
@@ -136,7 +137,7 @@ func withClaudeScopedMCPServers(home string, agent AgentConfig) AgentConfig {
 // those in its configuration file and, for Claude Code, those it reads from
 // ~/.claude.json and project .mcp.json files, with their scope and file.
 func writeDiscoveredMCPServers(w io.Writer, agent AgentConfig) {
-	total := len(agent.MCPServers) + len(agent.scopedMCPServers)
+	total := discoveredMCPServerCount(agent)
 	if total == 0 {
 		fmt.Fprintln(w, "     No MCP servers configured") //nolint:errcheck
 		return
@@ -161,4 +162,10 @@ func writeDiscoveredMCPServers(w io.Writer, agent AgentConfig) {
 		}
 		fmt.Fprintf(w, "       - %s\n", label) //nolint:errcheck
 	}
+}
+
+// discoveredMCPServerCount is the number of MCP servers discovery lists for
+// an agent, including those Claude Code reads outside its settings file.
+func discoveredMCPServerCount(agent AgentConfig) int {
+	return len(agent.MCPServers) + len(agent.scopedMCPServers)
 }

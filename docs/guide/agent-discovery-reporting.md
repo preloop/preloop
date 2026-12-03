@@ -841,7 +841,9 @@ not where it points, and the scan reports `extension_symlink`.
 A skill directory or command file that is itself a link, as when a skill is
 linked from a kit such as `~/kit` into `~/.claude/skills`, may point anywhere in
 the home (for a user skill) or the project (for a project skill), except into a
-hidden top-level directory other than the agent's own, such as `~/.ssh`. It is
+hidden top-level directory such as `~/.ssh`. Inside the agent's own directory
+only its `skills`, `commands` and `agents` directories qualify, never the
+directory itself, which holds its credentials. It is
 read there, read-only, hashed like a copied skill, and `preloop agents
 extensions` names its origin (`Note: skill review-guide is linked from
 ~/kit/review-guide`). Links inside it are followed only within its own tree. An

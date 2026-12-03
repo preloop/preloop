@@ -125,3 +125,28 @@ func TestProjectSkillLinkedFromTheProjectIsInventoried(t *testing.T) {
 		t.Fatalf("codes %v", codes)
 	}
 }
+
+// protects=an entry link may not take in the agent's own directory wholesale,
+// which holds its credentials; fails_when=a skill linked to ~/.claude is hashed
+// or read.
+func TestSkillLinkedToTheAgentDirectoryIsNotRead(t *testing.T) {
+	for _, target := range []string{".claude", filepath.Join(".claude", "plugins")} {
+		t.Run(target, func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("symlinks need privileges on Windows")
+			}
+			home := t.TempDir()
+			writeInventoryFixture(t, home, ".claude/.credentials.json", `{"secret":"home-secret-marker"}`)
+			writeInventoryFixture(t, home, ".claude/plugins/SKILL.md", linkedSkillBody)
+			writeInventoryFixture(t, home, ".claude/skills/plain/SKILL.md", "---\nname: plain\n---\n")
+			if err := os.Symlink(filepath.Join(home, target), filepath.Join(home, ".claude", "skills", "review-plan")); err != nil {
+				t.Fatal(err)
+			}
+			exts, _ := collectDisplayExtensions(home, "claude-code", "salt", true)
+			skill := findExtension(t, exts, "skill", "review-plan")
+			if skill.HashStatus != contentHashUnreadable || skill.ContentHash != "" {
+				t.Fatalf("a link to the agent's own directory was read: %+v", skill)
+			}
+		})
+	}
+}

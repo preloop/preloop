@@ -14,8 +14,8 @@ package cmd
 //
 // An entry that is itself a link (a skill directory or command file linked in
 // from a kit such as ~/kit) may point anywhere in the scanned root, the home or
-// the project, except into a hidden top-level directory other than the
-// agent's own. It is read there, read-only, and listed with its origin. An
+// the project, except into a hidden top-level directory; inside the agent's
+// own directory only its skills, commands and agents directories. It is read there, read-only, and listed with its origin. An
 // entry link that leads anywhere else is listed without content (hash status
 // unreadable); only that extension is incomplete.
 
@@ -197,12 +197,23 @@ func (r *extensionRoot) resolveEntryLink(path, base string) (string, string) {
 	if reason != "" {
 		return "", reason
 	}
-	first := splitRootPath(resolved)[0]
+	parts := splitRootPath(resolved)
+	first := parts[0]
 	if resolved == "" || first == "." || (strings.HasPrefix(first, ".") && first != splitRootPath(base)[0]) {
+		return "", linkOutsideRoot
+	}
+	// Inside the agent's own directory only its extension directories may be
+	// linked: the rest holds credentials (.credentials.json, auth.json) and
+	// settings.
+	if strings.HasPrefix(first, ".") && (len(parts) < 3 || !extensionLinkSubtrees[parts[1]]) {
 		return "", linkOutsideRoot
 	}
 	return resolved, ""
 }
+
+// extensionLinkSubtrees are the directories of an agent's own hidden
+// directory an entry link may lead into.
+var extensionLinkSubtrees = map[string]bool{"skills": true, "commands": true, "agents": true}
 
 // linkOrigin is where a followed entry link leads, for the local listing:
 // home-relative inside the home, otherwise absolute.
