@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-rc.10] - 2026-12-03
+
 ### Added
 
+- External agent runtimes can ask Preloop for a tool decision: allow and deny
+  return at once, and a call that needs approval waits for a single-use grant
+  that is spent when the approved call runs. Microsoft Copilot Studio agents
+  are the first runtime using it, each recorded as its own agent.
 - Extension inventory reports Claude Code custom subagents
   (`.claude/agents/*.md`, personal and project) and the commands and
   subagents a plugin provides (`plugin:name`), each with its purpose, scope
