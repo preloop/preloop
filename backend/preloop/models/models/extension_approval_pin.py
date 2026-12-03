@@ -12,8 +12,10 @@ from .base import Base
 class ExtensionApprovalPin(Base):
     """One reviewed content hash under an account approval.
 
-    An approval with no pins is a name approval; with pins, only the pinned
-    hashes are approved and any other observed hash reads as changed.
+    Only the pinned hashes of an approval with ``content_scope="exact"`` are
+    approved; any other observed hash reads as changed, also when nothing is
+    pinned yet. ``content_scope="any"`` approvals hold no pins. A NULL scope
+    with no pins is a name approval from before Approve pinned content.
     """
 
     __tablename__ = "extension_approval_pin"

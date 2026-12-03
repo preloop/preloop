@@ -36,7 +36,8 @@ class Decision(Protocol):
     """Only these approval fields are read.
 
     An approved row may also carry ``pinned_hashes``, the reviewed content
-    hashes, read with ``getattr`` so plain approval rows still qualify.
+    hashes, and ``content_scope``, both read with ``getattr`` so plain
+    approval rows still qualify.
     """
 
     agent_kind: str
@@ -133,7 +134,12 @@ def denial_reason(
             # The device resolved the other definition of this name.
             continue
         if same and row.approval_state == "approved":
-            reason = _drift_reason(target, label, getattr(row, "pinned_hashes", ()))
+            reason = _drift_reason(
+                target,
+                label,
+                getattr(row, "pinned_hashes", ()),
+                getattr(row, "content_scope", None),
+            )
             if reason:
                 return reason
             continue
@@ -158,10 +164,19 @@ def denial_reason(
     return None
 
 
-def _drift_reason(target: Target, label: str, pins: Iterable[str]) -> str | None:
-    """Deny an approved definition whose device hash is not a pinned one."""
+def _drift_reason(
+    target: Target, label: str, pins: Iterable[str], scope: str | None = None
+) -> str | None:
+    """Deny an approved definition whose device hash is not a pinned one.
+
+    ``scope="any"`` approves any content. An ``exact`` approval guards content
+    even with nothing pinned yet; a NULL scope with no pins is a name approval
+    from before Approve pinned content and keeps approving any content.
+    """
+    if scope == "any":
+        return None
     reviewed = set(pins)
-    if not reviewed:
+    if not reviewed and (scope != "exact" or not target.content_hash):
         return None
     if not target.content_hash:
         if target.content_status not in ("too_large", "unreadable"):

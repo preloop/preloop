@@ -1054,6 +1054,7 @@ def _with_pins(
             extension_kind=row.extension_kind,
             extension_id=row.extension_id,
             approval_state=row.approval_state,
+            content_scope=row.content_scope,
             pinned_hashes=frozenset(
                 pin["content_hash"] for pin in pins.get(row.id, [])
             ),

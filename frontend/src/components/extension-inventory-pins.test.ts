@@ -91,6 +91,7 @@ async function mount(options: {
         calls.updates.push([row, state, hash]);
       }}
       .pinLoader=${async () => options.pins ?? [pin]}
+      .approveAsker=${async () => ({ scope: 'exact' as const, note: null, keepExistingPins: true })}
       .pinAdder=${async (_row: ExtensionKey, hash: string) => {
         calls.added.push(hash);
         return pin;
@@ -129,7 +130,7 @@ describe('extension inventory content pins', () => {
     });
     const root = element.shadowRoot!;
     expect(root.querySelector('.content-changed')?.textContent).to.equal(
-      'Content changed'
+      'Changed since approval'
     );
     expect(root.querySelector('.content-unverified')).to.exist;
     // No hash, nothing exact to approve: only the changed row offers it.
@@ -212,6 +213,40 @@ describe('extension inventory content pins', () => {
       () => viewer.shadowRoot!.querySelectorAll('.hashes li').length === 3
     );
     expect(viewer.shadowRoot!.querySelector('.pin, .unpin')).to.be.null;
+  });
+
+  // protects=an any-version approval holds no pins; fails_when=its hash list
+  // offers Pin, which the server refuses; no_claim=fixture aggregate.
+  it('offers no per-hash pin on an any-version approval', async () => {
+    const [element] = await mount({
+      page: page([
+        { ...aggregate, approval_mode: 'any_version', pin_count: 0 },
+      ]),
+      manage: true,
+    });
+    const root = element.shadowRoot!;
+    root.querySelector<HTMLElement>('.toggle-hashes')!.click();
+    await waitUntil(() => root.querySelectorAll('.hashes li').length === 3);
+    expect(root.querySelector('.pin')).to.be.null;
+  });
+
+  // protects=the last-unpin warning matches the server for both kinds of
+  // approval; fails_when=it omits that an approval from before pinning
+  // approves any content again once its last pin goes; no_claim=the dialog's
+  // rendering.
+  it('names both outcomes when the last pin is removed', async () => {
+    const [element] = await mount({ page: page([aggregate]), manage: true });
+    let message = '';
+    element.confirmUnpin = (text: string) => {
+      message = text;
+      return false;
+    };
+    const root = element.shadowRoot!;
+    root.querySelector<HTMLElement>('.toggle-hashes')!.click();
+    await waitUntil(() => !!root.querySelector('.unpin'));
+    root.querySelector<HTMLElement>('.unpin')!.click();
+    expect(message).to.contain('Changed since approval');
+    expect(message).to.contain('before pinning existed approves any content');
   });
 
   // protects=unpin is confirmed; fails_when=cancel still deletes or confirm

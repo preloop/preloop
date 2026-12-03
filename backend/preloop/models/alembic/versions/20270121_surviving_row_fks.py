@@ -13,7 +13,7 @@ account delete defers them to commit (see ``preloop.models.models.account``),
 when every column is null; any other statement checks them as before.
 
 Revision ID: 20270121_surviving_row_fks
-Revises: 20270120_account_delete_fks
+Revises: 20270120_approval_scope
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "20270121_surviving_row_fks"
-down_revision = "20270120_account_delete_fks"
+down_revision = "20270120_approval_scope"
 branch_labels = None
 depends_on = None
 

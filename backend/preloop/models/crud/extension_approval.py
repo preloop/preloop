@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, exists, func, literal, select, tuple_
+from sqlalchemy import case, delete, exists, func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -134,10 +134,16 @@ class CRUDExtensionApproval:
             )
             db.add(row)
         previous_state = row.approval_state
-        for key, value in payload.model_dump(exclude={"pin"}).items():
+        for key, value in payload.model_dump(
+            exclude={"pin", "content_scope", "keep_existing_pins"}
+        ).items():
             setattr(row, key, value)
         row.decided_by_user_id = decided_by_user_id
         row.decided_at = datetime.now(UTC)
+        if row.approval_state != "approved":
+            row.content_scope = None
+        else:
+            row.content_scope = "any" if payload.content_scope == "any" else "exact"
         db.flush()
         crud_extension_decision_event.record(
             db,
@@ -150,15 +156,114 @@ class CRUDExtensionApproval:
             previous_state=previous_state,
             new_state=row.approval_state,
             note=row.note,
+            content_scope=row.content_scope,
         )
-        if payload.pin is not None and not self._has_pin(
-            db, approval_id=row.id, content_hash=payload.pin.content_hash
-        ):
-            # "Approve this exact content": an existing identical pin is kept.
-            self.add_pin(
-                db, approval=row, pin=payload.pin, pinned_by_user_id=decided_by_user_id
+        if row.content_scope == "any":
+            self._replace_pins(db, row, set(), decided_by_user_id, keep=False)
+        elif row.content_scope == "exact":
+            if payload.pin is not None:
+                wanted = {payload.pin.content_hash}
+            else:
+                wanted = set(self.current_hashes(db, approval=row))
+            self._replace_pins(
+                db,
+                row,
+                wanted,
+                decided_by_user_id,
+                keep=payload.keep_existing_pins,
+                pin=payload.pin,
             )
+        db.flush()
         return row
+
+    def current_hashes(
+        self, db: Session, *, approval: models.ExtensionApproval
+    ) -> builtins.list[str]:
+        """Content hashes present devices report for an approval's name.
+
+        At most ``MAX_PINS_PER_APPROVAL``, most widely installed first, then
+        sorted for a stable listing.
+        """
+        key = (approval.agent_kind, approval.extension_kind, approval.extension_id)
+        return self.current_hashes_for(
+            db, account_id=approval.account_id, keys=[key]
+        ).get(key, [])
+
+    def current_hashes_for(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        keys: Iterable[tuple[str, str, str]],
+    ) -> dict[tuple[str, str, str], builtins.list[str]]:
+        """Current hashes per ``(agent, kind, id)`` in one query, capped per key.
+
+        An Approve pins these. The cap keeps a widely forked extension inside
+        the pin limit; the hashes left out read as changed until reviewed.
+        """
+        wanted = builtins.list(dict.fromkeys(keys))
+        if not wanted:
+            return {}
+        model = models.DiscoveredExtension
+        columns = (model.agent_kind, model.extension_kind, model.extension_id)
+        rows = db.execute(
+            select(*columns, model.content_hash, func.count())
+            .where(
+                model.account_id == account_id,
+                tuple_(*columns).in_(wanted),
+                model.present.is_(True),
+                model.content_hash.is_not(None),
+            )
+            .group_by(*columns, model.content_hash)
+            .order_by(*columns, func.count().desc(), model.content_hash)
+        )
+        result: dict[tuple[str, str, str], builtins.list[str]] = defaultdict(
+            builtins.list
+        )
+        for agent, kind, ident, content_hash, _ in rows:
+            bucket = result[(agent, kind, ident)]
+            if len(bucket) < MAX_PINS_PER_APPROVAL:
+                bucket.append(content_hash)
+        return {key: sorted(hashes) for key, hashes in result.items()}
+
+    def _replace_pins(
+        self,
+        db: Session,
+        approval: models.ExtensionApproval,
+        wanted: set[str],
+        user_id: UUID,
+        *,
+        keep: bool,
+        pin: ExtensionPinCreate | None = None,
+    ) -> None:
+        """Make the reviewed hashes ``wanted``, keeping older ones when asked.
+
+        An exact approve with nothing to pin (no device has reported content)
+        keeps the pins it has: there is no newer content to replace them with.
+        """
+        pins = self.pins_for(db, approval_ids=[approval.id]).get(approval.id, [])
+        if not keep and (wanted or approval.content_scope == "any"):
+            for existing in pins:
+                if existing["content_hash"] not in wanted:
+                    self.delete_pin(
+                        db,
+                        approval=approval,
+                        pin_id=existing["id"],
+                        removed_by_user_id=user_id,
+                    )
+        held = {existing["content_hash"] for existing in pins}
+        if keep and len(held | wanted) > MAX_PINS_PER_APPROVAL:
+            raise PinConflictError(
+                f"Keeping older versions would exceed {MAX_PINS_PER_APPROVAL} "
+                "pins; approve without keeping them, or unpin some first"
+            )
+        for content_hash in sorted(wanted - held):
+            self.add_pin(
+                db,
+                approval=approval,
+                pin=pin or ExtensionPinCreate(content_hash=content_hash),
+                pinned_by_user_id=user_id,
+            )
 
     def states_for(
         self,
@@ -232,8 +337,89 @@ class CRUDExtensionApproval:
                     (item.agent_kind, item.extension_kind, item.extension_id)
                 ),
                 new_state=payload.approval_state,
+                content_scope="exact" if payload.approval_state == "approved" else None,
             )
+        self._pin_bulk(
+            db,
+            account_id=account_id,
+            keys=[(i.agent_kind, i.extension_kind, i.extension_id) for i in identities],
+            approved=payload.approval_state == "approved",
+            user_id=decided_by_user_id,
+        )
         return len(identities)
+
+    def _pin_bulk(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        keys: builtins.list[tuple[str, str, str]],
+        approved: bool,
+        user_id: UUID,
+    ) -> None:
+        """Pin each item's current content, as a single Approve, in few queries.
+
+        Reads the rows, current hashes and pins once for the whole batch, then
+        deletes and inserts pins and their history rows in bulk. An item with
+        nothing reported keeps its pins, like a single Approve.
+        """
+        model, pin = models.ExtensionApproval, models.ExtensionApprovalPin
+        columns = (model.agent_kind, model.extension_kind, model.extension_id)
+        match = (model.account_id == account_id) & tuple_(*columns).in_(keys)
+        db.execute(
+            update(model)
+            .where(match)
+            .values(content_scope="exact" if approved else None)
+            .execution_options(synchronize_session=False)
+        )
+        if not approved:
+            return
+        rows = builtins.list(db.scalars(select(model).where(match)))
+        current = self.current_hashes_for(db, account_id=account_id, keys=keys)
+        pins = self.pins_for(db, approval_ids=[row.id for row in rows])
+        now = datetime.now(UTC)
+        removed: builtins.list[UUID] = []
+        added: builtins.list[Any] = []
+        events: builtins.list[Any] = []
+        for row in rows:
+            wanted = set(
+                current.get((row.agent_kind, row.extension_kind, row.extension_id), [])
+            )
+            if not wanted:
+                continue
+            held = {p["content_hash"]: p["id"] for p in pins.get(row.id, [])}
+            changes = [(h, "pin_removed") for h in sorted(set(held) - wanted)]
+            changes += [(h, "pin_added") for h in sorted(wanted - set(held))]
+            removed += [held[h] for h, action in changes if action == "pin_removed"]
+            added += [
+                pin(
+                    approval_id=row.id,
+                    content_hash=h,
+                    pinned_by_user_id=user_id,
+                    pinned_at=now,
+                )
+                for h, action in changes
+                if action == "pin_added"
+            ]
+            events += [
+                models.ExtensionDecisionEvent(
+                    account_id=account_id,
+                    agent_kind=row.agent_kind,
+                    extension_kind=row.extension_kind,
+                    extension_id=row.extension_id,
+                    action=action,
+                    previous_state="approved",
+                    new_state="approved",
+                    content_hash=h,
+                    decided_by_user_id=user_id,
+                    created_at=now,
+                )
+                for h, action in changes
+            ]
+        if removed:
+            db.execute(delete(pin).where(pin.id.in_(removed)))
+        db.add_all(added + events)
+        db.flush()
 
     def _has_pin(self, db: Session, *, approval_id: UUID, content_hash: str) -> bool:
         """Report whether a hash is already pinned under an approval."""
@@ -271,6 +457,10 @@ class CRUDExtensionApproval:
         )
         if approval.approval_state != "approved":
             raise PinStateError("Only an approved extension can be pinned")
+        if approval.content_scope == "any":
+            raise PinStateError(
+                "This approval covers any version; approve this content to pin it"
+            )
         if self._has_pin(db, approval_id=approval.id, content_hash=pin.content_hash):
             raise PinConflictError("Content hash is already pinned")
         model = models.ExtensionApprovalPin
@@ -381,6 +571,10 @@ class CRUDExtensionApproval:
                 decided_by_user_id=row.decided_by_user_id,
                 decided_at=row.decided_at,
                 pins=pins.get(row.id, []),
+                content_scope=row.content_scope,
+                approval_mode=approval_mode(
+                    row.approval_state, row.content_scope, len(pins.get(row.id, []))
+                ),
             )
             for row in rows
         ]
@@ -417,11 +611,48 @@ def effective_state(row: Any, approval: Any | None, pins: Iterable[Any] | None) 
     if approval.approval_state != "approved":
         return str(approval.approval_state)
     hashes = {pin if isinstance(pin, str) else pin.content_hash for pin in pins or ()}
+    scope = getattr(approval, "content_scope", None)
+    if scope == "any":
+        return "approved"
     if not hashes:
+        # An exact approval with nothing pinned approved no content yet: any
+        # content a device reports since is new and needs review.
+        if scope == "exact" and row.content_hash is not None:
+            return "content_changed"
         return "approved"
     if row.content_hash is None:
         return "content_unverified"
     return "approved" if row.content_hash in hashes else "content_changed"
+
+
+def approval_mode(state: str | None, scope: str | None, pin_count: int) -> str | None:
+    """Name how an approved decision treats content; None when not approved.
+
+    Args:
+        state: The stored approval state.
+        scope: The stored ``content_scope``.
+        pin_count: How many hashes the approval is pinned to.
+
+    Returns:
+        ``pinned``, ``any_version``, ``legacy_any_version`` or None.
+    """
+    if state != "approved":
+        return None
+    if scope == "any":
+        return "any_version"
+    if scope == "exact" or pin_count:
+        return "pinned"
+    return "legacy_any_version"
+
+
+def legacy_any_version_sql() -> Any:
+    """SQL test for an approval from before Approve pinned content."""
+    approval, pin = models.ExtensionApproval, models.ExtensionApprovalPin
+    return (
+        (approval.approval_state == "approved")
+        & approval.content_scope.is_(None)
+        & ~exists().where(pin.approval_id == approval.id)
+    )
 
 
 def effective_state_sql() -> Any:
@@ -435,7 +666,16 @@ def effective_state_sql() -> Any:
     return case(
         (approval.id.is_(None), literal("unknown")),
         (approval.approval_state != "approved", approval.approval_state),
-        (~has_pins, literal("approved")),
+        (approval.content_scope == "any", literal("approved")),
+        (
+            ~has_pins
+            & (
+                approval.content_scope.is_distinct_from("exact")
+                | extension.content_hash.is_(None)
+            ),
+            literal("approved"),
+        ),
+        (~has_pins, literal("content_changed")),
         (extension.content_hash.is_(None), literal("content_unverified")),
         (pinned, literal("approved")),
         else_=literal("content_changed"),

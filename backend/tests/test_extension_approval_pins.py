@@ -64,6 +64,20 @@ def approve(db: Session, user: models.User, **pin: Any) -> models.ExtensionAppro
     )
 
 
+def legacy_approval(db: Session, user: models.User) -> models.ExtensionApproval:
+    """A name approval written as rows were before Approve pinned content."""
+    row = models.ExtensionApproval(
+        account_id=user.account_id,
+        agent_kind="claude_code",
+        extension_kind="plugin",
+        extension_id="reviewer@community",
+        approval_state="approved",
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
 TRUTH_TABLE = [
     # (approval_state or None, pins, row hash, expected)
     (None, [], H1, "unknown"),
@@ -102,7 +116,7 @@ def test_effective_state_sql_matches_python(
     """
     store(db_session, test_user.account_id, device_report("a" * 64, row_hash))
     if state is not None:
-        row = approve(db_session, test_user)
+        row = legacy_approval(db_session, test_user)
         row.approval_state = state
         for content_hash in pins:
             db_session.add(
@@ -179,7 +193,9 @@ def test_migration_pins_existing_approvals_to_observed_content(
     SQL runs inside the test transaction, not through a full alembic run.
     """
     store(db_session, test_user.account_id, device_report("a" * 64, H1))
-    row = approve(db_session, test_user)
+    row = legacy_approval(db_session, test_user)
+    row.decided_by_user_id = test_user.id
+    db_session.flush()
     migration = importlib.import_module(
         "preloop.models.alembic.versions.20261226_ext_approval_pin"
     )
@@ -298,10 +314,15 @@ def test_http_pinned_states_and_repin(client: TestClient) -> None:
     assert {p["content_hash"] for p in listed["pins"]} == {H1, H2}
     assert all(p["pinned_by"] for p in listed["pins"])
 
-    # Deleting every pin returns to a name approval.
+    # Deleting every pin does not widen an exact approval to any version:
+    # hashed content now reads changed until someone approves it again.
     for pin in listed["pins"]:
         assert client.delete(f"{PINS}/{pin['id']}").status_code == 204
-    assert set(states().values()) == {"approved"}
+    assert states() == {
+        "a": "content_changed",
+        "b": "content_changed",
+        "c": "approved",
+    }
 
 
 def test_http_pin_errors(client: TestClient) -> None:
@@ -367,8 +388,10 @@ def test_http_aggregate_state_follows_filters_and_truncation(
     for fingerprint, content_hash in reports:
         response = client.post(REPORTS, json=device_report(fingerprint, content_hash))
         assert response.status_code == 202, response.text
-    assert client.put(APPROVAL, json={"approval_state": "approved"}).status_code == 200
-    for content_hash in pinned:
+    # Pin the 20 common hashes only: a plain Approve would pin H3 as well.
+    first = {"approval_state": "approved", "pin": {"content_hash": pinned[0]}}
+    assert client.put(APPROVAL, json=first).status_code == 200
+    for content_hash in pinned[1:]:
         assert client.post(PINS, json={"content_hash": content_hash}).status_code == 201
 
     def aggregate(**params: str) -> dict[str, Any]:

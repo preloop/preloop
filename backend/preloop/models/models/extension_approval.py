@@ -30,6 +30,10 @@ class ExtensionApproval(Base):
         ),
         CheckConstraint("approval_state IN ('approved','unapproved','unknown')"),
         CheckConstraint(
+            "content_scope IS NULL OR content_scope IN ('exact','any')",
+            name="extension_approval_content_scope_check",
+        ),
+        CheckConstraint(
             "extension_kind IN ('plugin','skill','hook','command','mcp_server','subagent')",
             name="extension_approval_extension_kind_check",
         ),
@@ -49,6 +53,11 @@ class ExtensionApproval(Base):
     approval_state: Mapped[str] = mapped_column(String(16))
     version_constraint: Mapped[str | None] = mapped_column(String(64))
     note: Mapped[str | None] = mapped_column(String(512))
+    #: What an approval covers. ``exact``: only the pinned content hashes;
+    #: ``any``: any content under this name, chosen explicitly with a reason;
+    #: NULL: a name approval recorded before Approve pinned content, read as
+    #: any version and flagged so it can be pinned.
+    content_scope: Mapped[str | None] = mapped_column(String(8))
     decided_by_user_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("user.id", ondelete="SET NULL")
     )

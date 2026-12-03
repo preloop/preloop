@@ -16,13 +16,20 @@ import '../../../components/view-header.ts';
 import '../../../components/compliance-policy-settings';
 import type { CompliancePolicySettings } from '../../../components/compliance-policy-settings';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
+import {
+  approveDialog,
+  type ApproveDialogOptions,
+  type ApproveDialogResult,
+} from '../../../components/extension-approve-dialog';
 import { updateDiscoveryCandidate } from '../../../api';
 import {
   extensionAccess,
+  getCurrentHashes,
   getExtensionDevices,
   getExtensions,
   setBulkExtensionApproval,
   setExtensionApproval,
+  type ApproveOptions,
   type ExtensionAggregate,
   type ExtensionFilters,
   type ExtensionKey,
@@ -131,7 +138,10 @@ export interface ComplianceDeps {
   team: () => Promise<boolean>;
   extensions: (
     state: string,
-    filters: Pick<ExtensionFilters, 'q' | 'agent_kind' | 'extension_kind'>,
+    filters: Pick<
+      ExtensionFilters,
+      'q' | 'agent_kind' | 'extension_kind' | 'approval_mode'
+    >,
     cursor?: string
   ) => Promise<ExtensionSlice>;
   extensionDevices: (
@@ -146,8 +156,14 @@ export interface ComplianceDeps {
   fleetSummary: () => Promise<FleetCoverage | null>;
   setExtensions: (
     rows: ExtensionKey[],
-    state: 'approved' | 'unapproved'
+    state: 'approved' | 'unapproved',
+    options?: ApproveOptions
   ) => Promise<void>;
+  /** Hashes a single Approve would pin now. */
+  currentHashes: (row: ExtensionKey) => Promise<string[]>;
+  askApprove: (
+    options: ApproveDialogOptions
+  ) => Promise<ApproveDialogResult | null>;
   setAgent: (kind: string, update: AgentPolicyUpdate) => Promise<unknown>;
   ignoreCandidate: (id: string) => Promise<unknown>;
   confirm: (title: string, message: string, label: string) => Promise<boolean>;
@@ -227,14 +243,18 @@ export const defaultDeps: ComplianceDeps = {
       devicesTotal: register.devicesTotal,
     };
   },
-  setExtensions: async (rows, state) => {
+  setExtensions: async (rows, state, options) => {
     if (rows.length === 1)
       await setExtensionApproval(
         rows[0],
-        state === 'approved' ? 'approved' : 'unapproved'
+        state === 'approved' ? 'approved' : 'unapproved',
+        undefined,
+        options
       );
     else await setBulkExtensionApproval(rows, state);
   },
+  currentHashes: getCurrentHashes,
+  askApprove: approveDialog,
   setAgent: setAgentApproval,
   ignoreCandidate: (id) => updateDiscoveryCandidate(id, 'ignored'),
   confirm: (title, message, confirmLabel) =>
@@ -707,10 +727,13 @@ export class ComplianceView extends LitElement {
 
   private serverFilters(): Pick<
     ExtensionFilters,
-    'q' | 'agent_kind' | 'extension_kind'
+    'q' | 'agent_kind' | 'extension_kind' | 'approval_mode'
   > {
     const kind = this.filters.kind;
     return {
+      ...(this.filters.legacy
+        ? { approval_mode: 'legacy_any_version' as const }
+        : {}),
       ...(this.filters.q?.trim() ? { q: this.filters.q.trim() } : {}),
       ...(this.filters.agent ? { agent_kind: this.filters.agent } : {}),
       ...(kind && kind !== 'agent'
@@ -725,6 +748,7 @@ export class ComplianceView extends LitElement {
       slice.items.map(extensionItem)
     );
     const agents =
+      this.filters.legacy ||
       this.filters.type === 'extension' ||
       (this.filters.kind && this.filters.kind !== 'agent')
         ? []
@@ -849,6 +873,34 @@ export class ComplianceView extends LitElement {
 
   /* ---------------------------- decisions ---------------------------- */
 
+  /** Pin the content an approval from before pinning runs today. */
+  private async pinCurrent(item: ComplianceItem): Promise<void> {
+    const row = item.extension as ExtensionKey | undefined;
+    if (!row || !this.canManage || this.busy) return;
+    const choice = await this.deps.askApprove({
+      name: item.name,
+      hashes: await this.deps.currentHashes(row),
+      pinOnly: true,
+      title: `Pin current content of ${item.name}`,
+    });
+    if (!choice) return;
+    this.busy = 'bulk';
+    try {
+      await this.deps.setExtensions([row], 'approved', {
+        contentScope: 'exact',
+      });
+      showToast(`Pinned the current content of ${item.name}.`, 'success');
+      await this.load();
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : 'The content was not pinned.',
+        'danger'
+      );
+    } finally {
+      this.busy = '';
+    }
+  }
+
   private async decide(items: ComplianceItem[], action: Decision) {
     if (!this.canManage || this.busy || items.length === 0) return;
     const word = action === 'approve' ? 'Approve' : 'Mark not allowed';
@@ -858,11 +910,29 @@ export class ComplianceView extends LitElement {
         : `${items.length} items`;
     const scope =
       'for every device and person on this account. Agent types keep their version rules when approved.';
-    if (
+    const single =
+      action === 'approve' && items.length === 1 ? items[0].extension : null;
+    let options: ApproveOptions | undefined;
+    if (single) {
+      // One extension: say which content is pinned, or approve any version.
+      const choice = await this.deps.askApprove({
+        name: items[0].name,
+        hashes: await this.deps.currentHashes(single as ExtensionKey),
+        hasPins:
+          single.approval_state === 'approved' &&
+          single.approval_mode === 'pinned',
+      });
+      if (!choice) return;
+      options = {
+        contentScope: choice.scope,
+        keepExistingPins: choice.keepExistingPins,
+        ...(choice.scope === 'any' ? { note: choice.note } : {}),
+      };
+    } else if (
       !(await this.deps.confirm(
         `${word} ${what}?`,
         action === 'approve'
-          ? `Approves ${what} ${scope}`
+          ? `Approves ${what} ${scope} Each extension is pinned to the content its devices report now; a changed version will need review.`
           : `Marks ${what} not allowed ${scope}`,
         word
       ))
@@ -885,7 +955,8 @@ export class ComplianceView extends LitElement {
       if (extensions.length)
         await this.deps.setExtensions(
           extensions,
-          action === 'approve' ? 'approved' : 'unapproved'
+          action === 'approve' ? 'approved' : 'unapproved',
+          options
         );
       for (const item of items)
         if (item.agent)
@@ -1227,6 +1298,24 @@ export class ComplianceView extends LitElement {
         ].map((k) => [k, `${extensionKindLabel(k)}s`]) as [string, string][]),
       ])}
       ${select('agent', 'All agents', agents)}
+      ${
+        this.counts?.legacy_any_version || this.filters.legacy
+          ? html`<sl-checkbox
+              size="small"
+              data-testid="legacy-filter"
+              .checked=${!!this.filters.legacy}
+              @sl-change=${(e: Event) => {
+                this.filters = {
+                  ...this.filters,
+                  legacy: (e.target as HTMLInputElement).checked || undefined,
+                };
+                void this.loadList();
+              }}
+              >Approved before pinning
+              (${this.counts?.legacy_any_version ?? 0})</sl-checkbox
+            >`
+          : nothing
+      }
       <sl-select
         size="small"
         aria-label="Sort"
@@ -1827,6 +1916,17 @@ export class ComplianceView extends LitElement {
             }
             >${itemReasonLabel(item.reason)}</sl-badge
           >
+          ${
+            item.reason === 'legacy_any_version' && this.canManage
+              ? html`<sl-button
+                  size="small"
+                  class="pin-current"
+                  ?disabled=${!!this.busy}
+                  @click=${() => this.pinCurrent(item)}
+                  >Pin current content</sl-button
+                >`
+              : nothing
+          }
           ${
             item.agent && (item.agent as AgentTypeUse).decision
               ? html`<span class="sub"

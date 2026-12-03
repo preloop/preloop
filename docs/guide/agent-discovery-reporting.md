@@ -871,25 +871,39 @@ stored for both hashes.
 
 ### Pinned approvals
 
-An approval with no pins is a name approval: any content of that extension is
-approved. Pinning makes it a pinned approval: only the pinned hashes are approved.
+Approve pins the exact content by default. An approval's `content_scope` says
+what it covers, and reads report it as `approval_mode`:
+
+| `content_scope` | `approval_mode` | Meaning |
+|---|---|---|
+| `exact` | `pinned` | Only the pinned hashes are approved. Every Approve writes this. |
+| `any` | `any_version` | Any content under the name, chosen explicitly with a reason, for trusted sources. |
+| null, no pins | `legacy_any_version` | A name approval recorded before Approve pinned content. It still approves any content, and the console offers **Pin current content**. |
+
 Each device row reports an `effective_state`:
 
-| Approval | Pins | Device hash | `effective_state` |
-|---|---|---|---|
-| none | | | `unknown` |
-| `unapproved` | | | `unapproved` |
-| `approved` | none | any | `approved` |
-| `approved` | some | pinned | `approved` |
-| `approved` | some | not pinned | `content_changed` |
-| `approved` | some | null | `content_unverified` |
+| Approval | Scope | Pins | Device hash | `effective_state` |
+|---|---|---|---|---|
+| none | | | | `unknown` |
+| `unapproved` | | | | `unapproved` |
+| `approved` | `any`, or null with no pins | none | any | `approved` |
+| `approved` | `exact` | none | null | `approved` |
+| `approved` | `exact` | none | any hash | `content_changed` |
+| `approved` | | some | pinned | `approved` |
+| `approved` | | some | not pinned | `content_changed` |
+| `approved` | | some | null | `content_unverified` |
 
-The lifecycle: approve this exact content (a `PUT` with `pin`), or approve by name
-and pin hashes later. When a device reports new content it reads
-`content_changed` until someone with `manage_agents` pins the new hash. Deleting
-the last pin returns the approval to a name approval. Changing the approval to
-`unapproved` keeps its pins; approving again restores them. An approval holds at
-most 50 pins.
+The lifecycle: Approve pins every hash present devices report at that moment (at most 50,
+most widely installed first; `POST .../bulk` does the same per item, so it
+stays within the limit; only `keep_existing_pins` past 50 answers 409)
+(`GET .../{extension_id}/current-hashes` lists them first). When a device reports
+new content it reads `content_changed`, the runtime hook denies it, and it stays
+that way until someone with `manage_agents` approves it again. Approving again
+replaces the pins with the hashes reported now, or adds them with
+`keep_existing_pins: true`. An exact approval with nothing to pin yet keeps its
+existing pins, and the first content a device reports reads `content_changed`.
+Deleting the last pin does not widen an exact approval to any version. Changing
+the approval to `unapproved` keeps its pins. An approval holds at most 50 pins.
 
 The upgrade that adds pins pins every existing `approved` decision to the hashes
 its devices reported at that moment (at most 50, most widely installed first), so
@@ -913,7 +927,9 @@ reports do not reconcile extensions. Discovery retention removes inventory with
 its source observation after 90 days; account approval decisions survive.
 
 `GET /api/v1/agents/discovery-extensions` lists present inventory, with filters
-`fingerprint`, `agent_kind`, `state`, and `source_kind`. `state` filters on the
+`fingerprint`, `agent_kind`, `state`, `source_kind`, and
+`approval_mode=legacy_any_version` (name approvals from before pinning; the
+state counts report how many as `legacy_any_version`). `state` filters on the
 per-device `effective_state`. Device rows carry `effective_state`,
 `content_hash` and `content_hash_status`. `group=extension` returns
 account aggregates with distinct device counts, versions, source kinds,
@@ -942,26 +958,36 @@ without scanning the account's approval list.
 one entry per approval row (`agent_kind`, `extension_kind`, `extension_id`,
 `approval_state`, `version_constraint`, `content_hashes`). Notes, user ids, and
 device data are omitted. `content_hashes` lists that row's pinned hashes, oldest
-first. An approval with no pins exports an empty list, which the check treats as
-a name approval. The console Extensions tab offers the same document as
-**Download policy file**.
+first. With `?content_scope=true` each entry also carries `content_scope`
+(`exact`, `any`, or null for a name approval from before pinning). It is opt-in
+because CLIs released before it reject unknown fields. The console Extensions tab
+offers the same document, with the scope, as **Download policy file**.
 `preloop agents extensions check --policy-file` evaluates it offline;
-`--online` fetches this route and does not upload inventory.
+`--online` fetches this route with the scope and does not upload inventory. The
+check denies a hash outside an exact approval's pins (`content_changed`, also
+when the approval has no pins yet) and reports approvals for any version with
+reason `any_version`, or `any_version_unpinned` for name approvals from before
+pinning.
 
 `PUT /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}`
 requires `manage_agents` and accepts `approval_state` (`approved`, `unapproved`,
 `unknown`), optional `note`, and optional `version_constraint`. A constraint is an
-exact version or a prefix ending in `.*`; null means any version. An optional
-`pin: {content_hash, version, note}` with `approval_state: approved` creates the
-approval and its pin in one transaction. The list shows
+exact version or a prefix ending in `.*`; null means any version. Approving pins
+the current content in the same transaction: with an optional
+`pin: {content_hash, version, note}` only that hash, otherwise every hash present
+devices report. `keep_existing_pins: true` keeps older pins instead of replacing
+them. `content_scope: "any"` approves any version instead; it needs a reason in
+`note`, cannot carry a `pin`, and clears the pins. `POST .../bulk` approves the
+same way, pinning each item's current content. The list shows
 the stored name decision, not a claim that a particular version complies.
 Approvals apply account-wide, not per device. Inventory and approvals do not
 block an extension from loading or running.
 
 `POST .../{extension_id}/pins` with `{"content_hash": "sha256:...", "version":
 null, "note": null}` pins a hash and `DELETE .../{extension_id}/pins/{pin_id}`
-removes one; both require `manage_agents`. A malformed hash or an approval that
-is not `approved` returns 422, a missing approval or a pin of another approval
+removes one; both require `manage_agents`. A malformed hash, an approval that
+is not `approved`, or an approval for any version (approve the content instead)
+returns 422, a missing approval or a pin of another approval
 404, and a duplicate or a 51st pin 409. Approval reads include `pins: [{id,
 content_hash, version, note, pinned_by_user_id, pinned_by, pinned_at}]`.
 

@@ -125,6 +125,7 @@ async function mount(options: {
         calls.updates.push([state, hash]);
       }}
       .pinLoader=${async () => (options.approval === 'approved' ? [pin] : [])}
+      .approveAsker=${async () => ({ scope: 'exact' as const, note: null, keepExistingPins: true })}
       .pinAdder=${async (_row: ExtensionKey, hash: string) => {
         calls.pinned.push(hash);
         return pin;
@@ -320,6 +321,7 @@ describe('extension inventory content', () => {
           calls.updates.push([state, hash]);
         }}
         .pinLoader=${async () => [pin]}
+        .approveAsker=${async () => ({ scope: 'exact' as const, note: null, keepExistingPins: true })}
         .pinAdder=${async (_row: ExtensionKey, hash: string) => {
           calls.pinned.push(hash);
           return pin;

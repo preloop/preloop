@@ -65,6 +65,7 @@ async function mount(
     loader?: (filters: ExtensionFilters) => Promise<ExtensionPage>;
     accessLoader?: ExtensionInventory['accessLoader'];
     updater?: ExtensionInventory['updater'];
+    approveAsker?: ExtensionInventory['approveAsker'];
     statusLoader?: ExtensionInventory['statusLoader'];
   } = {}
 ): Promise<ExtensionInventory> {
@@ -74,6 +75,8 @@ async function mount(
       .loader=${options.loader ?? (async () => options.page ?? (options.device ? devicePage() : aggregatePage()))}
       .accessLoader=${options.accessLoader ?? (async () => ({ view: true, manage: options.manage ?? false }))}
       .updater=${options.updater ?? (async () => {})}
+      .approveAsker=${options.approveAsker ?? (async () => ({ scope: 'exact' as const, note: null, keepExistingPins: false }))}
+      .hashLoader=${async () => []}
       .statusLoader=${options.statusLoader ?? (async () => Promise.reject(new Error('no status')))}
     ></extension-inventory>`
   );
@@ -153,7 +156,11 @@ describe('extension inventory', () => {
       expect(options.message).to.contain(
         confirmed ? '1 extension' : '2 extensions'
       );
-      expect(options.detail).to.contain('do not set content pins');
+      expect(options.detail).to.contain(
+        options.title === 'Approve selected'
+          ? 'pinned to the content its devices report now'
+          : 'Existing pins and version constraints are kept'
+      );
       return confirmed;
     };
     all.click();
