@@ -63,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   into managed settings, the CLI at a fixed path and a writable `~/.preloop`
   volume. Tool governance needs no change to a read-only `settings.json`
   and keeps the subscription as the model credential.
+
+### Fixed
+
+- Claude Code subscription routing on macOS keeps working when Claude Code
+  renews its login from a session that cannot write the Keychain, such as an
+  SSH session. The renewed login saved to the credentials file is now synced.
+
 ## [1.1.0-rc.9] - 2026-12-03
 
 ### Changed

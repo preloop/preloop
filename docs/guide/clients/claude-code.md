@@ -158,7 +158,9 @@ preloop agents sync-credentials "Claude Code"
 
 Update Preloop CLI to let hooks renew an enrollment whose gateway copy only has
 an access token. The hook can supply the refresh token from a matching local
-login. A file-based enrollment can use its file while Keychain is locked.
+login. A file-based enrollment can use its file while Keychain is locked. A Keychain
+enrollment also syncs a renewal that Claude Code saved to the credentials file
+because it could not write the Keychain.
 For an older enrollment without a recorded source, run the sync command to
 select the credentials file explicitly, or unlock Keychain.
 
