@@ -188,6 +188,37 @@ services:
       - ./state/stale-login/claude/settings.json:/home/agent/.claude/settings.json:ro
       - stale-login-preloop:/home/agent/.preloop
 
+  # The Claude Team Compose example (examples/claude-team-compose): the
+  # image owner baked the Preloop hook bundle into managed settings,
+  # settings.json is read-only, the Team login stays the model credential
+  # (pointed at the mock here instead of Anthropic), tool governance only.
+  agent-team:
+    build:
+      context: ../..
+      dockerfile: examples/claude-team-compose/Dockerfile
+    image: preloop-sandbox-rig-team:local
+    # The image's healthcheck (preloop agents status --check) fails until the
+    # role is onboarded, which would stop `up --wait`; run.sh runs the same
+    # command at each step instead.
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 5s
+    depends_on:
+      preloop:
+        condition: service_healthy
+      mock-anthropic:
+        condition: service_healthy
+    networks: [rig]
+    extra_hosts:
+      - "api.anthropic.com:127.0.0.1"
+    environment:
+      <<: *agent-env
+      ANTHROPIC_BASE_URL: http://mock-anthropic:8080
+    volumes:
+      - ./state/team/claude/settings.json:/home/agent/.claude/settings.json:ro
+      - team-home:/home/agent
+      - team-preloop:/home/agent/.preloop
+
 networks:
   rig:
     ipam:
@@ -204,3 +235,5 @@ volumes:
   wrong-owner-preloop:
   no-login-preloop:
   stale-login-preloop:
+  team-home:
+  team-preloop:

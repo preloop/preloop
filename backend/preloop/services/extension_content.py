@@ -305,6 +305,8 @@ def verify_item(item: Mapping[str, Any]) -> VerifiedItem:
         record = _record(entry, entry.get("text"), entry.get("sha256"), result)
         record.update(path=entry["path"], sha256=entry.get("sha256"))
         record["size"] = entry.get("size")
+        if entry.get("link"):
+            record["link"] = entry["link"]
         redacted_texts += int(record["redactions_total"] > 0 and "text" in record)
         record.pop("redactions_total")
         result.document["files"].append(record)

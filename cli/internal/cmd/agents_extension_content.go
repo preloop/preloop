@@ -87,6 +87,9 @@ type contentFile struct {
 	Status     string         `json:"status"`
 	Text       *string        `json:"text,omitempty"`
 	Redactions map[string]int `json:"redactions,omitempty"`
+	// Link is "followed" for a file read through a symlink inside the scanned
+	// root, or why a symlink was not followed. Absent for a plain file.
+	Link string `json:"link,omitempty"`
 }
 
 type contentHook struct {
@@ -111,6 +114,18 @@ type contentItem struct {
 	bytes      int
 	redactions int
 	withheld   int
+}
+
+// dropLinks removes the link markers, reporting whether there were any.
+func (item *contentItem) dropLinks() bool {
+	dropped := false
+	for i := range item.Files {
+		if item.Files[i].Link != "" {
+			item.Files[i].Link = ""
+			dropped = true
+		}
+	}
+	return dropped
 }
 
 func (item *contentItem) hasText() bool {
@@ -309,16 +324,38 @@ func (r *extensionRoot) captureBundledSkill(pluginID, pluginBase, id, base, hash
 		return
 	}
 	_, markerErr := r.root.Lstat(filepath.Join(pluginBase, contentMarkerFile))
-	r.captureTreeWith(markerErr == nil || capture.excluded("plugin", pluginID), "skill", id, base, hash)
+	r.captureTreeWith(markerErr == nil || capture.excluded("plugin", pluginID), "skill", id, base, pluginBase, hash)
 }
 
 // captureTree gathers a skill or plugin directory: every hashed entry is
 // listed, and text is attached to the entries an approver reads.
-func (r *extensionRoot) captureTree(kind, id, base, hash string) {
-	r.captureTreeWith(false, kind, id, base, hash)
+func (r *extensionRoot) captureTree(kind, id, base, bound, hash string) {
+	r.captureTreeWith(false, kind, id, base, bound, hash)
 }
 
-func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash string) {
+// linkedExcluded reports whether a file read through a link lies in another
+// extension of the same directory that is excluded from content collection,
+// by its marker file or by a pattern. Its bytes stay in the hash; its text
+// is not uploaded.
+func (r *extensionRoot) linkedExcluded(kind, bound, target string) bool {
+	if r.scan.capture == nil {
+		return false
+	}
+	relative, err := filepath.Rel(bound, target)
+	if err != nil || !filepath.IsLocal(relative) {
+		return true
+	}
+	owner := strings.Split(relative, string(filepath.Separator))[0]
+	if _, err := r.root.Lstat(filepath.Join(bound, owner, contentMarkerFile)); err == nil {
+		return true
+	}
+	if kind == "command" {
+		owner = strings.TrimSuffix(owner, filepath.Ext(owner))
+	}
+	return r.scan.capture.excluded(kind, owner)
+}
+
+func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, bound, hash string) {
 	capture := r.scan.capture
 	if capture == nil {
 		return
@@ -328,7 +365,7 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash stri
 	if !ok {
 		return
 	}
-	again, status, records := treeHashRecords(r.root, base, true)
+	again, status, records := treeHashRecords(r.root, base, bound, true)
 	if status != contentHashOK || again != hash {
 		// The directory changed since it was hashed; the next report retries.
 		return
@@ -353,7 +390,11 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash stri
 	stored := 0
 	for _, index := range order {
 		record := records[index]
-		entry := contentFile{Path: record.Path}
+		entry := contentFile{Path: record.Path, Link: record.Link}
+		source := filepath.Join(base, filepath.FromSlash(record.Path))
+		if record.Target != "" {
+			source = record.Target
+		}
 		switch {
 		case record.Symlink:
 			entry.Status = contentSymlink
@@ -363,12 +404,14 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash stri
 			switch {
 			case kind == "plugin" && !pluginTextSelected(record.Path):
 				entry.Status = contentNotSelected
+			case record.Link == linkFollowed && kind != "plugin" && r.linkedExcluded(kind, bound, record.Target):
+				entry.Status = contentNotSelected
 			case record.Size > contentFileLimit:
 				entry.Status = contentTooLarge
 			case stored >= contentExtensionFiles:
 				entry.Status = contentOverBudget
 			default:
-				data := readHashed(r.root, filepath.Join(base, filepath.FromSlash(record.Path)), record)
+				data := readHashed(r.root, source, record)
 				if data == nil {
 					entry.Status = contentUnreadable
 					break
@@ -392,10 +435,12 @@ func (r *extensionRoot) captureTreeWith(excluded bool, kind, id, base, hash stri
 	}
 }
 
-// captureCommand gathers one command file.
-// captureFile gathers a single-file definition: a command or a subagent definition.
-// An excluded file (its plugin opted out) is claimed but never read.
-func (r *extensionRoot) captureFile(excluded bool, kind, id, name, hash string) {
+// captureFile gathers a single-file definition: a command or a subagent.
+// shown is the file name reported to the reviewer. It differs from name when
+// the file was read through a followed link (link is then linkFollowed).
+// An excluded file (its plugin opted out, or a followed link's target did)
+// is claimed but never read.
+func (r *extensionRoot) captureFile(excluded bool, kind, id, shown, name, link, hash string) {
 	capture := r.scan.capture
 	if capture == nil {
 		return
@@ -409,8 +454,8 @@ func (r *extensionRoot) captureFile(excluded bool, kind, id, name, hash string) 
 		return
 	}
 	size := info.Size()
-	record := extensionTreeRecord{Path: filepath.Base(name), Digest: strings.TrimPrefix(hash, "sha256:"), Size: size}
-	entry := contentFile{Path: record.Path, SHA256: record.Digest, Size: &size}
+	record := extensionTreeRecord{Path: shown, Digest: strings.TrimPrefix(hash, "sha256:"), Size: size}
+	entry := contentFile{Path: record.Path, SHA256: record.Digest, Size: &size, Link: link}
 	item := &contentItem{Kind: kind, ContentHash: hash}
 	if size > contentFileLimit {
 		entry.Status = contentTooLarge
@@ -562,7 +607,8 @@ func extensionContentNotice(w io.Writer, count, retentionDays int) {
   Before upload, on this device: credentials are replaced with [REDACTED:type]
   and home directory paths are removed. Redaction lowers the chance that a
   secret is stored; it is not a guarantee. A file with a private key, a binary,
-  a symlink or a file over 256 KiB is never uploaded.
+  a symlink leaving the scanned directory or a file over 256 KiB is never
+  uploaded.
   Stored encrypted for your account only, readable by people who can approve
   extensions, deleted %d days after the last report.
   Turn it off: --no-extension-content, %s=1, or
@@ -726,7 +772,13 @@ func sendExtensionContent(client inventoryReportClient, w io.Writer, report disc
 				single := request
 				single.Items = []*contentItem{item}
 				var one contentUploadResponse
-				if postErr := client.Post(contentUploadPath, single, &one); postErr != nil {
+				postErr := client.Post(contentUploadPath, single, &one)
+				if errors.As(postErr, &invalid) && invalid.StatusCode == 422 && item.dropLinks() {
+					// A server from before link markers refuses the field; the
+					// files and their hash are unchanged without it.
+					postErr = client.Post(contentUploadPath, single, &one)
+				}
+				if postErr != nil {
 					var apiErr *api.APIError
 					if errors.As(postErr, &apiErr) && apiErr.StatusCode == 422 {
 						rejected++
@@ -739,8 +791,16 @@ func sendExtensionContent(client inventoryReportClient, w io.Writer, report disc
 				response.Rejected = append(response.Rejected, one.Rejected...)
 			}
 		} else if errors.As(err, &invalid) && invalid.StatusCode == 422 {
-			rejected++
-			err = nil
+			if sendable[start].dropLinks() {
+				var retry contentUploadResponse
+				if err = client.Post(contentUploadPath, request, &retry); err == nil {
+					response = retry
+				}
+			}
+			if errors.As(err, &invalid) && invalid.StatusCode == 422 {
+				rejected++
+				err = nil
+			}
 		}
 		if err != nil {
 			var apiErr *api.APIError

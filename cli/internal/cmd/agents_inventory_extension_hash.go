@@ -36,8 +36,10 @@ var (
 )
 
 type extensionTreeWalk struct {
-	root    *os.Root
-	base    string
+	root *os.Root
+	base string
+	// bound is the directory a followed link must stay inside.
+	bound   string
 	entries [][]byte
 	total   int64
 	scanned int
@@ -48,12 +50,17 @@ type extensionTreeWalk struct {
 }
 
 // extensionTreeRecord is one hashed entry: a regular file with its digest and
-// size, or a symlink, which is never followed and has neither.
+// size, or a symlink that was not followed and has neither. A file reached
+// through a followed link keeps its logical Path, hashes exactly like a file
+// stored there, and records where it was read in Target. Link is
+// linkFollowed for such a file and the refusal reason for a symlink.
 type extensionTreeRecord struct {
 	Path    string
 	Digest  string
 	Size    int64
 	Symlink bool
+	Target  string
+	Link    string
 }
 
 // fileDigest streams one regular file and rejects a size that changed between
@@ -76,11 +83,9 @@ func fileDigest(root *os.Root, name string, info os.FileInfo) (string, error) {
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-func (w *extensionTreeWalk) walk(rel string, depth int) error {
-	dir := w.base
-	if rel != "" {
-		dir = filepath.Join(w.base, filepath.FromSlash(rel))
-	}
+// walk hashes the directory dir (root-relative, symlink-free) under the
+// logical slash-separated path rel. linked is set below a followed link.
+func (w *extensionTreeWalk) walk(rel, dir string, depth int, linked bool) error {
 	before, err := w.root.Lstat(dir)
 	if err != nil || !before.IsDir() {
 		return errExtensionUnreadable
@@ -111,26 +116,33 @@ func (w *extensionTreeWalk) walk(rel string, depth int) error {
 	}
 	for _, entry := range entries {
 		name := path.Join(rel, entry.Name())
-		full := filepath.Join(w.base, filepath.FromSlash(name))
+		full := filepath.Join(dir, entry.Name())
 		info, err := w.root.Lstat(full)
 		if err != nil {
 			return errExtensionUnreadable
 		}
+		entryLinked := linked
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, targetInfo, reason := extensionRealPath(w.root, full, w.bound)
+			if reason != "" {
+				// Not followed: the link's path is the whole contribution.
+				if len(w.entries) == extensionHashFileLimit {
+					return errExtensionTooLarge
+				}
+				w.entries = append(w.entries, []byte(name+"\x00symlink\n"))
+				if w.keep {
+					w.records = append(w.records, extensionTreeRecord{Path: name, Symlink: true, Link: reason})
+				}
+				continue
+			}
+			full, info, entryLinked = target, targetInfo, true
+		}
 		switch {
-		case info.Mode()&os.ModeSymlink != 0:
-			// Never followed: the link's path is the whole contribution.
-			if len(w.entries) == extensionHashFileLimit {
-				return errExtensionTooLarge
-			}
-			w.entries = append(w.entries, []byte(name+"\x00symlink\n"))
-			if w.keep {
-				w.records = append(w.records, extensionTreeRecord{Path: name, Symlink: true})
-			}
 		case info.IsDir():
 			if depth+1 > extensionHashDepthLimit {
 				return errExtensionTooLarge
 			}
-			if err := w.walk(name, depth+1); err != nil {
+			if err := w.walk(name, full, depth+1, entryLinked); err != nil {
 				return err
 			}
 		case info.Mode().IsRegular():
@@ -147,7 +159,11 @@ func (w *extensionTreeWalk) walk(rel string, depth int) error {
 			}
 			w.entries = append(w.entries, []byte(name+"\x00"+digest+"\n"))
 			if w.keep {
-				w.records = append(w.records, extensionTreeRecord{Path: name, Digest: digest, Size: info.Size()})
+				record := extensionTreeRecord{Path: name, Digest: digest, Size: info.Size()}
+				if entryLinked {
+					record.Target, record.Link = full, linkFollowed
+				}
+				w.records = append(w.records, record)
 			}
 		default:
 			// Sockets, devices and FIFOs are not content an agent loads.
@@ -160,20 +176,22 @@ func (w *extensionTreeWalk) walk(rel string, depth int) error {
 // treeHash returns the canonical tree digest of base inside root, or an empty
 // hash with status "too_large" or "unreadable". Entries are sorted by their
 // slash-separated relative path as raw bytes, so listing order never matters.
-func treeHash(root *os.Root, base string) (string, string) {
-	hash, status, _ := treeHashRecords(root, base, false)
+// Links are followed only into bound: the extension directory base was found
+// in, or base itself for a plugin.
+func treeHash(root *os.Root, base, bound string) (string, string) {
+	hash, status, _ := treeHashRecords(root, base, bound, false)
 	return hash, status
 }
 
 // treeHashRecords is treeHash that can also return the hashed entries, sorted
 // by path, so the content collector lists exactly the files behind the hash.
-func treeHashRecords(root *os.Root, base string, keep bool) (string, string, []extensionTreeRecord) {
+func treeHashRecords(root *os.Root, base, bound string, keep bool) (string, string, []extensionTreeRecord) {
 	info, err := root.Lstat(base)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return "", contentHashUnreadable, nil
 	}
-	w := &extensionTreeWalk{root: root, base: base, keep: keep}
-	if err := w.walk("", 0); err != nil {
+	w := &extensionTreeWalk{root: root, base: base, bound: bound, keep: keep}
+	if err := w.walk("", base, 0, false); err != nil {
 		if errors.Is(err, errExtensionTooLarge) {
 			return "", contentHashTooLarge, nil
 		}

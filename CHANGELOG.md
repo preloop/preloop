@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Code 2.1.116 or newer), and an approved skill, command or subagent whose
   files no longer match a pinned hash. The refusal names the definition and
   asks for a review; approved neighbours keep running.
+- `preloop agents status --check`: hooks, MCP connection, the managed
+  extension overlay and model routing for each onboarded agent, exiting 1
+  when one is not in force, for use as a container healthcheck.
+- `examples/claude-team-compose` and its guide: a Claude Team image for
+  Docker Compose with the Preloop hook bundle and extension overlay baked
+  into managed settings, the CLI at a fixed path and a writable `~/.preloop`
+  volume. Tool governance needs no change to a read-only `settings.json`
+  and keeps the subscription as the model credential.
 
 ### Changed
 
@@ -44,6 +52,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   successful discovery, what started it, the next scheduled attempt and what it
   covered. Device findings show how long they have been open and how complete
   the latest report was.
+- Linked skills are reviewable. Discovery follows a symlink when its target
+  stays inside the extension directory it was found in (the skills or
+  commands directory, or a plugin's own tree) and on the device the link is
+  on, so a skill kit that keeps one checkout in `~/.claude/skills` and links
+  each skill beside it reports its description and allowed tools, and its
+  content hash covers the linked files. A link elsewhere in the home, across
+  a device, dangling or looping is still not followed and is named in the
+  content viewer with the reason. The content hash of a
+  skill or plugin that contains followed links changes once after upgrading
+  the CLI; an existing pin on such a skill reports drift until it is
+  approved again. Hashes of trees without links are unchanged.
+- The content viewer states what a pin covers before "Approve this exact
+  content": how many files make up the hash, how many can be read, which
+  were read through a link, and which links were not followed. Approving
+  partly readable, withheld or missing content requires ticking an
+  acknowledgement. The device row action is now "Review and approve" and the
+  hash list's "Pin this content" is "Review and pin"; both open the content
+  first.
+- The manual step for a read-only agent configuration is one prepared file
+  to copy and one command to finish (14 rows instead of up to 180 with
+  native hooks). The block to merge, and the other ways to apply it, are in
+  `--explain` and `INSTRUCTIONS.txt`; the agent key is no longer printed
+  when the prepared files are saved. A file whose content would not change
+  is no longer handed over.
+- Claude Code onboarding leaves user settings alone when managed settings
+  already register the Preloop approval hook, instead of adding a second
+  hook that gated every tool call twice.
 - Device findings name who and what they are about: the finding evidence and
   its audit row carry an `attribution` block with the device name, the
   enrolled agents of that kind (id, name and `role` tag) and the associated

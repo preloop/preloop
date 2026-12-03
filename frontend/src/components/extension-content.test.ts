@@ -423,7 +423,115 @@ describe('extension-content-viewer', () => {
     expect(text(el)).to.contain('No content is stored for this hash');
     expect(text(el)).to.contain('Collect extension content for review');
     expect(text(el)).to.contain('preloop agents extensions show');
-    expect(el.shadowRoot!.querySelector('.approve-content')).to.equal(null);
+    // Approving a hash nobody can read stays possible, as a stated choice.
+    const approve =
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.approve-content')!;
+    expect(approve.textContent).to.contain('unread');
+    expect(approve.disabled).to.equal(true);
+    const box = el.shadowRoot!.querySelector<HTMLInputElement>(
+      '.acknowledge-partial'
+    )!;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(approve.disabled).to.equal(false);
+  });
+
+  // protects=coverage is stated before approval and a partial pin needs an
+  // explicit acknowledgement; fails_when=a relinked skill with an unfollowed
+  // link can be approved in one click, or followed links are not shown as
+  // part of the hash; no_claim=fixture content stands in for the API.
+  it('states what a pin covers and gates partial coverage behind an acknowledgement', async () => {
+    const { el } = await mount({
+      [H2]: content(H2, {
+        files: [
+          file('SKILL.md', SKILL_MD, { link: 'followed' }),
+          file('bin/run', null, { status: 'binary', link: 'followed' }),
+          file('outside.md', null, {
+            status: 'symlink',
+            sha256: null,
+            size: null,
+            link: 'outside_root',
+          }),
+        ],
+      }),
+    });
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.link-followed')?.textContent).to.contain(
+      'Read through a link'
+    );
+    const summary = root.querySelector('.coverage-summary')!.textContent!;
+    expect(summary.replace(/\s+/g, ' ')).to.contain('Partial coverage.');
+    expect(summary.replace(/\s+/g, ' ')).to.contain('made of 2 entries');
+    expect(summary.replace(/\s+/g, ' ')).to.contain('1 of them can be read');
+    expect(summary.replace(/\s+/g, ' ')).to.contain(
+      '2 files were read through a link'
+    );
+    expect(root.querySelector('.coverage-listed')?.textContent).to.contain(
+      '1 binary'
+    );
+    expect(
+      root
+        .querySelector('.coverage-unfollowed')
+        ?.textContent?.replace(/\s+/g, ' ')
+    ).to.contain('1 symlink was not followed');
+    let approved = '';
+    el.addEventListener('approve-content', (event) => {
+      approved = (event as CustomEvent<{ contentHash: string }>).detail
+        .contentHash;
+    });
+    const approve = root.querySelector<HTMLButtonElement>('.approve-content')!;
+    expect(approve.disabled).to.equal(true);
+    const box = root.querySelector<HTMLInputElement>('.acknowledge-partial')!;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(approve.disabled).to.equal(false);
+    approve.click();
+    expect(approved).to.equal(H2);
+
+    const tree = root.querySelector('.tree')!;
+    Array.from(tree.querySelectorAll<HTMLElement>('button'))
+      .find((button) => button.textContent?.trim() === 'outside.md')!
+      .click();
+    await el.updateComplete;
+    expect(root.querySelector('.withheld-file')?.textContent).to.contain(
+      'outside the extension directory'
+    );
+  });
+
+  // protects=withheld content can still be pinned, as an acknowledged
+  // unread approval; fails_when=a content-changed device whose new content
+  // is withheld has no way to pin it.
+  it('offers an acknowledged unread approval for withheld content', async () => {
+    const { el } = await mount({
+      [H2]: content(H2, { withheld: 'excluded', verification: 'none' }),
+    });
+    const approve =
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.approve-content')!;
+    expect(approve.textContent).to.contain('unread');
+    expect(approve.disabled).to.equal(true);
+    const box = el.shadowRoot!.querySelector<HTMLInputElement>(
+      '.acknowledge-partial'
+    )!;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(approve.disabled).to.equal(false);
+  });
+
+  it('approves fully covered content without an acknowledgement', async () => {
+    const { el } = await mount({
+      [H2]: content(H2, { files: [file('SKILL.md', SKILL_MD)] }),
+    });
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.coverage-summary')?.textContent).to.contain(
+      'Full coverage.'
+    );
+    expect(root.querySelector('.acknowledge-partial')).to.equal(null);
+    expect(
+      root.querySelector<HTMLButtonElement>('.approve-content')!.disabled
+    ).to.equal(false);
   });
 
   it('explains an extension excluded on the device', async () => {
@@ -433,7 +541,10 @@ describe('extension-content-viewer', () => {
     expect(
       el.shadowRoot!.querySelector('.withheld-extension')?.textContent
     ).to.contain('.preloop-no-content');
-    expect(el.shadowRoot!.querySelector('.approve-content')).to.equal(null);
+    // Only an acknowledged unread approval is offered; see the test below.
+    const approve =
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.approve-content');
+    expect(approve?.disabled).to.equal(true);
   });
 
   it('diffs the pinned content against the content being read', async () => {

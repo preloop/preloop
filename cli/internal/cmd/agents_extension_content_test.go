@@ -33,6 +33,9 @@ type contentServer struct {
 	have     map[contentPair]bool
 	status   int
 	rejected int
+	// forbidLinks answers 422 to an upload that carries a link marker, as a
+	// server from before link markers does.
+	forbidLinks bool
 }
 
 func newContentServer(t *testing.T) *contentServer {
@@ -69,6 +72,10 @@ func newContentServer(t *testing.T) *contentServer {
 			var upload contentUploadRequest
 			if err := json.Unmarshal(body, &upload); err != nil {
 				t.Error(err)
+			}
+			if s.forbidLinks && bytes.Contains(body, []byte(`"link":`)) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
 			}
 			s.uploads = append(s.uploads, upload)
 			for _, item := range upload.Items {
@@ -134,6 +141,14 @@ func contentHome(t *testing.T) (string, []string) {
 	writeInventoryFixture(t, home, ".claude/skills/deploy/big.txt", strings.Repeat("oversize-marker ", contentFileLimit/16+1))
 	if runtime.GOOS != "windows" {
 		if err := os.Symlink(filepath.Join(home, ".claude", "skills", "deploy", "reference.md"), filepath.Join(home, ".claude", "skills", "deploy", "link.md")); err != nil {
+			t.Fatal(err)
+		}
+		// A link that leaves the home is never followed or uploaded.
+		outside := filepath.Join(t.TempDir(), "outside.md")
+		if err := os.WriteFile(outside, []byte("outside-marker\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(home, ".claude", "skills", "deploy", "outside.md")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -298,7 +313,15 @@ func TestExtensionContentUploadCarriesNoPlantedSecret(t *testing.T) {
 	skill := fileByPath(items["skill"])
 	wantStatus := map[string]string{"SKILL.md": contentStored, "scripts/run.sh": contentStored, "reference.md": contentStored, "id_key": contentPrivateKey, "logo.png": contentBinary, "big.txt": contentTooLarge}
 	if runtime.GOOS != "windows" {
-		wantStatus["link.md"] = contentSymlink
+		// Inside the home, a link is followed and read like a file.
+		wantStatus["link.md"] = contentStored
+		wantStatus["outside.md"] = contentSymlink
+		if skill["link.md"].Link != linkFollowed || skill["outside.md"].Link != linkOutsideRoot {
+			t.Errorf("link markers: %q %q", skill["link.md"].Link, skill["outside.md"].Link)
+		}
+		if bytes.Contains(sent, []byte("outside-marker")) {
+			t.Error("a link outside the home was read")
+		}
 	}
 	for name, status := range wantStatus {
 		if skill[name].Status != status {

@@ -23,7 +23,16 @@ export interface ExtensionContentFile {
   redactions: Record<string, number>;
   /** True when the text arrived unredacted and matched its hash. */
   verified: boolean;
+  /**
+   * Set for an entry that is a symlink on the device: "followed" when the
+   * link stayed inside the scanned home or project and its target was read
+   * and hashed, otherwise why it was not followed. Absent from older CLIs.
+   */
+  link?: ExtensionContentLink | null;
 }
+
+export type ExtensionContentLink =
+  'followed' | 'outside_root' | 'other_device' | 'dangling' | 'loop';
 
 export interface ExtensionContentHook {
   matcher: string | null;

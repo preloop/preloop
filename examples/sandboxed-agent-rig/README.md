@@ -13,13 +13,15 @@ Guide for users: [Sandboxed and containerised agents](../../docs/guide/clients/s
 | Variant | Settings file | `~/.preloop` | Claude login | Shows |
 | --- | --- | --- | --- | --- |
 | `writable` | writable volume | writable volume | done inside the container (credentials file) | the ordinary case: one review, one Enter, step lines, receipt, extension report, one real request; cancelling changes nothing; no terminal prints the plan and refuses |
-| `ro-settings` | single file bind-mounted read-only from the host | writable volume | done inside the container (credentials file) | the manual step as one block (at most 45 rows, the key in one block), manual merge, resume that names what is missing, a trailing comma located by line, one real request, discovery report, offboard with printed removal |
+| `ro-settings` | single file bind-mounted read-only from the host | writable volume | done inside the container (credentials file) | the manual step as one prepared file to copy (under 40 rows, the key not printed), manual merge, resume that names what is missing, a trailing comma located by line, one real request, discovery report, offboard with printed removal |
 | `ro-everything` | read-only bind mount, read-only root filesystem | not writable | `CLAUDE_CODE_OAUTH_TOKEN` in the environment | resume token, `--manual-output`, the environment-variable form with `--from-env` |
+| `ro-native` | single file bind-mounted read-only from the host | writable volume | done inside the container | native tool governance without a managed hook: the manual step is one prepared file (under 40 rows, the key not printed); cancel |
 | `wrong-owner` | writable mount, file owned by another uid (0644) | writable volume | none (API key upstream) | owner handoff, gateway probe, and a native `claude -p` using the same registered model |
 | `no-login` | read-only bind mount | writable volume | none | MCP-only review choice and resume with a replacement key issued through the console API |
 | `stale-login` | read-only bind mount | writable volume | a token the provider rejects | the rejected login is not reported as onboarded and its source is named; `--cancel` removes what onboarding created |
 | `extension-enforcement` | writable volume | writable volume | none (API key upstream) | inventory of a project's skills, commands and custom subagents with purpose, scope and hash; per-definition decisions with runtime denial on; real Claude Code refusing a changed pinned skill and subagent, a typed and a model-run command and an unapproved subagent, while approved neighbours run (the mock reports which definition bodies reached the model) |
 | `subscription-picker` | writable home, then the read-only bind mount | writable volume | done inside the container (credentials file), settings name no model, account has an API-key model | the subscription login is the proposed model ahead of the account's API-key model; cancelling changes nothing |
+| `team-compose` | read-only bind mount; the image is `examples/claude-team-compose` with the Preloop hook bundle in managed settings | writable volumes (home and `~/.preloop`) | a Team login, pointed at the mock | the managed hook refuses a tool call before onboarding; native onboarding with no manual step; `status --check` ok; the same tool call runs; a stale overlay fails the check until `enforcement sync` |
 
 `./run.sh discovery-freshness` (not in the default set; it takes about eight
 minutes) starts a resident runner in the writable container, includes a project
@@ -37,7 +39,7 @@ typical host user.
 
 ```bash
 ./run.sh                 # all variants
-./run.sh ro-settings     # one variant (writable, ro-settings, ro-everything, wrong-owner, no-login, stale-login)
+./run.sh ro-settings     # one variant (writable, ro-settings, ro-native, ro-everything, wrong-owner, no-login, stale-login, subscription-picker, extension-enforcement, team-compose)
 KEEP=1 ./run.sh          # leave the stack up to look around
 RIG_SUBNET=172.31.239.0/24 RIG_TAG=rig2 COMPOSE_PROJECT_NAME=rig2 ./run.sh  # beside another rig
 ```

@@ -1,0 +1,55 @@
+# Claude Code agents for a Claude Team in Docker Compose, governed by Preloop.
+# Two roles from one image (Dockerfile beside this file): each has its own
+# Claude login, its own Preloop agent identity and key, and a healthcheck that
+# fails when a control is not in force.
+#
+#   docker compose build
+#   docker compose up -d
+#   docker compose exec orchestrator claude            # /login with the Team seat
+#   docker compose exec orchestrator preloop login --headless
+#   docker compose exec orchestrator preloop agents onboard "Claude Code" --level native
+#   docker compose exec orchestrator preloop agents status --check
+#
+# Repeat the last four for the reviewer. Guide:
+# docs/guide/clients/claude-team-compose.md
+name: claude-team
+
+x-role: &role
+  build:
+    context: ../..
+    dockerfile: examples/claude-team-compose/Dockerfile
+    args:
+      PRELOOP_CLI: ${PRELOOP_CLI:-source}
+      PRELOOP_VERSION: ${PRELOOP_VERSION:-}
+  image: claude-team-agent:local
+  environment:
+    # Your Preloop: https://preloop.ai or a self-hosted URL.
+    PRELOOP_URL: ${PRELOOP_URL:-https://preloop.ai}
+    PRELOOP_DISABLE_TELEMETRY: ${PRELOOP_DISABLE_TELEMETRY:-false}
+  restart: unless-stopped
+
+services:
+  orchestrator:
+    <<: *role
+    volumes:
+      # The settings file stays yours: mounted read-only, owned by the host
+      # user. Tool governance never changes it.
+      - ./settings/settings.json:/home/agent/.claude/settings.json:ro
+      # Claude's login, ~/.claude.json (where onboarding adds the Preloop MCP
+      # entry) and the work tree persist across container recreation.
+      - orchestrator-home:/home/agent
+      # The agent's Preloop key and the hook credential.
+      - orchestrator-preloop:/home/agent/.preloop
+
+  reviewer:
+    <<: *role
+    volumes:
+      - ./settings/settings.json:/home/agent/.claude/settings.json:ro
+      - reviewer-home:/home/agent
+      - reviewer-preloop:/home/agent/.preloop
+
+volumes:
+  orchestrator-home:
+  orchestrator-preloop:
+  reviewer-home:
+  reviewer-preloop:

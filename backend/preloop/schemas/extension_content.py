@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from preloop.schemas.agent_discovery import HEX_SHA256_PATTERN
 from preloop.schemas.discovered_extension import HASH_PATTERN
@@ -21,6 +21,10 @@ FileStatus = Literal[
     "not_selected",
     "unreadable",
 ]
+# How a file reached through a symlink was treated: "followed" when the link
+# stayed inside the scanned home or project and its target was read, otherwise
+# why the link was not followed (its target is then not part of the hash).
+LinkState = Literal["followed", "outside_root", "other_device", "dangling", "loop"]
 HookStatus = Literal["stored", "too_large", "private_key", "over_budget"]
 WithheldReason = Literal["excluded", "too_large"]
 Verification = Literal["verified", "partial", "unverified", "none"]
@@ -86,8 +90,25 @@ class ContentFile(BaseModel):
     status: FileStatus
     text: str | None = Field(default=None, max_length=policy.MAX_TEXT_BYTES)
     redactions: RedactionCounts = Field(default_factory=dict)
+    link: LinkState | None = None
 
     _bounded = field_validator("redactions")(_bounded_redactions)
+
+    @model_validator(mode="after")
+    def _link_matches_status(self) -> "ContentFile":
+        """A followed link names a hashed file; any other link state a symlink.
+
+        Returns:
+            The validated entry.
+
+        Raises:
+            ValueError: when the link state contradicts the status.
+        """
+        if self.link is None:
+            return self
+        if (self.link == "followed") == (self.status == "symlink"):
+            raise ValueError("link state does not match the file status")
+        return self
 
 
 class ContentHook(BaseModel):
@@ -152,6 +173,7 @@ class StoredFile(BaseModel):
     text: str | None = None
     redactions: dict[str, int] = Field(default_factory=dict)
     verified: bool = False
+    link: LinkState | None = None
 
 
 class StoredHook(BaseModel):
