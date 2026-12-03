@@ -43,7 +43,7 @@ curl -fsSL https://preloop.ai/install/cli | sh
 
 Press Enter for **Full onboarding**, then choose the agents to configure. Preloop connects their tools, routes supported model calls for budgets, enables live console control where supported, and sends an extension report. The optional flow runner defaults to No. Choose **Tools and approval hooks** for built-in shell and edit checks, or **MCP tools only** for a single MCP entry. The CLI backs up settings and prints the undo command. You can also connect an MCP client directly from **Tools → Connect an agent**. [Onboard local agents](docs/guide/quickstart-cli.md)
 
-Claude Team and Enterprise admins can deliver the Preloop MCP server and optional subscription routing through [Claude organization managed settings](docs/guide/clients/claude-code.md#deliver-through-claude-organization-managed-settings).
+Claude Team and Enterprise admins can deliver the Preloop MCP server and optional subscription routing through [Claude organization managed settings](docs/guide/clients/claude-code.md#deliver-through-claude-organization-managed-settings). Teams that run Claude Code in Docker Compose can bake the Preloop hook bundle and extension restrictions into the image and check each role with `preloop agents status --check`: [Claude Team in Docker Compose](docs/guide/clients/claude-team-compose.md).
 
 <p align="center">
   <img alt="Preloop onboarding local agents into the control plane" src="frontend/public/assets/screenshots/quickstart/dark/agents-onboarding.webp" style="width: 100%; max-width: 1135px; border-radius: 12px;" />

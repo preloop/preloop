@@ -802,6 +802,11 @@ func applyRigResult(t *testing.T, home manualRigHome, mutate func(string) string
 	root := filepath.Join(home.home, ".preloop", "manual-setup")
 	entries, _ := os.ReadDir(root)
 	result, err := os.ReadFile(filepath.Join(root, entries[0].Name(), "settings.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		// Nothing in settings.json changes (no routing and no hooks), so the
+		// step did not hand it over.
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1072,9 +1077,11 @@ func TestResumeMCPOnlyWithReplacementKey(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if name == "older pending setup" {
-				delete(rig.enrollments[state.EnrollmentID], "validation_result")
-			}
+			// "older pending setup" keeps its recorded model_routing=false: a
+			// setup that changes nothing in settings.json no longer hands it
+			// over, and only setups saved by older CLIs (which always handed
+			// it over) lack the record; the legacy reading of a handed-over
+			// file is covered by TestResumeAcceptsAnotherKeyOnlyWhenARealRequestProvesIt.
 
 			applyRigResult(t, home, func(s string) string { return strings.ReplaceAll(s, syntheticAgentKey, key) })
 			if err := updateClaudeUserMCPRegistration(home.agent, rig.server.URL, key); err != nil {

@@ -810,6 +810,7 @@ func TestClaudeOAuthToolHookWarnsWhenKeychainIsUnavailable(t *testing.T) {
 	f.stampSynced(time.Now().Add(-time.Minute).UnixMilli())
 	state := f.state()
 	state.ClaudeOAuthCredentialSource = claudeOAuthSourceKeychain
+	markClaudeFileSynced(t, f, state) // the file predates the last sync
 	if err := saveLocalEnrollmentState(state); err != nil {
 		t.Fatal(err)
 	}
@@ -1029,7 +1030,7 @@ func TestClaudeOAuthHookDoesNotSelectFileWhenLegacyKeychainIsLocked(t *testing.T
 	if err := saveLocalEnrollmentState(state); err != nil {
 		t.Fatal(err)
 	}
-	// A newer but unrelated file must not replace the enrollment's login.
+	// A newer but unrelated file must not replace a legacy enrollment's login.
 	f.writeLocal("sk-ant-oat01-unrelated", "unrelated-refresh", claudeSyncServerExpires)
 	before, err := os.ReadFile(f.credPath)
 	if err != nil {
@@ -1077,4 +1078,13 @@ func TestGovernanceOnlyClaudeHookSkipsLogin(t *testing.T) {
 	if len(f.requestLog()) != 0 {
 		t.Fatal("governance hook contacted model API")
 	}
+}
+
+func markClaudeFileSynced(t *testing.T, f *claudeSyncFixture, state *localEnrollmentState) {
+	t.Helper()
+	info, err := os.Stat(f.credPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.ClaudeOAuthSyncedFileMtimeNS = info.ModTime().UnixNano()
 }

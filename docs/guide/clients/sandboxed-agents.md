@@ -101,7 +101,7 @@ docker compose exec agent preloop login --headless
 docker compose exec agent preloop agents onboard "Claude Code"
 ```
 
-The review that opens says so before anything is created in Preloop: the agent's row reads `manual step: settings.json is not writable here` with the reason below it. After you confirm, onboarding creates (or reuses) the agent and its key, then hands the change to you as one step. A shortened example (your block holds more keys, and the directory name differs):
+The review that opens says so before anything is created in Preloop: the agent's row reads `manual step: settings.json is not writable here` with the reason below it. After you confirm, onboarding creates (or reuses) the agent and its key, then hands the change to you as one step: one prepared file to copy and one command to finish. For example (the directory name differs):
 
 ```text
   ok  Claude Code   agent and key created in Preloop
@@ -110,23 +110,13 @@ The review that opens says so before anything is created in Preloop: the agent's
 Manual step for Claude Code
   File:  /home/jane/.claude/settings.json (read-only file system)
   Host:  probably ./state/claude/settings.json
-  Do:    replace it with the prepared file, or merge the block below
+  Do:    copy this prepared file over it (it keeps the file's other settings):
          /home/jane/.preloop/manual-setup/<agent>/settings.json
-
-{
-  "env": {
-    "ANTHROPIC_API_KEY": "agt_...",
-    "ANTHROPIC_BASE_URL": "https://preloop.example.com/anthropic"
-  }
-}
-
 Waiting for local configuration: Claude Code is NOT onboarded yet.
-  The block holds the agent key. It is shown once.
-  Other ways to apply it, and their limits: --explain or INSTRUCTIONS.txt below.
   Saved (mode 0600, contains the agent key):
     /home/jane/.preloop/manual-setup/<agent>
-  This pending setup expires 2026-11-29T12:00:00Z; after that Preloop removes
-  the key and what this run created.
+  Delete it once applied. To merge by hand or apply it another way: --explain.
+  Expires 2026-11-29T12:00:00Z; then Preloop removes the key and this setup.
   Finish:  preloop agents onboard --resume "Claude Code"
   Cancel:  preloop agents onboard --cancel "Claude Code"
 Press Enter when the change is in place, or type later:
@@ -135,11 +125,11 @@ Press Enter when the change is in place, or type later:
 What to read in that output:
 
 - **File** is the file inside the container and why it cannot be written. **Host** is where it probably lives on the host, read from the mount table.
-- **One block is printed.** For a file that exists it is the smallest merge (only the keys to add or change); for a file that does not exist it is the whole file. When more than one file needs a change (a read-only root filesystem, for example), the others are named with the prepared file to use for each; without a directory to save them in, every block is printed.
-- **Keys to remove** are listed on the `Do:` lines when the file holds something that must go.
-- **The key is shown once**, in that one block. Preloop stores only a placeholder. If you lose it, cancel and onboard again.
-- **Other ways** to apply the change are the environment-variable form and `claude --settings <file>`. They, and what each does not enable, are printed by `preloop agents onboard --explain` and are always in `INSTRUCTIONS.txt` in the saved directory.
+- **One prepared file per file to change.** For a file that exists it is the complete result: your settings with Preloop's keys added, so the owner copies it over the original (for example `docker compose cp agent:/home/jane/.preloop/manual-setup/<agent>/settings.json ./state/claude/settings.json`). For a file that does not exist it is the whole new file. When more than one file needs a change, each is named with its prepared file.
+- **The agent key is not printed** while the prepared files can be saved; it is only in those files (mode 0600). If nothing could be saved, the block to merge is printed instead, one line per hook event, and holds the key: copy it then. Preloop stores only a placeholder. If you lose it, cancel and onboard again.
+- **Merging by hand**, the environment-variable form and `claude --settings <file>` are printed with what each does not enable by `preloop agents onboard --explain`, and are always in `INSTRUCTIONS.txt` in the saved directory. Keys to remove are listed there too.
 - In a terminal, onboarding then waits at `Press Enter when the change is in place, or type later:`. Without a terminal it stops here with exit status 3. Delete the saved directory once the change is in place; `--resume` reminds you.
+- **No step at all** when the image owner put the Preloop hook bundle in Claude Code's managed settings and only tool governance (`--level native` or `tools`) is set up: nothing in `settings.json` changes. See [Claude Team in Docker Compose](claude-team-compose.md).
 
 With several agents in one run, the others are set up first and every manual step is printed at the end, numbered `Manual step 1 of 2`, with one wait for all of them. If a step is still waiting when the command ends and nothing failed, the exit status is 3.
 
