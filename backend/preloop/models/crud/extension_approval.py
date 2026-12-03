@@ -342,9 +342,7 @@ class CRUDExtensionApproval:
         self._pin_bulk(
             db,
             account_id=account_id,
-            keys=[
-                (i.agent_kind, i.extension_kind, i.extension_id) for i in identities
-            ],
+            keys=[(i.agent_kind, i.extension_kind, i.extension_id) for i in identities],
             approved=payload.approval_state == "approved",
             user_id=decided_by_user_id,
         )
