@@ -221,7 +221,7 @@ in Slack. Turning off the preference keeps your account linked.
 | Symptom | What to check |
 | --- | --- |
 | Add to Slack is missing | On a self-hosted instance, use the manifest path or ask the operator to configure the centrally managed app. |
-| Slack shows "Return to the browser that started Slack setup" | Allow was completed in a different browser or profile than the setup tab. Start **Add to Slack** again and finish in the same browser. |
+| After **Allow**, Preloop shows "Return to the browser that started Slack setup" | Allow was completed in a different browser or profile than the setup tab. Start **Add to Slack** again and finish in the same browser. |
 | After Allow, the setup tab starts over | The setup tab was closed or reloaded. Select **Add connection → Slack → Add to Slack** again, select **Allow** in Slack, and continue in the same tab. |
 | Slack cannot verify a URL | Check public HTTPS, DNS and ingress routing to the displayed callback. Use the same URL for events and interactivity. Verify again after entering the signing secret. |
 | Discovery reports TLS, DNS, a timeout or a refused token | For TLS, check the API host’s trusted certificate authorities. Check DNS and outbound HTTPS for connection errors. For a refused token, complete installation and copy the Bot User OAuth Token from OAuth & Permissions. |
