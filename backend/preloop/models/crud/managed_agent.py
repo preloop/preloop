@@ -1782,7 +1782,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             The managed agent row.
 
         Raises:
-            CapacityExceededError: When a new agent would exceed the plan.
+            Exception: Whatever the edition's capacity authorizer raises when
+                a new agent would exceed the plan (none in the open edition).
         """
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
