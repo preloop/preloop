@@ -58,13 +58,22 @@ class CRUDFleetFinding:
         """
         if state not in {"open", "resolved", "unknown", "suppressed"}:
             raise ValueError("Invalid finding state")
-        attribution = self._attribution(
-            db,
-            account_id=account_id,
-            device_key=device_key,
-            user_id=user_id,
-            agent_kind=evidence.get("agent_kind"),
-        )
+        # One evaluation pass shares ``now`` and upserts many findings per
+        # device; read each device's names once per pass, not per finding.
+        cached_now, cache = db.info.get("fleet_attribution", (None, {}))
+        if cached_now != now:
+            cache = {}
+            db.info["fleet_attribution"] = (now, cache)
+        cache_key = (account_id, device_key, user_id, evidence.get("agent_kind"))
+        if cache_key not in cache:
+            cache[cache_key] = self._attribution(
+                db,
+                account_id=account_id,
+                device_key=device_key,
+                user_id=user_id,
+                agent_kind=evidence.get("agent_kind"),
+            )
+        attribution = cache[cache_key]
         if attribution is not None:
             evidence = {**evidence, "attribution": attribution}
         model = models.FleetFinding

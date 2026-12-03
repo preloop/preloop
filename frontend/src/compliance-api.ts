@@ -654,6 +654,30 @@ export const ITEM_CSV_COLUMNS = [
   'enrolled_agents',
 ] as const;
 
+/**
+ * The CSV's "# Partial:" note: missing row pages, or a device directory that
+ * failed or was cut short, which leaves name columns showing short ids.
+ */
+export function exportPartialNote(
+  rows: number,
+  pages: 'complete' | 'failed' | 'more',
+  directory: 'complete' | 'failed' | 'truncated'
+): string | undefined {
+  const notes = [
+    pages === 'failed'
+      ? `${rows} rows; a page failed to load, so more rows exist`
+      : pages === 'more'
+        ? `${rows} rows; more rows exist that were not read`
+        : '',
+    directory === 'failed'
+      ? 'device names did not load; name columns show short device ids'
+      : directory === 'truncated'
+        ? 'only some devices are named; others show short device ids'
+        : '',
+  ].filter(Boolean);
+  return notes.length ? notes.join('; ') : undefined;
+}
+
 /** Names for one CSV row, from the device directory the page holds. */
 export interface ItemNames {
   devices: string[];

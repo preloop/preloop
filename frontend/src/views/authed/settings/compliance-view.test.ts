@@ -15,6 +15,7 @@ import {
   extensionItem,
   filterItems,
   itemsCsv,
+  exportPartialNote,
   sortItems,
   type ComplianceItem,
 } from '../../../compliance-api';
@@ -316,6 +317,19 @@ describe('compliance items', () => {
     expect(csv[0]).to.contain('2026-12-01');
     expect(csv[2]).to.contain(
       'Needs a decision,Nobody decided,extension,alpha'
+    );
+  });
+
+  it('marks the CSV partial when device names did not load', () => {
+    // protects=an honest export; fails_when=short ids stand in for names
+    // without a note; no_claim=which devices were missed.
+    expect(exportPartialNote(4, 'complete', 'complete')).to.equal(undefined);
+    expect(exportPartialNote(4, 'complete', 'failed')).to.contain(
+      'device names did not load'
+    );
+    expect(exportPartialNote(4, 'more', 'truncated')).to.equal(
+      '4 rows; more rows exist that were not read; only some devices are ' +
+        'named; others show short device ids'
     );
   });
 

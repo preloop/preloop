@@ -84,6 +84,7 @@ import {
   getExtensionStateCounts,
   itemReasonLabel,
   itemsCsv,
+  exportPartialNote,
   type ItemNames,
   mergeDecisions,
   sortItems,
@@ -995,11 +996,15 @@ export class ComplianceView extends LitElement {
       this.busy = '';
     }
     const items = this.items();
-    const partial = failedPage
-      ? `${items.length} rows; a page failed to load, so more rows exist`
-      : this.hasMore()
-        ? `${items.length} rows; more rows exist that were not read`
-        : undefined;
+    const partial = exportPartialNote(
+      items.length,
+      failedPage ? 'failed' : this.hasMore() ? 'more' : 'complete',
+      this.failed.includes('directory')
+        ? 'failed'
+        : this.directoryTruncated
+          ? 'truncated'
+          : 'complete'
+    );
     downloadBlob(
       new Blob(
         [itemsCsv(items, this.asOf, partial, (item) => this.csvNames(item))],

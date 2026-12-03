@@ -178,3 +178,87 @@ def test_period_export_carries_finding_attribution(
     assert details["attribution"]["people"]
     assert details["actor"]["type"] == "system"
     assert details["opened_at"]
+
+
+def test_user_only_finding_names_the_person(
+    db_session: Session, test_user: models.User
+) -> None:
+    row, _ = crud_fleet_finding.upsert(
+        db_session,
+        account_id=test_user.account_id,
+        rule="traffic_without_runner",
+        subject_key="user:named",
+        state="open",
+        now=datetime.now(UTC),
+        evidence={"source": "gateway"},
+        limitation="Not attestation",
+        user_id=test_user.id,
+    )
+    assert row.evidence["attribution"] == {
+        "device": None,
+        "agents": [],
+        "people": [
+            {
+                "id": str(test_user.id),
+                "name": test_user.full_name or test_user.username or test_user.email,
+            }
+        ],
+    }
+
+
+def test_attribution_never_names_another_account(
+    db_session: Session, test_user: models.User
+) -> None:
+    from preloop.models.crud import crud_account
+
+    _enrolled_agent(db_session, test_user)
+    other = crud_account.create(
+        db_session, obj_in={"organization_name": "Example tenant"}
+    )
+    row, _ = crud_fleet_finding.upsert(
+        db_session,
+        account_id=other.id,
+        rule="unapproved_extension",
+        subject_key=f"{FP}:other",
+        state="open",
+        now=datetime.now(UTC),
+        evidence={"agent_kind": "claude_code"},
+        limitation="Inventory only",
+        device_key="fp:" + FP,
+        user_id=test_user.id,
+    )
+    assert row.evidence["attribution"] == {
+        "device": {"key": "fp:" + FP, "name": None},
+        "agents": [],
+        "people": [],
+    }
+
+
+def test_attribution_reads_each_device_once_per_pass(
+    db_session: Session, test_user: models.User, monkeypatch
+) -> None:
+    from preloop.models.crud import discovery_device
+
+    _enrolled_agent(db_session, test_user)
+    calls = []
+    real = discovery_device.crud_discovery_device.directory
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(discovery_device.crud_discovery_device, "directory", counted)
+    now = datetime.now(UTC)
+    for n in range(3):
+        crud_fleet_finding.upsert(
+            db_session,
+            account_id=test_user.account_id,
+            rule="unapproved_extension",
+            subject_key=f"{FP}:pass:{n}",
+            state="open",
+            now=now,
+            evidence={"agent_kind": "claude_code", "extension_id": f"s{n}"},
+            limitation="Inventory only",
+            device_key="fp:" + FP,
+        )
+    assert len(calls) == 1
