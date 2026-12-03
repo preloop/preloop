@@ -994,7 +994,7 @@ export class ExtensionInventory extends LitElement {
   private unpin(row: ExtensionAggregate, pin: ExtensionPin): void {
     const last = this.pins.length === 1;
     const message = last
-      ? 'Unpin the last content hash? The approval stays tied to reviewed content, so every version devices report will read Changed since approval until someone approves it again.'
+      ? 'Unpin the last content hash? An approval made with Approve stays tied to reviewed content, so every version devices report will read Changed since approval until someone approves it again. An approval made before pinning existed approves any content again instead.'
       : 'Unpin this content hash? Devices reporting it will show Changed since approval.';
     if (!this.confirmUnpin(message)) return;
     void this.act(row, () => this.pinRemover(row, pin.id));

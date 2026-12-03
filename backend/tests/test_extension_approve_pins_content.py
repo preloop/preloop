@@ -282,7 +282,9 @@ def test_decision_history_records_the_scope(client: TestClient) -> None:
     assert sorted(scopes, key=str) == sorted(["exact", "any", None], key=str)
 
 
-def report_many(client: TestClient, count: int, kind_id: str = "reviewer@community") -> None:
+def report_many(
+    client: TestClient, count: int, kind_id: str = "reviewer@community"
+) -> None:
     """Report ``count`` devices, each with its own content hash."""
     for index in range(count):
         payload = device_report(f"{index + 1:064x}", f"sha256:{index + 1:064x}")
@@ -368,3 +370,29 @@ def test_bulk_approve_statement_count_does_not_grow_per_item(
 
     # Batched inserts may split into a couple of pages; never one per item.
     assert statements(3) <= 3 and statements(30) <= 3
+
+
+def test_last_unpin_of_a_pre_pinning_approval_approves_any_content(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=the last-unpin warning names both outcomes; fails_when=a
+    pre-pinning approval stays exact after its last pin goes, which would make
+    the "approves any content again" half of the warning wrong;
+    no_claim=exact approvals, covered by test_http_pinned_states_and_repin.
+    """
+    report_hashes(client, H1)
+    db_session.add(
+        models.ExtensionApproval(
+            account_id=test_user.account_id, approval_state="approved", **KEY
+        )
+    )
+    db_session.flush()
+    added = client.post(APPROVAL + "/pins", json={"content_hash": H1})
+    assert added.status_code == 201, added.text
+    report_hashes(client, H1, H2)
+    assert grouped(client)["effective_state"] == "content_changed"
+    response = client.delete(f"{APPROVAL}/pins/{added.json()['id']}")
+    assert response.status_code == 204, response.text
+    row = grouped(client)
+    assert row["approval_mode"] == "legacy_any_version"
+    assert row["effective_state"] == "approved"
