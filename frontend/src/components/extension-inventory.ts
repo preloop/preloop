@@ -11,6 +11,7 @@ import './extension-content';
 import { tableScrollStyles } from '../styles/table-scroll';
 import { formatRelativeTime, parseUTCDate } from '../utils/date';
 import { confirmDialog, showToast } from './confirm-dialog';
+import { approveDialog } from './extension-approve-dialog';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { fleetHref, type FleetFinding } from '../device-fleet-api';
 import { downloadText } from '../utils/records-format';
@@ -23,6 +24,8 @@ import {
   deleteExtensionPin,
   extensionAccess,
   fetchExtensionPolicyText,
+  approvalModeLabel,
+  getCurrentHashes,
   getExtensionPins,
   getExtensions,
   getExtensionDevices,
@@ -206,6 +209,8 @@ export class ExtensionInventory extends LitElement {
   @property({ attribute: false }) finding?: FleetFinding;
   @property({ attribute: false }) bulkUpdater = setBulkExtensionApproval;
   @property({ attribute: false }) confirmBulk = confirmDialog;
+  @property({ attribute: false }) approveAsker = approveDialog;
+  @property({ attribute: false }) hashLoader = getCurrentHashes;
   @state() private selected = new Set<string>();
   @state() private showFullInventory = false;
   private focusedFinding = '';
@@ -759,7 +764,9 @@ export class ExtensionInventory extends LitElement {
     this.busy = keyOf(row);
     this.error = '';
     try {
-      await this.updater(row, next);
+      if (next === 'approved') {
+        if (!(await this.approveWithDialog(row))) return;
+      } else await this.updater(row, next);
       this.unapprovedHint = next === 'unapproved' ? keyOf(row) : '';
       this.approvalRevision += 1;
       // Any decision can change the rendered settings and so every status.
@@ -769,6 +776,57 @@ export class ExtensionInventory extends LitElement {
     } catch (error) {
       this.error =
         error instanceof Error ? error.message : 'Could not save approval';
+    } finally {
+      this.busy = '';
+    }
+  }
+
+  /** Hashes Approve pins now: the row's buckets when known, else the server. */
+  private async currentHashes(row: ExtensionKey): Promise<string[]> {
+    const buckets = (row as ExtensionAggregate).content_hashes;
+    if (buckets && !this.fingerprint)
+      return buckets
+        .map((bucket) => bucket.content_hash)
+        .filter((hash): hash is string => !!hash);
+    return this.hashLoader(row);
+  }
+
+  /** Ask how to approve and save it; false when cancelled. */
+  private async approveWithDialog(
+    row: ExtensionKey,
+    pinOnly = false
+  ): Promise<boolean> {
+    const choice = await this.approveAsker({
+      name: row.details?.name || row.extension_id,
+      hashes: await this.currentHashes(row),
+      hasPins:
+        row.approval_state === 'approved' &&
+        (((row as ExtensionAggregate).pin_count ?? 0) > 0 ||
+          row.approval_mode === 'pinned'),
+      pinOnly,
+      title: pinOnly ? `Pin current content of ${row.extension_id}` : undefined,
+    });
+    if (!choice) return false;
+    await this.updater(row, 'approved', undefined, {
+      contentScope: choice.scope,
+      ...(choice.scope === 'any' ? { note: choice.note } : {}),
+      keepExistingPins: choice.keepExistingPins,
+    });
+    return true;
+  }
+
+  /** "Pin current content" for an approval from before pinning. */
+  private async pinCurrent(row: ExtensionKey): Promise<void> {
+    if (!this.canManage || this.busy) return;
+    this.busy = keyOf(row);
+    this.error = '';
+    try {
+      if (!(await this.approveWithDialog(row, true))) return;
+      this.approvalRevision += 1;
+      await this.refresh();
+    } catch (error) {
+      this.error =
+        error instanceof Error ? error.message : 'Could not pin content';
     } finally {
       this.busy = '';
     }
@@ -802,7 +860,17 @@ export class ExtensionInventory extends LitElement {
           title: action,
           message: `Mark ${count} ${state} across the account?`,
           detail:
-            'Bulk decisions do not set content pins. Existing pins and version constraints are kept.',
+            state === 'approved'
+              ? [
+                  'Each extension is pinned to the content its devices report now; a changed version will need review. Version constraints are kept.',
+                  ...rows.map((row) => {
+                    const hashes = (
+                      (row as ExtensionAggregate).content_hashes ?? []
+                    ).filter((bucket) => bucket.content_hash).length;
+                    return `${row.details?.name || row.extension_id}: ${hashes} ${hashes === 1 ? 'version' : 'versions'} pinned`;
+                  }),
+                ].join('\n')
+              : 'Existing pins and version constraints are kept.',
           confirmLabel: action,
         }))
       )
@@ -927,7 +995,7 @@ export class ExtensionInventory extends LitElement {
     const last = this.pins.length === 1;
     const message = last
       ? 'Unpin the last content hash? The approval becomes a name approval and any content is approved again.'
-      : 'Unpin this content hash? Devices reporting it will show Content changed.';
+      : 'Unpin this content hash? Devices reporting it will show Changed since approval.';
     if (!this.confirmUnpin(message)) return;
     void this.act(row, () => this.pinRemover(row, pin.id));
   }
@@ -935,9 +1003,27 @@ export class ExtensionInventory extends LitElement {
   /** Badges for states a name-only select cannot express. */
   private stateBadges(
     state: ExtensionEffectiveState | undefined,
-    pinCount = 0
+    pinCount = 0,
+    row?: ExtensionKey
   ): TemplateResult {
+    const mode = row?.approval_state === 'approved' ? row.approval_mode : null;
     return html`${
+      mode === 'any_version' || mode === 'legacy_any_version'
+        ? html`<sl-badge variant="neutral" pill class="approval-mode ${mode}"
+            >${approvalModeLabel(mode)}</sl-badge
+          >`
+        : nothing
+    }${
+      mode === 'legacy_any_version' && this.canManage && row
+        ? html`<sl-button
+            size="small"
+            class="pin-current"
+            ?disabled=${!!this.busy}
+            @click=${() => this.pinCurrent(row)}
+            >Pin current content</sl-button
+          >`
+        : nothing
+    }${
       pinCount
         ? html`<sl-badge variant="neutral" pill class="pinned"
             >Pinned (${pinCount})</sl-badge
@@ -946,7 +1032,7 @@ export class ExtensionInventory extends LitElement {
     }${
       state === 'content_changed'
         ? html`<sl-badge variant="warning" pill class="content-changed"
-            >Content changed</sl-badge
+            >Changed since approval</sl-badge
           >`
         : state === 'content_unverified'
           ? html`<sl-badge variant="neutral" pill class="content-unverified"
@@ -1555,11 +1641,23 @@ export class ExtensionInventory extends LitElement {
 
   /** Approve the exact content on screen: the pin is the hash being read. */
   private approveContent(row: ExtensionKey, contentHash: string): void {
-    void this.act(row, () =>
-      row.approval_state === 'approved'
-        ? this.pinAdder(row, contentHash).then(() => undefined)
-        : this.updater(row, 'approved', contentHash)
-    );
+    void this.act(row, async () => {
+      if (row.approval_state !== 'approved' || !this.pins.length)
+        return this.updater(row, 'approved', contentHash);
+      // Approving new content replaces older pins unless asked to keep them.
+      const choice = await this.approveAsker({
+        name: row.details?.name || row.extension_id,
+        hashes: [contentHash],
+        hasPins: true,
+        pinOnly: true,
+        title: `Approve this content of ${row.extension_id}`,
+      });
+      if (!choice) return;
+      // Keep both: add a pin. Otherwise the approve replaces the old pins.
+      if (choice.keepExistingPins)
+        return this.pinAdder(row, contentHash).then(() => undefined);
+      return this.updater(row, 'approved', contentHash);
+    });
   }
 
   private async loadContentNotice(): Promise<void> {
@@ -1883,7 +1981,7 @@ export class ExtensionInventory extends LitElement {
         ${firstSeen ? formatRelativeTime(firstSeen) : nothing}
       </td>
       <td data-label="Approval">
-        ${this.approval(row)}${this.stateBadges(row.effective_state, device ? undefined : row.pin_count)}
+        ${this.approval(row)}${this.stateBadges(row.effective_state, device ? undefined : row.pin_count, row)}
         ${this.detailsToggle(row)}
         ${
           device &&

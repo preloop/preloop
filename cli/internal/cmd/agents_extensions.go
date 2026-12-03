@@ -66,6 +66,11 @@ Pass exactly one of --policy-file (offline) or --online. --online fetches
 GET /api/v1/agents/extension-approvals/export and does not upload inventory.
 Matching is local, on agent kind, extension kind and extension id.
 
+An approval pinned to content passes only a reviewed content hash; any other
+hash is unapproved with reason content_changed. An approval for any version
+passes with reason any_version; a name approval from before Approve pinned
+content passes with reason any_version_unpinned.
+
 Exit codes:
   0   nothing at or above --fail-on (default unapproved)
   3   at least one unapproved extension
@@ -112,6 +117,9 @@ type extensionRule struct {
 	state      string
 	constraint *string
 	hashes     []string
+	// scope is the approval's content_scope: "exact", "any", or "" for a
+	// file without the field or a name approval from before pinning.
+	scope string
 }
 
 type extensionsDocument struct {
@@ -163,6 +171,7 @@ type policyEntryJSON struct {
 	ApprovalState     *string  `json:"approval_state"`
 	VersionConstraint *string  `json:"version_constraint"`
 	ContentHashes     []string `json:"content_hashes"`
+	ContentScope      *string  `json:"content_scope"`
 }
 
 func agentsExtensionsCommand(cmd *cobra.Command) (*cobra.Command, bool) {
@@ -661,7 +670,8 @@ func loadExtensionPolicy(online bool, path string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	var payload json.RawMessage
-	if err := client.Get(api.RESTPrefix+"/agents/extension-approvals/export", &payload); err != nil {
+	// content_scope=true adds each entry's scope; servers before it ignore it.
+	if err := client.Get(api.RESTPrefix+"/agents/extension-approvals/export?content_scope=true", &payload); err != nil {
 		if api.IsStatus(err, http.StatusNotFound) || api.IsStatus(err, http.StatusMethodNotAllowed) {
 			return nil, "", fmt.Errorf("this server does not support extension policy export; upgrade the server or check an exported policy with --policy-file")
 		}
@@ -765,7 +775,17 @@ func parseExtensionPolicy(data []byte) (map[string]extensionRule, string) {
 		if hashes == nil {
 			hashes = []string{}
 		}
-		rules[key] = extensionRule{state: state, constraint: entry.VersionConstraint, hashes: hashes}
+		scope := ""
+		if entry.ContentScope != nil {
+			scope = *entry.ContentScope
+			if scope != "exact" && scope != "any" {
+				return nil, "invalid content_scope"
+			}
+			if scope == "any" && len(hashes) > 0 {
+				return nil, "content_scope any with content hashes"
+			}
+		}
+		rules[key] = extensionRule{state: state, constraint: entry.VersionConstraint, hashes: hashes, scope: scope}
 	}
 	return rules, ""
 }
@@ -884,7 +904,10 @@ func decideExtension(ext inventoryExtension, rule extensionRule, ok bool) (strin
 		}
 		return "unapproved", "version"
 	}
-	if len(rule.hashes) > 0 {
+	if rule.scope == "any" {
+		return "approved", "any_version"
+	}
+	if len(rule.hashes) > 0 || (rule.scope == "exact" && ext.ContentHash != "") {
 		if ext.ContentHash == "" {
 			return "unknown", "content_unverified"
 		}
@@ -894,6 +917,11 @@ func decideExtension(ext inventoryExtension, rule extensionRule, ok bool) (strin
 			}
 		}
 		return "unapproved", "content_changed"
+	}
+	if rule.scope == "" && ext.SourceKind != "builtin" {
+		// A name approval from before Approve pinned content: still any
+		// version, flagged so the reader knows nothing was pinned.
+		return "approved", "any_version_unpinned"
 	}
 	return "approved", ""
 }

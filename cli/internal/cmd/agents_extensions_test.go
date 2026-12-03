@@ -617,7 +617,7 @@ func TestInventoryExtensionsCheckOnlineRequestsOnlyExport(t *testing.T) {
 	if err != nil || ProcessExitCode(err) != 0 {
 		t.Fatalf("exit=%d", ProcessExitCode(err))
 	}
-	if len(calls) != 1 || calls[0].method != http.MethodGet || calls[0].path != "/api/v1/agents/extension-approvals/export" || calls[0].query != "" || calls[0].body != 0 {
+	if len(calls) != 1 || calls[0].method != http.MethodGet || calls[0].path != "/api/v1/agents/extension-approvals/export" || calls[0].query != "content_scope=true" || calls[0].body != 0 {
 		t.Fatalf("requests=%d", len(calls))
 	}
 	if !strings.Contains(stdout, `"result": "pass"`) {
@@ -724,5 +724,42 @@ func TestInventoryExtensionsCheckOnlineAllUsersUsesConfigFile(t *testing.T) {
 	stdout, _, err := runExtensions(t, "check", "--online", "--all-users", "--config", explicit, "--json")
 	if ProcessExitCode(err) != 0 || calls != 1 || !strings.Contains(stdout, `"result": "pass"`) {
 		t.Fatalf("exit=%d calls=%d", ProcessExitCode(err), calls)
+	}
+}
+
+// protects=content scope in the policy file; fails_when=an exact approval
+// with no hashes passes hashed content, any-version is not labelled, a
+// legacy name approval is not flagged, or a bad scope is accepted;
+// no_claim=fixture manifest bytes.
+func TestInventoryExtensionsCheckContentScope(t *testing.T) {
+	home := extensionHome(t)
+	writeClaudePlugin(t, home, "reviewer", "community", "1.4.0")
+	cases := []struct {
+		extra         map[string]any
+		code          int
+		state, reason string
+	}{
+		{map[string]any{"content_scope": "exact"}, 3, "unapproved", "content_changed"},
+		{map[string]any{"content_scope": "any"}, 0, "approved", "any_version"},
+		{map[string]any{"content_scope": nil}, 0, "approved", "any_version_unpinned"},
+		{map[string]any{}, 0, "approved", "any_version_unpinned"},
+	}
+	for _, tc := range cases {
+		path := writePolicyFile(t, []map[string]any{policyEntry("claude_code", "plugin", "reviewer@community", "approved", tc.extra)})
+		stdout, _, err := runExtensions(t, "check", "--policy-file", path, "--json", "--agent", "claude-code")
+		finding := findExtensionFinding(decodeExtensionCheck(t, stdout), "reviewer@community")
+		if ProcessExitCode(err) != tc.code || finding.State != tc.state || finding.Reason != tc.reason {
+			t.Fatalf("%v: exit=%d state=%s reason=%s", tc.extra, ProcessExitCode(err), finding.State, finding.Reason)
+		}
+	}
+	for _, bad := range []map[string]any{
+		{"content_scope": "sometimes"},
+		{"content_scope": "any", "content_hashes": []string{"sha256:" + strings.Repeat("ab", 32)}},
+	} {
+		path := writePolicyFile(t, []map[string]any{policyEntry("claude_code", "plugin", "reviewer@community", "approved", bad)})
+		_, _, err := runExtensions(t, "check", "--policy-file", path, "--json", "--agent", "claude-code")
+		if ProcessExitCode(err) != 2 {
+			t.Fatalf("%v: exit=%d", bad, ProcessExitCode(err))
+		}
 	}
 }

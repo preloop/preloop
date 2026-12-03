@@ -12,6 +12,7 @@ import {
   CSV_COLUMNS,
   agentDecisionRow,
   agentItem,
+  extensionDecisionRow,
   extensionItem,
   filterItems,
   itemsCsv,
@@ -377,6 +378,58 @@ describe('compliance items', () => {
     expect(row.subject).to.equal('Claude Code');
   });
 
+  it('names the content scope of an extension approval in history', () => {
+    // protects=Compliance history tells any version from pinned content;
+    // fails_when=an any-version approval reads as a plain approval;
+    // no_claim=none.
+    const event = {
+      id: '1',
+      created_at: '2026-12-03T09:00:00Z',
+      agent_kind: 'claude_code',
+      extension_kind: 'skill',
+      extension_id: 'release-notes',
+      action: 'state_changed' as const,
+      previous_state: 'unapproved',
+      new_state: 'approved',
+      content_hash: null,
+      note: 'Maintained here',
+      decided_by_user_id: null,
+      decided_by: 'Jane Doe',
+    };
+    expect(
+      extensionDecisionRow({ ...event, content_scope: 'any' }).change
+    ).to.equal('Not allowed → Approved (any version)');
+    expect(
+      extensionDecisionRow({ ...event, content_scope: 'exact' }).change
+    ).to.equal('Not allowed → Approved (this content)');
+    expect(extensionDecisionRow(event).change).to.equal(
+      'Not allowed → Approved'
+    );
+  });
+
+  it('names any-version approvals in the row and the CSV', () => {
+    // protects=any version is distinct wherever the decision appears;
+    // fails_when=it reads plain Approved; no_claim=none.
+    const any = extensionItem(
+      AGG('trusted', 'approved', 1, { approval_mode: 'any_version' })
+    );
+    const legacy = extensionItem(
+      AGG('old', 'approved', 1, { approval_mode: 'legacy_any_version' })
+    );
+    const pinned = extensionItem(
+      AGG('kit', 'approved', 1, { approval_mode: 'pinned' })
+    );
+    expect([any.verdict, any.reason]).to.deep.equal([
+      'approved',
+      'any_version',
+    ]);
+    expect(legacy.reason).to.equal('legacy_any_version');
+    expect(pinned.reason).to.equal('approved');
+    const csv = itemsCsv([any, legacy], new Date('2026-12-03T00:00:00Z'));
+    expect(csv).to.contain('Any version');
+    expect(csv).to.contain('Approved (any version, from before pinning)');
+  });
+
   it('keeps version rules only when an agent type stays approved', () => {
     // protects=quick decisions; fails_when=approving from the table wipes a
     // minimum version, or "not allowed" keeps stale rules; no_claim=none.
@@ -451,6 +504,10 @@ describe('Compliance view', () => {
       enforcement: async () => null,
       fleetSummary: async () => null,
       setExtensions: sinon.stub().resolves(),
+      currentHashes: sinon.stub().resolves(['sha256:' + '1'.repeat(64)]),
+      askApprove: sinon
+        .stub()
+        .resolves({ scope: 'exact', note: null, keepExistingPins: false }),
       setAgent: sinon.stub().resolves({}),
       ignoreCandidate: sinon.stub().resolves({}),
       confirm: sinon.stub().resolves(true),
@@ -584,6 +641,101 @@ describe('Compliance view', () => {
     expect((d.setAgent as sinon.SinonStub).firstCall.args[0]).to.equal(
       'cursor'
     );
+  });
+
+  it('approves one extension through the approve dialog, pinning its content', async () => {
+    // protects=D-1203-04 a on the Compliance page; fails_when=a single
+    // approve skips the pin list or drops the any-version reason;
+    // no_claim=the server pins, stubbed here.
+    const d = deps({
+      agents: async () =>
+        ({
+          items: [],
+          counts: { needs_decision: 0, approved: 0, not_allowed: 0 },
+          versions_visible: true,
+        }) as never,
+      askApprove: sinon.stub().resolves({
+        scope: 'any',
+        note: 'Vendor-signed',
+        keepExistingPins: false,
+      }),
+    });
+    const el = await render(d);
+    (
+      el.shadowRoot!.querySelector('[data-action="approve"]') as HTMLElement
+    ).click();
+    await waitUntil(() => (d.setExtensions as sinon.SinonStub).called);
+    expect((d.confirm as sinon.SinonStub).called).to.be.false;
+    const asked = (d.askApprove as sinon.SinonStub).firstCall.args[0];
+    expect(asked.hashes).to.deep.equal(['sha256:' + '1'.repeat(64)]);
+    const [rows, state, options] = (d.setExtensions as sinon.SinonStub)
+      .firstCall.args;
+    expect(rows).to.have.length(1);
+    expect(state).to.equal('approved');
+    expect(options).to.deep.equal({
+      contentScope: 'any',
+      keepExistingPins: false,
+      note: 'Vendor-signed',
+    });
+  });
+
+  it('filters approvals from before pinning and offers to pin them', async () => {
+    // protects=the legacy filter and one-click pin; fails_when=the filter
+    // does not reach the server or Pin current content pins nothing;
+    // no_claim=none.
+    const legacy = AGG('old-skill', 'approved', 2, {
+      approval_mode: 'legacy_any_version',
+    });
+    const extensions = sinon.spy(
+      async (state: string, filters: { approval_mode?: string }) => ({
+        items: state === 'approved' && filters.approval_mode ? [legacy] : [],
+        next_cursor: null,
+      })
+    );
+    const d = deps({
+      extensions,
+      counts: async () => ({
+        approved: 1,
+        unapproved: 0,
+        unknown: 0,
+        total: 1,
+        legacy_any_version: 1,
+      }),
+    });
+    window.history.replaceState(null, '', '?tab=approved');
+    const el = await render(d);
+    const find = () =>
+      el.shadowRoot!.querySelector<HTMLInputElement>(
+        '[data-testid="legacy-filter"]'
+      );
+    await waitUntil(find);
+    const box = find()!;
+    expect(box.textContent).to.contain('Approved before pinning');
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector(
+        'tr[data-item="ext:claude_code/skill/old-skill"]'
+      )
+    );
+    expect(extensions.lastCall.args[1]).to.include({
+      approval_mode: 'legacy_any_version',
+    });
+    const row = el.shadowRoot!.querySelector(
+      'tr[data-item="ext:claude_code/skill/old-skill"]'
+    )!;
+    expect(row.textContent).to.contain(
+      'Approved (any version, from before pinning)'
+    );
+    (row.querySelector('.pin-current') as HTMLElement).click();
+    await waitUntil(() => (d.setExtensions as sinon.SinonStub).called);
+    const [, state, options] = (d.setExtensions as sinon.SinonStub).firstCall
+      .args;
+    expect(state).to.equal('approved');
+    expect(options).to.deep.equal({ contentScope: 'exact' });
+    expect(
+      (d.askApprove as sinon.SinonStub).firstCall.args[0].pinOnly
+    ).to.equal(true);
   });
 
   it('writes nothing when a decision is cancelled', async () => {

@@ -44,6 +44,8 @@ class ExtensionDecisionEvent(Base):
     previous_state: Mapped[str | None] = mapped_column(String(16))
     new_state: Mapped[str | None] = mapped_column(String(16))
     content_hash: Mapped[str | None] = mapped_column(String(80))
+    #: The approval's content scope after a state change (``exact``/``any``).
+    content_scope: Mapped[str | None] = mapped_column(String(8))
     note: Mapped[str | None] = mapped_column(String(512))
     decided_by_user_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("user.id", ondelete="SET NULL")

@@ -9,6 +9,7 @@ import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
 import {
   invalidateVersionConstraints,
+  type ApproveOptions,
   type ExtensionKey,
 } from './extension-inventory-api';
 
@@ -26,7 +27,8 @@ const path = (
 export async function decideExtension(
   key: Pick<ExtensionKey, 'agent_kind' | 'extension_kind' | 'extension_id'>,
   approval_state: 'approved' | 'unapproved',
-  note: string | null
+  note: string | null,
+  options: Omit<ApproveOptions, 'note'> = {}
 ): Promise<void> {
   invalidateVersionConstraints();
   const current = await fetchWithAuth(path(key));
@@ -42,6 +44,8 @@ export async function decideExtension(
       approval_state,
       version_constraint: existing?.version_constraint ?? null,
       note: note?.trim() || null,
+      ...(options.contentScope ? { content_scope: options.contentScope } : {}),
+      ...(options.keepExistingPins ? { keep_existing_pins: true } : {}),
     }),
   });
   if (!response.ok)

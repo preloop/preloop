@@ -91,6 +91,7 @@ async function mount(options: {
         calls.updates.push([row, state, hash]);
       }}
       .pinLoader=${async () => options.pins ?? [pin]}
+      .approveAsker=${async () => ({ scope: 'exact' as const, note: null, keepExistingPins: true })}
       .pinAdder=${async (_row: ExtensionKey, hash: string) => {
         calls.added.push(hash);
         return pin;
@@ -129,7 +130,7 @@ describe('extension inventory content pins', () => {
     });
     const root = element.shadowRoot!;
     expect(root.querySelector('.content-changed')?.textContent).to.equal(
-      'Content changed'
+      'Changed since approval'
     );
     expect(root.querySelector('.content-unverified')).to.exist;
     // No hash, nothing exact to approve: only the changed row offers it.

@@ -25,6 +25,8 @@ export interface ExtensionStateCounts {
   verdicts?: Partial<
     Record<'needs_decision' | 'not_allowed' | 'approved', number>
   > | null;
+  /** Present identities approved before Approve pinned content. */
+  legacy_any_version?: number;
 }
 
 export interface ExtensionDecisionEvent {
@@ -40,6 +42,8 @@ export interface ExtensionDecisionEvent {
   note: string | null;
   decided_by_user_id: string | null;
   decided_by: string | null;
+  /** Scope of an approval after a state change; absent on older servers. */
+  content_scope?: 'exact' | 'any' | null;
 }
 
 async function agentsGet<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -420,7 +424,7 @@ export const VERDICTS: { key: Verdict; label: string; empty: string }[] = [
 const ITEM_REASONS: Record<string, string> = {
   unknown: 'Nobody decided',
   undecided: 'Nobody decided',
-  content_changed: 'Content changed since approval',
+  content_changed: 'Changed since approval',
   content_unverified: 'Content could not be checked',
   version_unknown: 'Version not reported',
   unapproved: 'Marked not allowed',
@@ -428,6 +432,8 @@ const ITEM_REASONS: Record<string, string> = {
   below_minimum: 'Older than the minimum version',
   blocked_version: 'Blocked version',
   approved: 'Approved',
+  any_version: 'Any version',
+  legacy_any_version: 'Approved (any version, from before pinning)',
 };
 
 export function itemReasonLabel(reason: string): string {
@@ -467,6 +473,8 @@ export interface ExtensionAggregateLike {
   extension_id: string;
   approval_state: string;
   effective_state?: string;
+  /** How an approval treats content; absent on older servers. */
+  approval_mode?: string | null;
   device_count: number;
   people_count?: number;
   versions: string[];
@@ -511,6 +519,13 @@ export interface ComplianceItem {
 
 export function extensionItem(row: ExtensionAggregateLike): ComplianceItem {
   const state = row.effective_state ?? row.approval_state;
+  // An approval that accepts any content says so wherever it is shown.
+  const mode =
+    state === 'approved' &&
+    (row.approval_mode === 'any_version' ||
+      row.approval_mode === 'legacy_any_version')
+      ? row.approval_mode
+      : null;
   return {
     key: `ext:${row.agent_kind}/${row.extension_kind}/${row.extension_id}`,
     type: 'extension',
@@ -519,7 +534,7 @@ export function extensionItem(row: ExtensionAggregateLike): ComplianceItem {
     agentKind: row.agent_kind,
     kind: row.extension_kind,
     verdict: extensionVerdict(state),
-    reason: state,
+    reason: mode ?? state,
     devices: row.device_count,
     people: row.people_count ?? null,
     versions: row.versions ?? [],
@@ -568,6 +583,8 @@ export interface ItemFilters {
   type?: 'extension' | 'agent';
   agent?: string;
   kind?: string;
+  /** Only approvals from before Approve pinned content. */
+  legacy?: boolean;
 }
 
 export function filterItems(
@@ -764,13 +781,21 @@ export function extensionDecisionRow(
         : event.previous_state
           ? `${stateWord(event.previous_state)} → ${stateWord(event.new_state)}`
           : `Set to ${stateWord(event.new_state)}`;
+  const scope =
+    event.action === 'state_changed' && event.new_state === 'approved'
+      ? event.content_scope === 'any'
+        ? ' (any version)'
+        : event.content_scope === 'exact'
+          ? ' (this content)'
+          : ''
+      : '';
   return {
     id: `ext-${event.id}`,
     at: event.created_at,
     who: event.decided_by ?? 'Removed user',
     subject: event.extension_id,
     context: `${extensionKindLabel(event.extension_kind)} · ${agentLabel(event.agent_kind)}`,
-    change,
+    change: change + scope,
     note: event.note,
   };
 }

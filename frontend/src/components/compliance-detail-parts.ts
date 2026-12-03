@@ -27,13 +27,28 @@ export function stateChip(state: string | null | undefined): TemplateResult {
     >`;
   const label =
     state === 'content_changed'
-      ? 'Content changed since approval'
+      ? 'Changed since approval'
       : state === 'content_unverified'
         ? 'Content could not be checked'
         : 'Needs a decision';
   return html`<sl-badge class="chip" variant="warning" pill
     >${label}</sl-badge
   >`;
+}
+
+/** A neutral chip for an approval that accepts any content; nothing when pinned. */
+export function modeChip(
+  mode: string | null | undefined
+): TemplateResult | typeof nothing {
+  if (mode === 'any_version')
+    return html`<sl-badge class="chip mode" variant="neutral" pill
+      >Any version</sl-badge
+    >`;
+  if (mode === 'legacy_any_version')
+    return html`<sl-badge class="chip mode" variant="neutral" pill
+      >Approved (any version, from before pinning)</sl-badge
+    >`;
+  return nothing;
 }
 
 export function when(

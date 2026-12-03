@@ -143,6 +143,7 @@ def test_state_counts_follow_decisions(client: TestClient) -> None:
         "unapproved": 0,
         "unknown": 3,
         "total": 3,
+        "legacy_any_version": 0,
     }
     client.put(APPROVAL, json={"approval_state": "approved"})
     client.put(
@@ -154,6 +155,8 @@ def test_state_counts_follow_decisions(client: TestClient) -> None:
         "unapproved": 1,
         "unknown": 1,
         "total": 3,
+        # Approve now pins content, so nothing reads as a legacy approval.
+        "legacy_any_version": 0,
     }
 
 
