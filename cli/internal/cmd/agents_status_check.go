@@ -186,11 +186,25 @@ func checkAgentHooks(agent AgentConfig, state *localEnrollmentState) statusCheck
 	if source == "" || !isApprovalHookSupportedAgent(agent) {
 		return statusCheck{"hooks", checkOff, "no native approval hook for this agent"}
 	}
+	location := agentApprovalHookLocation(agent, source)
+	if source == permissionSourceOpenCode || isExtensionHarness(agent) {
+		// Plugin-based gates carry their key in their own control file, not
+		// in ~/.preloop/agents/*/permission_hook.json.
+		switch {
+		case location != "":
+			return statusCheck{"hooks", checkOK, "approval gate installed in " + location}
+		case previousOnboardingLevel(state) == "native" && strings.Contains(strings.ToLower(agent.Name), "deepseek"):
+			return statusCheck{"hooks", checkFail, "the DeepSeek approval plugin is not installed or not configured"}
+		case previousOnboardingLevel(state) == "native" && source == permissionSourceOpenCode:
+			return statusCheck{"hooks", checkFail, "the OpenCode approval plugin is not installed or not configured"}
+		default:
+			return statusCheck{"hooks", checkWarn, "the approval plugin is not checked for this agent"}
+		}
+	}
 	credentialErr := error(nil)
 	if _, err := resolvePermissionHookCredential(source); err != nil {
 		credentialErr = err
 	}
-	location := agentApprovalHookLocation(agent, source)
 	// Only a per-agent hook credential says onboarding installed hooks:
 	// for Claude Code the resolver also falls back to the MCP key.
 	hookCredentials, _ := loadPermissionHookCredentials(source)
@@ -277,16 +291,17 @@ func claudeSimpleModeSource() string {
 	if dir, err := claudeConfigDir(); err == nil {
 		paths = append(paths, filepath.Join(dir, "settings.json"), filepath.Join(dir, "settings.local.json"))
 	}
+	// A project's .claude settings apply to sessions started in it.
+	if cwd, err := os.Getwd(); err == nil {
+		paths = append(paths, filepath.Join(cwd, ".claude", "settings.json"), filepath.Join(cwd, ".claude", "settings.local.json"))
+	}
 	for _, path := range append(paths, claudeManagedSettingsSources()...) {
 		doc, err := loadJSONDocumentOrEmpty(path)
 		if err != nil {
 			continue
 		}
 		value, _ := asObjectMap(doc["env"])
-		if text, ok := value["CLAUDE_CODE_SIMPLE"].(string); ok && envTruthy(text) {
-			return path
-		}
-		if flag, ok := value["CLAUDE_CODE_SIMPLE"].(bool); ok && flag {
+		if claudeSimpleValueTruthy(value["CLAUDE_CODE_SIMPLE"]) {
 			return path
 		}
 	}

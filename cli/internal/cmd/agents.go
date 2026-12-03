@@ -4464,7 +4464,9 @@ func buildMCPEnrollmentPlan(agent AgentConfig, baseURL, token string, opts manag
 		// CLAUDE_CODE_SIMPLE switches every hook off, a managed one too.
 		if env, ok := asObjectMap(managedDoc["env"]); ok {
 			// Repair older enrollments even when model routing is skipped.
-			delete(env, "CLAUDE_CODE_SIMPLE")
+			if claudeSimpleValueTruthy(env["CLAUDE_CODE_SIMPLE"]) || !opts.Approvals {
+				delete(env, "CLAUDE_CODE_SIMPLE")
+			}
 		}
 	}
 	var removedPreloopServers []string

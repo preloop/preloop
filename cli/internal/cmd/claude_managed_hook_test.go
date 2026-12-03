@@ -182,6 +182,12 @@ func TestNativeWriteTargetsSkipCleanSettingsWithManagedHook(t *testing.T) {
 			t.Errorf("settings.json holding Preloop configuration is not a write target: %s", held)
 		}
 	}
+	for _, falsy := range []string{`{"env":{"CLAUDE_CODE_SIMPLE":"0"}}`, `{"env":{"CLAUDE_CODE_SIMPLE":"false"}}`} {
+		writeJSONFile(t, settings, falsy)
+		if hasSettings() {
+			t.Errorf("a falsy CLAUDE_CODE_SIMPLE makes settings.json a write target: %s", falsy)
+		}
+	}
 	writeJSONFile(t, settings, `{}`)
 	opts.NoModelRouting = false
 	opts.Level = "spend"

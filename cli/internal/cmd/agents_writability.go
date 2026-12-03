@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -471,12 +472,32 @@ func claudeNativeLeavesSettings(agent AgentConfig, opts managedEnrollmentOptions
 	text := string(data)
 	// CLAUDE_CODE_SIMPLE turns hooks off, the managed one included, so a
 	// file setting it must change.
-	for _, trace := range []string{"agt_", "agents permission-hook", "subscription-sync", "/anthropic", "preloop", "CLAUDE_CODE_SIMPLE"} {
+	var doc struct {
+		Env map[string]interface{} `json:"env"`
+	}
+	if json.Unmarshal(data, &doc) == nil && claudeSimpleValueTruthy(doc.Env["CLAUDE_CODE_SIMPLE"]) {
+		return false
+	}
+	for _, trace := range []string{"agt_", "agents permission-hook", "subscription-sync", "/anthropic", "preloop"} {
 		if strings.Contains(text, trace) {
 			return false
 		}
 	}
 	return true
+}
+
+// claudeSimpleValueTruthy reports whether a settings env value turns
+// CLAUDE_CODE_SIMPLE on; "0", "false" and "no" do not.
+func claudeSimpleValueTruthy(value interface{}) bool {
+	switch typed := value.(type) {
+	case string:
+		return envTruthy(typed)
+	case bool:
+		return typed
+	case float64:
+		return typed != 0
+	}
+	return false
 }
 
 func resolveAgentTypeLabel(agent AgentConfig) string {

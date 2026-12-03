@@ -264,3 +264,34 @@ func TestAgentApprovalHookLocationIgnoresSessionHooks(t *testing.T) {
 		t.Fatalf("approval hook not found: %q", got)
 	}
 }
+
+// protects=a project's .claude settings that turn hooks off fail the
+// check; fails_when=CLAUDE_CODE_SIMPLE in ./.claude/settings.local.json
+// passes; no_claim=other project roots.
+func TestStatusCheckClaudeSimpleModeInProject(t *testing.T) {
+	host := newStatusCheckHost(t)
+	project := t.TempDir()
+	t.Chdir(project)
+	writeJSONFile(t, filepath.Join(project, ".claude", "settings.local.json"), `{"env":{"CLAUDE_CODE_SIMPLE":"yes"}}`)
+	if got := checkByName(t, checkAgentStatus(host.agent, host.state, host.deps), "hooks"); got.State != checkFail {
+		t.Fatalf("project CLAUDE_CODE_SIMPLE = %s (%s)", got.State, got.Detail)
+	}
+}
+
+// protects=plugin-based agents are not failed for a hook credential they
+// never use; fails_when=an agent without a location helper (Pi) fails, or
+// OpenCode at native without its plugin passes; no_claim=installed plugins.
+func TestStatusCheckPluginAgents(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	pi := AgentConfig{Name: "Pi", ConfigPath: filepath.Join(t.TempDir(), "settings.json")}
+	if got := checkAgentHooks(pi, &localEnrollmentState{Level: "native"}); got.State == checkFail {
+		t.Fatalf("Pi hooks fail: %s", got.Detail)
+	}
+	opencode := AgentConfig{Name: "OpenCode", ConfigPath: filepath.Join(t.TempDir(), "opencode.json")}
+	if permissionSourceForAgent(opencode) != permissionSourceOpenCode {
+		t.Skip("OpenCode source not resolved from this config path")
+	}
+	if got := checkAgentHooks(opencode, &localEnrollmentState{Level: "native"}); got.State != checkFail {
+		t.Fatalf("OpenCode without its plugin = %s (%s)", got.State, got.Detail)
+	}
+}
