@@ -765,10 +765,20 @@ text behind that hash are uploaded separately, addressed by the same hash.
 | Plugin | Tree hash of the plugin's install directory |
 
 The tree hash lists one entry per regular file, `<relative path>\0<lowercase
-hex sha256 of the bytes>\n`, with `/` as the separator on every OS. A symlink is
-never followed; it contributes `<relative path>\0symlink\n`. The pin therefore
-covers the link's name but not where it points: re-pointing a link, or changing
-the file it points to, does not change the hash. Entries are sorted
+hex sha256 of the bytes>\n`, with `/` as the separator on every OS. A symlink
+is followed when its target, after every link on the way is resolved, is inside
+the extension directory it was found in and on the device the link is stored
+on, in at most 8 links. The extension directory is the agent's skills or
+commands directory (for example `.claude/skills` or `.agents/skills`, in the
+home or the project) or, for a plugin, the plugin's own install tree. A followed
+link contributes what it points to under the link's own path, exactly as if the
+file or directory were stored there, so a skill kit that keeps one checkout in
+`.claude/skills` and links each skill (or each file of a skill) beside it is
+hashed, described and reviewed like a copied skill. Any other symlink, one that
+leads elsewhere in the home (such as `~/.ssh`), crosses a device, dangles or
+loops, is not followed and
+contributes `<relative path>\0symlink\n`: the pin covers the link's name but
+not where it points, and the scan reports `extension_symlink`. Entries are sorted
 by path as raw bytes, concatenated, and hashed: `sha256:<lowercase hex>`. Changing
 one byte of any file or renaming a file changes the hash; directory listing order
 does not.
@@ -933,11 +943,26 @@ is done to it first, how to turn it off and who can read it.
 Never uploaded, and marked in the file list with the reason:
 
 - a binary file (not valid UTF-8, or containing a NUL byte): `binary`;
-- a symlink, which is never followed: `symlink`;
+- a symlink that was not followed (above): `symlink`, with `link` set to
+  `outside_root` (outside the extension directory), `other_device`,
+  `dangling` or `loop`;
 - a file over 256 KiB: `too_large`;
 - a file that contains a private key block: `private_key`;
 - a file that changed or could not be read while it was collected: `unreadable`;
 - text beyond the per extension cap: `over_budget`.
+
+A file read through a followed link (a skill file or a command) is listed and
+uploaded like any other, with `link: "followed"`. When the link leads into
+another extension of the same directory that is excluded from content
+collection (its `.preloop-no-content` file or an exclusion pattern), only its
+digest is sent, with status `not_selected`. A skill directory or command file
+that is itself such a link is treated as the excluded extension it points to:
+it is reported as excluded and no text is sent. Before **Approve this exact
+content**, the console states how many entries make up the hash, how many of
+them can be read, which were read through a link and which links were not
+followed. When any entry cannot be read there, or no text is stored at all,
+approving needs an explicit acknowledgement; **Review and approve** on a device
+row and **Review and pin** in the hash list open the same reader.
 
 All-user reports (`--all-users`) collect content only from the local profiles
 covered by their inventory, with profile-local scope and the same opt-outs.

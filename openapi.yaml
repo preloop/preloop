@@ -42429,6 +42429,17 @@ components:
               minimum: 1.0
           type: object
           title: Redactions
+        link:
+          anyOf:
+          - type: string
+            enum:
+            - followed
+            - outside_root
+            - other_device
+            - dangling
+            - loop
+          - type: 'null'
+          title: Link
       additionalProperties: false
       type: object
       required:
@@ -69763,6 +69774,17 @@ components:
           type: boolean
           title: Verified
           default: false
+        link:
+          anyOf:
+          - type: string
+            enum:
+            - followed
+            - outside_root
+            - other_device
+            - dangling
+            - loop
+          - type: 'null'
+          title: Link
       type: object
       required:
       - path

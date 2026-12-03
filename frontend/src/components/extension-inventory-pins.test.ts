@@ -99,6 +99,7 @@ async function mount(options: {
         calls.removed.push(id);
       }}
       .confirmUnpin=${() => options.confirm ?? true}
+      .contentLoader=${async () => null}
     ></extension-inventory>`
   );
   await waitUntil(() => !!element.shadowRoot?.querySelector('.footer'));
@@ -134,10 +135,25 @@ describe('extension inventory content pins', () => {
     // No hash, nothing exact to approve: only the changed row offers it.
     const buttons = root.querySelectorAll<HTMLElement>('.approve-exact');
     expect(buttons.length).to.equal(1);
+    // Exact approval goes through the reader for that hash, never one click.
     buttons[0].click();
-    await waitUntil(() => calls.updates.length === 1);
-    expect(calls.updates[0][1]).to.equal('approved');
-    expect(calls.updates[0][2]).to.equal(H2);
+    await waitUntil(() => !!root.querySelector('extension-content-viewer'));
+    const reader = root.querySelector('extension-content-viewer')!;
+    expect(reader.contentHash).to.equal(H2);
+    expect(calls.updates).to.have.length(0);
+    await waitUntil(
+      () => !!reader.shadowRoot?.querySelector('.acknowledge-partial')
+    );
+    const box = reader.shadowRoot!.querySelector<HTMLInputElement>(
+      '.acknowledge-partial'
+    )!;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await reader.updateComplete;
+    reader.shadowRoot!.querySelector<HTMLElement>('.approve-content')!.click();
+    // Already approved: the reader pins the hash it shows.
+    await waitUntil(() => calls.added.length === 1);
+    expect(calls.added).to.deep.equal([H2]);
 
     const [viewer] = await mount({
       page: page(items),
@@ -148,7 +164,8 @@ describe('extension inventory content pins', () => {
     expect(viewer.shadowRoot!.querySelector('.content-changed')).to.exist;
   });
 
-  // protects=hash list with counts and pin attribution, plus Pin action;
+  // protects=hash list with counts and pin attribution, plus a pin that goes
+  // through the reader's coverage gate;
   // fails_when=the list hides a bucket, the pinned row lacks who/when, or a
   // viewer can pin; no_claim=fixture pins stand in for GET approval.
   it('lists observed hashes and pins one', async () => {
@@ -169,7 +186,23 @@ describe('extension inventory content pins', () => {
     expect(text).to.include('No hash (Too large)');
     const pinButtons = root.querySelectorAll<HTMLElement>('.pin');
     expect(pinButtons.length).to.equal(1);
+    // Pinning opens the reader for that hash; nothing is pinned until the
+    // reader's coverage gate is passed.
     pinButtons[0].click();
+    await waitUntil(() => !!root.querySelector('extension-content-viewer'));
+    const reader = root.querySelector('extension-content-viewer')!;
+    expect(reader.contentHash).to.equal(H2);
+    expect(calls.added).to.have.length(0);
+    await waitUntil(
+      () => !!reader.shadowRoot?.querySelector('.acknowledge-partial')
+    );
+    const box = reader.shadowRoot!.querySelector<HTMLInputElement>(
+      '.acknowledge-partial'
+    )!;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await reader.updateComplete;
+    reader.shadowRoot!.querySelector<HTMLElement>('.approve-content')!.click();
     await waitUntil(() => calls.added.length === 1);
     expect(calls.added).to.deep.equal([H2]);
 

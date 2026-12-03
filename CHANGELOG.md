@@ -41,6 +41,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Enterprise path, which needs no install.
 - Compliance shows how data gets there on an account where nothing has been
   reported, and keeps row decisions on screen at 1440 pixels.
+- Linked skills are reviewable. Discovery follows a symlink when its target
+  stays inside the extension directory it was found in (the skills or
+  commands directory, or a plugin's own tree) and on the device the link is
+  on, so a skill kit that keeps one checkout in `~/.claude/skills` and links
+  each skill beside it reports its description and allowed tools, and its
+  content hash covers the linked files. A link elsewhere in the home, across
+  a device, dangling or looping is still not followed and is named in the
+  content viewer with the reason. The content hash of a
+  skill or plugin that contains followed links changes once after upgrading
+  the CLI; an existing pin on such a skill reports drift until it is
+  approved again. Hashes of trees without links are unchanged.
+- The content viewer states what a pin covers before "Approve this exact
+  content": how many files make up the hash, how many can be read, which
+  were read through a link, and which links were not followed. Approving
+  partly readable, withheld or missing content requires ticking an
+  acknowledgement. The device row action is now "Review and approve" and the
+  hash list's "Pin this content" is "Review and pin"; both open the content
+  first.
 - The manual step for a read-only agent configuration is one prepared file
   to copy and one command to finish (14 rows instead of up to 180 with
   native hooks). The block to merge, and the other ways to apply it, are in
