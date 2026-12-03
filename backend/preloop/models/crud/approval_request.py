@@ -733,6 +733,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         tool_name: str,
         fingerprint: str,
         source: str,
+        max_age_seconds: int,
     ) -> Optional[ApprovalRequest]:
         """Latest open or spendable approval for one external tool call.
 
@@ -754,11 +755,14 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             tool_name: Tool name as the runtime reported it.
             fingerprint: Fingerprint of the tool name and arguments.
             source: Tool source that created the grant.
+            max_age_seconds: Approved rows resolved longer ago are expired
+                grants and are ignored, so they cannot mask a pending one.
 
         Returns:
             The request, or None.
         """
         now = datetime.utcnow()
+        oldest = now - timedelta(seconds=max(0, int(max_age_seconds)))
         model = self.model
         return (
             db.query(model)
@@ -774,7 +778,12 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                         model.status == "pending",
                         or_(model.expires_at.is_(None), model.expires_at > now),
                     ),
-                    and_(model.status == "approved", model.tool_result.is_(None)),
+                    and_(
+                        model.status == "approved",
+                        model.tool_result.is_(None),
+                        model.resolved_at.isnot(None),
+                        model.resolved_at >= oldest,
+                    ),
                 ),
             )
             .order_by(

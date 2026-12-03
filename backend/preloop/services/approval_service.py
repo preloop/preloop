@@ -2733,6 +2733,7 @@ class ApprovalService:
         standing_bypass_text: Optional[str] = None,
         request_id: Optional[uuid.UUID] = None,
         registry_entry_id: Optional[uuid.UUID] = None,
+        external_grant: Optional[Dict[str, Any]] = None,
     ) -> ApprovalRequest:
         """Create approval request and send notifications through configured channels.
 
@@ -2759,10 +2760,19 @@ class ApprovalService:
             rule_context: Snapshot of the policy rule that required this
                 approval, built by services/approval_rule_context.py. Passed
                 straight through to the row; None when no rule was evaluated.
+            external_grant: One-time grant marker for an external runtime call
+                (``{"fingerprint", "source"}``). Only the external decision
+                path sets it; a marker inside ``tool_args`` from any caller is
+                always dropped, so no other path can plant a grant.
 
         Returns:
             Created approval request (may be already resolved if AI-driven)
         """
+        from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
+
+        tool_args = {k: v for k, v in tool_args.items() if k != EXTERNAL_GRANT_MARKER}
+        if external_grant is not None:
+            tool_args[EXTERNAL_GRANT_MARKER] = dict(external_grant)
         # Store raw tool_args for execution; redact only for logging/notifications
         # (see docs/architecture/security.md Redaction Policy)
         # Create approval request first

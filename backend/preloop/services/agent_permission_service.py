@@ -1226,10 +1226,7 @@ async def decide_external_tool_call(
     Returns:
         The decision.
     """
-    from preloop.models.crud.approval_request import (
-        EXTERNAL_GRANT_MARKER,
-        crud_approval_request,
-    )
+    from preloop.models.crud.approval_request import crud_approval_request
     from preloop.models.crud.tool_configuration import (
         get_or_create_tool_configuration_async,
         get_tool_config_by_name_and_source_async,
@@ -1269,8 +1266,45 @@ async def decide_external_tool_call(
             )
 
         fingerprint = external_call_fingerprint(tool_name, clean_input)
-        # Serialise identical calls until this transaction ends, so two
-        # concurrent first calls create one request, not two.
+        # Resolve (and possibly create, which commits) the workflow and the
+        # tool configuration before taking the lock: a commit releases it.
+        if config is None:
+            config = await get_or_create_tool_configuration_async(
+                db,
+                obj_in=ToolConfigurationCreate(
+                    tool_name=tool_name,
+                    tool_source=tool_source,
+                    account_id=account_id,
+                    approval_workflow_id=None,
+                    is_enabled=True,
+                    custom_config={},
+                ),
+                account_id=account_id,
+            )
+        # Keep the id only: resolving the workflow may roll back on a race,
+        # which expires loaded rows.
+        config_id = config.id
+        if rule_wf_id is not None:
+            from preloop.models.crud.approval_workflow import (
+                get_approval_workflow_async,
+            )
+
+            workflow = await get_approval_workflow_async(
+                db, workflow_id=rule_wf_id, account_id=account_id
+            )
+            if workflow is None:
+                await db.commit()
+                return ExternalDecision(
+                    "deny", "Required approval workflow is unavailable", rule_ctx
+                )
+        else:
+            workflow = await resolve_workflow(
+                db, account_id, None, managed_agent_id=managed_agent_id
+            )
+        await db.commit()
+
+        # Serialise identical calls from here to the commit that records the
+        # request, so two concurrent first calls create one request, not two.
         await db.execute(
             select(
                 func.pg_advisory_xact_lock(
@@ -1290,6 +1324,7 @@ async def decide_external_tool_call(
                 tool_name=tool_name,
                 fingerprint=fingerprint,
                 source=tool_source,
+                max_age_seconds=grant_max_age_seconds,
             )
         )
         if existing is not None and existing.status == "approved":
@@ -1305,8 +1340,8 @@ async def decide_external_tool_call(
                     commit=False,
                 )
             )
-            await db.commit()
             if consumed:
+                await db.commit()
                 return ExternalDecision(
                     "allow",
                     f"Approved in Preloop (approval request {request_id}); "
@@ -1320,52 +1355,19 @@ async def decide_external_tool_call(
                 "approval_pending", EXTERNAL_APPROVAL_PENDING, rule_ctx, existing.id
             )
 
-        if rule_wf_id is not None:
-            from preloop.models.crud.approval_workflow import (
-                get_approval_workflow_async,
-            )
-
-            workflow = await get_approval_workflow_async(
-                db, workflow_id=rule_wf_id, account_id=account_id
-            )
-            if workflow is None:
-                await db.commit()
-                return ExternalDecision(
-                    "deny", "Required approval workflow is unavailable", rule_ctx
-                )
-        else:
-            workflow = await resolve_workflow(
-                db, account_id, None, managed_agent_id=managed_agent_id
-            )
-        if config is None:
-            config = await get_or_create_tool_configuration_async(
-                db,
-                obj_in=ToolConfigurationCreate(
-                    tool_name=tool_name,
-                    tool_source=tool_source,
-                    account_id=account_id,
-                    approval_workflow_id=None,
-                    is_enabled=True,
-                    custom_config={},
-                ),
-                account_id=account_id,
-            )
         approval_args = dict(clean_input)
-        approval_args[EXTERNAL_GRANT_MARKER] = {
-            "fingerprint": fingerprint,
-            "source": tool_source,
-        }
         # Recorded for another runtime: Preloop decides it but never runs it.
         approval_args[TOOL_ORIGIN_MARKER] = "native"
         approval = await ApprovalService(db, base_url).create_and_notify(
             account_id=account_id,
-            tool_configuration_id=config.id,
+            tool_configuration_id=config_id,
             approval_workflow=workflow,
             tool_name=tool_name,
             tool_args=approval_args,
             managed_agent_id=managed_agent_id,
             managed_agent_name=managed_agent_name,
             rule_context=rule_ctx,
+            external_grant={"fingerprint": fingerprint, "source": tool_source},
         )
         await db.commit()
         return ExternalDecision(

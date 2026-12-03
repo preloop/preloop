@@ -100,7 +100,12 @@ def async_sessions() -> Iterator[None]:
 
 
 def _rule(
-    sync_engine: Any, account: models.Account, *, action: str, expression: str
+    sync_engine: Any,
+    account: models.Account,
+    *,
+    action: str,
+    expression: str,
+    with_workflow: bool = True,
 ) -> None:
     with Session(sync_engine) as db:
         config = models.ToolConfiguration(
@@ -112,7 +117,7 @@ def _rule(
         db.add(config)
         db.flush()
         workflow_id = None
-        if action == "require_approval":
+        if action == "require_approval" and with_workflow:
             workflow = models.ApprovalWorkflow(
                 account_id=account.id, name="External", approval_type="manual"
             )
@@ -603,3 +608,110 @@ def test_upsert_adopts_concurrent_winner_when_capacity_refuses(
         crud_managed_agent.upsert_external_agent(
             db, **{**kwargs, "session_source_id": "env-1:new"}
         )
+
+
+def test_stale_grant_does_not_mask_pending_request(
+    sync_engine, account, agent, async_sessions
+) -> None:
+    """protects=after an approval ages out, retries create one new request
+    and then report it as pending; fails_when=every retry creates another
+    request because the stale approval is found first; no_claim=cleanup of
+    stale rows."""
+    _rule(sync_engine, account, action="require_approval", expression="true")
+    first = _decide(account, agent)
+    _resolve(sync_engine, first.approval_request_id, "approved", age_seconds=120)
+    assert _decide(account, agent, max_age=60).action == "approval_required"
+    second = _decide(account, agent, max_age=60)
+    assert second.action == "approval_pending"
+    pending = [r for r in _requests(sync_engine, account) if r.status == "pending"]
+    assert len(pending) == 1
+
+
+def test_concurrent_first_calls_one_request_when_workflow_is_created(
+    sync_engine, account, agent, async_sessions
+) -> None:
+    """protects=one request for two concurrent first calls even when the
+    first call has to create the approval workflow (a commit); fails_when=the
+    lock is released by that commit and two requests appear; no_claim=more
+    than two concurrent callers."""
+    _rule(
+        sync_engine,
+        account,
+        action="require_approval",
+        expression="true",
+        with_workflow=False,
+    )
+
+    async def both() -> list[aps.ExternalDecision]:
+        kwargs: dict[str, Any] = dict(
+            base_url="http://preloop.test",
+            account_id=str(account.id),
+            managed_agent_id=agent.id,
+            managed_agent_name=agent.display_name,
+            tool_name=TOOL,
+            tool_input=dict(ARGS),
+            tool_source=COPILOT_STUDIO_TOOL_SOURCE,
+            grant_max_age_seconds=3600,
+        )
+        return list(
+            await asyncio.gather(
+                decide_external_tool_call(**kwargs),
+                decide_external_tool_call(**kwargs),
+            )
+        )
+
+    results = asyncio.run(both())
+    assert sorted(r.action for r in results) == [
+        "approval_pending",
+        "approval_required",
+    ]
+    assert len(_requests(sync_engine, account)) == 1
+
+
+def test_marker_planted_through_another_path_is_dropped(
+    sync_engine, account, agent, async_sessions
+) -> None:
+    """protects=an approval created by any other path cannot carry an
+    external grant, even with a correct fingerprint and source;
+    fails_when=a planted marker is stored and spent; no_claim=callers that
+    bypass ApprovalService."""
+    from preloop.services.approval_service import ApprovalService
+
+    _rule(sync_engine, account, action="require_approval", expression="true")
+    with Session(sync_engine) as db:
+        config = (
+            db.query(models.ToolConfiguration)
+            .filter_by(account_id=account.id, tool_name=TOOL)
+            .one()
+        )
+        workflow = (
+            db.query(models.ApprovalWorkflow).filter_by(account_id=account.id).one()
+        )
+        config_id, workflow_id = config.id, workflow.id
+    planted = {
+        **ARGS,
+        EXTERNAL_GRANT_MARKER: {
+            "fingerprint": external_call_fingerprint(TOOL, ARGS),
+            "source": COPILOT_STUDIO_TOOL_SOURCE,
+        },
+    }
+
+    async def plant() -> Any:
+        async with aps.get_async_db_session() as db:
+            wf = await db.get(models.ApprovalWorkflow, workflow_id)
+            row = await ApprovalService(db, "http://preloop.test").create_and_notify(
+                account_id=str(account.id),
+                tool_configuration_id=config_id,
+                approval_workflow=wf,
+                tool_name=TOOL,
+                tool_args=planted,
+                managed_agent_id=agent.id,
+            )
+            await db.commit()
+            return row.id
+
+    request_id = asyncio.run(plant())
+    _resolve(sync_engine, request_id, "approved")
+    [row] = _requests(sync_engine, account)
+    assert EXTERNAL_GRANT_MARKER not in row.tool_args
+    assert _decide(account, agent).action == "approval_required"
