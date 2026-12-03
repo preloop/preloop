@@ -102,12 +102,16 @@ export function reportCoverageText(coverage: {
   if (coverage.completeness === 'complete') return 'Complete';
   if (coverage.completeness === 'unknown')
     return 'Unknown: the collector predates coverage reporting';
-  if (coverage.partial_kinds?.length)
+  // null: the collector made no per-kind claims, so a partial report
+  // removes nothing. []: every kind was listed and removals counted.
+  if (coverage.partial_kinds == null)
+    return 'Partial: the report did not list every kind, so nothing absent from it counts as removed.';
+  if (coverage.partial_kinds.length)
     return (
       `Partial: ${kindList(coverage.partial_kinds)} not fully listed. ` +
       'Other kinds are complete, so their removals count.'
     );
-  return 'Partial: the report did not list every kind, so nothing absent from it counts as removed.';
+  return 'Partial for another reason. Every extension kind was fully listed, so removals count.';
 }
 
 /**

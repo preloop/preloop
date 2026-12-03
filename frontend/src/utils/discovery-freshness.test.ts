@@ -84,6 +84,17 @@ describe('discovery freshness copy', () => {
     ).to.equal(
       'Partial: the report did not list every kind, so nothing absent from it counts as removed.'
     );
+    // Partial for a reason outside the extension lists (an unreadable
+    // managed policy, say): every kind was listed, so removals counted.
+    expect(
+      reportCoverageText({
+        completeness: 'partial',
+        partial_kinds: [],
+        reasons: [],
+      })
+    ).to.equal(
+      'Partial for another reason. Every extension kind was fully listed, so removals count.'
+    );
     expect(
       reportCoverageText({ completeness: 'complete', reasons: [] })
     ).to.equal('Complete');

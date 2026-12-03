@@ -119,9 +119,11 @@ var extensionKinds = []string{"command", "hook", "mcp_server", "plugin", "skill"
 // even when another kind's collection was partial.
 func (s *extensionScan) kindCompleteness() map[string]string {
 	result := make(map[string]string, len(extensionKinds))
+	// An error recorded without a kind fails closed for every kind.
+	unattributed := len(s.errors) > 0 && len(s.kindErrors) == 0
 	for _, kind := range extensionKinds {
 		result[kind] = "complete"
-		if s.kindErrors["*"] || s.kindErrors[kind] {
+		if unattributed || s.kindErrors["*"] || s.kindErrors[kind] {
 			result[kind] = "partial"
 		}
 	}
@@ -661,6 +663,8 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 	}
 	root := scan.open(home)
 	if root == nil {
+		// Nothing was listed, so no kind can prove a removal.
+		scan.failAll("extension_unreadable")
 		return scan.extensions, []string{"extension_unreadable"}
 	}
 	defer root.root.Close()

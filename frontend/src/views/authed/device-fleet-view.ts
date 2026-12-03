@@ -23,7 +23,7 @@ import {
   getDeviceCoverage,
   type ExtensionCoverage,
 } from '../../extension-inventory-api';
-import { getRunner } from '../../api';
+import { getRunners } from '../../api';
 import { agentKindLabel } from '../../utils/agent-kinds';
 import { userHref } from '../../utils/user-href';
 import {
@@ -738,26 +738,21 @@ export class DeviceFleetView extends LitElement {
     device: DeviceFleetDevice,
     signal: AbortSignal
   ): Promise<void> {
-    const [coverage, runners] = await Promise.all([
+    // One runner list for the account rather than a request per runner.
+    const [coverage, records] = await Promise.all([
       // Only fingerprinted devices have discovery reports to describe.
       /^fp:[0-9a-f]{64}$/.test(device.device_key)
         ? getDeviceCoverage(device.device_key.slice(3)).catch(() => null)
         : null,
-      Promise.all(
-        device.runners.map((runner) =>
-          getRunner(runner.id)
-            .then((record) => [
-              runner.id,
-              record.capabilities?.discovery_status,
-            ])
-            .catch(() => [runner.id, undefined])
-        )
-      ),
+      device.runners.length ? getRunners().catch(() => []) : [],
     ]);
     if (signal.aborted) return;
+    const ids = new Set(device.runners.map((runner) => runner.id));
     const statuses: Record<string, RunnerDiscoveryStatus> = {};
-    for (const [id, status] of runners)
-      if (status) statuses[id as string] = status as RunnerDiscoveryStatus;
+    for (const record of records) {
+      const status = record.capabilities?.discovery_status;
+      if (ids.has(record.id) && status) statuses[record.id] = status;
+    }
     this.discovery = { coverage, runners: statuses };
   }
   /** The map is its own request, so a slow graph never holds the table. */

@@ -222,24 +222,27 @@ describe('Device fleet', () => {
         },
       },
       {
-        path: '/api/v1/runners/runner-1',
-        body: {
-          id: 'runner-1',
-          name: 'Example runner',
-          capabilities: {
-            discovery_status: {
-              result: 'reported',
-              last_success: iso(-3),
-              next_attempt: iso(23 * 60 + 30),
-              trigger: 'change',
-              coverage: {
-                profiles: 'current',
-                project_roots: 1,
-                partial_kinds: ['skill'],
+        path: '/api/v1/runners',
+        body: [
+          { id: 'runner-elsewhere', name: 'Other', capabilities: null },
+          {
+            id: 'runner-1',
+            name: 'Example runner',
+            capabilities: {
+              discovery_status: {
+                result: 'reported',
+                last_success: iso(-3),
+                next_attempt: iso(23 * 60 + 30),
+                trigger: 'change',
+                coverage: {
+                  profiles: 'current',
+                  project_roots: 1,
+                  partial_kinds: ['skill'],
+                },
               },
             },
           },
-        },
+        ],
       },
     ]);
     const view = await mount();
@@ -263,6 +266,9 @@ describe('Device fleet', () => {
     expect(text('finding-age')).to.match(/^Open for /);
     const coverageCall = api.callsTo('/api/v1/agents/discovery-extensions')[0];
     expect(coverageCall.search).to.contain('fingerprint=' + 'a'.repeat(64));
+    // One runner list, not one request per runner.
+    expect(api.callsTo('/api/v1/runners')).to.have.length(1);
+    expect(api.callsTo(/^\/api\/v1\/runners\/.+/)).to.have.length(0);
   });
   it('opens the requested finding from the device route', async () => {
     const finding = fleetExtensionFindings[1];
