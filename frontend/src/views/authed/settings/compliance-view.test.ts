@@ -1189,7 +1189,9 @@ describe('Compliance view', () => {
       extensions,
       agents: async () =>
         ({ items: [], counts: {}, versions_visible: true }) as never,
-      confirm: sinon.stub().resolves(false),
+      // A single extension Approve asks through the approve dialog.
+      askApprove: sinon.stub().resolves(null),
+      currentHashes: async () => [],
     });
     const el = await render(d);
     expect(rows(el)[0]).to.equal('ext:claude_code/skill/review-check');
@@ -1202,9 +1204,9 @@ describe('Compliance view', () => {
     await el.updateComplete;
     expect(rows(el)[0]).to.equal('ext:claude_code/mcp_server/ref-bad');
     approve.click();
-    await waitUntil(() => (d.confirm as sinon.SinonStub).called);
-    expect((d.confirm as sinon.SinonStub).firstCall.args[0]).to.equal(
-      'Approve review-check (Skill)?'
+    await waitUntil(() => (d.askApprove as sinon.SinonStub).called);
+    expect((d.askApprove as sinon.SinonStub).firstCall.args[0].name).to.equal(
+      'review-check'
     );
     expect(approve.closest('tr')!.getAttribute('data-item')).to.equal(
       'ext:claude_code/skill/review-check'

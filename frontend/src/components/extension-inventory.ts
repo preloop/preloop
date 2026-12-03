@@ -994,7 +994,7 @@ export class ExtensionInventory extends LitElement {
   private unpin(row: ExtensionAggregate, pin: ExtensionPin): void {
     const last = this.pins.length === 1;
     const message = last
-      ? 'Unpin the last content hash? The approval becomes a name approval and any content is approved again.'
+      ? 'Unpin the last content hash? The approval stays tied to reviewed content, so every version devices report will read Changed since approval until someone approves it again.'
       : 'Unpin this content hash? Devices reporting it will show Changed since approval.';
     if (!this.confirmUnpin(message)) return;
     void this.act(row, () => this.pinRemover(row, pin.id));
@@ -1044,7 +1044,11 @@ export class ExtensionInventory extends LitElement {
 
   private hashList(row: ExtensionAggregate): TemplateResult {
     const pinned = new Map(this.pins.map((pin) => [pin.content_hash, pin]));
-    const canPin = this.canManage && row.approval_state === 'approved';
+    // An any-version approval holds no pins: Approve this content instead.
+    const canPin =
+      this.canManage &&
+      row.approval_state === 'approved' &&
+      row.approval_mode !== 'any_version';
     return html`<tr class="hashes">
       <td colspan=${this.selectable ? 7 : 6}>
         <ul aria-label=${`Content hashes for ${row.extension_id}`}>

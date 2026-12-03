@@ -893,7 +893,9 @@ Each device row reports an `effective_state`:
 | `approved` | | some | not pinned | `content_changed` |
 | `approved` | | some | null | `content_unverified` |
 
-The lifecycle: Approve pins every hash present devices report at that moment
+The lifecycle: Approve pins every hash present devices report at that moment (at most 50,
+most widely installed first; `POST .../bulk` does the same per item and answers
+409 if a request would pass the limit)
 (`GET .../{extension_id}/current-hashes` lists them first). When a device reports
 new content it reads `content_changed`, the runtime hook denies it, and it stays
 that way until someone with `manage_agents` approves it again. Approving again
@@ -983,8 +985,9 @@ block an extension from loading or running.
 
 `POST .../{extension_id}/pins` with `{"content_hash": "sha256:...", "version":
 null, "note": null}` pins a hash and `DELETE .../{extension_id}/pins/{pin_id}`
-removes one; both require `manage_agents`. A malformed hash or an approval that
-is not `approved` returns 422, a missing approval or a pin of another approval
+removes one; both require `manage_agents`. A malformed hash, an approval that
+is not `approved`, or an approval for any version (approve the content instead)
+returns 422, a missing approval or a pin of another approval
 404, and a duplicate or a 51st pin 409. Approval reads include `pins: [{id,
 content_hash, version, note, pinned_by_user_id, pinned_by, pinned_at}]`.
 

@@ -215,6 +215,19 @@ describe('extension inventory content pins', () => {
     expect(viewer.shadowRoot!.querySelector('.pin, .unpin')).to.be.null;
   });
 
+  // protects=an any-version approval holds no pins; fails_when=its hash list
+  // offers Pin, which the server refuses; no_claim=fixture aggregate.
+  it('offers no per-hash pin on an any-version approval', async () => {
+    const [element] = await mount({
+      page: page([{ ...aggregate, approval_mode: 'any_version', pin_count: 0 }]),
+      manage: true,
+    });
+    const root = element.shadowRoot!;
+    root.querySelector<HTMLElement>('.toggle-hashes')!.click();
+    await waitUntil(() => root.querySelectorAll('.hashes li').length === 3);
+    expect(root.querySelector('.pin')).to.be.null;
+  });
+
   // protects=unpin is confirmed; fails_when=cancel still deletes or confirm
   // does not; no_claim=confirmUnpin stub stands in for the dialog.
   it('unpins only after confirmation', async () => {

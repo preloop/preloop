@@ -360,9 +360,16 @@ def bulk_set_approvals(
     previous = crud_extension_approval.states_for(
         db, account_id=account.id, identities=payload.extensions
     )
-    count = crud_extension_approval.set_bulk_state(
-        db, account_id=account.id, decided_by_user_id=current_user.id, payload=payload
-    )
+    try:
+        count = crud_extension_approval.set_bulk_state(
+            db,
+            account_id=account.id,
+            decided_by_user_id=current_user.id,
+            payload=payload,
+        )
+    except (PinConflictError, PinStateError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     db.commit()
     for item in dict.fromkeys(payload.extensions):
         _audit_decision(

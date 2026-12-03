@@ -6,11 +6,16 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_extension_approval
-from preloop.models.crud.extension_approval import approval_mode, effective_state
+from preloop.models.crud.extension_approval import (
+    MAX_PINS_PER_APPROVAL,
+    approval_mode,
+    effective_state,
+)
 from preloop.schemas.discovered_extension import ExtensionApprovalUpdate
 from preloop.services.extension_runtime_deny import call_target, denial_reason
 from tests.test_extension_approval_pins import H1, H2, H3, device_report
@@ -275,3 +280,91 @@ def test_decision_history_records_the_scope(client: TestClient) -> None:
     items = client.get("/api/v1/agents/extension-decisions").json()["items"]
     scopes = [i["content_scope"] for i in items if i["action"] == "state_changed"]
     assert sorted(scopes, key=str) == sorted(["exact", "any", None], key=str)
+
+
+def report_many(client: TestClient, count: int, kind_id: str = "reviewer@community") -> None:
+    """Report ``count`` devices, each with its own content hash."""
+    for index in range(count):
+        payload = device_report(f"{index + 1:064x}", f"sha256:{index + 1:064x}")
+        if kind_id != "reviewer@community":
+            for item in (
+                payload["candidates"][0]["extensions"]
+                + payload["evidence"]["applications"][0]["extensions"]
+            ):
+                item["id"] = kind_id
+        assert client.post(REPORTS, json=payload).status_code == 202
+
+
+def test_approve_caps_pins_at_the_limit(client: TestClient) -> None:
+    """protects=a widely forked extension can still be approved;
+    fails_when=a single or bulk approve over 50 hashes fails (409/500), or
+    keep-both silently passes the cap; no_claim=equal device counts.
+    """
+    report_many(client, MAX_PINS_PER_APPROVAL + 5)
+    response = client.put(APPROVAL, json={"approval_state": "approved"})
+    assert response.status_code == 200, response.text
+    assert len(response.json()["pins"]) == MAX_PINS_PER_APPROVAL
+    body = {"approval_state": "approved", "extensions": [KEY]}
+    assert client.post(BULK, json=body).status_code == 200
+    assert len(pinned(client)) == MAX_PINS_PER_APPROVAL
+    hashes = client.get(APPROVAL + "/current-hashes").json()["content_hashes"]
+    assert len(hashes) == MAX_PINS_PER_APPROVAL
+
+
+def test_keep_both_past_the_limit_is_a_clear_409(client: TestClient) -> None:
+    """protects=keep-both cannot exceed the pin limit; fails_when=it 500s or
+    stores more than 50 pins; no_claim=none.
+    """
+    report_many(client, MAX_PINS_PER_APPROVAL)
+    assert client.put(APPROVAL, json={"approval_state": "approved"}).status_code == 200
+    # H1 on two devices outranks the one-device hashes, so Approve wants it.
+    for fingerprint in ("e" * 64, "f" * 64):
+        payload = device_report(fingerprint, H1)
+        assert client.post(REPORTS, json=payload).status_code == 202
+    keep = {"approval_state": "approved", "keep_existing_pins": True}
+    response = client.put(APPROVAL, json=keep)
+    assert response.status_code == 409 and "exceed" in response.text
+    assert len(pinned(client)) == MAX_PINS_PER_APPROVAL
+
+
+def test_pins_cannot_be_added_to_an_any_version_approval(client: TestClient) -> None:
+    """protects=the export never pairs any-version with hashes, which the CLI
+    rejects; fails_when=POST /pins succeeds on an any approval; no_claim=none.
+    """
+    report_hashes(client, H1)
+    body = {"approval_state": "approved", "content_scope": "any", "note": "ok"}
+    assert client.put(APPROVAL, json=body).status_code == 200
+    response = client.post(APPROVAL + "/pins", json={"content_hash": H1})
+    assert response.status_code == 422
+    entry = client.get(EXPORT, params={"content_scope": "true"}).json()["entries"][0]
+    assert entry["content_scope"] == "any" and entry["content_hashes"] == []
+
+
+def test_bulk_approve_statement_count_does_not_grow_per_item(
+    client: TestClient, db_session: Session
+) -> None:
+    """protects=bulk approve holds the account lock briefly; fails_when=the
+    pinning work issues statements per item; no_claim=counts statements, not
+    time.
+    """
+    names = [f"kit-{index}" for index in range(30)]
+    for name in names:
+        report_many(client, 1, kind_id=name)
+
+    def statements(count: int) -> int:
+        seen: list[str] = []
+        listener = lambda *args: seen.append(args[2])  # noqa: E731
+        engine = db_session.get_bind()
+        event.listen(engine, "before_cursor_execute", listener)
+        try:
+            body = {
+                "approval_state": "approved",
+                "extensions": [{**KEY, "extension_id": n} for n in names[:count]],
+            }
+            assert client.post(BULK, json=body).status_code == 200
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        return sum("extension_approval_pin" in s for s in seen)
+
+    # Batched inserts may split into a couple of pages; never one per item.
+    assert statements(3) <= 3 and statements(30) <= 3
