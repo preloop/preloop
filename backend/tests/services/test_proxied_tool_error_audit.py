@@ -7,7 +7,6 @@ Regression: an upstream ``isError`` result lost ``isError`` and
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -15,12 +14,10 @@ from uuid import uuid4
 
 import httpx
 import pytest
-import pytest_asyncio
 from fastmcp.tools import Tool
 from fastmcp.tools import ToolResult
 from mcp import types
 from sqlalchemy.engine import Engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from preloop.services.dynamic_fastmcp import DynamicFastMCP
 from preloop.services.dynamic_mcp_server import UserContext
@@ -612,20 +609,6 @@ async def test_cancelled_approval_wait_records_cancelled(
         await task
     client.call_tool.assert_not_called()
     assert _audit_kwargs(audit_service)["result"] == "cancelled"
-
-
-@pytest_asyncio.fixture
-async def approval_db_engine(
-    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[Engine]:
-    """Keep pooled approval connections on the event loop that opened them."""
-    engine = create_async_engine(db_engine.url.set(drivername="postgresql+asyncpg"))
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    monkeypatch.setattr("preloop.models.db.session._async_session_factory", factory)
-    try:
-        yield db_engine
-    finally:
-        await engine.dispose()
 
 
 async def test_proxy_caller_stops_and_repeats_expired_request(
