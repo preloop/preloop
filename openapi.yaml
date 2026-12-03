@@ -15108,7 +15108,7 @@ paths:
       tags:
       - Projects
       summary: Create Project
-      description: Create a new project, ensuring user has access to the organization.
+      description: Register a project and attempt a live lookup of its GitHub repository.
       operationId: create_project_api_v1_projects_post
       security:
       - bearerAuth: []
@@ -15124,7 +15124,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProjectResponse'
+                $ref: '#/components/schemas/ProjectRegistrationResponse'
         '400':
           description: The identifier already exists in this organization
         '404':
@@ -15544,6 +15544,48 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/projects/{project_id}/refresh:
+    post:
+      tags:
+      - Projects
+      summary: Refresh Project Repository
+      description: Refresh the slug and verified metadata for one GitHub App repository.
+      operationId: refresh_project_repository_api_v1_projects__project_id__refresh_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+        '400':
+          description: Repository metadata refresh is unsupported for the tracker
+        '403':
+          description: The caller lacks permission or the project is out of scope
+        '404':
+          description: Project not found in the caller's account
+        '409':
+          description: The GitHub App installation or binding is unavailable
+        '422':
+          description: The project repository ID is invalid or inaccessible
+        '429':
+          description: The account's repository lookup budget is exhausted
+        '502':
+          description: GitHub repository metadata could not be fetched
+        '503':
+          description: GitHub rate limited the lookup
+        '401':
+          description: Invalid or expired credential
       x-restricted-ci: deny
   /api/v1/projects/test-connection:
     post:
@@ -61224,6 +61266,118 @@ components:
       - name
       - identifier
       title: ProjectIdentifier
+    ProjectRegistrationResponse:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Project name
+        identifier:
+          type: string
+          title: Identifier
+          description: Project identifier
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+          description: Project description
+        settings:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Settings
+          description: Project-specific settings
+        tracker_configurations:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Tracker Configurations
+          description: Issue tracker configurations
+        id:
+          type: string
+          title: Id
+          description: Project ID
+        organization_id:
+          type: string
+          title: Organization Id
+          description: Organization ID
+        created_at:
+          type: string
+          title: Created At
+          description: Creation timestamp
+        updated_at:
+          type: string
+          title: Updated At
+          description: Last update timestamp
+        repository_slug:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repository Slug
+          description: Current repository slug stored on the project
+        repository_metadata:
+          anyOf:
+          - $ref: '#/components/schemas/ProjectRepositoryMetadata'
+          - type: 'null'
+        group:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Group
+          description: Grouping label inside the organization, for example the Bitbucket
+            project a repository belongs to.
+        repository_metadata_error:
+          anyOf:
+          - $ref: '#/components/schemas/ProjectRepositoryMetadataError'
+          - type: 'null'
+      type: object
+      required:
+      - name
+      - identifier
+      - id
+      - organization_id
+      - created_at
+      - updated_at
+      title: ProjectRegistrationResponse
+      description: Project registration and the outcome of its live repository lookup.
+    ProjectRepositoryMetadata:
+      properties:
+        repository_id:
+          type: string
+          title: Repository Id
+          description: Immutable provider repository ID
+        full_name:
+          type: string
+          title: Full Name
+          description: Current provider repository full name
+        default_branch:
+          type: string
+          title: Default Branch
+          description: Current provider default branch
+      type: object
+      required:
+      - repository_id
+      - full_name
+      - default_branch
+      title: ProjectRepositoryMetadata
+      description: Repository identity and default branch verified by the provider.
+    ProjectRepositoryMetadataError:
+      properties:
+        code:
+          type: string
+          title: Code
+        message:
+          type: string
+          title: Message
+      type: object
+      required:
+      - code
+      - message
+      title: ProjectRepositoryMetadataError
+      description: Why repository metadata could not be populated during registration.
     ProjectResponse:
       properties:
         name:
@@ -61270,6 +61424,16 @@ components:
           type: string
           title: Updated At
           description: Last update timestamp
+        repository_slug:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repository Slug
+          description: Current repository slug stored on the project
+        repository_metadata:
+          anyOf:
+          - $ref: '#/components/schemas/ProjectRepositoryMetadata'
+          - type: 'null'
         group:
           anyOf:
           - type: string

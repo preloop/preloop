@@ -3,14 +3,16 @@
 import datetime
 import logging
 import uuid
-from typing import List, Optional
+from typing import Any, List, Optional
 
+from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_accessible_projects
+from preloop.api.heavy_routes import heavy_route
 from preloop.api.traffic_attribution import mark_empty_after_create
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
@@ -20,6 +22,7 @@ from preloop.services.project_discovery import discover_projects
 from preloop.schemas.readiness import ReadinessPolicy, ReadinessPolicyInput
 from preloop.schemas.project import (
     ProjectCreate,
+    ProjectRegistrationResponse,
     ProjectResponse,
     ProjectTransferReceipt,
     ProjectTransferRequest,
@@ -29,6 +32,12 @@ from preloop.schemas.project import (
     TestConnectionResponse,
 )
 from preloop.services.managed_credentials import tracker_credential_source
+from preloop.services.project_repository import (
+    github_app_repository,
+    lookup_repository_project,
+    repository_error,
+)
+from preloop.services.rate_limit import RateLimitExceeded
 from preloop.sync.trackers import create_tracker_client
 from preloop.models.crud.organization import CRUDOrganization
 from preloop.models.crud.project import (
@@ -37,6 +46,7 @@ from preloop.models.crud.project import (
     find_same_repository_projects,
     lock_repository_identity,
     repository_host,
+    repository_metadata_values,
 )
 from preloop.models.crud.tracker import CRUDTracker
 from preloop.models.crud.issue import CRUDIssue
@@ -77,12 +87,7 @@ def _get_organization_in_account(
         org_uuid = uuid.UUID(str(organization_id))
     except ValueError:
         return None
-    return (
-        db.query(Organization)
-        .join(Organization.tracker)
-        .filter(Organization.id == org_uuid, Tracker.account_id == account_id)
-        .first()
-    )
+    return crud_organization.get(db, id=org_uuid, account_id=str(account_id))
 
 
 def _get_project_in_account(
@@ -93,18 +98,43 @@ def _get_project_in_account(
         project_uuid = uuid.UUID(str(project_id))
     except ValueError:
         return None
-    return (
-        db.query(Project)
-        .join(Project.organization)
-        .join(Organization.tracker)
-        .filter(Project.id == project_uuid, Tracker.account_id == account_id)
-        .first()
-    )
+    return crud_project.get(db, id=project_uuid, account_id=str(account_id))
+
+
+def _project_response(project: Project) -> dict[str, Any]:
+    """Serialize a project's stored repository fields and other public data."""
+    metadata = project.meta_data if isinstance(project.meta_data, dict) else {}
+    repository_metadata = None
+    fields = ("repository_id", "full_name", "default_branch")
+    if all(
+        isinstance(metadata.get(field), str) and metadata[field] for field in fields
+    ):
+        repository_metadata = {field: metadata[field] for field in fields}
+    return {
+        "id": project.id,
+        "name": project.name,
+        "identifier": project.identifier,
+        "description": project.description,
+        "organization_id": project.organization_id,
+        "settings": project.settings,
+        "tracker_configurations": project.tracker_settings,
+        "created_at": project.created_at.isoformat(),
+        "updated_at": project.updated_at.isoformat(),
+        "repository_slug": project.slug,
+        "repository_metadata": repository_metadata,
+    }
+
+
+def _registration_error(exc: HTTPException) -> dict[str, str]:
+    """Convert a repository lookup failure to the registration response shape."""
+    if isinstance(exc, RateLimitExceeded):
+        return {"code": "rate_limited", "message": str(exc.detail)}
+    return exc.detail
 
 
 @router.post(
     "/projects",
-    response_model=ProjectResponse,
+    response_model=ProjectRegistrationResponse,
     status_code=201,
     responses={
         400: {"description": "The identifier already exists in this organization"},
@@ -118,20 +148,42 @@ def _get_project_in_account(
         },
     },
 )
+@heavy_route
 @require_permission("create_projects")
 def create_project(
     project: ProjectCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
-) -> dict:
-    """Create a new project, ensuring user has access to the organization."""
+) -> dict[str, Any]:
+    """Register a project and attempt a live lookup of its GitHub repository."""
     ensure_permission_in_oss(db, current_user, "create_projects")
-    # Check the organization exists and belongs to the caller's account
-    organization = _get_organization_in_account(
-        db, project.organization_id, current_user.account_id
-    )
-    if not organization:
-        raise HTTPException(status_code=404, detail="Organization not found")
+    account_id = str(current_user.account_id)
+    organization = _get_organization_in_account(db, project.organization_id, account_id)
+    if organization is None:
+        raise HTTPException(404, "Organization not found")
+
+    target = None
+    provider_project = None
+    metadata_error = None
+    try:
+        target = github_app_repository(db, organization, project.identifier)
+    except HTTPException as exc:
+        metadata_error = _registration_error(exc)
+
+    if target is not None:
+        _ensure_registration_available(db, organization, project.identifier, account_id)
+        release_transaction(db)
+        try:
+            provider_project = from_thread.run(
+                lookup_repository_project, target, account_id
+            )
+        except HTTPException as exc:
+            metadata_error = _registration_error(exc)
+        organization = _get_organization_in_account(
+            db, project.organization_id, account_id
+        )
+        if organization is None:
+            raise HTTPException(404, "Organization not found")
 
     # Both duplicate checks below and the insert run under this lock, held
     # until crud_project.create commits, so concurrent creates or transfers
@@ -139,20 +191,12 @@ def create_project(
     if organization.tracker is not None:
         lock_repository_identity(
             db,
-            account_id=current_user.account_id,
+            account_id=account_id,
             host=repository_host(organization.tracker),
             identifier=str(project.identifier),
         )
 
-    # Check if project with this identifier already exists in the organization
-    existing_project = crud_project.get_by_identifier(
-        db, organization_id=project.organization_id, identifier=project.identifier
-    )
-    if existing_project:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Project with identifier '{project.identifier}' already exists in this organization",
-        )
+    _ensure_registration_available(db, organization, project.identifier, account_id)
 
     # Create new project using CRUD operation
     # Note: Adapter code to handle the tracker_configurations from the old model
@@ -168,14 +212,44 @@ def create_project(
         "meta_data": {},
     }
 
+    if provider_project is not None:
+        try:
+            if github_app_repository(db, organization, project.identifier) != target:
+                raise repository_error(
+                    409,
+                    "repository_binding_changed",
+                    "The repository binding changed during the GitHub lookup.",
+                )
+            project_data.update(repository_metadata_values(provider_project))
+        except HTTPException as exc:
+            metadata_error = _registration_error(exc)
+    return {
+        **_project_response(crud_project.create(db, obj_in=project_data)),
+        "repository_metadata_error": metadata_error,
+    }
+
+
+def _ensure_registration_available(
+    db: Session, organization: Organization, identifier: str, account_id: str
+) -> None:
+    """Reject duplicate registrations within or across organizations."""
+    existing_project = crud_project.get_by_identifier(
+        db, organization_id=str(organization.id), identifier=identifier
+    )
+    if existing_project:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Project with identifier '{identifier}' already exists in this organization",
+        )
+
     # A repository keeps its ID when it moves between organisations. A second
     # registration under the new owner would split its issues and reviews
     # across two records and make webhook routing ambiguous (#1159).
     registered = find_same_repository_projects(
         db,
         organization=organization,
-        identifier=project.identifier,
-        account_id=current_user.account_id,
+        identifier=identifier,
+        account_id=account_id,
     )
     if registered:
         existing = registered[0]
@@ -184,7 +258,7 @@ def create_project(
             detail={
                 "code": "repository_already_registered",
                 "message": (
-                    f"Repository '{project.identifier}' is already registered as "
+                    f"Repository '{identifier}' is already registered as "
                     f"project {existing.id} in another organization. If the "
                     "repository moved, preview and apply the move with "
                     f"POST /api/v1/projects/{existing.id}/transfer instead of "
@@ -194,23 +268,6 @@ def create_project(
                 "existing_organization_id": str(existing.organization_id),
             },
         )
-
-    db_project = crud_project.create(db, obj_in=project_data)
-
-    # ProjectResponse declares the timestamps as strings. Returning datetime
-    # objects failed response validation after the row was committed, which
-    # surfaced as an HTTP 500 for every create (#1159).
-    return {
-        "id": db_project.id,
-        "name": db_project.name,
-        "identifier": db_project.identifier,
-        "description": db_project.description,
-        "organization_id": db_project.organization_id,
-        "settings": db_project.settings,
-        "tracker_configurations": db_project.tracker_settings,
-        "created_at": db_project.created_at.isoformat(),
-        "updated_at": db_project.updated_at.isoformat(),
-    }
 
 
 #: A list that is empty this soon after a create in its scope is recorded.
@@ -312,15 +369,7 @@ def list_projects(
     for project in paginated_projects:
         result.append(
             {
-                "id": project.id,
-                "name": project.name,
-                "identifier": project.identifier,
-                "description": project.description,
-                "organization_id": project.organization_id,
-                "settings": project.settings,
-                "tracker_configurations": project.tracker_settings,
-                "created_at": project.created_at.isoformat(),
-                "updated_at": project.updated_at.isoformat(),
+                **_project_response(project),
                 "group": (
                     project.meta_data.get("project_name")
                     if isinstance(project.meta_data, dict)
@@ -388,6 +437,7 @@ def list_organization_projects(
             "settings": project.settings or {},
             "tracker_settings": project.tracker_settings or {},
             "meta_data": project.meta_data or {},
+            "repository_slug": project.slug,
         }
         project_dicts.append(project_dict)
 
@@ -508,18 +558,7 @@ def get_project(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    # Convert datetime objects to ISO format strings
-    return {
-        "id": project.id,
-        "name": project.name,
-        "identifier": project.identifier,
-        "description": project.description,
-        "organization_id": project.organization_id,
-        "settings": project.settings,
-        "tracker_configurations": project.tracker_settings,
-        "created_at": project.created_at.isoformat(),
-        "updated_at": project.updated_at.isoformat(),
-    }
+    return _project_response(project)
 
 
 @router.get(
@@ -548,18 +587,7 @@ def get_project_by_identifier(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    # Convert datetime objects to ISO format strings
-    return {
-        "id": project.id,
-        "name": project.name,
-        "identifier": project.identifier,
-        "description": project.description,
-        "organization_id": project.organization_id,
-        "settings": project.settings,
-        "tracker_configurations": project.tracker_settings,
-        "created_at": project.created_at.isoformat(),
-        "updated_at": project.updated_at.isoformat(),
-    }
+    return _project_response(project)
 
 
 @router.put("/projects/{project_id}", response_model=ProjectResponse)
@@ -586,18 +614,60 @@ def update_project(
 
     updated_project = crud_project.update(db, db_obj=project, obj_in=update_data)
 
-    # Convert datetime objects to ISO format strings
-    return {
-        "id": updated_project.id,
-        "name": updated_project.name,
-        "identifier": updated_project.identifier,
-        "description": updated_project.description,
-        "organization_id": updated_project.organization_id,
-        "settings": updated_project.settings,
-        "tracker_configurations": updated_project.tracker_settings,
-        "created_at": updated_project.created_at.isoformat(),
-        "updated_at": updated_project.updated_at.isoformat(),
-    }
+    return _project_response(updated_project)
+
+
+@router.post(
+    "/projects/{project_id}/refresh",
+    response_model=ProjectResponse,
+    responses={
+        400: {
+            "description": "Repository metadata refresh is unsupported for the tracker"
+        },
+        403: {
+            "description": "The caller lacks permission or the project is out of scope"
+        },
+        404: {"description": "Project not found in the caller's account"},
+        409: {"description": "The GitHub App installation or binding is unavailable"},
+        422: {"description": "The project repository ID is invalid or inaccessible"},
+        429: {"description": "The account's repository lookup budget is exhausted"},
+        502: {"description": "GitHub repository metadata could not be fetched"},
+        503: {"description": "GitHub rate limited the lookup"},
+    },
+)
+@heavy_route
+@require_permission("edit_projects")
+def refresh_project_repository(
+    project_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Refresh the slug and verified metadata for one GitHub App repository."""
+    ensure_permission_in_oss(db, current_user, "edit_projects")
+    account_id = str(current_user.account_id)
+    project = _get_project_in_account(db, project_id, account_id)
+    if project is None:
+        raise HTTPException(404, "Project not found")
+    target = github_app_repository(db, project.organization, project.identifier)
+    release_transaction(db)
+    provider_project = from_thread.run(lookup_repository_project, target, account_id)
+
+    lock_repository_identity(
+        db, account_id=account_id, host=target.host, identifier=target.repository_id
+    )
+    project = _get_project_in_account(db, project_id, account_id)
+    if project is None:
+        raise HTTPException(404, "Project not found")
+    if github_app_repository(db, project.organization, project.identifier) != target:
+        raise repository_error(
+            409,
+            "repository_binding_changed",
+            "The repository binding changed during the GitHub lookup. Retry the refresh.",
+        )
+    values = repository_metadata_values(
+        provider_project, existing_metadata=project.meta_data
+    )
+    return _project_response(crud_project.update(db, db_obj=project, obj_in=values))
 
 
 @router.delete("/projects/{project_id}", status_code=204)
@@ -747,8 +817,6 @@ def _list_destination_repositories(
     GitHub App client may read its installation from the database; only the
     HTTP listing is handed to the event loop.
     """
-    from anyio import from_thread
-
     from preloop.sync.scanner.core import TrackerClient
 
     client = TrackerClient(tracker).client

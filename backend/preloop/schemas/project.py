@@ -95,6 +95,21 @@ class ProjectUpdate(BaseModel):
         return normalize_project_settings(value)
 
 
+class ProjectRepositoryMetadata(BaseModel):
+    """Repository identity and default branch verified by the provider."""
+
+    repository_id: str = Field(description="Immutable provider repository ID")
+    full_name: str = Field(description="Current provider repository full name")
+    default_branch: str = Field(description="Current provider default branch")
+
+
+class ProjectRepositoryMetadataError(BaseModel):
+    """Why repository metadata could not be populated during registration."""
+
+    code: str
+    message: str
+
+
 class ProjectResponse(ProjectBase):
     """Response model for project data."""
 
@@ -102,6 +117,10 @@ class ProjectResponse(ProjectBase):
     organization_id: UUID = Field(..., description="Organization ID")
     created_at: str = Field(..., description="Creation timestamp")
     updated_at: str = Field(..., description="Last update timestamp")
+    repository_slug: Optional[str] = Field(
+        None, description="Current repository slug stored on the project"
+    )
+    repository_metadata: Optional[ProjectRepositoryMetadata] = None
     group: Optional[str] = Field(
         None,
         description=(
@@ -116,6 +135,12 @@ class ProjectResponse(ProjectBase):
         return str(value)
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ProjectRegistrationResponse(ProjectResponse):
+    """Project registration and the outcome of its live repository lookup."""
+
+    repository_metadata_error: Optional[ProjectRepositoryMetadataError] = None
 
 
 class TestConnectionRequest(BaseModel):

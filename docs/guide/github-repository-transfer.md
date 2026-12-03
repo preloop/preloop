@@ -57,8 +57,36 @@ registered by the old integration are listed under `manual_actions`.
 | `destination_integration_inactive` | Reactivate the destination integration. |
 | `different_repository_host`, `unsupported_tracker` | Only GitHub repositories on the same GitHub host can be moved. |
 
-## Renames
+## Refresh one repository
 
-A rename within the same organisation is picked up by the next tracker
-refresh. To refresh it at once, call the same endpoint with the project's
-current organisation (`status: updated`).
+Call `POST /api/v1/projects/{project_id}/refresh` to refresh a GitHub App
+project on GitHub.com after a rename or default branch change. Use the
+Preloop project ID in the URL.
+
+```bash
+curl -X POST "$PRELOOP_URL/api/v1/projects/$PROJECT_ID/refresh" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+The caller needs `edit_projects`, the same permission as for updating the
+project. The project must belong to the caller's account and be included
+in the tracker's scope.
+
+Preloop fetches one repository by its immutable GitHub ID through the
+project's GitHub App installation. A successful response includes the
+stored `repository_slug` and `repository_metadata`, which contains
+`repository_id`, `full_name` and `default_branch`. Use the transfer endpoint
+when the repository moves to another organisation.
+
+A tracker without GitHub App authentication returns `400 unsupported_tracker`.
+An inaccessible repository returns `422 repository_inaccessible`. If the
+account's lookup limit is reached, the refresh returns `429` with
+`Retry-After`.
+
+When registering a GitHub App project with `POST /api/v1/projects`, set
+`identifier` to the immutable GitHub repository ID. Registration uses the
+same lookup and stores verified fields before returning `201`. If the
+lookup fails, registration still returns `201`, with null repository
+fields and a `repository_metadata_error` object containing a `code` and
+`message`. After correcting the reported cause, refresh the project by
+its Preloop project ID.
