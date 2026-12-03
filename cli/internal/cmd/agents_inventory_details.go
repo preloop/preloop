@@ -64,6 +64,11 @@ type extensionLocalDetail struct {
 	Body     string
 	Files    []string
 	Commands []string
+	// LinkOrigin is where an extension linked in from elsewhere points,
+	// for the local listing only. LinkRefused is set when that target is
+	// outside the roots a scan reads, so the extension was not read.
+	LinkOrigin  string
+	LinkRefused string
 }
 
 var detailLocationPattern = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://|www\.|[a-z]:[\\/]|(^|[\s("'])[/\\~]|[\w.-]+/[^\s]+)`)
