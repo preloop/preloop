@@ -490,7 +490,9 @@ def test_gateway_denies_on_verdict_before_the_provider(pool: ClassifierPool) -> 
         patch(
             "preloop.services.classifier_detector.runtime.DbVerdictStore",
             return_value=SimpleNamespace(
-                get_many=lambda *a, **k: {}, put=lambda *a, **k: None
+                get_many=lambda *a, **k: {},
+                put=lambda *a, **k: None,
+                put_many=lambda *a, **k: None,
             ),
         ),
     ):
@@ -546,3 +548,74 @@ def test_resolving_a_binding_never_commits_the_request_session(
     assert seen == [None]
     assert bound.unavailable == "disabled"
     db.commit.assert_not_called()
+
+
+def test_repeat_notify_hit_is_audited_without_a_new_notice(
+    pool: ClassifierPool,
+) -> None:
+    """protects=section 10 for notify repeats (audit row, no new hit or
+    notification); fails_when=a repeat writes no audit row or a second notice;
+    no_claim=none."""
+    state = MemoryStateStore()
+    cache = VerdictCache()
+    messages = _messages({"role": "user", "content": CANARY})
+    scheduled: List[Any] = []
+    audits: List[Any] = []
+    with (
+        patch(
+            "preloop.services.model_content_policy.schedule_policy_notice",
+            side_effect=scheduled.append,
+        ),
+        patch(
+            "preloop.services.model_content_policy._log_policy_decision_async",
+            side_effect=lambda **fields: audits.append(fields),
+        ),
+        patch(
+            "preloop.services.model_content_policy.outbox_enabled", return_value=False
+        ),
+    ):
+        for _ in range(2):
+            rt = runtime(
+                messages,
+                binding(),
+                state=state,
+                cache=cache,
+                session=SESSION,
+                pool=pool,
+            )
+            _evaluate([rule("notify")], rt)
+    assert len(scheduled) == 1
+    assert len(audits) == 2
+    assert all(a["action"] == "notify" for a in audits)
+    assert CANARY not in repr(audits)
+
+
+def test_failing_classifier_condition_stores_no_excerpt(pool: ClassifierPool) -> None:
+    """protects=section 10 on the condition-error path; fails_when=a classifier
+    condition that raises stores an excerpt of the scanned text; no_claim=none."""
+    hits: List[Any] = []
+    failing = rule(
+        conditions=[
+            {
+                "expression": "classifier.categories[0] == 'program_name'",
+                "action": "deny",
+                "condition_type": "cel",
+            }
+        ]
+    )
+    rt = runtime(
+        _messages({"role": "user", "content": "clean " + CANARY.lower()}),
+        binding(),
+        pool=pool,
+    )
+    with (
+        patch(
+            "preloop.services.model_content_policy.schedule_policy_match_hit",
+            side_effect=hits.append,
+        ),
+        patch("preloop.services.model_content_policy._audit_decision"),
+    ):
+        decision = _evaluate([failing], rt)
+    assert decision.action == "deny"
+    assert len(hits) == 1
+    assert hits[0].excerpt is None

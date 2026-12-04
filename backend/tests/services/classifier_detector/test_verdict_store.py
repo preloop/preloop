@@ -189,3 +189,42 @@ def test_sweep_task_is_dispatchable() -> None:
     from preloop.sync import tasks
 
     assert "sweep_classifier_verdicts" in tasks.DISPATCHABLE_TASKS
+
+
+def test_db_store_writes_a_batch_in_one_session(db_engine: Any) -> None:
+    """protects=DbVerdictStore.put_many (one session, one commit per batch);
+    fails_when=a batch is not stored or needs a session per segment;
+    no_claim=none."""
+    from preloop.services.classifier_detector.cache import DbVerdictStore
+    from preloop.services.classifier_detector.parsing import SegmentVerdict
+
+    factory = sessionmaker(bind=db_engine)
+    opened: list = []
+
+    def counting_factory() -> Session:
+        opened.append(1)
+        return factory()
+
+    with factory() as db:
+        account = Account(organization_name="Example Org")
+        db.add(account)
+        db.commit()
+        account_id = account.id
+    try:
+        store = DbVerdictStore(counting_factory)
+        verdict = SegmentVerdict(verdict="clean", category=None, confidence=0.8)
+        store.put_many(
+            account_id,
+            "program_secrets",
+            "c" * 64,
+            {"a": verdict, "b": verdict, "c": verdict},
+            model_alias="local-classifier",
+            latency_ms=5,
+        )
+        assert len(opened) == 1
+        found = store.get_many(account_id, "program_secrets", "c" * 64, ["a", "b", "c"])
+        assert set(found) == {"a", "b", "c"}
+    finally:
+        with factory() as db:
+            db.query(Account).filter(Account.id == account_id).delete()
+            db.commit()

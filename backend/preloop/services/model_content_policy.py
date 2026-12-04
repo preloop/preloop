@@ -865,6 +865,21 @@ def _build_notice(
     )
 
 
+def _audit_repeat_notice(notice: PolicyNotice, rule: ModelIORule) -> None:
+    """Audit a repeated notify hit that gets no hit row. Never raises."""
+    stamped = replace(notice, audit_event_id=uuid4())
+    try:
+        fields = _audit_notice(stamped, rule)
+        if outbox_enabled():
+            from preloop.models.db.session import get_session_factory
+
+            with get_session_factory()() as db:
+                _log_policy_decision_async(db=db, **fields)
+                db.commit()
+    except Exception:  # noqa: BLE001 - notify must never fail the call
+        logger.warning("Policy notice audit failed")
+
+
 def _emit_notices(
     notices: Sequence[PolicyNotice],
     rules_by_id: Dict[str, ModelIORule],
@@ -1034,11 +1049,14 @@ def evaluate_model_io(
                     target=target,
                     decision=decision,
                     rule=rule,
-                    text=text,
+                    # A condition that reads the classifier never gets an
+                    # excerpt of the scanned text, even when it fails.
+                    text="" if reads_classifier else text,
                     expression=None,
                     model_alias=resolved_alias,
                     agent_ref=agent_ref,
                     runtime_session_id=resolved_session,
+                    classifier_condition=reads_classifier,
                 )
                 return finish(decision)
             if (
@@ -1060,15 +1078,6 @@ def evaluate_model_io(
             hit_outcome = outcome if reads_classifier else None
             if action == NOTIFY_ACTION:
                 rule_matched = True
-                if (
-                    record
-                    and hit_outcome is not None
-                    and hit_outcome.flagged
-                    and classifier_runtime is not None
-                    and not classifier_runtime.first_hit(rule.id, hit_outcome)
-                ):
-                    # Same flagged segments already notified in this session.
-                    break
                 notice = _build_notice(
                     rule=rule,
                     condition=condition,
@@ -1083,6 +1092,18 @@ def evaluate_model_io(
                     classifier_excerpt=reads_classifier,
                     excerpt=hit_outcome.excerpt() if hit_outcome else None,
                 )
+                if (
+                    notice is not None
+                    and record
+                    and hit_outcome is not None
+                    and hit_outcome.flagged
+                    and classifier_runtime is not None
+                    and not classifier_runtime.first_hit(rule.id, hit_outcome)
+                ):
+                    # Same flagged segments already notified in this session:
+                    # write the audit row only, no new hit or notification.
+                    _audit_repeat_notice(notice, rule)
+                    notice = None
                 if notice is not None:
                     notices.append(notice)
                 # First matching condition of this rule is used; move on

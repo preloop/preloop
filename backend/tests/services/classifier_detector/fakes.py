@@ -142,6 +142,14 @@ class MemoryVerdictStore:
         self.puts += 1
         self.rows[(str(account_id), classifier_name, config_digest, key)] = verdict
 
+    def put_many(  # type: ignore[no-untyped-def]
+        self, account_id, classifier_name, config_digest, verdicts, **_meta
+    ) -> None:
+        """Store a batch (counted as one write)."""
+        self.writes = getattr(self, "writes", 0) + 1
+        for key, verdict in verdicts.items():
+            self.put(account_id, classifier_name, config_digest, key, verdict)
+
 
 class MemoryStateStore:
     """In-memory stand-in for ``classifier_segment_state``."""

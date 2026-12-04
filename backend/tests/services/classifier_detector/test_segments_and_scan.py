@@ -90,6 +90,7 @@ def test_normalization_gives_equal_keys_for_equal_content() -> None:
             {"categories": [{"name": "program_name", "description": "Changed"}]},
             True,
         ),
+        ({"max_chunk_chars": 4000}, True),
         ({"threshold": 0.2}, False),
         ({"timeout_ms": 20000}, False),
         ({"scan_roles": ["user"]}, False),
@@ -277,3 +278,25 @@ def test_waiter_fails_closed_when_the_owner_fails(pool: ClassifierPool) -> None:
     for thread in threads:
         thread.join(timeout=10)
     assert errors == ["invalid_reply", "invalid_reply"]
+
+
+def test_a_batch_is_persisted_in_one_write(pool: ClassifierPool) -> None:
+    """protects=one durable write per classified batch; fails_when=each segment
+    pays its own session and commit; no_claim=none."""
+    store = MemoryVerdictStore()
+    segments = [
+        Segment(role="user", index=n, total=3, text=f"segment {n}") for n in (1, 2, 3)
+    ]
+    scan_segments(binding(), segments, store=store, cache=VerdictCache(), pool=pool)
+    assert store.writes == 1
+    assert store.puts == 3
+
+
+def test_preclassification_pool_does_not_starve_waiting_requests() -> None:
+    """protects=requests waiting on a pre-classification claim (the background
+    pool is as wide as the call pool, so a claim never queues behind a handful
+    of tool results); fails_when=the pool shrinks back to a few workers;
+    no_claim=model-side capacity (bounded by max_concurrency)."""
+    from preloop.services.classifier_detector import cache as cache_module
+
+    assert cache_module._BACKGROUND._max_workers >= 32

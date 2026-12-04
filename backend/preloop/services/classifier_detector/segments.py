@@ -207,8 +207,8 @@ def scanned_segments(
 def config_hash(config: ClassifierDefinition, model_identifier: str) -> str:
     """Hash of everything the classifier is asked.
 
-    Covers the model's upstream identifier, policy, categories, examples and
-    the template version. Not ``threshold``, timeouts or roles: those change
+    Covers the model's upstream identifier, policy, categories, examples,
+    ``max_chunk_chars`` and the template version. Not ``threshold``, timeouts or roles: those change
     how a verdict is used, not the verdict.
 
     Args:
@@ -234,6 +234,8 @@ def config_hash(config: ClassifierDefinition, model_identifier: str) -> str:
             for item in config.examples
         ],
         "template": TEMPLATE_VERSION,
+        # Chunking changes what one call sees, so it can change the verdict.
+        "max_chunk_chars": config.max_chunk_chars,
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()

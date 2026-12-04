@@ -145,8 +145,8 @@ messages are never sent to the classifier**, even if `scan_roles` lists
 Each segment gets a key: an HMAC, under a secret derived from the account's
 encrypted sensitive-data salt, of the classifier's configuration hash, the
 segment's role and its normalized text. The configuration hash covers the
-model's upstream identifier, the policy, the categories, the examples and the
-prompt template version. Changing any of them rescans everything on the next
+model's upstream identifier, the policy, the categories, the examples,
+`max_chunk_chars` and the prompt template version. Changing any of them rescans everything on the next
 turn. `threshold` is not part of it: verdicts are cached with their
 confidence and the threshold is applied when the rule is evaluated, so
 changing it never costs a call.

@@ -78,6 +78,19 @@ class VerdictStore(Protocol):
         """Store one verdict."""
         ...
 
+    def put_many(
+        self,
+        account_id: Any,
+        classifier_name: str,
+        config_digest: str,
+        verdicts: Dict[str, SegmentVerdict],
+        *,
+        model_alias: Optional[str],
+        latency_ms: Optional[int],
+    ) -> None:
+        """Store several verdicts in one write."""
+        ...
+
 
 class NullVerdictStore:
     """A store that remembers nothing (tests and the ``test`` endpoint)."""
@@ -104,6 +117,19 @@ class NullVerdictStore:
         latency_ms: Optional[int],
     ) -> None:
         """Drop the verdict."""
+        return None
+
+    def put_many(
+        self,
+        account_id: Any,
+        classifier_name: str,
+        config_digest: str,
+        verdicts: Dict[str, SegmentVerdict],
+        *,
+        model_alias: Optional[str],
+        latency_ms: Optional[int],
+    ) -> None:
+        """Drop the verdicts."""
         return None
 
 
@@ -169,23 +195,48 @@ class DbVerdictStore:
         latency_ms: Optional[int],
     ) -> None:
         """Store one verdict; a failed write is logged and dropped."""
+        self.put_many(
+            account_id,
+            classifier_name,
+            config_digest,
+            {key: verdict},
+            model_alias=model_alias,
+            latency_ms=latency_ms,
+        )
+
+    def put_many(
+        self,
+        account_id: Any,
+        classifier_name: str,
+        config_digest: str,
+        verdicts: Dict[str, SegmentVerdict],
+        *,
+        model_alias: Optional[str],
+        latency_ms: Optional[int],
+    ) -> None:
+        """Store a batch in one session and one commit; failures are dropped."""
         from preloop.models.crud import crud_classifier_verdict
 
+        if not verdicts:
+            return
         try:
             with self._session() as db:
-                crud_classifier_verdict.upsert(
-                    db,
-                    account_id=account_id,
-                    classifier_name=classifier_name,
-                    config_hash=config_digest,
-                    segment_key=key,
-                    verdict=verdict.verdict,
-                    category=verdict.category,
-                    confidence=verdict.confidence,
-                    model_alias=model_alias,
-                    latency_ms=latency_ms,
-                )
-        except Exception as exc:  # noqa: BLE001 - the verdict still applies
+                for key, verdict in verdicts.items():
+                    crud_classifier_verdict.upsert(
+                        db,
+                        account_id=account_id,
+                        classifier_name=classifier_name,
+                        config_hash=config_digest,
+                        segment_key=key,
+                        verdict=verdict.verdict,
+                        category=verdict.category,
+                        confidence=verdict.confidence,
+                        model_alias=model_alias,
+                        latency_ms=latency_ms,
+                        commit=False,
+                    )
+                db.commit()
+        except Exception as exc:  # noqa: BLE001 - the verdicts still apply
             logger.warning("Classifier verdict write failed: %s", type(exc).__name__)
 
 
@@ -432,19 +483,21 @@ def _resolve_owned(
             )
             calls.extend(result.calls)
             latency = int(result.elapsed_ms)
+            written: Dict[str, SegmentVerdict] = {}
             for cache_key, verdict in zip(batch_keys, result.verdicts, strict=True):
                 cache.resolve(cache_key, verdict)
                 classified.add(cache_key)
                 del pending[cache_key]
-                store.put(
-                    binding.account_id,
-                    binding.name,
-                    binding.config_digest,
-                    cache_key[3],
-                    verdict,
-                    model_alias=binding.model_alias,
-                    latency_ms=latency,
-                )
+                written[cache_key[3]] = verdict
+            # One write per batch, not per segment.
+            store.put_many(
+                binding.account_id,
+                binding.name,
+                binding.config_digest,
+                written,
+                model_alias=binding.model_alias,
+                latency_ms=latency,
+            )
         return classified, calls
     except ClassifierUnavailableError as exc:
         cache.fail(list(pending), exc)
@@ -547,8 +600,11 @@ def scan_segments(
     )
 
 
+#: Sized like the call pool: a queued pre-classification holds a claim that
+#: model requests wait on, so it must not queue behind other tool results.
+#: The per-classifier cap in :class:`ClassifierPool` still bounds model calls.
 _BACKGROUND = concurrent.futures.ThreadPoolExecutor(
-    max_workers=4, thread_name_prefix="classifier-preclassify"
+    max_workers=32, thread_name_prefix="classifier-preclassify"
 )
 
 
