@@ -104,3 +104,65 @@ class ScriptedFake:
             prompt_tokens=self.prompt_tokens,
             completion_tokens=10 * len(verdicts),
         )
+
+
+# --- Phase B helpers -------------------------------------------------------
+
+SECRET_MARK = "SECRET"
+
+
+def judge_secret(text: str) -> tuple:
+    """Flag text containing ``SECRET`` as a program name, else clean."""
+    if SECRET_MARK in text:
+        return ("sensitive", "program_name", 0.93)
+    return ("clean", None, 0.9)
+
+
+class MemoryVerdictStore:
+    """In-memory stand-in for the ``classifier_verdict`` table."""
+
+    def __init__(self) -> None:
+        """Start empty."""
+        self.rows: Dict[tuple, object] = {}
+        self.puts = 0
+
+    def get_many(self, account_id, classifier_name, config_digest, keys):  # type: ignore[no-untyped-def]
+        """Stored verdicts for ``keys``."""
+        found = {}
+        for key in keys:
+            row = self.rows.get((str(account_id), classifier_name, config_digest, key))
+            if row is not None:
+                found[key] = row
+        return found
+
+    def put(  # type: ignore[no-untyped-def]
+        self, account_id, classifier_name, config_digest, key, verdict, **_meta
+    ) -> None:
+        """Store one verdict."""
+        self.puts += 1
+        self.rows[(str(account_id), classifier_name, config_digest, key)] = verdict
+
+
+class MemoryStateStore:
+    """In-memory stand-in for ``classifier_segment_state``."""
+
+    def __init__(self) -> None:
+        """Start empty."""
+        self.approved: set = set()
+        self.hits: set = set()
+
+    def approved_keys(self, account_id, session_id, rule_id, keys):  # type: ignore[no-untyped-def]
+        """Approved keys of ``keys``."""
+        return {k for k in keys if (str(session_id), rule_id, k) in self.approved}
+
+    def mark_approved(self, account_id, session_id, rule_id, keys) -> None:  # type: ignore[no-untyped-def]
+        """Record approvals."""
+        for key in keys:
+            self.approved.add((str(session_id), rule_id, key))
+
+    def mark_hit(self, account_id, session_id, rule_id, keys):  # type: ignore[no-untyped-def]
+        """Record hits; return first-time keys."""
+        fresh = {k for k in keys if (str(session_id), rule_id, k) not in self.hits}
+        for key in keys:
+            self.hits.add((str(session_id), rule_id, key))
+        return fresh

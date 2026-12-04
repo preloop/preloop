@@ -340,6 +340,22 @@ async def run_scheduler_async(
             misfire_grace_time=600,
         )
 
+    # Daily: delete expired classifier verdicts and segment state (#2760).
+    async def _publish_classifier_verdict_sweep() -> None:
+        try:
+            await event_bus_service.publish_task("sweep_classifier_verdicts")
+        except Exception:
+            logger.error("Failed to publish sweep_classifier_verdicts")
+
+    scheduler.add_job(
+        _publish_classifier_verdict_sweep,
+        trigger=IntervalTrigger(hours=24),
+        id="classifier_verdict_sweep",
+        replace_existing=True,
+        max_instances=1,
+        misfire_grace_time=3600,
+    )
+
     # Post-deploy data backfills. Migrations only register them (the Helm
     # pre-upgrade hook has a five-minute budget); a worker advances pending
     # ones in committed batches. The first pass runs shortly after start, so

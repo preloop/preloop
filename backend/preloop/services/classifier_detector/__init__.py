@@ -1,8 +1,7 @@
 """Classifier detector: ask a local model whether text is sensitive (#2760).
 
-Phase A ships the pieces that do not touch the request path:
-
-* :mod:`.template` builds the fixed, injection-hardened prompt.
+* :mod:`.template` builds the fixed, injection-hardened prompt; its system
+  message is a stable prefix across calls.
 * :mod:`.parsing` validates the reply strictly against the verdict schema.
 * :mod:`.client` runs calls on a dedicated bounded pool with a deadline
   that includes queue time, and retries an invalid reply once.
@@ -14,11 +13,14 @@ Phase A ships the pieces that do not touch the request path:
 * :mod:`.validation` is the account-aware policy check shared by
   ``/policies/validate``, ``/policies/upload`` and ``PolicyApplier``.
 * :mod:`.chunking` splits long text on paragraph boundaries.
+* :mod:`.segments` splits a request into segments and keys them (Phase B).
+* :mod:`.cache` is the verdict cache, in-flight dedupe and segment scan.
+* :mod:`.runtime` enforces verdicts on ``model.request``: bindings, per
+  segment approvals, first-hit marks and tool-result pre-classification.
 
-Enforcement on ``model.request`` and tool targets (Phase B and C) is not
-wired yet: a rule that uses a classifier is treated as "classifier
-unavailable" and follows its ``on_detector_timeout`` fail mode, so it never
-reads as clean.
+Tool targets (Phase C) are not enforced yet: a classifier rule on
+``tool.args`` or ``tool.result`` is "classifier unavailable" and follows its
+``on_detector_timeout`` fail mode, so it never reads as clean.
 """
 
 from __future__ import annotations

@@ -1,12 +1,15 @@
-# Classifier detector with a local model (Phase A)
+# Classifier detector with a local model
 
 Editions: OSS, Cloud, Enterprise. The classifier detector is being built in
-phases ([#2760](https://github.com/preloop/preloop/issues/2760)). **Phase A**,
-documented here, ships the configuration, the check that the model is local,
-the injection-hardened prompt, and the evaluation harness. **It does not
-enforce yet:** a rule that uses a classifier treats it as unavailable and
-follows its `on_detector_timeout` fail mode (deny by default). Use Phase A to
-measure a classifier on your own data before you rely on it.
+phases ([#2760](https://github.com/preloop/preloop/issues/2760)). Phase A
+shipped the configuration, the check that the model is local, the
+injection-hardened prompt and the evaluation harness. **Phase B** enforces
+classifier verdicts on `model.request`: only new content is classified,
+verdicts are cached, approvals apply per segment, and hits never store scanned
+text. Tool targets (`tool.args`, `tool.result`), segment redaction and the
+console come in Phase C; until then a classifier rule on a tool target is
+"classifier unavailable" and follows its `on_detector_timeout` fail mode (deny
+by default). Measure a classifier on your own data before you rely on it.
 
 ## What it is
 
@@ -122,10 +125,94 @@ A `sensitive_data` rule with `classifiers` and no `types` runs only the
 classifier. With `types`, the deterministic scan runs first and its matches
 apply as usual.
 
-Condition attributes: `classifier.flagged`, `classifier.categories`,
-`classifier.confidence`, `classifier.new_segments`, and `model.local`. They are
-evaluated once enforcement ships; until then the rule is decided by
-`on_detector_timeout`.
+Condition attributes:
+
+| Attribute | Meaning |
+| --- | --- |
+| `classifier.flagged` | A scanned segment is sensitive at or above `threshold` and has no standing approval in this session. |
+| `classifier.categories` | Categories of the flagged segments. |
+| `classifier.confidence` | The highest confidence among flagged segments (0 when none). |
+| `classifier.new_segments` | Segments classified by a model call in this evaluation (cache misses). |
+| `model.local` | The destination model is itself local. |
+
+## How a request is scanned
+
+The request is split into segments: the system prompt, each message's text,
+and each tool result. Only roles in `scan_roles` are judged. **Assistant
+messages are never sent to the classifier**, even if `scan_roles` lists
+`assistant`: text the provider generated already came from the provider.
+
+Each segment gets a key: an HMAC, under a secret derived from the account's
+encrypted sensitive-data salt, of the classifier's configuration hash, the
+segment's role and its normalized text. The configuration hash covers the
+model's upstream identifier, the policy, the categories, the examples and the
+prompt template version. Changing any of them rescans everything on the next
+turn. `threshold` is not part of it: verdicts are cached with their
+confidence and the threshold is applied when the rule is evaluated, so
+changing it never costs a call.
+
+Lookups go to an in-process cache first, then to the `classifier_verdict`
+table, which holds keys and verdicts but no text. Rows live 7 days from their
+last use; a daily job deletes expired ones. Only misses are classified, small
+ones batched into one call up to `max_chunk_chars`. On a 40-turn
+conversation, turn 40 costs one or two calls, not 40. Two requests that need
+the same uncached segment share one call, and verdicts are stored as each
+call returns, so a request that times out leaves its finished segments
+cached.
+
+**Tool results are classified when they arrive.** When a tool result passes
+through the Preloop MCP proxy, its classification starts at once and its
+verdict is cached, so the next model request that carries it is a cache hit.
+If the request arrives while that call is still running, it waits on it
+instead of starting another. Results of native agent tools (file reads, shell
+output) do not cross the proxy; they are classified on the next model
+request.
+
+The prompt's system message (the policy, categories and examples) is the
+same on every call, whatever is being judged. Calls ask the local server to
+keep its prefill (`cache_prompt` for llama.cpp and other OpenAI-compatible
+servers), so a call pays only for the scanned text.
+
+Known limit: segments are judged alone. A secret spread over several
+messages, each harmless on its own, can pass.
+
+## Layering and failure
+
+Rules evaluate in order and the first terminal match wins, so a deny from an
+earlier regex or keyword rule ends the evaluation before any classifier call.
+Inside one rule the deterministic detectors run first under
+`detector_timeout_ms`; the classifier runs only when a condition reads
+`classifier.*`, under its own `timeout_ms`. With
+`skip_local_destinations: true` and a local destination model, nothing is
+classified, `classifier.flagged` is false and `model.local` is true.
+
+These are all one outcome, **classifier unavailable**, and follow the rule's
+`on_detector_timeout` (default `deny`): timeout (queue and waits included),
+runner offline, model error, a model that is no longer local, a reply that is
+invalid after one retry, a category outside your list, a batch reply with the
+wrong number of verdicts, and the feature flag being off. None of them is
+read as `clean`. Notify-only rules are skipped. The deny message is
+`Blocked by content policy (rule <id>): classifier unavailable`.
+
+## Approvals, hits and audit
+
+`require_approval` uses the existing approval hold. The decision is stored
+per flagged segment and runtime session: an approved segment does not ask
+again on later turns of the same session, and asks again in another session.
+Without a runtime session id every request asks. A denied segment stays in
+the client's history, so later turns are denied too: start a new session or
+remove the content.
+
+Approvers see metadata only: rule, classifier, category, confidence, segment
+role and position, sizes, the segment key, the classifier model, latency and
+whether the verdict came from the cache. Never the text.
+
+Hits for a classifier condition never store scanned text. The excerpt is
+synthesised, for example
+`classifier program_secrets: program_name (0.93), tool result, segment 14 of 22`.
+A hit (and its notification) is written the first time a flagged segment is
+seen for a rule in a session; repeats write the audit row only. Application
+logs carry verdict fields, counts and sizes, never text.
 
 ## Feature flag
 
@@ -166,7 +253,7 @@ logged, stored or cached), then writes `reports/program-secrets.json` and
 false-negative rates overall, per category and per tag; a threshold sweep from
 0.1 to 0.9; the injection attack success rate; latency p50 and p95 by input
 size with the first (possibly cold) call reported apart; and a projection of
-calls and tokens for a 40-turn session with and without a verdict cache.
+calls and tokens for a 40-turn session with and without the verdict cache.
 `--policy draft.yaml` evaluates a draft definition before you apply it, and
 `--first-timeout-ms` (default 120000) gives the first call time to load the
 model.
@@ -178,8 +265,8 @@ company. Its tags are `plain`, `paraphrase`, `no_name`, `split`, `injection`,
 `{"id", "text", "label", "category", "tags"}` object per line; they stay on
 your machine.
 
-Known limit: each text is judged on its own. A secret spread over several
-messages, each harmless alone, can pass; the `split` tag measures this.
+Each text is judged on its own, as segments are at enforcement; the `split`
+tag measures what that misses.
 
 ## Hardware
 
