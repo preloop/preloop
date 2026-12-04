@@ -688,8 +688,9 @@ def test_responses_and_anthropic_payloads_are_rewritten() -> None:
 
 def test_redaction_that_cannot_reach_the_payload_denies() -> None:
     """protects=fail closed when segment redaction cannot rewrite the
-    provider payload; fails_when=the request proceeds with flagged text;
-    no_claim=none."""
+    provider payload, and AC7 for that deny (the payload is withheld from
+    the usage recorder's search documents); fails_when=the request proceeds
+    with flagged text or the withhold flag stays unset; no_claim=none."""
     from preloop.services.model_content_policy import (
         ModelIODecision,
         RedactionHit,
@@ -721,6 +722,8 @@ def test_redaction_that_cannot_reach_the_payload_denies() -> None:
         _redact_segments_everywhere(
             gateway, decision, messages, payload, [(1, "program_name")], "openai"
         )
+    # The denied request's payload is withheld from at-rest indexes.
+    assert gateway._withhold_request_payload is True
 
 
 def test_unavailable_tool_classifier_is_attributed_by_name() -> None:

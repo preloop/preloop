@@ -1643,6 +1643,9 @@ def _redact_segments_everywhere(
         rule_id,
         len(leftover),
     )
+    # The flagged text is still in the payload: keep it out of the usage
+    # recorder's search documents too (#2760 AC7).
+    gateway._withhold_request_payload = True
     _apply_decision(
         gateway=gateway,
         decision=ModelIODecision(
