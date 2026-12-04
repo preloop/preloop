@@ -313,6 +313,15 @@ class ModelIOClassifierBinding(BaseModel):
 _CLASSIFIER_REFERENCE_RE = re.compile(r"(?<![A-Za-z0-9_.])classifier\s*[.\[]")
 
 
+#: Single- and double-quoted CEL string literals, with escapes.
+_STRING_LITERAL_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+
+
 def expression_uses_classifier(expression: Optional[str]) -> bool:
-    """True when a condition expression reads classifier attributes."""
-    return bool(_CLASSIFIER_REFERENCE_RE.search(expression or ""))
+    """True when a condition expression reads classifier attributes.
+
+    String literals are removed first, so ``text.contains("classifier.")``
+    is not a reference.
+    """
+    code = _STRING_LITERAL_RE.sub('""', expression or "")
+    return bool(_CLASSIFIER_REFERENCE_RE.search(code))

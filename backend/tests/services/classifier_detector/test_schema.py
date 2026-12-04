@@ -279,3 +279,8 @@ def test_classifier_does_not_match_lookalike_identifiers() -> None:
     assert expression_uses_classifier("x || classifier['flagged']")
     assert not expression_uses_classifier("my_classifier.flagged == true")
     assert not expression_uses_classifier("request.text.contains('classifier')")
+    assert not expression_uses_classifier('request.text.contains("classifier.")')
+    assert not expression_uses_classifier("request.text.contains('a classifier[x]')")
+    assert expression_uses_classifier(
+        "request.text.contains('x') && classifier.flagged == true"
+    )

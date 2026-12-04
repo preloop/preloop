@@ -24,6 +24,15 @@ const (
 	policyClassifierReportPath   = api.RESTPrefix + "/policies/classifiers/eval/report"
 	classifierEvalFirstTimeoutMS = 120000
 	classifierEvalMaxLineBytes   = 1 << 20
+	// Limits of the report endpoint (preloop.services.classifier_eval);
+	// checked before any item is classified so an over-limit run fails fast.
+	classifierEvalMaxItems          = 5000
+	classifierEvalMaxTextChars      = 200000
+	classifierEvalMaxTagsPerItem    = 32
+	classifierEvalMaxTagChars       = 64
+	classifierEvalMaxCategoryChars  = 64
+	classifierEvalMaxDistinctTags   = 64
+	classifierEvalMaxDistinctLabels = 64
 )
 
 // classifierEvalItem is one line of an evaluation dataset (JSONL).
@@ -115,7 +124,7 @@ func init() {
 	flags.String("dataset", "", "labelled JSONL dataset (required)")
 	flags.String("out", "", "report path prefix; writes <out>.json and <out>.md (default classifier-eval-<name>)")
 	flags.String("policy", "", "policy YAML holding a draft definition of the classifier to evaluate instead of the stored one")
-	flags.Int("limit", 0, "evaluate only the first N items (0 = all)")
+	flags.Int("limit", 0, "evaluate only the first N items (0 = all; at most 5000 per run)")
 	flags.Int("timeout-ms", 0, "override the classifier's timeout_ms for every item after the first")
 	flags.Int("first-timeout-ms", classifierEvalFirstTimeoutMS, "timeout for the first item, which may include loading the model")
 	_ = policyClassifierEvalCmd.MarkFlagRequired("classifier")
@@ -129,6 +138,8 @@ func loadClassifierDataset(r io.Reader, limit int) ([]classifierEvalItem, []stri
 	var items []classifierEvalItem
 	var ids []string
 	seen := map[string]bool{}
+	distinctTags := map[string]bool{}
+	distinctCategories := map[string]bool{}
 	line := 0
 	for scanner.Scan() {
 		line++
@@ -153,15 +164,50 @@ func loadClassifierDataset(r io.Reader, limit int) ([]classifierEvalItem, []stri
 		case seen[id]:
 			return nil, nil, fmt.Errorf("line %d: duplicate id %q", line, id)
 		}
+		if utf8.RuneCountInString(item.Text) > classifierEvalMaxTextChars {
+			return nil, nil, fmt.Errorf("line %d: 'text' exceeds %d characters", line, classifierEvalMaxTextChars)
+		}
 		seen[id] = true
 		if item.Label == "clean" {
 			item.Category = nil
 		}
+		if item.Category != nil {
+			if utf8.RuneCountInString(*item.Category) > classifierEvalMaxCategoryChars {
+				return nil, nil, fmt.Errorf("line %d: 'category' exceeds %d characters", line, classifierEvalMaxCategoryChars)
+			}
+			distinctCategories[*item.Category] = true
+		}
+		tags := make([]string, 0, len(item.Tags))
+		tagSeen := map[string]bool{}
+		for _, tag := range item.Tags {
+			if tagSeen[tag] {
+				continue
+			}
+			tagSeen[tag] = true
+			if utf8.RuneCountInString(tag) > classifierEvalMaxTagChars {
+				return nil, nil, fmt.Errorf("line %d: tag exceeds %d characters", line, classifierEvalMaxTagChars)
+			}
+			tags = append(tags, tag)
+			distinctTags[tag] = true
+		}
+		if len(tags) > classifierEvalMaxTagsPerItem {
+			return nil, nil, fmt.Errorf("line %d: more than %d tags", line, classifierEvalMaxTagsPerItem)
+		}
+		item.Tags = tags
 		items = append(items, item)
 		ids = append(ids, id)
 		if limit > 0 && len(items) >= limit {
 			break
 		}
+		if len(items) > classifierEvalMaxItems {
+			return nil, nil, fmt.Errorf("dataset has more than %d items; split it or use --limit", classifierEvalMaxItems)
+		}
+	}
+	if len(distinctTags) > classifierEvalMaxDistinctTags {
+		return nil, nil, fmt.Errorf("dataset uses more than %d distinct tags", classifierEvalMaxDistinctTags)
+	}
+	if len(distinctCategories) > classifierEvalMaxDistinctLabels {
+		return nil, nil, fmt.Errorf("dataset uses more than %d distinct categories", classifierEvalMaxDistinctLabels)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read dataset: %w", err)

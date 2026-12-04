@@ -447,7 +447,9 @@ def evaluate_tool_target(
     scan = (
         scan_with_timeout(leaves, base_config.with_types(union_types), timeout_ms)
         if leaves and union_types
-        else ScanSummary(text_sha256=_sha256_hex(""))
+        # No type scan: still fingerprint the payload so a classifier
+        # deny can be correlated without storing text.
+        else ScanSummary(text_sha256=_sha256_hex("\n".join(t for _, t in leaves)))
     )
 
     outcome = ToolPolicyOutcome(scan=scan)

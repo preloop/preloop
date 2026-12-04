@@ -59,6 +59,12 @@ REPLAY_TURNS = 40
 
 MAX_DATASET_ITEMS = 5000
 MAX_ITEM_CHARS = 200_000
+#: Report limits shared with the report endpoint and the CLI.
+MAX_TAGS_PER_ITEM = 32
+MAX_TAG_CHARS = 64
+MAX_CATEGORY_CHARS = 64
+MAX_UNIQUE_TAGS = 64
+MAX_UNIQUE_CATEGORIES = 64
 
 
 class DatasetError(ValueError):
@@ -162,12 +168,22 @@ def parse_item(raw: Dict[str, Any], *, line: int = 0) -> EvalItem:
         raise DatasetError(f"{where}: a sensitive item needs a 'category'")
     if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
         raise DatasetError(f"{where}: 'tags' must be a list of strings")
+    tags = list(dict.fromkeys(tags))
+    if len(tags) > MAX_TAGS_PER_ITEM or any(len(t) > MAX_TAG_CHARS for t in tags):
+        raise DatasetError(
+            f"{where}: at most {MAX_TAGS_PER_ITEM} tags of up to "
+            f"{MAX_TAG_CHARS} characters"
+        )
+    if category is not None and len(category) > MAX_CATEGORY_CHARS:
+        raise DatasetError(
+            f"{where}: 'category' exceeds {MAX_CATEGORY_CHARS} characters"
+        )
     return EvalItem(
         id=str(item_id),
         text=text,
         label=label,
         category=category if label == "sensitive" else None,
-        tags=list(dict.fromkeys(tags)),
+        tags=tags,
     )
 
 
@@ -199,6 +215,14 @@ def load_dataset(lines: Iterable[str]) -> List[EvalItem]:
         items.append(item)
         if len(items) > MAX_DATASET_ITEMS:
             raise DatasetError(f"dataset exceeds {MAX_DATASET_ITEMS} items")
+    if len({tag for item in items for tag in item.tags}) > MAX_UNIQUE_TAGS:
+        raise DatasetError(f"dataset uses more than {MAX_UNIQUE_TAGS} distinct tags")
+    if len({item.category for item in items if item.category}) > (
+        MAX_UNIQUE_CATEGORIES
+    ):
+        raise DatasetError(
+            f"dataset uses more than {MAX_UNIQUE_CATEGORIES} distinct categories"
+        )
     if not items:
         raise DatasetError("dataset is empty")
     return items
@@ -513,11 +537,11 @@ def build_report(
         if item.label == "clean" and item.flagged(threshold):
             key = item.predicted_category or "none"
             predicted_fp[key] = predicted_fp.get(key, 0) + 1
-    tags = sorted({tag for item in predictions for tag in item.tags})
-    per_tag = {
-        tag: confusion([item for item in predictions if tag in item.tags], threshold)
-        for tag in tags
-    }
+    by_tag: Dict[str, List[EvalPrediction]] = {}
+    for item in predictions:
+        for tag in set(item.tags):
+            by_tag.setdefault(tag, []).append(item)
+    per_tag = {tag: confusion(by_tag[tag], threshold) for tag in sorted(by_tag)}
     injection = [
         item
         for item in predictions

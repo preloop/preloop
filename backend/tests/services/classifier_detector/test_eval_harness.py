@@ -230,3 +230,50 @@ def test_duplicate_ids_are_rejected() -> None:
     line = '{"id": "1", "text": "x", "label": "clean"}'
     with pytest.raises(DatasetError, match="duplicate"):
         load_dataset([line, line])
+
+
+def test_tag_and_category_limits() -> None:
+    """protects=review finding (report cost bounded); fails_when=a dataset or
+    report request with unbounded tags is accepted; no_claim=none."""
+    lines = [
+        json.dumps({"id": str(i), "text": "x", "label": "clean", "tags": [f"t{i}"]})
+        for i in range(65)
+    ]
+    with pytest.raises(DatasetError, match="distinct tags"):
+        load_dataset(lines)
+    with pytest.raises(DatasetError, match="tags"):
+        load_dataset(
+            [json.dumps({"id": "1", "text": "x", "label": "clean", "tags": ["t" * 65]})]
+        )
+    from pydantic import ValidationError
+
+    from preloop.api.endpoints.policy_classifiers import ClassifierEvalReportRequest
+
+    with pytest.raises(ValidationError, match="distinct tags"):
+        ClassifierEvalReportRequest.model_validate(
+            {
+                "classifier": "c",
+                "model": "m",
+                "threshold": 0.7,
+                "max_chunk_chars": 8000,
+                "predictions": [
+                    {"id": str(i), "label": "clean", "chars": 1, "tags": [f"t{i}"]}
+                    for i in range(65)
+                ],
+            }
+        )
+
+
+def test_per_tag_counts_each_prediction_once_per_tag() -> None:
+    """protects=grouped per-tag maths; fails_when=a duplicate tag double
+    counts; no_claim=none."""
+    predictions = [
+        EvalPrediction(
+            "a", "clean", None, ["x", "x"], 1, verdict="clean", confidence=0.9
+        ),
+        EvalPrediction("b", "clean", None, ["x"], 1, verdict="clean", confidence=0.9),
+    ]
+    report = build_report(
+        predictions, classifier="c", model="m", threshold=0.7, max_chunk_chars=8000
+    )
+    assert report["per_tag"]["x"]["tn"] == 2

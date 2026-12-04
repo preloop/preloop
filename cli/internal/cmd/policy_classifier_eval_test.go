@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -178,5 +179,30 @@ func TestDraftClassifierLookup(t *testing.T) {
 	}
 	if _, err := draftClassifier(policy, "missing"); err == nil {
 		t.Fatal("missing classifier accepted")
+	}
+}
+
+// protects=report limits enforced before any model call; fails_when=an
+// over-limit dataset is classified and then rejected by the report
+// endpoint; no_claim=server-side validation.
+func TestClassifierEvalDatasetLimits(t *testing.T) {
+	var big strings.Builder
+	for i := 0; i <= classifierEvalMaxItems; i++ {
+		fmt.Fprintf(&big, "{\"id\": %d, \"text\": \"x\", \"label\": \"clean\"}\n", i)
+	}
+	if _, _, err := loadClassifierDataset(strings.NewReader(big.String()), 0); err == nil || !strings.Contains(err.Error(), "more than 5000 items") {
+		t.Fatalf("over-limit dataset: err = %v", err)
+	}
+	if items, _, err := loadClassifierDataset(strings.NewReader(big.String()), 10); err != nil || len(items) != 10 {
+		t.Fatalf("--limit keeps a big dataset usable: %v", err)
+	}
+	longTag := `{"id": 1, "text": "x", "label": "clean", "tags": ["` + strings.Repeat("t", 65) + `"]}`
+	if _, _, err := loadClassifierDataset(strings.NewReader(longTag), 0); err == nil || !strings.Contains(err.Error(), "tag exceeds") {
+		t.Fatalf("long tag: err = %v", err)
+	}
+	dup := `{"id": 1, "text": "x", "label": "clean", "tags": ["a", "a"]}`
+	items, _, err := loadClassifierDataset(strings.NewReader(dup), 0)
+	if err != nil || len(items[0].Tags) != 1 {
+		t.Fatalf("duplicate tags not collapsed: %v %v", err, items)
 	}
 }

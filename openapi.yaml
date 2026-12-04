@@ -42139,6 +42139,7 @@ components:
         tags:
           items:
             type: string
+            maxLength: 64
           type: array
           maxItems: 32
           title: Tags

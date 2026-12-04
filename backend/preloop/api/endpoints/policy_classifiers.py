@@ -11,10 +11,10 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
@@ -32,7 +32,12 @@ from preloop.services.classifier_detector.client import (
 )
 from preloop.services.classifier_detector.transport import build_local_transport
 from preloop.services.classifier_eval import (
+    MAX_CATEGORY_CHARS,
     MAX_DATASET_ITEMS,
+    MAX_TAG_CHARS,
+    MAX_TAGS_PER_ITEM,
+    MAX_UNIQUE_CATEGORIES,
+    MAX_UNIQUE_TAGS,
     EvalPrediction,
     build_report,
     render_markdown,
@@ -102,11 +107,13 @@ class ClassifierEvalPredictionIn(BaseModel):
 
     id: str = Field(..., min_length=1, max_length=200)
     label: Literal["sensitive", "clean"]
-    category: Optional[str] = Field(None, max_length=64)
-    tags: List[str] = Field(default_factory=list, max_length=32)
+    category: Optional[str] = Field(None, max_length=MAX_CATEGORY_CHARS)
+    tags: List[Annotated[str, StringConstraints(max_length=MAX_TAG_CHARS)]] = Field(
+        default_factory=list, max_length=MAX_TAGS_PER_ITEM
+    )
     chars: int = Field(..., ge=0)
     verdict: Optional[Literal["sensitive", "clean"]] = None
-    predicted_category: Optional[str] = Field(None, max_length=64)
+    predicted_category: Optional[str] = Field(None, max_length=MAX_CATEGORY_CHARS)
     confidence: Optional[float] = Field(None, ge=0.0, le=1.0)
     latency_ms: Optional[float] = Field(None, ge=0.0)
     prompt_tokens: Optional[int] = Field(None, ge=0)
@@ -128,6 +135,22 @@ class ClassifierEvalReportRequest(BaseModel):
     predictions: List[ClassifierEvalPredictionIn] = Field(
         ..., min_length=1, max_length=MAX_DATASET_ITEMS
     )
+
+    @model_validator(mode="after")
+    def bound_distinct_labels(self) -> "ClassifierEvalReportRequest":
+        """Distinct tags and categories bound the report's size and cost."""
+        tags = {tag for item in self.predictions for tag in item.tags}
+        if len(tags) > MAX_UNIQUE_TAGS:
+            raise ValueError(f"at most {MAX_UNIQUE_TAGS} distinct tags")
+        categories = {
+            value
+            for item in self.predictions
+            for value in (item.category, item.predicted_category)
+            if value
+        }
+        if len(categories) > MAX_UNIQUE_CATEGORIES:
+            raise ValueError(f"at most {MAX_UNIQUE_CATEGORIES} distinct categories")
+        return self
 
 
 class ClassifierEvalReportResponse(BaseModel):
