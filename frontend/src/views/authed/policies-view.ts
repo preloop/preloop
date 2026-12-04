@@ -63,6 +63,7 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
@@ -81,6 +82,10 @@ import '../../table/table-state';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import { ruleActionLabel, ruleActionMeta } from '../../utils/rule-actions';
+import {
+  blockToForm,
+  readSensitiveData,
+} from '../../utils/sensitive-data-policy';
 
 /**
  * Actions the rule dialog offers. `notify` (#959) is for model text rules
@@ -216,7 +221,7 @@ export function conditionTypeFor(expr: string): 'cel' | 'simple' {
 
 /** What each detector adds to the attributes a condition can read. */
 const DETECTOR_FACTS: Array<{
-  key: 'pii' | 'injection' | 'moderation';
+  key: 'pii' | 'injection' | 'moderation' | 'classifier';
   label: string;
   facts: string[];
 }> = [
@@ -234,6 +239,15 @@ const DETECTOR_FACTS: Array<{
     key: 'moderation',
     label: 'Moderation',
     facts: ['moderation.flagged', 'moderation.categories'],
+  },
+  {
+    key: 'classifier',
+    label: 'Classifier',
+    facts: [
+      'classifier.flagged',
+      'classifier.categories',
+      'classifier.confidence',
+    ],
   },
 ];
 
@@ -294,6 +308,9 @@ export class PoliciesView extends LitElement {
     detectPii: true,
     detectInjection: false,
     detectModeration: false,
+    detectClassifier: false,
+    classifierName: '',
+    redactUpstream: false,
     onDetectorTimeout: 'deny' as 'allow' | 'deny',
     conditionMode: 'preset' as 'preset' | 'custom',
     presetId: MODEL_IO_PRESETS[0].id,
@@ -1195,6 +1212,9 @@ export class PoliciesView extends LitElement {
       detectPii: preset.detectPii,
       detectInjection: preset.detectInjection,
       detectModeration: preset.detectModeration,
+      detectClassifier: false,
+      classifierName: '',
+      redactUpstream: false,
       onDetectorTimeout: 'deny' as 'allow' | 'deny',
       conditionMode: 'preset' as 'preset' | 'custom',
       presetId: preset.id,
@@ -1272,6 +1292,9 @@ export class PoliciesView extends LitElement {
         detectPii: Boolean(rule.detectors?.pii),
         detectInjection: Boolean(rule.detectors?.injection),
         detectModeration: Boolean(rule.detectors?.moderation),
+        detectClassifier: Boolean(rule.detectors?.classifier),
+        classifierName: rule.detectors?.classifier?.name || '',
+        redactUpstream: rule.redact_upstream === true,
         onDetectorTimeout: rule.on_detector_timeout || 'deny',
         // An existing rule is shown as it is stored, not as a preset.
         conditionMode: 'custom',
@@ -1309,6 +1332,15 @@ export class PoliciesView extends LitElement {
 
   private _patchModelIOForm(patch: Partial<typeof this._modelIOForm>) {
     const next = { ...this._modelIOForm, ...patch };
+    // Classifiers and upstream rewriting exist only on model.request; the
+    // server rejects them elsewhere with a 422.
+    if (patch.target && patch.target !== this._modelIOForm.target) {
+      next.classifierName = '';
+      if (next.target !== 'model.request') {
+        next.detectClassifier = false;
+        next.redactUpstream = false;
+      }
+    }
     // Tool rules have no notify action; fall back to the dialog's default.
     if (next.ruleType === 'tool' && next.action === 'notify') {
       next.action = 'deny';
@@ -1332,6 +1364,7 @@ export class PoliciesView extends LitElement {
       detectPii: preset.detectPii,
       detectInjection: preset.detectInjection,
       detectModeration: preset.detectModeration,
+      detectClassifier: false,
       piiTypes: [...DEFAULT_PII_TYPES],
       conditionDescription: '',
       conditionType: 'auto',
@@ -1378,6 +1411,7 @@ export class PoliciesView extends LitElement {
       pii: form.detectPii,
       injection: form.detectInjection,
       moderation: form.detectModeration,
+      classifier: form.detectClassifier,
     };
     for (const detector of DETECTOR_FACTS) {
       if (
@@ -1417,6 +1451,13 @@ export class PoliciesView extends LitElement {
       detectors.moderation = form.moderationBackend
         ? { backend: form.moderationBackend }
         : true;
+    }
+    if (
+      form.target === 'model.request' &&
+      form.detectClassifier &&
+      form.classifierName
+    ) {
+      detectors.classifier = { name: form.classifierName };
     }
     // The backend defaults a condition to `simple`, so a CEL expression saved
     // without its type would be evaluated by the wrong engine. Send the type
@@ -1458,6 +1499,7 @@ export class PoliciesView extends LitElement {
       detectors,
       detector_timeout_ms: form.detectorTimeoutMs,
       on_detector_timeout: form.onDetectorTimeout,
+      redact_upstream: form.target === 'model.request' && form.redactUpstream,
       conditions: [primaryCondition, ...extraConditions],
     };
   }
@@ -1472,6 +1514,11 @@ export class PoliciesView extends LitElement {
       this._ruleDialogError =
         `A ${ruleActionLabel(form.action).toLowerCase()} rule needs a condition. An empty condition would ` +
         'match every scanned request.';
+      return;
+    }
+    if (form.detectClassifier && !form.classifierName) {
+      this._ruleDialogError =
+        'Pick the classifier this rule runs, or turn the Classifier detector off.';
       return;
     }
     const rule = this.buildModelIORuleFromForm();
@@ -2487,6 +2534,9 @@ export class PoliciesView extends LitElement {
         rule.detectors?.pii ? 'PII' : '',
         rule.detectors?.injection ? 'Injection' : '',
         rule.detectors?.moderation ? 'Moderation' : '',
+        rule.detectors?.classifier
+          ? `Classifier ${rule.detectors.classifier.name}`
+          : '',
       ].filter(Boolean),
       enabled: rule.enabled !== false,
       toolRule: null,
@@ -2854,6 +2904,23 @@ export class PoliciesView extends LitElement {
                       Response: the completion, after the provider replies
                     </sl-radio>
                   </sl-radio-group>
+                  ${
+                    form.target === 'model.request'
+                      ? html`<sl-checkbox
+                            data-testid="redact-upstream"
+                            ?checked=${form.redactUpstream}
+                            @sl-change=${(e: any) =>
+                              this._patchModelIOForm({
+                                redactUpstream: e.target.checked,
+                              })}
+                            >Also rewrite the request sent upstream</sl-checkbox
+                          >
+                          <p class="model-io-hint">
+                            Applies to redact conditions. Off keeps the original
+                            request upstream and redacts only what is stored.
+                          </p>`
+                      : nothing
+                  }
                 </div>
 
                 <div class="form-group">
@@ -3044,14 +3111,16 @@ export class PoliciesView extends LitElement {
       pii: form.detectPii,
       injection: form.detectInjection,
       moderation: form.detectModeration,
+      classifier: form.detectClassifier,
     };
     const detectorPatch: Record<
       string,
-      'detectPii' | 'detectInjection' | 'detectModeration'
+      'detectPii' | 'detectInjection' | 'detectModeration' | 'detectClassifier'
     > = {
       pii: 'detectPii',
       injection: 'detectInjection',
       moderation: 'detectModeration',
+      classifier: 'detectClassifier',
     };
 
     return html`
@@ -3152,7 +3221,10 @@ export class PoliciesView extends LitElement {
           scan.
         </p>
         <div class="detector-row">
-          ${DETECTOR_FACTS.map(
+          ${DETECTOR_FACTS.filter(
+            (detector) =>
+              detector.key !== 'classifier' || form.target === 'model.request'
+          ).map(
             (detector) => html`
               <sl-switch
                 data-detector=${detector.key}
@@ -3166,6 +3238,11 @@ export class PoliciesView extends LitElement {
             `
           )}
         </div>
+        ${
+          form.detectClassifier && form.target === 'model.request'
+            ? this._renderClassifierPicker()
+            : nothing
+        }
         <ul class="detector-facts">
           ${DETECTOR_FACTS.map(
             (detector) => html`
@@ -3191,6 +3268,55 @@ export class PoliciesView extends LitElement {
             : nothing
         }
       </div>
+    `;
+  }
+
+  /** Classifier names from the active policy's sensitive_data block. */
+  private get _classifierNames(): string[] {
+    try {
+      return blockToForm(readSensitiveData(this._currentExportYaml))
+        .classifiers.map((item) => item.name)
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  private _renderClassifierPicker() {
+    const form = this._modelIOForm;
+    const names = this._classifierNames;
+    if (!names.length) {
+      return html`<p class="model-io-hint" data-testid="classifier-none">
+        No classifier is configured yet. Add one on the Sensitive data tab, then
+        pick it here.
+      </p>`;
+    }
+    const value =
+      form.classifierName && names.includes(form.classifierName)
+        ? form.classifierName
+        : '';
+    return html`
+      <sl-select
+        aria-label="Classifier"
+        data-testid="classifier-select"
+        placeholder="Pick a classifier"
+        .value=${value}
+        @sl-change=${(e: any) =>
+          this._patchModelIOForm({ classifierName: e.target.value })}
+      >
+        ${names.map(
+          (name) => html`<sl-option value=${name}>${name}</sl-option>`
+        )}
+      </sl-select>
+      ${
+        form.classifierName && !names.includes(form.classifierName)
+          ? html`<p class="model-io-hint" data-testid="classifier-missing">
+              This rule names classifier <code>${form.classifierName}</code>,
+              which the active policy does not define. The rule fails closed
+              until you pick one.
+            </p>`
+          : nothing
+      }
     `;
   }
 

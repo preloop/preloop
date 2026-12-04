@@ -26,7 +26,7 @@ import type {
   AttentionInputs,
   AttentionPriceOverride,
 } from './attention';
-import { loadPolicyNotices } from './attention-policy';
+import { loadClassifierStatus, loadPolicyNotices } from './attention-policy';
 import { parseUTCDate } from './date';
 import {
   getSpendOutliers,
@@ -139,6 +139,7 @@ export async function loadAttentionInputs(
   const prefetched = options.prefetched || {};
   // Started alongside the others; never rejects (see loadPolicyNotices).
   const policyNotices = loadPolicyNotices();
+  const classifierStatus = loadClassifierStatus();
 
   const [
     approvals,
@@ -273,6 +274,7 @@ export async function loadAttentionInputs(
         ? (spendOutliers.value as SpendOutlierFinding[])
         : [],
     policyNotices: await policyNotices,
+    classifierStatus: await classifierStatus,
     dismissals: dismissalList,
     dismissalsSupported:
       dismissals.status === 'fulfilled' &&

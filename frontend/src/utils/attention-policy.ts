@@ -1,4 +1,9 @@
-import { getPolicyNoticeSummary, type PolicyNoticeRuleSummary } from '../api';
+import {
+  getClassifierStatus,
+  getPolicyNoticeSummary,
+  type ClassifierStatusEntry,
+  type PolicyNoticeRuleSummary,
+} from '../api';
 import type { AttentionItem } from './attention';
 
 /**
@@ -92,6 +97,63 @@ export async function loadPolicyNotices(): Promise<AttentionPolicyNotice[]> {
   try {
     const summary = await getPolicyNoticeSummary(7);
     return Array.isArray(summary?.rules) ? summary.rules : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Where a classifier card links: the Sensitive data tab of Policies. */
+export const CLASSIFIER_STATUS_HREF = '/console/policies?tab=sensitive-data';
+
+/** Structural shape of one classifier status row; the API type is assignable. */
+export type AttentionClassifierStatus = Pick<
+  ClassifierStatusEntry,
+  'name' | 'model' | 'problem' | 'blocked_unavailable_last_hour'
+>;
+
+/**
+ * One card per classifier that failed closed in the last hour (#2760 §6).
+ *
+ * A dead local model blocks every request its rules cover; the card makes
+ * that visible. The fingerprint carries the hour's count, so dismissing a
+ * card hides it until the count changes.
+ */
+export function classifierUnavailableItems(
+  statuses: AttentionClassifierStatus[]
+): AttentionItem[] {
+  return statuses
+    .filter((entry) => entry.name && entry.blocked_unavailable_last_hour > 0)
+    .map((entry) => {
+      const count = entry.blocked_unavailable_last_hour;
+      const requests = count === 1 ? '1 request' : `${count} requests`;
+      return {
+        id: `classifier:${entry.name}`,
+        kind: 'policy',
+        severity: 'critical',
+        title: `Classifier ${entry.name} unavailable: ${requests} blocked in the last hour`,
+        detail:
+          `Rules using ${entry.name} (model ${entry.model}) fail closed while ` +
+          'the classifier cannot answer' +
+          (entry.problem ? ` (${entry.problem.replace(/_/g, ' ')}).` : '.'),
+        href: CLASSIFIER_STATUS_HREF,
+        at: null,
+        action: { label: 'Open sensitive data', href: CLASSIFIER_STATUS_HREF },
+        fingerprint: `${entry.name}|${count}`,
+        dismissable: true,
+      } satisfies AttentionItem;
+    });
+}
+
+/**
+ * Classifier status for the Attention inputs. A failure (403, an older
+ * server) yields no cards rather than failing the page.
+ */
+export async function loadClassifierStatus(): Promise<
+  AttentionClassifierStatus[]
+> {
+  try {
+    const status = await getClassifierStatus();
+    return Array.isArray(status?.classifiers) ? status.classifiers : [];
   } catch {
     return [];
   }

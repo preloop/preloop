@@ -3,16 +3,20 @@
  *
  * A plain form over the `sensitive_data` policy block: which data types to
  * look for, what to do when one is found, where to look, which tools keep
- * only references, a test box, a plain-language summary and the YAML it will
- * write. Saving hands the full policy document to the page, which runs it
+ * only references, the classifiers that judge meaning with a local model
+ * (#2760), a test box, a plain-language summary and the YAML it will write. Saving hands the full policy document to the page, which runs it
  * through the same diff and import path as the YAML editor so versioning and
  * audit are unchanged.
  */
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
+  getClassifierStatus,
   getSensitiveDataTypes,
+  testClassifier,
   testSensitiveData,
+  type ClassifierStatusResponse,
+  type ClassifierTestResponse,
   type SensitiveDataTestResponse,
   type SensitiveDataTypeInfo,
 } from '../api';
@@ -26,7 +30,9 @@ import {
   TARGET_LABELS,
   blockToForm,
   blockYaml,
+  emptyClassifier,
   emptyForm,
+  MAX_CLASSIFIERS,
   formErrors,
   formToBlock,
   readSensitiveData,
@@ -36,6 +42,7 @@ import {
   summarize,
   withSensitiveData,
   type ApproverView,
+  type ClassifierForm,
   type ScopeMode,
   type SensitiveDataForm,
   type SensitiveTarget,
@@ -89,6 +96,11 @@ export class SensitiveDataPanel extends LitElement {
   @state() private _testError = '';
   @state() private _testResult: SensitiveDataTestResponse | null = null;
   @state() private _testedText = '';
+  @state() private _classifierStatus: ClassifierStatusResponse | null = null;
+  @state() private _classifierStatusError = '';
+  /** '' runs the deterministic detectors; a name runs that classifier. */
+  @state() private _testWith = '';
+  @state() private _classifierResult: ClassifierTestResponse | null = null;
 
   static styles = css`
     :host {
@@ -252,16 +264,102 @@ export class SensitiveDataPanel extends LitElement {
       gap: 0.5rem;
       justify-content: flex-end;
     }
+    .classifier-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+      gap: 0.75rem;
+      margin-bottom: 0.75rem;
+    }
+    .classifier-grid label,
+    .classifier-field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: 0.875rem;
+    }
+    .classifier-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.5rem;
+      align-items: baseline;
+      margin-bottom: 0.5rem;
+    }
+    .classifier-status {
+      font-size: 0.85rem;
+      color: var(--sl-color-neutral-600);
+    }
+    .status-ok {
+      color: var(--sl-color-success-700);
+      font-weight: 600;
+    }
+    .status-bad {
+      color: var(--sl-color-danger-700);
+      font-weight: 600;
+    }
+    .sub-entry {
+      display: grid;
+      grid-template-columns: minmax(10rem, 1fr) minmax(12rem, 2fr) auto;
+      gap: 0.5rem;
+      align-items: start;
+      margin-bottom: 0.5rem;
+    }
+    .sub-entry.example-row {
+      grid-template-columns: minmax(12rem, 3fr) auto minmax(9rem, 1fr) auto;
+    }
+    input[type='number'] {
+      font: inherit;
+      padding: 0.35rem 0.5rem;
+      border: 1px solid var(--sl-color-neutral-300);
+      border-radius: 4px;
+      background: var(--sl-color-neutral-0);
+      color: inherit;
+      width: 6rem;
+    }
+    dl.verdict {
+      display: grid;
+      grid-template-columns: max-content 1fr;
+      gap: 0.25rem 1rem;
+      margin: 0.5rem 0 0;
+      font-size: 0.875rem;
+    }
+    dl.verdict dt {
+      color: var(--sl-color-neutral-600);
+    }
+    dl.verdict dd {
+      margin: 0;
+    }
   `;
 
   connectedCallback() {
     super.connectedCallback();
     void this._loadTypes();
+    void this._loadClassifierStatus();
+  }
+
+  private async _loadClassifierStatus() {
+    try {
+      this._classifierStatus = await getClassifierStatus();
+      this._classifierStatusError = '';
+    } catch (err: any) {
+      this._classifierStatus = null;
+      this._classifierStatusError =
+        err?.message || 'Failed to load classifier status';
+    }
+  }
+
+  /** Classifiers saved in the active policy; the test endpoint reads those. */
+  private get _savedClassifiers(): string[] {
+    return blockToForm(this._original).classifiers.map((item) => item.name);
   }
 
   willUpdate(changed: Map<string, unknown>) {
     if (changed.has('policyYaml') && !this._dirty) {
       this._loadFromPolicy();
+    }
+    // A save can add a classifier or change its model: refresh its status.
+    if (changed.has('policyYaml') && changed.get('policyYaml') !== undefined) {
+      void this._loadClassifierStatus();
     }
   }
 
@@ -377,10 +475,24 @@ export class SensitiveDataPanel extends LitElement {
     if (!text.trim()) {
       this._testError = 'Paste some sample text first.';
       this._testResult = null;
+      this._classifierResult = null;
       return;
     }
     this._testing = true;
     this._testError = '';
+    if (this._testWith) {
+      this._testResult = null;
+      try {
+        this._classifierResult = await testClassifier(this._testWith, text);
+      } catch (err: any) {
+        this._classifierResult = null;
+        this._testError = err?.message || 'The test failed.';
+      } finally {
+        this._testing = false;
+      }
+      return;
+    }
+    this._classifierResult = null;
     try {
       const types = Object.keys(this._form.types);
       const detectors = this._block?.detectors;
@@ -421,7 +533,8 @@ export class SensitiveDataPanel extends LitElement {
       }
       ${this._renderTypes()} ${this._renderCustom(errors)}
       ${this._renderWhere(errors)} ${this._renderReferences(errors)}
-      ${this._renderTest()} ${this._renderSummary()} ${this._renderYaml()}
+      ${this._renderClassifiers(errors)} ${this._renderTest()}
+      ${this._renderSummary()} ${this._renderYaml()}
       <div class="actions">
         <button
           type="button"
@@ -1038,6 +1151,7 @@ export class SensitiveDataPanel extends LitElement {
         }}
       ></textarea>
       <div class="inline">
+        ${this._renderTestWith()}
         <button
           type="button"
           data-testid="sensitive-test"
@@ -1059,7 +1173,464 @@ export class SensitiveDataPanel extends LitElement {
           : nothing
       }
       ${result ? this._renderTestResult(result) : nothing}
+      ${
+        this._classifierResult
+          ? this._renderClassifierResult(this._classifierResult)
+          : nothing
+      }
     </section>`;
+  }
+
+  private _renderTestWith() {
+    const saved = this._savedClassifiers;
+    if (!saved.length) return nothing;
+    return html`<label class="inline"
+      >Test with
+      <select
+        aria-label="Test with"
+        data-testid="sensitive-test-with"
+        .value=${this._testWith}
+        @change=${(e: Event) => {
+          this._testWith = (e.target as HTMLSelectElement).value;
+          this._testResult = null;
+          this._classifierResult = null;
+          this._testError = '';
+        }}
+      >
+        <option value="" ?selected=${this._testWith === ''}>
+          Data types and patterns
+        </option>
+        ${saved.map(
+          (name) =>
+            html`<option value=${name} ?selected=${this._testWith === name}>
+              Classifier ${name}
+            </option>`
+        )}
+      </select></label
+    >`;
+  }
+
+  private _renderClassifierResult(result: ClassifierTestResponse) {
+    if (result.unavailable) {
+      return html`<p class="error" data-testid="classifier-test-unavailable">
+        Classifier ${result.classifier} is unavailable
+        (${result.unavailable.replace(/_/g, ' ')}). Rules that use it fail
+        closed.
+      </p>`;
+    }
+    const confidence =
+      result.confidence === null ? '-' : result.confidence.toFixed(2);
+    return html`<div data-testid="classifier-test-result">
+      <dl class="verdict">
+        <dt>Verdict</dt>
+        <dd>
+          <span class=${result.flagged ? 'status-bad' : 'status-ok'}
+            >${result.verdict ?? '-'}</span
+          >
+          ${
+            result.flagged
+              ? html`(flagged at threshold ${result.threshold})`
+              : result.verdict === 'sensitive'
+                ? html`(below threshold ${result.threshold}, not flagged)`
+                : nothing
+          }
+        </dd>
+        <dt>Category</dt>
+        <dd>${result.category ?? '-'}</dd>
+        <dt>Confidence</dt>
+        <dd>${confidence}</dd>
+        <dt>Latency</dt>
+        <dd>
+          ${result.latency_ms === null ? '-' : `${Math.round(result.latency_ms)} ms`}
+        </dd>
+      </dl>
+      <p class="hint">
+        Tests the saved definition. The text is not stored and the verdict is
+        not cached.
+      </p>
+    </div>`;
+  }
+
+  private _patchClassifier(
+    index: number,
+    mutate: (item: ClassifierForm) => void
+  ) {
+    this._update((form) => mutate(form.classifiers[index]));
+  }
+
+  private _renderClassifierStatus(name: string) {
+    const status = this._classifierStatus?.classifiers.find(
+      (entry) => entry.name === name
+    );
+    if (!status) {
+      return html`<span
+        class="classifier-status"
+        data-testid="classifier-status"
+        >Not saved yet</span
+      >`;
+    }
+    const reachable = !status.problem;
+    const parts: string[] = [];
+    if (status.last_latency_ms !== null) {
+      parts.push(`last latency ${status.last_latency_ms} ms`);
+    }
+    if (status.blocked_unavailable_last_hour > 0) {
+      parts.push(
+        `${status.blocked_unavailable_last_hour} blocked as unavailable in the last hour`
+      );
+    }
+    return html`<span class="classifier-status" data-testid="classifier-status">
+      <span class=${reachable ? 'status-ok' : 'status-bad'}
+        >${
+          reachable
+            ? 'Local model reachable'
+            : `Unavailable: ${(status.problem || '').replace(/_/g, ' ')}`
+        }</span
+      >${parts.length ? html` &middot; ${parts.join(' · ')}` : nothing}
+    </span>`;
+  }
+
+  private _renderModelPicker(item: ClassifierForm, index: number, error = '') {
+    const local = this._classifierStatus?.local_models;
+    const onChange = (e: Event) =>
+      this._patchClassifier(index, (target) => {
+        target.model = (e.target as HTMLInputElement | HTMLSelectElement).value;
+      });
+    if (!local) {
+      return html`<label
+        >Model (gateway alias of a local model)
+        <input
+          type="text"
+          data-testid="classifier-model"
+          .value=${item.model}
+          placeholder="local-classifier"
+          aria-invalid=${error ? 'true' : 'false'}
+          @input=${onChange}
+        />
+        ${error ? html`<span class="error">${error}</span>` : nothing}
+      </label>`;
+    }
+    const known = !item.model || local.includes(item.model);
+    return html`<label
+      >Model (local models only)
+      <select
+        data-testid="classifier-model"
+        aria-invalid=${error || !known ? 'true' : 'false'}
+        @change=${onChange}
+      >
+        <option value="" ?selected=${!item.model}>Pick a local model</option>
+        ${local.map(
+          (alias) =>
+            html`<option value=${alias} ?selected=${item.model === alias}>
+              ${alias}
+            </option>`
+        )}
+        ${
+          known
+            ? nothing
+            : html`<option value=${item.model} selected>
+                ${item.model} (not local)
+              </option>`
+        }
+      </select>
+      ${
+        !local.length
+          ? html`<span class="hint"
+              >No local model is registered. Add a runner model or a private
+              endpoint first.</span
+            >`
+          : nothing
+      }
+      ${error ? html`<span class="error">${error}</span>` : nothing}
+    </label>`;
+  }
+
+  private _renderClassifiers(errors: Record<string, string>) {
+    const classifiers = this._form.classifiers;
+    const status = this._classifierStatus;
+    return html`<section
+      aria-labelledby="sd-classifiers"
+      data-testid="sensitive-classifiers"
+    >
+      <h3 id="sd-classifiers">Classifiers</h3>
+      <p class="hint">
+        A classifier sends text to a model on hardware you control, with the
+        policy and examples below, and gets back a verdict, a category and a
+        confidence. Use it for what a keyword list cannot enumerate. Reference
+        it from a model I/O rule with the Classifier detector.
+        ${
+          status && !status.enabled
+            ? html`<strong
+                >The classifier detector is off on this server
+                (PRELOOP_CLASSIFIER_DETECTOR), so rules using one fail
+                closed.</strong
+              >`
+            : nothing
+        }
+      </p>
+      ${
+        this._classifierStatusError
+          ? html`<p class="error" role="alert">
+              ${this._classifierStatusError}
+            </p>`
+          : nothing
+      }
+      ${classifiers.map((item, index) =>
+        this._renderClassifier(item, index, errors)
+      )}
+      <div class="inline">
+        <button
+          type="button"
+          data-testid="classifier-add"
+          ?disabled=${this.readonly || classifiers.length >= MAX_CLASSIFIERS}
+          @click=${() =>
+            this._update((form) => {
+              form.classifiers.push(emptyClassifier());
+            })}
+        >
+          Add classifier
+        </button>
+      </div>
+    </section>`;
+  }
+
+  private _renderClassifier(
+    item: ClassifierForm,
+    index: number,
+    errors: Record<string, string>
+  ) {
+    const key = `classifier-${index}`;
+    const categoryNames = item.categories
+      .map((category) => category.name.trim())
+      .filter(Boolean);
+    return html`<div class="entry" data-testid="classifier-entry">
+      <div class="classifier-head">
+        <strong>${item.name || 'New classifier'}</strong>
+        ${this._renderClassifierStatus(item.name)}
+      </div>
+      <div class="classifier-grid">
+        <label
+          >Name
+          <input
+            type="text"
+            data-testid="classifier-name"
+            .value=${item.name}
+            placeholder="program_secrets"
+            aria-invalid=${errors[`${key}-name`] ? 'true' : 'false'}
+            @input=${(e: Event) =>
+              this._patchClassifier(index, (target) => {
+                target.name = (e.target as HTMLInputElement).value;
+              })}
+          />
+          ${
+            errors[`${key}-name`]
+              ? html`<span class="error">${errors[`${key}-name`]}</span>`
+              : nothing
+          }
+        </label>
+        ${this._renderModelPicker(item, index, errors[`${key}-model`])}
+        <label
+          >Threshold (0 to 1)
+          <input
+            type="number"
+            data-testid="classifier-threshold"
+            min="0"
+            max="1"
+            step="0.05"
+            .value=${String(item.threshold)}
+            aria-invalid=${errors[`${key}-threshold`] ? 'true' : 'false'}
+            @input=${(e: Event) =>
+              this._patchClassifier(index, (target) => {
+                target.threshold = Number((e.target as HTMLInputElement).value);
+              })}
+          />
+          ${
+            errors[`${key}-threshold`]
+              ? html`<span class="error">${errors[`${key}-threshold`]}</span>`
+              : nothing
+          }
+        </label>
+      </div>
+      <label class="classifier-field"
+        >Policy: what counts as sensitive, in your words
+        <textarea
+          data-testid="classifier-policy"
+          .value=${item.policy}
+          placeholder="Flag text that names or describes internal programs. Public product names are clean."
+          @input=${(e: Event) =>
+            this._patchClassifier(index, (target) => {
+              target.policy = (e.target as HTMLTextAreaElement).value;
+            })}
+        ></textarea>
+        ${
+          errors[`${key}-policy`]
+            ? html`<span class="error">${errors[`${key}-policy`]}</span>`
+            : nothing
+        }
+      </label>
+      <p class="classifier-field"><strong>Categories</strong></p>
+      ${item.categories.map(
+        (category, categoryIndex) =>
+          html`<div class="sub-entry">
+            <input
+              type="text"
+              aria-label="Category name"
+              data-testid="classifier-category-name"
+              .value=${category.name}
+              placeholder="program_name"
+              @input=${(e: Event) =>
+                this._patchClassifier(index, (target) => {
+                  target.categories[categoryIndex].name = (
+                    e.target as HTMLInputElement
+                  ).value;
+                })}
+            />
+            <input
+              type="text"
+              aria-label="Category description"
+              .value=${category.description}
+              placeholder="Names or describes an internal program"
+              @input=${(e: Event) =>
+                this._patchClassifier(index, (target) => {
+                  target.categories[categoryIndex].description = (
+                    e.target as HTMLInputElement
+                  ).value;
+                })}
+            />
+            <button
+              type="button"
+              aria-label="Remove category ${category.name || categoryIndex + 1}"
+              @click=${() =>
+                this._patchClassifier(index, (target) => {
+                  target.categories.splice(categoryIndex, 1);
+                })}
+            >
+              Remove
+            </button>
+            ${
+              errors[`${key}-category-${categoryIndex}`]
+                ? html`<span class="error"
+                    >${errors[`${key}-category-${categoryIndex}`]}</span
+                  >`
+                : nothing
+            }
+          </div>`
+      )}
+      ${
+        errors[`${key}-categories`]
+          ? html`<p class="error">${errors[`${key}-categories`]}</p>`
+          : nothing
+      }
+      <p class="classifier-field"><strong>Examples</strong></p>
+      ${item.examples.map(
+        (example, exampleIndex) =>
+          html`<div class="sub-entry example-row">
+            <input
+              type="text"
+              aria-label="Example text"
+              .value=${example.text}
+              placeholder="the Tidewater rework slips to March"
+              @input=${(e: Event) =>
+                this._patchClassifier(index, (target) => {
+                  target.examples[exampleIndex].text = (
+                    e.target as HTMLInputElement
+                  ).value;
+                })}
+            />
+            <select
+              aria-label="Example verdict"
+              @change=${(e: Event) =>
+                this._patchClassifier(index, (target) => {
+                  target.examples[exampleIndex].verdict = (
+                    e.target as HTMLSelectElement
+                  ).value as 'sensitive' | 'clean';
+                })}
+            >
+              <option
+                value="sensitive"
+                ?selected=${example.verdict === 'sensitive'}
+              >
+                Sensitive
+              </option>
+              <option value="clean" ?selected=${example.verdict === 'clean'}>
+                Clean
+              </option>
+            </select>
+            <select
+              aria-label="Example category"
+              ?disabled=${example.verdict !== 'sensitive'}
+              @change=${(e: Event) =>
+                this._patchClassifier(index, (target) => {
+                  target.examples[exampleIndex].category = (
+                    e.target as HTMLSelectElement
+                  ).value;
+                })}
+            >
+              <option value="" ?selected=${!example.category}>Category</option>
+              ${categoryNames.map(
+                (name) =>
+                  html`<option
+                    value=${name}
+                    ?selected=${example.category === name}
+                  >
+                    ${name}
+                  </option>`
+              )}
+            </select>
+            <button
+              type="button"
+              aria-label="Remove example ${exampleIndex + 1}"
+              @click=${() =>
+                this._patchClassifier(index, (target) => {
+                  target.examples.splice(exampleIndex, 1);
+                })}
+            >
+              Remove
+            </button>
+            ${
+              errors[`${key}-example-${exampleIndex}`]
+                ? html`<span class="error"
+                    >${errors[`${key}-example-${exampleIndex}`]}</span
+                  >`
+                : nothing
+            }
+          </div>`
+      )}
+      <div class="inline">
+        <button
+          type="button"
+          @click=${() =>
+            this._patchClassifier(index, (target) => {
+              target.categories.push({ name: '', description: '' });
+            })}
+        >
+          Add category
+        </button>
+        <button
+          type="button"
+          @click=${() =>
+            this._patchClassifier(index, (target) => {
+              target.examples.push({
+                text: '',
+                verdict: 'sensitive',
+                category: '',
+              });
+            })}
+        >
+          Add example
+        </button>
+        <button
+          type="button"
+          aria-label="Remove classifier ${item.name || index + 1}"
+          @click=${() =>
+            this._update((form) => {
+              form.classifiers.splice(index, 1);
+            })}
+        >
+          Remove classifier
+        </button>
+      </div>
+    </div>`;
   }
 
   private _renderTestResult(result: SensitiveDataTestResponse) {

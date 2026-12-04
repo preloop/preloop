@@ -203,6 +203,9 @@ class ClassifierOutcome:
     approved: int = 0
     latency_ms: float = 0.0
     skipped_local: bool = False
+    #: ``(index, category)`` of every flagged position, duplicates of the
+    #: same text included, so segment redaction rewrites each copy.
+    positions: List[tuple[int, Optional[str]]] = field(default_factory=list)
 
     @property
     def flagged(self) -> bool:
@@ -313,13 +316,20 @@ class ClassifierRuntime:
     clock: Callable[[], float] = time.monotonic
 
     def evaluate(
-        self, rule_id: str, classifier_name: Optional[str]
+        self,
+        rule_id: str,
+        classifier_name: Optional[str],
+        *,
+        segments: Optional[List[Segment]] = None,
     ) -> ClassifierOutcome:
-        """Scan the request for one rule.
+        """Scan the request (or explicit segments) for one rule.
 
         Args:
             rule_id: The rule being evaluated (approvals are per rule).
             classifier_name: The classifier the rule binds.
+            segments: Explicit segments to judge whatever ``scan_roles``
+                says (a tool target names its payload itself). Defaults to
+                the request's segments filtered by ``scan_roles``.
 
         Returns:
             The outcome.
@@ -334,7 +344,10 @@ class ClassifierRuntime:
             return ClassifierOutcome(
                 name=binding.name, model_alias=binding.model_alias, skipped_local=True
             )
-        segments = scanned_segments(self.segments, binding.config.scan_roles)
+        if segments is None:
+            segments = scanned_segments(self.segments, binding.config.scan_roles)
+        else:
+            segments = scanned_segments(segments, ROLE_LABELS)
         scan = scan_segments(
             binding,
             segments,
@@ -346,8 +359,14 @@ class ClassifierRuntime:
         threshold = binding.config.threshold
         seen: set[str] = set()
         flagged: List[FlaggedSegment] = []
+        positions: Dict[str, List[tuple[int, Optional[str]]]] = {}
         for item in scan.results:
-            if not item.verdict.flagged(threshold) or item.key in seen:
+            if not item.verdict.flagged(threshold):
+                continue
+            positions.setdefault(item.key, []).append(
+                (item.segment.index, item.verdict.category)
+            )
+            if item.key in seen:
                 continue
             seen.add(item.key)
             flagged.append(
@@ -379,6 +398,9 @@ class ClassifierRuntime:
             cache_hits=scan.cache_hits,
             approved=approved,
             latency_ms=scan.elapsed_ms,
+            positions=sorted(
+                position for item in flagged for position in positions.get(item.key, [])
+            ),
         )
         logger.info(
             "Classifier scan rule_id=%s classifier=%s scanned=%s new=%s "
@@ -656,3 +678,71 @@ def preclassify_tool_result(
         if future is not None:
             started += 1
     return started
+
+
+def tool_args_text(arguments: Any) -> str:
+    """Normalized text of tool-call arguments: one ``path: value`` line per leaf.
+
+    Args:
+        arguments: The call's arguments (usually a dict).
+
+    Returns:
+        The text the classifier judges for ``tool.args``.
+    """
+    from preloop.services.sensitive_data.tool_policy import flatten_string_leaves
+
+    lines = [f"{path}: {text}" for path, text in flatten_string_leaves(arguments)]
+    return normalize_text("\n".join(lines))
+
+
+def tool_target_segment(target: str, payload: Any) -> Optional[Segment]:
+    """The single segment a tool target is judged as.
+
+    A tool result is keyed exactly like the ``role: tool`` message that later
+    carries it to the model, so pre-classification, ``tool.result`` and the
+    next ``model.request`` share one verdict.
+
+    Args:
+        target: ``tool.args`` or ``tool.result``.
+        payload: Arguments or result.
+
+    Returns:
+        The segment, or None when the payload has no text.
+    """
+    text = (
+        tool_args_text(payload) if target == "tool.args" else tool_result_text(payload)
+    )
+    if not text:
+        return None
+    return Segment(role=ROLE_TOOL, index=1, total=1, text=text)
+
+
+def prepare_tool_runtime(
+    db: Session,
+    *,
+    account_id: Any,
+    sensitive: Any,
+    names: Iterable[str],
+    runtime_session_id: Optional[UUID] = None,
+) -> Optional[ClassifierRuntime]:
+    """Build a runtime for ``tool.args`` / ``tool.result`` rules.
+
+    Args:
+        db: Open session (bindings resolve locality and transport with it).
+        account_id: Account.
+        sensitive: The account's ``SensitiveDataConfig``.
+        names: Classifier names the tool rules in scope use.
+        runtime_session_id: Runtime session, when known (approvals).
+
+    Returns:
+        The runtime, or None when no name was given.
+    """
+    names = list(dict.fromkeys(names))
+    if not names:
+        return None
+    return ClassifierRuntime(
+        account_id=account_id,
+        segments=[],
+        bindings=resolve_bindings(db, account_id, sensitive, names),
+        runtime_session_id=runtime_session_id,
+    )

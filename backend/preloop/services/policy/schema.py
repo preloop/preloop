@@ -1016,20 +1016,35 @@ class SensitiveDataRule(BaseModel):
 
     @model_validator(mode="after")
     def validate_classifier_rule(self) -> "SensitiveDataRule":
-        """Classifier rules: v1 targets, no redact until segment redaction ships."""
+        """Classifier rules: v1 targets; redact means segment redaction.
+
+        The classifier returns no spans, so ``redact`` replaces a whole
+        flagged segment (#2760 section 8). That only means something when
+        the upstream copy is rewritten, so it needs ``redact_upstream``, and
+        it applies to segments (``model.request``, ``tool.result``), not to
+        the structured arguments of a tool call.
+        """
         if not self.classifiers:
             return self
-        if SensitiveDataTarget.MODEL_RESPONSE.value in self.target_values():
+        targets = self.target_values()
+        if SensitiveDataTarget.MODEL_RESPONSE.value in targets:
             raise ValueError(
                 f"sensitive_data rule '{self.id}': classifiers do not scan "
                 "model.response; use model.request, tool.args or tool.result"
             )
         if self.action_value() == ConditionAction.REDACT.value:
-            raise ValueError(
-                f"sensitive_data rule '{self.id}': action 'redact' is not "
-                "available on a rule with classifiers yet; use deny, "
-                "require_approval or notify"
-            )
+            if not self.redact_upstream:
+                raise ValueError(
+                    f"sensitive_data rule '{self.id}': redact_upstream: action "
+                    "'redact' on a rule with classifiers replaces whole flagged "
+                    "segments upstream and needs redact_upstream: true"
+                )
+            if SensitiveDataTarget.TOOL_ARGS.value in targets:
+                raise ValueError(
+                    f"sensitive_data rule '{self.id}': on: action 'redact' on a "
+                    "rule with classifiers applies to model.request and "
+                    "tool.result segments, not tool.args"
+                )
         return self
 
     @field_validator("classifiers")
@@ -1408,7 +1423,11 @@ class ModelIORule(BaseModel):
 
     @model_validator(mode="after")
     def validate_classifier_binding(self) -> "ModelIORule":
-        """Classifier rules: model.request only, bound by name, no redact."""
+        """Classifier rules: model.request only, bound by name.
+
+        A ``redact`` condition that reads ``classifier.*`` replaces whole
+        flagged segments upstream, so the rule needs ``redact_upstream``.
+        """
         if not self.uses_classifier():
             return self
         if self.classifier_name() is None:
@@ -1425,10 +1444,11 @@ class ModelIORule(BaseModel):
             )
         for condition in self.conditions or []:
             action = str(getattr(condition.action, "value", condition.action))
-            if action == ConditionAction.REDACT.value:
+            if action == ConditionAction.REDACT.value and not self.redact_upstream:
                 raise ValueError(
-                    f"model_io rule '{self.id}': action 'redact' is not "
-                    "available on a rule with detectors.classifier yet"
+                    f"model_io rule '{self.id}': redact_upstream: action "
+                    "'redact' on a rule with detectors.classifier replaces whole "
+                    "flagged segments upstream and needs redact_upstream: true"
                 )
         return self
 

@@ -284,3 +284,143 @@ def test_report_endpoint_builds_json_and_markdown(client: TestClient) -> None:
     overall = response.json()["report"]["overall"]
     assert (overall["tp"], overall["fp"], overall["unavailable"]) == (1, 1, 1)
     assert "# Classifier evaluation: program_secrets" in response.json()["markdown"]
+
+
+def test_test_endpoint_writes_nothing_to_the_verdict_store(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """protects=section 10 "the result is not cached"; fails_when=a console
+    test run adds a verdict or segment-state row that a later request could
+    reuse; no_claim=other stores (the endpoint touches none)."""
+    monkeypatch.setenv("PRELOOP_CLASSIFIER_DETECTOR", "true")
+    _store_classifier(client, db_session, test_user)
+    _fake_transport(mocker)
+
+    def counts() -> tuple[int, int]:
+        return (
+            db_session.query(models.ClassifierVerdict).count(),
+            db_session.query(models.ClassifierSegmentState).count(),
+        )
+
+    before = counts()
+    for _ in range(2):
+        response = client.post(
+            "/api/v1/policies/classifiers/program_secrets/test",
+            json={"text": f"Project {CANARY} slips"},
+        )
+        assert response.status_code == 200, response.text
+    assert counts() == before
+
+
+def _decision_row(
+    db: Session, user: models.User, summary: Dict[str, Any], *, minutes_ago: int
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from preloop.models.crud.audit_log import crud_audit_log
+
+    row = crud_audit_log.log_action(
+        db=db,
+        account_id=user.account_id,
+        user_id=user.id,
+        action="policy_deny",
+        resource_type="policy",
+        resource_id="model.request",
+        status="deny",
+        details={"decision": "deny", "detector_summary": summary},
+    )
+    row.timestamp = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        minutes=minutes_ago
+    )
+    db.flush()
+
+
+def test_status_counts_unavailable_blocks_in_the_last_hour(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """protects=section 6 Attention count and section 12 status (latency,
+    reachability); fails_when=blocks older than an hour or for another
+    classifier are counted, the newest latency is not reported, or a local
+    model reads as unreachable; no_claim=the Attention card rendering
+    (frontend tests)."""
+    monkeypatch.setenv("PRELOOP_CLASSIFIER_DETECTOR", "true")
+    _store_classifier(client, db_session, test_user)
+    unavailable = {
+        "classifier.unavailable": "timeout",
+        "classifier.name": "program_secrets",
+        "detector_timeout": True,
+    }
+    _decision_row(db_session, test_user, unavailable, minutes_ago=5)
+    _decision_row(db_session, test_user, unavailable, minutes_ago=30)
+    _decision_row(db_session, test_user, unavailable, minutes_ago=90)
+    _decision_row(
+        db_session,
+        test_user,
+        {**unavailable, "classifier.name": "other_classifier"},
+        minutes_ago=5,
+    )
+    verdict = {"classifier.name": "program_secrets", "classifier.latency_ms": 840}
+    _decision_row(db_session, test_user, verdict, minutes_ago=10)
+    _decision_row(
+        db_session,
+        test_user,
+        {**verdict, "classifier.latency_ms": 2000},
+        minutes_ago=50,
+    )
+
+    response = client.get("/api/v1/policies/classifiers/status")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["enabled"] is True
+    [status] = body["classifiers"]
+    assert status["name"] == "program_secrets"
+    assert status["model"] == "local-classifier"
+    assert status["local"] is True and status["problem"] is None
+    assert status["blocked_unavailable_last_hour"] == 2
+    assert status["last_latency_ms"] == 840
+    assert status["last_seen_at"]
+    _add_model(db_session, test_user, "hosted-chat", local=False)
+    body = client.get("/api/v1/policies/classifiers/status").json()
+    assert body["local_models"] == ["local-classifier"]
+
+
+def test_status_reports_disabled_and_not_local(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """protects=status reachability; fails_when=a classifier whose model row
+    turned hosted reads as local, or the flag-off state is hidden;
+    no_claim=runner liveness (no model is called)."""
+    monkeypatch.setenv("PRELOOP_CLASSIFIER_DETECTOR", "true")
+    _store_classifier(client, db_session, test_user)
+    monkeypatch.delenv("PRELOOP_CLASSIFIER_DETECTOR")
+    [off] = client.get("/api/v1/policies/classifiers/status").json()["classifiers"]
+    assert (off["local"], off["problem"]) == (True, "disabled")
+
+    model = (
+        db_session.query(models.AIModel)
+        .filter(models.AIModel.account_id == test_user.account_id)
+        .one()
+    )
+    model.meta_data = {"gateway": {"enabled": True, "model_alias": "local-classifier"}}
+    db_session.flush()
+    monkeypatch.setenv("PRELOOP_CLASSIFIER_DETECTOR", "true")
+    [hosted] = client.get("/api/v1/policies/classifiers/status").json()["classifiers"]
+    assert (hosted["local"], hosted["problem"]) == (False, "model_not_local")
+
+
+def test_status_is_empty_without_classifiers(client: TestClient) -> None:
+    """protects=status on an account with no classifiers; fails_when=the
+    endpoint errors or invents entries; no_claim=none."""
+    response = client.get("/api/v1/policies/classifiers/status")
+    assert response.status_code == 200, response.text
+    assert response.json()["classifiers"] == []

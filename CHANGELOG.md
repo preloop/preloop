@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Classifier detector, Phase C (#2763): classifier rules are enforced on
+  `tool.args` (before the call) and `tool.result` (before the agent sees it);
+  a tool result shares its verdict with the next `model.request`. Segment
+  redaction: `action: redact` with `redact_upstream: true` replaces each
+  flagged segment with `[REDACTED:<category>]`, keeping message structure and
+  tool-call pairing; an unavailable classifier on a redact rule follows
+  `on_detector_timeout`. A request denied or held on a classifier verdict is
+  no longer written to the gateway and session search indexes. Console:
+  Classifiers section and classifier test box on the Sensitive data page,
+  Classifier toggle on model I/O rules, and an Attention card per unavailable
+  classifier, fed by the new `GET /api/v1/policies/classifiers/status`.
 - Classifier detector, Phase B (#2762): classifier verdicts are enforced on
   `model.request`. Each request is split into segments and only segments no
   cache knows are classified; verdicts are cached in memory and in a new

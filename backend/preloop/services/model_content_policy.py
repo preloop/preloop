@@ -31,7 +31,16 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+)
 from uuid import UUID, uuid4
 
 from anyio import from_thread
@@ -78,6 +87,7 @@ from preloop.services.sensitive_data.policy_store import (
     detector_config_from,
     parse_sensitive_data_config,
 )
+from preloop.services.classifier_detector.segments import normalize_text
 from preloop.services.sensitive_data.redact import redact_structure, redact_text
 from preloop.services.sensitive_data.tool_policy import (
     compile_model_io_rules,
@@ -168,6 +178,16 @@ class ModelIODecision:
     #: used to store a per-segment approval once the hold is approved.
     classifier: Optional[Any] = field(default=None, repr=False)
 
+    def upstream_redaction_segments(self) -> List[tuple[int, Optional[str]]]:
+        """Segments to replace upstream, first hit's category per index."""
+        chosen: Dict[int, Optional[str]] = {}
+        for hit in self.redactions:
+            if not hit.redact_upstream:
+                continue
+            for index, category in hit.segments:
+                chosen.setdefault(index, category)
+        return sorted(chosen.items())
+
     def upstream_redaction_types(self) -> List[str]:
         """Types to strip from the upstream payload, if any hit asks for it."""
         types: List[str] = []
@@ -193,6 +213,11 @@ class RedactionHit:
     types: List[str]
     counts: Dict[str, int]
     redact_upstream: bool = False
+    #: Segment redaction (#2760 section 8): ``(index, category)`` of each
+    #: flagged segment whose whole text is replaced upstream.
+    segments: List[tuple[int, Optional[str]]] = field(default_factory=list)
+    #: Classifier summary for the audit row. Metadata only.
+    classifier_summary: Dict[str, Any] = field(default_factory=dict)
 
 
 def load_model_io_rules(db: Session, account_id: Any) -> List[ModelIORule]:
@@ -599,9 +624,10 @@ CLASSIFIER_UNAVAILABLE_KEY = "classifier.unavailable"
 def default_unavailable_reason() -> str:
     """Reason when no classifier runtime was prepared for the evaluation.
 
-    The gateway prepares one for ``model.request``. Tool targets are enforced
-    in Phase C, so there the classifier is ``not_enforced`` (or ``disabled``
-    with the flag off). Either way the rule fails closed.
+    The gateway prepares one for ``model.request`` and the MCP proxy one for
+    tool targets. A caller that evaluates without one (a simulation, a path
+    with no classifier wiring) gets ``not_enforced`` (or ``disabled`` with
+    the flag off). Either way the rule fails closed.
     """
     from preloop.services.classifier_detector import classifier_detector_enabled
     from preloop.services.classifier_detector.client import (
@@ -964,6 +990,18 @@ def evaluate_model_io(
     for rule in matching:
         notify_only = is_notify_only(rule)
         classifier_rule = rule.uses_classifier()
+        # A classifier redact rule rewrites the upstream copy; if the
+        # classifier cannot decide, the content must not pass unredacted,
+        # so unavailability follows on_detector_timeout (#2760 section 8).
+        segment_redact = (
+            classifier_rule
+            and bool(getattr(rule, "redact_upstream", False))
+            and any(
+                _condition_action(condition) == REDACT_ACTION
+                and expression_uses_classifier(condition.expression)
+                for condition in rule.conditions
+            )
+        )
         summary = _run_detectors_with_timeout(rule, text, detector_config)
         if summary.timed_out:
             if notify_only:
@@ -1109,6 +1147,37 @@ def evaluate_model_io(
                 # First matching condition of this rule is used; move on
                 # to the next rule.
                 break
+            if action == REDACT_ACTION and reads_classifier:
+                if outcome is None:
+                    # Unavailable: decided after the loop, never as clean.
+                    break
+                hits: List[RedactionHit] = []
+                if outcome.flagged:
+                    # Whole flagged segments (#2760 section 8).
+                    hits.append(
+                        RedactionHit(
+                            rule_id=rule.id,
+                            types=[],
+                            counts={},
+                            redact_upstream=bool(
+                                getattr(rule, "redact_upstream", False)
+                            ),
+                            segments=list(outcome.positions),
+                            classifier_summary=outcome.summary(),
+                        )
+                    )
+                if summary.pii_found or not outcome.flagged:
+                    # The condition also (or only) matched on deterministic
+                    # facts, e.g. ``pii.found || classifier.flagged`` with a
+                    # clean or skipped classifier: those types are redacted
+                    # as on any redact rule.
+                    hits.append(_redaction_hit(rule, text, detector_config))
+                for hit in hits:
+                    redactions.append(hit)
+                    if record:
+                        _audit_redaction(account_id, user_id, target, digest, hit, rule)
+                rule_matched = True
+                break
             if action == REDACT_ACTION:
                 hit = _redaction_hit(rule, text, detector_config)
                 redactions.append(hit)
@@ -1153,7 +1222,9 @@ def evaluate_model_io(
             # The classifier could not decide. That follows
             # on_detector_timeout and is never read as clean; notify-only
             # rules are skipped (#2760 section 6).
-            if notify_only or _timeout_fail_mode(rule) != "deny":
+            if (notify_only and not segment_redact) or _timeout_fail_mode(
+                rule
+            ) != "deny":
                 continue
             decision = ModelIODecision(
                 action="deny",
@@ -1250,6 +1321,14 @@ def _audit_redaction(
                 "redaction_counts": dict(hit.counts),
                 "redact_upstream": hit.redact_upstream,
                 "text_sha256": digest,
+                **(
+                    {
+                        "redacted_segments": len(hit.segments),
+                        "detector_summary": dict(hit.classifier_summary),
+                    }
+                    if hit.classifier_summary
+                    else {}
+                ),
             },
         )
         if outbox_enabled():
@@ -1335,6 +1414,253 @@ def redact_request_upstream(
 
 
 _BLOCKING_HIT_ACTIONS = frozenset({"deny", "require_approval"})
+
+
+def _segment_marker(category: Optional[str]) -> str:
+    return f"[REDACTED:{category or 'sensitive'}]"
+
+
+def _replace_content_text(content: Any, marker: str) -> Any:
+    """``content`` with every text part replaced by ``marker``.
+
+    Strings become the marker. In a list of parts, text parts keep their
+    type and other keys (``tool_use_id``, ``cache_control``) and get the
+    marker as text; nested ``content`` (a tool_result block) is rewritten
+    the same way; images and other parts are kept.
+    """
+    if isinstance(content, str):
+        return marker
+    if isinstance(content, list):
+        rewritten: List[Any] = []
+        for item in content:
+            if isinstance(item, str):
+                rewritten.append(marker)
+            elif isinstance(item, dict):
+                block = dict(item)
+                if isinstance(block.get("text"), str):
+                    block["text"] = marker
+                elif isinstance(block.get("content"), (str, list)):
+                    block["content"] = _replace_content_text(block["content"], marker)
+                rewritten.append(block)
+            else:
+                rewritten.append(item)
+        return rewritten
+    if isinstance(content, dict):
+        return _replace_content_text([content], marker)[0]
+    return content
+
+
+def redact_request_segments(
+    messages: Optional[List[Any]],
+    payload: Optional[Dict[str, Any]],
+    segments: Sequence[tuple[int, Optional[str]]],
+) -> int:
+    """Replace whole flagged segments in place (#2760 section 8).
+
+    Positions are the 1-based segment indexes of
+    :func:`~preloop.services.classifier_detector.segments.extract_request_segments`
+    over the same request. Only text changes: every message keeps its role,
+    ``tool_call_id``, ``name`` and position, so tool-call pairing holds.
+    Assistant messages are never segments that get flagged.
+
+    Args:
+        messages: Normalized chat messages, rewritten in place.
+        payload: The request payload (a Responses ``input`` string is
+            rewritten when there are no messages).
+        segments: ``(index, category)`` pairs.
+
+    Returns:
+        How many segments were replaced.
+    """
+    from preloop.services.classifier_detector.segments import (
+        content_text,
+        normalize_text,
+    )
+
+    wanted = {index: category for index, category in segments}
+    if not wanted:
+        return 0
+    replaced = 0
+    position = 0
+    seen_message = False
+    for offset, message in enumerate(messages or []):
+        if isinstance(message, str):
+            seen_message = True
+            if not normalize_text(message):
+                continue
+            position += 1
+            if position in wanted:
+                messages[offset] = _segment_marker(wanted[position])  # type: ignore[index]
+                replaced += 1
+        elif isinstance(message, dict):
+            seen_message = True
+            if not normalize_text(content_text(message.get("content"))):
+                continue
+            position += 1
+            if position in wanted:
+                message["content"] = _replace_content_text(
+                    message.get("content"), _segment_marker(wanted[position])
+                )
+                replaced += 1
+    if not seen_message and isinstance(payload, dict):
+        raw_input = payload.get("input")
+        if isinstance(raw_input, str) and normalize_text(raw_input) and 1 in wanted:
+            payload["input"] = _segment_marker(wanted[1])
+            replaced += 1
+    if replaced:
+        logger.info("Classifier segment redaction replaced=%s", replaced)
+    return replaced
+
+
+def _flagged_texts(
+    gateway: Any,
+    messages: Optional[Sequence[Any]],
+    payload: Optional[Dict[str, Any]],
+    segments: Sequence[tuple[int, Optional[str]]],
+) -> Dict[str, Optional[str]]:
+    """Normalized text of each flagged segment, mapped to its category."""
+    runtime = getattr(gateway, "_classifier_runtime", None)
+    request_segments = getattr(runtime, "segments", None)
+    if not request_segments:
+        from preloop.services.classifier_detector.segments import (
+            extract_request_segments,
+        )
+
+        request_segments = extract_request_segments(messages, payload)
+    wanted = dict(segments)
+    return {
+        segment.text: wanted[segment.index]
+        for segment in request_segments
+        if segment.index in wanted
+    }
+
+
+def _node_text(node: Any) -> str:
+    from preloop.services.classifier_detector.segments import (
+        content_text,
+        normalize_text,
+    )
+
+    return normalize_text(content_text(node) if not isinstance(node, str) else node)
+
+
+def redact_payload_segments(payload: Any, texts: Dict[str, Optional[str]]) -> int:
+    """Replace flagged segment text wherever it sits in a provider payload.
+
+    The gateway forwards some ingress shapes as they arrived (Responses
+    ``input`` items, Anthropic ``system`` and ``messages`` with
+    ``tool_result`` blocks), not the normalized chat messages. This walks
+    the payload and rewrites every ``content``, ``output``, ``text`` or
+    bare string whose normalized text is a flagged segment, keeping every
+    other key (ids, roles, types) as it is.
+
+    Args:
+        payload: The provider-facing payload, rewritten in place.
+        texts: Flagged normalized texts mapped to their categories.
+
+    Returns:
+        How many places were rewritten.
+    """
+    if not texts:
+        return 0
+    replaced = 0
+
+    def visit(node: Any) -> Any:
+        nonlocal replaced
+        if isinstance(node, str):
+            text = normalize_text(node)
+            if text in texts:
+                replaced += 1
+                return _segment_marker(texts[text])
+            return node
+        if isinstance(node, list):
+            for index, item in enumerate(node):
+                node[index] = visit(item)
+            return node
+        if isinstance(node, dict):
+            for key in ("content", "output", "text", "system", "input"):
+                if key not in node or isinstance(node[key], (int, float, bool)):
+                    continue
+                value = node[key]
+                text = _node_text(value) if value is not None else ""
+                if text and text in texts:
+                    node[key] = _replace_content_text(
+                        value, _segment_marker(texts[text])
+                    )
+                    replaced += 1
+                else:
+                    node[key] = visit(value)
+            for key, value in node.items():
+                if key not in ("content", "output", "text", "system", "input"):
+                    if isinstance(value, (list, dict)):
+                        visit(value)
+            return node
+        return node
+
+    visit(payload)
+    return replaced
+
+
+def _leaves(node: Any) -> Iterable[str]:
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, list):
+        for item in node:
+            yield from _leaves(item)
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _leaves(value)
+
+
+def _redact_segments_everywhere(
+    gateway: Any,
+    decision: ModelIODecision,
+    messages: Optional[List[Any]],
+    payload: Optional[Dict[str, Any]],
+    segments: Sequence[tuple[int, Optional[str]]],
+    provider: str,
+) -> None:
+    """Segment redaction on the normalized messages and the provider payload.
+
+    Fails closed: if flagged text is still present in either afterwards
+    (an ingress shape this cannot rewrite), the request is denied.
+    """
+    texts = _flagged_texts(gateway, messages, payload, segments)
+    redact_request_segments(messages, payload, segments)
+    redact_payload_segments(payload, texts)
+    redact_payload_segments(messages, texts)
+    leftover = [
+        text
+        for text in texts
+        for leaf in [*_leaves(payload), *_leaves(messages)]
+        if text and text in normalize_text(leaf)
+    ]
+    if not leftover:
+        return
+    rule_id = next((hit.rule_id for hit in decision.redactions if hit.segments), None)
+    logger.warning(
+        "Classifier segment redaction left flagged text rule_id=%s count=%s",
+        rule_id,
+        len(leftover),
+    )
+    # The flagged text is still in the payload: keep it out of the usage
+    # recorder's search documents too (#2760 AC7).
+    gateway._withhold_request_payload = True
+    _apply_decision(
+        gateway=gateway,
+        decision=ModelIODecision(
+            action="deny",
+            rule_id=rule_id,
+            rule_description=(
+                f"Segment redaction could not rewrite the request (rule {rule_id})"
+            ),
+            detector_summary={"classifier.redaction_incomplete": True},
+            text_sha256=decision.text_sha256,
+        ),
+        target="model.request",
+        provider=provider,
+        before_provider=True,
+    )
 
 
 def _record_blocking_hit(
@@ -1798,6 +2124,26 @@ def _prepare_classifier_runtime(
     )
 
 
+def classifier_withholds_payload(decision: ModelIODecision) -> bool:
+    """True when a blocking decision rests on a classifier verdict.
+
+    That is a deny or hold whose rule's classifier flagged the request or
+    could not judge it. Such a request's text must not be stored at rest.
+
+    Args:
+        decision: The ``model.request`` decision.
+
+    Returns:
+        Whether the request payload is withheld from at-rest indexes.
+    """
+    if decision.action not in ("deny", "require_approval"):
+        return False
+    summary = decision.detector_summary or {}
+    return bool(
+        summary.get("classifier.flagged") or summary.get(CLASSIFIER_UNAVAILABLE_KEY)
+    )
+
+
 def enforce_request_policy(
     gateway: Any,
     *,
@@ -1812,6 +2158,7 @@ def enforce_request_policy(
     )
 
     account_id = gateway.auth_context.account_id
+    gateway._withhold_request_payload = False
     rules = _load_gateway_policy_rules(
         gateway,
         ai_model=ai_model,
@@ -1835,6 +2182,11 @@ def enforce_request_policy(
         runtime_session_id=getattr(gateway, "_resolved_runtime_session_id", None),
         classifier_runtime=getattr(gateway, "_classifier_runtime", None),
     )
+    if classifier_withholds_payload(decision):
+        # Text a classifier flagged (or could not judge) on a blocked or held
+        # request is never indexed at rest (#2760 AC7): the usage recorder
+        # drops the request payload from the search documents it writes.
+        gateway._withhold_request_payload = True
     _apply_decision(
         gateway=gateway,
         decision=decision,
@@ -1842,6 +2194,12 @@ def enforce_request_policy(
         provider=provider,
         before_provider=True,
     )
+    # Segments first: their positions refer to the request as it arrived.
+    upstream_segments = decision.upstream_redaction_segments()
+    if upstream_segments:
+        _redact_segments_everywhere(
+            gateway, decision, messages, payload, upstream_segments, provider
+        )
     upstream_types = decision.upstream_redaction_types()
     if upstream_types:
         redact_request_upstream(

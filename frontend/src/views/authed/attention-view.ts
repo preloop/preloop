@@ -66,6 +66,7 @@ import { REMOVE_AGENT_CONSEQUENCE } from '../../utils/agent-display';
 import { loadAttentionInputs } from '../../utils/attention-data';
 import {
   POLICY_NOTICE_HREF,
+  type AttentionClassifierStatus,
   type AttentionPolicyNotice,
 } from '../../utils/attention-policy';
 import { publishAttentionSummary } from '../../utils/attention-summary';
@@ -124,6 +125,7 @@ export class AttentionView extends AuthedElement {
   @state() private extensionItems: PreparedExtensionAttentionItem[] = [];
   @state() private deliveryReports: DeliveryReportAttention[] = [];
   @state() private policyNotices: AttentionPolicyNotice[] = [];
+  @state() private classifierStatus: AttentionClassifierStatus[] = [];
   @state() private spendOutliers: SpendOutlierFinding[] = [];
   @state() private showSpendSettings = false;
 
@@ -787,6 +789,7 @@ export class AttentionView extends AuthedElement {
     this.priceOverrides = inputs.priceOverrides || [];
     this.mcpFindings = inputs.mcpFindings || [];
     this.policyNotices = inputs.policyNotices || [];
+    this.classifierStatus = inputs.classifierStatus || [];
     this.spendOutliers = inputs.spendOutliers || [];
     this.dismissals = (inputs.dismissals || []) as AttentionDismissal[];
     this.dismissalsSupported = inputs.dismissalsSupported;
@@ -831,6 +834,7 @@ export class AttentionView extends AuthedElement {
       priceOverrides: this.priceOverrides,
       mcpFindings: this.mcpFindings,
       policyNotices: this.policyNotices,
+      classifierStatus: this.classifierStatus,
       spendOutliers: this.spendOutliers,
       dismissals: this.dismissals,
       extensionItems: this.extensionItems,

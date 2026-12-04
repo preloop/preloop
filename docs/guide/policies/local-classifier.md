@@ -6,10 +6,11 @@ shipped the configuration, the check that the model is local, the
 injection-hardened prompt and the evaluation harness. **Phase B** enforces
 classifier verdicts on `model.request`: only new content is classified,
 verdicts are cached, approvals apply per segment, and hits never store scanned
-text. Tool targets (`tool.args`, `tool.result`), segment redaction and the
-console come in Phase C; until then a classifier rule on a tool target is
-"classifier unavailable" and follows its `on_detector_timeout` fail mode (deny
-by default). Measure a classifier on your own data before you rely on it.
+text. **Phase C** enforces classifiers on tool targets (`tool.args`,
+`tool.result`), adds segment redaction, and adds the console: classifier
+settings and a test box on the Sensitive data page, a Classifier toggle on
+model I/O rules, and an Attention card when a classifier is unavailable.
+Measure a classifier on your own data before you rely on it.
 
 ## What it is
 
@@ -118,8 +119,8 @@ model_io:
 
 Limits: at most 10 classifiers per account and one classifier per rule.
 Classifier rules apply to `model.request`, `tool.args` and `tool.result`;
-`model.response` is out of scope. `action: redact` is rejected on a rule with a
-classifier: the classifier returns no spans to redact.
+`model.response` is out of scope. `action: redact` on a classifier rule means
+segment redaction (below) and needs `redact_upstream: true`.
 
 A `sensitive_data` rule with `classifiers` and no `types` runs only the
 classifier. With `types`, the deterministic scan runs first and its matches
@@ -194,6 +195,46 @@ wrong number of verdicts, and the feature flag being off. None of them is
 read as `clean`. Notify-only rules are skipped. The deny message is
 `Blocked by content policy (rule <id>): classifier unavailable`.
 
+## Tool targets
+
+On `tool.args` the call's arguments are judged as one segment (one
+`path: value` line per argument) before the call is sent. On `tool.result`
+the result's text is judged after the call returns and before the agent sees
+it. A tool result is keyed exactly like the `role: tool` message that later
+carries it to the model, so the verdict reached on `tool.result` is reused by
+the next `model.request` without another call. Tool targets are judged
+whatever `scan_roles` says: the rule names the payload itself. Every failure
+is "classifier unavailable" and follows `on_detector_timeout`, as on
+`model.request`. An approved `tool.result` hold is remembered per segment and
+runtime session; `tool.args` holds go through the tool approval flow and ask
+on every call.
+
+## Segment redaction
+
+The classifier returns no spans, so it cannot redact part of a message.
+`action: redact` with `redact_upstream: true` replaces the whole text of each
+flagged segment with `[REDACTED:<category>]`:
+
+- on `model.request`, each flagged system, user or tool-result message (every
+  copy, when the same text appears twice). Roles, `tool_call_id`, block types
+  and ids, images and message order are kept, so tool calls and their results
+  still pair up. Assistant messages are never judged and never changed.
+- on `tool.result`, the whole result: the agent receives a normal (non-error)
+  result whose only text is the marker.
+
+For example, a `sensitive_data` rule with `"on": [model.request, tool.result]`,
+`classifiers: [program_secrets]`, `action: redact` and `redact_upstream: true`.
+A model I/O rule uses a `redact` condition that reads `classifier.*` and sets
+`redact_upstream: true` on the rule.
+
+Apply, validate and upload reject `redact` on a classifier rule without
+`redact_upstream`, and on a rule that watches `tool.args` (arguments are not
+a segment). If the classifier is unavailable, a redact rule cannot rewrite
+what it could not judge: it follows `on_detector_timeout` like a deny rule
+(deny by default) instead of being skipped like a notify rule. The redaction
+audit row carries the classifier summary and the number of replaced segments,
+never text.
+
 ## Approvals, hits and audit
 
 `require_approval` uses the existing approval hold. The decision is stored
@@ -213,6 +254,12 @@ synthesised, for example
 A hit (and its notification) is written the first time a flagged segment is
 seen for a rule in a session; repeats write the audit row only. Application
 logs carry verdict fields, counts and sizes, never text.
+
+A request that a classifier rule denies or holds (flagged, or classifier
+unavailable) is not written to the gateway and session search indexes: its
+usage row is recorded without the request text. Classifier calls themselves
+write no usage row and no OpenTelemetry span; their model, tokens and latency
+are on the audit and approval metadata.
 
 ## Feature flag
 

@@ -52,11 +52,15 @@ keyed digest that holds no text. Hits store a synthesised excerpt such as
 never scanned text, and approvals apply per segment and runtime session. Any
 failure (timeout, runner offline, invalid reply, flag off) is "classifier
 unavailable" and follows `on_detector_timeout` (deny by default). On
-`tool.args` and `tool.result` a classifier rule still fails closed this way
-until tool-target enforcement ships. Limits: 10 classifiers per account,
-policy text up to 4,000 characters, 20 examples of up to 1,000 characters, 16
-categories, one classifier per rule, no `redact` on a classifier rule, no
-`model.response`.
+`tool.args` the arguments are judged before the call, on `tool.result` the
+result before the agent sees it. `action: redact` with `redact_upstream: true`
+replaces each flagged segment (a message on `model.request`, the whole result
+on `tool.result`) with `[REDACTED:<category>]`, keeping message structure and
+tool-call pairing. Limits: 10 classifiers per account, policy text up to 4,000
+characters, 20 examples of up to 1,000 characters, 16 categories, one
+classifier per rule, `redact` only with `redact_upstream` and not on
+`tool.args`, no `model.response`. The Sensitive data page lists classifiers
+with their status and can test one against sample text.
 
 The classifier's model must be local (runner-registered, local provider,
 allowed private endpoint, or `meta_data.local_inference: true`); apply,
