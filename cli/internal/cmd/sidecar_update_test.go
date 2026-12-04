@@ -600,3 +600,42 @@ func TestPinExistingServicePreservesSettingsAndStatus(t *testing.T) {
 		}
 	}
 }
+
+// launchd can still answer 5 for a bootstrap right after print stops finding
+// the job; the bootstrap is retried until the deadline, then reported.
+func TestReregisterRetriesABootstrapThatRacesTheTeardown(t *testing.T) {
+	testenv.SetTempHome(t)
+	previous, prevPoll, prevWait := runSidecarServiceManager, launchdPoll, launchdUnloadWait
+	t.Cleanup(func() {
+		runSidecarServiceManager, launchdPoll, launchdUnloadWait = previous, prevPoll, prevWait
+	})
+	launchdPoll = time.Millisecond
+	for _, tc := range []struct {
+		name     string
+		failures int
+		wait     time.Duration
+		ok       bool
+	}{
+		{"succeeds on retry", 1, time.Second, true},
+		{"reported after the deadline", 1 << 30, 20 * time.Millisecond, false},
+	} {
+		launchdUnloadWait = tc.wait
+		bootstraps := 0
+		runSidecarServiceManager = func(name string, args ...string) error {
+			switch args[0] {
+			case "print":
+				return errors.New("exit status 113: Could not find service")
+			case "bootstrap":
+				bootstraps++
+				if bootstraps <= tc.failures {
+					return errors.New("exit status 5: Bootstrap failed: 5: Input/output error")
+				}
+			}
+			return nil
+		}
+		err := reregisterSidecarService(claudeAgentControlSidecarSpec(), "darwin")
+		if (err == nil) != tc.ok || bootstraps < 2 {
+			t.Fatalf("%s: err=%v bootstraps=%d", tc.name, err, bootstraps)
+		}
+	}
+}

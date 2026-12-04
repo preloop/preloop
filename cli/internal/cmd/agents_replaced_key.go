@@ -18,7 +18,13 @@ func installedPreloopKey(agent AgentConfig) string {
 			return ""
 		}
 	}
-	return manualMCPBearer(doc)
+	if token := manualMCPBearer(doc); token != "" {
+		return token
+	}
+	// Desktop configs bridge through mcp-remote with the header in env.
+	server, _ := asObjectMap(lookupMCPServerContainer(doc)["preloop"])
+	token, _ := strings.CutPrefix(lookupString(server, "env", "AUTH_HEADER"), "Bearer ")
+	return strings.TrimSpace(token)
 }
 
 // credentialHoldingKey returns the one active credential whose prefix matches

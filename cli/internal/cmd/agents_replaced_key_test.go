@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -105,5 +107,16 @@ func TestPruneKeysListsThenRevokesOnlyUnusedKeys(t *testing.T) {
 	}
 	if !f.rig.revoked["credential-2"] || !f.rig.revoked["credential-3"] || f.rig.revoked["credential-1"] {
 		t.Fatalf("revoked = %v\n%s", f.rig.revoked, out.String())
+	}
+}
+
+func TestInstalledPreloopKeyReadsTheDesktopBridgeHeader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "claude_desktop_config.json")
+	body := `{"mcpServers":{"preloop":{"command":"npx","env":{"AUTH_HEADER":"Bearer agt_DESKTOP0001"}}}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := installedPreloopKey(AgentConfig{Name: "Claude Desktop", ConfigPath: path}); got != "agt_DESKTOP0001" {
+		t.Fatalf("key = %q", got)
 	}
 }

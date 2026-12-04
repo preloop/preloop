@@ -64,7 +64,8 @@ func planManagedModelSelection(
 	if err != nil || len(opts.AllowedModels) == 0 {
 		return selection, err
 	}
-	return keepSelectionAllowed(selection, opts.AllowedModels, notices), nil
+	// Written to output: the compact refresh view does not print notices.
+	return keepSelectionAllowed(selection, opts.AllowedModels, output), nil
 }
 
 // keepSelectionAllowed replaces a selected model the agent is not allowed to
