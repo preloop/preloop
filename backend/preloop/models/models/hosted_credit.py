@@ -20,6 +20,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -111,6 +112,13 @@ class HostedCreditLedger(Base):
         ),
         CheckConstraint("amount > 0", name="ck_hosted_credit_ledger_amount"),
         CheckConstraint(_KIND_SQL, name="ck_hosted_credit_ledger_kind"),
+        # The account history view: newest first, keyset paged.
+        Index(
+            "ix_hosted_credit_ledger_history",
+            "account_id",
+            "created_at",
+            "id",
+        ),
     )
 
     account_id: Mapped[uuid.UUID] = mapped_column(
@@ -159,6 +167,15 @@ class HostedCreditPurchase(Base):
             "account_id",
             "granted_at",
             "id",
+        ),
+        # The expiry sweep: granted lots with credit left, soonest first.
+        Index(
+            "ix_hosted_credit_purchase_due",
+            "expires_at",
+            "id",
+            postgresql_where=text(
+                "status = 'granted' AND remaining_usd > 0 AND expires_at IS NOT NULL"
+            ),
         ),
     )
 
