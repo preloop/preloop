@@ -186,17 +186,24 @@ def decide_proposal(
 ) -> dict[str, Any]:
     """Serialize acceptance, revision update, immutable decision and audit."""
     ensure_permission_in_oss(db, current_user, "edit_flows")
+    # Discover immutable participants first, then use the same flow-before-
+    # proposal lock order as a submission retrying its canonical digest.
+    candidate = flow_change_proposal.by_digest(
+        db, account_id=current_user.account_id, digest=digest
+    )
+    if not candidate:
+        raise HTTPException(404, "Proposal unavailable")
+    participants = (candidate.flow_id, candidate.proposer_flow_id)
+    flow_ids = {candidate.flow_id}
+    if candidate.proposer_flow_id and decision.decision == "accept":
+        flow_ids.add(candidate.proposer_flow_id)
+    locked = {fid: _flow(db, current_user, fid, lock=True) for fid in sorted(flow_ids)}
     row = flow_change_proposal.by_digest(
         db, account_id=current_user.account_id, digest=digest, lock=True
     )
-    if not row:
-        raise HTTPException(404, "Proposal unavailable")
+    if not row or (row.flow_id, row.proposer_flow_id) != participants:
+        raise HTTPException(409, "Proposal participants changed")
     document = _detail(row)["document"]
-    # Stable lock order also covers two reviewers proposing reciprocal edits.
-    flow_ids = {row.flow_id}
-    if row.proposer_flow_id and decision.decision == "accept":
-        flow_ids.add(row.proposer_flow_id)
-    locked = {fid: _flow(db, current_user, fid, lock=True) for fid in sorted(flow_ids)}
     flow = locked[row.flow_id]
     status = "applied" if decision.decision == "accept" else "rejected"
     if row.status != "pending":
