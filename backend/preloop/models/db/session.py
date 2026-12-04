@@ -97,14 +97,33 @@ async def async_db_pool_scope() -> AsyncGenerator[None, None]:
                     task for task in _pending_async_closes if task.get_loop() is loop
                 ]
         if dispose:
-            # A cancelled caller can leave rollback/close running behind shield.
-            await asyncio.gather(*pending, return_exceptions=True)
-            try:
-                if pools.engine is not None:
-                    await pools.engine.dispose()
-            finally:
-                if pools.permission_factory is not None:
-                    await pools.permission_factory.kw["bind"].dispose()
+            cleanup = asyncio.create_task(_dispose_async_db_pools(pools, pending))
+            cancellation = None
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError as exc:
+                    # Keep the owning loop alive until all connections close.
+                    cancellation = exc
+            cleanup.result()
+            if cancellation is not None:
+                raise cancellation
+
+
+async def _dispose_async_db_pools(
+    pools: _AsyncDBPools, pending: list[asyncio.Future[None]]
+) -> None:
+    """Drain detached session closes, then dispose both pools on their loop."""
+    try:
+        # A cancelled caller can leave rollback/close running behind shield.
+        await asyncio.gather(*pending, return_exceptions=True)
+    finally:
+        try:
+            if pools.engine is not None:
+                await pools.engine.dispose()
+        finally:
+            if pools.permission_factory is not None:
+                await pools.permission_factory.kw["bind"].dispose()
 
 
 @contextmanager

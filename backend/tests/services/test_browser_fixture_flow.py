@@ -380,7 +380,8 @@ def test_browser_fixture_flow_end_to_end(tmp_path: Path, fixture_site: int) -> N
     proxy_log = tmp_path / "proxy.log"
     proxy_env = {
         **os.environ,
-        "EGRESS_LISTEN": "127.0.0.1:0",
+        # A numeric zero requests an OS-assigned port, including this spelling.
+        "EGRESS_LISTEN": "127.0.0.1:00",
         "EGRESS_ALLOWED_ORIGINS": base_url,
         "EGRESS_DENY_PRIVATE": "true",
         # The host-mode fixture is on loopback; only its exact origin is

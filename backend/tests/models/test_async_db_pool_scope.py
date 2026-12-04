@@ -2,6 +2,7 @@
 
 import asyncio
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import NullPool
 
@@ -52,3 +53,35 @@ def test_approval_pools_stay_on_their_owning_loop() -> None:
     second = asyncio.run(serving_loop())
     assert first[0] is not second[0]
     assert first[1] is not second[1]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_pool_shutdown_waits_for_detached_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling the lifespan still drains both pools on their owning loop."""
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    pending = asyncio.create_task(release.wait())
+    monkeypatch.setattr(sessions, "_pending_async_closes", {pending})
+    engines: list[AsyncEngine] = []
+
+    async def serve() -> None:
+        async with sessions.async_db_pool_scope():
+            engines.append(await _use_approval_database())
+            with sessions.permission_check_db_scope():
+                engines.append(await _use_approval_database())
+            closing.set()
+
+    serving = asyncio.create_task(serve())
+    try:
+        await asyncio.wait_for(closing.wait(), timeout=10)
+        serving.cancel()
+        await asyncio.sleep(0)
+        assert not pending.cancelled()
+    finally:
+        release.set()
+        await asyncio.gather(serving, pending, return_exceptions=True)
+
+    assert serving.cancelled()
+    assert all(engine.pool.checkedin() == 0 for engine in engines)
