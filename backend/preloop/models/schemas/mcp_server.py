@@ -22,6 +22,7 @@ from preloop.utils.redaction import REDACTED_STRING, _is_sensitive_key
 NON_SECRET_AUTH_CONFIG_KEYS = frozenset(
     {
         "authorization_endpoint",
+        "authorization_params",
         "authorization_response_iss_parameter_supported",
         "issuer",
         "resource",

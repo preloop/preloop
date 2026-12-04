@@ -551,3 +551,20 @@ def test_valid_authorization_params_pass_schema():
         auth_config={"authorization_params": {"access_type": "offline"}},
     )
     assert server.auth_config == {"authorization_params": {"access_type": "offline"}}
+
+
+def test_authorization_params_are_public_config():
+    """Not a secret: readable on GET and kept in the public auth_config."""
+    from preloop.models.crud.upstream_mcp_oauth import public_auth_config
+    from preloop.models.schemas.mcp_server import (
+        merge_auth_config,
+        redact_auth_config,
+    )
+
+    params = {"access_type": "offline", "prompt": "consent"}
+    config = {"client_secret": "synthetic-secret", "authorization_params": params}
+    redacted = redact_auth_config(config)
+    assert redacted["authorization_params"] == params
+    assert public_auth_config(config) == {"authorization_params": params}
+    # A detail GET echoed back on save keeps the value unchanged.
+    assert merge_auth_config(redacted, config) == config
