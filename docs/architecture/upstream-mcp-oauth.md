@@ -20,10 +20,22 @@ whose issuer must match exactly. Several advertised issuers require an explicit
 `auth_config.issuer`; explicit metadata never falls back to contradictory
 legacy metadata. Legacy servers may advertise authorization-server metadata
 at their MCP path or origin when protected-resource metadata is absent.
+One explicit compatibility mapping applies before discovery: Google's
+remote MCP servers advertise `https://accounts.google.com/` while Google's
+metadata reports `https://accounts.google.com`, so the slashed form is read
+as the unslashed one (#2699). Every other issuer must match exactly; trailing
+slashes are not stripped in general.
 
 Setup accepts a pre-registered `client_id`, optional write-only `client_secret`,
 `token_endpoint_auth_method` (`none`, `client_secret_post`, `client_secret_basic`),
-and `scope` or `scopes`. Otherwise it attempts advertised RFC 7591 public client
+`scope` or `scopes`, and optional `authorization_params`: extra string query
+parameters for the authorization request, such as
+`{"access_type": "offline", "prompt": "consent"}`. They cannot set
+`response_type`, `client_id`, `redirect_uri`, `state`, `code_challenge`,
+`code_challenge_method`, `resource` or `scope`. When the issuer is
+`https://accounts.google.com`, `access_type=offline` and `prompt=consent` are
+sent by default so Google returns a refresh token; `authorization_params`
+overrides either value. Otherwise it attempts advertised RFC 7591 public client
 registration. Authorization uses S256 PKCE, a state nonce, the exact callback URI
 and resource indicators on both authorization and token requests. Configure
 `PRELOOP_URL` as the external console origin to obtain the correct callback URI.
