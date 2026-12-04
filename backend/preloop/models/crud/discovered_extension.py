@@ -24,8 +24,10 @@ from .extension_approval import (
     approval_mode as mode_of,
     effective_state,
     effective_state_sql,
+    is_preloop_managed_hook,
     legacy_any_version_sql,
     encode_cursor,
+    preloop_managed_sql,
 )
 
 CONTENT_HASH_BUCKETS = 20
@@ -323,7 +325,13 @@ class CRUDDiscoveredExtension:
                 model.agent_kind,
                 model.extension_kind,
                 model.extension_id,
-                func.coalesce(approval.approval_state, "unknown").label("state"),
+                case(
+                    (
+                        approval.approval_state.is_(None) & preloop_managed_sql(),
+                        literal("approved"),
+                    ),
+                    else_=func.coalesce(approval.approval_state, "unknown"),
+                ).label("state"),
             )
             .outerjoin(approval, approval_join())
             .where(model.account_id == account_id, model.present.is_(True))
@@ -519,6 +527,7 @@ class CRUDDiscoveredExtension:
                     func.array_agg(func.distinct(reporter)),
                     func.max(model.last_seen_at),
                     func.max(approval.content_scope),
+                    func.bool_and(preloop_managed_sql()),
                 )
                 .outerjoin(approval, approval_join())
                 .outerjoin(observation, observation.id == model.last_observation_id)
@@ -580,8 +589,11 @@ class CRUDDiscoveredExtension:
                         approval_state=r[6],
                         # Worst state over exactly the rows counted above, so
                         # filters and bucket truncation cannot change the badge.
+                        preloop_managed=bool(r[18]),
                         effective_state=(
-                            r[6]
+                            "approved"
+                            if r[6] == "unknown" and r[18]
+                            else r[6]
                             if r[6] != "approved"
                             else "content_changed"
                             if r[8]
@@ -632,6 +644,7 @@ class CRUDDiscoveredExtension:
                         row.extension_kind, row.details
                     ),
                     fingerprint=row.workstation_fingerprint,
+                    preloop_managed=is_preloop_managed_hook(row),
                     approval_state=decision.approval_state if decision else "unknown",
                     approval_mode=mode_of(
                         decision.approval_state,

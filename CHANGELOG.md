@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Extensions no longer says enforcement is Off while runtime denial is on.
+  Extensions and Compliance share one wording for extension blocking.
+- A call refused because of an extension decision points to that extension's
+  page in Console > Extensions instead of Approvals, where no request exists.
+  The permission check returns the page as `review_url`.
+- Preloop's own hooks appear in Extensions by event name (for example
+  "Preloop SubagentStop hook") instead of a `hash:` identifier, are marked
+  Preloop and count as approved by default, not as needing a decision.
+- A native tool call held for a person prints what is waiting, the approval
+  link and the timeout while it waits (Claude Code streams it as hook
+  progress). Onboarding states in one line that approvals are on and where
+  they go.
 - `preloop update` waits for launchd to unload each replaced sidecar job before
   bootstrapping it again, so the restart no longer fails with
   "Bootstrap failed: 5: Input/output error".

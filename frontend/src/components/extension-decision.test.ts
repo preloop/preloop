@@ -6,6 +6,7 @@ import {
   extensionPurpose,
   extensionSource,
   groupBundled,
+  isPreloopHook,
 } from './extension-decision';
 import type {
   ExtensionAggregate,
@@ -195,5 +196,76 @@ describe('extension decision context', () => {
     select.value = 'network';
     select.dispatchEvent(new Event('sl-change'));
     await waitUntil(() => calls.some((call) => call.capability === 'network'));
+  });
+
+  // protects=filming defect 6; fails_when=Preloop's own hooks show as
+  // "hash:..." or ask for a decision; no_claim=server-side counting.
+  it('names Preloop hooks and marks them approved by default', async () => {
+    const preloopHook = row({
+      extension_kind: 'hook',
+      extension_id: 'hash:4b176e6bf09ebde4',
+      source_kinds: ['local'],
+      preloop_managed: true,
+      effective_state: 'approved',
+      details: {
+        invocation: 'Runs on SubagentStop',
+        hook_matchers: [
+          {
+            count: 1,
+            commands: [{ executable: 'preloop', preloop_managed: true }],
+          },
+        ],
+      },
+    });
+    expect(displayName(preloopHook)).to.equal('Preloop SubagentStop hook');
+    expect(extensionSource(preloopHook).label).to.equal('Preloop');
+    // Older servers send no flag: the details decide.
+    const legacy = { ...preloopHook, preloop_managed: undefined };
+    expect(isPreloopHook(legacy)).to.equal(true);
+    expect(
+      isPreloopHook(
+        row({
+          extension_kind: 'hook',
+          extension_id: 'Stop',
+          details: {
+            hook_matchers: [
+              {
+                count: 2,
+                commands: [
+                  { executable: 'audit', preloop_managed: false },
+                  { executable: 'preloop', preloop_managed: true },
+                ],
+              },
+            ],
+          },
+        })
+      )
+    ).to.equal(false);
+
+    const element = await fixture<ExtensionInventory>(
+      html`<extension-inventory
+        .loader=${async () => ({
+          completeness: 'complete',
+          next_cursor: null,
+          items: [preloopHook],
+        })}
+        .accessLoader=${async () => ({ view: true, manage: true })}
+        .pinLoader=${async () => []}
+        .deviceLoader=${async () => ({ items: [], next_cursor: null, completeness: 'complete' })}
+      ></extension-inventory>`
+    );
+    await waitUntil(() => !!element.shadowRoot?.querySelector('tbody tr'));
+    const text = (
+      element.shadowRoot!.querySelector('tbody tr')!.textContent ?? ''
+    ).replace(/\s+/g, ' ');
+    expect(text).to.contain('Preloop SubagentStop hook');
+    expect(text).to.contain('Approved by default');
+    expect(element.shadowRoot!.querySelector('tbody tr .preloop-managed')).to
+      .exist;
+    expect(
+      element.shadowRoot!.querySelector(
+        'tbody tr sl-select[aria-label^="Approval"]'
+      )
+    ).not.to.exist;
   });
 });

@@ -62,6 +62,7 @@ import {
   bundleSummary,
   childrenOf,
   displayName,
+  isPreloopHook,
   extensionPurpose,
   extensionSource,
   groupBundled,
@@ -1150,6 +1151,13 @@ export class ExtensionInventory extends LitElement {
 
   private approval(row: ExtensionKey): TemplateResult {
     const constraint = row.version_constraint;
+    if (row.approval_state === 'unknown' && isPreloopHook(row)) {
+      // Preloop's own hook: approved by default, never waiting on a decision.
+      return html`<sl-badge variant="neutral" pill class="preloop-managed"
+          >Preloop</sl-badge
+        >
+        <span class="meta">Approved by default</span>`;
+    }
     return html`${
       this.canManage
         ? html`<sl-select

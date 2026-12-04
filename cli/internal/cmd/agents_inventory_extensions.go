@@ -314,6 +314,20 @@ func extensionIdentifier(value string) string {
 	return value
 }
 
+// knownHookEvents are the hook event names Claude Code and Codex define.
+var knownHookEvents = map[string]bool{
+	"PreToolUse": true, "PostToolUse": true, "PostToolUseFailure": true,
+	"PermissionRequest": true, "PermissionDenied": true, "Notification": true,
+	"UserPromptSubmit": true, "UserPromptExpansion": true, "Stop": true,
+	"StopFailure": true, "SubagentStart": true, "SubagentStop": true,
+	"SessionStart": true, "SessionEnd": true, "PreCompact": true,
+	"PostCompact": true, "Setup": true, "TeammateIdle": true,
+	"TaskCreated": true, "TaskCompleted": true, "InstructionsLoaded": true,
+	"ConfigChange": true, "CwdChanged": true, "FileChanged": true,
+	"WorktreeCreate": true, "WorktreeRemove": true, "Elicitation": true,
+	"ElicitationResult": true,
+}
+
 func (s *extensionScan) add(ext inventoryExtension) {
 	if len(s.extensions) == inventoryExtensionLimit {
 		s.failAll("extension_limit")
@@ -335,7 +349,10 @@ func (s *extensionScan) add(ext inventoryExtension) {
 	// A local listing keeps those identifiers in clear: nothing is sent.
 	// PolicyID stays the report identifier so a check can match the export.
 	ext.PolicyID = ext.ID
-	if (ext.SourceKind == "local" || ext.SourceKind == "git" || ext.Scope == "project") && !(ext.Kind == "plugin" && strings.HasSuffix(ext.SourceKind, "marketplace")) {
+	// A hook's identifier is its event name, never a path: an event such as
+	// SubagentStop must not be hashed because the home is /home/agent.
+	eventName := ext.Kind == "hook" && knownHookEvents[rawID]
+	if !eventName && (ext.SourceKind == "local" || ext.SourceKind == "git" || ext.Scope == "project") && !(ext.Kind == "plugin" && strings.HasSuffix(ext.SourceKind, "marketplace")) {
 		for _, segment := range strings.FieldsFunc(filepath.ToSlash(s.home), func(r rune) bool { return r == '/' || r == '\\' || r == ':' }) {
 			if segment != "" && strings.Contains(strings.ToLower(rawID), strings.ToLower(segment)) {
 				ext.PolicyID = "hash:" + strings.TrimPrefix(extensionHash([]byte(rawID)), "sha256:")[:16]

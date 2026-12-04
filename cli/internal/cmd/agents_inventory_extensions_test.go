@@ -430,3 +430,25 @@ func TestPreviousServerRejectsOnlySubagentKind(t *testing.T) {
 		t.Fatalf("older server compatibility: calls=%d err=%v result=%+v", calls, err, result)
 	}
 }
+
+// protects=filming defect 6, Preloop's hooks named in Extensions; fails_when=
+// a hook event that contains a home-path segment (SubagentStop under
+// /home/agent) is reported as hash:...; no_claim=unknown events stay hashed.
+func TestExtensionHookEventNotHashedForHomeSegment(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "agent")
+	writeInventoryFixture(t, home, ".claude/settings.json", `{"hooks":{"SubagentStop":[{"hooks":[{"type":"command","command":"preloop agents stop-hook"}]}],"MyAgentEvent":[{"command":"x"}]}}`)
+	exts, codes := collectInventoryExtensions(home, "claude-code", "", false)
+	if len(codes) != 0 {
+		t.Fatalf("codes %v", codes)
+	}
+	ids := map[string]bool{}
+	for _, ext := range exts {
+		ids[ext.ID] = ext.IDHashed
+	}
+	if hashed, ok := ids["SubagentStop"]; !ok || hashed {
+		t.Fatalf("SubagentStop hashed or missing: %v", ids)
+	}
+	if _, ok := ids["MyAgentEvent"]; ok {
+		t.Fatalf("unknown event with a home segment left in clear: %v", ids)
+	}
+}

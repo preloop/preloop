@@ -157,6 +157,11 @@ export interface ExtensionKey {
   version_constraint?: string | null;
   /** Absent on older servers; null when not approved. */
   approval_mode?: ExtensionApprovalMode | null;
+  /**
+   * A hook whose every command is Preloop's own; approved by default.
+   * Absent on older servers, which `isPreloopHook` covers from details.
+   */
+  preloop_managed?: boolean;
 }
 export interface InstalledExtension extends ExtensionKey {
   fingerprint: string;
