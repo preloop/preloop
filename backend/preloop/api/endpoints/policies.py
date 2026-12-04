@@ -572,6 +572,14 @@ async def validate_policy(
                     wf.escalation_workflow,
                 )
 
+        from preloop.services.classifier_detector.validation import (
+            check_policy_classifiers,
+        )
+
+        classifier_check = check_policy_classifiers(db, account.id, policy)
+        result.errors.extend(classifier_check.errors)
+        result.warnings.extend(classifier_check.warnings)
+
         if missing_server_seen and all_available_servers:
             result.warnings.append(
                 f"Available MCP servers: [{', '.join(sorted(all_available_servers))}]"
@@ -744,6 +752,27 @@ async def upload_policy(
                 "warnings": validation_result.warnings,
             },
         )
+
+    from preloop.services.classifier_detector.validation import (
+        check_policy_classifiers,
+    )
+
+    # Same verdict as /policies/validate: a classifier whose model is not
+    # local, or that a rule names but nobody defines, is a 400 naming the
+    # field, before anything is applied.
+    classifier_check = await run_in_threadpool(
+        check_policy_classifiers, db, account.id, policy
+    )
+    if classifier_check.errors:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "message": "Policy validation failed",
+                "errors": [e.model_dump() for e in classifier_check.errors],
+                "warnings": validation_result.warnings + classifier_check.warnings,
+            },
+        )
+    # PolicyApplier repeats the check and reports its warnings.
 
     if any(
         "timeout_decision" in workflow.model_fields_set
@@ -990,6 +1019,17 @@ def sensitive_data_apply_to_stored(
 
 def _reject_unknown_pii_types(db: Session, account: Account, rule: ModelIORule) -> None:
     """Standalone rule writes cannot see a YAML document; check the account."""
+    classifier_name = rule.classifier_name()
+    if classifier_name is not None and classifier_name not in (
+        load_sensitive_data_config(db, account.id).classifier_names()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                f"detectors.classifier.name: classifier '{classifier_name}' is "
+                "not defined under sensitive_data.detectors.classifiers"
+            ),
+        )
     detectors = rule.detectors
     if detectors is None or not isinstance(detectors.pii, PIIDetectorConfig):
         return

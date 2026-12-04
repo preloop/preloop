@@ -27,6 +27,7 @@ from preloop.services.policy.schema import (
     DetectorTimeoutFailMode,
     ModelIODetectors,
     ModelIORule,
+    ModelIOClassifierBinding,
     PIIDetectorConfig,
     SensitiveDataConfig,
     SensitiveDataRule,
@@ -437,7 +438,7 @@ def evaluate_tool_target(
     base_config = detector_config or DetectorConfig()
     union_types: List[str] = []
     for rule in selected:
-        if rule.condition is not None:
+        if not rule.scans_types():
             continue
         for item in config.types_for_rule(rule):
             if item not in union_types:
@@ -496,7 +497,9 @@ def evaluate_tool_target(
                 user_id=user_id,
                 correlation_id=correlation_id,
             )
-        if scan.timed_out:
+        # A classifier-only rule has no deterministic part; only the
+        # classifier decides it (below).
+        if scan.timed_out and rule.scans_types():
             if action == NOTIFY:
                 continue
             if _timeout_mode(rule) == DetectorTimeoutFailMode.DENY.value:
@@ -517,7 +520,35 @@ def evaluate_tool_target(
                     correlation_id=correlation_id,
                 )
             continue
-        view = scan.restricted_to(config.types_for_rule(rule))
+        view = (
+            scan.restricted_to(config.types_for_rule(rule))
+            if rule.scans_types()
+            else ScanSummary(text_sha256=scan.text_sha256)
+        )
+        if not view.found and rule.uses_classifier():
+            # Phase A of #2760: classifiers are not enforced on tool targets
+            # yet, so the classifier is unavailable. That follows
+            # on_detector_timeout and is never read as clean.
+            if action == NOTIFY:
+                continue
+            if _timeout_mode(rule) != DetectorTimeoutFailMode.DENY.value:
+                continue
+            outcome.action = DENY
+            outcome.rule = rule
+            outcome.summary = ScanSummary(timed_out=True, text_sha256=scan.text_sha256)
+            outcome.reason = f"classifier unavailable on rule {rule.id}"
+            _audit(
+                outcome, target, tool_name, account_id, user_id, correlation_id
+            ) if record else None
+            return _finish(
+                outcome,
+                record=record,
+                target=target,
+                tool_name=tool_name,
+                account_id=account_id,
+                user_id=user_id,
+                correlation_id=correlation_id,
+            )
         if not view.found:
             continue
         if action == NOTIFY:
@@ -756,7 +787,13 @@ def compile_model_io_rules(
             managed_agent_id is None or str(managed_agent_id) not in rule.scope.agents
         ):
             continue
-        types = config.types_for_rule(rule)
+        types = config.types_for_rule(rule) if rule.scans_types() else None
+        classifier = rule.classifiers[0] if rule.classifiers else None
+        expressions = []
+        if types is not None:
+            expressions.append("pii.found == true")
+        if classifier is not None:
+            expressions.append("classifier.flagged == true")
         for target in rule.target_values():
             if target not in (
                 SensitiveDataTarget.MODEL_REQUEST.value,
@@ -770,7 +807,14 @@ def compile_model_io_rules(
                     enabled=True,
                     description=rule.description or f"Sensitive data rule {rule.id}",
                     approval_workflow=rule.approval_workflow,
-                    detectors=ModelIODetectors(pii=PIIDetectorConfig(types=types)),
+                    detectors=ModelIODetectors(
+                        pii=PIIDetectorConfig(types=types) if types else None,
+                        classifier=(
+                            ModelIOClassifierBinding(name=classifier)
+                            if classifier is not None
+                            else None
+                        ),
+                    ),
                     detector_timeout_ms=rule.detector_timeout_ms,
                     on_detector_timeout=rule.on_detector_timeout,
                     # Only requests are rewritten upstream; a compiled
@@ -779,7 +823,8 @@ def compile_model_io_rules(
                     and target == SensitiveDataTarget.MODEL_REQUEST.value,
                     conditions=[
                         ToolCondition(
-                            expression="pii.found == true",
+                            expression=" || ".join(expressions),
+                            condition_type="cel" if len(expressions) > 1 else "simple",
                             action=rule.action,
                             description=rule.description,
                         )

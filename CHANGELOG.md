@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Classifier detector, Phase A (#2761): declare classifiers under
+  `sensitive_data.detectors.classifiers` and bind them from
+  `sensitive_data` and `model_io` rules. Apply, validate and upload reject a
+  classifier whose model is not local, naming the field. The prompt template
+  keeps scanned text out of the system message behind per-call nonce markers,
+  and replies are parsed strictly against a JSON schema. New
+  `preloop policy classifier eval` runs a labelled dataset through a
+  classifier and writes a JSON and Markdown report; a synthetic 300-item
+  starter set ships with it. Calls need `PRELOOP_CLASSIFIER_DETECTOR=true`.
+  Enforcement is not wired yet: rules that use a classifier treat it as
+  unavailable and follow `on_detector_timeout` (deny by default).
+
 ### Fixed
 
 - `preloop update` waits for launchd to unload each replaced sidecar job before

@@ -1,0 +1,175 @@
+"""Send classifier calls to a local model (#2760 section 2).
+
+The call goes through the existing provider path: the runner tunnel
+(:func:`runner_completion`) for runner-registered models, the auxiliary
+litellm client for private endpoints. It does not go through the gateway
+endpoint, so it is never evaluated against model I/O rules (no recursion),
+never captured, and never billed as agent traffic. It uses temperature 0, a
+small ``max_tokens``, no tools, and a ``json_schema`` response format.
+
+Locality is checked again when the transport is built: a model row edited
+after the policy was applied to point at a hosted provider makes the
+classifier unavailable, never called.
+"""
+
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from typing import Any, Dict, Optional
+
+from sqlalchemy.orm import Session
+
+from preloop.services.classifier_detector.client import (
+    UNAVAILABLE_MODEL_MISSING,
+    UNAVAILABLE_NOT_LOCAL,
+    ClassifierCall,
+    ClassifierTransport,
+    ClassifierTransportError,
+    ClassifierUnavailableError,
+    TransportReply,
+)
+from preloop.services.classifier_detector.locality import (
+    MODEL_NOT_FOUND,
+    check_classifier_model,
+)
+
+logger = logging.getLogger(__name__)
+
+#: Model parameters forwarded to a runner model (thinking switches and
+#: sampling knobs an operator sets on the model row).
+_RUNNER_PASSTHROUGH_PARAMETERS = ("chat_template_kwargs", "seed", "top_k", "min_p")
+
+
+def _reply_from_response(response: Any) -> TransportReply:
+    """Content and usage from an OpenAI-shaped completion response."""
+    try:
+        content = response.choices[0].message.content
+    except (AttributeError, IndexError, KeyError, TypeError):
+        content = None
+    usage = getattr(response, "usage", None)
+    return TransportReply(
+        content=content if isinstance(content, str) else None,
+        prompt_tokens=getattr(usage, "prompt_tokens", None),
+        completion_tokens=getattr(usage, "completion_tokens", None),
+    )
+
+
+def _runner_transport(model: Any) -> ClassifierTransport:
+    from preloop.services.runner_model_proxy import runner_completion
+
+    if not getattr(model, "runner_id", None):
+        raise ClassifierUnavailableError(UNAVAILABLE_MODEL_MISSING, "runner deleted")
+    parameters = getattr(model, "model_parameters", None) or {}
+    snapshot = SimpleNamespace(
+        id=model.id,
+        account_id=model.account_id,
+        runner_id=model.runner_id,
+        api_endpoint=model.api_endpoint,
+    )
+    identifier = model.model_identifier
+    extra: Dict[str, Any] = {
+        key: parameters[key]
+        for key in _RUNNER_PASSTHROUGH_PARAMETERS
+        if isinstance(parameters, dict) and key in parameters
+    }
+
+    def send(call: ClassifierCall) -> TransportReply:
+        body: Dict[str, Any] = dict(extra)
+        body.update(
+            model=identifier,
+            messages=call.messages,
+            temperature=call.temperature,
+            max_tokens=call.max_tokens,
+            response_format=call.response_format,
+            stream=False,
+        )
+        try:
+            response = runner_completion(
+                snapshot, body, stream=False, total_seconds=max(call.timeout_s, 0.1)
+            )
+        except Exception as exc:  # noqa: BLE001 - every failure is unavailable
+            raise ClassifierTransportError(type(exc).__name__) from exc
+        return _reply_from_response(response)
+
+    return send
+
+
+def _endpoint_transport(db: Session, model: Any) -> ClassifierTransport:
+    import litellm
+
+    from preloop.services.litellm_routing import to_litellm_model
+    from preloop.services.model_credentials import (
+        build_aux_kwargs,
+        resolve_model_call_credentials,
+    )
+
+    try:
+        creds = resolve_model_call_credentials(model, db=db)
+    except Exception as exc:  # noqa: BLE001 - every failure is unavailable
+        raise ClassifierTransportError(type(exc).__name__) from exc
+    litellm_model = to_litellm_model(model)
+    # Credentials and model parameters are resolved now, while the session
+    # is open; the call itself does not touch the database.
+    base = build_aux_kwargs(
+        model,
+        creds,
+        call_site_kwargs={"model": litellm_model, "messages": []},
+    )
+
+    def send(call: ClassifierCall) -> TransportReply:
+        kwargs = dict(base)
+        kwargs.update(
+            model=litellm_model,
+            messages=call.messages,
+            temperature=call.temperature,
+            max_tokens=call.max_tokens,
+            response_format=call.response_format,
+            timeout=max(call.timeout_s, 0.1),
+            stream=False,
+        )
+        kwargs.pop("tools", None)
+        try:
+            response = litellm.completion(**kwargs)
+        except Exception as exc:  # noqa: BLE001 - every failure is unavailable
+            raise ClassifierTransportError(type(exc).__name__) from exc
+        return _reply_from_response(response)
+
+    return send
+
+
+def build_local_transport(
+    db: Session, account_id: Any, alias: str
+) -> ClassifierTransport:
+    """Resolve ``alias``, re-check locality, and return a transport.
+
+    Args:
+        db: Database session; used only while building the transport.
+        account_id: Account that owns the classifier.
+        alias: The classifier's ``model``.
+
+    Returns:
+        A transport for the resolved local model.
+
+    Raises:
+        ClassifierUnavailableError: The alias no longer resolves, or resolves to
+            a model that is not local.
+    """
+    check = check_classifier_model(db, account_id, alias)
+    if not check.ok or check.model is None:
+        reason = (
+            UNAVAILABLE_MODEL_MISSING
+            if check.problem == MODEL_NOT_FOUND
+            else UNAVAILABLE_NOT_LOCAL
+        )
+        logger.warning("Classifier model unusable alias=%s reason=%s", alias, reason)
+        raise ClassifierUnavailableError(reason)
+    model = check.model
+    if getattr(model, "endpoint_type", None) == "runner":
+        return _runner_transport(model)
+    return _endpoint_transport(db, model)
+
+
+def transport_error_reason(exc: Optional[BaseException]) -> str:
+    """Short, text-free reason for a transport failure (for reports)."""
+    return type(exc).__name__ if exc is not None else "unknown"

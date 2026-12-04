@@ -1182,6 +1182,16 @@ class PolicyApplier:
             # longer declares would silently stop detecting and break export.
             errors.extend(self._stored_model_io_type_conflicts(policy.sensitive_data))
 
+        from preloop.services.classifier_detector.validation import (
+            check_policy_classifiers,
+        )
+
+        classifier_check = check_policy_classifiers(self.db, self.account_id, policy)
+        errors.extend(
+            f"{error.path}: {error.message}" for error in classifier_check.errors
+        )
+        self._result.warnings.extend(classifier_check.warnings)
+
         if policy.defaults:
             errors.extend(
                 invalid_default_settings(policy.defaults, all_available_workflows)

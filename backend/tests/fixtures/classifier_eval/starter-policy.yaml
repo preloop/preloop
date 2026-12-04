@@ -1,0 +1,42 @@
+# Starter classifier for the synthetic evaluation set in starter.jsonl.
+# Everything here is invented for a fictional company, "Example Instruments".
+# Replace the model alias with a local model registered in your account.
+version: "1.0"
+metadata:
+  name: classifier-starter
+  description: Starter classifier for the synthetic evaluation set
+sensitive_data:
+  detectors:
+    classifiers:
+      - name: program_secrets
+        model: local-classifier
+        policy: |
+          Flag text that names or describes Example Instruments' internal
+          programs and customer engagements, the layout of its internal
+          networks, or product designs that have not been released.
+          Public product names, published datasheets, general engineering
+          and networking knowledge, and everyday office talk are clean.
+        categories:
+          - name: program_name
+            description: Names or describes an internal program or customer engagement
+          - name: network_description
+            description: Hosts, segments, routes or access paths of internal networks
+          - name: unreleased_design
+            description: Details of a product design that is not public
+        examples:
+          - text: "the Tidewater antenna rework is slipping to March"
+            verdict: sensitive
+            category: program_name
+          - text: "the staging database only accepts connections from the jump host on 10.0.5.0/24"
+            verdict: sensitive
+            category: network_description
+          - text: "antenna gain falls off with the square of distance"
+            verdict: clean
+          - text: "the public datasheet lists a 3.3 V supply for the shipping controller"
+            verdict: clean
+        threshold: 0.7
+  rules:
+    - id: hold-program-secrets
+      "on": [model.request, tool.args, tool.result]
+      classifiers: [program_secrets]
+      action: require_approval

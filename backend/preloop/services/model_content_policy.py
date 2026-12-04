@@ -551,6 +551,37 @@ def _run_detectors_with_timeout(
         return DetectorSummary(timed_out=True)
 
 
+#: Detector-summary key set when a rule's classifier could not run.
+CLASSIFIER_UNAVAILABLE_KEY = "classifier.unavailable"
+
+
+def classifier_unavailable_summary(rule: ModelIORule) -> Dict[str, Any]:
+    """Detector summary for a rule whose classifier could not run.
+
+    Args:
+        rule: A rule that uses a classifier.
+
+    Returns:
+        Metadata only: classifier name and the reason code.
+    """
+    from preloop.services.classifier_detector import classifier_detector_enabled
+    from preloop.services.classifier_detector.client import (
+        UNAVAILABLE_DISABLED,
+        UNAVAILABLE_NOT_ENFORCED,
+    )
+
+    reason = (
+        UNAVAILABLE_NOT_ENFORCED
+        if classifier_detector_enabled()
+        else UNAVAILABLE_DISABLED
+    )
+    return {
+        CLASSIFIER_UNAVAILABLE_KEY: reason,
+        "classifier.name": rule.classifier_name(),
+        "detector_timeout": True,
+    }
+
+
 def _timeout_fail_mode(rule: ModelIORule) -> str:
     value = rule.on_detector_timeout
     if hasattr(value, "value"):
@@ -789,6 +820,35 @@ def evaluate_model_io(
 
     for rule in matching:
         notify_only = is_notify_only(rule)
+        if rule.uses_classifier():
+            # Phase A of #2760: the classifier is configured and measurable
+            # but not enforced yet, so a rule that uses one is "classifier
+            # unavailable". That follows on_detector_timeout like any other
+            # unavailability and is never read as clean.
+            if notify_only or _timeout_fail_mode(rule) != "deny":
+                continue
+            decision = ModelIODecision(
+                action="deny",
+                rule_id=rule.id,
+                rule_description=f"Classifier unavailable on rule {rule.id}",
+                detector_summary=classifier_unavailable_summary(rule),
+                text_sha256=digest,
+            )
+            _record_blocking_hit(
+                record=record,
+                account_id=account_id,
+                user_id=user_id,
+                target=target,
+                decision=decision,
+                rule=rule,
+                # No text: a classifier hit never stores an excerpt.
+                text="",
+                expression=None,
+                model_alias=resolved_alias,
+                agent_ref=agent_ref,
+                runtime_session_id=resolved_session,
+            )
+            return finish(decision)
         summary = _run_detectors_with_timeout(rule, text, detector_config)
         if summary.timed_out:
             if notify_only:
@@ -1203,6 +1263,8 @@ def _audit_notice(notice: PolicyNotice, rule: Optional[ModelIORule]) -> Dict[str
 
 def _gateway_error(provider: str, decision: ModelIODecision) -> ModelGatewayAPIError:
     suffix = f" (rule {decision.rule_id})" if decision.rule_id else ""
+    if (decision.detector_summary or {}).get(CLASSIFIER_UNAVAILABLE_KEY):
+        suffix += ": classifier unavailable"
     return ModelGatewayAPIError(
         provider=provider,  # type: ignore[arg-type]
         status_code=403,
