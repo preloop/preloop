@@ -8,6 +8,10 @@ on:
   pull_request:
     paths:
       - cli/**
+      # The rig builds the CLI and runs it against a mocked provider. Go
+      # test files are exercised by CLI CI and aren't compiled into the CLI.
+      - '!cli/**/*_test.go'
+      - cli/internal/cmd/runtime-packages/**
       - backend/preloop/api/endpoints/agent_discovery.py
       - backend/preloop/schemas/agent_discovery.py
       - backend/preloop/schemas/discovery_evidence.py

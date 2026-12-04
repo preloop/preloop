@@ -14,7 +14,7 @@ PR = {
     "number": 1,
     "state": "open",
     "user": {"login": "author"},
-    "head": {"sha": HEAD},
+    "head": {"sha": HEAD, "ref": "feature", "repo": {"id": 123}},
     "base": {"sha": BASE},
     "merge_commit_sha": MERGE,
 }
@@ -36,6 +36,7 @@ def selection_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
             "base_sha": BASE,
             "tested_sha": MERGE,
             "full": False,
+            "backend_full": False,
         },
     )
 
@@ -59,6 +60,10 @@ class Forge:
     def __init__(self) -> None:
         self.pr = copy.deepcopy(PR)
         self.fast = "success"
+        self.aggregate = "success"
+        self.status = "completed"
+        self.conclusion = "success"
+        self.head_repo = 123
         self.dispatches: list[dict] = []
         self.pr_reads = 0
         self.race = False
@@ -73,7 +78,11 @@ class Forge:
             self.dispatches.append({"path": path, "data": data})
             return None
         if path == "actions/runs/2":
-            return {"run_attempt": 2 if self.existing else 1, "status": "completed"}
+            return {
+                "run_attempt": 2 if self.existing else 1,
+                "status": self.status,
+                "conclusion": self.conclusion,
+            }
         if path == "pulls/1":
             self.pr_reads += 1
             pr = copy.deepcopy(self.pr)
@@ -93,13 +102,19 @@ class Forge:
                 {
                     "id": 2,
                     "run_attempt": 2 if self.existing else 1,
-                    "status": "completed",
+                    "status": self.status,
+                    "conclusion": self.conclusion,
                     "head_sha": HEAD,
+                    "head_branch": "feature",
+                    "head_repository": {"id": self.head_repo},
                     "pull_requests": [{"number": 1, "base": {"sha": BASE}}],
                 }
             ]
         if path.endswith("/jobs"):
-            return [{"name": "CI Fast", "conclusion": self.fast}]
+            return [
+                {"name": "CI Fast", "conclusion": self.fast},
+                {"name": "CI", "conclusion": self.aggregate},
+            ]
         if "event=workflow_dispatch" in path:
             return (
                 [{"display_title": f"Full PR #1 {HEAD} {BASE}"}]
@@ -117,6 +132,48 @@ def test_approved_green_reruns_actual_pr_candidate_once() -> None:
     forge.existing = True
     approve_full(forge, 1)
     assert len(forge.dispatches) == 1
+
+
+@pytest.mark.parametrize(
+    ("full", "backend_full", "dispatch"),
+    [(True, True, False), (True, False, True), (False, True, True)],
+)
+def test_approval_reuses_only_complete_selection(
+    monkeypatch: pytest.MonkeyPatch, full: bool, backend_full: bool, dispatch: bool
+) -> None:
+    """Full job selection can still have narrowed backend test selection."""
+    monkeypatch.setattr(
+        "ci_control.read_selection",
+        lambda api, run_id: {
+            "head_sha": HEAD,
+            "base_sha": BASE,
+            "tested_sha": MERGE,
+            "full": full,
+            "backend_full": backend_full,
+        },
+    )
+    forge = Forge()
+    approve_full(forge, 1)
+    assert bool(forge.dispatches) is dispatch
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("conclusion", "failure"),
+        ("aggregate", "failure"),
+        ("status", "in_progress"),
+        ("head_repo", 456),
+    ],
+)
+def test_approval_requires_green_ci_in_the_original_pr_scope(
+    field: str, value: str | int
+) -> None:
+    """A red, pending or different-repository run cannot admit approval work."""
+    forge = Forge()
+    setattr(forge, field, value)
+    approve_full(forge, 1)
+    assert not forge.dispatches
 
 
 @pytest.mark.parametrize("fast", ["failure", "skipped", "cancelled", None])

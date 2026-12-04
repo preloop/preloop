@@ -6,10 +6,9 @@
 # .github/zizmor.yml with a reason each; fixes are preferred over entries
 # there.
 #
-# zizmor is installed from a hash-pinned requirements file rather than
-# through an action, matching how secret-scan.yml installs gitleaks: the
-# toolchain's package verification gives the same guarantee the SHA-pinned
-# actions give. Scorecard counts `pip install --require-hashes` as pinned.
+# Install zizmor from a hash-pinned requirements file. Scorecard counts
+# `pip install --require-hashes` as pinned. Secret Scan independently verifies
+# the pinned digest of the gitleaks release archive.
 
 name: Workflow Audit
 

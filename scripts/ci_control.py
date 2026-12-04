@@ -143,6 +143,8 @@ def approve_full(api: GitHub, number: int) -> str:
         r
         for r in runs
         if r["head_sha"] == head
+        and r["head_repository"]["id"] == pr["head"]["repo"]["id"]
+        and r["head_branch"] == pr["head"]["ref"]
         and (
             not r["pull_requests"]
             or any(p["number"] == number for p in r["pull_requests"])
@@ -151,9 +153,15 @@ def approve_full(api: GitHub, number: int) -> str:
     if not eligible:
         return "no CI run for this head"
     run = max(eligible, key=lambda r: r["id"])
+    if run["status"] != "completed":
+        return "full validation follows completion of the current PR run"
     jobs = api.pages(f"actions/runs/{run['id']}/jobs", "jobs")
     if not any(j["name"] == "CI Fast" and j["conclusion"] == "success" for j in jobs):
         return "fast tier is not green"
+    if run["conclusion"] != "success" or not any(
+        j["name"] == "CI" and j["conclusion"] == "success" for j in jobs
+    ):
+        return "current CI is not green"
     selection = read_selection(api, run["id"])
     if (
         not selection
@@ -161,16 +169,16 @@ def approve_full(api: GitHub, number: int) -> str:
         or selection.get("base_sha") != base
     ):
         return "no receipt for the current head/base; a fresh PR event or merge queue is required"
-    tested = selection.get("tested_sha", "")
-    if not re.fullmatch(r"[0-9a-f]{40}", tested):
+    tested = selection.get("tested_sha")
+    if not isinstance(tested, str) or not re.fullmatch(r"[0-9a-f]{40}", tested):
         return "invalid tested commit"
     commit = api.request(f"git/commits/{tested}")
     if [p["sha"] for p in commit["parents"]] != [base, head]:
         return "tested candidate does not contain the current head and real base"
-    if selection.get("full") is True or run["run_attempt"] > 1:
-        return "this head/base already runs the full tier"
-    if run["status"] != "completed":
-        return "full rerun follows completion of the current PR run"
+    if selection.get("full") is True and selection.get("backend_full") is True:
+        return "this head/base already passed the full PR selection"
+    if run["run_attempt"] > 1:
+        return "an existing rerun has no green full-selection receipt"
     fresh = api.request(f"pulls/{number}")
     if (
         fresh["state"] != "open"
@@ -180,8 +188,12 @@ def approve_full(api: GitHub, number: int) -> str:
     ):
         return "candidate changed before full rerun"
     latest = api.request(f"actions/runs/{run['id']}")
-    if latest["run_attempt"] != 1 or latest["status"] != "completed":
-        return "a rerun is already pending"
+    if (
+        latest["run_attempt"] != run["run_attempt"]
+        or latest["status"] != "completed"
+        or latest["conclusion"] != "success"
+    ):
+        return "CI changed before full validation"
     # Reruns retain the PR ref, read-only fork token and PR-scoped caches.
     # Never dispatch default-branch code that checks out an arbitrary PR SHA.
     api.request(f"actions/runs/{run['id']}/rerun", {}, method="POST")

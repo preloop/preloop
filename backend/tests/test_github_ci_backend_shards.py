@@ -83,13 +83,11 @@ def test_backend_shards_partition_before_collection() -> None:
 def test_backend_coverage_job_combines_shards_before_floor() -> None:
     """The 60% floor applies only to the combined coverage data."""
     jobs = load_ci_jobs()
-    coverage = jobs["test-backend-coverage"]
-    # Coverage stays on ubuntu-latest and must not wait on pick-runner;
-    # overflow routing is guarded in test_github_ci_self_hosted_runner.py.
-    # What matters here is that the floor job waits for every shard.
+    coverage = jobs["ci"]
+    assert "test-backend-coverage" not in jobs
+    assert coverage["runs-on"] == "ubuntu-24.04"
     assert "changes" in coverage["needs"]
     assert "test-backend" in coverage["needs"]
-    assert "pick-runner" not in coverage["needs"]
 
     install = step_script(coverage, "Install coverage")
     assert ".github/requirements/coverage.txt" in install
@@ -310,7 +308,7 @@ def test_main_runs_refresh_durations_for_pull_requests() -> None:
 
 
 def test_coverage_job_summarises_actual_shard_durations() -> None:
-    coverage = load_ci_jobs()["test-backend-coverage"]
+    coverage = load_ci_jobs()["ci"]
     script = step_script(coverage, "Summarise actual shard durations")
     assert '--shards "$SHARDS" --summary' in script
     step = next(
