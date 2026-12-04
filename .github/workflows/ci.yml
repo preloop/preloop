@@ -145,12 +145,13 @@ jobs:
   # ==========================================================================
   # Bootstrap and aggregation always run hosted: optional spot capacity must
   # not gate the picker that decides whether self-hosted capacity is available.
-  # Each shard takes a Postgres-ready local slot, then a Postgres-ready AWS
-  # slot, then hosted. Frontend and leaves use the remaining compatible slots.
+  # Shards take Postgres-ready local slots first. An aged hosted backend queue
+  # opens a capped AWS spillover on trusted runs eligible for recovery.
+  # Frontend and leaves use the remaining compatible idle slots.
   # The snapshot cannot reserve slots or guarantee they stay online.
   # CI_RUNNER_READ_TOKEN needs repository administration:read.
   # CI_LOCAL_RUNNERS=false disables local routing. CI_AWS_RUNNERS=true enables
-  # AWS after its canaries pass and the matching capability labels are applied.
+  # AWS after the canary passes. CI_AWS_MAX_SHARDS defaults to one per run.
   # CI_LOCAL_PARALLELISM defaults to the previous three-slot fleet size.
   # Increase it after measuring the expanded VM at concurrent shard load.
   #
@@ -164,6 +165,7 @@ jobs:
   pick-runner:
     permissions:
       contents: read
+      actions: read # Observe the hosted backend queue in other CI runs.
     name: Pick test runner
     needs: changes
     runs-on: ubuntu-24.04
@@ -185,6 +187,7 @@ jobs:
       - name: Assign backend shards to available runner capacity
         id: pick
         env:
+          GH_TOKEN: ${{ github.token }}
           # Empty on forks and Dependabot: secrets are not exposed there.
           RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           BACKEND_REQUIRED: ${{ needs.changes.outputs.backend }}
@@ -195,6 +198,9 @@ jobs:
           LOCAL_RUNNERS: ${{ vars.CI_LOCAL_RUNNERS }}
           LOCAL_PARALLELISM: ${{ vars.CI_LOCAL_PARALLELISM }}
           AWS_RUNNERS: ${{ vars.CI_AWS_RUNNERS }}
+          AWS_MAX_SHARDS: ${{ vars.CI_AWS_MAX_SHARDS }}
+          # Match ci_hosted_recovery.py: trusted PRs and current main only.
+          AWS_BACKEND_RECOVERABLE: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           LEAF_FUZZ: ${{ needs.changes.outputs.fuzz }}
           LEAF_BROWSER_FIXTURE: ${{ needs.changes.outputs.browser_fixture }}
@@ -505,8 +511,9 @@ jobs:
 
   recover-capacity:
     name: Start recovery only for assigned private capacity
-    needs: pick-runner
-    if: ${{ !cancelled() && needs.pick-runner.result == 'success' && (needs.pick-runner.outputs.self_hosted == 'true' && github.run_attempt == 1) }}
+    # Start the bounded watch when the matrix is ready to queue.
+    needs: [pick-runner, backend-plan]
+    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && (needs.pick-runner.outputs.self_hosted == 'true' && github.run_attempt == 1) }}
     permissions:
       contents: read
       actions: write
@@ -641,8 +648,8 @@ jobs:
   # pgvector/pgvector:pg16 and the drop step removes that container.
   # Local Postgres and runner-user setup: .github/self-hosted-runners.md#postgres.
   #
-  # Self-hosted shards use the runner's Postgres or Docker fallback. Apply
-  # preloop-ci-postgres after verifying that setup and a full shard under load.
+  # Local slots advertise preloop-ci-postgres after validating their setup.
+  # AWS launches with preloop-ci-aws and uses the pre-pulled Docker fallback.
   test-backend:
     permissions:
       contents: read

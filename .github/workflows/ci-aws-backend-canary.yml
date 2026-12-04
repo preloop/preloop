@@ -1,0 +1,122 @@
+name: CI AWS backend canary
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # Read this job's queue and step timestamps.
+
+concurrency:
+  group: ci-aws-backend-canary
+  cancel-in-progress: false
+
+jobs:
+  backend:
+    name: AWS backend shard canary
+    if: github.repository == 'preloop/preloop' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, preloop-ci-aws]
+    timeout-minutes: 25
+    env:
+      PYTHON_VERSION: '3.11'
+      OPENAI_API_KEY: mock_key
+      ANTHROPIC_API_KEY: mock_key
+      PRELOOP_DISABLE_TELEMETRY: 'true'
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+      COVERAGE_FILE: coverage-data.1
+      PRELOOP_CI_SHARD: '1'
+      PGPASSWORD: test_password
+    steps:
+      - name: Check AWS runner readiness
+        run: |
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
+          if [ "${available:-0}" -lt 3145728 ]; then
+            echo '::error::CI disk reserve below 3 GiB'
+            exit 1
+          fi
+          docker image inspect pgvector/pgvector:pg16 >/dev/null
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          clean: true
+
+      - name: Set up Python
+        id: setup-python
+        uses: $/.github/actions/setup-ci-python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        uses: $/.github/actions/install-ci-python-deps
+
+      - name: Verify the Docker fallback is needed
+        run: |
+          python - <<'PY'
+          import os
+          import socket
+
+          if any(name.startswith('PRELOOP_CI_POSTGRES_') for name in os.environ):
+              raise SystemExit('Remove PRELOOP_CI_POSTGRES_* overrides from the AWS runner')
+          with socket.socket() as sock:
+              sock.settimeout(2)
+              if sock.connect_ex(('127.0.0.1', 5432)) == 0:
+                  raise SystemExit('The AWS canary requires port 5432 to be free')
+          PY
+
+      - name: Prepare Postgres
+        run: python scripts/ci_postgres.py prepare
+
+      - name: Initialize database
+        run: python scripts/init_db.py --force
+
+      - name: Plan backend shards
+        run: |
+          python scripts/run_backend_shard.py plan --shards 6 \
+            --durations .github/backend-shard-durations.json \
+            --out backend-shard-plan.json --max-ratio 1.15
+
+      - name: Run tests
+        env:
+          SHARD_GROUP: '1'
+          SHARD_WORKERS: '2'
+        run: |
+          python scripts/run_backend_shard.py run --plan backend-shard-plan.json \
+            --group "$SHARD_GROUP" --workers "$SHARD_WORKERS" -- \
+            -m "not integration" \
+            --cov=preloop \
+            --cov-report= \
+            --junitxml="test-results.$SHARD_GROUP.xml"
+
+      - name: Check subscription aggregates with current SQLAlchemy
+        run: |
+          uv pip install --python "$(command -v python)" \
+            --require-hashes -r .github/requirements/sqlalchemy-21.txt
+          python -m pytest -q backend/tests/models/crud/test_subscription_columns_drivers.py
+
+      - name: Drop CI database
+        if: always() && steps.setup-python.outcome == 'success'
+        run: python scripts/ci_postgres.py drop
+
+      - name: Print queue, setup and test times
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
+            jq -er '
+              def seconds($start; $end):
+                if $start and $end then
+                  "\(($end | fromdateiso8601) - ($start | fromdateiso8601)) s"
+                else "unavailable" end;
+              .jobs[] | select(.name == "AWS backend shard canary")
+              | ([.steps[] | select(.name == "Run tests")][0]) as $tests
+              | "- Queue \(seconds(.created_at; .started_at))",
+                "- Setup \(seconds(.started_at; $tests.started_at))",
+                "- Tests \(seconds($tests.started_at; $tests.completed_at))"
+            ' | tee -a "$GITHUB_STEP_SUMMARY"

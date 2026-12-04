@@ -130,8 +130,16 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"labels": sorted(recovery.GENERAL_LABELS | {"gce-tests-only"})}, [], False),
         # A shard queued on the local pool falls back to hosted the same way.
         ({"labels": sorted(recovery.LOCAL_LABELS)}, [], True),
-        # And so does one queued on the ephemeral aws pool.
-        ({"labels": sorted(recovery.AWS_LABELS)}, [], True),
+        # Scale-from-zero labels must work before a runner is registered.
+        (
+            {"labels": ["self-hosted", "preloop-ci-aws"], "age_seconds": 179},
+            None,
+            False,
+        ),
+        ({"labels": ["self-hosted", "preloop-ci-aws"], "age_seconds": 180}, None, True),
+        ({"labels": ["self-hosted", "preloop-ci-aws"], "runner_id": 10}, None, True),
+        # Older AWS jobs with extra registration labels still recover.
+        ({"labels": ["self-hosted", "Linux", "X64", "preloop-ci-aws"]}, [], True),
         ({"labels": ["self-hosted", "Linux", "X64"]}, [], False),
     ],
 )
@@ -224,9 +232,16 @@ def test_untrusted_stale_retried_and_finished_runs_never_mutate(changes: dict) -
     assert api.mutations == []
 
 
-def test_queued_shard_cancels_then_retries_only_after_confirmation() -> None:
+@pytest.mark.parametrize(
+    "labels", [recovery.GENERAL_LABELS, {"self-hosted", "preloop-ci-aws"}]
+)
+def test_queued_shard_cancels_then_retries_only_after_confirmation(
+    labels: set[str],
+) -> None:
     canceled = run(status="completed", conclusion="cancelled")
     api = FakeGitHub([run(), run(), run(), canceled, canceled])
+    api.jobs = [job(labels=sorted(labels))]
+    api.runners = None
     assert (
         recovery.recover(api, 123)
         == "requested one hosted retry of failed/canceled jobs"
@@ -396,23 +411,61 @@ def test_inventory_pagination_includes_later_pages(
     assert paths[-1].endswith("page=2")
 
 
-@pytest.mark.parametrize("failed_name", ["Backend Tests (2/18)", "Frontend Tests"])
+@pytest.mark.parametrize("failed_name", ["Backend Tests (2/2)", "Frontend Tests"])
 def test_mixed_queue_and_completed_failure_does_not_retry(failed_name: str) -> None:
     api = FakeGitHub()
-    api.jobs.append(
+    api.jobs = [
+        job(
+            name="Backend Tests (1/2)"
+            if failed_name.endswith("(2/2)")
+            else "Backend Tests (1/1)"
+        ),
         job(
             name=failed_name,
             labels=["ubuntu-24.04"],
             status="completed",
             conclusion="failure",
             runner_id=20,
-        )
-    )
+        ),
+    ]
     assert (
         recovery.recover(api, 123)
         == "completed failure needs investigation; no capacity retry"
     )
     assert api.mutations == []
+
+
+def test_stalled_aws_queue_is_canceled_even_with_a_failed_test() -> None:
+    canceled = run(status="completed", conclusion="cancelled")
+    api = FakeGitHub([run(), run(), canceled])
+    api.jobs = [
+        job(labels=["self-hosted", "preloop-ci-aws"]),
+        job(
+            name="Backend Tests (2/18)",
+            labels=["ubuntu-24.04"],
+            status="completed",
+            conclusion="failure",
+            runner_id=20,
+        ),
+    ]
+    assert "canceled stalled AWS capacity" in recovery.recover(api, 123)
+    assert api.mutations == ["actions/runs/123/cancel"]
+
+
+def test_failed_job_in_partial_matrix_keeps_watching_for_aws() -> None:
+    canceled = run(status="completed", conclusion="cancelled")
+    api = FakeGitHub([run(), run(), run(), canceled])
+    failed = job(
+        name="Backend Tests (1/2)",
+        labels=["ubuntu-24.04"],
+        status="completed",
+        conclusion="failure",
+    )
+    stalled = job(name="Backend Tests (2/2)", labels=["self-hosted", "preloop-ci-aws"])
+    snapshots = iter([[failed], [failed, stalled], [failed, stalled]])
+    api.pages = lambda path, key, **kwargs: next(snapshots)
+    assert "canceled stalled AWS capacity" in recovery.recover(api, 123)
+    assert api.mutations == ["actions/runs/123/cancel"]
 
 
 def test_failure_appearing_during_cancellation_is_not_retried() -> None:
@@ -538,5 +591,6 @@ def test_recovery_no_longer_starts_for_every_requested_run() -> None:
     assert events["workflow_run"]["types"] == ["completed"]
     assert "workflow_dispatch" in events
     starter = load_ci_jobs()["recover-capacity"]
+    assert "backend-plan" in starter["needs"]
     assert "outputs.self_hosted == 'true'" in starter["if"]
     assert "github.run_attempt == 1" in starter["if"]

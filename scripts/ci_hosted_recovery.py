@@ -18,7 +18,7 @@ CANCEL_SECONDS = 120
 BACKEND_JOB = re.compile(r"Backend Tests \(\d+/\d+\)\Z")
 GENERAL_LABELS = {"self-hosted", "Linux", "X64", "preloop-ci-general"}
 LOCAL_LABELS = {"self-hosted", "Linux", "X64", "preloop-ci-local"}
-AWS_LABELS = {"self-hosted", "Linux", "X64", "preloop-ci-aws"}
+AWS_LABELS = {"self-hosted", "preloop-ci-aws"}
 
 
 class ApiError(RuntimeError):
@@ -137,6 +137,14 @@ def offline_is_loss_evidence(job: dict) -> bool:
     return not tests_concluded(job)
 
 
+def queue_grace_expired(job: dict, now: datetime) -> bool:
+    """Allow three minutes from job creation for runner startup."""
+    if job.get("status") != "queued" or (job.get("runner_id") and not ephemeral(job)):
+        return False
+    created = datetime.fromisoformat(job["created_at"].replace("Z", "+00:00"))
+    return (now - created).total_seconds() >= QUEUE_GRACE_SECONDS
+
+
 def needs_recovery(jobs: list[dict], runners: list[dict] | None, now: datetime) -> bool:
     """Detect long unassigned queues or an interrupted assigned runner.
 
@@ -154,10 +162,8 @@ def needs_recovery(jobs: list[dict], runners: list[dict] | None, now: datetime) 
             continue
         if disk_preflight_failed(job):
             return True
-        if job.get("status") == "queued" and not job.get("runner_id"):
-            created = datetime.fromisoformat(job["created_at"].replace("Z", "+00:00"))
-            if (now - created).total_seconds() >= QUEUE_GRACE_SECONDS:
-                return True
+        if queue_grace_expired(job, now):
+            return True
         if (
             online is not None
             and job.get("runner_id")
@@ -237,12 +243,8 @@ def unrelated_failure(jobs: list[dict], runners: list[dict] | None) -> bool:
     return False
 
 
-def optional_capacity_finished(jobs: list[dict]) -> bool:
-    """Stop holding a hosted slot once the complete matrix needs no recovery.
-
-    Job creation is asynchronous. Require every shard before concluding that
-    missing self-hosted jobs do not exist; a partial API snapshot is not proof.
-    """
+def backend_matrix(jobs: list[dict]) -> list[dict] | None:
+    """Return the whole backend matrix once all its jobs are visible."""
     shards: dict[int, dict] = {}
     totals: set[int] = set()
     for job in jobs:
@@ -252,21 +254,36 @@ def optional_capacity_finished(jobs: list[dict]) -> bool:
             shards[index] = job
             totals.add(total)
     if len(totals) != 1:
-        return False
+        return None
     total = totals.pop()
     # A job-name-controlled total must never allocate more than the observed
     # shard count. Reject missing/impossibly large matrices before range().
     if total < 1 or total != len(shards) or set(shards) != set(range(1, total + 1)):
-        return False
-    return all(
+        return None
+    return list(shards.values())
+
+
+def optional_capacity_finished(jobs: list[dict]) -> bool:
+    """Stop holding a hosted slot once the complete matrix needs no recovery."""
+    shards = backend_matrix(jobs)
+    return shards is not None and all(
         (set(job.get("labels") or []) == {"ubuntu-24.04"})
         or (
             self_hosted_backend(job)
             and job.get("status") == "completed"
             and job.get("conclusion") in {"success", "skipped", "neutral"}
         )
-        for job in shards.values()
+        for job in shards
     )
+
+
+def queued_aws_shards(jobs: list[dict]) -> list[dict]:
+    """Identify AWS shards that may need cancellation even after a test fails."""
+    return [
+        job
+        for job in jobs
+        if self_hosted_backend(job) and ephemeral(job) and job.get("status") == "queued"
+    ]
 
 
 def recover(api: GitHub, run_id: int) -> str:
@@ -280,22 +297,35 @@ def recover(api: GitHub, run_id: int) -> str:
         if run.get("conclusion") in {"cancelled", "success", "skipped", "neutral"}:
             return "run already finished or was canceled"
         jobs, runners = recovery_snapshot(api, path)
-        if unrelated_failure(jobs, runners):
-            return "completed failure needs investigation; no capacity retry"
+        failed = unrelated_failure(jobs, runners)
+        now = datetime.now(timezone.utc)
+        if failed:
+            queued_aws = queued_aws_shards(jobs)
+            if not queued_aws and (
+                run.get("status") == "completed" or backend_matrix(jobs) is not None
+            ):
+                return "completed failure needs investigation; no capacity retry"
+            if not any(queue_grace_expired(job, now) for job in queued_aws):
+                time.sleep(POLL_SECONDS)
+                continue
         if optional_capacity_finished(jobs):
             return "all optional runner work finished or routed hosted"
-        if needs_recovery(jobs, runners, datetime.now(timezone.utc)):
+        if needs_recovery(jobs, runners, now):
             # Recheck immediately before every mutation: a new PR push or a
             # user cancellation must not be undone by an old watchdog.
             fresh = api.request(path)
             if not current_trusted_run(api, fresh):
                 return "run superseded before recovery"
             latest_jobs, latest_runners = recovery_snapshot(api, path)
-            if unrelated_failure(latest_jobs, latest_runners):
-                return "completed failure appeared before recovery"
-            if not needs_recovery(
-                latest_jobs, latest_runners, datetime.now(timezone.utc)
-            ):
+            failed = failed or unrelated_failure(latest_jobs, latest_runners)
+            now = datetime.now(timezone.utc)
+            if failed:
+                if fresh.get("status") == "completed" or not any(
+                    queue_grace_expired(job, now)
+                    for job in queued_aws_shards(latest_jobs)
+                ):
+                    return "completed failure needs investigation; no capacity retry"
+            elif not needs_recovery(latest_jobs, latest_runners, now):
                 return "capacity recovered before cancellation"
             if fresh.get("status") == "completed":
                 if fresh.get("conclusion") not in {"failure", "timed_out"}:
@@ -314,6 +344,8 @@ def recover(api: GitHub, run_id: int) -> str:
                     return "cancellation did not finish; no retry"
                 if fresh.get("conclusion") not in {"cancelled", "failure", "timed_out"}:
                     return "run finished successfully during cancellation"
+                if failed:
+                    return "canceled stalled AWS capacity; a completed failure needs investigation"
             fresh = api.request(path)
             if (
                 not current_trusted_run(api, fresh)

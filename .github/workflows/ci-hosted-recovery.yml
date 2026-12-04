@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/ci_hosted_recovery.py
           sparse-checkout-cone-mode: false
-      - name: Recover unavailable general-runner capacity once
+      - name: Recover unavailable backend runner capacity once
         env:
           GH_TOKEN: ${{ github.token }}
           RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
