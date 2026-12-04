@@ -43,7 +43,11 @@ describe('resource metadata mounts', () => {
       await view.updateComplete;
       // The capability gate loads the panel and its dependencies lazily.
       // Start waiting for the DOM mount after the browser registers it.
-      await customElements.whenDefined('resource-access-panel');
+      await waitUntil(
+        () => customElements.get('resource-access-panel'),
+        'lazy resource access panel was not registered',
+        { timeout: 10000 }
+      );
       await waitUntil(
         () => view.shadowRoot!.querySelector('resource-access-panel'),
         'registered resource access panel did not mount'
