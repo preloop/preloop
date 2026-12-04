@@ -71,7 +71,7 @@ func TestDiscoverReportFromAProjectIncludesIt(t *testing.T) {
 	if !strings.Contains(out, "Also scanned for project skills, commands and hooks: "+project) {
 		t.Fatalf("output = %q", out)
 	}
-	if !strings.Contains(out, "preloop agents discover projects add "+project) {
+	if !strings.Contains(out, addProjectsCommand([]string{project})) {
 		t.Fatalf("output must name the command that keeps it: %q", out)
 	}
 }
@@ -88,7 +88,7 @@ func TestExtensionsListNamesAndThenScansAnIncludedProject(t *testing.T) {
 
 	stdout, stderr, _ := runExtensions(t, "list")
 	all := stdout + stderr
-	if !strings.Contains(all, "preloop agents discover projects add "+project) {
+	if !strings.Contains(all, addProjectsCommand([]string{project})) {
 		t.Fatalf("partial note must name the exact command: %s", all)
 	}
 	if strings.Contains(all, "review-check") {
