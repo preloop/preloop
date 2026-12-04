@@ -45,9 +45,10 @@ The command is read-only: it does not authenticate, use the network, or write
 a file. Identifiers stay in clear, including names an inventory report would
 hash. A partial scan prints "Scan incomplete: <reason>" and exits 2.
 
-Claude project skills, commands and hooks are scanned only for roots in
-~/.claude.json or explicitly included with --project. Use --project . to include
-the current directory, and the same flag on agents discover --report to send it.
+Claude project skills, commands and hooks are scanned for roots in
+~/.claude.json, roots saved with 'preloop agents discover projects add', and
+roots passed with --project. 'agents discover projects add .' keeps the current
+directory in every listing and report; --project . includes it once.
 
 Examples:
   preloop agents extensions
@@ -562,7 +563,7 @@ func writeExtensionTables(w io.Writer, groups []extensionGroup, reasons []string
 	}
 	for _, group := range groups {
 		if group.app.id == "claude-code" && group.profileRef == "current" {
-			if _, err := io.WriteString(w, "Claude project coverage: roots in ~/.claude.json and --project only. Use --project . to include the current directory; also pass it to agents discover --report.\n"); err != nil {
+			if _, err := io.WriteString(w, "Claude project coverage: roots in ~/.claude.json, roots saved with agents discover projects add, and --project. Use --project . to include the current directory once.\n"); err != nil {
 				return err
 			}
 			break

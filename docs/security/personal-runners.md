@@ -39,7 +39,9 @@ Both commands use the platform machine ID, falling back to a random ID saved
 in the CLI configuration directory. To use an administrative reference instead,
 pass the same `--device-ref` to `preloop runner fg` and
 `preloop agents discover --report`. The runner saves that reference locally in
-`runner.json` for service restarts; only its salted hash is reported. Pass a new
+`runner.json` for service restarts, and `agents discover --report` saves it as
+`device-ref`, which onboarding and a later runner also use; only its salted
+hash is reported. Pass a new
 reference to replace it. The runner refreshes the account salt every five minutes
 and sends the refreshed fingerprint on subsequent heartbeats.
 

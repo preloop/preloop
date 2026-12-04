@@ -105,3 +105,33 @@ func TestExtensionsListNamesAndThenScansAnIncludedProject(t *testing.T) {
 		t.Fatalf("included project skill missing or still partial: %s", all)
 	}
 }
+
+// A root included through one path stays scanned when the shell reaches it
+// through another (a symlink, or /tmp against /private/tmp on macOS).
+func TestExtensionsTreatsAnAliasOfAnIncludedProjectAsScanned(t *testing.T) {
+	home := extensionHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project := projectWithSkill(t)
+	alias := filepath.Join(t.TempDir(), "work")
+	if err := os.Symlink(project, alias); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	t.Chdir(project)
+	var out strings.Builder
+	if err := runDiscoverProjects(&out, "add", []string{"."}); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(alias)
+	t.Setenv("PWD", alias)
+
+	stdout, stderr, _ := runExtensions(t, "list")
+	all := stdout + stderr
+	if !strings.Contains(all, "review-check") || strings.Contains(all, "extension_project_unscanned") {
+		t.Fatalf("aliased included project reported unscanned: %s", all)
+	}
+	if strings.Contains(all, "roots in ~/.claude.json and --project only") {
+		t.Fatalf("coverage note must mention saved roots: %s", all)
+	}
+}

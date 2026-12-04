@@ -99,6 +99,14 @@ class DiscoveryReportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     workstation_fingerprint: str = Field(pattern=HEX_SHA256_PATTERN)
+    #: The CLI's own random fallback workstation id, sent when a device
+    #: reference took over from it. The server recomputes its salted
+    #: fingerprint, which proves the reporter holds that machine's earlier
+    #: identity, folds that device into this one and does not store the id.
+    #: Never an OS machine id.
+    replaces_workstation_id: Optional[str] = Field(
+        default=None, pattern=r"^[0-9a-f]{32}$"
+    )
     cli_version: Optional[str] = Field(default=None, pattern=VERSION_PATTERN)
     os: Optional[OsFamily] = None
     device: Optional[ReportedDevice] = None

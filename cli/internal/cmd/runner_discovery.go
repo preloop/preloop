@@ -172,7 +172,8 @@ func runnerDiscoveryFailureReason(err error) (string, int) {
 		return "Extension content upload incomplete", 0
 	case "discovery privacy salt unavailable":
 		return "Discovery privacy salt unavailable", 0
-	case "could not determine workstation identity without writing state; supply --device-ref":
+	case "could not determine workstation identity without writing state; supply --device-ref",
+		"could not determine workstation identity: the Preloop config directory is not writable; supply --device-ref":
 		return "Workstation identity unavailable", 0
 	}
 	return "Discovery collection or reporting failed", 0
