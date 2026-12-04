@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/ci_control.py
           sparse-checkout-cone-mode: false
-      - name: Validate current approval and fast result before full PR rerun
+      - name: Check current approval and completed PR coverage
         env:
           GH_TOKEN: ${{ github.token }}
           PRELOOP_DISABLE_TELEMETRY: 'true'

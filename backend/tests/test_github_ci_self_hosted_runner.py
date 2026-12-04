@@ -14,27 +14,24 @@ from tests.ci_workflow import load_ci_jobs, step_script
 
 PICKER = Path(__file__).resolve().parents[2] / ".github/scripts/pick-runners.sh"
 LOCAL = ["self-hosted", "Linux", "X64", "preloop-ci-local"]
-GENERAL = ["self-hosted", "Linux", "X64", "preloop-ci-general"]
 AWS = ["self-hosted", "Linux", "X64", "preloop-ci-aws"]
+AWS_POSTGRES = [*AWS, "preloop-ci-postgres"]
+AWS_BROWSER = [*AWS, "preloop-ci-browser"]
 
-HOSTED_JOBS = (
-    "test-backend-coverage",
-    "test-frontend",
-    "test-runtime-plugins",
-)
+HOSTED_JOBS = ("test-runtime-plugins",)
 PINNED_JOBS = (
     "requirements-resolve",
     "helm-lint",
     "cli-vuln-scan",
     *HOSTED_JOBS,
 )
-TEST_JOBS = ("test-backend", *HOSTED_JOBS)
+TEST_JOBS = ("test-backend", "test-frontend", *HOSTED_JOBS)
 
 
 def _pick_step(job: str) -> dict:
     """Return the picker step of a CI job."""
     for step in load_ci_jobs()[job]["steps"]:
-        if step.get("id") == "pick":
+        if step.get("id") in {"pick", "light"}:
             return step
     raise AssertionError(f"{job} has no step with id 'pick'")
 
@@ -44,16 +41,17 @@ def _pick_script() -> str:
     assert _pick_step("pick-runner")["run"].strip() == (
         "bash .github/scripts/pick-runners.sh late"
     )
-    assert _pick_step("pick-light")["run"].strip() == (
+    assert _pick_step("changes")["run"].strip() == (
         "bash .github/scripts/pick-runners.sh early"
     )
     return PICKER.read_text()
 
 
 def test_backend_shards_route_through_pick_runner_plan() -> None:
-    """Every group reads the same runner class, including the serial group."""
+    """Every matrix group reads its own runner assignment."""
     backend = load_ci_jobs()["test-backend"]
-    assert "matrix." not in backend["runs-on"]
+    assert "format('{0}', matrix.group)" in backend["runs-on"]
+    assert "github.run_attempt > 1 && 'ubuntu-24.04'" in backend["runs-on"]
     assert "fromJSON(needs.pick-runner.outputs.backend_runner)" in backend["runs-on"]
     assert "pick-runner" in backend["needs"]
     assert "container" not in backend
@@ -63,7 +61,7 @@ def test_backend_shards_route_through_pick_runner_plan() -> None:
 
 
 def test_extra_suites_stay_on_hosted_and_do_not_wait() -> None:
-    """Frontend, plugins, and coverage must not serialize behind private VMs."""
+    """Runtime plugin tests retain their hosted toolchain."""
     jobs = load_ci_jobs()
     for name in HOSTED_JOBS:
         job = jobs[name]
@@ -100,11 +98,11 @@ def test_helm_checks_install_pinned_helm_before_rendering() -> None:
 def test_bootstrap_and_aggregation_do_not_depend_on_optional_capacity() -> None:
     """An offline spot pool must not prevent the fallback picker from running."""
     jobs = load_ci_jobs()
-    for name in ("pick-light", "pick-runner", "ci"):
+    for name in ("changes", "pick-runner", "ci"):
         assert jobs[name]["runs-on"] == "ubuntu-24.04", name
-    # Light jobs run even when the light picker failed, then on hosted.
-    for name in ("changes", "lint", "cli-fast"):
-        assert "!cancelled()" in jobs[name]["if"], name
+    assert "pick-light" not in jobs
+    for name in ("lint", "cli-fast"):
+        assert jobs[name]["needs"] == "changes", name
         assert jobs[name]["runs-on"].endswith("|| 'ubuntu-24.04' }}"), name
         assert "github.run_attempt == 1 &&" in jobs[name]["runs-on"], name
     pick = jobs["pick-runner"]
@@ -114,45 +112,18 @@ def test_bootstrap_and_aggregation_do_not_depend_on_optional_capacity() -> None:
     assert "timeout-minutes" in pick
 
 
-def test_pick_runner_falls_back_to_the_public_runner() -> None:
-    """Missing secret, disabled variable, or API error all mean ubuntu-24.04."""
-    script = _pick_script()
-    pick = load_ci_jobs()["pick-runner"]
-    assert "CI_SELF_HOSTED_TESTS" in str(pick)
-    assert '"${SELF_HOSTED_TESTS:-false}" != "true"' in script
-    assert "TRUSTED_SOURCE" in str(pick)
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in str(
-        pick
-    )
-    assert "dependabot[bot]" in str(pick)
-    assert '-z "${RUNNER_READ_TOKEN:-}"' in script
-    # A failed API call must not abort the step.
-    assert "could not list repository runners" in script
-    assert "could not parse the runner list" in script
-    # `set -e` would turn any of the above into a red required check.
-    assert "set -e" not in script
-    # Fallback is hosted runners with no nested container. Postgres is
-    # decided later by scripts/ci_postgres.py, not by this plan.
-    assert "container" not in script
-    assert "bookworm" not in script
-    assert "postgres_ports" not in script
-    # All-or-nothing self-hosted routing is what made CI slower.
-    assert 'pick "$SELF_HOSTED"' not in script
-    assert "exit 0" in script
-
-
-def test_pick_runner_requires_an_idle_matching_runner() -> None:
-    """Only an online, not-busy runner carrying all four labels counts."""
-    script = _pick_script()
-    assert json.dumps(GENERAL, separators=(",", ":")) in script
-    assert json.dumps(LOCAL, separators=(",", ":")) in script
-    assert '.status == "online"' in script
-    assert ".busy == false" in script
-    for label in ("self-hosted", "Linux", "X64"):
-        assert f'index("{label}")' in script
-    # Runners are classified by label, never by name.
-    assert "(.name" not in script
-    assert "^deb" not in script
+def test_private_picker_keeps_the_pr_trust_checks() -> None:
+    """Only trusted sources can use a private picker output."""
+    _pick_script()
+    for name in ("changes", "pick-runner"):
+        env = _pick_step(name)["env"]
+        assert (
+            "github.event.pull_request.head.repo.full_name == github.repository"
+            in (env["TRUSTED_SOURCE"])
+        )
+        assert "dependabot[bot]" in env["TRUSTED_SOURCE"]
+        assert env["AWS_RUNNERS"] == "${{ vars.CI_AWS_RUNNERS }}"
+        assert env["LIGHT_RUNNERS"] == "${{ vars.CI_LIGHT_RUNNERS }}"
 
 
 def test_ci_aggregator_fails_when_pick_runner_fails() -> None:
@@ -299,7 +270,6 @@ def _pick(
         TRUSTED_SOURCE="true",
         RUN_ATTEMPT="1",
         RUNNER_READ_TOKEN="synthetic",
-        SELF_HOSTED_TESTS="true",
         LOCAL_RUNNERS="",
         REPO="example/repository",
         GITHUB_OUTPUT=str(output),
@@ -321,201 +291,156 @@ HOSTED = "ubuntu-24.04"
 
 
 @pytest.mark.parametrize(
-    ("case", "expected", "shards"),
+    ("local", "aws", "expected"),
     [
-        ("available", 0, "6"),
-        ("partial", 0, "6"),
-        ("offline", 0, "6"),
-        ("absent", 0, "6"),
-        ("busy", 0, "6"),
-        ("dedicated", 0, "6"),
-        ("unlabeled", 0, "6"),
-        ("hosted-alias", 0, "6"),
-        ("fork", 0, "6"),
-        ("rerun", 0, "2"),
-        ("api-error", 0, "6"),
-        ("malformed", 0, "6"),
-        ("disabled", 0, "6"),
-        ("missing-token", 0, "6"),
-        ("irrelevant", 0, "6"),
-        ("many", 7, "7"),
-        ("unset", 0, "2"),
-        ("partial", 0, "2"),
-        # A narrow selection runs fewer shards, so three idle VMs cover all.
-        ("available", 2, "2"),
-        ("available", 3, "3"),
-        # Malformed counts cannot opt an unknown matrix into private capacity.
-        ("many", 0, "not-a-number"),
+        (2, 1, [LOCAL, LOCAL, AWS_POSTGRES, HOSTED]),
+        (0, 2, [AWS_POSTGRES, AWS_POSTGRES, HOSTED, HOSTED]),
+        (4, 3, [LOCAL] * 4),
+        (0, 0, [HOSTED] * 4),
     ],
 )
-def test_real_selector_uses_available_capacity(
-    tmp_path: Path, case: str, expected: int, shards: str
+def test_shards_take_only_idle_capable_slots_in_order(
+    tmp_path: Path, local: int, aws: int, expected: list
 ) -> None:
-    """Execute the picker against synthetic general-pool inventories."""
-    labels = list(GENERAL)
-    if case == "dedicated":
-        labels.append("gce-tests-only")
-    if case in {"unlabeled", "hosted-alias"}:
-        labels.remove("preloop-ci-general")
-    if case == "hosted-alias":
-        labels.append("ubuntu-latest")
-    runner = _runner(labels, status="offline" if case == "offline" else "online")
-    runner["busy"] = case == "busy"
-    runners: list[dict] | str | None = [runner] * (30 if case == "many" else 3)
-    if case == "absent":
-        runners = []
-    if case == "partial":
-        runners = [runner, dict(runner, status="offline"), dict(runner, busy=True)]
-    if case == "api-error":
-        runners = None
-    if case == "malformed":
-        runners = "invalid json"
-    outputs = _pick(
-        tmp_path,
-        "late",
-        runners,
-        BACKEND_REQUIRED="false" if case == "irrelevant" else "true",
-        BACKEND_SHARDS=shards,
-        TRUSTED_SOURCE="false" if case == "fork" else "true",
-        RUN_ATTEMPT="2" if case == "rerun" else "1",
-        RUNNER_READ_TOKEN="" if case == "missing-token" else "synthetic",
-        SELF_HOSTED_TESTS={"disabled": "false", "unset": ""}.get(case, "true"),
+    """Each shard takes local, then Postgres-ready AWS, then hosted."""
+    runners = [
+        *([_runner(LOCAL)] * local),
+        *([_runner(AWS_POSTGRES)] * aws),
+        _runner(LOCAL, busy=True),
+        _runner(LOCAL, status="offline"),
+        _runner(AWS_POSTGRES, status="offline"),
+        _runner(AWS),
+        _runner(AWS_BROWSER),
+        _runner([*LOCAL, "gce-tests-only"]),
+        _runner([*LOCAL[:-3], LOCAL[-1]]),
+    ]
+    outputs = _pick(tmp_path, "late", runners, BACKEND_SHARDS="4", AWS_RUNNERS="true")
+    assert json.loads(outputs["backend_runner"]) == dict(
+        zip(map(str, range(1, 5)), expected, strict=True)
     )
-    assert json.loads(outputs["backend_runner"]) == (GENERAL if expected else HOSTED)
-    assert int(outputs["observed_idle"]) == expected
-    assert outputs["self_hosted"] == ("true" if expected else "false")
-
-
-@pytest.mark.parametrize(
-    ("general", "local", "shards", "expected"),
-    [
-        # Hosted by default: three local slots cannot take a seven-group set.
-        (0, 3, "7", "hosted"),
-        # A narrow set that fits wholly on the local slots goes there.
-        (0, 3, "3", "local"),
-        (0, 3, "1", "local"),
-        (0, 2, "3", "hosted"),
-        # The general pool wins when it can take the set.
-        (3, 3, "3", "general"),
-        # Never split: two general plus two local is not four of one class.
-        (2, 2, "4", "hosted"),
-    ],
-)
-def test_backend_set_goes_to_exactly_one_class(
-    tmp_path: Path, general: int, local: int, shards: str, expected: str
-) -> None:
-    """The whole backend set lands on one runner class, hosted by default."""
-    runners = [_runner(GENERAL)] * general + [_runner(LOCAL, name="deb1")] * local
-    outputs = _pick(tmp_path, "late", runners, BACKEND_SHARDS=shards)
-    want = {"hosted": HOSTED, "general": GENERAL, "local": LOCAL}[expected]
-    assert json.loads(outputs["backend_runner"]) == want
-    assert outputs["runner_class"] == expected
-    assert outputs["self_hosted"] == ("false" if expected == "hosted" else "true")
-
-
-def test_local_pool_does_not_need_the_general_opt_in(tmp_path: Path) -> None:
-    """CI_SELF_HOSTED_TESTS gates the general pool only."""
-    outputs = _pick(
-        tmp_path, "late", [_runner(LOCAL)] * 3, BACKEND_SHARDS="2", SELF_HOSTED_TESTS=""
+    assert int(outputs["observed_idle"]) == expected.count(LOCAL) + expected.count(
+        AWS_POSTGRES
     )
-    assert outputs["runner_class"] == "local"
+    assert (
+        outputs["self_hosted"]
+        == str(any(route != HOSTED for route in expected)).lower()
+    )
 
 
 @pytest.mark.parametrize(
     "env",
     [
-        {"LOCAL_RUNNERS": "false"},
+        {"LOCAL_RUNNERS": "false", "AWS_RUNNERS": "false"},
         {"TRUSTED_SOURCE": "false"},
         {"RUN_ATTEMPT": "2"},
         {"RUNNER_READ_TOKEN": ""},
     ],
 )
-def test_local_pool_is_skipped_when_disabled_untrusted_or_rerun(
+def test_hosted_for_disabled_untrusted_or_repeated_runs(
     tmp_path: Path, env: dict[str, str]
 ) -> None:
-    """Forks, Dependabot and reruns never reach a docker-group runner."""
-    runners = [_runner(LOCAL)] * 3
+    """Forks, bots and reruns stay hosted even with compatible idle slots."""
+    runners = [_runner(LOCAL), _runner(AWS_POSTGRES), _runner(AWS_BROWSER)]
+    config = {"AWS_RUNNERS": "true", **env}
     late = _pick(
         tmp_path,
         "late",
         runners,
         BACKEND_SHARDS="1",
+        FRONTEND_REQUIRED="true",
         LEAF_FUZZ="true",
         LEAF_BROWSER_FIXTURE="true",
-        **env,
+        **config,
     )
-    early = _pick(tmp_path, "early", runners, **env)
-    for key in ("backend_runner", "browser_fixture_runner", "fuzz_runner"):
-        assert json.loads(late[key]) == HOSTED, key
-    for key in ("changes_runner", "lint_runner", "cli_fast_runner"):
-        assert json.loads(early[key]) == HOSTED, key
-    assert late["local_idle"] == early["local_idle"] == "0"
+    early = _pick(tmp_path, "early", runners, LIGHT_RUNNERS="local", **config)
+    assert json.loads(late["backend_runner"]) == {"1": HOSTED}
+    for key in ("frontend_runner", "browser_fixture_runner", "fuzz_runner"):
+        assert json.loads(late[key]) == HOSTED
+    for key in ("lint_runner", "cli_fast_runner"):
+        assert json.loads(early[key]) == HOSTED
+
+
+@pytest.mark.parametrize("runners", [None, "", "null", "invalid json", "{}", []])
+def test_inventory_failure_falls_back(
+    tmp_path: Path, runners: list[dict] | str | None
+) -> None:
+    """A missing or invalid runner inventory must still return a hosted plan."""
+    outputs = _pick(tmp_path, "late", runners, BACKEND_SHARDS="1", AWS_RUNNERS="true")
+    assert json.loads(outputs["backend_runner"]) == {"1": HOSTED}
 
 
 @pytest.mark.parametrize(
-    ("idle", "changes", "lint", "cli_fast"),
+    ("preferred", "local", "aws", "cli", "expected"),
     [
-        (0, HOSTED, HOSTED, HOSTED),
-        (1, LOCAL, LOCAL, HOSTED),
-        (2, LOCAL, LOCAL, LOCAL),
-        (3, LOCAL, LOCAL, LOCAL),
+        ("", 3, 3, "true", (HOSTED, HOSTED)),
+        ("local", 1, 3, "true", (LOCAL, HOSTED)),
+        ("local", 2, 3, "true", (LOCAL, LOCAL)),
+        ("local", 2, 3, "false", (LOCAL, HOSTED)),
+        ("aws", 3, 1, "true", (AWS, HOSTED)),
+        ("aws", 3, 0, "true", (HOSTED, HOSTED)),
     ],
 )
-def test_early_light_jobs_prefer_idle_local_slots(
-    tmp_path: Path, idle: int, changes: object, lint: object, cli_fast: object
+def test_light_jobs_default_hosted_and_use_only_the_preferred_private_pool(
+    tmp_path: Path, preferred: str, local: int, aws: int, cli: str, expected: tuple
 ) -> None:
-    """Changes runs alone first, so its slot is reused by Lint and CLI Fast."""
-    runners = [_runner(LOCAL)] * idle + [
-        _runner(LOCAL, busy=True),
-        _runner(LOCAL, status="offline"),
-        _runner(["self-hosted", "Linux", "X64"], name="deb9"),
-    ]
-    outputs = _pick(tmp_path, "early", runners)
-    assert json.loads(outputs["changes_runner"]) == changes
-    assert json.loads(outputs["lint_runner"]) == lint
-    assert json.loads(outputs["cli_fast_runner"]) == cli_fast
+    """Light jobs preserve slots for shards unless a faster pool is configured."""
+    outputs = _pick(
+        tmp_path,
+        "early",
+        [_runner(LOCAL)] * local + [_runner(AWS)] * aws,
+        LIGHT_RUNNERS=preferred,
+        CLI_REQUIRED=cli,
+        AWS_RUNNERS="true",
+    )
+    assert (
+        tuple(json.loads(outputs[key]) for key in ("lint_runner", "cli_fast_runner"))
+        == expected
+    )
+    assert int(outputs["light_claimed"]) == sum(route != HOSTED for route in expected)
 
 
-@pytest.mark.parametrize(
-    ("idle", "shards", "fixture", "fuzz"),
-    [
-        # Backend takes three, nothing left for the leaves.
-        (3, "3", HOSTED, HOSTED),
-        # Seven groups go hosted; leaves use the slots in priority order.
-        (3, "7", LOCAL, LOCAL),
-        (2, "7", LOCAL, HOSTED),
-        (3, "1", LOCAL, HOSTED),
-        (1, "7", LOCAL, HOSTED),
-    ],
-)
-def test_leaves_take_local_slots_the_backend_left(
-    tmp_path: Path, idle: int, shards: str, fixture: object, fuzz: object
+@pytest.mark.parametrize("aws_enabled", ["", "true"])
+def test_frontend_and_leaves_use_compatible_unclaimed_slots(
+    tmp_path: Path, aws_enabled: str
 ) -> None:
-    """Fuzz needs one slot per concurrent leg, so it goes whole or hosted."""
+    """Never claim slots already lent to light jobs or one runner twice."""
     outputs = _pick(
         tmp_path,
         "late",
-        [_runner(LOCAL)] * idle,
-        BACKEND_SHARDS=shards,
-        LEAF_FUZZ="true",
+        [_runner(LOCAL)] * 3 + [_runner(AWS_BROWSER)] + [_runner(AWS)] * 2,
+        BACKEND_SHARDS="1",
+        LIGHT_RUNNERS="local",
+        LIGHT_CLAIMED="1",
+        FRONTEND_REQUIRED="true",
         LEAF_BROWSER_FIXTURE="true",
+        LEAF_FUZZ="true",
+        AWS_RUNNERS=aws_enabled,
     )
-    assert json.loads(outputs["browser_fixture_runner"]) == fixture
-    assert json.loads(outputs["fuzz_runner"]) == fuzz
+    assert json.loads(outputs["backend_runner"]) == {"1": LOCAL}
+    assert json.loads(outputs["frontend_runner"]) == LOCAL
+    assert json.loads(outputs["browser_fixture_runner"]) == (
+        AWS_BROWSER if aws_enabled else HOSTED
+    )
+    assert json.loads(outputs["fuzz_runner"]) == (AWS if aws_enabled else HOSTED)
 
 
-def test_leaves_that_do_not_run_hold_no_slot(tmp_path: Path) -> None:
-    """A skipped leaf leaves its slot to the next one."""
+@pytest.mark.parametrize("shards", ["0", "not-a-number", "7"])
+def test_unselected_backend_and_leaves_do_not_claim_slots(
+    tmp_path: Path, shards: str
+) -> None:
+    """An unselected job leaves its capacity for selected jobs."""
     outputs = _pick(
         tmp_path,
         "late",
         [_runner(LOCAL)] * 2,
-        BACKEND_SHARDS="7",
-        LEAF_BROWSER_FIXTURE="false",
+        BACKEND_SHARDS=shards,
+        BACKEND_REQUIRED="false",
         LEAF_FUZZ="true",
     )
+    assert json.loads(outputs["backend_runner"]) == {}
     assert json.loads(outputs["fuzz_runner"]) == LOCAL
-    assert "docs_runner" not in outputs
+    assert "frontend_runner" not in outputs
+    assert "browser_fixture_runner" not in outputs
 
 
 def test_leaf_workflows_accept_the_picked_runner() -> None:
@@ -537,109 +462,3 @@ def test_leaf_workflows_accept_the_picked_runner() -> None:
         text = (root / f".github/workflows/{workflow}.yml").read_text()
         assert "fromJSON(inputs.runner || '\"ubuntu-24.04\"')" in text, workflow
         assert "default: '\"ubuntu-24.04\"'" in text, workflow
-
-
-@pytest.mark.parametrize(
-    ("general", "local", "aws", "shards", "expected"),
-    [
-        # The aws pool takes a set that fits on its idle runners.
-        (0, 0, 2, "2", "aws"),
-        (0, 0, 2, "1", "aws"),
-        (0, 0, 2, "3", "hosted"),
-        # Local and general come first when either can take the whole set.
-        (0, 3, 3, "2", "local"),
-        (3, 0, 3, "3", "general"),
-        # Never split across classes.
-        (0, 1, 1, "2", "hosted"),
-    ],
-)
-def test_aws_pool_takes_whole_backend_sets_when_enabled(
-    tmp_path: Path, general: int, local: int, aws: int, shards: str, expected: str
-) -> None:
-    """With CI_AWS_RUNNERS=true idle aws runners are the third class."""
-    runners = (
-        [_runner(GENERAL)] * general
-        + [_runner(LOCAL, name="deb1")] * local
-        + [_runner(AWS, name="ci-aws-i-1")] * aws
-    )
-    outputs = _pick(
-        tmp_path, "late", runners, BACKEND_SHARDS=shards, AWS_RUNNERS="true"
-    )
-    want = {"hosted": HOSTED, "general": GENERAL, "local": LOCAL, "aws": AWS}
-    assert json.loads(outputs["backend_runner"]) == want[expected]
-    assert outputs["runner_class"] == expected
-    assert outputs["aws_idle"] == str(aws)
-
-
-@pytest.mark.parametrize(
-    "env",
-    [
-        {},
-        {"AWS_RUNNERS": "false"},
-        {"AWS_RUNNERS": "true", "TRUSTED_SOURCE": "false"},
-        {"AWS_RUNNERS": "true", "RUN_ATTEMPT": "2"},
-        {"AWS_RUNNERS": "true", "RUNNER_READ_TOKEN": ""},
-    ],
-)
-def test_aws_pool_is_off_by_default_and_never_for_forks_or_reruns(
-    tmp_path: Path, env: dict[str, str]
-) -> None:
-    """The variable defaults off; forks, Dependabot and reruns stay hosted."""
-    runners = [_runner(AWS, name="ci-aws-i-1")] * 4
-    late = _pick(tmp_path, "late", runners, BACKEND_SHARDS="1", **env)
-    early = _pick(tmp_path, "early", runners, **env)
-    assert json.loads(late["backend_runner"]) == HOSTED
-    for key in ("changes_runner", "lint_runner", "cli_fast_runner"):
-        assert json.loads(early[key]) == HOSTED, key
-    assert late["aws_idle"] == early["aws_idle"] == "0"
-
-
-@pytest.mark.parametrize(
-    ("local", "aws", "changes", "lint", "cli_fast"),
-    [
-        # One job per aws VM: the changes VM is gone before stage 2.
-        (0, 1, AWS, HOSTED, HOSTED),
-        (0, 2, AWS, AWS, HOSTED),
-        (0, 3, AWS, AWS, AWS),
-        # A local slot is reused by stage 2; aws fills the remainder.
-        (1, 1, LOCAL, LOCAL, AWS),
-        (2, 2, LOCAL, LOCAL, LOCAL),
-    ],
-)
-def test_light_jobs_use_aws_after_local_and_never_reuse_a_vm(
-    tmp_path: Path,
-    local: int,
-    aws: int,
-    changes: object,
-    lint: object,
-    cli_fast: object,
-) -> None:
-    """Light jobs prefer local slots, then idle aws runners, then hosted."""
-    runners = [_runner(LOCAL, name="deb1")] * local + [
-        _runner(AWS, name="ci-aws-i-1")
-    ] * aws
-    outputs = _pick(tmp_path, "early", runners, AWS_RUNNERS="true")
-    assert json.loads(outputs["changes_runner"]) == changes
-    assert json.loads(outputs["lint_runner"]) == lint
-    assert json.loads(outputs["cli_fast_runner"]) == cli_fast
-
-
-def test_leaves_never_take_aws_runners(tmp_path: Path) -> None:
-    """Fuzz and browser-fixture stay on local slots or hosted."""
-    outputs = _pick(
-        tmp_path,
-        "late",
-        [_runner(AWS, name="ci-aws-i-1")] * 4,
-        BACKEND_SHARDS="7",
-        LEAF_FUZZ="true",
-        LEAF_BROWSER_FIXTURE="true",
-        AWS_RUNNERS="true",
-    )
-    assert json.loads(outputs["fuzz_runner"]) == HOSTED
-    assert json.loads(outputs["browser_fixture_runner"]) == HOSTED
-
-
-def test_both_pickers_pass_the_aws_variable() -> None:
-    """CI_AWS_RUNNERS reaches both picker steps."""
-    for job in ("pick-light", "pick-runner"):
-        assert _pick_step(job)["env"]["AWS_RUNNERS"] == "${{ vars.CI_AWS_RUNNERS }}"

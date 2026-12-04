@@ -22,13 +22,14 @@ on:
     tags: ['v*']
   # No base-branch filter: stacked PRs must still be scanned.
   pull_request:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled]
   schedule:
     - cron: '17 5 * * 2'
 
 concurrency:
-  # Cancel superseded PR work; every main/release/manual run keeps its own slot.
-  group: codeql-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  # Ignore metadata-only edits and unrelated labels without displacing a scan
+  # for the same candidate already in the queue.
+  group: codeql-${{ github.event_name }}-${{ (github.event.action != 'edited' || github.event.changes.base.ref.from != '') && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -39,6 +40,9 @@ permissions:
 jobs:
   changes:
     name: Detect changed paths
+    if: >-
+      (github.event.action != 'edited' || github.event.changes.base.ref.from != '') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ci:full')
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.out.outputs.matrix }}

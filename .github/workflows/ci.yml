@@ -60,50 +60,12 @@ permissions:
 
 jobs:
   # ==========================================================================
-  # Light-job runners
-  # ==========================================================================
-  # One inventory snapshot for the first two stages. Idle preloop-ci-local
-  # slots take Detect changed paths, Lint & Format and CLI Fast, then idle
-  # preloop-ci-aws runners when CI_AWS_RUNNERS=true (one job per aws VM);
-  # everything else, every failure, untrusted sources and reruns use
-  # ubuntu-24.04.
-  # Consumers fall back to hosted when this job produced no output.
-  pick-light:
-    permissions:
-      contents: read
-    name: Pick light-job runners
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    outputs:
-      changes: ${{ steps.pick.outputs.changes_runner }}
-      lint: ${{ steps.pick.outputs.lint_runner }}
-      cli_fast: ${{ steps.pick.outputs.cli_fast_runner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-          sparse-checkout: .github/scripts
-      - name: Assign light jobs to idle local slots
-        id: pick
-        env:
-          RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
-          LOCAL_RUNNERS: ${{ vars.CI_LOCAL_RUNNERS }}
-          AWS_RUNNERS: ${{ vars.CI_AWS_RUNNERS }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-          REPO: ${{ github.repository }}
-          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
-        run: bash .github/scripts/pick-runners.sh early
-
-  # ==========================================================================
   # Changed paths (PRs only; push/tag forces every output true)
   # ==========================================================================
 
   changes:
     name: Detect changed paths
-    needs: pick-light
-    if: ${{ !cancelled() }}
-    runs-on: ${{ github.run_attempt == 1 && needs.pick-light.outputs.changes && fromJSON(needs.pick-light.outputs.changes) || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       # Read earlier CI runs to find the last green `main` commit.
@@ -132,6 +94,9 @@ jobs:
       backend_shards: ${{ steps.out.outputs.backend_shards }}
       backend_jobs: ${{ steps.out.outputs.backend_jobs }}
       backend_groups: ${{ steps.out.outputs.backend_groups }}
+      lint_runner: ${{ steps.light.outputs.lint_runner }}
+      cli_fast_runner: ${{ steps.light.outputs.cli_fast_runner }}
+      light_claimed: ${{ steps.light.outputs.light_claimed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,28 +124,32 @@ jobs:
           path: ci-selection.json
           retention-days: 30
 
+      # Hosted had lower median execution time for both fast jobs. Opt into
+      # a private pool only when its measured queue plus execution is lower.
+      - name: Pick runners for Lint and CLI Fast
+        if: github.run_attempt == 1 && (vars.CI_LIGHT_RUNNERS == 'local' || vars.CI_LIGHT_RUNNERS == 'aws')
+        id: light
+        env:
+          RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
+          LOCAL_RUNNERS: ${{ vars.CI_LOCAL_RUNNERS }}
+          AWS_RUNNERS: ${{ vars.CI_AWS_RUNNERS }}
+          LIGHT_RUNNERS: ${{ vars.CI_LIGHT_RUNNERS }}
+          CLI_REQUIRED: ${{ steps.out.outputs.cli }}
+          REPO: ${{ github.repository }}
+          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+        run: bash .github/scripts/pick-runners.sh early
+
   # ==========================================================================
   # Where do the test jobs run?
   # ==========================================================================
   # Bootstrap and aggregation always run hosted: optional spot capacity must
   # not gate the picker that decides whether self-hosted capacity is available.
-  # Every backend shard runs on one runner class: all shards go to idle
-  # general CI runners when there is one per shard, else to idle
-  # preloop-ci-local slots when there is one per shard, else to idle
-  # preloop-ci-aws runners when there is one per shard and CI_AWS_RUNNERS=true,
-  # otherwise all run hosted. Local slots left over go to the browser-fixture and fuzz
-  # leaves; .github/scripts/pick-runners.sh holds the rules. Mixing the slower self-hosted VMs with hosted shards made one
-  # straggler set the wall clock. Missing inventory, absent credentials,
-  # forks and disabled routing select hosted.
-  # A selection-time snapshot cannot reserve capacity or guarantee acquisition
-  # if another run takes a slot or a spot VM stops afterwards; see
-  # .github/self-hosted-runners.md for automatic hosted recovery and its limits.
+  # Each shard takes an idle local slot, then a Postgres-ready AWS slot, then
+  # hosted. Frontend and the leaves use the remaining compatible slots.
+  # The snapshot cannot reserve slots or guarantee they stay online.
   # CI_RUNNER_READ_TOKEN needs repository administration:read.
-  # CI_SELF_HOSTED_TESTS=true opts into general-pool routing;
-  # CI_LOCAL_RUNNERS=false turns the local pool off; CI_AWS_RUNNERS=true turns
-  # the ephemeral preloop-ci-aws pool on (off by default).
-  # preloop-ci-general is an explicit readiness label; never apply it to the
-  # gce-tests-only execution pool.
+  # CI_LOCAL_RUNNERS=false disables local routing. CI_AWS_RUNNERS=true enables
+  # AWS after its canaries pass and the matching capability labels are applied.
   #
   # Python: setup-python has no Debian 12 builds. Jobs use
   # .github/actions/setup-ci-python, which venvs a matching system
@@ -193,8 +162,7 @@ jobs:
     permissions:
       contents: read
     name: Pick test runner
-    needs: [changes, fast]
-    if: ${{ !cancelled() && needs.fast.result == 'success' }}
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -202,7 +170,7 @@ jobs:
       self_hosted: ${{ steps.pick.outputs.self_hosted }}
       observed_idle: ${{ steps.pick.outputs.observed_idle }}
       routing_reason: ${{ steps.pick.outputs.routing_reason }}
-      runner_class: ${{ steps.pick.outputs.runner_class }}
+      frontend_runner: ${{ steps.pick.outputs.frontend_runner }}
       fuzz_runner: ${{ steps.pick.outputs.fuzz_runner }}
       browser_fixture_runner: ${{ steps.pick.outputs.browser_fixture_runner }}
     steps:
@@ -216,9 +184,11 @@ jobs:
         env:
           # Empty on forks and Dependabot: secrets are not exposed there.
           RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
-          SELF_HOSTED_TESTS: ${{ vars.CI_SELF_HOSTED_TESTS }}
           BACKEND_REQUIRED: ${{ needs.changes.outputs.backend }}
           BACKEND_SHARDS: ${{ needs.changes.outputs.backend_jobs }}
+          FRONTEND_REQUIRED: ${{ needs.changes.outputs.frontend }}
+          LIGHT_RUNNERS: ${{ vars.CI_LIGHT_RUNNERS }}
+          LIGHT_CLAIMED: ${{ needs.changes.outputs.light_claimed }}
           LOCAL_RUNNERS: ${{ vars.CI_LOCAL_RUNNERS }}
           AWS_RUNNERS: ${{ vars.CI_AWS_RUNNERS }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -303,9 +273,9 @@ jobs:
     permissions:
       contents: read
     name: Lint & Format
-    needs: [pick-light, changes]
+    needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
-    runs-on: ${{ github.run_attempt == 1 && needs.pick-light.outputs.lint && fromJSON(needs.pick-light.outputs.lint) || 'ubuntu-24.04' }}
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.lint_runner && fromJSON(needs.changes.outputs.lint_runner) || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -424,11 +394,11 @@ jobs:
 
   cli-fast:
     name: CLI Fast
-    needs: [pick-light, changes]
+    needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.cli == 'true' }}
     permissions:
       contents: read
-    runs-on: ${{ github.run_attempt == 1 && needs.pick-light.outputs.cli_fast && fromJSON(needs.pick-light.outputs.cli_fast) || 'ubuntu-24.04' }}
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.cli_fast_runner && fromJSON(needs.changes.outputs.cli_fast_runner) || 'ubuntu-24.04' }}
     timeout-minutes: 10
     # The hosted image exports XDG_*; Go treats an empty value as unset, so
     # os.UserConfigDir/UserCacheDir follow the test's sandboxed HOME.
@@ -653,20 +623,18 @@ jobs:
   # pgvector/pgvector:pg16 and the drop step removes that container.
   # Runner setup: .github/self-hosted-runners.md.
   #
-  # Runner: pick-runner sends all shards to one private class (general, then
-  # local) when it has one idle runner per shard, otherwise all to hosted. Self-hosted shards
-  # run on the machine, not in a nested container, so that address is the
-  # VM's Postgres. The VM needs Docker for the fallback start, and the
-  # runner user in the docker group. A persistent server avoids the pull.
+  # Self-hosted shards use the runner's Postgres or Docker fallback. Local
+  # slots already exercise this path. AWS requires the Postgres readiness
+  # label so a generic Spot registration alone cannot receive a shard.
   test-backend:
     permissions:
       contents: read
     name: Backend Tests (${{ matrix.group }}/${{ needs.changes.outputs.backend_jobs }})
     # Retry attempts bypass cached picker outputs: rerun-failed-jobs does not
     # rerun a successful picker. Recovery must never requeue a lost spot slot.
-    runs-on: ${{ github.run_attempt > 1 && 'ubuntu-24.04' || fromJSON(needs.pick-runner.outputs.backend_runner) }}
-    needs: [changes, backend-plan, pick-runner, fast]
-    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.fast.result == 'success' && (needs.changes.outputs.backend == 'true') }}
+    runs-on: ${{ github.run_attempt > 1 && 'ubuntu-24.04' || fromJSON(needs.pick-runner.outputs.backend_runner)[format('{0}', matrix.group)] }}
+    needs: [changes, backend-plan, pick-runner]
+    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' }}
     # Hang bound, not a speed target: the self-hosted pool (6-CPU slice
     # shared by three runners) measured 11-15+ min for one serial shard.
     timeout-minutes: 25
@@ -836,93 +804,6 @@ jobs:
           rm -rf -- "$RUNNER_TEMP/preloop-deps" "$RUNNER_TEMP/preloop-python"
           df -h "$RUNNER_TEMP"
 
-  test-backend-coverage:
-    permissions:
-      contents: read
-    name: Backend Coverage
-    runs-on: ubuntu-24.04
-    needs: [changes, test-backend]
-    if: ${{ !cancelled() && needs.test-backend.result == 'success' && (needs.changes.outputs.backend == 'true') }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-          clean: true
-
-      - name: Set up Python
-        uses: ./.github/actions/setup-ci-python
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: Cache pip
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-coverage-${{ hashFiles('.github/requirements/coverage.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      # This job only combines/reports shard data, so it installs a tiny
-      # dedicated lock (coverage.txt) instead of the full app-dev lock. The
-      # two locks must pin the same coverage.py version or `coverage combine`
-      # may reject/misread the data files written by the shards (which do use
-      # app-dev.txt).
-      - name: Install coverage
-        run: pip install --require-hashes -r .github/requirements/coverage.txt
-
-      - name: Download shard coverage data
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: backend-coverage-*
-          path: coverage-shards
-          merge-multiple: true
-
-      # A selective run covers only what the diff can affect, so the 60%
-      # floor applies to whole-suite runs (tags, ci:full, nightly, ...).
-      - name: Combine coverage and enforce floor
-        env:
-          SHARDS: ${{ needs.changes.outputs.backend_jobs }}
-          BACKEND_FULL: ${{ needs.changes.outputs.backend_full }}
-        run: |
-          mapfile -t coverage_files < <(find coverage-shards -name 'coverage-data.*' -type f | sort)
-          if [ ${#coverage_files[@]} -ne "$SHARDS" ]; then
-            echo "Expected $SHARDS shard coverage files, found ${#coverage_files[@]}"
-            find coverage-shards -type f -print
-            exit 1
-          fi
-          coverage combine "${coverage_files[@]}"
-          coverage xml -o coverage.xml
-          if [ "$BACKEND_FULL" = "true" ]; then
-            coverage report --fail-under=60
-          else
-            coverage report
-            echo "Selective run: 60% floor applies only to whole-suite runs."
-          fi
-
-      - name: Upload coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        if: needs.changes.outputs.backend_full == 'true' && (github.event_name == 'push' || github.event_name == 'schedule')
-        with:
-          files: ./coverage.xml
-          fail_ci_if_error: false
-          token: ${{ secrets.CODECOV_TOKEN }}
-
-      - name: Download shard test results
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: backend-test-results-*
-          path: test-results
-          # A pattern that matches one artifact extracts it without the
-          # per-artifact directory, so merge every shard into one layout.
-          merge-multiple: true
-
-      - name: Summarise actual shard durations
-        env:
-          SHARDS: ${{ needs.changes.outputs.backend_jobs }}
-        run: python3 scripts/ci_refresh_durations.py test-results --shards "$SHARDS" --summary
-
   # Main-branch runs whose shards all passed refresh the node durations that
   # backend-plan reads. The cache is written from main, so every PR can
   # restore the newest entry; a failed main run leaves the last good one.
@@ -970,9 +851,9 @@ jobs:
     permissions:
       contents: read
     name: Frontend Tests
-    runs-on: ubuntu-24.04
-    needs: [changes, fast]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.frontend == 'true') }}
+    runs-on: ${{ fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.frontend_runner || '"ubuntu-24.04"') }}
+    needs: [changes, pick-runner]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -1544,11 +1425,9 @@ jobs:
           CI_RUN_ID: ${{ github.run_id }}
         run: gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/cancel"
 
-  # Required aggregate. Jobs below `fast` use `${{ !cancelled() && needs.<need>.result
-  # == 'success' && ... }}`: the implicit success() is false when any ancestor
-  # was skipped by a path filter, which skipped every selected leaf. A selected
-  # job runs once `fast` succeeded; when `fast` or `changes` failed or the run
-  # was cancelled nothing runs and this job fails; unselected jobs stay skipped.
+  # Required aggregate. Backend and frontend can run alongside Fast. The
+  # remaining selected leaves wait for Fast and use !cancelled() plus explicit
+  # dependency results so an unselected fast job cannot skip those leaves.
   ci:
     permissions:
       contents: read
@@ -1556,6 +1435,7 @@ jobs:
       pull-requests: read
     name: CI
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     if: always() && !cancelled()
     needs:
       - changes
@@ -1579,7 +1459,6 @@ jobs:
       - helm-lint
       - requirements-resolve
       - test-backend
-      - test-backend-coverage
       - test-frontend
       - test-runtime-plugins
       - test-egress-proxy
@@ -1593,12 +1472,99 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-selection
+      - name: Set up Python
+        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
+        uses: ./.github/actions/setup-ci-python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Cache pip
+        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-coverage-${{ hashFiles('.github/requirements/coverage.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      # Coverage only combines/reports shard data, so it installs a tiny
+      # dedicated lock (coverage.txt) instead of the full app-dev lock. The
+      # two locks must pin the same coverage.py version or `coverage combine`
+      # may reject/misread the data files written by the shards (which do use
+      # app-dev.txt).
+      - name: Install coverage
+        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
+        run: pip install --require-hashes -r .github/requirements/coverage.txt
+
+      - name: Download shard coverage data
+        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: backend-coverage-*
+          path: coverage-shards
+          merge-multiple: true
+
+      # A selective run covers only what the diff can affect, so the 60%
+      # floor applies to whole-suite runs (tags, ci:full, nightly, ...).
+      - name: Combine coverage and enforce floor
+        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
+        env:
+          SHARDS: ${{ needs.changes.outputs.backend_jobs }}
+          BACKEND_FULL: ${{ needs.changes.outputs.backend_full }}
+        run: |
+          mapfile -t coverage_files < <(find coverage-shards -name 'coverage-data.*' -type f | sort)
+          if [ ${#coverage_files[@]} -ne "$SHARDS" ]; then
+            echo "Expected $SHARDS shard coverage files, found ${#coverage_files[@]}"
+            find coverage-shards -type f -print
+            exit 1
+          fi
+          coverage combine "${coverage_files[@]}"
+          coverage xml -o coverage.xml
+          if [ "$BACKEND_FULL" = "true" ]; then
+            coverage report --fail-under=60
+          else
+            coverage report
+            echo "Selective run: 60% floor applies only to whole-suite runs."
+          fi
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success' && needs.changes.outputs.backend_full == 'true' && (github.event_name == 'push' || github.event_name == 'schedule')
+        with:
+          files: ./coverage.xml
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+      - name: Download shard test results
+        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: backend-test-results-*
+          path: test-results
+          # A pattern that matches one artifact extracts it without the
+          # per-artifact directory, so merge every shard into one layout.
+          merge-multiple: true
+
+      - name: Summarise actual shard durations
+        id: coverage
+        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
+        env:
+          SHARDS: ${{ needs.changes.outputs.backend_jobs }}
+        run: python3 scripts/ci_refresh_durations.py test-results --shards "$SHARDS" --summary
+
       - name: Enforce exact expected results and record candidate timings
         env:
           GH_TOKEN: ${{ github.token }}
           CI_NEEDS: ${{ toJSON(needs) }}
+          COVERAGE_RESULT: ${{ steps.coverage.outcome }}
           CI_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-        run: python3 scripts/ci_receipt.py
+        run: |
+          # The receipt retains a logical coverage result now that the gate
+          # runs on the aggregate's runner. A failing coverage step fails CI.
+          CI_NEEDS=$(jq --arg result "$COVERAGE_RESULT" \
+            '. + {"test-backend-coverage": {"result": $result}}' <<< "$CI_NEEDS")
+          export CI_NEEDS
+          python3 scripts/ci_receipt.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           overwrite: true
@@ -1627,7 +1593,6 @@ jobs:
           HELM: ${{ needs.helm-lint.result }}
           REQRESOLVE: ${{ needs.requirements-resolve.result }}
           BACKEND: ${{ needs.test-backend.result }}
-          COVERAGE: ${{ needs.test-backend-coverage.result }}
           FRONTEND: ${{ needs.test-frontend.result }}
           PLUGINS: ${{ needs.test-runtime-plugins.result }}
           EGRESS: ${{ needs.test-egress-proxy.result }}
@@ -1667,7 +1632,6 @@ jobs:
           check helm-lint "$HELM"
           check requirements-resolve "$REQRESOLVE"
           check test-backend "$BACKEND"
-          check test-backend-coverage "$COVERAGE"
           check test-frontend "$FRONTEND"
           check test-runtime-plugins "$PLUGINS"
           check test-egress-proxy "$EGRESS"

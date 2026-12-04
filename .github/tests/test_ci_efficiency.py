@@ -130,3 +130,37 @@ def test_ci_cancels_superseded_pr_and_main_runs_only() -> None:
         "${{ github.event_name == 'pull_request' || (github.event_name == 'push' "
         "&& github.ref == 'refs/heads/main') }}"
     )
+
+
+def test_parallel_pr_work_keeps_fast_cancellation() -> None:
+    """Speculative suites start from selection and keep the fast merge gate."""
+    jobs = workflow("ci.yml")["jobs"]
+    for suite in ("test-backend", "test-frontend"):
+        assert "fast" not in jobs[suite]["needs"]
+        assert suite in jobs["ci"]["needs"]
+    assert "fast" in jobs["ci"]["needs"]
+    cancel = jobs["cancel-fast-failure"]
+    assert set(cancel["needs"]) == set(jobs["fast"]["needs"])
+    assert "failure()" in cancel["if"]
+    assert "head.repo.full_name == github.repository" in cancel["if"]
+    assert cancel["permissions"] == {"actions": "write"}
+
+
+def test_codeql_keeps_candidate_changes_and_full_label_triggers() -> None:
+    """Metadata events cannot displace scans of the current code."""
+    codeql = workflow("codeql.yml")
+    assert set(codeql[True]["pull_request"]["types"]) == {
+        "opened",
+        "synchronize",
+        "reopened",
+        "edited",
+        "labeled",
+    }
+    guard = codeql["jobs"]["changes"]["if"]
+    for condition in (
+        "github.event.changes.base.ref.from",
+        "github.event.label.name == 'ci:full'",
+    ):
+        assert condition in guard
+        assert condition in codeql["concurrency"]["group"]
+    assert "github.run_id" in codeql["concurrency"]["group"]

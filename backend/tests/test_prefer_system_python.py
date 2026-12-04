@@ -27,7 +27,7 @@ PYTHON_JOBS = (
     "requirements-resolve",
     "lint",
     "test-backend",
-    "test-backend-coverage",
+    "ci",
     "test-runtime-plugins",
 )
 
