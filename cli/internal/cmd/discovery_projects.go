@@ -152,9 +152,9 @@ func discoveryWatchPaths(home string, projects []string) []string {
 	return paths
 }
 
-// discoveryWatchFingerprint summarizes names, sizes, modes and modification
-// times under the watched paths. It reads no file content and follows no
-// symbolic link, and it stops after discoveryWatchEntryLimit entries.
+// discoveryWatchFingerprint summarizes paths and modes along with file sizes
+// and modification times. It reads no file content, follows no symbolic link,
+// and stops after discoveryWatchEntryLimit entries.
 func discoveryWatchFingerprint(home string, projects []string) string {
 	hash := sha256.New()
 	for _, project := range projects {
@@ -174,6 +174,12 @@ func discoveryWatchFingerprint(home string, projects []string) string {
 			info, err := entry.Info()
 			if err != nil {
 				fmt.Fprintf(hash, "error\x00%s\n", path)
+				return nil
+			}
+			// The walk already records child paths. Directory size and write time
+			// can change as the filesystem settles, even with the same children.
+			if info.IsDir() {
+				fmt.Fprintf(hash, "%s\x00%s\n", path, strconv.FormatUint(uint64(info.Mode()), 8))
 				return nil
 			}
 			fmt.Fprintf(hash, "%s\x00%d\x00%d\x00%s\n", path, info.Size(), info.ModTime().UnixNano(), strconv.FormatUint(uint64(info.Mode()), 8))

@@ -7,7 +7,7 @@ does not add or verify CLI or runtime-plugin hook producers.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any, get_args
 from uuid import uuid4
 
@@ -134,9 +134,22 @@ def test_cursor_prompt_counts_as_a_prompt(
 
 
 def test_stop_writes_turn_end_once_within_two_seconds(
-    client: Any, db_session: Session, token: str, emitted: list
+    client: Any,
+    db_session: Session,
+    token: str,
+    emitted: list,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Two Stop hooks one clock second apart record and emit one turn end."""
     started = _start(client, token)
+    now = datetime.now(UTC)
+
+    class HookClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(session_hook_events, "datetime", HookClock)
     for _ in range(2):
         response = client.post(
             EVENT_URL,
@@ -144,6 +157,7 @@ def test_stop_writes_turn_end_once_within_two_seconds(
             headers=_auth(token),
         )
         assert response.status_code == 204, response.text
+        now += timedelta(seconds=1)
     rows = _rows(db_session, started["runtime_session_id"], "turn_end")
     assert len(rows) == 1
     assert rows[0].summary is None
