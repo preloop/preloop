@@ -3,13 +3,14 @@
 # early: optional capacity for Lint and CLI Fast after path detection.
 # late: allocate backend shards first, then frontend and the reusable leaves.
 # Backend shards require Postgres and demonstrated shard capacity.
-# AWS browser jobs also require a Chromium readiness label.
+# Frontend and AWS browser fixture jobs require Chromium readiness.
 # A snapshot cannot reserve slots or prevent another run from taking them.
 set -uo pipefail
 
 HOSTED='"ubuntu-24.04"'
 LOCAL='["self-hosted","Linux","X64","preloop-ci-local"]'
 LOCAL_POSTGRES='["self-hosted","Linux","X64","preloop-ci-local","preloop-ci-postgres"]'
+LOCAL_BROWSER='["self-hosted","Linux","X64","preloop-ci-local","preloop-ci-browser"]'
 AWS='["self-hosted","Linux","X64","preloop-ci-aws"]'
 AWS_POSTGRES='["self-hosted","Linux","X64","preloop-ci-aws","preloop-ci-postgres"]'
 AWS_BROWSER='["self-hosted","Linux","X64","preloop-ci-aws","preloop-ci-browser"]'
@@ -40,6 +41,7 @@ count_idle() {
 
 local_idle=0
 local_postgres=0
+local_browser=0
 aws_idle=0
 aws_postgres=0
 aws_browser=0
@@ -56,6 +58,7 @@ elif runners=$(GH_TOKEN="$RUNNER_READ_TOKEN" timeout 15s gh api \
     [[ "$local_limit" =~ ^[1-9][0-9]?$ ]] || local_limit=3
     local_idle=$(count_idle "$LOCAL" "$local_limit") || local_idle=0
     local_postgres=$(count_idle "$LOCAL_POSTGRES") || local_postgres=0
+    local_browser=$(count_idle "$LOCAL_BROWSER") || local_browser=0
   fi
   if [[ "${AWS_RUNNERS:-}" == true ]]; then
     aws_idle=$(count_idle "$AWS") || aws_idle=0
@@ -97,6 +100,7 @@ case "${1:-}" in
       local)
         local_idle=$((local_idle - light_claimed))
         local_postgres=$((local_postgres - light_claimed))
+        local_browser=$((local_browser - light_claimed))
         ;;
       aws)
         aws_idle=$((aws_idle - light_claimed))
@@ -118,6 +122,7 @@ case "${1:-}" in
         runner="$LOCAL_POSTGRES"
         local_idle=$((local_idle - 1))
         local_postgres=$((local_postgres - 1))
+        local_browser=$((local_browser - 1))
         local_shards=$((local_shards + 1))
       elif (( aws_postgres > 0 && aws_idle > 0 )); then
         runner="$AWS_POSTGRES"
@@ -138,9 +143,10 @@ case "${1:-}" in
 
     # Allocate conservatively when AWS capability labels overlap.
     take() {
-      local target=$1 slots=$2 aws_runner=$3 aws_slots=$4 runner="$HOSTED"
-      if (( local_idle >= slots )); then
-        runner="$LOCAL"
+      local target=$1 slots=$2 local_runner=$3 local_slots=$4
+      local aws_runner=$5 aws_slots=$6 runner="$HOSTED"
+      if (( local_idle >= slots && local_slots >= slots )); then
+        runner="$local_runner"
         local_idle=$((local_idle - slots))
       elif (( aws_slots >= slots && aws_idle >= slots )); then
         runner="$aws_runner"
@@ -151,9 +157,9 @@ case "${1:-}" in
       note "$target: $runner"
     }
 
-    [[ "${FRONTEND_REQUIRED:-false}" == true ]] && take frontend 1 "$AWS_BROWSER" "$aws_browser"
-    [[ "${LEAF_BROWSER_FIXTURE:-false}" == true ]] && take browser_fixture 1 "$AWS_BROWSER" "$aws_browser"
-    [[ "${LEAF_FUZZ:-false}" == true ]] && take fuzz "$FUZZ_SLOTS" "$AWS" "$aws_idle"
+    [[ "${FRONTEND_REQUIRED:-false}" == true ]] && take frontend 1 "$LOCAL_BROWSER" "$local_browser" "$AWS_BROWSER" "$aws_browser"
+    [[ "${LEAF_BROWSER_FIXTURE:-false}" == true ]] && take browser_fixture 1 "$LOCAL" "$local_idle" "$AWS_BROWSER" "$aws_browser"
+    [[ "${LEAF_FUZZ:-false}" == true ]] && take fuzz "$FUZZ_SLOTS" "$LOCAL" "$local_idle" "$AWS" "$aws_idle"
     ;;
   *) echo "usage: pick-runners.sh early|late" >&2 ;;
 esac

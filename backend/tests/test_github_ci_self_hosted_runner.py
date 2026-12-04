@@ -15,6 +15,7 @@ from tests.ci_workflow import load_ci_jobs, step_script
 PICKER = Path(__file__).resolve().parents[2] / ".github/scripts/pick-runners.sh"
 LOCAL = ["self-hosted", "Linux", "X64", "preloop-ci-local"]
 LOCAL_POSTGRES = [*LOCAL, "preloop-ci-postgres"]
+LOCAL_BROWSER = [*LOCAL, "preloop-ci-browser"]
 AWS = ["self-hosted", "Linux", "X64", "preloop-ci-aws"]
 AWS_POSTGRES = [*AWS, "preloop-ci-postgres"]
 AWS_BROWSER = [*AWS, "preloop-ci-browser"]
@@ -436,7 +437,9 @@ def test_frontend_and_leaves_use_compatible_unclaimed_slots(
     outputs = _pick(
         tmp_path,
         "late",
-        [_runner(LOCAL_POSTGRES)] * 3 + [_runner(AWS_BROWSER)] + [_runner(AWS)] * 2,
+        [_runner([*LOCAL_POSTGRES, "preloop-ci-browser"])] * 3
+        + [_runner(AWS_BROWSER)]
+        + [_runner(AWS)] * 2,
         BACKEND_SHARDS="1",
         LIGHT_RUNNERS="local",
         LIGHT_CLAIMED="1",
@@ -446,11 +449,25 @@ def test_frontend_and_leaves_use_compatible_unclaimed_slots(
         AWS_RUNNERS=aws_enabled,
     )
     assert json.loads(outputs["backend_runner"]) == {"1": LOCAL_POSTGRES}
-    assert json.loads(outputs["frontend_runner"]) == LOCAL
+    assert json.loads(outputs["frontend_runner"]) == LOCAL_BROWSER
     assert json.loads(outputs["browser_fixture_runner"]) == (
         AWS_BROWSER if aws_enabled else HOSTED
     )
     assert json.loads(outputs["fuzz_runner"]) == (AWS if aws_enabled else HOSTED)
+
+
+def test_generic_local_slot_cannot_take_frontend(tmp_path: Path) -> None:
+    """Keep normal frontend tests hosted until the local browser canary passes."""
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL)],
+        BACKEND_REQUIRED="false",
+        FRONTEND_REQUIRED="true",
+        LEAF_BROWSER_FIXTURE="true",
+    )
+    assert json.loads(outputs["frontend_runner"]) == HOSTED
+    assert json.loads(outputs["browser_fixture_runner"]) == LOCAL
 
 
 @pytest.mark.parametrize("shards", ["0", "not-a-number", "7"])
