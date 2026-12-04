@@ -19,7 +19,7 @@ from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -1037,6 +1037,65 @@ def entries(
         }
         for row in db.scalars(query)
     ]
+
+
+def history(
+    db: Session,
+    *,
+    account_id: Any,
+    before_id: Any = None,
+    limit: int = 50,
+) -> list[models.HostedCreditLedger]:
+    """Read one account's credit movements newest first, a page at a time.
+
+    Hold and release markers are internal bookkeeping for in-flight calls and
+    are left out, so a page holds only movements a customer or operator reads
+    as history. ``entries`` stays the raw, id-ordered export.
+
+    Args:
+        db: Session.
+        account_id: Account whose ledger is read.
+        before_id: Keyset cursor. Pass the id of the last entry of the
+            previous page to get the next (older) page; ``None`` starts at
+            the newest.
+        limit: Page size, 1 to 100.
+
+    Returns:
+        Ledger rows ordered by creation time, then id, descending.
+
+    Raises:
+        ValueError: When ``limit`` is out of range, or ``before_id`` does not
+            name an entry of this account.
+    """
+    if not 1 <= limit <= 100:
+        raise ValueError("Credit listing size must be between 1 and 100")
+    entry = models.HostedCreditLedger
+    note = func.coalesce(entry.note, "")
+    query = select(entry).where(
+        entry.account_id == account_id,
+        ~(
+            (entry.kind == "adjustment")
+            & (note.startswith(HOLD_NOTE) | note.startswith(RELEASE_NOTE))
+        ),
+    )
+    if before_id is not None:
+        try:
+            before_id = UUID(str(before_id))
+        except ValueError as exc:
+            raise ValueError("Credit history cursor was not found.") from exc
+        cursor = db.scalar(
+            select(entry).where(entry.id == before_id, entry.account_id == account_id)
+        )
+        if cursor is None:
+            raise ValueError("Credit history cursor was not found.")
+        query = query.where(
+            tuple_(entry.created_at, entry.id) < tuple_(cursor.created_at, cursor.id)
+        )
+    return list(
+        db.scalars(
+            query.order_by(entry.created_at.desc(), entry.id.desc()).limit(limit)
+        )
+    )
 
 
 def _stored(account: models.HostedCreditAccount | None) -> dict[str, Decimal]:

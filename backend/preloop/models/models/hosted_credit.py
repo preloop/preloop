@@ -112,6 +112,13 @@ class HostedCreditLedger(Base):
         ),
         CheckConstraint("amount > 0", name="ck_hosted_credit_ledger_amount"),
         CheckConstraint(_KIND_SQL, name="ck_hosted_credit_ledger_kind"),
+        # The account history view: newest first, keyset paged.
+        Index(
+            "ix_hosted_credit_ledger_history",
+            "account_id",
+            "created_at",
+            "id",
+        ),
     )
 
     account_id: Mapped[uuid.UUID] = mapped_column(

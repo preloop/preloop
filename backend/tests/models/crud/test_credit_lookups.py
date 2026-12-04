@@ -312,3 +312,34 @@ def test_revoke_an_adjustment_lot(db_session, create_account):
         "2.50"
     )
     assert credit.recompute(db_session, account_id=account.id)["status"] == "ok"
+
+
+def test_history_is_newest_first_without_hold_markers(db_session, create_account):
+    account, other = create_account(), create_account()
+    _promo(db_session, account.id, key="promo-a", amount="5")
+    _promo(db_session, other.id, key="promo-b", amount="5")
+    _hold(db_session, account.id, "1", key="hold-h")
+    credit.release(
+        db_session, account_id=account.id, operation_key="hold-h", actor="system"
+    )
+    credit.grant(
+        db_session,
+        account_id=account.id,
+        amount="2",
+        operation_key="adjust-h",
+        kind="adjustment",
+        actor="operator:test",
+        note=None,
+    )
+    rows = credit.history(db_session, account_id=account.id)
+    assert [row.kind for row in rows] == ["adjustment", "promotional_grant"]
+    assert all(row.account_id == account.id for row in rows)
+    first = credit.history(db_session, account_id=account.id, limit=1)
+    rest = credit.history(db_session, account_id=account.id, before_id=str(first[0].id))
+    assert [row.id for row in first + rest] == [row.id for row in rows]
+    foreign = credit.history(db_session, account_id=other.id)[0].id
+    for cursor in (foreign, "nope"):
+        with pytest.raises(ValueError, match="cursor"):
+            credit.history(db_session, account_id=account.id, before_id=cursor)
+    with pytest.raises(ValueError):
+        credit.history(db_session, account_id=account.id, limit=101)
