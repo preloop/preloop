@@ -1050,7 +1050,9 @@ def history(
 
     Hold and release markers are internal bookkeeping for in-flight calls and
     are left out, so a page holds only movements a customer or operator reads
-    as history. ``entries`` stays the raw, id-ordered export.
+    as history. ``entries`` stays the raw, id-ordered export. Entries written
+    in one transaction share its timestamp; among those the order is by id,
+    stable but not the order they were written in.
 
     Args:
         db: Session.

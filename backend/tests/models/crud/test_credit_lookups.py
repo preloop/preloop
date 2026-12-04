@@ -4,7 +4,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import update
 
+from preloop.models import models
 from preloop.models.crud import credit_purchase as purchase
 from preloop.models.crud import hosted_credit as credit
 from preloop.models.crud.hosted_spend import (
@@ -331,6 +333,19 @@ def test_history_is_newest_first_without_hold_markers(db_session, create_account
         actor="operator:test",
         note=None,
     )
+    # Rows of one transaction share now(); date them apart to test the order.
+    for kind, stamp in (
+        ("promotional_grant", datetime(2028, 1, 1)),
+        ("adjustment", datetime(2028, 1, 2)),
+    ):
+        db_session.execute(
+            update(models.HostedCreditLedger)
+            .where(
+                models.HostedCreditLedger.account_id == account.id,
+                models.HostedCreditLedger.kind == kind,
+            )
+            .values(created_at=stamp)
+        )
     rows = credit.history(db_session, account_id=account.id)
     assert [row.kind for row in rows] == ["adjustment", "promotional_grant"]
     assert all(row.account_id == account.id for row in rows)
