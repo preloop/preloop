@@ -8,7 +8,8 @@ WORKDIR /app
 
 # Copy package files and install dependencies
 COPY package*.json ./
-RUN npm ci --cache .npm --prefer-offline --ignore-scripts
+RUN npm ci --cache /tmp/npm-cache --prefer-offline --ignore-scripts \
+    && rm -rf /tmp/npm-cache
 
 COPY . .
 # Browser error reporting is opt-in: pass --build-arg VITE_SENTRY_DSN=<dsn>
