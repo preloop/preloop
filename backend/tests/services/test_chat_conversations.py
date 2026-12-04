@@ -1002,13 +1002,22 @@ async def test_active_conversation_preserves_natural_command_prefixes(
         conversations.runtime_turn(
             f.db, row, turn=turn, answer="Ready", finished=True, error=False
         )
-        receive(
+        receipt = receive(
             f,
             text=text if provider == "discord" else "/" + text,
             **({} if provider == "discord" else {"plain_text": text}),
         )
+        # A due observer can also deliver the previous answer in this drain.
+        watch(f)
         await drain(f, real_app)
-        assert "Message sent to Repository questions" in delivery.call_args.args[2]
+        replies = [
+            call.args[2]
+            for call in delivery.call_args_list
+            if call.kwargs["delivery_id"] == str(receipt.id)
+        ]
+        assert receipt.status == "delivered"
+        assert len(replies) == 1
+        assert "Message sent to Repository questions" in replies[0]
         assert conversations.messages(f.db, row.id)[-1].text == text
 
 
