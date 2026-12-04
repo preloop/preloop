@@ -41,12 +41,17 @@ describe('resource metadata mounts', () => {
       view = resourceAccessView(kind);
       document.body.append(view);
       await view.updateComplete;
-      await waitUntil(() =>
-        view.shadowRoot!.querySelector('resource-access-panel')
+      // The capability gate loads the panel and its dependencies lazily.
+      // Start waiting for the DOM mount after the browser registers it.
+      await customElements.whenDefined('resource-access-panel');
+      await waitUntil(
+        () => view.shadowRoot!.querySelector('resource-access-panel'),
+        'registered resource access panel did not mount'
       );
       const panel = view.shadowRoot!.querySelector(
         'resource-access-panel'
       ) as ResourceAccessPanel;
+      await panel.updateComplete;
       await waitUntil(() =>
         panel.shadowRoot!.querySelector('[data-testid="tags-control"]')
       );
