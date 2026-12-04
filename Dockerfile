@@ -1,14 +1,30 @@
-FROM python:3.11-slim@sha256:db3ff2e1800a8581e2c48a27c3995339d47bdf046da21c7627accd3d51053a93
+FROM python:3.11-slim@sha256:db3ff2e1800a8581e2c48a27c3995339d47bdf046da21c7627accd3d51053a93 AS python-base
 
+FROM ghcr.io/astral-sh/uv:0.11.26@sha256:3d868e555f8f1dbc324afa005066cd11e1053fc4743b9808ca8025283e65efa5 AS uv
+
+FROM python-base AS dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=uv /uv /usr/local/bin/uv
+COPY requirements/docker-build.txt requirements/runtime.txt /tmp/requirements/
+# VERSION and the local project are needed only for the editable install.
+RUN uv pip install --system --prefix /install --no-cache --require-hashes \
+      -r /tmp/requirements/docker-build.txt \
+    && uv pip install --system --prefix /install --no-cache --require-hashes \
+      -r /tmp/requirements/runtime.txt
+
+FROM python-base AS runtime
 WORKDIR /app
 
-# Install system dependencies including PostgreSQL client libraries
+# Keep the client libraries and operational tools used at runtime.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
-    libpq-dev \
+    libpq5 \
     libxml2 \
     libxmlsec1-openssl \
-    build-essential \
     curl \
     vim \
     procps \
@@ -16,19 +32,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy manifests and hash-pinned locks first to leverage Docker cache.
-# Runtime lock: uv pip compile --universal --generate-hashes --python-version 3.11 \
-#   pyproject.toml -o requirements/runtime.txt
-COPY pyproject.toml .
-COPY VERSION .
-COPY requirements/docker-build.txt requirements/docker-build.txt
-COPY requirements/runtime.txt requirements/runtime.txt
-
-# Build tooling, then third-party runtime deps. Both are hash-pinned.
-# The local package is installed after COPY backend so this layer stays cached
-# across application-only changes.
-RUN pip install --no-cache-dir --require-hashes -r requirements/docker-build.txt
-RUN pip install --no-cache-dir --require-hashes -r requirements/runtime.txt
+COPY --from=dependencies /install/ /usr/local/
+COPY requirements/docker-build.txt requirements/runtime.txt requirements/
+COPY pyproject.toml VERSION ./
 
 # Copy application code (this changes most frequently, so put it last)
 COPY backend/ backend/
@@ -36,7 +42,7 @@ COPY scripts/ scripts/
 
 # Install only the local package. Deps came from the hashed runtime lock above.
 # `--no-deps` is what OpenSSF Scorecard accepts for an editable install.
-RUN pip install --no-cache-dir --no-deps -e .
+RUN pip install --no-cache-dir --no-build-isolation --no-deps -e .
 
 # The server never invokes pip. Drop the installer tooling from the merged
 # filesystem so a process in the container cannot import pip, setuptools or
