@@ -733,8 +733,15 @@ func TestUpdateListsAnInstallationRecordedUnderItsHookFileOnce(t *testing.T) {
 	home := setupDiscoveryHome(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	agentSpecs = []agentSpec{devinSpec}
-	mcpPath := filepath.Join(home, ".config", "devin", "mcp_config.json")
-	hookPath := filepath.Join(home, ".config", "devin", "config.json")
+	t.Setenv("APPDATA", filepath.Join(home, "AppData"))
+	mcpPath, err := devinConfigPath("mcp_config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookPath, err := devinConfigPath("config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{mcpPath, hookPath} {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
