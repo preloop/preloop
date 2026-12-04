@@ -17,18 +17,22 @@ FUZZ_SLOTS=2
 out() { echo "$1" >> "$GITHUB_OUTPUT"; }
 note() { echo "$1"; echo "- $1" >> "$GITHUB_STEP_SUMMARY"; }
 
-# Count only runners GitHub can match for the requested job.
+# Count matching idle registrations under the supplied parallelism limit.
 count_idle() {
-  printf '%s' "$runners" | jq -es --argjson required "$1" '
+  printf '%s' "$runners" | jq -es --argjson required "$1" --argjson limit "${2:-0}" '
     if length == 0 or any(.[]; (.runners | type) != "array") then
       error("missing runners")
     else
       [ .[].runners[]
-        | select(.status == "online" and .busy == false)
+        | select(.status == "online")
         | [.labels[].name] as $labels
         | select(($required - $labels | length) == 0
             and ($labels | index("gce-tests-only")) == null)
-      ] | length
+      ] as $online
+      | ([$online[] | select(.busy == false)] | length) as $idle
+      | if $limit == 0 then $idle
+        else [$idle, ([$limit - (($online | length) - $idle), 0] | max)] | min
+        end
     end' 2>/dev/null
 }
 
@@ -45,7 +49,9 @@ elif [[ -z "${RUNNER_READ_TOKEN:-}" ]]; then
 elif runners=$(GH_TOKEN="$RUNNER_READ_TOKEN" timeout 15s gh api \
     "repos/${REPO}/actions/runners" --paginate 2>/dev/null); then
   if [[ "${LOCAL_RUNNERS:-}" != false ]]; then
-    local_idle=$(count_idle "$LOCAL") || local_idle=0
+    local_limit="${LOCAL_PARALLELISM:-3}"
+    [[ "$local_limit" =~ ^[1-9][0-9]?$ ]] || local_limit=3
+    local_idle=$(count_idle "$LOCAL" "$local_limit") || local_idle=0
   fi
   if [[ "${AWS_RUNNERS:-}" == true ]]; then
     aws_idle=$(count_idle "$AWS") || aws_idle=0

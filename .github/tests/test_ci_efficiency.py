@@ -139,6 +139,7 @@ def test_parallel_pr_work_keeps_fast_cancellation() -> None:
         assert "fast" not in jobs[suite]["needs"]
         assert suite in jobs["ci"]["needs"]
     assert "fast" in jobs["ci"]["needs"]
+    assert "needs.pick-runner.result == 'success'" in jobs["test-frontend"]["if"]
     cancel = jobs["cancel-fast-failure"]
     assert set(cancel["needs"]) == set(jobs["fast"]["needs"])
     assert "failure()" in cancel["if"]
@@ -164,3 +165,24 @@ def test_codeql_keeps_candidate_changes_and_full_label_triggers() -> None:
         assert condition in guard
         assert condition in codeql["concurrency"]["group"]
     assert "github.run_id" in codeql["concurrency"]["group"]
+
+
+def test_frontend_browser_cache_keys_include_linux_distribution() -> None:
+    """Local and AWS can both be self-hosted with different browser builds."""
+    frontend = workflow("ci.yml")["jobs"]["test-frontend"]
+    platform = next(s for s in frontend["steps"] if s.get("id") == "playwright")
+    cache = next(
+        s for s in frontend["steps"] if s.get("name") == "Cache Playwright browsers"
+    )
+    assert "/etc/os-release" in platform["run"]
+    assert '"$ID" "$VERSION_ID"' in platform["run"]
+    assert "steps.playwright.outputs.platform" in cache["with"]["key"]
+
+
+def test_secret_scanner_download_stays_bounded_and_digest_checked() -> None:
+    """Keep the original install budget and fail before using a bad archive."""
+    scanner = workflow("secret-scan.yml")["jobs"]["gitleaks"]
+    install = next(s for s in scanner["steps"] if s.get("name") == "Install gitleaks")
+    script = install["run"]
+    assert "--retry 2" in script and "--retry-max-time 60" in script
+    assert script.index("sha256sum --check") < script.index("tar -xzf")

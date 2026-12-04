@@ -124,6 +124,7 @@ def test_private_picker_keeps_the_pr_trust_checks() -> None:
         assert "dependabot[bot]" in env["TRUSTED_SOURCE"]
         assert env["AWS_RUNNERS"] == "${{ vars.CI_AWS_RUNNERS }}"
         assert env["LIGHT_RUNNERS"] == "${{ vars.CI_LIGHT_RUNNERS }}"
+        assert env["LOCAL_PARALLELISM"] == "${{ vars.CI_LOCAL_PARALLELISM }}"
 
 
 def test_ci_aggregator_fails_when_pick_runner_fails() -> None:
@@ -314,7 +315,14 @@ def test_shards_take_only_idle_capable_slots_in_order(
         _runner([*LOCAL, "gce-tests-only"]),
         _runner([*LOCAL[:-3], LOCAL[-1]]),
     ]
-    outputs = _pick(tmp_path, "late", runners, BACKEND_SHARDS="4", AWS_RUNNERS="true")
+    outputs = _pick(
+        tmp_path,
+        "late",
+        runners,
+        BACKEND_SHARDS="4",
+        AWS_RUNNERS="true",
+        LOCAL_PARALLELISM="8",
+    )
     assert json.loads(outputs["backend_runner"]) == dict(
         zip(map(str, range(1, 5)), expected, strict=True)
     )
@@ -324,6 +332,25 @@ def test_shards_take_only_idle_capable_slots_in_order(
     assert (
         outputs["self_hosted"]
         == str(any(route != HOSTED for route in expected)).lower()
+    )
+
+
+@pytest.mark.parametrize(
+    ("limit", "local"), [("", 2), ("invalid", 2), ("1", 0), ("6", 4)]
+)
+def test_busy_local_slots_count_towards_measured_parallelism(
+    tmp_path: Path, limit: str, local: int
+) -> None:
+    """Idle registrations can outnumber concurrent jobs the VM can sustain."""
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL)] * 5 + [_runner(LOCAL, busy=True)],
+        BACKEND_SHARDS="4",
+        LOCAL_PARALLELISM=limit,
+    )
+    assert list(json.loads(outputs["backend_runner"]).values()) == (
+        [LOCAL] * local + [HOSTED] * (4 - local)
     )
 
 

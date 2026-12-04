@@ -132,6 +132,7 @@ jobs:
         env:
           RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           LOCAL_RUNNERS: ${{ vars.CI_LOCAL_RUNNERS }}
+          LOCAL_PARALLELISM: ${{ vars.CI_LOCAL_PARALLELISM }}
           AWS_RUNNERS: ${{ vars.CI_AWS_RUNNERS }}
           LIGHT_RUNNERS: ${{ vars.CI_LIGHT_RUNNERS }}
           CLI_REQUIRED: ${{ steps.out.outputs.cli }}
@@ -150,6 +151,8 @@ jobs:
   # CI_RUNNER_READ_TOKEN needs repository administration:read.
   # CI_LOCAL_RUNNERS=false disables local routing. CI_AWS_RUNNERS=true enables
   # AWS after its canaries pass and the matching capability labels are applied.
+  # CI_LOCAL_PARALLELISM defaults to the previous three-slot fleet size.
+  # Increase it after measuring the expanded VM at concurrent shard load.
   #
   # Python: setup-python has no Debian 12 builds. Jobs use
   # .github/actions/setup-ci-python, which venvs a matching system
@@ -190,6 +193,7 @@ jobs:
           LIGHT_RUNNERS: ${{ vars.CI_LIGHT_RUNNERS }}
           LIGHT_CLAIMED: ${{ needs.changes.outputs.light_claimed }}
           LOCAL_RUNNERS: ${{ vars.CI_LOCAL_RUNNERS }}
+          LOCAL_PARALLELISM: ${{ vars.CI_LOCAL_PARALLELISM }}
           AWS_RUNNERS: ${{ vars.CI_AWS_RUNNERS }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           LEAF_FUZZ: ${{ needs.changes.outputs.fuzz }}
@@ -621,7 +625,7 @@ jobs:
   # 127.0.0.1:5432 first. A server that accepts test_user gets one new
   # database for this job. A refused connection starts
   # pgvector/pgvector:pg16 and the drop step removes that container.
-  # Runner setup: .github/self-hosted-runners.md.
+  # Local Postgres and runner-user setup: .github/self-hosted-runners.md#postgres.
   #
   # Self-hosted shards use the runner's Postgres or Docker fallback. Local
   # slots already exercise this path. AWS requires the Postgres readiness
@@ -853,7 +857,7 @@ jobs:
     name: Frontend Tests
     runs-on: ${{ fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.frontend_runner || '"ubuntu-24.04"') }}
     needs: [changes, pick-runner]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true' }}
+    if: ${{ !cancelled() && needs.pick-runner.result == 'success' && needs.changes.outputs.frontend == 'true' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -904,20 +908,23 @@ jobs:
             exit 1
           fi
 
-      - name: Read the Playwright version
+      - name: Identify the Playwright browser build
         id: playwright
-        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+        run: |
+          . /etc/os-release
+          version=$(node -p "require('@playwright/test/package.json').version")
+          {
+            printf 'platform=%s-%s\n' "$ID" "$VERSION_ID"
+            printf 'version=%s\n' "$version"
+          } >> "$GITHUB_OUTPUT"
 
-      # runner.environment is in the key because Playwright ships per-distro
-      # browser builds: the GitHub image gets an ubuntu-xx build, a Debian VM
-      # gets a debian-xx one, and both report runner.os == Linux. Sharing one
-      # key would have each restore the other's flavour and re-download.
-      # The pip caches below need no such split: those are manylinux wheels.
+      # Playwright ships browser builds per distro and release. Local and AWS
+      # both report self-hosted and can use different Linux distributions.
       - name: Cache Playwright browsers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.environment }}-${{ steps.playwright.outputs.version }}
+          key: playwright-${{ runner.arch }}-${{ steps.playwright.outputs.platform }}-${{ steps.playwright.outputs.version }}
 
       # GitHub-hosted only: the runner image preconfigures Google's
       # chrome-stable apt source, which this job never uses. Its index
