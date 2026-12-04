@@ -87,7 +87,7 @@ func splitListen(listen string) (string, int, error) {
 		return "", 0, err
 	}
 	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
+	if err != nil || port < 0 || port > 65535 {
 		return "", 0, fmt.Errorf("invalid port %q", portStr)
 	}
 	if host != "" && net.ParseIP(host) == nil && host != "localhost" {

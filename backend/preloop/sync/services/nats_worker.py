@@ -22,6 +22,7 @@ from nats.js.api import ConsumerConfig, StreamConfig
 from nats.js.errors import APIError
 
 import preloop.sync.tasks as tasks
+from preloop.models.db.session import async_db_pool_scope
 from preloop.sync.config import logger
 
 FLOW_ORCHESTRATION_TASKS = frozenset({"execute_flow", "resume_flow_execution"})
@@ -800,10 +801,11 @@ async def _run_boot_recovery(tasks_allowlist: Optional[List[str]]) -> None:
         )
 
 
+@async_db_pool_scope()
 async def main(
     tasks_allowlist: Optional[List[str]] = None,
     tasks_excludelist: Optional[List[str]] = None,
-):
+) -> None:
     # Get NATS_URL directly from environment variables
     nats_server_url = os.getenv("NATS_URL", "nats://localhost:4222")
 

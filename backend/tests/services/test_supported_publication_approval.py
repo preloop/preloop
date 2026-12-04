@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -226,19 +225,7 @@ async def _human_approve(request_id, user_id) -> None:
     assert updated.decided_by_ai is False
 
 
-@pytest.fixture(scope="class", autouse=True)
-def _isolate_process_async_engine_for_class() -> Iterator[None]:
-    """Keep this class's pool separate from earlier and later test loops."""
-    from preloop.models.db import session as db_session
-
-    db_session._async_engine = None
-    db_session._async_session_factory = None
-    yield
-    db_session._async_engine = None
-    db_session._async_session_factory = None
-
-
-@pytest.mark.asyncio(loop_scope="class")
+@pytest.mark.asyncio
 class TestSupportedPublicationApproval:
     async def test_mcp_request_approval_then_human_decision_then_pre_mint(
         self, db_engine

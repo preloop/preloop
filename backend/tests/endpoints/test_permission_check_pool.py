@@ -27,6 +27,7 @@ from preloop.services import approval_service, approval_summary
 
 
 @pytest.mark.asyncio
+@sessions.async_db_pool_scope()
 async def test_permission_check_has_a_reserve_when_both_general_pools_are_full(
     db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -40,11 +41,8 @@ async def test_permission_check_has_a_reserve_when_both_general_pools_are_full(
     monkeypatch.setattr(settings, "preloop_url", "https://example.com")
     for name in (
         "_engine",
-        "_async_engine",
         "_session_factory",
-        "_async_session_factory",
         "_permission_sync_factory",
-        "_permission_async_factory",
     ):
         monkeypatch.setattr(sessions, name, None)
 
@@ -211,11 +209,8 @@ async def test_permission_check_has_a_reserve_when_both_general_pools_are_full(
                 "DB pool reached capacity: engine=%s capacity=%d", "permission_async", 2
             )
     finally:
-        if sessions._permission_async_factory is not None:
-            await sessions._permission_async_factory.kw["bind"].dispose()
         if sessions._permission_sync_factory is not None:
             sessions._permission_sync_factory.kw["bind"].dispose()
-        await general_async.dispose()
         general_sync.dispose()
         with Session(db_engine) as db, db.begin():
             # The membership points at a person outside the account cascade.

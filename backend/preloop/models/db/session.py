@@ -3,10 +3,11 @@
 import asyncio
 import os
 import threading
-from urllib.parse import quote, quote_plus
-from typing import Any, AsyncGenerator, Generator, Optional
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Any, AsyncGenerator, Generator, Optional
+from urllib.parse import quote, quote_plus
 
 from loguru import logger
 from sqlalchemy import create_engine, text
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from preloop.models.migration_runtime import sqlstate_of
 
@@ -45,6 +47,64 @@ _permission_pool = ContextVar("permission_pool", default=False)
 _permission_sync_factory: sessionmaker | None = None
 _permission_async_factory: async_sessionmaker | None = None
 _permission_pool_lock = threading.Lock()
+_async_pool_lock = threading.RLock()
+
+
+@dataclass
+class _AsyncDBPools:
+    """The pools and active lifespan owners of one event loop."""
+
+    users: int = 0
+    engine: AsyncEngine | None = None
+    session_factory: async_sessionmaker | None = None
+    permission_factory: async_sessionmaker | None = None
+
+
+_async_pools: dict[asyncio.AbstractEventLoop, _AsyncDBPools] = {}
+
+
+def _running_async_pools() -> _AsyncDBPools | None:
+    """Return the pools owned by the caller's running event loop, if any."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    return _async_pools.get(loop)
+
+
+@asynccontextmanager
+async def async_db_pool_scope() -> AsyncGenerator[None, None]:
+    """Keep pooled asyncpg connections on a loop with an explicit lifetime.
+
+    Short-lived loops outside this scope use NullPool and close each connection
+    when its session ends. The ASGI lifespan runs in a sibling task of requests,
+    so ownership is keyed by loop rather than by a task's context variables.
+    """
+    loop = asyncio.get_running_loop()
+    with _async_pool_lock:
+        pools = _async_pools.setdefault(loop, _AsyncDBPools())
+        pools.users += 1
+    try:
+        yield
+    finally:
+        pending: list[asyncio.Future[None]] = []
+        with _async_pool_lock:
+            pools.users -= 1
+            dispose = pools.users == 0
+            if dispose:
+                del _async_pools[loop]
+                pending = [
+                    task for task in _pending_async_closes if task.get_loop() is loop
+                ]
+        if dispose:
+            # A cancelled caller can leave rollback/close running behind shield.
+            await asyncio.gather(*pending, return_exceptions=True)
+            try:
+                if pools.engine is not None:
+                    await pools.engine.dispose()
+            finally:
+                if pools.permission_factory is not None:
+                    await pools.permission_factory.kw["bind"].dispose()
 
 
 @contextmanager
@@ -109,21 +169,29 @@ def _get_permission_sync_factory() -> sessionmaker:
 
 
 def _get_permission_async_factory() -> async_sessionmaker:
-    """Build the reserved asynchronous engine lazily, once per process."""
+    """Build the reserved async engine lazily for this loop's lifetime."""
     global _permission_async_factory
-    with _permission_pool_lock:
-        if _permission_async_factory is None:
-            engine = create_async_engine(
-                _async_postgres_url(os.environ["DATABASE_URL"]),
-                **_permission_pool_kwargs("ASYNC"),
-                connect_args={"timeout": 3, "command_timeout": 5},
-            )
-            install_pool_hold_diagnostics(engine.sync_engine)
+    with _async_pool_lock:
+        pools = _running_async_pools()
+        factory = pools.permission_factory if pools else _permission_async_factory
+        if factory is not None:
+            return factory
+        pool_kwargs = (
+            _permission_pool_kwargs("ASYNC") if pools else {"poolclass": NullPool}
+        )
+        engine = create_async_engine(
+            _async_postgres_url(os.environ["DATABASE_URL"]),
+            **pool_kwargs,
+            connect_args={"timeout": 3, "command_timeout": 5},
+        )
+        install_pool_hold_diagnostics(engine.sync_engine)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        if pools:
             install_pool_saturation_metric(engine.sync_engine, "permission_async")
-            _permission_async_factory = async_sessionmaker(
-                engine, expire_on_commit=False
-            )
-        return _permission_async_factory
+            pools.permission_factory = factory
+        else:
+            _permission_async_factory = factory
+        return factory
 
 
 def get_permission_engines_if_initialized() -> dict[str, Engine]:
@@ -131,8 +199,15 @@ def get_permission_engines_if_initialized() -> dict[str, Engine]:
     engines = {}
     if _permission_sync_factory is not None:
         engines["permission_sync"] = _permission_sync_factory.kw["bind"]
-    if _permission_async_factory is not None:
-        engines["permission_async"] = _permission_async_factory.kw["bind"].sync_engine
+    with _async_pool_lock:
+        pools = _running_async_pools()
+        active = (pools,) if pools else tuple(_async_pools.values())
+        for owner in active:
+            if owner.permission_factory is not None:
+                engines["permission_async"] = owner.permission_factory.kw[
+                    "bind"
+                ].sync_engine
+                break
     return engines
 
 
@@ -323,7 +398,8 @@ async def _safe_close_async_db_session(session: AsyncSession) -> None:
     """
     cleanup = asyncio.ensure_future(_close_async_db_session(session))
     # Hold a reference until it finishes: the loop keeps only weak ones.
-    _pending_async_closes.add(cleanup)
+    with _async_pool_lock:
+        _pending_async_closes.add(cleanup)
     cleanup.add_done_callback(_async_close_done)
     # On cancellation the shielded task keeps running and returns the
     # connection; the caller still observes its own cancellation.
@@ -332,7 +408,8 @@ async def _safe_close_async_db_session(session: AsyncSession) -> None:
 
 def _async_close_done(cleanup: asyncio.Future[None]) -> None:
     """Release the strong reference and retrieve detached cleanup failures."""
-    _pending_async_closes.discard(cleanup)
+    with _async_pool_lock:
+        _pending_async_closes.discard(cleanup)
     if not cleanup.cancelled():
         error = cleanup.exception()
         if error is not None:
@@ -419,8 +496,14 @@ def get_engine_if_initialized() -> Optional[Engine]:
 
 
 def get_async_engine_if_initialized() -> Optional[AsyncEngine]:
-    """Return the async engine if one exists, without creating it."""
-    return _async_engine
+    """Return a managed async engine without creating a pool for observability."""
+    with _async_pool_lock:
+        pools = _running_async_pools()
+        if pools is not None:
+            return pools.engine
+        return next(
+            (p.engine for p in _async_pools.values() if p.engine is not None), None
+        )
 
 
 def get_session_factory(engine=None):
@@ -569,25 +652,34 @@ def _async_postgres_url(url: str) -> str:
 
 
 def get_async_engine(database_url: Optional[str] = None) -> AsyncEngine:
-    """Create or retrieve async SQLAlchemy engine for PostgreSQL with pgvector."""
+    """Return this loop's async engine, or the shared engine without pooling."""
     global _async_engine
-
-    # Return cached engine if it exists
-    if _async_engine is not None:
+    with _async_pool_lock:
+        pools = _running_async_pools()
+        if pools is not None:
+            if pools.engine is None:
+                pools.engine = _create_async_engine(database_url, pooled=True)
+            return pools.engine
+        if _async_engine is None:
+            _async_engine = _create_async_engine(database_url, pooled=False)
         return _async_engine
 
+
+def _create_async_engine(database_url: Optional[str], *, pooled: bool) -> AsyncEngine:
+    """Build the general asyncpg engine with the configured connection limits."""
     url = database_url or os.getenv("DATABASE_URL")
 
     if not url:
         raise Exception("DATABASE_URL not in env")
 
     url = _async_postgres_url(url)
+    pool_kwargs = _request_pool_kwargs("ASYNC") if pooled else {"poolclass": NullPool}
 
     try:
         # Configure connection pool with proper limits, recycling, and timeouts
         engine = create_async_engine(
             url,
-            **_request_pool_kwargs("ASYNC"),
+            **pool_kwargs,
             connect_args={
                 "timeout": 10,  # Connection timeout for asyncpg
                 "command_timeout": 30,  # Query timeout for asyncpg
@@ -596,10 +688,10 @@ def get_async_engine(database_url: Optional[str] = None) -> AsyncEngine:
         )
 
         install_pool_hold_diagnostics(engine.sync_engine)
-        install_pool_saturation_metric(engine.sync_engine, "async")
+        if pooled:
+            install_pool_saturation_metric(engine.sync_engine, "async")
         logger.debug(f"Connected to async database using {redact_url(url)}")
-        _async_engine = engine
-        return _async_engine
+        return engine
     except (ImportError, SQLAlchemyError) as e:
         safe_error = redact_secrets_in_text(e, url)
         logger.error(
@@ -615,24 +707,22 @@ def get_async_engine(database_url: Optional[str] = None) -> AsyncEngine:
 def get_async_session_factory(
     engine: Optional[AsyncEngine] = None,
 ) -> async_sessionmaker:
-    """Get or create async session factory for database."""
-    global _async_session_factory, _async_engine
-
-    if engine is None and in_permission_check_db_scope():
+    """Route new sessions to the engine for this loop and request class."""
+    global _async_session_factory
+    if engine is not None:
+        return async_sessionmaker(engine, expire_on_commit=False)
+    if in_permission_check_db_scope():
         return _get_permission_async_factory()
-
-    # Return cached session factory if it exists
-    if _async_session_factory is not None and engine is None:
-        return _async_session_factory
-
-    # Use provided engine or get the global engine
-    engine = engine or get_async_engine()
-
-    # Create and cache the session factory
-    _async_session_factory = async_sessionmaker(
-        engine, class_=AsyncSession, expire_on_commit=False
-    )
-    return _async_session_factory
+    with _async_pool_lock:
+        pools = _running_async_pools()
+        factory = pools.session_factory if pools else _async_session_factory
+        if factory is None:
+            factory = async_sessionmaker(get_async_engine(), expire_on_commit=False)
+            if pools:
+                pools.session_factory = factory
+            else:
+                _async_session_factory = factory
+        return factory
 
 
 @asynccontextmanager
