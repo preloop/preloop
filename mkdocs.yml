@@ -169,6 +169,7 @@ nav:
       - Subject-scoped governance: guide/concepts/subject-scoped-governance.md
       - Policy-as-code: guide/concepts/policy-as-code.md
       - Governing back-office AI use: guide/policies/back-office-ai.md
+      - Classifier detector (local model): guide/policies/local-classifier.md
       - Runtime sessions: guide/concepts/runtime-sessions.md
       - Subagent session identity: guide/subagent-session-identity.md
 

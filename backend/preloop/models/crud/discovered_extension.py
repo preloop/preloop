@@ -24,11 +24,28 @@ from .extension_approval import (
     approval_mode as mode_of,
     effective_state,
     effective_state_sql,
+    is_preloop_managed_hook,
     legacy_any_version_sql,
     encode_cursor,
+    preloop_managed_sql,
 )
 
 CONTENT_HASH_BUCKETS = 20
+
+
+def identity_preloop_managed() -> Any:
+    """Preloop-hook test over every present row of one extension identity.
+
+    A hook's identifier is its event, so a Preloop hook and a third-party hook
+    on the same event share an identity. Like the grouped inventory, the
+    identity counts as Preloop's only when every one of its rows is.
+    """
+    model = models.DiscoveredExtension
+    return func.bool_and(preloop_managed_sql()).over(
+        partition_by=(model.agent_kind, model.extension_kind, model.extension_id)
+    )
+
+
 #: Devices and people named per extension; the rest load on demand.
 SAMPLE_LIMIT = 20
 
@@ -323,13 +340,19 @@ class CRUDDiscoveredExtension:
                 model.agent_kind,
                 model.extension_kind,
                 model.extension_id,
-                func.coalesce(approval.approval_state, "unknown").label("state"),
+                case(
+                    (
+                        approval.approval_state.is_(None) & identity_preloop_managed(),
+                        literal("approved"),
+                    ),
+                    else_=func.coalesce(approval.approval_state, "unknown"),
+                ).label("state"),
             )
             .outerjoin(approval, approval_join())
             .where(model.account_id == account_id, model.present.is_(True))
-            .distinct()
             .subquery()
         )
+        identities = select(identities).distinct().subquery()
         counts = {"approved": 0, "unapproved": 0, "unknown": 0}
         for state, count in db.execute(
             select(identities.c.state, func.count()).group_by(identities.c.state)
@@ -365,7 +388,7 @@ class CRUDDiscoveredExtension:
         ``content_changed`` and ``content_unverified``.
         """
         model = models.DiscoveredExtension
-        state = effective_state_sql()
+        state = effective_state_sql(identity_preloop_managed())
         verdict = case(
             (state == "approved", literal("approved")),
             (state == "unapproved", literal("not_allowed")),
@@ -375,9 +398,9 @@ class CRUDDiscoveredExtension:
             select(model.agent_kind, model.extension_kind, model.extension_id, verdict)
             .outerjoin(models.ExtensionApproval, approval_join())
             .where(model.account_id == account_id, model.present.is_(True))
-            .distinct()
             .subquery()
         )
+        rows = select(rows).distinct().subquery()
         counts = {"needs_decision": 0, "not_allowed": 0, "approved": 0}
         for key, count in db.execute(
             select(rows.c.verdict, func.count()).group_by(rows.c.verdict)
@@ -519,6 +542,7 @@ class CRUDDiscoveredExtension:
                     func.array_agg(func.distinct(reporter)),
                     func.max(model.last_seen_at),
                     func.max(approval.content_scope),
+                    func.bool_and(preloop_managed_sql()),
                 )
                 .outerjoin(approval, approval_join())
                 .outerjoin(observation, observation.id == model.last_observation_id)
@@ -580,8 +604,11 @@ class CRUDDiscoveredExtension:
                         approval_state=r[6],
                         # Worst state over exactly the rows counted above, so
                         # filters and bucket truncation cannot change the badge.
+                        preloop_managed=bool(r[18]),
                         effective_state=(
-                            r[6]
+                            "approved"
+                            if r[6] == "unknown" and r[18]
+                            else r[6]
                             if r[6] != "approved"
                             else "content_changed"
                             if r[8]
@@ -632,6 +659,7 @@ class CRUDDiscoveredExtension:
                         row.extension_kind, row.details
                     ),
                     fingerprint=row.workstation_fingerprint,
+                    preloop_managed=is_preloop_managed_hook(row),
                     approval_state=decision.approval_state if decision else "unknown",
                     approval_mode=mode_of(
                         decision.approval_state,

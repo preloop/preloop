@@ -1,16 +1,21 @@
 package cmd
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"time"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"github.com/preloop/preloop/cli/internal/api"
 	"github.com/preloop/preloop/cli/internal/config"
+	"github.com/preloop/preloop/cli/internal/version"
 )
 
 var (
@@ -167,6 +172,7 @@ func runAccountsSwitch(cmd *cobra.Command, args []string) error {
 	if pair.AccessToken == "" || pair.RefreshToken == "" {
 		return fmt.Errorf("the server did not return a token pair for %q", slug)
 	}
+	pair = bindPairToSession(client.BaseURL(), pair)
 	if err := config.SaveAccount(slug, config.AccountEntry{
 		AccessToken:  pair.AccessToken,
 		RefreshToken: pair.RefreshToken,
@@ -212,4 +218,67 @@ func applySelection() {
 	if verbose && (FlagProfile != "" || FlagAccount != "") {
 		fmt.Fprintf(os.Stderr, "Using profile %q account %q\n", FlagProfile, FlagAccount)
 	}
+}
+
+// bindPairToSession trades a token pair that has no per-login session (no
+// "sid" claim, as POST /auth/switch-account returns on servers that predate
+// sessions for switches) for a session-bound pair, by refreshing it once.
+// The server moves a sessionless refresh token onto a session of its own,
+// so `preloop auth logout` can then revoke this login on its own. The
+// sessionless pair is never stored. When the exchange fails the pair is
+// kept as it is: it still works, and logout says how to revoke it.
+func bindPairToSession(apiURL string, pair switchAccountResponse) switchAccountResponse {
+	if jwtHasClaim(pair.RefreshToken, "sid") {
+		return pair
+	}
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", pair.RefreshToken)
+	if host := version.DeviceName(); host != "" {
+		form.Set("device_name", host)
+	}
+	req, err := http.NewRequest(
+		http.MethodPost,
+		strings.TrimRight(apiURL, "/")+tokenPath,
+		strings.NewReader(form.Encode()),
+	)
+	if err != nil {
+		return pair
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	version.SetClientIdentityHeaders(req.Header)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return pair
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		return pair
+	}
+	var bound switchAccountResponse
+	if err := json.NewDecoder(resp.Body).Decode(&bound); err != nil ||
+		bound.AccessToken == "" || bound.RefreshToken == "" {
+		return pair
+	}
+	return bound
+}
+
+// jwtHasClaim reports whether the (unverified) payload of a JWT carries a
+// non-empty claim. The CLI never trusts these claims; it only uses them to
+// decide whether a pair still needs a session.
+func jwtHasClaim(token, claim string) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return false
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return false
+	}
+	value, ok := claims[claim].(string)
+	return ok && value != ""
 }

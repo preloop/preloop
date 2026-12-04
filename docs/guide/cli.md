@@ -125,6 +125,8 @@ preloop agents resume [agent]            # end that pause
 preloop agents list                      # managed agents in the account
 preloop agents validate <agent>          # config validation
 preloop agents validate <agent> --live   # + a direct gateway route/accounting probe
+preloop agents prune-keys                # list unused MCP keys left by earlier refreshes
+preloop agents prune-keys --apply        # revoke the listed keys
 preloop agents reconnect "Claude Code"  # sign in and repair subscription credentials only
 preloop agents reconnect "Codex CLI"    # same recovery for a ChatGPT subscription
 preloop agents reconnect "Claude Code" --from-local # use a fresh login completed separately

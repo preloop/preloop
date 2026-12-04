@@ -291,6 +291,26 @@ describe('extension enforcement', () => {
     ).to.equal(true);
   });
 
+  // protects=filming defect 1; fails_when=runtime denial on with delivery
+  // off reads "Off ... recorded but not blocked" while Compliance says
+  // Runtime denial On; no_claim=what devices enforce.
+  it('says On when only runtime denial blocks', async () => {
+    const el = await mount({
+      policyLoader: async () => ({
+        ...policy(),
+        options: { ...policy().options, deny_unapproved_at_runtime: true },
+      }),
+    });
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('[data-state="on"]'));
+    const state = root
+      .querySelector('[data-state]')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(state).to.contain('Runtime denial on');
+    expect(state).to.contain('Managed settings are not delivered to devices.');
+    expect(state).not.to.contain('recorded');
+  });
+
   it('saves the delivery switches without previewing', async () => {
     const saved: EnforcementPolicy[] = [];
     const el = await mount({

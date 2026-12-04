@@ -146,6 +146,9 @@ type permissionCheckResponse struct {
 	// Parked marks an unattended flow run paused on approval RequestID. It is
 	// always a deny: the command must not run until the run resumes.
 	Parked bool `json:"parked,omitempty"`
+	// ReviewURL is the console page of the extension behind an extension
+	// denial, which creates no approval request.
+	ReviewURL string `json:"review_url,omitempty"`
 }
 
 // approvalOutcome is the Preloop decision, separate from the native tool result.
@@ -180,6 +183,9 @@ type hookDecision struct {
 	// decided a Preloop approval the call waited on.
 	SystemMessage string
 	Parked        bool
+	// ReviewURL points a denial at the extension's console page instead of
+	// Approvals; set only for extension denials.
+	ReviewURL string
 }
 
 // permissionHookCredential is the small per-agent file written at onboarding
@@ -478,7 +484,9 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 	}
 	req.ApprovalRequestID = newApprovalRequestID()
 	deadline := permissionHookDeadline(cred)
+	stopNotice := startApprovalWaitNotice(baseURL, req, deadline)
 	resp, err := callPermissionCheck(baseURL, cred.Token, req, deadline)
+	stopNotice()
 	if err != nil && isPermissionCheckDeadline(err) && req.ApprovalRequestID != "" {
 		return hookDeadlineDecision(baseURL, cred.Token, req.ApprovalRequestID, deadline)
 	}
@@ -524,7 +532,47 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 		SystemMessage:   approvalDecidedMessage(behavior, resp),
 		ApprovalOutcome: resp.ApprovalOutcome,
 		Parked:          resp.Parked,
+		ReviewURL:       strings.TrimSpace(resp.ReviewURL),
 	}
+}
+
+// approvalWaitNoticeDelay is how long a permission check may take before the
+// hook tells the developer it is waiting on a person; tests shorten it.
+var approvalWaitNoticeDelay = 3 * time.Second
+
+// startApprovalWaitNotice prints, once the check has been held for
+// approvalWaitNoticeDelay, what is waiting, where to approve it and when it
+// times out. Without it a held call (in `claude -p` especially) just hangs.
+// The returned stop function cancels a notice not yet printed.
+func startApprovalWaitNotice(baseURL string, req permissionCheckRequest, deadline time.Duration) func() {
+	if req.ApprovalRequestID == "" {
+		return func() {}
+	}
+	timer := time.AfterFunc(approvalWaitNoticeDelay, func() {
+		_, _ = fmt.Fprintln(permissionHookStderr, approvalWaitNotice(baseURL, req, deadline))
+	})
+	return func() { timer.Stop() }
+}
+
+// approvalWaitNotice is the waiting line: the tool, the approval link and the
+// time left before the call is denied.
+func approvalWaitNotice(baseURL string, req permissionCheckRequest, deadline time.Duration) string {
+	seconds := int((deadline - permissionCheckHTTPHeadroom - approvalWaitNoticeDelay) / time.Second)
+	if seconds < 1 {
+		seconds = 1
+	}
+	return fmt.Sprintf(
+		"Preloop: %s is waiting for approval. Approve or deny it at %s/console/approval/%s; it is denied if nobody answers within %s.",
+		strings.TrimSpace(req.ToolName), strings.TrimRight(baseURL, "/"), req.ApprovalRequestID, approvalWaitDuration(seconds),
+	)
+}
+
+// approvalWaitDuration renders a wait as seconds under two minutes, else minutes.
+func approvalWaitDuration(seconds int) string {
+	if seconds < 120 {
+		return fmt.Sprintf("%d s", seconds)
+	}
+	return fmt.Sprintf("%d min", (seconds+30)/60)
 }
 
 // approvalDecidedMessage tells the terminal who decided a held approval.
@@ -1095,6 +1143,7 @@ func callPermissionCheck(
 		"request_id": &decoded.RequestID, "operator_note": &decoded.OperatorNote,
 		"decided_by": &decoded.DecidedBy, "parked": &decoded.Parked,
 		"native_hook_released": &decoded.NativeHookReleased,
+		"review_url":           &decoded.ReviewURL,
 		"approval_outcome":     &decoded.ApprovalOutcome,
 	}
 	for name, destination := range destinations {
@@ -1233,7 +1282,11 @@ func renderHookDecision(source string, decision hookDecision) map[string]interfa
 			if reason := strings.TrimSpace(decision.Reason); reason != "" && !strings.Contains(message, reason) {
 				message += " " + reason
 			}
-			message += " The tool did not run. Check the tool permission or review the request in Console > Approvals before asking Claude to retry."
+			if decision.ReviewURL != "" {
+				message += " The tool did not run. Ask an administrator to review it in Console > Extensions (" + decision.ReviewURL + ") before asking Claude to retry."
+			} else {
+				message += " The tool did not run. Check the tool permission or review the request in Console > Approvals before asking Claude to retry."
+			}
 		}
 		if message != "" {
 			payload["systemMessage"] = message

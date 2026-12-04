@@ -70,7 +70,7 @@ export function extensionPurpose(row: Row): string {
       ),
     ].filter((name) => name && name !== 'unknown');
     return executables.length
-      ? `Runs ${list(executables)} on ${row.extension_id}`
+      ? `Runs ${list(executables)} on ${hookEvent(row) || row.extension_id}`
       : '';
   }
   if (row.extension_kind === 'mcp_server') {
@@ -89,11 +89,42 @@ export function extensionPurpose(row: Row): string {
 }
 
 /**
+ * True for a hook Preloop installed itself: every command it runs is a
+ * Preloop hook. It is approved by default and needs no decision.
+ */
+export function isPreloopHook(row: ExtensionKey): boolean {
+  if (row.preloop_managed !== undefined) return row.preloop_managed;
+  if (row.extension_kind !== 'hook') return false;
+  const commands = (row.details?.hook_matchers ?? []).flatMap(
+    (matcher) => matcher.commands
+  );
+  // The flag comes from the device: trust it only for the Preloop executable.
+  return (
+    commands.length > 0 &&
+    commands.every(
+      (c) =>
+        c.preloop_managed && ['preloop', 'preloop.exe'].includes(c.executable)
+    )
+  );
+}
+
+/** The event a hook runs on; a hashed identifier falls back to its details. */
+function hookEvent(row: Row): string {
+  if (!row.extension_id.startsWith('hash:')) return row.extension_id;
+  return (row.details?.invocation ?? '').replace(/^Runs on /, '');
+}
+
+/**
  * The name to read: the declared name, else the identifier. A marketplace
  * plugin drops its "@marketplace" suffix, which the Source column states.
+ * Preloop's own hooks read "Preloop <event> hook".
  */
 export function displayName(row: Row): string {
   if (row.details?.name) return row.details.name;
+  if (isPreloopHook(row)) {
+    const event = hookEvent(row);
+    return event ? `Preloop ${event} hook` : 'Preloop hook';
+  }
   if (row.extension_kind === 'plugin' && row.extension_id.includes('@'))
     return row.extension_id.slice(0, row.extension_id.lastIndexOf('@'));
   return row.extension_id;
@@ -108,6 +139,8 @@ export function sourceKinds(row: Row): ExtensionSource[] {
  * marketplace and publisher when they were reported.
  */
 export function extensionSource(row: Row): { label: string; detail: string } {
+  if (isPreloopHook(row))
+    return { label: 'Preloop', detail: 'Installed by Preloop onboarding' };
   const kinds = sourceKinds(row);
   const label = kinds.map((kind) => SOURCE_LABELS[kind] ?? kind).join(', ');
   const parts: string[] = [];

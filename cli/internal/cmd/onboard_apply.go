@@ -269,6 +269,11 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	}
 
 	rollback.agentID = managedAgent.ID
+	// Read the key this config holds before the new one is written over it.
+	var replaced *managedAgentCredentialSummary
+	if existingManaged != nil {
+		replaced = replacedManagedCredential(client, agent, managedAgent.ID)
+	}
 	credentialResp, err := createDurableManagedCredential(client, managedAgent)
 	if err != nil {
 		return err
@@ -276,6 +281,18 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	rollback.credentialIDs = append(rollback.credentialIDs, credentialResp.Credential.ID)
 	if existingManaged != nil {
 		ui.step(stepPrepare, stepStatusOK, "key created for the existing agent in Preloop")
+		// Revoke the replaced key only once the new one is installed, so a
+		// failed refresh leaves the agent with the key it already had.
+		defer func() {
+			if retErr != nil || replaced == nil || replaced.ID == credentialResp.Credential.ID {
+				return
+			}
+			if err := revokeManagedCredential(client, managedAgent.ID, replaced.ID); err != nil {
+				fmt.Fprintf(output, "Could not revoke the replaced key %s...: %s\n", replaced.KeyPrefix, firstErrorLine(err)) //nolint:errcheck
+				return
+			}
+			fmt.Fprintf(output, "Revoked the key this refresh replaced (%s...)\n", replaced.KeyPrefix) //nolint:errcheck
+		}()
 	} else {
 		ui.step(stepPrepare, stepStatusOK, "agent and key created in Preloop")
 	}

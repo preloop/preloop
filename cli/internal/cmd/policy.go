@@ -445,6 +445,34 @@ func confirmAction(reader io.Reader, writer io.Writer, prompt string) (bool, err
 	return answer == "y" || answer == "yes", nil
 }
 
+// errNoConfirmationAnswer means a confirmation prompt read end of input
+// before any answer: stdin is closed or not a terminal.
+var errNoConfirmationAnswer = errors.New("no answer to the confirmation prompt")
+
+// confirmActionAnswered is confirmAction that tells "no" apart from "no
+// answer": it returns errNoConfirmationAnswer when input ends before a
+// line is read, so callers can say which flag skips the prompt instead of
+// aborting as if the user had declined.
+func confirmActionAnswered(reader io.Reader, writer io.Writer, prompt string) (bool, error) {
+	if nonInteractiveAutoConfirm() {
+		fmt.Fprintf(writer, "%sy (PRELOOP_CONFIRM)\n", prompt) //nolint:errcheck
+		return true, nil
+	}
+	if _, err := fmt.Fprint(writer, prompt); err != nil {
+		return false, err
+	}
+	input, err := bufio.NewReader(reader).ReadString('\n')
+	if errors.Is(err, io.EOF) && strings.TrimSpace(input) == "" {
+		fmt.Fprintln(writer) //nolint:errcheck
+		return false, errNoConfirmationAnswer
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	answer := strings.ToLower(strings.TrimSpace(input))
+	return answer == "y" || answer == "yes", nil
+}
+
 // nonInteractiveAutoConfirm returns true when the PRELOOP_CONFIRM env var is
 // set to a truthy value. When enabled, all interactive confirmation prompts
 // are auto-approved without reading from stdin. This is intended for use in

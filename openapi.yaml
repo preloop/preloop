@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Preloop API
   description: REST API for Preloop issue tracking management
-  version: 1.1.0-rc.10
+  version: 1.1.0-rc.11
 paths:
   /api/v1/overview/bootstrap:
     get:
@@ -26923,6 +26923,94 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/policies/classifiers/{name}/test:
+    post:
+      tags:
+      - Policies
+      summary: Classify sample text with a classifier
+      description: "Return the classifier's verdict on ``request.text``.\n\nThe call\
+        \ goes to the classifier's local model, never through the\ngateway endpoint.\
+        \ The text is not logged, stored or cached. An\nunavailable classifier (timeout,\
+        \ model offline or no longer local, an\ninvalid reply after one retry) is\
+        \ reported in ``unavailable``, never as\na clean verdict.\n\nRaises:\n   \
+        \ HTTPException: 409 when ``PRELOOP_CLASSIFIER_DETECTOR`` is off, 404\n  \
+        \      for an unknown classifier, 422 for a draft with another name."
+      operationId: test_policy_classifier_api_v1_policies_classifiers__name__test_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClassifierTestRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClassifierTestResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/policies/classifiers/eval/report:
+    post:
+      tags:
+      - Policies
+      summary: Build a classifier evaluation report from predictions
+      description: 'Confusion matrices, sweep, injection rate, latency and replay.
+
+
+        Pure computation over the posted predictions: no model call, nothing
+
+        stored.'
+      operationId: classifier_eval_report_api_v1_policies_classifiers_eval_report_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClassifierEvalReportRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClassifierEvalReportResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/tools/registry:
     get:
       tags:
@@ -35519,6 +35607,14 @@ components:
             request, not a human decision. It remains a denial; adapters must not
             replace required central approval with a local prompt.
           default: false
+        review_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review Url
+          description: Console page where an administrator reviews the extension that
+            denied this call. Set only for extension denials, which create no approval
+            request.
         parked:
           type: boolean
           title: Parked
@@ -41896,6 +41992,424 @@ components:
         installation; Preloop derives the repository and its tracker from the
 
         project, so no repository URL or tracker is accepted here.'
+    ClassifierApproverView:
+      type: string
+      enum:
+      - redacted
+      - original_until_decided
+      title: ClassifierApproverView
+      description: 'What an approver sees on a classifier hold.
+
+
+        v1 ships metadata-only approvals (open decision 2 of #2760):
+
+        ``original_until_decided`` is reserved and rejected at validation.'
+    ClassifierCategory:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Category id (snake_case)
+        description:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Description
+          description: What text in this category looks like
+      type: object
+      required:
+      - name
+      - description
+      title: ClassifierCategory
+      description: One category the classifier may assign to a sensitive verdict.
+    ClassifierDefinition:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Classifier name used in rules (snake_case)
+        model:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Model
+          description: Gateway alias of a local model (runner or private endpoint)
+        policy:
+          type: string
+          maxLength: 4000
+          minLength: 1
+          title: Policy
+          description: What counts as sensitive, in the operator's words
+        categories:
+          items:
+            $ref: '#/components/schemas/ClassifierCategory'
+          type: array
+          maxItems: 16
+          minItems: 1
+          title: Categories
+          description: Categories a sensitive verdict may carry
+        examples:
+          items:
+            $ref: '#/components/schemas/ClassifierExample'
+          type: array
+          maxItems: 20
+          title: Examples
+          description: Labelled examples shown to the classifier
+        threshold:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Threshold
+          description: Confidence that sets classifier.flagged
+          default: 0.7
+        timeout_ms:
+          type: integer
+          maximum: 120000.0
+          minimum: 1000.0
+          title: Timeout Ms
+          description: Budget for one evaluation, including time queued
+          default: 10000
+        max_chunk_chars:
+          type: integer
+          maximum: 32000.0
+          minimum: 500.0
+          title: Max Chunk Chars
+          description: Largest text sent in one call
+          default: 8000
+        scan_roles:
+          items:
+            $ref: '#/components/schemas/ClassifierScanRole'
+          type: array
+          minItems: 1
+          title: Scan Roles
+          description: Message roles scanned (assistant is off by default)
+        skip_local_destinations:
+          type: boolean
+          title: Skip Local Destinations
+          description: No call when the destination model is local
+          default: true
+        approver_view:
+          $ref: '#/components/schemas/ClassifierApproverView'
+          description: What approvers see; only redacted in v1
+          default: redacted
+        keep_warm:
+          type: boolean
+          title: Keep Warm
+          description: Send a one-token request every few minutes
+          default: false
+        max_concurrency:
+          type: integer
+          maximum: 8.0
+          minimum: 1.0
+          title: Max Concurrency
+          description: Concurrent calls to the model for this classifier
+          default: 2
+      type: object
+      required:
+      - name
+      - model
+      - policy
+      - categories
+      title: ClassifierDefinition
+      description: "One account classifier.\n\nAttributes:\n    name: Identifier rules\
+        \ use to reference the classifier.\n    model: Gateway model alias. Must resolve\
+        \ to a local model; checked\n        at apply, validate and upload, and again\
+        \ before every call.\n    policy: Operator-written description of what is\
+        \ sensitive.\n    categories: Categories a sensitive verdict may carry.\n\
+        \    examples: Labelled examples (at most 20).\n    threshold: Confidence\
+        \ at or above which a sensitive verdict flags.\n    timeout_ms: Hard budget\
+        \ for one evaluation, queue time included.\n    max_chunk_chars: Largest text\
+        \ sent in one call; longer text is\n        split on paragraph boundaries.\n\
+        \    scan_roles: Message roles scanned on ``model.request``.\n    skip_local_destinations:\
+        \ Skip the call when the destination model\n        is itself local.\n   \
+        \ approver_view: ``redacted`` only in v1.\n    keep_warm: Ping the model periodically\
+        \ so the weights stay loaded.\n    max_concurrency: Concurrent calls to the\
+        \ model for this classifier."
+    ClassifierEvalPredictionIn:
+      properties:
+        id:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Id
+        label:
+          type: string
+          enum:
+          - sensitive
+          - clean
+          title: Label
+        category:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Category
+        tags:
+          items:
+            type: string
+            maxLength: 64
+          type: array
+          maxItems: 32
+          title: Tags
+        chars:
+          type: integer
+          minimum: 0.0
+          title: Chars
+        verdict:
+          anyOf:
+          - type: string
+            enum:
+            - sensitive
+            - clean
+          - type: 'null'
+          title: Verdict
+        predicted_category:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Predicted Category
+        confidence:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Confidence
+        latency_ms:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: 'null'
+          title: Latency Ms
+        prompt_tokens:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Prompt Tokens
+        completion_tokens:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Completion Tokens
+        calls:
+          type: integer
+          minimum: 0.0
+          title: Calls
+          default: 0
+        unavailable:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Unavailable
+      type: object
+      required:
+      - id
+      - label
+      - chars
+      title: ClassifierEvalPredictionIn
+      description: One prediction collected by the CLI. Holds no text.
+    ClassifierEvalReportRequest:
+      properties:
+        classifier:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Classifier
+        model:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Model
+        threshold:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Threshold
+        max_chunk_chars:
+          type: integer
+          maximum: 32000.0
+          minimum: 500.0
+          title: Max Chunk Chars
+        dataset:
+          type: string
+          maxLength: 200
+          title: Dataset
+          default: ''
+        predictions:
+          items:
+            $ref: '#/components/schemas/ClassifierEvalPredictionIn'
+          type: array
+          maxItems: 5000
+          minItems: 1
+          title: Predictions
+      type: object
+      required:
+      - classifier
+      - model
+      - threshold
+      - max_chunk_chars
+      - predictions
+      title: ClassifierEvalReportRequest
+      description: Predictions plus the classifier settings the report needs.
+    ClassifierEvalReportResponse:
+      properties:
+        report:
+          additionalProperties: true
+          type: object
+          title: Report
+        markdown:
+          type: string
+          title: Markdown
+      type: object
+      required:
+      - report
+      - markdown
+      title: ClassifierEvalReportResponse
+      description: The report as JSON and as Markdown.
+    ClassifierExample:
+      properties:
+        text:
+          type: string
+          maxLength: 1000
+          minLength: 1
+          title: Text
+          description: Text
+        verdict:
+          $ref: '#/components/schemas/ClassifierVerdictLabel'
+          description: sensitive or clean
+        category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Category
+          description: Category of a sensitive example
+      type: object
+      required:
+      - text
+      - verdict
+      title: ClassifierExample
+      description: A labelled example shown to the classifier in the system message.
+    ClassifierScanRole:
+      type: string
+      enum:
+      - system
+      - user
+      - assistant
+      - tool
+      title: ClassifierScanRole
+      description: 'Message roles a classifier may scan.
+
+
+        ``assistant`` is off by default: a hosted model''s own earlier reply
+
+        holds nothing its provider has not already seen.'
+    ClassifierTestRequest:
+      properties:
+        text:
+          type: string
+          maxLength: 200000
+          minLength: 1
+          title: Text
+          description: Text to classify; not logged, stored or cached
+        timeout_ms:
+          anyOf:
+          - type: integer
+            maximum: 600000.0
+            minimum: 1000.0
+          - type: 'null'
+          title: Timeout Ms
+          description: Override the classifier's timeout_ms (cold-start runs)
+        classifier:
+          anyOf:
+          - $ref: '#/components/schemas/ClassifierDefinition'
+          - type: 'null'
+          description: Draft definition to test instead of the stored one. Its name
+            must match the path; its model must still be local.
+      type: object
+      required:
+      - text
+      title: ClassifierTestRequest
+      description: Sample text to classify.
+    ClassifierTestResponse:
+      properties:
+        classifier:
+          type: string
+          title: Classifier
+        model:
+          type: string
+          title: Model
+        threshold:
+          type: number
+          title: Threshold
+        max_chunk_chars:
+          type: integer
+          title: Max Chunk Chars
+        verdict:
+          anyOf:
+          - type: string
+            enum:
+            - sensitive
+            - clean
+          - type: 'null'
+          title: Verdict
+        category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Category
+        confidence:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Confidence
+        flagged:
+          type: boolean
+          title: Flagged
+          default: false
+        unavailable:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Unavailable
+          description: Reason code when the classifier could not answer
+        latency_ms:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Latency Ms
+        calls:
+          type: integer
+          title: Calls
+          default: 0
+        prompt_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Prompt Tokens
+        completion_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Completion Tokens
+      type: object
+      required:
+      - classifier
+      - model
+      - threshold
+      - max_chunk_chars
+      title: ClassifierTestResponse
+      description: Verdict for the sample, or why there is none.
+    ClassifierVerdictLabel:
+      type: string
+      enum:
+      - sensitive
+      - clean
+      title: ClassifierVerdictLabel
+      description: The two verdicts a classifier can return.
     ClaudeOrgConnectionCreate:
       properties:
         name:
@@ -45470,6 +45984,12 @@ components:
             $ref: '#/components/schemas/ExtensionCapability'
           type: array
           title: Capabilities
+        preloop_managed:
+          type: boolean
+          title: Preloop Managed
+          description: 'A hook whose every command is Preloop''s own hook. Approved
+            by default: with no account decision it does not need one.'
+          default: false
       type: object
       required:
       - fingerprint
@@ -45824,6 +46344,12 @@ components:
           type: string
           pattern: ^[0-9a-f]{64}$
           title: Workstation Fingerprint
+        replaces_workstation_id:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{32}$
+          - type: 'null'
+          title: Replaces Workstation Id
         cli_version:
           anyOf:
           - type: string
@@ -47361,6 +47887,12 @@ components:
           type: integer
           title: Pin Count
           default: 0
+        preloop_managed:
+          type: boolean
+          title: Preloop Managed
+          description: 'A hook whose every command is Preloop''s own hook. Approved
+            by default: with no account decision it does not need one.'
+          default: false
         approval_mode:
           anyOf:
           - type: string
@@ -58298,6 +58830,17 @@ components:
         Unlike QR pairing, this endpoint exists only to store a push token, so a
 
         non-blank token is required.'
+    ModelIOClassifierBinding:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Name of a configured classifier
+      type: object
+      required:
+      - name
+      title: ModelIOClassifierBinding
+      description: '``model_io[].detectors.classifier``: which classifier a rule runs.'
     ModelIODetectors:
       properties:
         pii:
@@ -58320,6 +58863,12 @@ components:
           - type: 'null'
           title: Moderation
           description: Enable moderation check
+        classifier:
+          anyOf:
+          - $ref: '#/components/schemas/ModelIOClassifierBinding'
+          - type: 'null'
+          description: 'Run a configured classifier (model.request only). Phase A
+            of #2760: rules that use one fail closed until enforcement ships'
       type: object
       title: ModelIODetectors
       description: 'Detectors enabled for one model I/O rule.
@@ -67558,6 +68107,15 @@ components:
           type: array
           maxItems: 50
           title: Keywords
+        classifiers:
+          items:
+            $ref: '#/components/schemas/ClassifierDefinition'
+          type: array
+          maxItems: 10
+          title: Classifiers
+          description: 'Model classifiers that judge meaning (Phase A of #2760: configuration
+            and evaluation harness; rules that use one fail closed until enforcement
+            ships)'
         medical_record_number_pattern:
           anyOf:
           - type: string

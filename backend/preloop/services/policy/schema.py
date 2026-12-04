@@ -85,6 +85,13 @@ from preloop.schemas.access_rule import (
 )
 from preloop.schemas.resource_share import ResourceShareDefinition
 
+from preloop.services.policy.classifier_schema import (
+    MAX_CLASSIFIERS,
+    MAX_CLASSIFIERS_PER_RULE,
+    ClassifierDefinition,
+    ModelIOClassifierBinding,
+    expression_uses_classifier,
+)
 from preloop.services.sensitive_data.detectors import (
     BUILTIN_TYPE_IDS,
     MAX_CUSTOM_PATTERNS,
@@ -707,6 +714,15 @@ class SensitiveDataDetectorsConfig(BaseModel):
     keywords: List[KeywordListDefinition] = Field(
         default_factory=list, max_length=MAX_KEYWORD_LISTS
     )
+    classifiers: List[ClassifierDefinition] = Field(
+        default_factory=list,
+        max_length=MAX_CLASSIFIERS,
+        description=(
+            "Model classifiers that judge meaning (Phase A of #2760: "
+            "configuration and evaluation harness; rules that use one fail "
+            "closed until enforcement ships)"
+        ),
+    )
     medical_record_number_pattern: Optional[str] = Field(
         None,
         description="Identifier regex that follows an MRN keyword (default digits)",
@@ -755,6 +771,13 @@ class SensitiveDataDetectorsConfig(BaseModel):
             if name in seen:
                 raise ValueError(f"Duplicate sensitive_data detector name: '{name}'")
             seen.add(name)
+        classifier_names: set[str] = set()
+        for classifier in self.classifiers:
+            if classifier.name in classifier_names:
+                raise ValueError(
+                    f"Duplicate sensitive_data classifier name: '{classifier.name}'"
+                )
+            classifier_names.add(classifier.name)
         if self.types:
             registered = set(registered_type_ids())
             unknown = [
@@ -782,6 +805,17 @@ class SensitiveDataDetectorsConfig(BaseModel):
         return (
             list(BUILTIN_SENSITIVE_TYPES) + registered_type_ids() + self.custom_names()
         )
+
+    def classifier_names(self) -> List[str]:
+        """Names of the configured classifiers."""
+        return [item.name for item in self.classifiers]
+
+    def classifier(self, name: str) -> Optional[ClassifierDefinition]:
+        """The classifier called ``name``, or ``None``."""
+        for item in self.classifiers:
+            if item.name == name:
+                return item
+        return None
 
 
 class SensitiveDataTarget(str, Enum):
@@ -888,6 +922,15 @@ class SensitiveDataRule(BaseModel):
     approval_workflow: Optional[str] = Field(
         None, description="Approval workflow name for require_approval"
     )
+    classifiers: Optional[List[str]] = Field(
+        None,
+        min_length=1,
+        max_length=MAX_CLASSIFIERS_PER_RULE,
+        description=(
+            "Classifier to run (one per rule). Without types the rule runs "
+            "only the classifier"
+        ),
+    )
     condition: Optional[str] = Field(
         None,
         min_length=1,
@@ -907,6 +950,8 @@ class SensitiveDataRule(BaseModel):
             raise ValueError("condition rules require on: [tool.args]")
         if self.types is not None or self.action_value() == "redact":
             raise ValueError("condition rules cannot set types or redact")
+        if self.classifiers:
+            raise ValueError("condition rules cannot set classifiers")
         from preloop.services.cel_programs import compile_cel_program
 
         try:
@@ -969,6 +1014,39 @@ class SensitiveDataRule(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def validate_classifier_rule(self) -> "SensitiveDataRule":
+        """Classifier rules: v1 targets, no redact until segment redaction ships."""
+        if not self.classifiers:
+            return self
+        if SensitiveDataTarget.MODEL_RESPONSE.value in self.target_values():
+            raise ValueError(
+                f"sensitive_data rule '{self.id}': classifiers do not scan "
+                "model.response; use model.request, tool.args or tool.result"
+            )
+        if self.action_value() == ConditionAction.REDACT.value:
+            raise ValueError(
+                f"sensitive_data rule '{self.id}': action 'redact' is not "
+                "available on a rule with classifiers yet; use deny, "
+                "require_approval or notify"
+            )
+        return self
+
+    @field_validator("classifiers")
+    @classmethod
+    def validate_classifier_names(
+        cls, value: Optional[List[str]]
+    ) -> Optional[List[str]]:
+        """Shape check; names are cross-checked by ``SensitiveDataConfig``."""
+        if value is None:
+            return None
+        for name in value:
+            if not TYPE_NAME_RE.match(str(name)):
+                raise ValueError(
+                    f"Classifier name {name!r} must match {TYPE_NAME_RE.pattern}"
+                )
+        return list(dict.fromkeys(value))
+
     @field_validator("on")
     @classmethod
     def validate_targets(cls, value: List[Any]) -> List[Any]:
@@ -1006,6 +1084,20 @@ class SensitiveDataRule(BaseModel):
     def has_model_target(self) -> bool:
         """True when the rule watches model requests or responses."""
         return any(item in MODEL_TARGETS for item in self.target_values())
+
+    def uses_classifier(self) -> bool:
+        """True when the rule runs a classifier."""
+        return bool(self.classifiers)
+
+    def scans_types(self) -> bool:
+        """True when the rule runs the deterministic type scan.
+
+        A classifier rule without its own ``types`` runs only the
+        classifier; every other detector rule scans types.
+        """
+        if self.condition is not None:
+            return False
+        return not (self.classifiers and self.types is None)
 
     def action_value(self) -> str:
         """Action as a plain string."""
@@ -1146,7 +1238,30 @@ class SensitiveDataConfig(BaseModel):
                     "Define them under sensitive_data.detectors.custom_patterns "
                     "or keywords."
                 )
+            missing = [
+                name
+                for name in rule.classifiers or []
+                if name not in self.classifier_names()
+            ]
+            if missing:
+                raise ValueError(
+                    f"sensitive_data rule '{rule.id}' references unknown "
+                    f"classifiers {missing}. Define them under "
+                    "sensitive_data.detectors.classifiers."
+                )
         return self
+
+    def classifier_names(self) -> List[str]:
+        """Names of the configured classifiers."""
+        if self.detectors is None:
+            return []
+        return self.detectors.classifier_names()
+
+    def classifier(self, name: str) -> Optional[ClassifierDefinition]:
+        """The classifier called ``name``, or ``None``."""
+        if self.detectors is None:
+            return None
+        return self.detectors.classifier(name)
 
     def known_types(self) -> List[str]:
         """Built-in ids, registered detector names and configured custom names."""
@@ -1214,6 +1329,13 @@ class ModelIODetectors(BaseModel):
     moderation: Optional[Union[bool, ModerationDetectorConfig]] = Field(
         None, description="Enable moderation check"
     )
+    classifier: Optional[ModelIOClassifierBinding] = Field(
+        None,
+        description=(
+            "Run a configured classifier (model.request only). Phase A of "
+            "#2760: rules that use one fail closed until enforcement ships"
+        ),
+    )
 
 
 class ModelIORule(BaseModel):
@@ -1270,6 +1392,45 @@ class ModelIORule(BaseModel):
         if not stripped:
             raise ValueError("model_io rule id cannot be empty")
         return stripped
+
+    def classifier_name(self) -> Optional[str]:
+        """Name of the classifier this rule binds, or ``None``."""
+        if self.detectors is None or self.detectors.classifier is None:
+            return None
+        return self.detectors.classifier.name
+
+    def uses_classifier(self) -> bool:
+        """True when the rule binds a classifier or reads its attributes."""
+        return self.classifier_name() is not None or any(
+            expression_uses_classifier(condition.expression)
+            for condition in self.conditions or []
+        )
+
+    @model_validator(mode="after")
+    def validate_classifier_binding(self) -> "ModelIORule":
+        """Classifier rules: model.request only, bound by name, no redact."""
+        if not self.uses_classifier():
+            return self
+        if self.classifier_name() is None:
+            raise ValueError(
+                f"model_io rule '{self.id}': conditions read classifier.* but "
+                "detectors.classifier is not set; name the classifier with "
+                "detectors.classifier.name"
+            )
+        target = str(getattr(self.target, "value", self.target))
+        if target != ModelIOTarget.REQUEST.value:
+            raise ValueError(
+                f"model_io rule '{self.id}': detectors.classifier is only "
+                "available on model.request"
+            )
+        for condition in self.conditions or []:
+            action = str(getattr(condition.action, "value", condition.action))
+            if action == ConditionAction.REDACT.value:
+                raise ValueError(
+                    f"model_io rule '{self.id}': action 'redact' is not "
+                    "available on a rule with detectors.classifier yet"
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_redact_upstream_target(self) -> "ModelIORule":
@@ -1432,6 +1593,19 @@ class PolicyDocument(BaseModel):
                     f"model_io rule '{rule.id}' scans unknown PII types "
                     f"{unknown_types}. Define them under "
                     "sensitive_data.detectors.custom_patterns or keywords."
+                )
+            # A document without a sensitive_data block keeps the stored
+            # one; that reference is resolved by the account-aware check.
+            classifier_name = rule.classifier_name()
+            if (
+                classifier_name is not None
+                and self.sensitive_data is not None
+                and classifier_name not in self.sensitive_data.classifier_names()
+            ):
+                raise ValueError(
+                    f"model_io rule '{rule.id}': detectors.classifier.name "
+                    f"'{classifier_name}' is not defined under "
+                    "sensitive_data.detectors.classifiers"
                 )
 
         return self

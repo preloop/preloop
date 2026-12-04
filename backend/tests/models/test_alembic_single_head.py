@@ -766,4 +766,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert approval_scope.down_revision == account_delete.revision
     surviving_rows = script.get_revision("20270121_surviving_row_fks")
     assert surviving_rows.down_revision == approval_scope.revision
-    assert script.get_heads() == [surviving_rows.revision]
+    classifier_verdict = script.get_revision("20270122_classifier_verdict")
+    assert classifier_verdict.down_revision == surviving_rows.revision
+    assert script.get_heads() == [classifier_verdict.revision]

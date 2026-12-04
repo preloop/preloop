@@ -11,6 +11,12 @@ import { diffHunks } from '../../../components/extension-content';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import { approveDialog } from '../../../components/extension-approve-dialog';
 import {
+  EXTENSION_MODE_HREF,
+  changedContentConsequence,
+  type ChangedContentMode,
+} from '../../../compliance-settings';
+import { loadExtensionMode } from '../../../extension-mode-api';
+import {
   detailStyles,
   factList,
   shortHash,
@@ -93,6 +99,7 @@ export interface ExtensionDetailDeps {
   confirm: typeof confirmDialog;
   askApprove: typeof approveDialog;
   currentHashes: typeof getCurrentHashes;
+  extensionMode: () => Promise<ChangedContentMode>;
 }
 
 export const DEFAULT_EXTENSION_DETAIL_DEPS: ExtensionDetailDeps = {
@@ -109,6 +116,7 @@ export const DEFAULT_EXTENSION_DETAIL_DEPS: ExtensionDetailDeps = {
   confirm: confirmDialog,
   askApprove: approveDialog,
   currentHashes: getCurrentHashes,
+  extensionMode: loadExtensionMode,
 };
 
 interface Params {
@@ -128,10 +136,27 @@ interface Loaded {
   decisions: ExtensionDecisionEvent[] | null;
   pins: ExtensionPin[];
   enforcement: ExtensionEnforcementStatus | null;
+  /** "Unapproved extensions", read only for pinned or changed content. */
+  mode: ChangedContentMode;
 }
 
 const settled = <T>(result: PromiseSettledResult<T>): T | null =>
   result.status === 'fulfilled' ? result.value : null;
+
+/** Content devices report that no pin covers, or the server says so. */
+function contentChanged(
+  row: ExtensionAggregate | null,
+  pins: ExtensionPin[]
+): boolean {
+  const pinned = pins.map((pin) => pin.content_hash);
+  const unpinned = (row?.content_hashes ?? []).filter(
+    (b) => b.content_hash && !b.pinned && !pinned.includes(b.content_hash)
+  );
+  return (
+    row?.effective_state === 'content_changed' ||
+    (pinned.length > 0 && unpinned.length > 0)
+  );
+}
 
 const sameKey = (a: Key, b: Key): boolean =>
   a.agent_kind === b.agent_kind &&
@@ -311,6 +336,10 @@ export class ExtensionDetailView extends LitElement {
     let enforcement: ExtensionEnforcementStatus | null = null;
     if (row?.approval_state === 'unapproved')
       enforcement = (await deps.enforcement([key]).catch(() => []))[0] ?? null;
+    // The mode only explains changed content, so only then is it read.
+    const mode = contentChanged(row, settled(pins) ?? [])
+      ? await deps.extensionMode().catch(() => null)
+      : null;
     if (generation !== this.generation) return;
     this.data = {
       row,
@@ -327,6 +356,7 @@ export class ExtensionDetailView extends LitElement {
       decisions: events,
       pins: settled(pins) ?? [],
       enforcement,
+      mode,
     };
     this.status = 'ready';
   }
@@ -371,6 +401,7 @@ export class ExtensionDetailView extends LitElement {
     if (!key) return;
     const choice = await this.deps.askApprove({
       name,
+      kind: key.extension_kind,
       hashes: await this.deps.currentHashes(key),
       hasPins: (this.data?.pins.length ?? 0) > 0,
       pinOnly,
@@ -414,6 +445,7 @@ export class ExtensionDetailView extends LitElement {
       // Approving new content replaces older pins unless asked to keep them.
       const choice = await this.deps.askApprove({
         name: this.name(),
+        kind: key.extension_kind,
         hashes: [contentHash],
         hasPins: true,
         pinOnly: true,
@@ -794,9 +826,7 @@ export class ExtensionDetailView extends LitElement {
     const unpinned = buckets.filter(
       (b) => b.content_hash && !b.pinned && !pinned.includes(b.content_hash)
     );
-    const changed =
-      row?.effective_state === 'content_changed' ||
-      (pinned.length > 0 && unpinned.length > 0);
+    const changed = contentChanged(row, data.pins);
     const kind = this.key!.extension_kind;
     const readable = kind !== 'mcp_server';
     return html`<sl-card data-testid="extension-drift">
@@ -805,6 +835,10 @@ export class ExtensionDetailView extends LitElement {
         changed
           ? html`<p data-testid="content-changed">
               ${stateChip('content_changed')}
+              <span class="meta" data-testid="changed-consequence"
+                >${changedContentConsequence(data.mode, [kind])}
+                <a href=${EXTENSION_MODE_HREF}>Change setting</a></span
+              >
             </p>`
           : nothing
       }

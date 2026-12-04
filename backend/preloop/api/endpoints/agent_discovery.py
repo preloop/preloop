@@ -14,6 +14,7 @@ without a token that could do anything else in the account.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 from datetime import UTC, datetime, timedelta
@@ -171,6 +172,23 @@ def create_discovery_report(
     return record_discovery_report(db, payload, account, current_user)
 
 
+def workstation_fingerprint(salt: str, machine_id: str) -> str:
+    """Return the salted fingerprint the CLI derives from a machine id.
+
+    Args:
+        salt: The account discovery salt.
+        machine_id: The raw machine id.
+
+    Returns:
+        Hex HMAC-SHA256 in the CLI's ``preloop-workstation:v1:`` namespace.
+    """
+    return hmac.new(
+        salt.encode(),
+        ("preloop-workstation:v1:" + machine_id.strip()).encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
 def record_discovery_report(
     db: Session,
     payload: DiscoveryReportRequest,
@@ -266,6 +284,18 @@ def record_discovery_report(
             None if source_ref is not None else getattr(current_user, "id", None)
         ),
     )
+    restricted = isinstance(context, dict) and "device_report" in context
+    if payload.replaces_workstation_id and not restricted:
+        # Only the holder of the earlier id can name its fingerprint, so a
+        # reporter cannot fold a colleague's device into theirs. A
+        # credential bound to one device never folds another into it.
+        salt = crud_account_discovery_salt.get_or_create(db, account_id=account.id)
+        crud_discovery_device.absorb_replaced(
+            db,
+            account_id=account.id,
+            replaced=workstation_fingerprint(salt, payload.replaces_workstation_id),
+            current=payload.workstation_fingerprint,
+        )
     created = 0
     for outcome in outcomes:
         if outcome.created:

@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
@@ -12,6 +13,11 @@ import { tableScrollStyles } from '../styles/table-scroll';
 import { formatRelativeTime, parseUTCDate } from '../utils/date';
 import { confirmDialog, showToast } from './confirm-dialog';
 import { approveDialog } from './extension-approve-dialog';
+import {
+  changedContentConsequence,
+  type ChangedContentMode,
+} from '../compliance-settings';
+import { loadExtensionMode } from '../extension-mode-api';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { fleetHref, type FleetFinding } from '../device-fleet-api';
 import { downloadText } from '../utils/records-format';
@@ -56,6 +62,7 @@ import {
   bundleSummary,
   childrenOf,
   displayName,
+  isPreloopHook,
   extensionPurpose,
   extensionSource,
   groupBundled,
@@ -210,6 +217,10 @@ export class ExtensionInventory extends LitElement {
   @property({ attribute: false }) bulkUpdater = setBulkExtensionApproval;
   @property({ attribute: false }) confirmBulk = confirmDialog;
   @property({ attribute: false }) approveAsker = approveDialog;
+  @property({ attribute: false }) modeLoader = loadExtensionMode;
+  /** "Unapproved extensions", read once when a row or action needs it. */
+  @state() private changedMode: ChangedContentMode | undefined = undefined;
+  private modeRequest: Promise<ChangedContentMode> | null = null;
   @property({ attribute: false }) hashLoader = getCurrentHashes;
   @state() private selected = new Set<string>();
   @state() private showFullInventory = false;
@@ -688,6 +699,13 @@ export class ExtensionInventory extends LitElement {
           ?.scrollIntoView({ block: 'start' });
       }
       void this.refreshEnforcementStatus();
+      if (
+        this.page.items.some(
+          (row) =>
+            (row as ExtensionAggregate).effective_state === 'content_changed'
+        )
+      )
+        void this.loadMode();
       this.dispatchEvent(
         new CustomEvent('extensions-loaded', {
           detail: {
@@ -798,6 +816,7 @@ export class ExtensionInventory extends LitElement {
   ): Promise<boolean> {
     const choice = await this.approveAsker({
       name: row.details?.name || row.extension_id,
+      kind: row.extension_kind,
       hashes: await this.currentHashes(row),
       hasPins:
         row.approval_state === 'approved' &&
@@ -843,6 +862,14 @@ export class ExtensionInventory extends LitElement {
     this.selected = next;
   }
 
+  /** The account's mode, read once and shared by badges and bulk approve. */
+  private loadMode(): Promise<ChangedContentMode> {
+    this.modeRequest ??= this.modeLoader()
+      .catch(() => null)
+      .then((mode) => (this.changedMode = mode));
+    return this.modeRequest;
+  }
+
   private async decideSelected(
     state: 'approved' | 'unapproved'
   ): Promise<void> {
@@ -855,6 +882,7 @@ export class ExtensionInventory extends LitElement {
     const count = `${rows.length} ${rows.length === 1 ? 'extension' : 'extensions'}`;
     this.busy = 'bulk';
     try {
+      const mode = state === 'approved' ? await this.loadMode() : null;
       if (
         !(await this.confirmBulk({
           title: action,
@@ -862,7 +890,10 @@ export class ExtensionInventory extends LitElement {
           detail:
             state === 'approved'
               ? [
-                  'Each extension is pinned to the content its devices report now; a changed version will need review. Version constraints are kept.',
+                  `Each extension is pinned to the content its devices report now. ${changedContentConsequence(
+                    mode,
+                    rows.map((row) => row.extension_kind)
+                  )} Version constraints are kept.`,
                   ...rows.map((row) => {
                     const hashes = (
                       (row as ExtensionAggregate).content_hashes ?? []
@@ -1031,8 +1062,19 @@ export class ExtensionInventory extends LitElement {
         : nothing
     }${
       state === 'content_changed'
-        ? html`<sl-badge variant="warning" pill class="content-changed"
-            >Changed since approval</sl-badge
+        ? html`<sl-tooltip
+            class="content-changed-tip"
+            content=${changedContentConsequence(
+              this.changedMode ?? null,
+              row ? [row.extension_kind] : []
+            )}
+            ><sl-badge
+              variant="warning"
+              pill
+              class="content-changed"
+              tabindex="0"
+              >Changed since approval</sl-badge
+            ></sl-tooltip
           >`
         : state === 'content_unverified'
           ? html`<sl-badge variant="neutral" pill class="content-unverified"
@@ -1109,6 +1151,13 @@ export class ExtensionInventory extends LitElement {
 
   private approval(row: ExtensionKey): TemplateResult {
     const constraint = row.version_constraint;
+    if (row.approval_state === 'unknown' && isPreloopHook(row)) {
+      // Preloop's own hook: approved by default, never waiting on a decision.
+      return html`<sl-badge variant="neutral" pill class="preloop-managed"
+          >Preloop</sl-badge
+        >
+        <span class="meta">Approved by default</span>`;
+    }
     return html`${
       this.canManage
         ? html`<sl-select
@@ -1651,6 +1700,7 @@ export class ExtensionInventory extends LitElement {
       // Approving new content replaces older pins unless asked to keep them.
       const choice = await this.approveAsker({
         name: row.details?.name || row.extension_id,
+        kind: row.extension_kind,
         hashes: [contentHash],
         hasPins: true,
         pinOnly: true,

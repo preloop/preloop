@@ -54,13 +54,19 @@ def test_only_explicit_irrelevant_paths_allow_a_skip() -> None:
 def test_gate_inventory_matches_the_workflow() -> None:
     """Adding a suite without including it in the required gate must fail."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
-    assert set(jobs["ci"]["needs"]) == ALWAYS | SCANNERS | set(JOB_PATHS)
-    for job in JOB_PATHS:
-        if job == "test-backend-coverage":
-            assert "test-backend" in jobs[job]["needs"]
-        elif job != "requirements-resolve":
-            assert "fast" in jobs[job]["needs"]
-    assert "fast" in jobs["pick-runner"]["needs"]
+    coverage = "test-backend-coverage"
+    assert set(jobs["ci"]["needs"]) | {coverage} == ALWAYS | SCANNERS | set(JOB_PATHS)
+    assert coverage not in jobs
+    validator = next(
+        step for step in jobs["ci"]["steps"] if "COVERAGE_RESULT" in step.get("env", {})
+    )
+    assert validator["env"]["COVERAGE_RESULT"] == "${{ steps.coverage.outcome }}"
+    assert coverage in validator["run"]
+    early_jobs = {"test-backend", "test-frontend", "requirements-resolve"}
+    for job in set(JOB_PATHS) - {coverage}:
+        assert ("fast" in jobs[job]["needs"]) == (job not in early_jobs)
+    assert jobs["pick-runner"]["needs"] == "changes"
+    assert "fast" in jobs["ci"]["needs"]
     assert "fast" in jobs["review"]["needs"]
 
 

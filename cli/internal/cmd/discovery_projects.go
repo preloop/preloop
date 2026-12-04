@@ -152,9 +152,9 @@ func discoveryWatchPaths(home string, projects []string) []string {
 	return paths
 }
 
-// discoveryWatchFingerprint summarizes names, sizes, modes and modification
-// times under the watched paths. It reads no file content and follows no
-// symbolic link, and it stops after discoveryWatchEntryLimit entries.
+// discoveryWatchFingerprint summarizes paths and modes along with file sizes
+// and modification times. It reads no file content, follows no symbolic link,
+// and stops after discoveryWatchEntryLimit entries.
 func discoveryWatchFingerprint(home string, projects []string) string {
 	hash := sha256.New()
 	for _, project := range projects {
@@ -174,6 +174,12 @@ func discoveryWatchFingerprint(home string, projects []string) string {
 			info, err := entry.Info()
 			if err != nil {
 				fmt.Fprintf(hash, "error\x00%s\n", path)
+				return nil
+			}
+			// The walk already records child paths. Directory size and write time
+			// can change as the filesystem settles, even with the same children.
+			if info.IsDir() {
+				fmt.Fprintf(hash, "%s\x00%s\n", path, strconv.FormatUint(uint64(info.Mode()), 8))
 				return nil
 			}
 			fmt.Fprintf(hash, "%s\x00%d\x00%d\x00%s\n", path, info.Size(), info.ModTime().UnixNano(), strconv.FormatUint(uint64(info.Mode()), 8))
@@ -324,4 +330,60 @@ func runDiscoverProjects(out io.Writer, action string, args []string) error {
 
 func init() {
 	agentsDiscoverCmd.AddCommand(agentsDiscoverProjectsCmd)
+}
+
+// unscannedProjectRoots lists project roots whose project-scope extensions
+// no report from here would scan: the current directory when it holds agent
+// configuration (.claude, .mcp.json), and project roots an installed plugin
+// names. Roots in projects are scanned already and are not listed. The scan
+// is a probe: it lists directories and reads agent configuration, but hashes
+// and captures no extension content. A test replaces it.
+var unscannedProjectRoots = func(projects []string) []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	found := map[string]bool{}
+	for _, app := range defaultExtensionApps() {
+		scan := newExtensionScan(home, app.id, "", true)
+		// No definition is named "/": nothing is hashed or captured.
+		scan.want = probeOnlyDefinition
+		_, _ = scan.collect(false, projects...)
+		for path, reason := range scan.unscanned {
+			if reason != "extension_project_unscanned" || !filepath.IsAbs(path) {
+				continue
+			}
+			if info, err := os.Stat(path); err == nil && info.IsDir() {
+				found[filepath.Clean(path)] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(found))
+	for path := range found {
+		out = append(out, path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// probeOnlyDefinition is a definition name no extension can have (names
+// never contain a slash), so a scan wanting it hashes nothing.
+const probeOnlyDefinition = "/"
+
+// addProjectsCommand is the command that includes roots in every report.
+func addProjectsCommand(paths []string) string {
+	quoted := make([]string, 0, len(paths))
+	for _, path := range paths {
+		quoted = append(quoted, extensionDisplayText(shellQuoteArg(path)))
+	}
+	return "preloop agents discover projects add " + strings.Join(quoted, " ")
+}
+
+// displayPaths joins paths for one line of output.
+func displayPaths(paths []string) string {
+	shown := make([]string, 0, len(paths))
+	for _, path := range paths {
+		shown = append(shown, extensionDisplayText(path))
+	}
+	return strings.Join(shown, ", ")
 }

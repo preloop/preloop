@@ -5,11 +5,13 @@ searches, run analysis and replay regardless of role. The sharing check that
 runs inside the handler body is still pinned with an RBAC plugin stand-in.
 """
 
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.models import crud, models
@@ -20,17 +22,23 @@ OPTIMIZATION_URL = "/api/v1/billing/cost/runtime-sessions"
 
 
 @pytest.fixture
-def role_user(app: Any, db_session: Any, test_user: Any, monkeypatch: Any) -> Any:
+def role_user(
+    app: Any,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[str], models.User]:
     """Use a non-primary colleague with a real seeded role in the OSS build."""
     monkeypatch.setattr(permissions, "_plugin_require_permission", None)
 
     def create(role_name: str) -> models.User:
+        username = f"{role_name}-{uuid4().hex}"
         user = crud.crud_user.create(
             db_session,
             obj_in={
                 "account_id": test_user.account_id,
-                "email": f"{role_name}@example.com",
-                "username": role_name,
+                "email": f"{username}@example.com",
+                "username": username,
                 "full_name": "Jane Doe",
                 "is_active": True,
                 "email_verified": True,

@@ -303,6 +303,9 @@ func runRunnerFg(cmd *cobra.Command, args []string) error {
 	}
 
 	deviceRef, _ := cmd.Flags().GetString("device-ref")
+	if err := validateDeviceRef(deviceRef); err != nil {
+		return err
+	}
 	state, err := loadOrRegisterRunner(client, name, hostname, labels, concurrency, deviceRef)
 	if err != nil {
 		return err

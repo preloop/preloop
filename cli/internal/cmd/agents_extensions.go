@@ -45,9 +45,10 @@ The command is read-only: it does not authenticate, use the network, or write
 a file. Identifiers stay in clear, including names an inventory report would
 hash. A partial scan prints "Scan incomplete: <reason>" and exits 2.
 
-Claude project skills, commands and hooks are scanned only for roots in
-~/.claude.json or explicitly included with --project. Use --project . to include
-the current directory, and the same flag on agents discover --report to send it.
+Claude project skills, commands and hooks are scanned for roots in
+~/.claude.json, roots saved with 'preloop agents discover projects add', and
+roots passed with --project. 'agents discover projects add .' keeps the current
+directory in every listing and report; --project . includes it once.
 
 Examples:
   preloop agents extensions
@@ -409,6 +410,10 @@ func scanExtensionGroups(cmd *cobra.Command, apps []extensionApp, kinds map[stri
 	}
 	allUsers, _ := cmd.Flags().GetBool("all-users")
 	if !allUsers {
+		// Roots opted in for reports are scanned here too, so a check
+		// lists what the reports send.
+		cfg, _ := config.Load()
+		projects = normalizeDiscoveryProjects(append(projects, optedInDiscoveryProjects(cfg)...))
 		return scanCurrentUserExtensions(apps, kinds, projects...)
 	}
 	if !inventoryProfiles.Elevated() {
@@ -430,7 +435,12 @@ func scanCurrentUserExtensions(apps []extensionApp, kinds map[string]bool, proje
 		reasons = append(reasons, errs...)
 		notes := []string{}
 		for path, reason := range scan.unscanned {
-			notes = append(notes, fmt.Sprintf("%s: project root %s was not scanned (%s). Include it with --project %s; if unavailable, restore access to that root first.", app.id, extensionDisplayText(path), reason, extensionDisplayText(shellQuoteArg(path))))
+			quoted := extensionDisplayText(shellQuoteArg(path))
+			if reason == "extension_project_unscanned" {
+				notes = append(notes, fmt.Sprintf("%s: project root %s was not scanned (%s). Include it in every report from this device: %s (this command only: --project %s).", app.id, extensionDisplayText(path), reason, addProjectsCommand([]string{path}), quoted))
+				continue
+			}
+			notes = append(notes, fmt.Sprintf("%s: project root %s was not scanned (%s). Restore access to that root, then include it with --project %s.", app.id, extensionDisplayText(path), reason, quoted))
 		}
 		groups = append(groups, extensionGroup{app: app, profileRef: "current", profileLabel: "current user", extensions: filterExtensionKinds(found, kinds), scanNotes: uniqueSorted(notes)})
 	}
@@ -553,7 +563,7 @@ func writeExtensionTables(w io.Writer, groups []extensionGroup, reasons []string
 	}
 	for _, group := range groups {
 		if group.app.id == "claude-code" && group.profileRef == "current" {
-			if _, err := io.WriteString(w, "Claude project coverage: roots in ~/.claude.json and --project only. Use --project . to include the current directory; also pass it to agents discover --report.\n"); err != nil {
+			if _, err := io.WriteString(w, "Claude project coverage: roots in ~/.claude.json, roots saved with agents discover projects add, and --project. Use --project . to include the current directory once.\n"); err != nil {
 				return err
 			}
 			break

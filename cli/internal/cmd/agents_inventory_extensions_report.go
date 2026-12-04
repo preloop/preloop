@@ -87,7 +87,12 @@ type inventoryReportClient interface {
 }
 
 func postInventoryReport(client inventoryReportClient, report discoveryReportRequest, response *discoveryReportResponse) error {
-	err := client.Post(discoveryReportPath, report, response)
+	err := postReportWithRetry(client, report, response)
+	if err != nil && report.ReplacesWorkstationID != "" && fieldRejected(err, "replaces_workstation_id") {
+		// A server from before device reconciliation forbids the field.
+		report.ReplacesWorkstationID = ""
+		return postInventoryReport(client, report, response)
+	}
 	if err != nil && report.Device != nil && deviceRejected(err) {
 		// A server from before device identification forbids the field;
 		// retry once without it rather than losing the whole report.
@@ -251,7 +256,10 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 
 // deviceRejected reports a 422 whose validation errors include the
 // top-level "device" field as forbidden.
-func deviceRejected(err error) bool {
+func deviceRejected(err error) bool { return fieldRejected(err, "device") }
+
+// fieldRejected reports whether a 422 names the top-level body field.
+func fieldRejected(err error, field string) bool {
 	var apiErr *api.APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != 422 {
 		return false
@@ -266,7 +274,7 @@ func deviceRejected(err error) bool {
 		return false
 	}
 	for _, detail := range validation.Detail {
-		if len(detail.Loc) >= 2 && detail.Loc[0] == "body" && detail.Loc[1] == "device" {
+		if len(detail.Loc) >= 2 && detail.Loc[0] == "body" && detail.Loc[1] == field {
 			return true
 		}
 	}

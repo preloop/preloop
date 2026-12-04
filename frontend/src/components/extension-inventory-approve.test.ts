@@ -48,6 +48,7 @@ async function mount(
       .loader=${async () => page}
       .accessLoader=${async () => ({ view: true, manage: true })}
       .statusLoader=${async () => Promise.reject(new Error('no status'))}
+      .modeLoader=${async () => 'block'}
       .approveAsker=${async (options: ApproveDialogOptions) => {
         calls.asked.push(options);
         return answer;
@@ -161,5 +162,18 @@ describe('extension inventory approve pins content', () => {
     expect(
       element.shadowRoot!.querySelector('.content-changed')?.textContent?.trim()
     ).to.equal('Changed since approval');
+    // The badge says what the account's mode does with the change, in a
+    // tooltip a keyboard reaches (the badge is focusable).
+    const tip = () =>
+      element.shadowRoot!.querySelector('.content-changed-tip')!;
+    await waitUntil(() => tip().getAttribute('content')?.includes('Block'));
+    expect(tip().getAttribute('content')).to.contain(
+      'refused until someone reviews it, on agents with the Preloop hook installed'
+    );
+    expect(
+      element
+        .shadowRoot!.querySelector('.content-changed')!
+        .getAttribute('tabindex')
+    ).to.equal('0');
   });
 });

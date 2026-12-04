@@ -152,6 +152,8 @@ tracked as follow-up work.
 | `chat_listener.lease_token` | Not a secret: lease ownership marker | `20261027_chat_support` |
 | `chat_work.lease_token` | Not a secret: lease ownership marker | `20261002_chat_connections` |
 | `ci_principal.credential_version` | Not a secret: metadata | `20261004_ci_principal` |
+| `classifier_segment_state.segment_key` | One-way keyed hash (HMAC-SHA256 under a key derived from the account's encrypted sensitive-data salt); not a secret, a lookup key that reveals nothing about the text | `20270122_classifier_verdict` |
+| `classifier_verdict.segment_key` | One-way keyed hash (HMAC-SHA256 under a key derived from the account's encrypted sensitive-data salt); not a secret, a lookup key that reveals nothing about the text | `20270122_classifier_verdict` |
 | `cli_clients.token_fingerprint` | One-way hash (fingerprint) | `20260710_add_cli_clients` |
 | `copilot_import_connection.secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260927_copilot_import` |
 | `copilot_import_connection.enterprise_secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260927_copilot_import` |

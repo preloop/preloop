@@ -52,6 +52,7 @@ from preloop.services.model_content_detectors import (
     detect_pii,
 )
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
+from preloop.services.policy.classifier_schema import expression_uses_classifier
 from preloop.services.policy.schema import (
     ConditionAction,
     ModelIORule,
@@ -163,6 +164,9 @@ class ModelIODecision:
     redactions: List["RedactionHit"] = field(default_factory=list)
 
     audit_fields: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    #: Classifier outcome behind a classifier match (#2760). Metadata only;
+    #: used to store a per-segment approval once the hold is approved.
+    classifier: Optional[Any] = field(default=None, repr=False)
 
     def upstream_redaction_types(self) -> List[str]:
         """Types to strip from the upstream payload, if any hit asks for it."""
@@ -551,11 +555,150 @@ def _run_detectors_with_timeout(
         return DetectorSummary(timed_out=True)
 
 
+#: Bindings for ``classifier.*`` while verdicts are not evaluated.
+_CLASSIFIER_PLACEHOLDER: Dict[str, Any] = {
+    "flagged": False,
+    "categories": [],
+    "confidence": 0.0,
+    "new_segments": 0,
+}
+
+
+def _matches_when_flagged(
+    expression: str, condition_type: str, bindings: Dict[str, Any]
+) -> bool:
+    """Evaluate ``expression`` with the classifier bound as flagged.
+
+    Args:
+        expression: Condition expression.
+        condition_type: ``simple`` or ``cel``.
+        bindings: Bindings holding the not-flagged placeholder.
+
+    Returns:
+        Whether it also matches when the classifier flags; errors are False.
+    """
+    flagged = dict(bindings)
+    flagged["classifier"] = {
+        "flagged": True,
+        "categories": ["classifier_manipulation"],
+        "confidence": 1.0,
+        "new_segments": 1,
+    }
+    try:
+        return bool(
+            evaluate_condition_against_bindings(expression, condition_type, flagged)
+        )
+    except Exception:  # noqa: BLE001 - an unevaluable alternative never matches
+        return False
+
+
+#: Detector-summary key set when a rule's classifier could not run.
+CLASSIFIER_UNAVAILABLE_KEY = "classifier.unavailable"
+
+
+def default_unavailable_reason() -> str:
+    """Reason when no classifier runtime was prepared for the evaluation.
+
+    The gateway prepares one for ``model.request``. Tool targets are enforced
+    in Phase C, so there the classifier is ``not_enforced`` (or ``disabled``
+    with the flag off). Either way the rule fails closed.
+    """
+    from preloop.services.classifier_detector import classifier_detector_enabled
+    from preloop.services.classifier_detector.client import (
+        UNAVAILABLE_DISABLED,
+        UNAVAILABLE_NOT_ENFORCED,
+    )
+
+    return (
+        UNAVAILABLE_NOT_ENFORCED
+        if classifier_detector_enabled()
+        else UNAVAILABLE_DISABLED
+    )
+
+
+def classifier_unavailable_summary(
+    rule: ModelIORule, reason: Optional[str] = None
+) -> Dict[str, Any]:
+    """Detector summary for a rule whose classifier could not run.
+
+    Args:
+        rule: A rule that uses a classifier.
+        reason: Reason code; :func:`default_unavailable_reason` when omitted.
+
+    Returns:
+        Metadata only: classifier name and the reason code.
+    """
+    if reason is None:
+        reason = default_unavailable_reason()
+    return {
+        CLASSIFIER_UNAVAILABLE_KEY: reason,
+        "classifier.name": rule.classifier_name(),
+        "detector_timeout": True,
+    }
+
+
+def _run_classifier(
+    rule: ModelIORule, runtime: Optional[Any]
+) -> tuple[Optional[Any], Optional[str]]:
+    """Run the rule's classifier once.
+
+    Args:
+        rule: A rule that uses a classifier.
+        runtime: The request's classifier runtime, if one was prepared.
+
+    Returns:
+        ``(outcome, None)`` on a verdict, ``(None, reason)`` when unavailable.
+    """
+    from preloop.services.classifier_detector.client import (
+        ClassifierUnavailableError,
+    )
+
+    if runtime is None:
+        return None, default_unavailable_reason()
+    try:
+        return runtime.evaluate(rule.id, rule.classifier_name()), None
+    except ClassifierUnavailableError as exc:
+        logger.warning(
+            "Classifier unavailable rule_id=%s classifier=%s reason=%s",
+            rule.id,
+            rule.classifier_name(),
+            exc.reason,
+        )
+        return None, exc.reason
+    except Exception as exc:  # noqa: BLE001 - every failure is unavailable
+        logger.warning(
+            "Classifier failed rule_id=%s classifier=%s error=%s",
+            rule.id,
+            rule.classifier_name(),
+            type(exc).__name__,
+        )
+        return None, "upstream_error"
+
+
 def _timeout_fail_mode(rule: ModelIORule) -> str:
     value = rule.on_detector_timeout
     if hasattr(value, "value"):
         return str(value.value)
     return str(value)
+
+
+def destination_is_local(ai_model: Any) -> bool:
+    """True when the destination model runs on local inference (``model.local``).
+
+    Args:
+        ai_model: The resolved destination model, or None.
+
+    Returns:
+        Whether the model is local; False when unknown.
+    """
+    if ai_model is None:
+        return False
+    try:
+        from preloop.services.local_model_pricing import uses_local_inference
+
+        return bool(uses_local_inference(ai_model))
+    except Exception:  # noqa: BLE001 - unknown is not local
+        return False
 
 
 def _build_bindings(
@@ -578,7 +721,12 @@ def _build_bindings(
             or ""
         )
     bindings: Dict[str, Any] = {
-        "model": {"id": model_id, "provider": provider, "name": name},
+        "model": {
+            "id": model_id,
+            "provider": provider,
+            "name": name,
+            "local": destination_is_local(ai_model),
+        },
         "session": {"id": session_id or ""},
         "request": {"text": text if target == "model.request" else ""},
         "response": {"text": text if target == "model.response" else ""},
@@ -694,10 +842,14 @@ def _build_notice(
     model_alias: Optional[str] = None,
     agent_ref: Optional[str] = None,
     runtime_session_id: Optional[Any] = None,
+    classifier_excerpt: bool = False,
+    excerpt: Optional[str] = None,
 ) -> Optional[PolicyNotice]:
     account_uuid = _uuid_or_none(account_id)
     if account_uuid is None:
         return None
+    if not classifier_excerpt:
+        excerpt = build_excerpt(text, condition.expression)
     return PolicyNotice(
         account_id=account_uuid,
         user_id=_uuid_or_none(user_id),
@@ -705,12 +857,27 @@ def _build_notice(
         rule_id=rule.id,
         rule_description=condition.description or rule.description,
         text_sha256=digest,
-        excerpt=build_excerpt(text, condition.expression),
+        excerpt=excerpt,
         approval_workflow=rule.approval_workflow,
         model_alias=model_alias,
         agent_ref=agent_ref,
         runtime_session_id=_uuid_or_none(runtime_session_id),
     )
+
+
+def _audit_repeat_notice(notice: PolicyNotice, rule: ModelIORule) -> None:
+    """Audit a repeated notify hit that gets no hit row. Never raises."""
+    stamped = replace(notice, audit_event_id=uuid4())
+    try:
+        fields = _audit_notice(stamped, rule)
+        if outbox_enabled():
+            from preloop.models.db.session import get_session_factory
+
+            with get_session_factory()() as db:
+                _log_policy_decision_async(db=db, **fields)
+                db.commit()
+    except Exception:  # noqa: BLE001 - notify must never fail the call
+        logger.warning("Policy notice audit failed")
 
 
 def _emit_notices(
@@ -743,6 +910,7 @@ def evaluate_model_io(
     model_alias: Optional[str] = None,
     agent_ref: Optional[str] = None,
     runtime_session_id: Optional[Any] = None,
+    classifier_runtime: Optional[Any] = None,
 ) -> ModelIODecision:
     """Evaluate model I/O rules for one target.
 
@@ -758,6 +926,12 @@ def evaluate_model_io(
     matched the returned action is ``notify``, which proceeds like allow.
     A notify-only rule whose detectors time out or whose condition fails to
     evaluate is skipped rather than denying.
+
+    ``classifier_runtime`` (a
+    :class:`~preloop.services.classifier_detector.runtime.ClassifierRuntime`)
+    evaluates classifier rules segment by segment. Without one, a condition
+    that reads ``classifier.*`` makes the rule "classifier unavailable",
+    which follows ``on_detector_timeout`` and is never read as clean.
     """
     digest = _text_privacy(text)
     resolved_alias = model_alias or _model_alias_from_ai_model(ai_model)
@@ -789,6 +963,7 @@ def evaluate_model_io(
 
     for rule in matching:
         notify_only = is_notify_only(rule)
+        classifier_rule = rule.uses_classifier()
         summary = _run_detectors_with_timeout(rule, text, detector_config)
         if summary.timed_out:
             if notify_only:
@@ -825,11 +1000,26 @@ def evaluate_model_io(
             session_id=session_id,
             summary=summary,
         )
+        # The classifier runs after the deterministic detectors, and only
+        # when a condition reads it (#2760 section 4). Until then, and when it
+        # is unavailable, its attributes read as "not flagged".
+        outcome: Optional[Any] = None
+        unavailable_reason: Optional[str] = None
+        if classifier_rule:
+            bindings["classifier"] = dict(_CLASSIFIER_PLACEHOLDER)
+        rule_matched = False
         for condition in rule.conditions:
             action = _condition_action(condition)
             condition_type = condition.condition_type
             if hasattr(condition_type, "value"):
                 condition_type = condition_type.value
+            reads_classifier = classifier_rule and expression_uses_classifier(
+                condition.expression
+            )
+            if reads_classifier and outcome is None and unavailable_reason is None:
+                outcome, unavailable_reason = _run_classifier(rule, classifier_runtime)
+                if outcome is not None:
+                    bindings["classifier"] = outcome.bindings()
             try:
                 matches = evaluate_condition_against_bindings(
                     condition.expression,
@@ -859,16 +1049,35 @@ def evaluate_model_io(
                     target=target,
                     decision=decision,
                     rule=rule,
-                    text=text,
+                    # A condition that reads the classifier never gets an
+                    # excerpt of the scanned text, even when it fails.
+                    text="" if reads_classifier else text,
                     expression=None,
                     model_alias=resolved_alias,
                     agent_ref=agent_ref,
                     runtime_session_id=resolved_session,
+                    classifier_condition=reads_classifier,
                 )
                 return finish(decision)
+            if (
+                matches
+                and reads_classifier
+                and unavailable_reason is not None
+                and action not in _BLOCKING_HIT_ACTIONS
+            ):
+                # The placeholder must never read as clean: a non-blocking
+                # condition counts only when it also matches with the
+                # classifier flagged, i.e. its match does not depend on it.
+                matches = _matches_when_flagged(
+                    condition.expression, str(condition_type or "simple"), bindings
+                )
             if not matches:
                 continue
+            # A condition that reads the classifier never gets an excerpt of
+            # the scanned text: the hit gets a synthesised one, or none.
+            hit_outcome = outcome if reads_classifier else None
             if action == NOTIFY_ACTION:
+                rule_matched = True
                 notice = _build_notice(
                     rule=rule,
                     condition=condition,
@@ -880,7 +1089,21 @@ def evaluate_model_io(
                     model_alias=resolved_alias,
                     agent_ref=agent_ref,
                     runtime_session_id=resolved_session,
+                    classifier_excerpt=reads_classifier,
+                    excerpt=hit_outcome.excerpt() if hit_outcome else None,
                 )
+                if (
+                    notice is not None
+                    and record
+                    and hit_outcome is not None
+                    and hit_outcome.flagged
+                    and classifier_runtime is not None
+                    and not classifier_runtime.first_hit(rule.id, hit_outcome)
+                ):
+                    # Same flagged segments already notified in this session:
+                    # write the audit row only, no new hit or notification.
+                    _audit_repeat_notice(notice, rule)
+                    notice = None
                 if notice is not None:
                     notices.append(notice)
                 # First matching condition of this rule is used; move on
@@ -891,7 +1114,11 @@ def evaluate_model_io(
                 redactions.append(hit)
                 if record:
                     _audit_redaction(account_id, user_id, target, digest, hit, rule)
+                rule_matched = True
                 break
+            detector_summary = summary.as_dict()
+            if outcome is not None:
+                detector_summary.update(outcome.summary())
             decision = ModelIODecision(
                 action=action,
                 rule_id=rule.id,
@@ -899,9 +1126,10 @@ def evaluate_model_io(
                 or rule.description
                 or f"Rule matched: {condition.expression}",
                 approval_workflow=rule.approval_workflow,
-                detector_summary=summary.as_dict(),
+                detector_summary=detector_summary,
                 text_sha256=digest,
                 expression=condition.expression,
+                classifier=hit_outcome,
             )
             _record_blocking_hit(
                 record=record,
@@ -910,8 +1138,43 @@ def evaluate_model_io(
                 target=target,
                 decision=decision,
                 rule=rule,
-                text=text,
+                text="" if reads_classifier else text,
                 expression=condition.expression,
+                model_alias=resolved_alias,
+                agent_ref=agent_ref,
+                runtime_session_id=resolved_session,
+                classifier_outcome=hit_outcome,
+                classifier_runtime=classifier_runtime,
+                classifier_condition=reads_classifier,
+            )
+            return finish(decision)
+
+        if unavailable_reason is not None and not rule_matched:
+            # The classifier could not decide. That follows
+            # on_detector_timeout and is never read as clean; notify-only
+            # rules are skipped (#2760 section 6).
+            if notify_only or _timeout_fail_mode(rule) != "deny":
+                continue
+            decision = ModelIODecision(
+                action="deny",
+                rule_id=rule.id,
+                rule_description=f"Classifier unavailable on rule {rule.id}",
+                detector_summary={
+                    **summary.as_dict(),
+                    **classifier_unavailable_summary(rule, unavailable_reason),
+                },
+                text_sha256=digest,
+            )
+            _record_blocking_hit(
+                record=record,
+                account_id=account_id,
+                user_id=user_id,
+                target=target,
+                decision=decision,
+                rule=rule,
+                # No text: a classifier hit never stores an excerpt.
+                text="",
+                expression=None,
                 model_alias=resolved_alias,
                 agent_ref=agent_ref,
                 runtime_session_id=resolved_session,
@@ -1087,11 +1350,19 @@ def _record_blocking_hit(
     model_alias: Optional[str],
     agent_ref: Optional[str],
     runtime_session_id: Optional[UUID],
+    classifier_outcome: Optional[Any] = None,
+    classifier_runtime: Optional[Any] = None,
+    classifier_condition: bool = False,
 ) -> None:
     """Audit a terminal match and store a hit for deny and approval.
 
     A failing hit write does not change ``decision``. Allow matches are
     audited exactly as before and are not stored as hits.
+
+    A condition that reads ``classifier.*`` never stores an excerpt of the
+    scanned text: the hit gets the outcome's synthesised excerpt, or none.
+    A hit is written the first time a flagged segment is seen for the rule
+    in a runtime session; repeats write the audit row only (#2760 section 10).
     """
     if not record:
         return
@@ -1106,6 +1377,19 @@ def _record_blocking_hit(
     account_uuid = _uuid_or_none(account_id)
     if account_uuid is None:
         return
+    if classifier_condition:
+        excerpt = classifier_outcome.excerpt() if classifier_outcome else None
+    else:
+        excerpt = build_excerpt(text, expression)
+    if (
+        classifier_outcome is not None
+        and classifier_runtime is not None
+        and classifier_outcome.flagged
+        and not classifier_runtime.first_hit(rule.id, classifier_outcome)
+    ):
+        # Repeat of segments already recorded in this session: the audit
+        # row above is enough; no new hit and no new notification.
+        return
     notice = PolicyNotice(
         account_id=account_uuid,
         user_id=_uuid_or_none(user_id),
@@ -1113,7 +1397,7 @@ def _record_blocking_hit(
         rule_id=decision.rule_id or rule.id,
         rule_description=decision.rule_description,
         text_sha256=decision.text_sha256 or "",
-        excerpt=build_excerpt(text, expression),
+        excerpt=excerpt,
         action=decision.action,
         model_alias=model_alias,
         agent_ref=agent_ref,
@@ -1203,6 +1487,8 @@ def _audit_notice(notice: PolicyNotice, rule: Optional[ModelIORule]) -> Dict[str
 
 def _gateway_error(provider: str, decision: ModelIODecision) -> ModelGatewayAPIError:
     suffix = f" (rule {decision.rule_id})" if decision.rule_id else ""
+    if (decision.detector_summary or {}).get(CLASSIFIER_UNAVAILABLE_KEY):
+        suffix += ": classifier unavailable"
     return ModelGatewayAPIError(
         provider=provider,  # type: ignore[arg-type]
         status_code=403,
@@ -1389,6 +1675,10 @@ def _apply_decision(
             )
         )
         if approved:
+            runtime = getattr(gateway, "_classifier_runtime", None)
+            if runtime is not None and decision.classifier is not None:
+                # Approved segments do not ask again in this runtime session.
+                runtime.record_approval(decision.rule_id or "", decision.classifier)
             return
         raise _gateway_error(provider, decision)
     if decision.action == "deny":
@@ -1417,7 +1707,11 @@ def load_gateway_policy_blocks(
 
 
 def _load_gateway_policy_rules(
-    gateway: Any, *, ai_model: Any, provider: str
+    gateway: Any,
+    *,
+    ai_model: Any,
+    provider: str,
+    request_segments: Optional[Callable[[], List[Any]]] = None,
 ) -> List[ModelIORule]:
     """Finish the policy read before waits, and fail closed on database errors.
 
@@ -1426,7 +1720,12 @@ def _load_gateway_policy_rules(
     ones, and its detector configuration is parked on
     ``gateway._sensitive_detector_config`` so custom patterns work after the
     connection has been released.
+
+    When ``request_segments`` is given and a ``model.request`` rule uses a
+    classifier, the classifiers are resolved in the same window (locality
+    re-check, transport, keys) and parked on ``gateway._classifier_runtime``.
     """
+    gateway._classifier_runtime = None
     try:
         try:
             account_id = gateway.auth_context.account_id
@@ -1447,6 +1746,14 @@ def _load_gateway_policy_rules(
             gateway._sensitive_detector_config = (
                 detector_config_from(sensitive) if rules and sensitive else None
             )
+            if request_segments is not None:
+                gateway._classifier_runtime = _prepare_classifier_runtime(
+                    gateway,
+                    rules=rules,
+                    sensitive=sensitive,
+                    ai_model=ai_model,
+                    request_segments=request_segments,
+                )
             return rules
         finally:
             release = getattr(gateway, "release_db_for_wait", None)
@@ -1462,6 +1769,35 @@ def _load_gateway_policy_rules(
         ) from exc
 
 
+def _prepare_classifier_runtime(
+    gateway: Any,
+    *,
+    rules: Sequence[ModelIORule],
+    sensitive: SensitiveDataConfig,
+    ai_model: Any,
+    request_segments: Callable[[], List[Any]],
+) -> Optional[Any]:
+    """Resolve the request's classifiers while the session is open."""
+    if not any(
+        rule.enabled and str(rule.target) == "model.request" and rule.classifier_name()
+        for rule in rules
+    ):
+        return None
+    from preloop.services.classifier_detector.runtime import prepare_request_runtime
+
+    return prepare_request_runtime(
+        gateway.db,
+        account_id=gateway.auth_context.account_id,
+        rules=rules,
+        sensitive=sensitive,
+        segments=request_segments(),
+        destination_local=destination_is_local(ai_model),
+        runtime_session_id=_uuid_or_none(
+            getattr(gateway, "_resolved_runtime_session_id", None)
+        ),
+    )
+
+
 def enforce_request_policy(
     gateway: Any,
     *,
@@ -1471,8 +1807,17 @@ def enforce_request_policy(
     provider: str,
 ) -> None:
     """Evaluate model.request rules before the provider call."""
+    from preloop.services.classifier_detector.segments import (
+        extract_request_segments,
+    )
+
     account_id = gateway.auth_context.account_id
-    rules = _load_gateway_policy_rules(gateway, ai_model=ai_model, provider=provider)
+    rules = _load_gateway_policy_rules(
+        gateway,
+        ai_model=ai_model,
+        provider=provider,
+        request_segments=lambda: extract_request_segments(messages, payload),
+    )
     if not any(rule.enabled and str(rule.target) == "model.request" for rule in rules):
         return
     text = canonical_request_text(messages, payload)
@@ -1488,6 +1833,7 @@ def enforce_request_policy(
         model_alias=_requested_model_alias(payload, ai_model),
         agent_ref=_agent_ref_from_gateway(gateway),
         runtime_session_id=getattr(gateway, "_resolved_runtime_session_id", None),
+        classifier_runtime=getattr(gateway, "_classifier_runtime", None),
     )
     _apply_decision(
         gateway=gateway,

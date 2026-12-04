@@ -147,10 +147,7 @@ func reregisterSidecarService(spec agentControlSidecarSpec, platform string) err
 	switch platform {
 	case "darwin":
 		domain := fmt.Sprintf("gui/%d", os.Getuid())
-		// bootout also removes a loaded job with no PID after a failed start.
-		// A job that is already unloaded can proceed directly to bootstrap.
-		_ = runSidecarServiceManager("launchctl", "bootout", domain+"/ai.preloop."+spec.ServiceSlug)
-		return runSidecarServiceManager("launchctl", "bootstrap", domain, spec.launchdPath())
+		return rebootstrapLaunchdJob(domain, "ai.preloop."+spec.ServiceSlug, spec.launchdPath())
 	case "linux":
 		if err := runSidecarServiceManager("systemctl", "--user", "daemon-reload"); err != nil {
 			return err
@@ -158,6 +155,43 @@ func reregisterSidecarService(spec agentControlSidecarSpec, platform string) err
 		return runSidecarServiceManager("systemctl", "--user", "restart", spec.systemdUnit())
 	default:
 		return errAgentControlSidecarServiceUnsupported
+	}
+}
+
+// launchdUnloadWait bounds how long a re-registration waits for launchd to
+// remove the old job; launchdPoll is the interval between checks.
+var (
+	launchdUnloadWait = 15 * time.Second
+	launchdPoll       = 250 * time.Millisecond
+)
+
+// rebootstrapLaunchdJob replaces a launchd job with the definition in plist.
+//
+// launchctl bootout can return before launchd has removed the job (for
+// example "Operation now in progress" while the process is still exiting).
+// Bootstrapping a label that is still loaded fails with exit status 5
+// (Input/output error), so wait until "launchctl print" no longer finds the
+// job, then bootstrap. A bootstrap that still races the teardown is retried
+// until the same deadline.
+func rebootstrapLaunchdJob(domain, label, plist string) error {
+	target := domain + "/" + label
+	// The result is deliberately not checked here: an unloaded job reports
+	// an error, and a job still exiting is handled by the wait below.
+	bootoutErr := runSidecarServiceManager("launchctl", "bootout", target)
+	deadline := time.Now().Add(launchdUnloadWait)
+	for runSidecarServiceManager("launchctl", "print", target) == nil {
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("launchd still has %s loaded after bootout: %v", label, bootoutErr)
+		}
+		time.Sleep(launchdPoll)
+	}
+	for {
+		err := runSidecarServiceManager("launchctl", "bootstrap", domain, plist)
+		if err == nil || !strings.Contains(err.Error(), "exit status 5") ||
+			!time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(launchdPoll)
 	}
 }
 

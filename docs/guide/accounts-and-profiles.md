@@ -84,6 +84,15 @@ falls back to another account's tokens.
 The gated groups are hidden from `preloop --help` unless the server reports
 their capability. Running one anyway prints which capability is off.
 
+## Signing out of the CLI
+
+`preloop auth logout` revokes, on the server, each login stored in the profile:
+the one `preloop login` created and the one each `preloop accounts switch` stored.
+Other devices and the console stay signed in. A login issued by an older server or
+CLI may have no session of its own on the server; logout then says so and points to
+`preloop auth logout --all`. `preloop accounts switch` gives the new account's
+login its own session, so it can be revoked on its own.
+
 ## Sign out everywhere
 
 In **Settings → Security**, choose **Sign out everywhere** to end your

@@ -256,10 +256,16 @@ function splitUrl(path: string): {
   return { pathname: url.pathname, search: url.search, hash: url.hash };
 }
 
+/** A path whose last segment has a file extension, such as `/a/brief.pdf`. */
+const STATIC_FILE_PATH = /\/[^/]+\.[a-z0-9]+$/i;
+
 /**
  * Anchors the router must not swallow, matching what Vaadin Router ignored:
  * modified clicks, other targets, downloads, opt-outs, cross-origin links, and
- * same-page fragment links (which the browser scrolls for us).
+ * same-page fragment links (which the browser scrolls for us). Links to
+ * static files (a last path segment with an extension, e.g. a blog PDF) also
+ * go to the browser: no app route has one, so routing them only renders the
+ * not-found view until the user reloads.
  */
 function routableAnchor(event: MouseEvent): HTMLAnchorElement | undefined {
   if (event.defaultPrevented || event.button !== 0) return undefined;
@@ -280,6 +286,7 @@ function routableAnchor(event: MouseEvent): HTMLAnchorElement | undefined {
   const url = new URL(anchor.href, document.baseURI);
   if (url.origin !== window.location.origin) return undefined;
   if (url.pathname === window.location.pathname && url.hash) return undefined;
+  if (STATIC_FILE_PATH.test(url.pathname)) return undefined;
   return anchor;
 }
 

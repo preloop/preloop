@@ -7,8 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Classifier detector, Phase B (#2762): classifier verdicts are enforced on
+  `model.request`. Each request is split into segments and only segments no
+  cache knows are classified; verdicts are cached in memory and in a new
+  `classifier_verdict` table (keys and verdicts, no text, 7-day TTL refreshed
+  on use, swept daily). Concurrent requests share one in-flight call, tool
+  results passing through the MCP proxy are classified on arrival, assistant
+  messages are never classified, and the prompt's system message is a stable
+  prefix sent with `cache_prompt`. `classifier.*` and `model.local` bind into
+  conditions. Every failure is "classifier unavailable" and follows
+  `on_detector_timeout`. Approvals are remembered per flagged segment and
+  runtime session; hits for classifier conditions carry a synthesised excerpt
+  and are written once per segment, rule and session. Tool targets remain
+  fail-closed until Phase C.
+- Classifier detector, Phase A (#2761): declare classifiers under
+  `sensitive_data.detectors.classifiers` and bind them from
+  `sensitive_data` and `model_io` rules. Apply, validate and upload reject a
+  classifier whose model is not local, naming the field. The prompt template
+  keeps scanned text out of the system message behind per-call nonce markers,
+  and replies are parsed strictly against a JSON schema. New
+  `preloop policy classifier eval` runs a labelled dataset through a
+  classifier and writes a JSON and Markdown report; a synthetic 300-item
+  starter set ships with it. Calls need `PRELOOP_CLASSIFIER_DETECTOR=true`.
+  Enforcement is not wired yet: rules that use a classifier treat it as
+  unavailable and follow `on_detector_timeout` (deny by default).
+
+## [1.1.0-rc.11] - 2026-12-04
+
 ### Fixed
 
+- Extensions no longer says enforcement is Off while runtime denial is on.
+  Extensions and Compliance share one wording for extension blocking.
+- A call refused because of an extension decision points to that extension's
+  page in Console > Extensions instead of Approvals, where no request exists.
+  The permission check returns the page as `review_url`.
+- Preloop's own hooks appear in Extensions by event name (for example
+  "Preloop SubagentStop hook") instead of a `hash:` identifier, are marked
+  Preloop and count as approved by default, not as needing a decision.
+- A native tool call held for a person prints what is waiting, the approval
+  link and the timeout while it waits (Claude Code streams it as hook
+  progress). Onboarding states in one line that approvals are on and where
+  they go.
+- A machine without a platform machine id (most containers) is one device.
+  Onboarding, discovery reports and the runner use one identity: a
+  `--device-ref` given to `agents discover --report` is remembered, and a
+  report that takes over from the CLI's random fallback id carries that id so
+  the server can verify and fold the earlier device into the current one. Agent types no longer count such a machine twice or
+  list its onboarded agent as not onboarded.
+- Onboarding and current-user reports create the fallback workstation id when
+  `~/.preloop` is writable instead of printing "could not determine
+  workstation identity without writing state; supply --device-ref".
+- `agents extensions` treats the current directory as scanned when it is a
+  saved project root reached through another path (a symlink, or `/tmp` and
+  `/private/tmp`), and its coverage note names saved roots.
+
+- `preloop update` waits for launchd to unload each replaced sidecar job before
+  bootstrapping it again, so the restart no longer fails with
+  "Bootstrap failed: 5: Input/output error".
+- Refreshing an onboarded agent revokes the key it replaces instead of leaving
+  it valid. `preloop agents prune-keys` lists the unused keys earlier refreshes
+  left behind and revokes them with `--apply`.
+- An agent recorded under its hook settings file (for example Devin's
+  `config.json`) is refreshed once, as the installation it belongs to, rather
+  than as a second agent with its own key.
+- `preloop update` no longer offers to set up agents whose installation it
+  cannot confirm; it says why each was skipped.
+- A refresh keeps the routed model within the agent's allowed models and says
+  which model it configured.
+- After a refresh, model-routed agents get the gateway probe
+  `preloop agents validate --live` sends, instead of being reported unverified.
 - Deleting a subaccount whose agents had used the gateway no longer answers
   409 `fk_api_usage_api_key_id_api_key`. Usage, events and people outlive the
   account with their references cleared; those keys are now deferrable, so an

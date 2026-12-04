@@ -1017,6 +1017,64 @@ def _load_sensitive_data_policy(account_id: str):
     return config, detector_config_from(config)
 
 
+def _preclassify_tool_result_sync(account_id: str, result: Any) -> int:
+    """Claim and start classifying a tool result for later model requests.
+
+    Reads the account's model I/O rules and sensitive-data block, and for
+    each classifier a ``model.request`` rule uses, starts the result's
+    classification in the background (#2762 latency item 3). Returns how
+    many classifications started.
+    """
+    from preloop.services.classifier_detector.runtime import (
+        preclassify_tool_result,
+    )
+    from preloop.services.model_content_policy import load_gateway_policy_blocks
+    from preloop.services.sensitive_data.tool_policy import (
+        compile_model_io_rules,
+        merge_model_io_rules,
+    )
+
+    db = next(get_db())
+    try:
+        rules, sensitive = load_gateway_policy_blocks(db, account_id)
+        if sensitive.rules:
+            rules = merge_model_io_rules(rules, compile_model_io_rules(sensitive))
+        return preclassify_tool_result(
+            db,
+            account_id=account_id,
+            rules=rules,
+            sensitive=sensitive,
+            result=result,
+        )
+    finally:
+        db.close()
+
+
+async def _preclassify_tool_result(account_id: Optional[str], result: Any) -> None:
+    """Pre-classify a tool result off the loop; never fails the tool call.
+
+    A tool result the agent is about to forward to its model is classified
+    now, so the ``model.request`` that carries it is a verdict-cache hit or
+    waits on this in-flight call instead of starting another. Nothing runs
+    while the classifier flag is off.
+    """
+    from preloop.services.classifier_detector import classifier_detector_enabled
+
+    if (
+        not account_id
+        or result is None
+        or getattr(result, "is_error", False)
+        or not classifier_detector_enabled()
+    ):
+        return
+    try:
+        await asyncio.get_event_loop().run_in_executor(
+            None, _preclassify_tool_result_sync, account_id, result
+        )
+    except Exception as exc:  # noqa: BLE001 - the request path classifies itself
+        logger.warning("Tool result pre-classification failed: %s", type(exc).__name__)
+
+
 def _resolve_approval_workflow_id(
     account_id: str, workflow_name: Optional[str]
 ) -> Optional[str]:
@@ -3329,6 +3387,7 @@ async def {internal_name}({params_str}):
                     result=result,
                     correlation_id=correlation_id,
                 )
+            await _preclassify_tool_result(user_context.account_id, result)
         except asyncio.CancelledError:
             exec_status = "cancelled"
             exec_error = "Caller cancelled the tool call"

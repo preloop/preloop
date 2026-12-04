@@ -182,6 +182,14 @@ services:
       - extensions-claude:/home/agent/.claude
       - extensions-preloop:/home/agent/.preloop
 
+  # One container, one device: no /etc/machine-id, ~/.preloop writable.
+  agent-device:
+    <<: *agent
+    environment: *agent-env
+    volumes:
+      - device-claude:/home/agent/.claude
+      - device-preloop:/home/agent/.preloop
+
   # Variant 4: read-only settings and no Claude login anywhere.
   agent-no-login:
     <<: *agent
@@ -241,6 +249,8 @@ networks:
 volumes:
   extensions-claude:
   extensions-preloop:
+  device-claude:
+  device-preloop:
   writable-claude:
   writable-preloop:
   ro-settings-preloop:

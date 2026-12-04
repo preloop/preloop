@@ -142,6 +142,15 @@ scans the union: the runner's scheduled and early reports and
 `preloop agents discover --report`. An elevated runner that scans all user
 profiles keeps each profile's own project registry and ignores these roots.
 
+You rarely need to add the root by hand. When `preloop agents onboard` sends the
+extension report, its review lists the current project (and any project root an
+installed plugin names) as a row, on by default. A kept root's skills, commands,
+hooks, subagents, MCP servers (`.mcp.json`) and project-scope plugins are scanned
+by that report, and the root is saved here for every later one. Leave them out with
+`--include-projects=false`, or answer no for a row after `e` in the review.
+`preloop agents discover --report` run from inside a project scans that project
+too and prints the `projects add` command that keeps it in later reports.
+
 Between scheduled reports the runner reports early, at most every two minutes,
 when:
 
@@ -265,8 +274,12 @@ report builder does not populate it. Optional evidence fields and the exact
 hash inputs are documented in the [collector field inventory](endpoint-coverage.md#fields-and-data-paths).
 
 The machine id is `/etc/machine-id` on Linux, `IOPlatformUUID` on macOS and
-`MachineGuid` on Windows. When none is available, reporting reuses an existing fallback identity or requires
-`--device-ref`. The read-only collector never creates an identity file.
+`MachineGuid` on Windows. When none is available (a container usually has no
+`/etc/machine-id`), a current-user report, onboarding and the runner share a
+random fallback id saved in the CLI configuration directory, created on first
+use. Only when that directory is not writable does reporting ask for
+`--device-ref`. The elevated all-users collector never creates an identity
+file.
 
 ## What the report never carries
 
@@ -510,7 +523,16 @@ enforcement or use.
 
 For a fleet roster with an explicit administrative identifier, use
 `preloop agents discover --report --device-ref synthetic-device`. This replaces
-OS machine-id discovery for the report fingerprint. The identifier is stripped
+OS machine-id discovery for the report fingerprint. The CLI remembers the
+reference in its configuration directory (`device-ref`), so onboarding and the
+runner on that machine report the same device. When the machine had already
+reported under the CLI's own random fallback id, the report also carries that
+id (`replaces_workstation_id`). The server recomputes its salted fingerprint,
+which only the machine holding the id can name, folds the earlier device into
+this one (onboarded links and ignore decisions move with it) and does not
+store the id. While a runner is still bound to the earlier fingerprint the
+fold waits for the runner's next identity refresh. The OS machine id is never
+sent. The identifier is stripped
 of surrounding whitespace, then hashed with the same account salt and
 `preloop-workstation:v1:` namespace; the raw value is never sent. It does not
 turn reporting on without `--report` or the existing opt-in environment flag.
@@ -641,8 +663,9 @@ included with the repeatable `--project` flag are also scanned for
 registry entry does not register its root for the skill/command/hook walk. If
 that root, or the current directory's `.claude` directory, is outside the selected
 roots, collection is partial (`extension_project_unscanned`) in both the local
-listing and the console's report evidence. The listing exits 2 and explains how
-to include the current directory without modifying Claude's configuration:
+listing and the console's report evidence. The listing exits 2 and names the
+command that includes the root in every report from the device
+(`preloop agents discover projects add <root>`), or for one command only:
 
 ```sh
 preloop agents extensions --project .
@@ -651,7 +674,8 @@ preloop agents discover --report --project .
 ```
 
 Use the same project selection for local checks and reporting. Roots saved with
-`preloop agents discover projects add` are added to every `--report`. `--project` cannot
+`preloop agents discover projects add` are added to every `--report` and to
+every `preloop agents extensions` listing and check. `--project` cannot
 be combined with `--all-users`; the all-users scan remains profile-local.
 
 ### Removal and partial reports
