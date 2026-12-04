@@ -60,6 +60,57 @@ func planManagedModelSelection(
 	output io.Writer,
 	notices io.Writer,
 ) (managedModelSelection, error) {
+	selection, err := pickManagedModel(client, agent, inferred, opts, input, output, notices)
+	if err != nil || len(opts.AllowedModels) == 0 {
+		return selection, err
+	}
+	return keepSelectionAllowed(selection, opts.AllowedModels, notices), nil
+}
+
+// keepSelectionAllowed replaces a selected model the agent is not allowed to
+// use with an allowed choice, preferring the model the agent has configured
+// now, and says which model it kept.
+func keepSelectionAllowed(
+	selection managedModelSelection, allowed []string, notices io.Writer,
+) managedModelSelection {
+	if selection.Alias == "" || allowedModelsCoverSelection(allowed, selection.Alias, selection.Model) {
+		return selection
+	}
+	var pick *gatewayModelChoice
+	for i, choice := range selection.Choices {
+		if !allowedModelsCoverSelection(allowed, choice.Alias, choice.Model) {
+			continue
+		}
+		if pick == nil || (choice.Inferred && !pick.Inferred) {
+			pick = &selection.Choices[i]
+		}
+	}
+	if pick == nil {
+		fmt.Fprintf(notices, //nolint:errcheck
+			"No model this agent is allowed to use (%s) is configured for the gateway; kept %s.\n",
+			formatAllowedModelsList(allowed), selection.Alias)
+		return selection
+	}
+	why := "an allowed model"
+	if pick.Inferred {
+		why = "the model it uses now"
+	}
+	fmt.Fprintf(notices, //nolint:errcheck
+		"%s is not in this agent's allowed models; configured %s (%s) instead.\n",
+		selection.Alias, pick.Alias, why)
+	selection.Alias, selection.Model = pick.Alias, pick.Model
+	return selection
+}
+
+func pickManagedModel(
+	client *api.Client,
+	agent AgentConfig,
+	inferred *managedGatewayUpstream,
+	opts managedEnrollmentOptions,
+	input io.Reader,
+	output io.Writer,
+	notices io.Writer,
+) (managedModelSelection, error) {
 	interactive := shouldPromptForManagedModel(opts)
 	listNotes := notices
 	if interactive && strings.TrimSpace(opts.PreferredModel) == "" {

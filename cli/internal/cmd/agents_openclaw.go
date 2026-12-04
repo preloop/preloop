@@ -324,6 +324,9 @@ type managedEnrollmentOptions struct {
 	// ``--model``. When set, the interactive model picker is skipped and this
 	// alias is used for gateway onboarding.
 	PreferredModel string
+	// AllowedModels, when set, is the existing agent's allowed models. A
+	// refresh then only configures a model they cover.
+	AllowedModels []string
 	// PinModelFamilies keeps writing the stock Claude Code family env pins
 	// (ANTHROPIC_DEFAULT_OPUS_MODEL / _SONNET_MODEL / _HAIKU_MODEL). It is off
 	// by default so new Anthropic releases arrive with the next Claude Code

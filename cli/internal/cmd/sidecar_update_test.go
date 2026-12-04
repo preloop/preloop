@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/preloop/preloop/cli/internal/testenv"
 	"github.com/spf13/cobra"
@@ -183,6 +184,9 @@ func TestSidecarUpdateDrainsRunningVersionOnRetry(t *testing.T) {
 	}
 	runSidecarServiceManager = func(name string, args ...string) error {
 		command := strings.Join(args, " ")
+		if strings.HasPrefix(command, "print ") {
+			return errors.New("job not loaded")
+		}
 		if strings.HasPrefix(command, "bootstrap ") || strings.HasPrefix(command, "--user restart ") {
 			restarts.Add(1)
 		}
@@ -325,7 +329,7 @@ func TestReplacementReregistersBothLaunchdSidecars(t *testing.T) {
 		var calls []string
 		runSidecarServiceManager = func(name string, args ...string) error {
 			calls = append(calls, name+" "+strings.Join(args, " "))
-			if args[0] == "bootout" {
+			if args[0] == "bootout" || args[0] == "print" {
 				return errors.New("job was not loaded")
 			}
 			return nil
@@ -336,11 +340,96 @@ func TestReplacementReregistersBothLaunchdSidecars(t *testing.T) {
 		domain := fmt.Sprintf("gui/%d", os.Getuid())
 		want := []string{
 			"launchctl bootout " + domain + "/ai.preloop." + spec.ServiceSlug,
+			"launchctl print " + domain + "/ai.preloop." + spec.ServiceSlug,
 			"launchctl bootstrap " + domain + " " + spec.launchdPath(),
 		}
 		if !reflect.DeepEqual(calls, want) {
 			t.Errorf("%s re-registration = %v, want %v", spec.Command, calls, want)
 		}
+	}
+}
+
+// fakeLaunchd models launchd's label table: bootout returns before the job
+// is gone, and bootstrap of a label that is still loaded fails with 5.
+type fakeLaunchd struct {
+	loaded       map[string]bool
+	exitingPolls map[string]int
+	bootstraps   []string
+}
+
+func (f *fakeLaunchd) run(name string, args ...string) error {
+	if name != "launchctl" {
+		return fmt.Errorf("unexpected %s", name)
+	}
+	switch args[0] {
+	case "bootout":
+		if !f.loaded[args[1]] {
+			return errors.New("exit status 3: Boot-out failed: 3: No such process")
+		}
+		f.exitingPolls[args[1]] = 3
+		return errors.New("exit status 36: Boot-out failed: 36: Operation now in progress")
+	case "print":
+		if f.exitingPolls[args[1]] > 0 {
+			f.exitingPolls[args[1]]--
+			if f.exitingPolls[args[1]] == 0 {
+				f.loaded[args[1]] = false
+			}
+		}
+		if f.loaded[args[1]] {
+			return nil
+		}
+		return errors.New("exit status 113: Could not find service")
+	case "bootstrap":
+		f.bootstraps = append(f.bootstraps, args[2])
+		for target, on := range f.loaded {
+			if on && strings.HasSuffix(args[2], strings.TrimPrefix(target, args[1]+"/")+".plist") {
+				return errors.New("exit status 5: Bootstrap failed: 5: Input/output error")
+			}
+		}
+		return nil
+	}
+	return nil
+}
+
+func TestReregisterWaitsForBootoutOfEveryLaunchdSidecar(t *testing.T) {
+	testenv.SetTempHome(t)
+	previous, prevPoll := runSidecarServiceManager, launchdPoll
+	t.Cleanup(func() { runSidecarServiceManager, launchdPoll = previous, prevPoll })
+	launchdPoll = time.Millisecond
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+	fake := &fakeLaunchd{loaded: map[string]bool{}, exitingPolls: map[string]int{}}
+	for _, spec := range sidecarSpecs() {
+		fake.loaded[domain+"/ai.preloop."+spec.ServiceSlug] = true
+	}
+	runSidecarServiceManager = fake.run
+	for _, spec := range sidecarSpecs() {
+		if err := reregisterSidecarService(spec, "darwin"); err != nil {
+			t.Fatalf("%s: %v", spec.Command, err)
+		}
+		if fake.loaded[domain+"/ai.preloop."+spec.ServiceSlug] {
+			t.Fatalf("%s still loaded before bootstrap", spec.Command)
+		}
+	}
+	if len(fake.bootstraps) != len(sidecarSpecs()) {
+		t.Fatalf("bootstraps = %v", fake.bootstraps)
+	}
+}
+
+func TestReregisterReportsAJobThatNeverUnloads(t *testing.T) {
+	testenv.SetTempHome(t)
+	previous, prevPoll, prevWait := runSidecarServiceManager, launchdPoll, launchdUnloadWait
+	t.Cleanup(func() {
+		runSidecarServiceManager, launchdPoll, launchdUnloadWait = previous, prevPoll, prevWait
+	})
+	launchdPoll, launchdUnloadWait = time.Millisecond, 20*time.Millisecond
+	bootstrapped := false
+	runSidecarServiceManager = func(name string, args ...string) error {
+		bootstrapped = bootstrapped || args[0] == "bootstrap"
+		return nil // bootout "succeeds" and print keeps finding the job
+	}
+	err := reregisterSidecarService(claudeAgentControlSidecarSpec(), "darwin")
+	if err == nil || bootstrapped {
+		t.Fatalf("err=%v bootstrapped=%v", err, bootstrapped)
 	}
 }
 
