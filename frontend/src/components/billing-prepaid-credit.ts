@@ -189,9 +189,16 @@ export class BillingPrepaidCredit extends LitElement {
       return;
     }
     this._loadFailed = false;
-    const first = this._state === null;
+    const previous = this._state;
     this._state = result.kind === 'ok' ? result.state : null;
-    if (first) this._cursor = this._state?.next_cursor ?? null;
+    if (previous === null) {
+      this._cursor = this._state?.next_cursor ?? null;
+      return;
+    }
+    // The cursor still points past the page read before. Keep that page's
+    // entries below the new one, so an entry newer movements pushed off the
+    // first page is neither lost nor skipped; rendering drops duplicates.
+    this._older = [...previous.history, ...this._older];
   }
 
   private _schedulePoll(): void {

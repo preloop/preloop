@@ -353,4 +353,53 @@ describe('billing-prepaid-credit', () => {
     await waitUntil(() => !byId(el, 'credit-older'));
     expect(el.shadowRoot!.querySelectorAll('tbody tr').length).to.equal(3);
   });
+
+  it('keeps an entry a refresh pushed off the first page', async () => {
+    const clock = sinon.useFakeTimers({
+      now: Date.now(),
+      shouldAdvanceTime: true,
+    });
+    const entry = (id: string, day: number): CreditHistoryEntry => ({
+      id,
+      created_at: `2026-11-${String(day).padStart(2, '0')}T10:00:00Z`,
+      type: 'usage',
+      amount_usd: '-1.00',
+      balance_after_usd: '5.00',
+    });
+    let reads = 0;
+    stub((url) => {
+      if (url.includes('cursor=b')) {
+        return json(credits({ history: [entry('c', 1)], next_cursor: null }));
+      }
+      reads += 1;
+      // First page of two: a, b. After a new movement x it is x, a.
+      return json(
+        reads === 1
+          ? credits({
+              history: [entry('a', 3), entry('b', 2)],
+              next_cursor: 'b',
+            })
+          : credits({
+              history: [entry('x', 4), entry('a', 3)],
+              next_cursor: 'a',
+            })
+      );
+    });
+    const el = await mount('processing');
+    await waitUntil(() => card(el));
+    await clock.tickAsync(3000);
+    await waitUntil(() => el.shadowRoot!.textContent!.includes('Nov 4'));
+    (byId(el, 'credit-older') as HTMLButtonElement).click();
+    await waitUntil(() => !byId(el, 'credit-older'));
+    const dates = Array.from(el.shadowRoot!.querySelectorAll('tbody tr')).map(
+      (row) => row.querySelector('td')!.textContent!.trim()
+    );
+    expect(dates).to.deep.equal([
+      'Nov 4, 2026',
+      'Nov 3, 2026',
+      'Nov 2, 2026',
+      'Nov 1, 2026',
+    ]);
+    clock.restore();
+  });
 });
