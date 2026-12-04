@@ -52,6 +52,7 @@ DISPATCHABLE_TASKS: tuple[str, ...] = (
     "deactivate_ended_run_keys",
     "expire_pending_enrollments",
     "prune_api_traffic",
+    "sweep_classifier_verdicts",
     "run_data_backfills",
     "evaluate_spend_outliers",
     "evaluate_spend_outlier_sessions",
@@ -1115,6 +1116,34 @@ async def prune_api_traffic() -> dict[str, int]:
         db = next(get_db_session())
         try:
             return _prune(db)
+        finally:
+            db.close()
+
+    return await asyncio.to_thread(_sweep)
+
+
+async def sweep_classifier_verdicts() -> dict[str, int]:
+    """Delete expired classifier verdicts and per-session segment state.
+
+    Daily. Cached verdicts live 7 days from their last use (#2760 section 3).
+
+    Returns:
+        Rows deleted per table.
+    """
+    from preloop.models.crud import (
+        crud_classifier_segment_state,
+        crud_classifier_verdict,
+    )
+
+    def _sweep() -> dict[str, int]:
+        db = next(get_db_session())
+        try:
+            return {
+                "classifier_verdict": crud_classifier_verdict.delete_expired(db),
+                "classifier_segment_state": (
+                    crud_classifier_segment_state.delete_expired(db)
+                ),
+            }
         finally:
             db.close()
 

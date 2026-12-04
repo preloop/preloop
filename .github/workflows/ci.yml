@@ -205,8 +205,8 @@ jobs:
   # ==========================================================================
   # Requirements resolve (guard)
   # ==========================================================================
-  # Every hash-pinned lock in the repo, asked one question: can pip resolve
-  # you? Nothing is installed and nothing is built.
+  # Resolve every hash-pinned lock in the repo. PRs that change a Dockerfile
+  # also build that image for amd64 to validate the image assembly.
   #
   # This exists because requirements/runtime.txt is installed by no job that
   # runs on a pull request. The release image build is the consumer, and it
@@ -219,8 +219,8 @@ jobs:
   #
   # `--report /dev/null` lets pip use PEP 658 index metadata for resolution
   # instead of downloading every wheel body, and `--require-hashes` is what
-  # Dockerfile:28-29 and scripts/generate_sbom.sh use, so this checks the same
-  # thing those do. Measured cold-cache locally: 47s for all ten lock files.
+  # the Dockerfile dependency stage and scripts/generate_sbom.sh use.
+  # Measured cold-cache locally: 47s for all ten lock files.
   requirements-resolve:
     permissions:
       contents: read
@@ -268,6 +268,20 @@ jobs:
             echo "::endgroup::"
           done
           exit "$failed"
+
+      - if: github.event_name == 'pull_request'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-selection
+
+      - name: Build changed image recipes for amd64
+        if: github.event_name == 'pull_request'
+        run: |
+          dockerfiles=$(jq -r '.paths[] | select(. == "Dockerfile" or . == "frontend/Dockerfile")' ci-selection.json)
+          while IFS= read -r dockerfile; do
+            [ -n "$dockerfile" ] || continue
+            docker build --platform linux/amd64 "$(dirname "$dockerfile")"
+          done <<< "$dockerfiles"
 
   # ==========================================================================
   # Backend Tests

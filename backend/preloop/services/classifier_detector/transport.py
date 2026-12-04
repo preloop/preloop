@@ -84,6 +84,9 @@ def _runner_transport(model: Any) -> ClassifierTransport:
             response_format=call.response_format,
             stream=False,
         )
+        if call.cache_prompt:
+            # llama.cpp keeps the KV cache of the identical system prefix.
+            body["cache_prompt"] = True
         try:
             response = runner_completion(
                 snapshot, body, stream=False, total_seconds=max(call.timeout_s, 0.1)
@@ -93,6 +96,15 @@ def _runner_transport(model: Any) -> ClassifierTransport:
         return _reply_from_response(response)
 
     return send
+
+
+#: litellm routes whose upstream is an OpenAI-compatible server (llama.cpp,
+#: vLLM, LM Studio) that accepts ``cache_prompt`` in the body.
+_EXTRA_BODY_PREFIXES = ("openai/", "hosted_vllm/", "lm_studio/", "llamafile/")
+
+
+def _accepts_extra_body(litellm_model: str) -> bool:
+    return str(litellm_model).startswith(_EXTRA_BODY_PREFIXES)
 
 
 def _endpoint_transport(db: Session, model: Any) -> ClassifierTransport:
@@ -129,6 +141,10 @@ def _endpoint_transport(db: Session, model: Any) -> ClassifierTransport:
             stream=False,
         )
         kwargs.pop("tools", None)
+        if call.cache_prompt and _accepts_extra_body(litellm_model):
+            extra_body = dict(kwargs.get("extra_body") or {})
+            extra_body["cache_prompt"] = True
+            kwargs["extra_body"] = extra_body
         try:
             response = litellm.completion(**kwargs)
         except Exception as exc:  # noqa: BLE001 - every failure is unavailable
@@ -164,7 +180,21 @@ def build_local_transport(
         )
         logger.warning("Classifier model unusable alias=%s reason=%s", alias, reason)
         raise ClassifierUnavailableError(reason)
-    model = check.model
+    return transport_for_model(db, check.model)
+
+
+def transport_for_model(db: Session, model: Any) -> ClassifierTransport:
+    """A transport for an already resolved local ``model``.
+
+    The caller must have checked locality (:func:`check_classifier_model`).
+
+    Args:
+        db: Database session; used only while building the transport.
+        model: The resolved, local model row.
+
+    Returns:
+        A transport for the model.
+    """
     if getattr(model, "endpoint_type", None) == "runner":
         return _runner_transport(model)
     return _endpoint_transport(db, model)

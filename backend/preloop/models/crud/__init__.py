@@ -102,6 +102,12 @@ from .attention_dismissal import (
     CRUDAttentionDismissal,
     crud_attention_dismissal,
 )
+from .classifier_verdict import (
+    CRUDClassifierSegmentState,
+    CRUDClassifierVerdict,
+    crud_classifier_segment_state,
+    crud_classifier_verdict,
+)
 from . import audit_outbox as crud_audit_outbox
 from . import delivery_report_policy as crud_delivery_report_policy
 from .audit_log import CRUDAuditLog
@@ -571,6 +577,10 @@ __all__ = [
     "crud_account_milestone",
     "CRUDAttentionDismissal",
     "crud_attention_dismissal",
+    "CRUDClassifierSegmentState",
+    "CRUDClassifierVerdict",
+    "crud_classifier_segment_state",
+    "crud_classifier_verdict",
     "CRUDSpendOutlierFinding",
     "CRUDSpendOutlierSettings",
     "crud_spend_outlier_finding",

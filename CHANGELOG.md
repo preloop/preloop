@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Classifier detector, Phase B (#2762): classifier verdicts are enforced on
+  `model.request`. Each request is split into segments and only segments no
+  cache knows are classified; verdicts are cached in memory and in a new
+  `classifier_verdict` table (keys and verdicts, no text, 7-day TTL refreshed
+  on use, swept daily). Concurrent requests share one in-flight call, tool
+  results passing through the MCP proxy are classified on arrival, assistant
+  messages are never classified, and the prompt's system message is a stable
+  prefix sent with `cache_prompt`. `classifier.*` and `model.local` bind into
+  conditions. Every failure is "classifier unavailable" and follows
+  `on_detector_timeout`. Approvals are remembered per flagged segment and
+  runtime session; hits for classifier conditions carry a synthesised excerpt
+  and are written once per segment, rule and session. Tool targets remain
+  fail-closed until Phase C.
 - Classifier detector, Phase A (#2761): declare classifiers under
   `sensitive_data.detectors.classifiers` and bind them from
   `sensitive_data` and `model_io` rules. Apply, validate and upload reject a

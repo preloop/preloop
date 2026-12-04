@@ -92,23 +92,37 @@ references their attributes (`pii.`, `injection.`, `moderation.`).
 | PII | email, phone, credit-card (Luhn) | `pii.found`, `pii.types_found`, `pii.count` |
 | Injection | `security_screen` regex | `injection.score`, `injection.matched_patterns` |
 | Moderation | local keyword ruleset (`local`) | `moderation.flagged`, `moderation.categories` |
-| Classifier (Phase A) | none; `detectors.classifier: {name: ...}` | `classifier.flagged`, `classifier.categories`, `classifier.confidence`, `classifier.new_segments`, `model.local` |
+| Classifier | none; `detectors.classifier: {name: ...}` | `classifier.flagged`, `classifier.categories`, `classifier.confidence`, `classifier.new_segments`, `model.local` |
 
-### Classifier detector (Phase A)
+### Classifier detector
 
 `detectors.classifier.name` binds a classifier declared under
 `sensitive_data.detectors.classifiers` to a `model.request` rule. A condition
 that reads `classifier.*` needs that binding. The classifier runs after the
-rule's deterministic detectors under its own `timeout_ms` (default 10,000,
-range 1,000 to 120,000, queue time included); `detector_timeout_ms` keeps its
-meaning for the deterministic detectors.
+rule's deterministic detectors, only when a condition reads it, under its own
+`timeout_ms` (default 10,000, range 1,000 to 120,000, queue time included);
+`detector_timeout_ms` keeps its meaning for the deterministic detectors.
 
-Phase A does not evaluate classifier verdicts yet. A rule that uses a
-classifier is "classifier unavailable" and follows `on_detector_timeout`: the
-default denies with `Blocked by content policy (rule <id>): classifier
-unavailable`, `allow` skips the rule, and notify-only rules are skipped. The
-same happens when `PRELOOP_CLASSIFIER_DETECTOR` is off. `redact` is rejected
-on a classifier rule. See
+Only new content is classified: the request is split into segments (system
+prompt, each user message, each tool result; assistant messages never), and
+segments already judged under the same classifier configuration come from the
+verdict cache. `classifier.new_segments` counts the segments classified in
+this evaluation. `threshold` is applied at evaluation, so changing it does
+not rescan. `model.local` is true when the destination model is local; with
+`skip_local_destinations: true` such requests are not classified.
+
+Timeout, runner offline, model error, a model no longer local, an invalid
+reply after one retry, an unknown category, a wrong verdict count and the
+`PRELOOP_CLASSIFIER_DETECTOR` flag being off are all "classifier unavailable":
+the rule follows `on_detector_timeout`. The default denies with
+`Blocked by content policy (rule <id>): classifier unavailable`, `allow` skips
+the rule, and notify-only rules are skipped. None is read as clean.
+
+`require_approval` is remembered per flagged segment and runtime session.
+Hits for classifier conditions carry a synthesised excerpt (classifier,
+category, confidence, segment role and position) and are written once per
+flagged segment, rule and session; repeats are audited without a new hit.
+`redact` is rejected on a classifier rule. See
 [Classifier detector with a local model](policies/local-classifier.md).
 
 ### Sensitive data types

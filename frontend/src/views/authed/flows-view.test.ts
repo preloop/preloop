@@ -1,4 +1,11 @@
-import { html, fixture, expect, nextFrame, waitUntil } from '@open-wc/testing';
+import {
+  html,
+  fixture,
+  fixtureSync,
+  expect,
+  nextFrame,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon from 'sinon';
 import { Router } from '../../router';
 
@@ -1952,7 +1959,9 @@ describe('FlowsView', () => {
         .callsFake(async (input: RequestInfo | URL) => {
           const url = typeof input === 'string' ? input : input.toString();
           const body = url.includes('/api/v1/flows/executions')
-            ? executions
+            ? url.includes('status=')
+              ? []
+              : executions
             : url.includes('/api/v1/flows/presets')
               ? []
               : flows;
@@ -1961,12 +1970,14 @@ describe('FlowsView', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         });
-      const element = (await fixture(
-        html`<flows-view></flows-view>`
-      )) as FlowsView;
+      const element = fixtureSync<FlowsView>(html`<flows-view></flows-view>`);
+      // The list renders before the fallback sample arrives, even when empty.
+      const initialExecutions = (element as any).executions;
       await waitUntil(
-        () => !(element as any).isLoading,
-        'Flows view did not finish loading'
+        () =>
+          !(element as any).isLoading &&
+          (element as any).executions !== initialExecutions,
+        'Flows and the separate execution sample did not finish loading'
       );
       await element.updateComplete;
       return element;

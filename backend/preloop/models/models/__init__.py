@@ -161,6 +161,7 @@ from .identity_link import IdentityLink
 from .policy_notice_hit import PolicyNoticeHit
 from .account_milestone import AccountMilestone
 from .attention_dismissal import AttentionDismissal
+from .classifier_verdict import ClassifierSegmentState, ClassifierVerdict
 from .spend_outlier import SpendOutlierFinding, SpendOutlierSettings
 from .governance_review import (
     GovernanceFinding,
@@ -447,6 +448,8 @@ __all__ = [
     "PolicyNoticeHit",
     "AccountMilestone",
     "AttentionDismissal",
+    "ClassifierSegmentState",
+    "ClassifierVerdict",
     "SpendOutlierFinding",
     "SpendOutlierSettings",
     "GovernanceFinding",

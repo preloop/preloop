@@ -116,14 +116,29 @@ func TestDiscoveryWatchFingerprintSeesProjectSkillEdit(t *testing.T) {
 	if err := os.WriteFile(skill, []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	initialTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(skill, initialTime, initialTime); err != nil {
+		t.Fatal(err)
+	}
 	before := discoveryWatchFingerprint(home, []string{project})
 	if before != discoveryWatchFingerprint(home, []string{project}) {
 		t.Fatal("fingerprint is not stable")
 	}
+	// A directory timestamp can change while its entries stay the same.
+	if err := os.Chtimes(filepath.Dir(skill), initialTime, initialTime); err != nil {
+		t.Fatal(err)
+	}
+	if before != discoveryWatchFingerprint(home, []string{project}) {
+		t.Fatal("directory timestamp changed the fingerprint")
+	}
 	if before == discoveryWatchFingerprint(home, nil) {
 		t.Fatal("adding a root did not change the fingerprint")
 	}
-	if err := os.WriteFile(skill, []byte("changed\n"), 0o644); err != nil {
+	if err := os.WriteFile(skill, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editTime := initialTime.Add(time.Minute)
+	if err := os.Chtimes(skill, editTime, editTime); err != nil {
 		t.Fatal(err)
 	}
 	if before == discoveryWatchFingerprint(home, []string{project}) {
