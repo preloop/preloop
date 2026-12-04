@@ -150,6 +150,23 @@ def _secret(entry: Dict[str, Any]) -> bytes:
     return bytes.fromhex(decrypt_value(entry["encrypted"]))
 
 
+def newest_salt_secret(account_id: Any, db: Optional[Session] = None) -> bytes:
+    """The account's newest salt, for keyed digests that are not fingerprints.
+
+    The classifier detector derives its segment-key secret from it (#2760),
+    so verdict-cache keys reveal nothing about the text without the account's
+    encrypted salt. Rotating the salt starts a fresh verdict cache.
+
+    Args:
+        account_id: Account id.
+        db: Session to use when the salt is not cached; a short one otherwise.
+
+    Returns:
+        The secret bytes. Never log them.
+    """
+    return _secret(_cached_salts(account_id, db)[-1])
+
+
 def salt_ids(account_id: Any, db: Optional[Session] = None) -> List[str]:
     """Salt identifiers only, oldest first. Never the salts."""
     return [entry["salt_id"] for entry in _cached_salts(account_id, db)]

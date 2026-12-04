@@ -95,6 +95,8 @@ class ClassifierCall:
         timeout_s: Seconds left before the evaluation deadline.
         metadata: Non-content metadata (purpose, classifier, template).
         temperature: Always 0.
+        cache_prompt: Ask the local server to reuse the cached prefill of
+            the system message, which is identical across calls.
     """
 
     model_alias: str
@@ -104,6 +106,7 @@ class ClassifierCall:
     timeout_s: float
     metadata: Dict[str, str]
     temperature: float = 0.0
+    cache_prompt: bool = True
 
 
 @dataclass(frozen=True)

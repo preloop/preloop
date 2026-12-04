@@ -36,7 +36,7 @@ object keys and non-string values remain. Keep identifiers as strings and test
 the exact representation your tools use. Redaction is not an OCR or binary-file
 scrubber.
 
-### Classifier detector (Phase A)
+### Classifier detector
 
 The detectors above match shapes. A **classifier** asks a model that runs on
 hardware you control whether text is sensitive under a policy and examples
@@ -44,12 +44,19 @@ you write, and returns a verdict, a category and a confidence. Classifiers are
 declared under `sensitive_data.detectors.classifiers` and referenced from a
 rule with `classifiers: [<name>]`.
 
-Phase A ships the configuration, the local-model check, the hardened prompt
-and `preloop policy classifier eval`. It does not enforce yet: a rule with a
-classifier treats it as unavailable and follows `on_detector_timeout` (deny
-by default). Limits: 10 classifiers per account, policy text up to 4,000
-characters, 20 examples of up to 1,000 characters, 16 categories, one
-classifier per rule, no `redact` on a classifier rule, no `model.response`.
+On `model.request` verdicts are enforced: each request is split into segments
+(system prompt, each user message, each tool result; never assistant text),
+only segments no cache knows are classified, and verdicts are cached by a
+keyed digest that holds no text. Hits store a synthesised excerpt such as
+`classifier program_secrets: program_name (0.93), tool result, segment 3 of 5`,
+never scanned text, and approvals apply per segment and runtime session. Any
+failure (timeout, runner offline, invalid reply, flag off) is "classifier
+unavailable" and follows `on_detector_timeout` (deny by default). On
+`tool.args` and `tool.result` a classifier rule still fails closed this way
+until tool-target enforcement ships. Limits: 10 classifiers per account,
+policy text up to 4,000 characters, 20 examples of up to 1,000 characters, 16
+categories, one classifier per rule, no `redact` on a classifier rule, no
+`model.response`.
 
 The classifier's model must be local (runner-registered, local provider,
 allowed private endpoint, or `meta_data.local_inference: true`); apply,
