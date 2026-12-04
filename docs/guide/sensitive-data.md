@@ -36,6 +36,30 @@ object keys and non-string values remain. Keep identifiers as strings and test
 the exact representation your tools use. Redaction is not an OCR or binary-file
 scrubber.
 
+### Classifier detector (Phase A)
+
+The detectors above match shapes. A **classifier** asks a model that runs on
+hardware you control whether text is sensitive under a policy and examples
+you write, and returns a verdict, a category and a confidence. Classifiers are
+declared under `sensitive_data.detectors.classifiers` and referenced from a
+rule with `classifiers: [<name>]`.
+
+Phase A ships the configuration, the local-model check, the hardened prompt
+and `preloop policy classifier eval`. It does not enforce yet: a rule with a
+classifier treats it as unavailable and follows `on_detector_timeout` (deny
+by default). Limits: 10 classifiers per account, policy text up to 4,000
+characters, 20 examples of up to 1,000 characters, 16 categories, one
+classifier per rule, no `redact` on a classifier rule, no `model.response`.
+
+The classifier's model must be local (runner-registered, local provider,
+allowed private endpoint, or `meta_data.local_inference: true`); apply,
+validate and upload reject anything else. "Before it leaves the team" holds
+only when the Preloop gateway itself runs inside your network: on Preloop
+Cloud a runner-local classifier keeps text away from the model provider, but
+the prompt has already reached the Cloud gateway. Configuration, the
+evaluation workflow and the hardware table are in
+[Classifier detector with a local model](policies/local-classifier.md).
+
 ## Actions and upstream behavior
 
 | Configuration | Effect |

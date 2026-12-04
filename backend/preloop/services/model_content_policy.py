@@ -52,6 +52,7 @@ from preloop.services.model_content_detectors import (
     detect_pii,
 )
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
+from preloop.services.policy.classifier_schema import expression_uses_classifier
 from preloop.services.policy.schema import (
     ConditionAction,
     ModelIORule,
@@ -551,6 +552,74 @@ def _run_detectors_with_timeout(
         return DetectorSummary(timed_out=True)
 
 
+#: Bindings for ``classifier.*`` while verdicts are not evaluated.
+_CLASSIFIER_PLACEHOLDER: Dict[str, Any] = {
+    "flagged": False,
+    "categories": [],
+    "confidence": 0.0,
+    "new_segments": 0,
+}
+
+
+def _matches_when_flagged(
+    expression: str, condition_type: str, bindings: Dict[str, Any]
+) -> bool:
+    """Evaluate ``expression`` with the classifier bound as flagged.
+
+    Args:
+        expression: Condition expression.
+        condition_type: ``simple`` or ``cel``.
+        bindings: Bindings holding the not-flagged placeholder.
+
+    Returns:
+        Whether it also matches when the classifier flags; errors are False.
+    """
+    flagged = dict(bindings)
+    flagged["classifier"] = {
+        "flagged": True,
+        "categories": ["classifier_manipulation"],
+        "confidence": 1.0,
+        "new_segments": 1,
+    }
+    try:
+        return bool(
+            evaluate_condition_against_bindings(expression, condition_type, flagged)
+        )
+    except Exception:  # noqa: BLE001 - an unevaluable alternative never matches
+        return False
+
+
+#: Detector-summary key set when a rule's classifier could not run.
+CLASSIFIER_UNAVAILABLE_KEY = "classifier.unavailable"
+
+
+def classifier_unavailable_summary(rule: ModelIORule) -> Dict[str, Any]:
+    """Detector summary for a rule whose classifier could not run.
+
+    Args:
+        rule: A rule that uses a classifier.
+
+    Returns:
+        Metadata only: classifier name and the reason code.
+    """
+    from preloop.services.classifier_detector import classifier_detector_enabled
+    from preloop.services.classifier_detector.client import (
+        UNAVAILABLE_DISABLED,
+        UNAVAILABLE_NOT_ENFORCED,
+    )
+
+    reason = (
+        UNAVAILABLE_NOT_ENFORCED
+        if classifier_detector_enabled()
+        else UNAVAILABLE_DISABLED
+    )
+    return {
+        CLASSIFIER_UNAVAILABLE_KEY: reason,
+        "classifier.name": rule.classifier_name(),
+        "detector_timeout": True,
+    }
+
+
 def _timeout_fail_mode(rule: ModelIORule) -> str:
     value = rule.on_detector_timeout
     if hasattr(value, "value"):
@@ -789,6 +858,7 @@ def evaluate_model_io(
 
     for rule in matching:
         notify_only = is_notify_only(rule)
+        classifier_rule = rule.uses_classifier()
         summary = _run_detectors_with_timeout(rule, text, detector_config)
         if summary.timed_out:
             if notify_only:
@@ -825,6 +895,12 @@ def evaluate_model_io(
             session_id=session_id,
             summary=summary,
         )
+        if classifier_rule:
+            # Phase A of #2760: verdicts are not evaluated yet. Deterministic
+            # detectors on the same rule still decide first; classifier
+            # attributes read as "not flagged" so they never add a match.
+            bindings["classifier"] = dict(_CLASSIFIER_PLACEHOLDER)
+        rule_matched = False
         for condition in rule.conditions:
             action = _condition_action(condition)
             condition_type = condition.condition_type
@@ -866,6 +942,18 @@ def evaluate_model_io(
                     runtime_session_id=resolved_session,
                 )
                 return finish(decision)
+            if (
+                matches
+                and classifier_rule
+                and action not in _BLOCKING_HIT_ACTIONS
+                and expression_uses_classifier(condition.expression)
+            ):
+                # The placeholder must never read as clean: a non-blocking
+                # condition counts only when it also matches with the
+                # classifier flagged, i.e. its match does not depend on it.
+                matches = _matches_when_flagged(
+                    condition.expression, str(condition_type or "simple"), bindings
+                )
             if not matches:
                 continue
             if action == NOTIFY_ACTION:
@@ -885,12 +973,14 @@ def evaluate_model_io(
                     notices.append(notice)
                 # First matching condition of this rule is used; move on
                 # to the next rule.
+                rule_matched = True
                 break
             if action == REDACT_ACTION:
                 hit = _redaction_hit(rule, text, detector_config)
                 redactions.append(hit)
                 if record:
                     _audit_redaction(account_id, user_id, target, digest, hit, rule)
+                rule_matched = True
                 break
             decision = ModelIODecision(
                 action=action,
@@ -912,6 +1002,38 @@ def evaluate_model_io(
                 rule=rule,
                 text=text,
                 expression=condition.expression,
+                model_alias=resolved_alias,
+                agent_ref=agent_ref,
+                runtime_session_id=resolved_session,
+            )
+            return finish(decision)
+
+        if classifier_rule and not rule_matched:
+            # The classifier is unavailable (not enforced until Phase B, or
+            # the flag is off). That follows on_detector_timeout and is never
+            # read as clean; notify-only rules are skipped.
+            if notify_only or _timeout_fail_mode(rule) != "deny":
+                continue
+            decision = ModelIODecision(
+                action="deny",
+                rule_id=rule.id,
+                rule_description=f"Classifier unavailable on rule {rule.id}",
+                detector_summary={
+                    **summary.as_dict(),
+                    **classifier_unavailable_summary(rule),
+                },
+                text_sha256=digest,
+            )
+            _record_blocking_hit(
+                record=record,
+                account_id=account_id,
+                user_id=user_id,
+                target=target,
+                decision=decision,
+                rule=rule,
+                # No text: a classifier hit never stores an excerpt.
+                text="",
+                expression=None,
                 model_alias=resolved_alias,
                 agent_ref=agent_ref,
                 runtime_session_id=resolved_session,
@@ -1203,6 +1325,8 @@ def _audit_notice(notice: PolicyNotice, rule: Optional[ModelIORule]) -> Dict[str
 
 def _gateway_error(provider: str, decision: ModelIODecision) -> ModelGatewayAPIError:
     suffix = f" (rule {decision.rule_id})" if decision.rule_id else ""
+    if (decision.detector_summary or {}).get(CLASSIFIER_UNAVAILABLE_KEY):
+        suffix += ": classifier unavailable"
     return ModelGatewayAPIError(
         provider=provider,  # type: ignore[arg-type]
         status_code=403,

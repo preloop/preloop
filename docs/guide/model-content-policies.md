@@ -92,6 +92,24 @@ references their attributes (`pii.`, `injection.`, `moderation.`).
 | PII | email, phone, credit-card (Luhn) | `pii.found`, `pii.types_found`, `pii.count` |
 | Injection | `security_screen` regex | `injection.score`, `injection.matched_patterns` |
 | Moderation | local keyword ruleset (`local`) | `moderation.flagged`, `moderation.categories` |
+| Classifier (Phase A) | none; `detectors.classifier: {name: ...}` | `classifier.flagged`, `classifier.categories`, `classifier.confidence`, `classifier.new_segments`, `model.local` |
+
+### Classifier detector (Phase A)
+
+`detectors.classifier.name` binds a classifier declared under
+`sensitive_data.detectors.classifiers` to a `model.request` rule. A condition
+that reads `classifier.*` needs that binding. The classifier runs after the
+rule's deterministic detectors under its own `timeout_ms` (default 10,000,
+range 1,000 to 120,000, queue time included); `detector_timeout_ms` keeps its
+meaning for the deterministic detectors.
+
+Phase A does not evaluate classifier verdicts yet. A rule that uses a
+classifier is "classifier unavailable" and follows `on_detector_timeout`: the
+default denies with `Blocked by content policy (rule <id>): classifier
+unavailable`, `allow` skips the rule, and notify-only rules are skipped. The
+same happens when `PRELOOP_CLASSIFIER_DETECTOR` is off. `redact` is rejected
+on a classifier rule. See
+[Classifier detector with a local model](policies/local-classifier.md).
 
 ### Sensitive data types
 

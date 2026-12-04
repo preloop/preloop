@@ -574,6 +574,8 @@
   "POST /api/v1/operator-notes/{note_id}/cancel": "deny",
   "POST /api/v1/organizations": "deny",
   "POST /api/v1/outcomes/definitions": "deny",
+  "POST /api/v1/policies/classifiers/eval/report": "deny",
+  "POST /api/v1/policies/classifiers/{name}/test": "deny",
   "POST /api/v1/policies/diff": "deny",
   "POST /api/v1/policies/evaluate": "deny",
   "POST /api/v1/policies/generate": "deny",
