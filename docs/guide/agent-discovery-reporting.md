@@ -142,6 +142,14 @@ scans the union: the runner's scheduled and early reports and
 `preloop agents discover --report`. An elevated runner that scans all user
 profiles keeps each profile's own project registry and ignores these roots.
 
+You rarely need to add the root by hand. When `preloop agents onboard` sends the
+extension report, its review lists the current project (and any project root an
+installed plugin names) as a row, on by default; the roots you keep are scanned
+by that report and saved here for every later one. Leave them out with
+`--include-projects=false`, or answer no for a row after `e` in the review.
+`preloop agents discover --report` run from inside a project scans that project
+too and prints the `projects add` command that keeps it in later reports.
+
 Between scheduled reports the runner reports early, at most every two minutes,
 when:
 
@@ -641,8 +649,9 @@ included with the repeatable `--project` flag are also scanned for
 registry entry does not register its root for the skill/command/hook walk. If
 that root, or the current directory's `.claude` directory, is outside the selected
 roots, collection is partial (`extension_project_unscanned`) in both the local
-listing and the console's report evidence. The listing exits 2 and explains how
-to include the current directory without modifying Claude's configuration:
+listing and the console's report evidence. The listing exits 2 and names the
+command that includes the root in every report from the device
+(`preloop agents discover projects add <root>`), or for one command only:
 
 ```sh
 preloop agents extensions --project .
@@ -651,7 +660,8 @@ preloop agents discover --report --project .
 ```
 
 Use the same project selection for local checks and reporting. Roots saved with
-`preloop agents discover projects add` are added to every `--report`. `--project` cannot
+`preloop agents discover projects add` are added to every `--report` and to
+every `preloop agents extensions` listing and check. `--project` cannot
 be combined with `--all-users`; the all-users scan remains profile-local.
 
 ### Removal and partial reports

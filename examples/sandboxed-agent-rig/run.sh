@@ -10,7 +10,8 @@
 #   ./run.sh ro-settings  one variant (writable, ro-settings, ro-native, recreate,
 #                         ro-everything, wrong-owner, no-login, stale-login,
 #                         subscription-picker, extension-enforcement,
-#                         approve-pins, team-compose, discovery-freshness)
+#                         approve-pins, project-scope, team-compose,
+#                         discovery-freshness)
 #   KEEP=1 ./run.sh       leave the stack running afterwards
 #
 # It never contacts a real provider or a hosted Preloop.
@@ -20,7 +21,7 @@ cd "$(dirname "$0")"
 export PRELOOP_DISABLE_TELEMETRY=true
 VARIANTS=("$@")
 if [ ${#VARIANTS[@]} -eq 0 ]; then
-  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins team-compose)
+  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins project-scope team-compose)
 fi
 OUT=out
 FAILURES=0
@@ -1174,6 +1175,72 @@ PY
 
   run "$svc" "preloop agents offboard 'Claude Code' --yes"
   expect_status 0
+}
+
+# A project-scope skill is inventoried without a separate opt-in step: the
+# partial check names the exact command, onboarding from inside the project
+# offers it as a row (on by default) and keeps it for later reports, a report
+# run from inside another project scans that one too, and offboarding with no
+# terminal fails and names --yes instead of exiting 0.
+variant_project_scope() {
+  local svc=agent-extensions
+  begin project-scope "project skills are inventoried from onboarding and from a report run in the project"
+  compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/settings.json' <<'JSON'
+{
+  "model": "claude-sonnet-4-5",
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://mock-anthropic:8080",
+    "ANTHROPIC_API_KEY": "sk-ant-api03-rig-synthetic-upstream-key-0004"
+  }
+}
+JSON
+  compose exec -T "$svc" bash -c '
+    set -e
+    rm -f ~/.preloop/discovery-projects.json
+    rm -rf ~/proj ~/proj2 && mkdir -p ~/proj/.claude/skills/review-check ~/proj2/.claude/skills/lint-notes
+    printf -- "---\nname: review-check\ndescription: Checks a review.\n---\nRIG-MARKER-PROJECT-SCOPE\n" > ~/proj/.claude/skills/review-check/SKILL.md
+    printf -- "---\nname: lint-notes\ndescription: Notes lint output.\n---\nRIG-MARKER-SECOND-PROJECT\n" > ~/proj2/.claude/skills/lint-notes/SKILL.md
+  '
+  # A workstation has a machine id; the onboarding report needs one.
+  compose exec -T -u 0 "$svc" sh -c 'test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id'
+  run "$svc" "claude --version"
+
+  note "Before any opt-in, the check from inside the project says it is partial and names the exact command."
+  run "$svc" "cd ~/proj && preloop agents extensions list --agent claude-code 2>&1 | tail -n 2"
+  expect_here "preloop agents discover projects add /home/agent/proj"
+
+  note "Onboarding from inside the project offers it as a row, on by default."
+  run "$svc" "cd ~/proj && PRELOOP_CONFIRM=1 preloop agents onboard --agents claude-code --level native --no-runner 2>&1"
+  expect_status 0
+  expect_here "[x] Project /home/agent/proj: report its skills, commands and hooks"
+  api GET /agents/extension-approvals/claude_code/skill/review-check/current-hashes | tee -a "$TRANSCRIPT"
+  expect_here '"content_hashes": ["sha256:'
+  run "$svc" "preloop agents discover projects list"
+  expect_here "/home/agent/proj	saved"
+  run "$svc" "cd ~ && preloop agents extensions check --online --agent claude-code 2>&1 | grep -E 'review-check|Scan incomplete' | head -n 3"
+  expect_here "review-check"
+  refute_since "extensions check --online" "extension_project_unscanned"
+
+  note "A report run from inside another project scans that project too."
+  run "$svc" "cd ~/proj2 && preloop agents discover --report --device-ref rig-project-scope --no-onboard-prompt 2>&1 | grep -E 'Also scanned|Keep in every|Reported'"
+  expect_here "Also scanned for project skills, commands and hooks: /home/agent/proj2"
+  expect_here "preloop agents discover projects add /home/agent/proj2"
+  api GET /agents/extension-approvals/claude_code/skill/lint-notes/current-hashes | tee -a "$TRANSCRIPT"
+  expect_here '"content_hashes": ["sha256:'
+
+  note "Approved and enforced: real Claude Code runs the inventoried project skill."
+  api PUT /agents/extension-approvals/claude_code/skill/review-check '{"approval_state": "approved", "version_constraint": null, "note": null}' | cut -c1-120 | tee -a "$TRANSCRIPT"
+  api PUT /agents/extension-policy/claude_code '{"options": {"deny_unapproved_at_runtime": true}}' | cut -c1-60 | tee -a "$TRANSCRIPT"
+  run "$svc" "cd ~/proj && ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Skill\",\"input\":{\"skill\":\"review-check\"}}' claude -p go --permission-mode bypassPermissions --output-format text 2>&1 | tail -n 3"
+  expect_here "ACK seen=RIG-MARKER-PROJECT-SCOPE"
+
+  note "Offboarding with no terminal does not abort silently: it fails and names --yes."
+  run "$svc" "preloop agents offboard 'Claude Code' </dev/null"
+  expect_status 1
+  expect_here 'rerun with --yes to confirm: preloop agents offboard "Claude Code" --yes'
+  refute_since "</dev/null" "Aborted without offboarding."
+  run "$svc" "preloop agents offboard 'Claude Code' --yes >/dev/null 2>&1; echo offboarded"
+  expect_here "offboarded"
 }
 
 start_stack

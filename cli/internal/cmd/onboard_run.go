@@ -65,12 +65,20 @@ type onboardRun struct {
 	inventory       preparedDiscoveryReport
 	inventoryReady  bool
 	inventoryErr    error
+	// projectRoots are the project roots the review offers; see
+	// onboard_projects.go.
+	projectRoots      []string
+	projectRootsReady bool
 
 	// Seams for tests.
 	planAgent     func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error)
 	applyAgent    func(state *enrollmentPlanState, ui *enrollmentUI) error
 	prepareReport func() (preparedDiscoveryReport, error)
 	sendReport    func(w io.Writer) (discoveryReportSummary, error)
+	// findProjectRoots lists unscanned project roots; saveProjects keeps
+	// the included ones for later reports.
+	findProjectRoots func(projects []string) []string
+	saveProjects     func(paths []string) error
 	setupRunner   func() error
 	probeAgents   func(agents []AgentConfig, w io.Writer) []deferredLiveValidationResult
 }
@@ -127,8 +135,10 @@ func newOnboardRun(
 		return applyManagedEnrollment(state, input, ui)
 	}
 	run.prepareReport = func() (preparedDiscoveryReport, error) {
-		return prepareDiscoveryReport(client, "", true)
+		return prepareDiscoveryReport(client, "", true, run.reportProjects()...)
 	}
+	run.findProjectRoots = func(projects []string) []string { return unscannedProjectRoots(projects) }
+	run.saveProjects = saveDiscoveryProjects
 	run.sendReport = func(w io.Writer) (discoveryReportSummary, error) {
 		return run.inventory.send(client, w)
 	}
@@ -539,6 +549,11 @@ func (r *onboardRun) plan() onboardPlan {
 		}
 		if r.reportEnabled() {
 			plan.Disclosures = append(plan.Disclosures, r.inventory.disclosure())
+			if r.sel.Explain {
+				for _, path := range r.includedProjects() {
+					plan.OptionNotes = append(plan.OptionNotes, "Project "+extensionDisplayText(path)+": its skills, commands and hooks are reported now and in later reports (--include-projects=false leaves it out).")
+				}
+			}
 		}
 	}
 	if state := r.runnerState(); state == capabilityStateOn || state == capabilityStateLocked {
@@ -661,6 +676,9 @@ func (r *onboardRun) repeatCommand(plan onboardPlan) (commands []string, asksOnc
 		options = append(options, "--no-report-extensions")
 	} else {
 		options = append(options, "--report-extensions")
+		if !r.sel.IncludeProjects {
+			options = append(options, "--include-projects=false")
+		}
 	}
 	if r.sel.ReportExtensions && discoveryNoExtensionContent {
 		// A device opt-out given as a flag lasts one run; repeat it.
@@ -1125,6 +1143,9 @@ func (r *onboardRun) finish(plan onboardPlan, outcomes []agentOnboardingOutcome,
 	}
 	var closing []string
 	if r.sel.ReportExtensions && applied > 0 && !errors.Is(r.inventoryErr, errInventoryDisabled) {
+		if r.reportEnabled() {
+			r.saveIncludedProjects()
+		}
 		closing = append(closing, r.report()...)
 	}
 	if state := r.runnerState(); applied > 0 && (state == capabilityStateOn || state == capabilityStateLocked) {
@@ -1523,7 +1544,7 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 			}
 		}
 	}
-	return nil
+	return p.chooseProjects()
 }
 
 // nativeApprovalGatesInstalled reports whether Preloop's approval hooks are

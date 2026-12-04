@@ -1072,6 +1072,7 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.Bool("no-agent-control", false, "do not install the Agent Control file, plugin or sidecar (remote steer and stop)")
 	flags.Bool("report-extensions", true, "after onboarding, report installed plugins, skills, hooks and commands to your Preloop account (also PRELOOP_DISCOVERY_REPORT; see docs/guide/agent-discovery-reporting.md)")
 	flags.Bool("no-report-extensions", false, "do not send the extension report (also PRELOOP_DISCOVERY_REPORT=0)")
+	flags.Bool("include-projects", true, "with the extension report: also scan the current project and project roots installed plugins name, and keep them in later reports from this device")
 	flags.BoolVar(&discoveryNoExtensionContent, "no-extension-content", false, "with the extension report: do not upload the redacted text of extensions for review")
 	flags.Bool("runner", false, "also install the Preloop runner service on this machine")
 	flags.Bool("no-runner", false, "do not install the runner (the default unless your organisation requires it)")
@@ -1146,6 +1147,14 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		// Saved and configured project roots ride every report from here.
 		cfg, _ := config.Load()
 		projects = normalizeDiscoveryProjects(append(projects, optedInDiscoveryProjects(cfg)...))
+		// A report run from inside a project (or for an agent whose plugins
+		// name one) scans that project too, and says how to keep it in
+		// every report from this device.
+		if extra := unscannedProjectRoots(projects); len(extra) > 0 {
+			projects = normalizeDiscoveryProjects(append(projects, extra...))
+			fmt.Fprintf(reportOut, "Also scanned for project skills, commands and hooks: %s\n", displayPaths(extra))
+			fmt.Fprintf(reportOut, "Keep in every report from this device: %s\n", addProjectsCommand(extra))
+		}
 		if err := sendDiscoveryReport(client, reportOut, deviceRef, projects...); err != nil {
 			return err
 		}
@@ -1615,6 +1624,9 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 		selection.ReportExtensions = report
 	}
 	selection.ReportExtensions = selection.ReportExtensions && !noReport
+	if flags.Changed("include-projects") {
+		selection.IncludeProjects, _ = flags.GetBool("include-projects")
+	}
 	runner, _ := flags.GetBool("runner")
 	noRunner, _ := flags.GetBool("no-runner")
 	if runner && noRunner {
@@ -2464,6 +2476,9 @@ type offboardCleanupCandidate struct {
 	CreatedByEnrollment bool
 }
 
+// offboardConfirmInput is where the offboard confirmation reads its answer.
+var offboardConfirmInput io.Reader = os.Stdin
+
 func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 	autoApprove := isAutoApprove(cmd)
 	runAll, _ := cmd.Flags().GetBool("all")
@@ -2632,7 +2647,14 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 			)
 		}
 
-		confirmed, err := confirmAction(os.Stdin, os.Stdout, msg)
+		confirmed, err := confirmActionAnswered(offboardConfirmInput, os.Stdout, msg)
+		if errors.Is(err, errNoConfirmationAnswer) {
+			return fmt.Errorf(
+				"not offboarded: the confirmation got no answer (no terminal on stdin); "+
+					"rerun with --yes to confirm: preloop agents offboard %s --yes",
+				shellQuoteAgentName(resolveAgentDisplayName(agent)),
+			)
+		}
 		if err != nil {
 			return fmt.Errorf("failed to read confirmation: %w", err)
 		}

@@ -325,3 +325,52 @@ func runDiscoverProjects(out io.Writer, action string, args []string) error {
 func init() {
 	agentsDiscoverCmd.AddCommand(agentsDiscoverProjectsCmd)
 }
+
+// unscannedProjectRoots lists project roots whose project-scope extensions
+// no report from here would scan: the current directory when it holds agent
+// configuration (.claude, .mcp.json), and project roots an installed plugin
+// names. Roots in projects are scanned already and are not listed. It reads
+// no extension content; a test replaces it.
+var unscannedProjectRoots = func(projects []string) []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	found := map[string]bool{}
+	for _, app := range defaultExtensionApps() {
+		scan := newExtensionScan(home, app.id, "", true)
+		_, _ = scan.collect(false, projects...)
+		for path, reason := range scan.unscanned {
+			if reason != "extension_project_unscanned" || !filepath.IsAbs(path) {
+				continue
+			}
+			if info, err := os.Stat(path); err == nil && info.IsDir() {
+				found[filepath.Clean(path)] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(found))
+	for path := range found {
+		out = append(out, path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// addProjectsCommand is the command that includes roots in every report.
+func addProjectsCommand(paths []string) string {
+	quoted := make([]string, 0, len(paths))
+	for _, path := range paths {
+		quoted = append(quoted, extensionDisplayText(shellQuoteArg(path)))
+	}
+	return "preloop agents discover projects add " + strings.Join(quoted, " ")
+}
+
+// displayPaths joins paths for one line of output.
+func displayPaths(paths []string) string {
+	shown := make([]string, 0, len(paths))
+	for _, path := range paths {
+		shown = append(shown, extensionDisplayText(path))
+	}
+	return strings.Join(shown, ", ")
+}
