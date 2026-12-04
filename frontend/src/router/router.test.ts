@@ -974,6 +974,18 @@ describe('router', () => {
       );
     });
 
+    it('leaves links to static files to the browser', async () => {
+      await router.setRoutes([{ path: '(.*)', component: 'div' }], true);
+      for (const href of [
+        '/assets/blog/brief.pdf',
+        '/assets/blog/brief.pdf?v=2',
+        '/files/report.CSV#top',
+      ]) {
+        expect(await clickThroughShadowRoot(href), href).to.equal(false);
+      }
+      expect(await clickThroughShadowRoot('/blog/a-post')).to.equal(true);
+    });
+
     it('leaves a same-page fragment link to the browser', async () => {
       await router.setRoutes([{ path: '(.*)', component: 'div' }], true);
       expect(
