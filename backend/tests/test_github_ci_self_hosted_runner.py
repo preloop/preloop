@@ -15,6 +15,7 @@ import yaml
 from tests.ci_workflow import REPO_ROOT, load_ci_jobs, step_script
 
 PICKER = Path(__file__).resolve().parents[2] / ".github/scripts/pick-runners.sh"
+CANARY = REPO_ROOT / ".github/workflows/ci-aws-backend-canary.yml"
 LOCAL = ["self-hosted", "Linux", "X64", "preloop-ci-local"]
 LOCAL_POSTGRES = [*LOCAL, "preloop-ci-postgres"]
 LOCAL_BROWSER = [*LOCAL, "preloop-ci-browser"]
@@ -65,9 +66,7 @@ def test_backend_shards_route_through_pick_runner_plan() -> None:
 
 
 def test_aws_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
-    workflow = yaml.safe_load(
-        (REPO_ROOT / ".github/workflows/ci-aws-backend-canary.yml").read_text()
-    )
+    workflow = yaml.safe_load(CANARY.read_text())
     assert set(workflow.get("on", workflow.get(True))) == {"workflow_dispatch"}
     assert list(workflow["jobs"]) == ["backend"]
     canary = workflow["jobs"]["backend"]
@@ -84,6 +83,59 @@ def test_aws_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
         "Drop CI database",
     ):
         assert steps[name]["run"] == step_script(load_ci_jobs()["test-backend"], name)
+
+
+@pytest.mark.parametrize("result", ["measured", "no test step", "api error"])
+def test_aws_canary_reports_available_timings(tmp_path: Path, result: str) -> None:
+    steps: list[dict[str, str]] = []
+    run_job = {
+        "name": "AWS backend shard canary",
+        "created_at": "2026-12-04T22:00:00Z",
+        "started_at": "2026-12-04T22:01:00Z",
+        "steps": steps,
+    }
+    queue, setup, tests = "60 s", "unavailable", "unavailable"
+    if result == "measured":
+        steps.append(
+            {
+                "name": "Run tests",
+                "started_at": "2026-12-04T22:02:30Z",
+                "completed_at": "2026-12-04T22:13:30Z",
+                "conclusion": "success",
+            }
+        )
+        setup, tests = "90 s", "660 s"
+    payload = tmp_path / "jobs.json"
+    payload.write_text(json.dumps({"jobs": [run_job]}))
+    gh = tmp_path / "gh"
+    if result == "api error":
+        gh.write_text("#!/bin/sh\nexit 1\n")
+        queue = "unavailable"
+    else:
+        gh.write_text('#!/bin/sh\ncat "$JOBS_FIXTURE"\n')
+    gh.chmod(0o755)
+    summary = tmp_path / "summary"
+    canary = yaml.safe_load(CANARY.read_text())["jobs"]["backend"]
+    script = step_script(canary, "Print queue, setup and test times")
+    proc = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", script],
+        env=dict(
+            os.environ,
+            PATH=f"{tmp_path}:{os.environ['PATH']}",
+            JOBS_FIXTURE=str(payload),
+            GITHUB_REPOSITORY="example/repo",
+            GITHUB_RUN_ID="123",
+            GITHUB_RUN_ATTEMPT="1",
+            GITHUB_STEP_SUMMARY=str(summary),
+            GH_TOKEN="synthetic",
+        ),
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=True,
+    )
+    assert summary.read_text() == f"- Queue {queue}\n- Setup {setup}\n- Tests {tests}\n"
+    assert ("::warning::" in proc.stdout) == (result == "api error")
 
 
 def test_extra_suites_stay_on_hosted_and_do_not_wait() -> None:
@@ -263,6 +315,7 @@ def _pick(
     runners: list[dict] | str | None,
     *,
     other_jobs: list[dict] | None = None,
+    prerequisites_age_seconds: int = 180,
     **env: str,
 ) -> dict[str, str]:
     """Run the picker script against a fake ``gh`` and return its outputs.
@@ -272,6 +325,7 @@ def _pick(
         mode: ``early`` or ``late``.
         runners: Registrations to report, raw stdout, or None for an API error.
         other_jobs: Jobs in another active CI run. None simulates an API error.
+        prerequisites_age_seconds: Time since completion of that run's prerequisites.
         **env: Overrides for the picker environment.
 
     Returns:
@@ -280,6 +334,18 @@ def _pick(
     if not shutil.which("jq"):
         pytest.skip("jq required to execute the picker")
     actions = "repos/example/repository/actions"
+    jobs = load_ci_jobs()
+    completed = datetime.now(timezone.utc) - timedelta(
+        seconds=prerequisites_age_seconds
+    )
+    prerequisites = [
+        {
+            "name": jobs[dependency]["name"],
+            "conclusion": "success",
+            "completed_at": completed.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        for dependency in jobs["test-backend"]["needs"]
+    ]
     responses = {
         f"{actions}/runners": json.dumps({"runners": runners})
         if isinstance(runners, list)
@@ -289,7 +355,9 @@ def _pick(
         )
         if other_jobs is not None
         else None,
-        f"{actions}/runs/456/jobs?per_page=100": json.dumps({"jobs": other_jobs}),
+        f"{actions}/runs/456/jobs?per_page=100": json.dumps(
+            {"jobs": [*prerequisites, *(other_jobs or [])]}
+        ),
     }
     gh = tmp_path / "gh"
     gh.write_text(
@@ -401,6 +469,18 @@ def test_aws_on_without_hosted_queue_pressure(tmp_path: Path) -> None:
     )
     assert set(json.loads(outputs["backend_runner"]).values()) == {HOSTED}
     assert outputs["self_hosted"] == "false"
+
+
+def test_dependency_wait_does_not_count_as_hosted_queue(tmp_path: Path) -> None:
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [],
+        other_jobs=[_queued_backend()],
+        prerequisites_age_seconds=30,
+        AWS_RUNNERS="true",
+    )
+    assert set(json.loads(outputs["backend_runner"]).values()) == {HOSTED}
 
 
 @pytest.mark.parametrize("runners", [[], None])

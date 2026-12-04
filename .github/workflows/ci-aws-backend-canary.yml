@@ -1,5 +1,8 @@
 name: CI AWS backend canary
 
+# Dispatch from main while CI_AWS_RUNNERS is unset and the pool is at zero.
+# After a green shard with queue time under three minutes, set
+# CI_AWS_MAX_SHARDS=1 and then CI_AWS_RUNNERS=true.
 on:
   workflow_dispatch:
 
@@ -108,15 +111,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
-            jq -er '
-              def seconds($start; $end):
-                if $start and $end then
-                  "\(($end | fromdateiso8601) - ($start | fromdateiso8601)) s"
-                else "unavailable" end;
-              .jobs[] | select(.name == "AWS backend shard canary")
-              | ([.steps[] | select(.name == "Run tests")][0]) as $tests
-              | "- Queue \(seconds(.created_at; .started_at))",
-                "- Setup \(seconds(.started_at; $tests.started_at))",
-                "- Tests \(seconds($tests.started_at; $tests.completed_at))"
-            ' | tee -a "$GITHUB_STEP_SUMMARY"
+          if ! timings=$(
+            timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
+              jq -er '
+                def seconds($start; $end):
+                  if $start and $end then
+                    "\(($end | fromdateiso8601) - ($start | fromdateiso8601)) s"
+                  else "unavailable" end;
+                .jobs[] | select(.name == "AWS backend shard canary")
+                | ([.steps[]? | select(.name == "Run tests" and .conclusion != "skipped")][0]) as $tests
+                | "- Queue \(seconds(.created_at; .started_at))",
+                  "- Setup \(seconds(.started_at; $tests.started_at))",
+                  "- Tests \(seconds($tests.started_at; $tests.completed_at))"
+              '
+          ); then
+            echo '::warning::GitHub Actions job timings are unavailable'
+            timings=$'- Queue unavailable\n- Setup unavailable\n- Tests unavailable'
+          fi
+          printf '%s\n' "$timings" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -58,7 +58,13 @@ hosted_queue_backed_up() {
     jobs=$(timeout 5s gh api \
       "repos/${REPO}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null) || continue
     if jq -e --argjson cutoff "$cutoff" '
-      any(.jobs[];
+      .jobs as $jobs
+      | all(["Detect changed paths", "Plan backend shards", "Pick test runner"][];
+          . as $prerequisite
+          | any($jobs[];
+              .name == $prerequisite and .conclusion == "success"
+              and ((.completed_at | fromdateiso8601?) <= $cutoff)))
+      and any($jobs[];
         .status == "queued" and .labels == ["ubuntu-24.04"]
         and (.name | test("^Backend Tests \\(\\d+/\\d+\\)$"))
         and ((.created_at | fromdateiso8601?) <= $cutoff))' \
@@ -152,7 +158,7 @@ case "${1:-}" in
       if (( cap > 0 && splits > 0 && (splits > local_idle || splits > local_postgres) )); then
         if hosted_queue_backed_up; then
           aws_limit=$cap
-          note "Hosted backend shard queued for at least ${HOSTED_QUEUE_SECONDS}s. AWS spillover is capped at $aws_limit per run."
+          note "Hosted backend shard queued for at least ${HOSTED_QUEUE_SECONDS}s after prerequisites. AWS spillover is capped at $aws_limit per run."
         else
           note "No sustained hosted backend queue observed."
         fi
