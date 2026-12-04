@@ -768,4 +768,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert surviving_rows.down_revision == approval_scope.revision
     classifier_verdict = script.get_revision("20270122_classifier_verdict")
     assert classifier_verdict.down_revision == surviving_rows.revision
-    assert script.get_heads() == [classifier_verdict.revision]
+    credit_indexes = script.get_revision("20270123_credit_expiry_index")
+    assert credit_indexes.down_revision == classifier_verdict.revision
+    flow_review = script.get_revision("20270123_flow_review")
+    assert flow_review.down_revision == credit_indexes.revision
+    assert script.get_heads() == [flow_review.revision]

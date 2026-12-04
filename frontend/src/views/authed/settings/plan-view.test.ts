@@ -255,6 +255,11 @@ describe('PlanView', () => {
               : CONTENT
           );
 
+        // No prepaid credit on this installation: the card stays hidden.
+        if (url.includes('/api/v1/billing/credits')) {
+          return json({ detail: 'Not Found' }, 404);
+        }
+
         if (url.includes('/api/v1/features')) {
           return json({ plugins: [], features: { billing } });
         }

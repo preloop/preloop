@@ -5,7 +5,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270123_flow_review"
-down_revision = "20270122_classifier_verdict"
+down_revision = "20270123_credit_expiry_index"
 branch_labels = None
 depends_on = None
 

@@ -17,9 +17,9 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -774,6 +774,93 @@ def release(
     )
 
 
+def revoke_grant(
+    db: Session,
+    *,
+    account_id: Any,
+    purchase_id: Any,
+    amount: Any,
+    operation_key: str,
+    actor: str,
+    note: str,
+) -> models.HostedCreditLedger:
+    """Take back unused credit from a lot that no customer paid for.
+
+    Only promotional grants and adjustments qualify. Paid lots are reversed by
+    refunding the payment with the provider, so money and credit always agree.
+    Credit covered by a live hold cannot be revoked. The entry is a ``refund``
+    tied to the lot; the same key returns it again.
+
+    Args:
+        db: Session; the caller commits.
+        account_id: Account owning the lot.
+        purchase_id: Lot to draw from.
+        amount: Positive USD amount, at most the lot's free remainder.
+        operation_key: Idempotency key chosen by the operator tool.
+        actor: Who revoked it, for the audit trail.
+        note: Required reason.
+
+    Returns:
+        The ledger entry.
+
+    Raises:
+        HostedSpendUnavailableError: Invalid input, foreign or paid lot, or a
+            reused key with different terms.
+        HostedSpendExceededError: The lot has less free credit than ``amount``.
+    """
+    try:
+        purchase_id = UUID(str(purchase_id))
+    except ValueError as exc:
+        raise HostedSpendUnavailableError(
+            "Hosted credit purchase is unavailable"
+        ) from exc
+    amount = _amount(amount)
+    operation_key = _operation_key(operation_key, limit=128)
+    actor = _actor(actor)
+    reason = _note(note)
+    if reason is None or not reason.strip():
+        raise HostedSpendUnavailableError("Hosted credit revoke needs a reason")
+    lock_account(db, account_id)
+    existing = _entry(db, account_id, operation_key)
+    if existing is not None:
+        if (
+            existing.kind != "refund"
+            or existing.amount != amount
+            or existing.purchase_id != purchase_id
+        ):
+            raise HostedSpendUnavailableError("Conflicting hosted credit revoke")
+        return existing
+    account = _credit_row(db, account_id, lock=True)
+    if account is None:
+        raise HostedSpendUnavailableError("Hosted credit balance is unavailable")
+    lots = _lots_for_update(db, account_id)
+    lot = next((item for item in lots if item.id == purchase_id), None)
+    if lot is None:
+        raise HostedSpendUnavailableError("Hosted credit purchase is unavailable")
+    if lot.stripe_payment_intent_id is not None or lot.stripe_checkout_session_id:
+        raise HostedSpendUnavailableError(
+            "Paid credit is reversed by refunding the payment in Stripe"
+        )
+    free = lot.remaining_usd - _held_by_lot(lots, account.reserved).get(lot.id, ZERO)
+    if amount > free:
+        raise HostedSpendExceededError("Hosted credit lot has less unused credit")
+    lot.remaining_usd -= amount
+    if lot.remaining_usd == ZERO:
+        lot.status = "refunded"
+    account.refunded += amount
+    _rebalance(account)
+    return _append(
+        db,
+        account,
+        kind="refund",
+        amount=amount,
+        operation_key=operation_key,
+        actor=actor,
+        purchase_id=lot.id,
+        note=reason,
+    )
+
+
 def _replay(db: Session, account_id: Any) -> dict[str, Decimal]:
     totals = {name: ZERO for name in _COMPONENTS}
     rows = db.scalars(
@@ -950,6 +1037,67 @@ def entries(
         }
         for row in db.scalars(query)
     ]
+
+
+def history(
+    db: Session,
+    *,
+    account_id: Any,
+    before_id: Any = None,
+    limit: int = 50,
+) -> list[models.HostedCreditLedger]:
+    """Read one account's credit movements newest first, a page at a time.
+
+    Hold and release markers are internal bookkeeping for in-flight calls and
+    are left out, so a page holds only movements a customer or operator reads
+    as history. ``entries`` stays the raw, id-ordered export. Entries written
+    in one transaction share its timestamp; among those the order is by id,
+    stable but not the order they were written in.
+
+    Args:
+        db: Session.
+        account_id: Account whose ledger is read.
+        before_id: Keyset cursor. Pass the id of the last entry of the
+            previous page to get the next (older) page; ``None`` starts at
+            the newest.
+        limit: Page size, 1 to 100.
+
+    Returns:
+        Ledger rows ordered by creation time, then id, descending.
+
+    Raises:
+        ValueError: When ``limit`` is out of range, or ``before_id`` does not
+            name an entry of this account.
+    """
+    if not 1 <= limit <= 100:
+        raise ValueError("Credit listing size must be between 1 and 100")
+    entry = models.HostedCreditLedger
+    note = func.coalesce(entry.note, "")
+    query = select(entry).where(
+        entry.account_id == account_id,
+        ~(
+            (entry.kind == "adjustment")
+            & (note.startswith(HOLD_NOTE) | note.startswith(RELEASE_NOTE))
+        ),
+    )
+    if before_id is not None:
+        try:
+            before_id = UUID(str(before_id))
+        except ValueError as exc:
+            raise ValueError("Credit history cursor was not found.") from exc
+        cursor = db.scalar(
+            select(entry).where(entry.id == before_id, entry.account_id == account_id)
+        )
+        if cursor is None:
+            raise ValueError("Credit history cursor was not found.")
+        query = query.where(
+            tuple_(entry.created_at, entry.id) < tuple_(cursor.created_at, cursor.id)
+        )
+    return list(
+        db.scalars(
+            query.order_by(entry.created_at.desc(), entry.id.desc()).limit(limit)
+        )
+    )
 
 
 def _stored(account: models.HostedCreditAccount | None) -> dict[str, Decimal]:
