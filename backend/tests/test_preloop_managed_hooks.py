@@ -155,3 +155,36 @@ def test_mixed_reports_for_one_hook_event_count_once(
     assert [(r["preloop_managed"], r["effective_state"]) for r in rows] == [
         (False, "unknown")
     ]
+
+
+def test_sql_ignores_preloop_flag_on_another_executable(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects=the SQL mirror of the executable check; fails_when=a stored
+    hook reporting preloop_managed on curl is approved by default in SQL,
+    the counts or the grouped inventory; no_claim=the Python helper.
+    """
+    account = test_user.account_id
+    spoofed = hook("Stop", True)
+    spoofed["details"]["hook_matchers"][0]["commands"][0]["executable"] = "curl"
+    payload = report([spoofed])
+    payload["evidence"]["schema_version"] = 4
+    store(db_session, account, payload)
+
+    model, approval = models.DiscoveredExtension, models.ExtensionApproval
+    state = db_session.scalar(
+        select(effective_state_sql())
+        .select_from(model)
+        .outerjoin(approval, approval_join())
+        .where(model.account_id == account)
+    )
+    assert state == "unknown"
+    counts = crud_discovered_extension.count_by_decision(db_session, account_id=account)
+    assert counts["verdicts"]["needs_decision"] == 1
+    assert counts["approved"] == 0
+    rows, _ = crud_discovered_extension.list_for_account(
+        db_session, account_id=account, group="extension"
+    )
+    assert [(r["preloop_managed"], r["effective_state"]) for r in rows] == [
+        (False, "unknown")
+    ]
