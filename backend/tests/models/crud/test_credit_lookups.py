@@ -195,3 +195,120 @@ def test_revoke_accepts_a_string_id_from_an_api(db_session, create_account):
             actor="operator:test",
             note="api call",
         )
+
+
+def test_list_for_account_pages_with_a_keyset_cursor(db_session, create_account):
+    account, other = create_account(), create_account()
+    for day in range(1, 4):
+        _paid(
+            db_session,
+            account.id,
+            intent=f"pi_page_{day}",
+            event=f"evt_page_{day}",
+            now=datetime(2020, 1, day, tzinfo=UTC),
+        )
+    everything = purchase.list_for_account(db_session, account_id=account.id)
+    first = purchase.list_for_account(db_session, account_id=account.id, limit=2)
+    second = purchase.list_for_account(
+        db_session, account_id=account.id, limit=2, before_id=str(first[-1].id)
+    )
+    assert [row.id for row in first + second] == [row.id for row in everything]
+    assert len(second) == 1
+    assert (
+        purchase.list_for_account(
+            db_session, account_id=account.id, before_id=second[-1].id
+        )
+        == []
+    )
+    foreign = _promo(db_session, other.id, key="promo-other")
+    for cursor in (foreign, "not-a-uuid"):
+        with pytest.raises(ValueError, match="cursor"):
+            purchase.list_for_account(
+                db_session, account_id=account.id, before_id=cursor
+            )
+
+
+def test_due_for_expiry_index_matches_the_sweep():
+    from preloop.models import models
+
+    index = next(
+        item
+        for item in models.HostedCreditPurchase.__table__.indexes
+        if item.name == "ix_hosted_credit_purchase_due"
+    )
+    assert [column.name for column in index.columns] == ["expires_at", "id"]
+    where = str(index.dialect_options["postgresql"]["where"])
+    assert "status = 'granted'" in where
+    assert "remaining_usd > 0" in where
+
+
+def _hold(db, account_id, amount, key="hold-1"):
+    return credit.hold(
+        db,
+        account_id=account_id,
+        amount=amount,
+        operation_key=key,
+        actor="system",
+    )
+
+
+def test_revoke_cannot_take_credit_a_live_hold_uses(db_session, create_account):
+    account = create_account()
+    lot_id = _promo(db_session, account.id)
+    _hold(db_session, account.id, "3")
+    before = credit.balance(db_session, account_id=account.id)
+    base = {
+        "account_id": account.id,
+        "purchase_id": lot_id,
+        "actor": "operator:test",
+        "note": "held credit",
+    }
+    with pytest.raises(HostedSpendExceededError):
+        credit.revoke_grant(
+            db_session, amount="2.01", operation_key="revoke-held", **base
+        )
+    after_refusal = credit.balance(db_session, account_id=account.id)
+    assert after_refusal == before
+    assert after_refusal["reserved"] == Decimal("3")
+    assert credit.recompute(db_session, account_id=account.id)["status"] == "ok"
+
+    credit.revoke_grant(db_session, amount="2", operation_key="revoke-free", **base)
+    state = credit.balance(db_session, account_id=account.id)
+    assert state["reserved"] == Decimal("3")
+    assert state["available"] == Decimal("0")
+    assert credit.recompute(db_session, account_id=account.id)["status"] == "ok"
+
+    credit.release(
+        db_session, account_id=account.id, operation_key="hold-1", actor="system"
+    )
+    assert credit.balance(db_session, account_id=account.id)["available"] == Decimal(
+        "3"
+    )
+
+
+def test_revoke_an_adjustment_lot(db_session, create_account):
+    account = create_account()
+    entry = credit.grant(
+        db_session,
+        account_id=account.id,
+        amount="4",
+        operation_key="adjust-1",
+        kind="adjustment",
+        actor="operator:test",
+        note="goodwill for an outage",
+        now=NOW,
+    )
+    revoked = credit.revoke_grant(
+        db_session,
+        account_id=account.id,
+        purchase_id=entry.purchase_id,
+        amount="1.50",
+        operation_key="revoke-adjust",
+        actor="operator:test",
+        note="over-credited",
+    )
+    assert revoked.purchase_id == entry.purchase_id
+    assert credit.balance(db_session, account_id=account.id)["balance"] == Decimal(
+        "2.50"
+    )
+    assert credit.recompute(db_session, account_id=account.id)["status"] == "ok"
