@@ -271,18 +271,25 @@ def test_notify_types_rule_with_classifier_still_notifies() -> None:
     assert decision.action == "notify"
 
 
-def test_allow_on_classifier_placeholder_never_matches() -> None:
+@pytest.mark.parametrize("first_action", ["allow", "notify"])
+def test_allow_on_classifier_placeholder_never_matches(first_action: str) -> None:
     """protects=never read as clean; fails_when=a condition such as
-    classifier.flagged == false -> allow matches the Phase A placeholder;
-    no_claim=none."""
+    classifier.flagged == false -> allow/notify matches the Phase A
+    placeholder and suppresses the unavailable deny; no_claim=none."""
+    from uuid import uuid4
+
     rule = _rule(
         conditions=[
-            {"expression": "classifier.flagged == false", "action": "allow"},
+            {"expression": "classifier.flagged == false", "action": first_action},
             {"expression": "classifier.flagged == true", "action": "deny"},
         ]
     )
     decision = evaluate_model_io(
-        rules=[rule], target="model.request", text="hello", record=False
+        rules=[rule],
+        target="model.request",
+        text="hello",
+        account_id=uuid4(),
+        record=False,
     )
     assert decision.action == "deny"
     assert decision.detector_summary["classifier.unavailable"]

@@ -560,6 +560,35 @@ _CLASSIFIER_PLACEHOLDER: Dict[str, Any] = {
     "new_segments": 0,
 }
 
+
+def _matches_when_flagged(
+    expression: str, condition_type: str, bindings: Dict[str, Any]
+) -> bool:
+    """Evaluate ``expression`` with the classifier bound as flagged.
+
+    Args:
+        expression: Condition expression.
+        condition_type: ``simple`` or ``cel``.
+        bindings: Bindings holding the not-flagged placeholder.
+
+    Returns:
+        Whether it also matches when the classifier flags; errors are False.
+    """
+    flagged = dict(bindings)
+    flagged["classifier"] = {
+        "flagged": True,
+        "categories": ["classifier_manipulation"],
+        "confidence": 1.0,
+        "new_segments": 1,
+    }
+    try:
+        return bool(
+            evaluate_condition_against_bindings(expression, condition_type, flagged)
+        )
+    except Exception:  # noqa: BLE001 - an unevaluable alternative never matches
+        return False
+
+
 #: Detector-summary key set when a rule's classifier could not run.
 CLASSIFIER_UNAVAILABLE_KEY = "classifier.unavailable"
 
@@ -874,13 +903,6 @@ def evaluate_model_io(
         rule_matched = False
         for condition in rule.conditions:
             action = _condition_action(condition)
-            if (
-                classifier_rule
-                and action == "allow"
-                and expression_uses_classifier(condition.expression)
-            ):
-                # The placeholder must never read as clean.
-                continue
             condition_type = condition.condition_type
             if hasattr(condition_type, "value"):
                 condition_type = condition_type.value
@@ -920,6 +942,18 @@ def evaluate_model_io(
                     runtime_session_id=resolved_session,
                 )
                 return finish(decision)
+            if (
+                matches
+                and classifier_rule
+                and action not in _BLOCKING_HIT_ACTIONS
+                and expression_uses_classifier(condition.expression)
+            ):
+                # The placeholder must never read as clean: a non-blocking
+                # condition counts only when it also matches with the
+                # classifier flagged, i.e. its match does not depend on it.
+                matches = _matches_when_flagged(
+                    condition.expression, str(condition_type or "simple"), bindings
+                )
             if not matches:
                 continue
             if action == NOTIFY_ACTION:

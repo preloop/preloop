@@ -135,6 +135,9 @@ func init() {
 func loadClassifierDataset(r io.Reader, limit int) ([]classifierEvalItem, []string, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), classifierEvalMaxLineBytes)
+	if limit > classifierEvalMaxItems {
+		return nil, nil, fmt.Errorf("--limit is at most %d", classifierEvalMaxItems)
+	}
 	var items []classifierEvalItem
 	var ids []string
 	seen := map[string]bool{}

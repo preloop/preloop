@@ -196,6 +196,9 @@ func TestClassifierEvalDatasetLimits(t *testing.T) {
 	if items, _, err := loadClassifierDataset(strings.NewReader(big.String()), 10); err != nil || len(items) != 10 {
 		t.Fatalf("--limit keeps a big dataset usable: %v", err)
 	}
+	if _, _, err := loadClassifierDataset(strings.NewReader(big.String()), classifierEvalMaxItems+1); err == nil || !strings.Contains(err.Error(), "--limit") {
+		t.Fatalf("over-limit --limit: err = %v", err)
+	}
 	longTag := `{"id": 1, "text": "x", "label": "clean", "tags": ["` + strings.Repeat("t", 65) + `"]}`
 	if _, _, err := loadClassifierDataset(strings.NewReader(longTag), 0); err == nil || !strings.Contains(err.Error(), "tag exceeds") {
 		t.Fatalf("long tag: err = %v", err)
