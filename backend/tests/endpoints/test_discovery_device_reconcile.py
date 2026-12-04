@@ -1,14 +1,19 @@
-"""One machine, one device: a report that names the identity it replaces.
+"""One machine, one device: a report that proves the identity it replaces.
 
 A container without a platform machine id first reported under the CLI's
-fallback id, then under an explicit device reference. The report under the
-reference names the fallback fingerprint, and the server folds that device
-into the current one so the machine is counted once and its onboarded agent
-stays onboarded.
+random fallback id, then under an explicit device reference. The report under
+the reference carries the fallback id itself; the server recomputes its
+salted fingerprint and folds that device into the current one, so the machine
+is counted once, its onboarded agent stays onboarded and an ignore decision
+survives. Only the salted fingerprint is ever shown to members, so naming a
+colleague's device would require its fallback id.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -24,12 +29,25 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 REPORTS = "/api/v1/agents/discovery-reports"
-OLD, NEW = "a" * 64, "b" * 64
+SALT = "/api/v1/agents/discovery-salt"
+FALLBACK_ID = "0f" * 16
+NEW = "b" * 64
 PATH_HASH = "4" * 64
+IGNORED_HASH = "5" * 64
 
 
-def _onboard(client: Any, db: Session, account_id: Any) -> tuple[str, str]:
-    """Onboard one agent under the old fingerprint; return its id."""
+def _fingerprint(salt: str, machine_id: str) -> str:
+    return hmac.new(
+        salt.encode(), ("preloop-workstation:v1:" + machine_id).encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def _old_fingerprint(client: Any) -> str:
+    return _fingerprint(client.get(SALT).json()["salt"], FALLBACK_ID)
+
+
+def _onboard(client: Any, db: Session, account_id: Any, old: str) -> tuple[str, str]:
+    """Onboard one agent and ignore another under ``old``; return id and kind."""
     client.post(
         "/api/v1/auth/runtime-sessions/token",
         json={
@@ -42,16 +60,39 @@ def _onboard(client: Any, db: Session, account_id: Any) -> tuple[str, str]:
     crud_discovered_agent_candidate.link_onboarded(
         db,
         account_id=account_id,
-        workstation_fingerprint=OLD,
+        workstation_fingerprint=old,
         agent_kind=agent["agent_kind"],
         managed_agent_id=agent["id"],
         config_path_hash=PATH_HASH,
         now=utc_now_naive(),
     )
+    seen = utc_now_naive()
+    db.add(
+        models.DiscoveredAgentCandidate(
+            id=uuid4(),
+            account_id=account_id,
+            workstation_fingerprint=old,
+            agent_kind="cursor",
+            config_path_hash=IGNORED_HASH,
+            status="ignored",
+            first_seen_at=seen,
+            last_seen_at=seen,
+        )
+    )
+    db.add(
+        models.ExtensionPolicyDelivery(
+            account_id=account_id,
+            agent_kind=agent["agent_kind"],
+            workstation_fingerprint=old,
+            platform="linux",
+            state="delivered",
+            reported_at=datetime.now(UTC),
+        )
+    )
     crud_discovery_device.record_report(
         db,
         account_id=account_id,
-        fingerprint=OLD,
+        fingerprint=old,
         device=None,
         cli_version=None,
         reported_by_user_id=None,
@@ -71,11 +112,17 @@ def _report(kind: str, replaces: str | None) -> dict[str, Any]:
                 "config_path_hash": PATH_HASH,
                 "mcp_server_count": 0,
                 "enrolled": True,
-            }
+            },
+            {
+                "agent_kind": "cursor",
+                "config_path_hash": IGNORED_HASH,
+                "mcp_server_count": 0,
+                "enrolled": False,
+            },
         ],
     }
     if replaces is not None:
-        body["replaces_workstation_fingerprint"] = replaces
+        body["replaces_workstation_id"] = replaces
     return body
 
 
@@ -84,29 +131,39 @@ def _candidates(db: Session, account_id: Any) -> list[models.DiscoveredAgentCand
     return list(db.scalars(select(model).where(model.account_id == account_id)))
 
 
+def _fingerprints(db: Session, account_id: Any) -> set[str]:
+    return {r.workstation_fingerprint for r in _candidates(db, account_id)}
+
+
 def test_report_folds_the_replaced_device_into_the_current_one(
     client: Any, db_session: Session, test_user: models.User
 ) -> None:
-    """protects=one container is one device, with its agent onboarded;
-    fails_when=the replaced fingerprint keeps rows, or the current device's
-    candidate is not onboarded; no_claim=merging OS machine ids (the CLI sends
-    only its own fallback id).
+    """protects=one container is one device, its agent onboarded and its
+    ignore decision kept; fails_when=the earlier fingerprint keeps rows, the
+    onboarded link or the ignore is lost, or Agent types counts two devices;
+    no_claim=OS machine ids (the CLI sends only its random fallback id).
     """
     account = test_user.account_id
-    agent_id, kind = _onboard(client, db_session, account)
+    old = _old_fingerprint(client)
+    agent_id, kind = _onboard(client, db_session, account, old)
 
-    response = client.post(REPORTS, json=_report(kind, OLD))
+    response = client.post(REPORTS, json=_report(kind, FALLBACK_ID))
     assert response.status_code == 202, response.text
 
     db_session.expire_all()
-    rows = _candidates(db_session, account)
-    assert [(r.workstation_fingerprint, r.status) for r in rows] == [(NEW, "onboarded")]
-    assert str(rows[0].managed_agent_id) == agent_id
-    fingerprints = {
-        d["fingerprint"]
-        for d in crud_discovery_device.directory(db_session, account_id=account)
-    }
-    assert fingerprints == {NEW}
+    rows = {r.agent_kind: r for r in _candidates(db_session, account)}
+    assert {r.workstation_fingerprint for r in rows.values()} == {NEW}
+    assert rows[kind].status == "onboarded"
+    assert str(rows[kind].managed_agent_id) == agent_id
+    assert rows["cursor"].status == "ignored"
+    devices = crud_discovery_device.directory(db_session, account_id=account)
+    assert {d["fingerprint"] for d in devices} == {NEW}
+    delivery = models.ExtensionPolicyDelivery
+    assert not list(
+        db_session.scalars(
+            select(delivery).where(delivery.workstation_fingerprint == old)
+        )
+    )
     inventory = build_inventory(
         crud_agent_approval.sightings(
             db_session, account_id=account, include_runner_versions=True
@@ -118,50 +175,75 @@ def test_report_folds_the_replaced_device_into_the_current_one(
     assert by_kind[kind]["not_onboarded_count"] == 0
 
 
-def test_report_does_not_absorb_another_users_device(
+def test_an_id_that_is_not_the_devices_folds_nothing(
     client: Any, db_session: Session, test_user: models.User
 ) -> None:
-    """protects=a reporter cannot hide a colleague's device;
-    fails_when=a device last reported by another member is merged;
-    no_claim=runner-only devices.
+    """protects=a reporter cannot fold a colleague's device by knowing its
+    fingerprint; fails_when=any id other than the one behind the fingerprint
+    moves or deletes its rows; no_claim=none.
     """
     account = test_user.account_id
-    _, kind = _onboard(client, db_session, account)
-    other = models.User(
-        id=uuid4(),
-        account_id=account,
-        username=f"jane-{uuid4().hex[:6]}",
-        email=f"jane-{uuid4().hex[:6]}@example.com",
-        full_name="Jane Doe",
-    )
-    db_session.add(other)
-    db_session.flush()
-    row = db_session.scalar(
-        select(models.DiscoveryDevice).where(
-            models.DiscoveryDevice.workstation_fingerprint == OLD
-        )
-    )
-    assert row is not None
-    row.reported_by_user_id = other.id
-    db_session.commit()
+    old = _old_fingerprint(client)
+    _, kind = _onboard(client, db_session, account, old)
 
-    assert client.post(REPORTS, json=_report(kind, OLD)).status_code == 202
+    assert client.post(REPORTS, json=_report(kind, "1e" * 16)).status_code == 202
 
     db_session.expire_all()
-    assert OLD in {r.workstation_fingerprint for r in _candidates(db_session, account)}
+    assert old in _fingerprints(db_session, account)
 
 
-def test_report_naming_itself_as_replaced_changes_nothing(
+def test_a_fingerprint_cannot_stand_in_for_the_id(
+    client: Any, db_session: Session, test_user: models.User
+) -> None:
+    """protects=the visible fingerprint is not accepted as proof;
+    fails_when=the schema takes a 64-hex fingerprint; no_claim=none.
+    """
+    old = _old_fingerprint(client)
+    body = _report("claude_code", None)
+    body["replaces_workstation_id"] = old
+    assert client.post(REPORTS, json=body).status_code == 422
+
+
+def test_fold_waits_while_a_runner_is_bound_to_the_earlier_identity(
+    client: Any, db_session: Session, test_user: models.User
+) -> None:
+    """protects=a running runner's cached heartbeat cannot undo a fold;
+    fails_when=the fold proceeds while a runner still holds the earlier
+    fingerprint; no_claim=the runner's own refresh (CLI side).
+    """
+    account = test_user.account_id
+    old = _old_fingerprint(client)
+    _, kind = _onboard(client, db_session, account, old)
+    db_session.add(
+        models.FlowRunner(
+            account_id=account,
+            registered_by_user_id=test_user.id,
+            name="runner-old",
+            hostname="host.example.com",
+            token_hash=uuid4().hex,
+            status="online",
+            workstation_fingerprint=old,
+        )
+    )
+    db_session.commit()
+
+    assert client.post(REPORTS, json=_report(kind, FALLBACK_ID)).status_code == 202
+
+    db_session.expire_all()
+    assert old in _fingerprints(db_session, account)
+
+
+def test_report_naming_its_own_id_changes_nothing(
     client: Any, db_session: Session, test_user: models.User
 ) -> None:
     """protects=a self-reference is harmless; fails_when=the current device's
     rows are deleted; no_claim=none.
     """
     account = test_user.account_id
-    _, kind = _onboard(client, db_session, account)
-    assert client.post(REPORTS, json=_report(kind, NEW)).status_code == 202
+    old = _old_fingerprint(client)
+    _, kind = _onboard(client, db_session, account, old)
+    body = _report(kind, FALLBACK_ID)
+    body["workstation_fingerprint"] = old
+    assert client.post(REPORTS, json=body).status_code == 202
     db_session.expire_all()
-    assert {r.workstation_fingerprint for r in _candidates(db_session, account)} == {
-        OLD,
-        NEW,
-    }
+    assert _fingerprints(db_session, account) == {old}

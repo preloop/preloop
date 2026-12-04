@@ -84,14 +84,14 @@ type discoveryReportCandidate struct {
 
 type discoveryReportRequest struct {
 	WorkstationFingerprint string `json:"workstation_fingerprint"`
-	// ReplacesWorkstationFingerprint names this machine's earlier identity
-	// when a device reference took over, so the server merges the two.
-	ReplacesWorkstationFingerprint string                     `json:"replaces_workstation_fingerprint,omitempty"`
-	CLIVersion                     string                     `json:"cli_version,omitempty"`
-	OS                             string                     `json:"os"`
-	Device                         *discoveryReportDevice     `json:"device,omitempty"`
-	Candidates                     []discoveryReportCandidate `json:"candidates"`
-	Evidence                       *inventoryReportEvidence   `json:"evidence,omitempty"`
+	// ReplacesWorkstationID is the CLI's random fallback id when a device
+	// reference took over from it, so the server can fold the two devices.
+	ReplacesWorkstationID string                     `json:"replaces_workstation_id,omitempty"`
+	CLIVersion            string                     `json:"cli_version,omitempty"`
+	OS                    string                     `json:"os"`
+	Device                *discoveryReportDevice     `json:"device,omitempty"`
+	Candidates            []discoveryReportCandidate `json:"candidates"`
+	Evidence              *inventoryReportEvidence   `json:"evidence,omitempty"`
 }
 
 type discoveryReportResponse struct {

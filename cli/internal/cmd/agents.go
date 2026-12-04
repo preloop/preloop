@@ -1109,6 +1109,9 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 	skipLiveValidate, _ := cmd.Flags().GetBool("skip-live-validate")
 	report, _ := cmd.Flags().GetBool("report")
 	deviceRef, _ := cmd.Flags().GetString("device-ref")
+	if err := validateDeviceRef(deviceRef); err != nil {
+		return err
+	}
 	if discoveryReportingRequested(report) {
 		// Onboarding and the runner report under the same device reference.
 		rememberDeviceRef(deviceRef)

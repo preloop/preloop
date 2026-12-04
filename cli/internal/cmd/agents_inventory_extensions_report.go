@@ -88,9 +88,9 @@ type inventoryReportClient interface {
 
 func postInventoryReport(client inventoryReportClient, report discoveryReportRequest, response *discoveryReportResponse) error {
 	err := postReportWithRetry(client, report, response)
-	if err != nil && report.ReplacesWorkstationFingerprint != "" && fieldRejected(err, "replaces_workstation_fingerprint") {
+	if err != nil && report.ReplacesWorkstationID != "" && fieldRejected(err, "replaces_workstation_id") {
 		// A server from before device reconciliation forbids the field.
-		report.ReplacesWorkstationFingerprint = ""
+		report.ReplacesWorkstationID = ""
 		return postInventoryReport(client, report, response)
 	}
 	if err != nil && report.Device != nil && deviceRejected(err) {

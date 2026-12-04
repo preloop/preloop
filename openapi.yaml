@@ -45824,12 +45824,12 @@ components:
           type: string
           pattern: ^[0-9a-f]{64}$
           title: Workstation Fingerprint
-        replaces_workstation_fingerprint:
+        replaces_workstation_id:
           anyOf:
           - type: string
-            pattern: ^[0-9a-f]{64}$
+            pattern: ^[0-9a-f]{32}$
           - type: 'null'
-          title: Replaces Workstation Fingerprint
+          title: Replaces Workstation Id
         cli_version:
           anyOf:
           - type: string

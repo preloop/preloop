@@ -526,10 +526,13 @@ For a fleet roster with an explicit administrative identifier, use
 OS machine-id discovery for the report fingerprint. The CLI remembers the
 reference in its configuration directory (`device-ref`), so onboarding and the
 runner on that machine report the same device. When the machine had already
-reported under the CLI's own fallback id, the report also names that earlier
-fingerprint (`replaces_workstation_fingerprint`) and the server folds the
-earlier device into this one, unless another member reported it or registered
-a runner on it. The OS machine id is never used for this. The identifier is stripped
+reported under the CLI's own random fallback id, the report also carries that
+id (`replaces_workstation_id`). The server recomputes its salted fingerprint,
+which only the machine holding the id can name, folds the earlier device into
+this one (onboarded links and ignore decisions move with it) and does not
+store the id. While a runner is still bound to the earlier fingerprint the
+fold waits for the runner's next identity refresh. The OS machine id is never
+sent. The identifier is stripped
 of surrounding whitespace, then hashed with the same account salt and
 `preloop-workstation:v1:` namespace; the raw value is never sent. It does not
 turn reporting on without `--report` or the existing opt-in environment flag.

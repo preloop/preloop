@@ -229,7 +229,7 @@ func collectDiscoveryInventoryReport(salt, deviceRef string, allUsers bool, proj
 		appendManagedConfigurationEvidence(&report, salt, inventoryProbes.GOOS, readManagedInventoryConfig)
 	}
 	if !allUsers {
-		report.ReplacesWorkstationFingerprint = replacedMachineFingerprint(salt, machineID)
+		report.ReplacesWorkstationID = replacedWorkstationID(machineID)
 	}
 	report.Evidence.EndedAt = inventoryProbes.Now().UTC()
 	return report, scan, nil

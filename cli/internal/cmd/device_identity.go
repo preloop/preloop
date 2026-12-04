@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/config"
@@ -17,7 +19,7 @@ const deviceRefFileName = "device-ref"
 func rememberedDeviceRef() string {
 	if dir, err := config.GetConfigDir(); err == nil {
 		if data, err := os.ReadFile(filepath.Join(dir, deviceRefFileName)); err == nil {
-			if ref := strings.TrimSpace(string(data)); ref != "" && len(ref) <= 128 {
+			if ref := strings.TrimSpace(string(data)); ref != "" && len(ref) <= maxDeviceRefLength {
 				return ref
 			}
 		}
@@ -32,7 +34,7 @@ func rememberedDeviceRef() string {
 // Best effort: a read-only config dir keeps the reference for this run only.
 func rememberDeviceRef(ref string) {
 	ref = strings.TrimSpace(ref)
-	if ref == "" || ref == rememberedDeviceRef() {
+	if ref == "" || len(ref) > maxDeviceRefLength || ref == rememberedDeviceRef() {
 		return
 	}
 	dir, err := config.GetConfigDir()
@@ -55,15 +57,31 @@ func deviceMachineID(explicit string) (string, error) {
 	return readMachineID()
 }
 
-// replacedMachineFingerprint returns the fingerprint of the CLI's own
-// fallback workstation id when a device reference has taken over from it, so
-// the server can fold that device into the current one. Only the random
-// fallback id is read, never the OS machine id, and no state is written.
-func replacedMachineFingerprint(salt, machineID string) string {
+// replacedWorkstationID returns the CLI's own random fallback workstation id
+// when a device reference has taken over from it. The report carries it so
+// the server can verify the earlier fingerprint belongs to this machine and
+// fold that device into the current one. Only the random fallback id is read,
+// never the OS machine id, and no state is written.
+func replacedWorkstationID(machineID string) string {
 	previous, err := machineIDWithFallback(func() string { return "" }, false)
 	previous = strings.TrimSpace(previous)
-	if err != nil || previous == "" || previous == strings.TrimSpace(machineID) {
+	if err != nil || !fallbackIDPattern.MatchString(previous) || previous == strings.TrimSpace(machineID) {
 		return ""
 	}
-	return workstationFingerprint(salt, previous)
+	return previous
+}
+
+// fallbackIDPattern matches ids persistedWorkstationID creates.
+var fallbackIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// maxDeviceRefLength bounds a --device-ref so the remembered value is always
+// readable back.
+const maxDeviceRefLength = 128
+
+// validateDeviceRef refuses a reference that could not be remembered.
+func validateDeviceRef(ref string) error {
+	if len(strings.TrimSpace(ref)) > maxDeviceRefLength {
+		return fmt.Errorf("--device-ref must be at most %d characters", maxDeviceRefLength)
+	}
+	return nil
 }

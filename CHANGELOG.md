@@ -12,8 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A machine without a platform machine id (most containers) is one device.
   Onboarding, discovery reports and the runner use one identity: a
   `--device-ref` given to `agents discover --report` is remembered, and a
-  report that takes over from the CLI's fallback id folds the earlier device
-  into the current one. Agent types no longer count such a machine twice or
+  report that takes over from the CLI's random fallback id carries that id so
+  the server can verify and fold the earlier device into the current one. Agent types no longer count such a machine twice or
   list its onboarded agent as not onboarded.
 - Onboarding and current-user reports create the fallback workstation id when
   `~/.preloop` is writable instead of printing "could not determine

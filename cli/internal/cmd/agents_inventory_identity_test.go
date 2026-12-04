@@ -95,8 +95,8 @@ func TestDeviceRefIsSharedByOnboardingRunnerAndReports(t *testing.T) {
 	if withRef.WorkstationFingerprint != want {
 		t.Fatalf("report fingerprint = %q", withRef.WorkstationFingerprint)
 	}
-	if withRef.ReplacesWorkstationFingerprint != workstationFingerprint("salt", fallback) {
-		t.Fatalf("report must name the fallback device it replaces, got %q", withRef.ReplacesWorkstationFingerprint)
+	if withRef.ReplacesWorkstationID != fallback {
+		t.Fatalf("report must carry the fallback id it replaces, got %q", withRef.ReplacesWorkstationID)
 	}
 	id, err := deviceMachineID("")
 	if err != nil || id != "rig-device" {
@@ -115,8 +115,8 @@ func TestReportWithoutDeviceRefReplacesNothing(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	withoutPlatformMachineID(t)
 	report, _, err := collectDiscoveryInventoryReport("salt", "", false)
-	if err != nil || report.ReplacesWorkstationFingerprint != "" {
-		t.Fatalf("replaces = %q, %v", report.ReplacesWorkstationFingerprint, err)
+	if err != nil || report.ReplacesWorkstationID != "" {
+		t.Fatalf("replaces = %q, %v", report.ReplacesWorkstationID, err)
 	}
 }
 
@@ -128,17 +128,35 @@ func TestDiscoveryReportRetriesWithoutReplacedFingerprintOnOlderServer(t *testin
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		bodies = append(bodies, m)
-		if _, ok := m["replaces_workstation_fingerprint"]; ok {
-			return &api.APIError{StatusCode: 422, Body: `{"detail":[{"loc":["body","replaces_workstation_fingerprint"],"type":"extra_forbidden"}]}`}
+		if _, ok := m["replaces_workstation_id"]; ok {
+			return &api.APIError{StatusCode: 422, Body: `{"detail":[{"loc":["body","replaces_workstation_id"],"type":"extra_forbidden"}]}`}
 		}
 		return nil
 	})
 	var resp discoveryReportResponse
-	report := discoveryReportRequest{ReplacesWorkstationFingerprint: "ab", Evidence: &inventoryReportEvidence{SchemaVersion: 6}}
+	report := discoveryReportRequest{ReplacesWorkstationID: "ab", Evidence: &inventoryReportEvidence{SchemaVersion: 6}}
 	if err := postInventoryReport(client, report, &resp); err != nil {
 		t.Fatal(err)
 	}
 	if len(bodies) != 2 {
 		t.Fatalf("bodies=%d", len(bodies))
+	}
+}
+
+// A --device-ref too long to remember is refused rather than used once.
+func TestOverlongDeviceRefIsRefused(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := validateDeviceRef(strings.Repeat("d", maxDeviceRefLength+1)); err == nil {
+		t.Fatal("overlong device ref accepted")
+	}
+	if err := validateDeviceRef(strings.Repeat("d", maxDeviceRefLength)); err != nil {
+		t.Fatal(err)
+	}
+	ref := strings.Repeat("d", maxDeviceRefLength)
+	rememberDeviceRef(ref)
+	if got := rememberedDeviceRef(); got != ref {
+		t.Fatalf("remembered %q", got)
 	}
 }

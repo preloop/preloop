@@ -27,9 +27,6 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.agent_approval import HARNESS_AGENT_KINDS
-from preloop.models.crud.discovered_agent_candidate import (
-    CRUDDiscoveredAgentCandidate,
-)
 from preloop.models.models.discovered_agent_candidate import (
     CANDIDATE_STATUS_ONBOARDED,
 )
@@ -366,7 +363,8 @@ class CRUDDiscoveryDevice:
             fingerprint: Device fingerprint.
 
         Returns:
-            True when a candidate, extension, observation or runner names it.
+            True when a candidate, extension, observation, runner, policy
+            delivery or control expectation names it.
         """
         for model in (
             models.DiscoveredAgentCandidate,
@@ -374,6 +372,8 @@ class CRUDDiscoveryDevice:
             models.DiscoveryObservation,
             models.FlowRunner,
             models.DiscoveryDevice,
+            models.ExtensionPolicyDelivery,
+            models.ControlExpectation,
         ):
             found = db.scalar(
                 select(model.id)
@@ -394,26 +394,28 @@ class CRUDDiscoveryDevice:
         account_id: UUID,
         replaced: str,
         current: str,
-        reporter_user_id: UUID | None,
+        now: datetime | None = None,
     ) -> bool:
         """Fold a machine's earlier device into its current one; caller commits.
 
-        A machine that first reported under the CLI's fallback id and later
-        under a device reference shows as two devices. Onboarded links move
-        to the current fingerprint; the earlier candidates, extensions,
-        observations and device row are removed, since the current report
-        carries the machine's inventory. Runners on the earlier fingerprint
-        follow. A device another member reported, or a runner another member
-        registered, is left alone, so a reporter cannot hide a colleague's
-        machine.
+        A machine that first reported under the CLI's random fallback id and
+        later under a device reference shows as two devices. The caller has
+        verified that the reporter holds the fallback id itself (only its
+        salted fingerprint is ever shown), so the earlier device is this
+        machine. Candidates move to the current fingerprint with their
+        status (onboarded links and ignore decisions survive); extensions,
+        observations, policy deliveries and the device row of the earlier
+        fingerprint go; its bundle expectations are retired and manual ones
+        move. While a runner is still bound to the earlier fingerprint the
+        fold waits: the runner moves itself on its next identity refresh,
+        and a fold now would be undone by its cached heartbeat.
 
         Args:
             db: Active session.
             account_id: Reporting account.
             replaced: The machine's earlier fingerprint.
             current: The fingerprint of this report.
-            reporter_user_id: User whose credential sent the report, or the
-                runner's owner for runner reports.
+            now: Fold time; defaults to the current time.
 
         Returns:
             True when the earlier device was folded in.
@@ -422,44 +424,24 @@ class CRUDDiscoveryDevice:
             return False
         if not self.known(db, account_id=account_id, fingerprint=replaced):
             return False
-        old_row = self._row(db, account_id=account_id, fingerprint=replaced)
-        if (
-            old_row is not None
-            and old_row.reported_by_user_id is not None
-            and old_row.reported_by_user_id != reporter_user_id
-        ):
-            return False
         runner = models.FlowRunner
-        foreign_runner = db.scalar(
+        bound_runner = db.scalar(
             select(runner.id)
             .where(
                 runner.account_id == account_id,
                 runner.workstation_fingerprint == replaced,
-                runner.registered_by_user_id != reporter_user_id,
             )
             .limit(1)
         )
-        if foreign_runner is not None:
+        if bound_runner is not None:
             return False
-        candidate = models.DiscoveredAgentCandidate
-        onboarded = list(
-            db.scalars(
-                select(candidate).where(
-                    candidate.account_id == account_id,
-                    candidate.workstation_fingerprint == replaced,
-                    candidate.status == CANDIDATE_STATUS_ONBOARDED,
-                    candidate.managed_agent_id.is_not(None),
-                )
-            )
+        self._move_candidates(
+            db, account_id=account_id, replaced=replaced, current=current
         )
-        links = [
-            (row.agent_kind, row.config_path_hash, row.managed_agent_id, row.os_family)
-            for row in onboarded
-        ]
         for model in (
             models.DiscoveredExtension,
-            models.DiscoveredAgentCandidate,
             models.DiscoveryObservation,
+            models.ExtensionPolicyDelivery,
         ):
             db.execute(
                 delete(model).where(
@@ -467,26 +449,14 @@ class CRUDDiscoveryDevice:
                     model.workstation_fingerprint == replaced,
                 )
             )
-        for kind, path_hash, agent_id, os_family in links:
-            CRUDDiscoveredAgentCandidate(
-                models.DiscoveredAgentCandidate
-            ).link_onboarded(
-                db,
-                account_id=account_id,
-                workstation_fingerprint=current,
-                agent_kind=kind,
-                managed_agent_id=agent_id,
-                config_path_hash=path_hash,
-                os_family=os_family,
-            )
-        db.execute(
-            update(runner)
-            .where(
-                runner.account_id == account_id,
-                runner.workstation_fingerprint == replaced,
-            )
-            .values(workstation_fingerprint=current)
+        self._fold_expectations(
+            db,
+            account_id=account_id,
+            replaced=replaced,
+            current=current,
+            now=now or datetime.now(UTC),
         )
+        old_row = self._row(db, account_id=account_id, fingerprint=replaced)
         if old_row is not None:
             new_row = self._row(db, account_id=account_id, fingerprint=current)
             if new_row is not None and not new_row.label and old_row.label:
@@ -495,6 +465,83 @@ class CRUDDiscoveryDevice:
             db.delete(old_row)
         db.flush()
         return True
+
+    def _move_candidates(
+        self, db: Session, *, account_id: UUID, replaced: str, current: str
+    ) -> None:
+        """Move candidates to ``current``, merging into a row that exists there."""
+        candidate = models.DiscoveredAgentCandidate
+        rank = {"new": 0, "ignored": 1, CANDIDATE_STATUS_ONBOARDED: 2}
+        for old in list(
+            db.scalars(
+                select(candidate).where(
+                    candidate.account_id == account_id,
+                    candidate.workstation_fingerprint == replaced,
+                )
+            )
+        ):
+            held = db.scalar(
+                select(candidate).where(
+                    candidate.account_id == account_id,
+                    candidate.workstation_fingerprint == current,
+                    candidate.agent_kind == old.agent_kind,
+                    candidate.config_path_hash == old.config_path_hash,
+                )
+            )
+            if held is None:
+                old.workstation_fingerprint = current
+                db.flush()
+                continue
+            if rank.get(old.status, 0) > rank.get(held.status, 0):
+                held.status = old.status
+            held.managed_agent_id = held.managed_agent_id or old.managed_agent_id
+            if old.first_seen_at and (
+                held.first_seen_at is None or old.first_seen_at < held.first_seen_at
+            ):
+                held.first_seen_at = old.first_seen_at
+            db.delete(old)
+            db.flush()
+
+    def _fold_expectations(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        replaced: str,
+        current: str,
+        now: datetime,
+    ) -> None:
+        """Retire bundle expectations of ``replaced``; move manual ones."""
+        expectation = models.ControlExpectation
+        rows = list(
+            db.scalars(
+                select(expectation).where(
+                    expectation.account_id == account_id,
+                    expectation.workstation_fingerprint == replaced,
+                    expectation.retired_at.is_(None),
+                )
+            )
+        )
+        for row in rows:
+            clash = None
+            if row.origin == "manual":
+                clash = db.scalar(
+                    select(expectation.id).where(
+                        expectation.account_id == account_id,
+                        expectation.origin == row.origin,
+                        expectation.source_ref == row.source_ref,
+                        expectation.workstation_fingerprint == current,
+                        expectation.agent_kind == row.agent_kind,
+                        expectation.config_path_hash == row.config_path_hash,
+                        expectation.axis == row.axis,
+                        expectation.policy_revision_hash == row.policy_revision_hash,
+                    )
+                )
+            if row.origin == "manual" and clash is None:
+                row.workstation_fingerprint = current
+            else:
+                row.retired_at = now
+        db.flush()
 
     def _row(
         self, db: Session, *, account_id: UUID, fingerprint: str
