@@ -1,8 +1,9 @@
 """Immutable review documents for proposed flow configuration changes."""
 
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, String, Text
+from sqlalchemy import DateTime, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -16,9 +17,16 @@ class FlowChangeProposal(Base):
     account_id: Mapped[UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE")
     )
-    project_id: Mapped[UUID] = mapped_column(
+    project_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("project.id", ondelete="CASCADE")
     )
     flow_id: Mapped[UUID] = mapped_column(ForeignKey("flow.id", ondelete="CASCADE"))
     digest: Mapped[str] = mapped_column(String(64), unique=True)
     document: Mapped[str] = mapped_column(Text)
+    proposer_flow_id: Mapped[UUID | None] = mapped_column(index=True)
+    proposer_execution_id: Mapped[UUID | None] = mapped_column(index=True)
+    status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    note: Mapped[str | None] = mapped_column(Text)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[UUID | None]
+    applied_revision: Mapped[int | None]

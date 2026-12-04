@@ -4667,6 +4667,10 @@ class FlowExecutionOrchestrator:
             # bound code-host tracker only, never the issue tracker.
             execution_context["repository_binding"] = binding.summary()
 
+        from preloop.services.mcp_config_service import attach_self_history
+
+        attach_self_history(execution_context)
+
         # Resolve a previous run's stored result into this run's workspace
         # when the payload names one. Account-scoped, size-capped, and
         # degrading: an id that does not resolve leaves a mismatch marker

@@ -2038,7 +2038,7 @@ class DynamicFastMCP(FastMCP):
                                 db,
                                 user_context,
                                 allowed=flow_allowed_tool_names(
-                                    user_context.allowed_flow_tools
+                                    user_context.allowed_flow_tools, user_context
                                 ),
                                 configs=visible,
                                 account_meta=meta,
@@ -2241,7 +2241,9 @@ class DynamicFastMCP(FastMCP):
         # it cannot call tools outside the flow's allowed list
         if user_context.allowed_flow_tools is not None:
             original_count = len(available_tools)
-            allowed = flow_allowed_tool_names(user_context.allowed_flow_tools)
+            allowed = flow_allowed_tool_names(
+                user_context.allowed_flow_tools, user_context
+            )
             if allowed and approval_status_available:
                 # A flow whose allowed tool is gated by an approval workflow
                 # is parked and resumed; the resumed run needs this tool to
@@ -4942,7 +4944,9 @@ async def otlp_tool_session_id(user_context: Any) -> Optional[str]:
     return str(session_id) if session_id is not None else None
 
 
-def flow_allowed_tool_names(allowed_flow_tools: Any) -> set[str]:
+def flow_allowed_tool_names(
+    allowed_flow_tools: Any, context: UserContext | None = None
+) -> set[str]:
     """A flow allow-list expanded with backward-compatible aliases (#1044).
 
     Shared by ``list_tools`` (what a flow may call) and the approval replay in
@@ -4950,6 +4954,16 @@ def flow_allowed_tool_names(allowed_flow_tools: Any) -> set[str]:
     agree on ``search`` / ``search_issues``.
     """
     allowed = {str(name) for name in (allowed_flow_tools or [])}
+    if (
+        context
+        and getattr(context, "runtime_principal_type", None) == "flow_execution"
+        and getattr(context, "flow_id", None)
+        and context.runtime_principal_id == context.flow_execution_id
+        and "review:runtime" not in (context.api_key_scopes or ())
+    ):
+        from preloop.services.mcp_config_service import SELF_HISTORY_TOOLS
+
+        allowed.update(SELF_HISTORY_TOOLS)
     for alias_src, alias_dst in TOOL_NAME_ALIASES.items():
         if alias_src in allowed:
             allowed.add(alias_dst)

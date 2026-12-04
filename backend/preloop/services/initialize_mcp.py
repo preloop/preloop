@@ -2528,7 +2528,9 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     elif (
                         getattr(user_context, "allowed_flow_tools", None) is not None
                         and approval_request.tool_name
-                        not in flow_allowed_tool_names(user_context.allowed_flow_tools)
+                        not in flow_allowed_tool_names(
+                            user_context.allowed_flow_tools, user_context
+                        )
                     ):
                         response["tool_execution_error"] = (
                             f"Tool '{approval_request.tool_name}' is not in this "

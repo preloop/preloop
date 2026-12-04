@@ -12,7 +12,7 @@ DEFINITION_PAGE_SIZE = 16384
 SELECTION_PAGE_SIZE = 16
 
 
-def _project() -> Any:
+def recorded_project() -> Any:
     """Prefer the controller-bound project for CI and tracker review executions."""
     run = models.FlowExecution
     return func.coalesce(
@@ -32,7 +32,7 @@ def _owned(
         .where(run.id == execution_id, models.Flow.account_id == account_id)
     )
     if project_id is not None:
-        statement = statement.where(_project() == str(project_id))
+        statement = statement.where(recorded_project() == str(project_id))
     return statement
 
 
@@ -74,7 +74,7 @@ def definition_page(
         _selections(
             select(
                 models.FlowExecution.flow_id,
-                func.left(_project(), 128),
+                func.left(recorded_project(), 128),
                 func.substr(snap.definition, offset + 1, DEFINITION_PAGE_SIZE + 1),
             ),
             execution_id,
@@ -147,7 +147,7 @@ def read(
                 run.flow_revision,
                 run.retry_of_execution_id,
                 func.left(run.status, 32).label("status"),
-                func.left(_project(), 128).label("project_id"),
+                func.left(recorded_project(), 128).label("project_id"),
                 func.left(run.trigger_event_id, 256).label("event_id"),
                 func.left(subject["reference"].astext, 128).label("reference"),
                 func.left(

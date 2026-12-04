@@ -1,0 +1,145 @@
+import { LitElement, css, html, nothing } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { fetchWithAuth, getAllFlowSummaries, type FlowSummary } from '../api';
+import { REST_API_PREFIX } from '../api-path';
+
+type Scope = 'project' | 'flows' | 'account';
+
+@customElement('flow-review-grant')
+export class FlowReviewGrant extends LitElement {
+  @property() flowId = '';
+  @state() private mode: Scope = 'project';
+  @state() private selected: string[] = [];
+  @state() private project = '';
+  @state() private flows: FlowSummary[] = [];
+  @state() private loaded = false;
+  @state() private saving = false;
+  @state() private message = '';
+
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has('flowId') && this.flowId) void this.load();
+  }
+
+  private path(id: string): string {
+    return REST_API_PREFIX + '/flows/' + id + '/review-grant';
+  }
+
+  private async load(): Promise<void> {
+    const id = this.flowId;
+    this.loaded = false;
+    this.message = '';
+    try {
+      const [response, flows] = await Promise.all([
+        fetchWithAuth(this.path(id)),
+        getAllFlowSummaries(),
+      ]);
+      if (!response.ok || flows.truncated)
+        throw new Error('Could not load review scope.');
+      const grant = await response.json();
+      if (id !== this.flowId) return;
+      this.mode = grant.mode;
+      this.selected = grant.flow_ids;
+      this.project = grant.project_id ?? '';
+      this.flows = flows.flows.filter((f) => f.id !== id && !f.is_preset);
+      this.loaded = true;
+    } catch (error) {
+      if (id === this.flowId) this.message = (error as Error).message;
+    }
+  }
+
+  private async save(): Promise<void> {
+    const id = this.flowId;
+    this.saving = true;
+    try {
+      const r = await fetchWithAuth(this.path(id), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: this.mode,
+          flow_ids: this.mode === 'flows' ? this.selected : [],
+          project_id:
+            this.mode === 'project' ? this.project.trim() || null : null,
+        }),
+      });
+      if (!r.ok) throw new Error('Could not save the selected review scope.');
+      if (id === this.flowId) this.message = 'Review scope saved.';
+    } catch (error) {
+      if (id === this.flowId) this.message = (error as Error).message;
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  render() {
+    return html`<fieldset ?disabled=${!this.loaded || this.saving}>
+        <legend>May review flows</legend>
+        <select
+          aria-label="Review scope"
+          .value=${this.mode}
+          @change=${(e: Event) => {
+            this.mode = (e.target as HTMLSelectElement).value as Scope;
+            this.message = '';
+          }}
+        >
+          <option value="project">One project</option>
+          <option value="flows">Selected flows</option>
+          <option value="account">All flows in this account</option>
+        </select>
+        ${
+          this.mode === 'project'
+            ? html`<label
+                >Project ID (defaults to this flow’s project)
+                <input
+                  .value=${this.project}
+                  @input=${(e: Event) => (this.project = (e.target as HTMLInputElement).value)}
+              /></label>`
+            : nothing
+        }
+        ${
+          this.mode === 'flows'
+            ? html`<label
+                >Flows
+                <select
+                  multiple
+                  @change=${(e: Event) => (this.selected = Array.from((e.target as HTMLSelectElement).selectedOptions, (o) => o.value))}
+                >
+                  ${this.flows.map((f) => html`<option value=${f.id} .selected=${this.selected.includes(f.id)}>${f.name}</option>`)}
+                </select></label
+              >`
+            : nothing
+        }
+        <sl-button
+          size="small"
+          ?disabled=${!this.loaded || this.saving || (this.mode === 'flows' && !this.selected.length)}
+          @click=${this.save}
+          >Save review scope</sl-button
+        >
+      </fieldset>
+      <span role="status">${this.message}</span>`;
+  }
+
+  static styles = css`
+    fieldset {
+      margin: 1rem 0 0;
+      padding: 1rem;
+      border: 1px solid var(--console-hairline);
+      display: grid;
+      gap: 0.7rem;
+      justify-items: start;
+    }
+    label {
+      display: grid;
+      gap: 0.25rem;
+    }
+    select,
+    input {
+      font: inherit;
+      background: var(--console-surface);
+      color: var(--sl-color-neutral-900);
+      border: 1px solid var(--sl-color-neutral-400);
+      border-radius: 0.3rem;
+      padding: 0.4rem;
+      max-width: 100%;
+    }
+  `;
+}

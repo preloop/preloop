@@ -45,6 +45,7 @@ class Flow(Base):
     trigger_organization_id = Column(String, nullable=True)
     # Project IDs that can trigger this flow (empty = all projects in org)
     trigger_project_ids = Column(ARRAY(String), nullable=True, default=None)
+    review_grant = Column(JSONB, nullable=True)
     trigger_config = Column(JSON, nullable=True)  # Changed from JSONB
     # Webhook-specific configuration
     # Structure: {

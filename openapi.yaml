@@ -22226,6 +22226,226 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/flows/{flow_id}/review-grant:
+    get:
+      tags:
+      - Flows
+      summary: Get Review Grant
+      description: Read the operator grant on the reviewing flow.
+      operationId: get_review_grant_api_v1_flows__flow_id__review_grant_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewGrant'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Flows
+      summary: Set Review Grant
+      description: Authorize a project, selected flows, or the account for future
+        reviews.
+      operationId: set_review_grant_api_v1_flows__flow_id__review_grant_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewGrant'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewGrant'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flow-change-proposals:
+    get:
+      tags:
+      - Flows
+      summary: List Proposals
+      description: List reviewable changes and decisions in the signed-in account.
+      operationId: list_proposals_api_v1_flow_change_proposals_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - pending
+            - accepted
+            - rejected
+            - applied
+            - stale
+            type: string
+          - type: 'null'
+          title: Status
+      - name: after
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: After
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 20
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flow-change-proposals/{digest}:
+    get:
+      tags:
+      - Flows
+      summary: Get Proposal
+      description: Open one proposal by its exact canonical digest.
+      operationId: get_proposal_api_v1_flow_change_proposals__digest__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: digest
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Digest
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanProposalReview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flow-change-proposals/{digest}/decision:
+    post:
+      tags:
+      - Flows
+      summary: Decide Proposal
+      description: Serialize acceptance, revision update, immutable decision and audit.
+      operationId: decide_proposal_api_v1_flow_change_proposals__digest__decision_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: digest
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Digest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Decision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanProposalReview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/{flow_id}/state:
     get:
       tags:
@@ -44705,6 +44925,26 @@ components:
       type: object
       title: DashboardTelemetryResponse
       description: Aggregate high-level metrics for the global dashboard control plane.
+    Decision:
+      properties:
+        decision:
+          type: string
+          enum:
+          - accept
+          - reject
+          title: Decision
+        note:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Note
+      additionalProperties: false
+      type: object
+      required:
+      - decision
+      - note
+      title: Decision
+      description: The decision binds the note to the immutable digest in the route.
     DefaultBranchCiCheck:
       properties:
         id:
@@ -49302,6 +49542,23 @@ components:
       - count
       title: FailedExecutionCategory
       description: Failed executions of one failure category.
+    FieldChange:
+      properties:
+        field:
+          type: string
+          title: Field
+        before:
+          title: Before
+        after:
+          title: After
+      additionalProperties: false
+      type: object
+      required:
+      - field
+      - before
+      - after
+      title: FieldChange
+      description: A redacted, canonical change to one explicitly supported field.
     FileSource:
       properties:
         source:
@@ -55055,6 +55312,63 @@ components:
       - hostPattern
       title: HostSource
       description: Allow/block matcher, never a registrable marketplace.
+    HumanProposalReview:
+      properties:
+        digest:
+          type: string
+          title: Digest
+        document:
+          anyOf:
+          - $ref: '#/components/schemas/VerifiedProposal'
+          - $ref: '#/components/schemas/ProposalDocument'
+          title: Document
+        status:
+          type: string
+          enum:
+          - pending
+          - accepted
+          - rejected
+          - applied
+          - stale
+          title: Status
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        decided_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Decided At
+        applied_revision:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Applied Revision
+      additionalProperties: false
+      type: object
+      required:
+      - digest
+      - document
+      - status
+      - note
+      - created_at
+      - decided_at
+      - applied_revision
+      title: HumanProposalReview
+      description: Review document and durable human decision returned by the console
+        API.
     ImportedUsageByConversation:
       properties:
         conversation_id:
@@ -59241,6 +59555,33 @@ components:
       type: object
       title: NotificationPreferencesUpdate
       description: Schema for updating notification preferences.
+    Observation:
+      properties:
+        metric:
+          type: string
+          enum:
+          - duration_seconds
+          - cost_usd
+          - iterations
+          - runs_per_day
+          title: Metric
+        observed_mean:
+          type: number
+          minimum: 0.0
+          title: Observed Mean
+        sample_count:
+          type: integer
+          maximum: 1000000.0
+          minimum: 1.0
+          title: Sample Count
+      additionalProperties: false
+      type: object
+      required:
+      - metric
+      - observed_mean
+      - sample_count
+      title: Observation
+      description: Caller-reported measurements; no execution contents are copied.
     ObservedApplication:
       properties:
         agent_kind:
@@ -62404,6 +62745,115 @@ components:
       type: object
       title: ProofRequest
       description: Exactly one authenticator or recovery proof.
+    ProposalDocument:
+      properties:
+        project_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Project Id
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        version:
+          type: integer
+          const: 1
+          title: Version
+          default: 1
+        account_id:
+          type: string
+          format: uuid
+          title: Account Id
+        proposer_user_id:
+          type: string
+          format: uuid
+          title: Proposer User Id
+        proposer_execution_id:
+          type: string
+          format: uuid
+          title: Proposer Execution Id
+        base_revision:
+          type: integer
+          title: Base Revision
+        diff:
+          items:
+            $ref: '#/components/schemas/SettingChange'
+          type: array
+          title: Diff
+        interval_unit:
+          anyOf:
+          - type: string
+            enum:
+            - minutes
+            - hours
+            - days
+          - type: 'null'
+          title: Interval Unit
+        reason:
+          type: string
+          enum:
+          - excessive_cost
+          - run_timeouts
+          - iteration_limit
+          - run_frequency
+          title: Reason
+        evidence:
+          $ref: '#/components/schemas/Observation'
+        expected_outcome:
+          type: string
+          enum:
+          - lower_run_cost
+          - fewer_timeouts
+          - more_completed_runs
+          - adjust_run_frequency
+          title: Expected Outcome
+        evaluation_window_days:
+          type: integer
+          title: Evaluation Window Days
+        access_changes:
+          type: array
+          maxItems: 0
+          minItems: 0
+          title: Access Changes
+          default: []
+      additionalProperties: false
+      type: object
+      required:
+      - flow_id
+      - account_id
+      - proposer_user_id
+      - proposer_execution_id
+      - base_revision
+      - diff
+      - interval_unit
+      - reason
+      - evidence
+      - expected_outcome
+      - evaluation_window_days
+      title: ProposalDocument
+      description: Immutable review content, with server-resolved scope and authorship.
+    ProposalPage:
+      properties:
+        proposals:
+          items:
+            $ref: '#/components/schemas/HumanProposalReview'
+          type: array
+          title: Proposals
+        next_after:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next After
+      additionalProperties: false
+      type: object
+      required:
+      - proposals
+      - next_after
+      title: ProposalPage
+      description: One bounded page of proposals visible to the operator.
     PruneRequest:
       properties:
         older_than_days:
@@ -64326,6 +64776,34 @@ components:
       - request_count
       title: ReviewEffectiveRequest
       description: Aggregated controls recorded from resolved upstream requests.
+    ReviewGrant:
+      properties:
+        mode:
+          type: string
+          enum:
+          - project
+          - flows
+          - account
+          title: Mode
+          default: project
+        flow_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          maxItems: 100
+          title: Flow Ids
+        project_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Project Id
+      additionalProperties: false
+      type: object
+      title: ReviewGrant
+      description: Human-selected review scope. Project mode defaults to the caller's
+        project.
     ReviewIntegrity-Input:
       properties:
         result_bindings:
@@ -69830,6 +70308,35 @@ components:
         ``chunk_index`` names the piece of it, so a console or a CLI can open the
 
         session at that turn rather than at the top.'
+    SettingChange:
+      properties:
+        field:
+          type: string
+          enum:
+          - timeout_seconds
+          - max_budget
+          - max_iterations
+          - interval_every
+          title: Field
+        before:
+          anyOf:
+          - type: integer
+          - type: number
+          - type: 'null'
+          title: Before
+        after:
+          anyOf:
+          - type: integer
+          - type: number
+          title: After
+      additionalProperties: false
+      type: object
+      required:
+      - field
+      - before
+      - after
+      title: SettingChange
+      description: The stored numeric value before and after one proposed edit.
     SetupFinish:
       properties:
         workspace_id:
@@ -74419,6 +74926,139 @@ components:
         the changed-file diff; ``unknown_default`` covers unknown impact so a
 
         diff never resolves to an empty required list.'
+    VerifiedEvidence:
+      properties:
+        metric:
+          anyOf:
+          - type: string
+            enum:
+            - runs
+            - runs_per_day
+            - success_rate
+            - no_op_rate
+            - p50_duration_seconds
+            - p90_duration_seconds
+            - tokens
+            - cost_usd
+          - type: 'null'
+          title: Metric
+        execution_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          maxItems: 25
+          title: Execution Ids
+        start:
+          type: string
+          format: date-time
+          title: Start
+        end:
+          type: string
+          format: date-time
+          title: End
+        runs:
+          type: integer
+          title: Runs
+        value:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Value
+      additionalProperties: false
+      type: object
+      required:
+      - start
+      - end
+      - runs
+      - value
+      title: VerifiedEvidence
+      description: Server result for the fixed baseline window.
+    VerifiedProposal:
+      properties:
+        project_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Project Id
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        version:
+          type: integer
+          const: 2
+          title: Version
+          default: 2
+        account_id:
+          type: string
+          format: uuid
+          title: Account Id
+        proposer_user_id:
+          type: string
+          format: uuid
+          title: Proposer User Id
+        proposer_flow_id:
+          type: string
+          format: uuid
+          title: Proposer Flow Id
+        proposer_execution_id:
+          type: string
+          format: uuid
+          title: Proposer Execution Id
+        base_revision:
+          type: integer
+          title: Base Revision
+        diff:
+          items:
+            $ref: '#/components/schemas/FieldChange'
+          type: array
+          title: Diff
+        requested_changes:
+          additionalProperties: true
+          type: object
+          title: Requested Changes
+        interval_unit:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Interval Unit
+        reason:
+          type: string
+          title: Reason
+        expected_outcome:
+          type: string
+          title: Expected Outcome
+        evidence:
+          $ref: '#/components/schemas/VerifiedEvidence'
+        evaluation_window_days:
+          type: integer
+          title: Evaluation Window Days
+        access_changes:
+          items:
+            $ref: '#/components/schemas/FieldChange'
+          type: array
+          title: Access Changes
+      additionalProperties: false
+      type: object
+      required:
+      - flow_id
+      - account_id
+      - proposer_user_id
+      - proposer_flow_id
+      - proposer_execution_id
+      - base_revision
+      - diff
+      - requested_changes
+      - interval_unit
+      - reason
+      - expected_outcome
+      - evidence
+      - evaluation_window_days
+      - access_changes
+      title: VerifiedProposal
+      description: Immutable version two document bound to its proposing flow.
     VerifiedSignIn:
       properties:
         access_token:

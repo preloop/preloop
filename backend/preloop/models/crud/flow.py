@@ -53,73 +53,82 @@ class CRUDFlow(CRUDBase[models.Flow]):
         """Initialize with the Flow model."""
         super().__init__(model=models.Flow)
 
-    def get_execution_project_flow(
+    def review_caller(
         self,
         db: Session,
         *,
         account_id: UUID,
-        project_id: UUID,
         flow_id: UUID,
         execution_id: UUID,
-    ) -> models.Flow | None:
-        """Lock the caller and load its grants only at its launch revision."""
+        proposing: bool,
+        own_history: bool,
+    ) -> tuple[models.Flow, datetime] | None:
+        """Bind grants to the authenticated execution's launch revision."""
+        run = models.FlowExecution
         query = (
-            select(models.Flow)
-            .options(load_only(models.Flow.id, models.Flow.allowed_mcp_tools))
-            .join(models.FlowExecution, models.FlowExecution.flow_id == models.Flow.id)
+            select(models.Flow, run.start_time)
+            .join(run, run.flow_id == models.Flow.id)
             .where(
                 models.Flow.id == flow_id,
                 models.Flow.account_id == account_id,
-                models.Flow.trigger_project_ids == [str(project_id)],
-                models.FlowExecution.id == execution_id,
-                models.FlowExecution.flow_revision == models.Flow.config_revision,
+                run.id == execution_id,
             )
             .with_for_update(read=True, of=models.Flow)
         )
-        return db.scalar(query)
+        if not own_history:
+            query = query.where(run.flow_revision == models.Flow.config_revision)
+        if proposing:
+            # Serialize the per-execution quota without taking exclusive locks
+            # on multiple flows (two reviewers can be one another's targets).
+            db.execute(
+                select(run.id)
+                .where(run.id == execution_id, run.flow_id == flow_id)
+                .with_for_update()
+            ).one_or_none()
+        row = db.execute(query).one_or_none()
+        return (row[0], row[1]) if row else None
 
-    def get_single_project(
+    def review_targets(
         self,
         db: Session,
         *,
         account_id: UUID,
-        project_id: UUID,
-        flow_id: UUID,
-        lock: bool,
-    ) -> models.Flow | None:
-        """Optionally share-lock a target selected inside its exact scope."""
-        query = select(models.Flow).where(
-            models.Flow.id == flow_id,
-            models.Flow.account_id == account_id,
-            models.Flow.trigger_project_ids == [str(project_id)],
-        )
+        project_id: UUID | None,
+        ids: list[UUID] | None,
+        flow_id: UUID | None = None,
+        after: UUID | None = None,
+        limit: int = 1,
+        lock: bool = False,
+    ) -> list[models.Flow]:
+        """Resolve the intersection of account, grant and requested target."""
+        query = select(models.Flow).where(models.Flow.account_id == account_id)
+        if project_id:
+            query = query.where(models.Flow.trigger_project_ids == [str(project_id)])
+        if ids is not None:
+            query = query.where(models.Flow.id.in_(ids))
+        if flow_id:
+            query = query.where(models.Flow.id == flow_id)
+        else:
+            query = query.options(
+                load_only(
+                    models.Flow.id,
+                    models.Flow.name,
+                    models.Flow.config_revision,
+                    models.Flow.trigger_project_ids,
+                )
+            )
+        if after:
+            query = query.where(models.Flow.id > after)
         if lock:
             query = query.with_for_update(read=True, of=models.Flow)
-        return db.scalar(query)
-
-    def list_single_project(
-        self,
-        db: Session,
-        *,
-        account_id: UUID,
-        project_id: UUID,
-        after: UUID | None,
-        limit: int,
-    ) -> list[models.Flow]:
-        """Page through flows explicitly scoped to exactly this project."""
-        query = (
-            select(models.Flow)
-            .where(
-                models.Flow.account_id == account_id,
-                models.Flow.trigger_project_ids == [str(project_id)],
-            )
-            .options(
-                load_only(models.Flow.id, models.Flow.name, models.Flow.config_revision)
-            )
-        )
-        if after is not None:
-            query = query.where(models.Flow.id > after)
         return list(db.scalars(query.order_by(models.Flow.id).limit(limit)))
+
+    def set_review_grant(
+        self, db: Session, *, flow: models.Flow, grant: dict[str, Any]
+    ) -> None:
+        """Flush the operator-selected scope in the audit transaction."""
+        flow.review_grant = grant
+        db.flush()
 
     def lock_revision(
         self,
