@@ -15,9 +15,8 @@ import (
 	"github.com/preloop/preloop/cli/internal/testenv"
 )
 
-// realOnboardRun is a run that plans and applies for real against the fake
-// API and a temp home. Only the npm install of the Agent Control plugin and
-// the runner installer are stand-ins.
+// realOnboardRun plans and applies against the fake API and a temp home with
+// a synthetic machine identity and stand-ins for the runtime installers.
 type realOnboardRun struct {
 	run     *onboardRun
 	out     *bytes.Buffer
@@ -28,6 +27,12 @@ type realOnboardRun struct {
 
 func newRealOnboardRun(t *testing.T, f onboardFixture, agents []AgentConfig, sel onboardSelection, typed string, autoApprove bool) *realOnboardRun {
 	t.Helper()
+	// Minimal containers have no OS machine ID. Model a workstation with an
+	// ID so enrollment and inventory do not depend on host files.
+	oldReader, oldInventoryReader := readMachineID, readInventoryMachineID
+	readMachineID = func() (string, error) { return testMachineID, nil }
+	readInventoryMachineID = readMachineID
+	t.Cleanup(func() { readMachineID, readInventoryMachineID = oldReader, oldInventoryReader })
 	stubAgentControlInstalled(t)
 	setStdinTerminal(t, true)
 	real := &realOnboardRun{out: &bytes.Buffer{}, fixture: f}
