@@ -87,7 +87,7 @@ type inventoryReportClient interface {
 }
 
 func postInventoryReport(client inventoryReportClient, report discoveryReportRequest, response *discoveryReportResponse) error {
-	err := client.Post(discoveryReportPath, report, response)
+	err := postReportWithRetry(client, report, response)
 	if err != nil && report.Device != nil && deviceRejected(err) {
 		// A server from before device identification forbids the field;
 		// retry once without it rather than losing the whole report.

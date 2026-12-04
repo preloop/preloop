@@ -95,7 +95,7 @@ func TestRunAuthLogoutLegacyLoginPointsToAll(t *testing.T) {
 	if config.IsAuthenticated() {
 		t.Fatal("expected local credentials to be cleared")
 	}
-	if !strings.Contains(output, "cannot be revoked on its own") {
+	if !strings.Contains(output, "has no session of its own") {
 		t.Fatalf("expected legacy login warning, got %q", output)
 	}
 	if strings.Contains(output, "Revoked this login") {

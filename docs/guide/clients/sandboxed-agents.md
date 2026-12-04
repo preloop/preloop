@@ -398,6 +398,10 @@ A failed onboarding cleans up in the same way. It removes what it created in Pre
 docker compose exec agent preloop agents offboard "Claude Code"
 ```
 
+Offboarding asks `(y/N)` first. Without a terminal there is no one to answer, so
+it fails with that reason and the command to confirm instead (add `--yes`),
+rather than exiting 0 as if you had declined.
+
 When the configuration is read-only, offboarding does not pretend to have changed it. It prints the exact removal and changes nothing in Preloop until the block is gone:
 
 ```text

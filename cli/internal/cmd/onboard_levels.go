@@ -90,6 +90,7 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		if d.ID == disclosureExtensionReport {
 			fmt.Fprintln(r.output, "  "+d.Short)
 			fmt.Fprintln(r.output, "  "+d.DocsURL)
+			r.showProjectRows()
 		}
 	}
 	if rs := r.runnerState(); rs == capabilityStateOn || rs == capabilityStateLocked {

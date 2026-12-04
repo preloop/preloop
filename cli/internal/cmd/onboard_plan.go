@@ -94,6 +94,9 @@ type onboardSelection struct {
 	// ReportExtensions sends the extension report after the agents are set
 	// up, unless the device or account has opted out.
 	ReportExtensions bool
+	// IncludeProjects offers unscanned project roots as review rows that
+	// are on by default (--include-projects=false turns them all off).
+	IncludeProjects bool
 	// Runner is nil when not chosen: off unless account policy requires it.
 	Runner *bool
 	// RunnerConsent is whether the runner asks before it runs a flow
@@ -109,11 +112,13 @@ type onboardSelection struct {
 	// Per-agent choices made in the review, keyed by the agent's id.
 	excluded     map[string]bool
 	withoutModel map[string]bool
+	// projectsExcluded are offered project roots left out in the review.
+	projectsExcluded map[string]bool
 }
 
 // defaultOnboardSelection is what a run does when nothing was chosen.
 func defaultOnboardSelection() onboardSelection {
-	sel := onboardSelection{ReportExtensions: reportExtensionsDefault()}
+	sel := onboardSelection{ReportExtensions: reportExtensionsDefault(), IncludeProjects: true}
 	sel.setLevel("full")
 	return sel
 }

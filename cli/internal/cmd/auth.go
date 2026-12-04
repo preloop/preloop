@@ -806,30 +806,65 @@ func revokeAllSessions() error {
 }
 
 // errLoginNotRevocable means the server has no per-login session for the
-// stored token (a login from before sessions existed, or an older server).
+// stored token: a login from before sessions existed, an older server, or
+// an account switch by an older CLI that kept the server's sessionless pair.
 var errLoginNotRevocable = errors.New("login is not revocable on its own")
 
 // errNoOAuthLogin means the stored credential is not an OAuth login (for
 // example an API key saved with --token), so there is nothing to revoke.
 var errNoOAuthLogin = errors.New("no OAuth login stored")
 
-// revokeThisLogin posts the stored refresh token to /oauth/revoke, which
-// revokes this login's server-side session (access and refresh token).
+// revokeThisLogin revokes, on the server, every login this logout clears
+// locally: the profile's own login and each stored account's login. Each
+// refresh token posted to /oauth/revoke revokes its server-side session
+// (access and refresh token). The most serious outcome is returned.
 func revokeThisLogin() error {
 	cfg, err := config.Resolve(FlagToken, FlagURL)
 	if err != nil {
 		return err
 	}
-	if cfg.RefreshToken == "" {
+	tokens := []string{}
+	if cfg.RefreshToken != "" {
+		tokens = append(tokens, cfg.RefreshToken)
+	}
+	if FlagToken == "" {
+		stored, err := config.StoredRefreshTokens()
+		if err != nil {
+			return err
+		}
+		for _, token := range stored {
+			if token != cfg.RefreshToken {
+				tokens = append(tokens, token)
+			}
+		}
+	}
+	if len(tokens) == 0 {
 		return errNoOAuthLogin
 	}
+	var result error
+	for _, token := range tokens {
+		err := revokeRefreshToken(cfg.APIURL, token)
+		switch {
+		case err == nil:
+		case errors.Is(err, errLoginNotRevocable):
+			if result == nil {
+				result = err
+			}
+		default:
+			result = err
+		}
+	}
+	return result
+}
 
+// revokeRefreshToken posts one refresh token to /oauth/revoke.
+func revokeRefreshToken(apiURL, refreshToken string) error {
 	form := url.Values{}
-	form.Set("token", cfg.RefreshToken)
+	form.Set("token", refreshToken)
 	form.Set("token_type_hint", "refresh_token")
 	req, err := http.NewRequest(
 		http.MethodPost,
-		strings.TrimRight(cfg.APIURL, "/")+revokePath,
+		strings.TrimRight(apiURL, "/")+revokePath,
 		strings.NewReader(form.Encode()),
 	)
 	if err != nil {
@@ -864,7 +899,7 @@ func reportThisLoginRevocation(err error) {
 	case errors.Is(err, errNoOAuthLogin):
 		// An API key saved with --token is managed under API keys.
 	case errors.Is(err, errLoginNotRevocable):
-		fmt.Println("This login predates per-login sessions and cannot be revoked on its own; run `preloop auth logout --all` to revoke it")
+		fmt.Println("The server has no session of its own for this login (it was issued by an older server or CLI), so it stays valid; run `preloop auth logout --all` to revoke it")
 	default:
 		fmt.Printf(
 			"Could not revoke this login on the server; it stays valid until you run `preloop auth logout --all` (%v)\n",

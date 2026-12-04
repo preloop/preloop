@@ -256,3 +256,32 @@ func SaveAccount(slug string, entry AccountEntry) error {
 	v.Set(prefix+"current_account", slug)
 	return writeFile(v)
 }
+
+// StoredRefreshTokens returns the distinct refresh tokens stored in the
+// selected profile: the profile's own login and each stored account.
+// Logout clears all of them, so it revokes all of them.
+func StoredRefreshTokens() ([]string, error) {
+	file, _, err := readFile()
+	if err != nil {
+		return nil, err
+	}
+	profile, _ := file.profile(currentSelection().profile)
+	seen := map[string]bool{}
+	var out []string
+	add := func(token string) {
+		if token != "" && !seen[token] {
+			seen[token] = true
+			out = append(out, token)
+		}
+	}
+	add(profile.RefreshToken)
+	slugs := make([]string, 0, len(profile.Accounts))
+	for slug := range profile.Accounts {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+	for _, slug := range slugs {
+		add(profile.Accounts[slug].RefreshToken)
+	}
+	return out, nil
+}
