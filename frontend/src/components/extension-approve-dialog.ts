@@ -1,5 +1,5 @@
 import { LitElement, css, html, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -8,6 +8,12 @@ import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import type { ExtensionContentScope } from '../extension-inventory-api';
+import {
+  EXTENSION_MODE_HREF,
+  changedContentConsequence,
+  type ChangedContentMode,
+} from '../compliance-settings';
+import { loadExtensionMode } from '../extension-mode-api';
 
 export interface ApproveDialogOptions {
   /** The extension's display name. */
@@ -19,6 +25,8 @@ export interface ApproveDialogOptions {
   /** Hide "Approve any version", for example on "Pin current content". */
   pinOnly?: boolean;
   title?: string;
+  /** The extension's kind: Block compares changed content only for some. */
+  kind?: string;
 }
 
 export interface ApproveDialogResult {
@@ -42,6 +50,9 @@ export class ExtensionApproveDialog extends LitElement {
   @state() reason = '';
   @state() keep = false;
   @state() private tried = false;
+  /** The account's mode; undefined while it loads. */
+  @state() mode: ChangedContentMode | undefined = undefined;
+  @property({ attribute: false }) modeLoader = loadExtensionMode;
   private resolver: ((result: ApproveDialogResult | null) => void) | null =
     null;
 
@@ -54,6 +65,9 @@ export class ExtensionApproveDialog extends LitElement {
       ul {
         margin: var(--sl-spacing-x-small) 0;
         padding-left: var(--sl-spacing-large);
+      }
+      a {
+        color: var(--console-link-color, var(--sl-color-primary-600));
       }
       code {
         font-size: var(--console-text-meta, 13px);
@@ -79,6 +93,11 @@ export class ExtensionApproveDialog extends LitElement {
     this.keep = false;
     this.tried = false;
     this.isOpen = true;
+    this.mode = undefined;
+    const loading = this.modeLoader().catch(() => null);
+    void loading.then((mode) => {
+      if (this.options === options) this.mode = mode;
+    });
     return new Promise((resolve) => {
       this.resolver = resolve;
     });
@@ -113,9 +132,10 @@ export class ExtensionApproveDialog extends LitElement {
     const hashes = this.options?.hashes ?? [];
     if (!hashes.length)
       return html`<p class="meta">
-        No device has reported this content yet. The first content any device
-        reports will need review.
-      </p>`;
+          No device has reported this content yet. The first content any device
+          reports is not approved.
+        </p>
+        ${this.consequence()}`;
     return html`<p>
         Pins
         ${hashes.length === 1 ? 'the content' : `${hashes.length} versions`}
@@ -126,7 +146,21 @@ export class ExtensionApproveDialog extends LitElement {
           (hash) => html`<li><code title=${hash}>${short(hash)}</code></li>`
         )}
       </ul>
-      <p class="meta">A changed version will need review.</p>`;
+      ${this.consequence()}`;
+  }
+
+  /** What a changed version does under the account's mode, and where to set it. */
+  private consequence() {
+    if (this.mode === undefined) return nothing;
+    return html`<p class="meta consequence" data-testid="changed-consequence">
+      ${changedContentConsequence(
+        this.mode,
+        this.options?.kind ? [this.options.kind] : []
+      )}
+      <a href=${EXTENSION_MODE_HREF} @click=${() => this.cancel()}
+        >Change setting</a
+      >
+    </p>`;
   }
 
   render() {

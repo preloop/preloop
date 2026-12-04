@@ -67,6 +67,7 @@ async function mount(
     updater?: ExtensionInventory['updater'];
     approveAsker?: ExtensionInventory['approveAsker'];
     statusLoader?: ExtensionInventory['statusLoader'];
+    modeLoader?: ExtensionInventory['modeLoader'];
   } = {}
 ): Promise<ExtensionInventory> {
   const element = await fixture<ExtensionInventory>(
@@ -77,6 +78,7 @@ async function mount(
       .updater=${options.updater ?? (async () => {})}
       .approveAsker=${options.approveAsker ?? (async () => ({ scope: 'exact' as const, note: null, keepExistingPins: false }))}
       .hashLoader=${async () => []}
+      .modeLoader=${options.modeLoader ?? (async () => 'block')}
       .statusLoader=${options.statusLoader ?? (async () => Promise.reject(new Error('no status')))}
     ></extension-inventory>`
   );
@@ -161,6 +163,14 @@ describe('extension inventory', () => {
           ? 'pinned to the content its devices report now'
           : 'Existing pins and version constraints are kept'
       );
+      // The rows are plugins: Block does not compare a plugin's content, so
+      // the sentence must not promise a refusal.
+      if (options.title === 'Approve selected') {
+        expect(options.detail).to.contain(
+          'set to Block, but Block does not check a changed plugin: it still runs.'
+        );
+        expect(options.detail).not.to.contain('refused');
+      }
       return confirmed;
     };
     all.click();

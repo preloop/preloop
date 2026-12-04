@@ -511,6 +511,7 @@ describe('Compliance view', () => {
       setAgent: sinon.stub().resolves({}),
       ignoreCandidate: sinon.stub().resolves({}),
       confirm: sinon.stub().resolves(true),
+      extensionMode: async () => 'warn',
       ...overrides,
     };
     return value;
@@ -641,6 +642,27 @@ describe('Compliance view', () => {
     expect((d.setAgent as sinon.SinonStub).firstCall.args[0]).to.equal(
       'cursor'
     );
+  });
+
+  it('says what a changed version does under Warn when bulk approving', async () => {
+    // protects=bulk approve states the mode's consequence; fails_when=it
+    // promises review while Warn lets a changed version run; no_claim=none.
+    const d = deps();
+    const el = await render(d);
+    const shadow = el.shadowRoot!;
+    (
+      shadow.querySelector('[data-testid="select-all"]') as HTMLElement
+    ).dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    (
+      shadow.querySelector('[data-action="bulk-approve"]') as HTMLElement
+    ).click();
+    await waitUntil(() => (d.confirm as sinon.SinonStub).called);
+    const message = (d.confirm as sinon.SinonStub).firstCall.args[1];
+    expect(message).to.contain(
+      'set to Warn: a changed version still runs. You are notified; it is not stopped.'
+    );
+    expect(message).not.to.contain('will need review');
   });
 
   it('approves one extension through the approve dialog, pinning its content', async () => {
