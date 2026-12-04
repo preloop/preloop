@@ -162,7 +162,9 @@ Moving an action to `require_permit` can remove access. The console enables
 the save only after it has shown the preview, and sends the preview's
 `preview_token` so the server can check that the preview was seen.
 
-Deleting a subaccount removes everything it owns. Any `DELETE` that the
+Deleting a subaccount removes everything it owns. Usage records are billing
+history and are kept: their account, API key, model and session references
+are cleared instead. Any `DELETE` that the
 database refuses because other records still refer to the row answers 409
 instead of 500:
 

@@ -46,7 +46,12 @@ import {
   type AgentPolicyUpdate,
   type AgentTypeUse,
 } from '../../../agent-approval-api';
-import { SECTION_IDS } from '../../../compliance-settings';
+import {
+  SECTION_IDS,
+  changedContentConsequence,
+  type ChangedContentMode,
+} from '../../../compliance-settings';
+import { loadExtensionMode } from '../../../extension-mode-api';
 import {
   deviceContext,
   deviceHref,
@@ -161,6 +166,8 @@ export interface ComplianceDeps {
   ) => Promise<void>;
   /** Hashes a single Approve would pin now. */
   currentHashes: (row: ExtensionKey) => Promise<string[]>;
+  /** "Unapproved extensions", for what a changed version does. */
+  extensionMode: () => Promise<ChangedContentMode>;
   askApprove: (
     options: ApproveDialogOptions
   ) => Promise<ApproveDialogResult | null>;
@@ -255,6 +262,7 @@ export const defaultDeps: ComplianceDeps = {
   },
   currentHashes: getCurrentHashes,
   askApprove: approveDialog,
+  extensionMode: loadExtensionMode,
   setAgent: setAgentApproval,
   ignoreCandidate: (id) => updateDiscoveryCandidate(id, 'ignored'),
   confirm: (title, message, confirmLabel) =>
@@ -879,6 +887,7 @@ export class ComplianceView extends LitElement {
     if (!row || !this.canManage || this.busy) return;
     const choice = await this.deps.askApprove({
       name: item.name,
+      kind: row.extension_kind,
       hashes: await this.deps.currentHashes(row),
       pinOnly: true,
       title: `Pin current content of ${item.name}`,
@@ -917,6 +926,7 @@ export class ComplianceView extends LitElement {
       // One extension: say which content is pinned, or approve any version.
       const choice = await this.deps.askApprove({
         name: items[0].name,
+        kind: single.extension_kind,
         hashes: await this.deps.currentHashes(single as ExtensionKey),
         hasPins:
           single.approval_state === 'approved' &&
@@ -932,7 +942,12 @@ export class ComplianceView extends LitElement {
       !(await this.deps.confirm(
         `${word} ${what}?`,
         action === 'approve'
-          ? `Approves ${what} ${scope} Each extension is pinned to the content its devices report now; a changed version will need review.`
+          ? `Approves ${what} ${scope} Each extension is pinned to the content its devices report now. ${changedContentConsequence(
+              await this.deps.extensionMode().catch(() => null),
+              items.flatMap((i) =>
+                i.extension ? [i.extension.extension_kind] : []
+              )
+            )}`
           : `Marks ${what} not allowed ${scope}`,
         word
       ))

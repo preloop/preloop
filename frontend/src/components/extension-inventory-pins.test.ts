@@ -87,6 +87,7 @@ async function mount(options: {
         return options.page;
       }}
       .accessLoader=${async () => ({ view: true, manage: options.manage })}
+      .modeLoader=${async () => null}
       .updater=${async (row: ExtensionKey, state: string, hash?: string) => {
         calls.updates.push([row, state, hash]);
       }}
