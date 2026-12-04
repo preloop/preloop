@@ -206,6 +206,27 @@ export function changedContentConsequence(
   return 'Whether a changed version runs depends on the Unapproved extensions setting.';
 }
 
+/**
+ * Extension blocking in words, shared by Extensions and Compliance so the two
+ * never disagree. Two mechanisms block: runtime denial (the Preloop hook) and
+ * the managed settings delivered to devices. Blocking is Off only when both
+ * are off.
+ */
+export const EXTENSION_BLOCKING_TEXT = {
+  runtimeOn:
+    'the Preloop hook refuses calls to unapproved skills, commands, subagents and MCP servers',
+  overlayOff: 'Managed settings are not delivered to devices.',
+  recordedOnly: 'Unapproved extensions are recorded, not blocked.',
+} as const;
+
+/** True when neither mechanism blocks an unapproved extension. */
+export function extensionBlockingOff(
+  runtimeDenial: boolean,
+  deliverToDevices: boolean
+): boolean {
+  return !runtimeDenial && !deliverToDevices;
+}
+
 /** What the page knows about each setting; null where it could not read it. */
 export interface PolicySnapshot {
   mode: ExtensionMode | null;

@@ -1120,6 +1120,16 @@ def test_permission_check_denies_unapproved_skill_and_mcp(client, enabled: bool)
         assert [d["decision"] for d in decisions] == ["deny", "deny", "allow"]
         assert "evil-skill" in decisions[0]["reason"]
         assert "Unapproved" in decisions[1]["reason"]
+        # An extension denial creates no approval request: the hook points
+        # to the extension's own page instead of Approvals.
+        assert decisions[0]["request_id"] is None
+        assert decisions[0]["review_url"].endswith(
+            "/console/settings/compliance/extensions/claude_code/skill/evil-skill"
+        )
+        assert decisions[1]["review_url"].endswith(
+            "/extensions/claude_code/mcp_server/evil"
+        )
+        assert decisions[2].get("review_url") is None
         assert decide.await_count == 1
     else:
         assert [d["decision"] for d in decisions] == ["allow"] * 3

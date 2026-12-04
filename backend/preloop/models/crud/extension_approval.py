@@ -10,7 +10,18 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, delete, exists, func, literal, select, tuple_, update
+from sqlalchemy import (
+    case,
+    cast,
+    delete,
+    exists,
+    func,
+    literal,
+    select,
+    tuple_,
+    update,
+)
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -607,7 +618,7 @@ def effective_state(row: Any, approval: Any | None, pins: Iterable[Any] | None) 
         ``content_unverified``.
     """
     if approval is None:
-        return "unknown"
+        return "approved" if is_preloop_managed_hook(row) else "unknown"
     if approval.approval_state != "approved":
         return str(approval.approval_state)
     hashes = {pin if isinstance(pin, str) else pin.content_hash for pin in pins or ()}
@@ -623,6 +634,65 @@ def effective_state(row: Any, approval: Any | None, pins: Iterable[Any] | None) 
     if row.content_hash is None:
         return "content_unverified"
     return "approved" if row.content_hash in hashes else "content_changed"
+
+
+#: Executables a Preloop-managed hook command may report.
+PRELOOP_EXECUTABLES = ("preloop", "preloop.exe")
+
+
+def is_preloop_managed_hook(row: Any) -> bool:
+    """True for a hook whose every reported command is Preloop's own hook.
+
+    Preloop installs these during onboarding; with no account decision they
+    count as approved instead of needing one. ``preloop_managed_sql`` mirrors
+    this test.
+
+    Args:
+        row: Discovered extension (anything with ``extension_kind`` and
+            ``details``).
+
+    Returns:
+        Whether the row is a Preloop-managed hook.
+    """
+    if getattr(row, "extension_kind", None) != "hook":
+        return False
+    details = getattr(row, "details", None) or {}
+    commands = [
+        command
+        for matcher in details.get("hook_matchers") or []
+        for command in matcher.get("commands") or []
+    ]
+    # The flag comes from the device: trust it only for the Preloop executable.
+    return bool(commands) and all(
+        c.get("preloop_managed") and c.get("executable") in PRELOOP_EXECUTABLES
+        for c in commands
+    )
+
+
+def preloop_managed_sql() -> Any:
+    """SQL form of ``is_preloop_managed_hook`` for a discovered extension row."""
+    extension = models.DiscoveredExtension
+    commands = "$.hook_matchers[*].commands[*]"
+    return (
+        (extension.extension_kind == "hook")
+        & func.coalesce(
+            func.jsonb_path_exists(extension.details, cast(commands, JSONPATH)),
+            False,
+        )
+        & ~func.coalesce(
+            func.jsonb_path_exists(
+                extension.details,
+                cast(
+                    commands
+                    + " ? (@.preloop_managed != true"
+                    + ' || !(@.executable == "preloop"'
+                    + ' || @.executable == "preloop.exe"))',
+                    JSONPATH,
+                ),
+            ),
+            False,
+        )
+    )
 
 
 def approval_mode(state: str | None, scope: str | None, pin_count: int) -> str | None:
@@ -655,8 +725,15 @@ def legacy_any_version_sql() -> Any:
     )
 
 
-def effective_state_sql() -> Any:
-    """SQL form of ``effective_state`` for an extension outer-joined to approval."""
+def effective_state_sql(preloop_managed: Any = None) -> Any:
+    """SQL form of ``effective_state`` for an extension outer-joined to approval.
+
+    Args:
+        preloop_managed: The Preloop-hook test to apply; defaults to this row's
+            ``preloop_managed_sql``. Counts pass one aggregated per identity.
+    """
+    if preloop_managed is None:
+        preloop_managed = preloop_managed_sql()
     extension, approval = models.DiscoveredExtension, models.ExtensionApproval
     pin = models.ExtensionApprovalPin
     has_pins = exists().where(pin.approval_id == approval.id)
@@ -664,6 +741,7 @@ def effective_state_sql() -> Any:
         pin.approval_id == approval.id, pin.content_hash == extension.content_hash
     )
     return case(
+        (approval.id.is_(None) & preloop_managed, literal("approved")),
         (approval.id.is_(None), literal("unknown")),
         (approval.approval_state != "approved", approval.approval_state),
         (approval.content_scope == "any", literal("approved")),

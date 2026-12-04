@@ -145,9 +145,9 @@ func TestReviewApprovalDestinationBeforeEnable(t *testing.T) {
 				t.Fatalf("missing destination at selection or review:\n%s", fake.out)
 			}
 			if strings.Contains(tc.body, "[]") {
-				for _, want := range []string{"Console", "Off: auto-approve (recorded)", "notification-preferences"} {
+				for _, want := range []string{"Approvals are on: each native tool call waits for a person at https://preloop.example.com/console/approvals.", "Off: auto-approve (recorded)", "notification-preferences"} {
 					if !strings.Contains(strings.Join(strings.Fields(after), " "), want) {
-						t.Errorf("missing %q", want)
+						t.Errorf("missing %q in:\n%s", want, after)
 					}
 				}
 			}

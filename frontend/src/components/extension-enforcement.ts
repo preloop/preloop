@@ -9,6 +9,10 @@ import {
 import { customElement, property, state } from 'lit/decorators.js';
 import { downloadText } from '../utils/records-format';
 import {
+  EXTENSION_BLOCKING_TEXT,
+  extensionBlockingOff,
+} from '../compliance-settings';
+import {
   getEnforcementPolicy,
   saveEnforcementPolicy,
   renderEnforcementPolicy,
@@ -250,13 +254,20 @@ export class ExtensionEnforcement extends LitElement {
     const options = this.policy?.options;
     const summary = this.deliveries;
     if (!options) return html`<p class="state meta">Loading…</p>`;
-    const runtime = options.deny_unapproved_at_runtime
-      ? ' Calls to unapproved skills and MCP servers are denied by the Preloop hook.'
+    const denies = !!options.deny_unapproved_at_runtime;
+    const runtime = denies
+      ? ` Runtime denial on: ${EXTENSION_BLOCKING_TEXT.runtimeOn}.`
       : '';
-    if (!options.deliver_to_devices) {
+    if (extensionBlockingOff(denies, !!options.deliver_to_devices)) {
       return html`<p class="state" data-state="off">
-        <strong>Off.</strong> Unapproved extensions are recorded but not blocked
-        on devices.${runtime}
+        <strong>Off.</strong> ${EXTENSION_BLOCKING_TEXT.recordedOnly}
+      </p>`;
+    }
+    if (!options.deliver_to_devices) {
+      return html`<p class="state" data-state="on">
+        <strong>On.</strong> Runtime denial on:
+        ${EXTENSION_BLOCKING_TEXT.runtimeOn}.
+        ${EXTENSION_BLOCKING_TEXT.overlayOff}
       </p>`;
     }
     if (!summary) {

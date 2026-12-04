@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Preloop API
   description: REST API for Preloop issue tracking management
-  version: 1.1.0-rc.10
+  version: 1.1.0-rc.11
 paths:
   /api/v1/overview/bootstrap:
     get:
@@ -35607,6 +35607,14 @@ components:
             request, not a human decision. It remains a denial; adapters must not
             replace required central approval with a local prompt.
           default: false
+        review_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review Url
+          description: Console page where an administrator reviews the extension that
+            denied this call. Set only for extension denials, which create no approval
+            request.
         parked:
           type: boolean
           title: Parked
@@ -45976,6 +45984,12 @@ components:
             $ref: '#/components/schemas/ExtensionCapability'
           type: array
           title: Capabilities
+        preloop_managed:
+          type: boolean
+          title: Preloop Managed
+          description: 'A hook whose every command is Preloop''s own hook. Approved
+            by default: with no account decision it does not need one.'
+          default: false
       type: object
       required:
       - fingerprint
@@ -46330,6 +46344,12 @@ components:
           type: string
           pattern: ^[0-9a-f]{64}$
           title: Workstation Fingerprint
+        replaces_workstation_id:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{32}$
+          - type: 'null'
+          title: Replaces Workstation Id
         cli_version:
           anyOf:
           - type: string
@@ -47867,6 +47887,12 @@ components:
           type: integer
           title: Pin Count
           default: 0
+        preloop_managed:
+          type: boolean
+          title: Preloop Managed
+          description: 'A hook whose every command is Preloop''s own hook. Approved
+            by default: with no account decision it does not need one.'
+          default: false
         approval_mode:
           anyOf:
           - type: string

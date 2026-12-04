@@ -47,8 +47,10 @@ import {
   type AgentTypeUse,
 } from '../../../agent-approval-api';
 import {
+  EXTENSION_BLOCKING_TEXT,
   SECTION_IDS,
   changedContentConsequence,
+  extensionBlockingOff,
   type ChangedContentMode,
 } from '../../../compliance-settings';
 import { loadExtensionMode } from '../../../extension-mode-api';
@@ -1232,10 +1234,7 @@ export class ComplianceView extends LitElement {
         ? html`<span class="meta">not loaded</span>`
         : e.runtimeDenial
           ? html`<strong>On</strong>
-              <span class="meta"
-                >· the Preloop hook refuses calls to unapproved skills,
-                commands, subagents and MCP servers</span
-              >`
+              <span class="meta">· ${EXTENSION_BLOCKING_TEXT.runtimeOn}</span>`
           : html`<strong>Off</strong>`;
     const overlay = !d
       ? html`<span class="meta">not loaded</span>`
@@ -1245,7 +1244,10 @@ export class ComplianceView extends LitElement {
             >
             <span class="meta">have the current managed settings</span>`
         : html`<strong>Off</strong>`;
-    const recordedOnly = e.runtimeDenial === false && d !== null && !d.enabled;
+    const recordedOnly =
+      e.runtimeDenial === false &&
+      d !== null &&
+      extensionBlockingOff(e.runtimeDenial, d.enabled);
     return html`<div class="stat" data-testid="stat-enforcement">
       <span class="stat-label">Extension blocking (Claude Code)</span>
       <span class="stat-line" data-mechanism="runtime"
@@ -1257,7 +1259,7 @@ export class ComplianceView extends LitElement {
       ${
         recordedOnly
           ? html`<span class="stat-sub"
-              >Not allowed extensions are recorded, not blocked</span
+              >${EXTENSION_BLOCKING_TEXT.recordedOnly}</span
             >`
           : nothing
       }

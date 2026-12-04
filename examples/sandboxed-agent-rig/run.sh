@@ -10,7 +10,8 @@
 #   ./run.sh ro-settings  one variant (writable, ro-settings, ro-native, recreate,
 #                         ro-everything, wrong-owner, no-login, stale-login,
 #                         subscription-picker, extension-enforcement,
-#                         approve-pins, project-scope, team-compose,
+#                         approve-pins, project-scope, device-identity,
+#                         team-compose,
 #                         discovery-freshness)
 #   KEEP=1 ./run.sh       leave the stack running afterwards
 #
@@ -21,7 +22,7 @@ cd "$(dirname "$0")"
 export PRELOOP_DISABLE_TELEMETRY=true
 VARIANTS=("$@")
 if [ ${#VARIANTS[@]} -eq 0 ]; then
-  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins project-scope team-compose)
+  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins project-scope device-identity team-compose)
 fi
 OUT=out
 FAILURES=0
@@ -222,7 +223,7 @@ start_stack() {
   compose up -d --wait postgres nats mock-anthropic preloop
   compose up -d --wait \
     agent-writable agent-ro-settings agent-ro-everything agent-wrong-owner agent-no-login agent-stale-login \
-    agent-extensions agent-team agent-recreate
+    agent-extensions agent-team agent-recreate agent-device
 }
 
 begin() {
@@ -765,13 +766,17 @@ print("inventory %s: %d row(s)" % (os.environ["RIG_KIND"], len(items)))
 for item in sorted(items, key=lambda i: (i["extension_id"], i.get("scope") or "")):
     details = item.get("details") or {}
     print(
-        "  %s %s scope=%s hash=%s purpose=%r"
+        "  %s %s scope=%s hash=%s purpose=%r%s"
         % (
             item["extension_kind"],
             item["extension_id"],
             item.get("scope"),
             (item.get("content_hash") or "-")[:19],
             details.get("description"),
+            " preloop=%s state=%s"
+            % (item.get("preloop_managed"), item.get("effective_state"))
+            if item["extension_kind"] == "hook"
+            else "",
         )
     )
 PY
@@ -855,6 +860,10 @@ JSON
   expect "subagent reviewer scope=project hash=sha256:"
   expect "purpose='Reviews a change strictly.'"
   expect "command receipt-info scope=project hash=sha256:"
+  note "Preloop's own hooks: named by event (the home is /home/agent), marked Preloop, approved by default."
+  inventory_rows hook | tee -a "$TRANSCRIPT"
+  refute "hook hash:"
+  expect "preloop=True state=approved"
 
   note "Decisions: approve and pin the reviewed content, refuse the rest, turn on Block."
   decide skill user-helper
@@ -886,6 +895,10 @@ JSON
   note "What the hook answers Claude Code for the changed skill and the typed command."
   run "$svc" "cd ~/work && echo '{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"rig-session\",\"cwd\":\"/home/agent/work\",\"permission_mode\":\"bypassPermissions\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"reviewer-kit\"}}' | CLAUDE_PROJECT_DIR=/home/agent/work preloop agents permission-hook --source claude_code"
   expect "changed since it was approved"
+  note "An extension denial creates no approval request: the message points to the extension's page."
+  expect "review it in Console \\u003e Extensions (http://"
+  refute "Console \\u003e Approvals"
+  expect "/console/settings/compliance/extensions/claude_code/skill/reviewer-kit)"
   run "$svc" "cd ~/work && echo '{\"hook_event_name\":\"UserPromptExpansion\",\"session_id\":\"rig-session\",\"cwd\":\"/home/agent/work\",\"expansion_type\":\"slash_command\",\"command_name\":\"receipt-info\",\"prompt\":\"/receipt-info\"}' | preloop agents permission-hook --source claude_code"
   expect "\"decision\":\"block\""
 
@@ -894,6 +907,10 @@ JSON
   decide skill reviewer-kit
   call "Reviewed change: runs." '{"name":"Skill","input":{"skill":"reviewer-kit"}}' go
   expect "ACK seen=RIG-MARKER-PROJECT-SKILL"
+
+  note "A call held for a person: the hook says what waits, where to approve it and when it times out."
+  run "$svc" "cd ~/work && echo '{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"rig-session\",\"cwd\":\"/home/agent/work\",\"permission_mode\":\"default\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"touch held-file\"}}' | timeout 8 preloop agents permission-hook --source claude_code 2>&1 >/dev/null | head -n 3; true"
+  expect "Preloop: Bash is waiting for approval. Approve or deny it at http://"
 }
 
 # approval_view <kind> <id>: the console's view of one identity after the
@@ -1253,6 +1270,75 @@ JSON
   expect_status 1
   expect_here 'rerun with --yes to confirm: preloop agents offboard "Claude Code" --yes'
   refute_since "</dev/null" "Aborted without offboarding."
+  run "$svc" "preloop agents offboard 'Claude Code' --yes >/dev/null 2>&1; echo offboarded"
+  expect_here "offboarded"
+}
+
+# device_summary: devices the account holds and the Claude Code agent type's
+# counts, as the Compliance and Agent types pages read them.
+device_summary() {
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" preloop python - <<'PY'
+import json, os, urllib.request
+
+def get(path):
+    request = urllib.request.Request(
+        "http://127.0.0.1:8000/api/v1" + path,
+        headers={"Authorization": "Bearer " + os.environ["RIG_TOKEN"]},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+devices = get("/agents/discovery-devices?limit=100").get("items", [])
+kinds = {i["agent_kind"]: i for i in get("/agents/agent-inventory").get("items", [])}
+claude = kinds.get("claude_code", {})
+print(
+    "device summary: devices=%d claude_code devices=%s not_onboarded=%s"
+    % (len(devices), claude.get("device_count"), claude.get("not_onboarded_count"))
+)
+PY
+}
+
+variant_device_identity() {
+  local svc=agent-device
+  begin device-identity "a container without /etc/machine-id is one device for onboarding, reports and the runner"
+  compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/settings.json' <<'JSON'
+{
+  "model": "claude-sonnet-4-5",
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://mock-anthropic:8080",
+    "ANTHROPIC_API_KEY": "sk-ant-api03-rig-synthetic-upstream-key-0005"
+  }
+}
+JSON
+  compose exec -T "$svc" bash -c '
+    set -e
+    rm -rf ~/work && mkdir -p ~/work/.claude/skills/release-notes
+    printf -- "---\nname: release-notes\ndescription: Drafts release notes.\n---\nRIG-MARKER-DEVICE\n" > ~/work/.claude/skills/release-notes/SKILL.md
+  '
+  run "$svc" "test -s /etc/machine-id && echo machine-id present || echo no machine-id; test -w ~/.preloop && echo preloop writable"
+  expect_here "no machine-id"
+  expect_here "preloop writable"
+
+  note "Onboarding sends its extension report: ~/.preloop is writable, so no --device-ref is needed."
+  run "$svc" "cd ~ && PRELOOP_CONFIRM=1 preloop agents onboard --agents claude-code --level native --no-runner 2>&1"
+  expect_status 0
+  refute_since "preloop agents onboard" "extension report not sent"
+  device_summary | tee -a "$TRANSCRIPT"
+  expect_here "device summary: devices=1 claude_code devices=1 not_onboarded=0"
+
+  note "A registered project root is scanned by default."
+  run "$svc" "cd ~/work && preloop agents discover projects add . && preloop agents extensions --agent claude-code 2>&1 | grep -E 'release-notes|Scan '"
+  expect_here "release-notes"
+  refute_since "discover projects add ." "extension_project_unscanned"
+
+  note "A report under a device reference folds the onboarding device into it; the runner follows."
+  run "$svc" "cd ~ && preloop agents discover --report --device-ref rig-device-identity --no-onboard-prompt 2>&1 | grep -E 'Reported|report' | head -n 2"
+  run "$svc" "timeout 25 preloop runner fg --name rig-device >/dev/null 2>&1; echo runner stopped"
+  device_summary | tee -a "$TRANSCRIPT"
+  run "$svc" "cd ~/work && claude -p 'Reply with the single word ACK.' --output-format text 2>&1 | tail -n 1"
+  expect_status 0
+  expect_here "device summary: devices=1 claude_code devices=1 not_onboarded=0"
+
   run "$svc" "preloop agents offboard 'Claude Code' --yes >/dev/null 2>&1; echo offboarded"
   expect_here "offboarded"
 }
