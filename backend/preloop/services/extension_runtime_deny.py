@@ -106,6 +106,14 @@ def call_target(
 def denial_reason(
     target: Target, agent_kinds: Iterable[str], decisions: Iterable[Decision]
 ) -> str | None:
+    """Return only the reason from ``denial``; see there."""
+    found = denial(target, agent_kinds, decisions)
+    return found[0] if found else None
+
+
+def denial(
+    target: Target, agent_kinds: Iterable[str], decisions: Iterable[Decision]
+) -> tuple[str, Decision] | None:
     """Return a denial message when the target may not run for this agent.
 
     A plugin definition (``plugin:name``) is also denied when its plugin is
@@ -118,7 +126,8 @@ def denial_reason(
             ``pinned_hashes``.
 
     Returns:
-        A user-facing reason, or None when the call may proceed to policy.
+        A user-facing reason and the decision row that denied the call, or
+        None when the call may proceed to policy.
     """
     kinds = set(agent_kinds)
     plugin = target.extension_id.split(":", 1)[0] if ":" in target.extension_id else ""
@@ -141,7 +150,7 @@ def denial_reason(
                 getattr(row, "content_scope", None),
             )
             if reason:
-                return reason
+                return reason, row
             continue
         if row.approval_state != "unapproved":
             continue
@@ -150,7 +159,7 @@ def denial_reason(
                 f"Blocked by Preloop: the {label} '{target.extension_id}' is "
                 "Unapproved for this account. Ask an administrator to review it "
                 "in Extensions."
-            )
+            ), row
         if (
             plugin
             and "mcp_server" not in target.kinds
@@ -160,7 +169,7 @@ def denial_reason(
             return (
                 f"Blocked by Preloop: the plugin '{row.extension_id}' that "
                 f"provides '{target.extension_id}' is Unapproved for this account."
-            )
+            ), row
     return None
 
 

@@ -203,9 +203,9 @@ func (r *onboardRun) approvalRoute(agent AgentConfig) string {
 		case route.AIFallback != "" && route.AIFallback != "escalate":
 			line = "The AI workflow decides requests. Its fallback is " + route.AIFallback + "."
 		case len(route.Destinations) > 0:
-			line = "Notification destinations: " + strings.Join(route.Destinations, ", ") + ". Review pending requests in Console > Approvals."
+			line = "Approvals are on: each native tool call waits for a person at " + base + "/console/approvals. Notifications go to " + strings.Join(route.Destinations, ", ") + "."
 		default:
-			line = "No notification destination is configured. Review pending requests in Console > Approvals. Set up notifications at " + base + "/console/settings/notification-preferences or select Off: auto-approve (recorded) under the agent's Tools & governance at " + settings + " after enrollment."
+			line = "Approvals are on: each native tool call waits for a person at " + base + "/console/approvals. No notification destination is configured: set one up at " + base + "/console/settings/notification-preferences or select Off: auto-approve (recorded) under the agent's Tools & governance at " + settings + " after enrollment."
 		}
 	}
 	if r.approvalRoutes == nil {

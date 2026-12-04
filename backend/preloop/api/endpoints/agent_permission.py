@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, List, Literal, Optional, Sequence
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Response, status
@@ -819,6 +820,15 @@ class AgentPermissionCheckResponse(BaseModel):
             "not replace required central approval with a local prompt."
         ),
     )
+    review_url: Optional[str] = Field(
+        default=None,
+        exclude_if=lambda url: url is None,
+        description=(
+            "Console page where an administrator reviews the extension that "
+            "denied this call. Set only for extension denials, which create no "
+            "approval request."
+        ),
+    )
     parked: bool = Field(
         False,
         description=(
@@ -983,6 +993,21 @@ def _native_hook_lifecycle(token: str) -> str | None:
         )
 
 
+def extension_review_url(base_url: str, decision: Any) -> str:
+    """Console page of the extension behind a runtime denial.
+
+    Args:
+        base_url: Public Preloop URL without a trailing slash.
+        decision: The approval row that denied the call.
+
+    Returns:
+        The absolute URL of the extension's Compliance page.
+    """
+    parts = (decision.agent_kind, decision.extension_kind, decision.extension_id)
+    path = "/".join(quote(str(part), safe="") for part in parts)
+    return f"{base_url}/console/settings/compliance/extensions/{path}"
+
+
 def _unapproved_extension_reason(
     account_id: UUID,
     source: Optional[str],
@@ -991,7 +1016,7 @@ def _unapproved_extension_reason(
     content_hash: Optional[str] = None,
     content_status: Optional[str] = None,
     content_kind: Optional[str] = None,
-) -> Optional[str]:
+) -> Optional[tuple[str, Any]]:
     """Deny an Unapproved or changed extension when the account asks.
 
     Covers Skill calls and typed commands (skills and commands), Agent calls
@@ -1008,12 +1033,13 @@ def _unapproved_extension_reason(
         content_kind: Kind of the definition the device hashed.
 
     Returns:
-        The denial reason, or None to continue with normal policy.
+        The denial reason and the decision row behind it, or None to continue
+        with normal policy.
     """
     from preloop.models.crud import extension_enforcement_policy as policies
     from preloop.schemas.extension_policy import EnforcementOptions
     from preloop.services.agent_device_resolution import agent_kind_for_harness
-    from preloop.services.extension_runtime_deny import call_target, denial_reason
+    from preloop.services.extension_runtime_deny import call_target, denial
 
     target = call_target(
         tool_name, tool_input, content_hash, content_status, content_kind
@@ -1030,7 +1056,7 @@ def _unapproved_extension_reason(
         decisions = crud_extension_approval.list_all(db, account_id=account_id)
         if target.content_hash or target.content_status:
             decisions = _with_pins(db, target, kinds, decisions)
-        return denial_reason(target, kinds, decisions)
+        return denial(target, kinds, decisions)
 
 
 def _with_pins(
@@ -1229,7 +1255,13 @@ async def _agent_permission_check(
         )
     )
     if unapproved is not None:
-        return AgentPermissionCheckResponse(decision="deny", reason=unapproved)
+        reason, row = unapproved
+        base_url = (settings.preloop_url or "").strip().rstrip("/")
+        return AgentPermissionCheckResponse(
+            decision="deny",
+            reason=reason,
+            review_url=extension_review_url(base_url, row) if base_url else None,
+        )
     if (
         payload.hook_event_name == "UserPromptExpansion"
         and payload.tool_name == "SlashCommand"

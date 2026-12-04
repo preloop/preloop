@@ -35519,6 +35519,14 @@ components:
             request, not a human decision. It remains a denial; adapters must not
             replace required central approval with a local prompt.
           default: false
+        review_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review Url
+          description: Console page where an administrator reviews the extension that
+            denied this call. Set only for extension denials, which create no approval
+            request.
         parked:
           type: boolean
           title: Parked
@@ -45470,6 +45478,12 @@ components:
             $ref: '#/components/schemas/ExtensionCapability'
           type: array
           title: Capabilities
+        preloop_managed:
+          type: boolean
+          title: Preloop Managed
+          description: 'A hook whose every command is Preloop''s own hook. Approved
+            by default: with no account decision it does not need one.'
+          default: false
       type: object
       required:
       - fingerprint
@@ -47367,6 +47381,12 @@ components:
           type: integer
           title: Pin Count
           default: 0
+        preloop_managed:
+          type: boolean
+          title: Preloop Managed
+          description: 'A hook whose every command is Preloop''s own hook. Approved
+            by default: with no account decision it does not need one.'
+          default: false
         approval_mode:
           anyOf:
           - type: string

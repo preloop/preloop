@@ -766,13 +766,17 @@ print("inventory %s: %d row(s)" % (os.environ["RIG_KIND"], len(items)))
 for item in sorted(items, key=lambda i: (i["extension_id"], i.get("scope") or "")):
     details = item.get("details") or {}
     print(
-        "  %s %s scope=%s hash=%s purpose=%r"
+        "  %s %s scope=%s hash=%s purpose=%r%s"
         % (
             item["extension_kind"],
             item["extension_id"],
             item.get("scope"),
             (item.get("content_hash") or "-")[:19],
             details.get("description"),
+            " preloop=%s state=%s"
+            % (item.get("preloop_managed"), item.get("effective_state"))
+            if item["extension_kind"] == "hook"
+            else "",
         )
     )
 PY
@@ -856,6 +860,10 @@ JSON
   expect "subagent reviewer scope=project hash=sha256:"
   expect "purpose='Reviews a change strictly.'"
   expect "command receipt-info scope=project hash=sha256:"
+  note "Preloop's own hooks: named by event (the home is /home/agent), marked Preloop, approved by default."
+  inventory_rows hook | tee -a "$TRANSCRIPT"
+  refute "hook hash:"
+  expect "preloop=True state=approved"
 
   note "Decisions: approve and pin the reviewed content, refuse the rest, turn on Block."
   decide skill user-helper
@@ -887,6 +895,10 @@ JSON
   note "What the hook answers Claude Code for the changed skill and the typed command."
   run "$svc" "cd ~/work && echo '{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"rig-session\",\"cwd\":\"/home/agent/work\",\"permission_mode\":\"bypassPermissions\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"reviewer-kit\"}}' | CLAUDE_PROJECT_DIR=/home/agent/work preloop agents permission-hook --source claude_code"
   expect "changed since it was approved"
+  note "An extension denial creates no approval request: the message points to the extension's page."
+  expect "review it in Console \\u003e Extensions (http://"
+  refute "Console \\u003e Approvals"
+  expect "/console/settings/compliance/extensions/claude_code/skill/reviewer-kit)"
   run "$svc" "cd ~/work && echo '{\"hook_event_name\":\"UserPromptExpansion\",\"session_id\":\"rig-session\",\"cwd\":\"/home/agent/work\",\"expansion_type\":\"slash_command\",\"command_name\":\"receipt-info\",\"prompt\":\"/receipt-info\"}' | preloop agents permission-hook --source claude_code"
   expect "\"decision\":\"block\""
 
@@ -895,6 +907,10 @@ JSON
   decide skill reviewer-kit
   call "Reviewed change: runs." '{"name":"Skill","input":{"skill":"reviewer-kit"}}' go
   expect "ACK seen=RIG-MARKER-PROJECT-SKILL"
+
+  note "A call held for a person: the hook says what waits, where to approve it and when it times out."
+  run "$svc" "cd ~/work && echo '{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"rig-session\",\"cwd\":\"/home/agent/work\",\"permission_mode\":\"default\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"touch held-file\"}}' | timeout 8 preloop agents permission-hook --source claude_code 2>&1 >/dev/null | head -n 3; true"
+  expect "Preloop: Bash is waiting for approval. Approve or deny it at http://"
 }
 
 # approval_view <kind> <id>: the console's view of one identity after the

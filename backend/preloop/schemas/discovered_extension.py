@@ -451,6 +451,13 @@ class DiscoveredExtensionSummary(BaseModel):
     content_hash: str | None
     content_hash_status: ContentHashStatus
     capabilities: list[ExtensionCapability] = Field(default_factory=list)
+    preloop_managed: bool = Field(
+        default=False,
+        description=(
+            "A hook whose every command is Preloop's own hook. Approved by "
+            "default: with no account decision it does not need one."
+        ),
+    )
 
 
 class ContentHashBucket(BaseModel):
@@ -478,6 +485,13 @@ class ExtensionAggregate(BaseModel):
         description="Worst per-device state among the devices counted in this row"
     )
     pin_count: int = 0
+    preloop_managed: bool = Field(
+        default=False,
+        description=(
+            "A hook whose every command is Preloop's own hook. Approved by "
+            "default: with no account decision it does not need one."
+        ),
+    )
     approval_mode: ApprovalMode | None = None
     content_hashes: list[ContentHashBucket] = Field(default_factory=list)
     capabilities: list[ExtensionCapability] = Field(default_factory=list)
