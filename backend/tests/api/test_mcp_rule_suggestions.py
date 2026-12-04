@@ -165,10 +165,7 @@ def test_model_rule_that_passes_every_check_is_offered_unticked(
     with patch(ASK, return_value=GOOD_REFUND_RULE):
         body = _suggest(client, server)
     assert body["origin"] == "model"
-    assert body["origin_line"] == (
-        "Suggested by Example Model from this server's tools; "
-        "checked against example calls"
-    )
+    assert body["origin_line"] == ("Suggested by Example Model")
     assert [r["tool"] for r in body["rules"]] == ["create_refund"]
     rule = body["rules"][0]
     assert rule["ticked"] is False
@@ -186,7 +183,7 @@ def test_model_rule_that_passes_every_check_is_offered_unticked(
         "a read": "allow",
     }
     assert body["reads_line"] == "Reads run without approval: list_invoices"
-    assert body["otherwise_line"].startswith("Everything else: allowed")
+    assert body["otherwise_line"] == "Everything else runs without approval."
 
 
 def test_unknown_tool_or_argument_is_dropped(
@@ -338,7 +335,7 @@ def test_server_with_catalog_tools_added_manually_gets_curated_rules(
         body = _suggest(client, server)
     ask.assert_not_called()
     assert body["origin"] == "catalog"
-    assert body["origin_line"] == "Curated for Stripe"
+    assert body["origin_line"] == "From the Preloop catalog"
     assert {r["description"] for r in body["rules"]} == {
         "Refunds need approval",
         "Any live-mode write needs approval",
@@ -405,7 +402,7 @@ def test_catalog_explains_unavailable_live_mode_rule(
         "Refunds need approval",
         "Reads run without approval",
     }
-    assert "Any live-mode write needs approval" in body["message"]
+    assert body["message"].startswith("Not offered: Any live-mode write needs approval")
     assert not any("live-mode" in check["label"] for check in body["checks"])
 
 

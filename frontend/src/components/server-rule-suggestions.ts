@@ -252,9 +252,7 @@ export class ServerRuleSuggestions extends LitElement {
           hasTools: data?.has_tools ?? true,
           message:
             data?.message ??
-            (this._rules.length
-              ? null
-              : 'No suggestions. You can describe a rule at any time.'),
+            (this._rules.length ? null : 'No suggested rules for this server.'),
         },
         bubbles: true,
         composed: true,
@@ -306,8 +304,7 @@ export class ServerRuleSuggestions extends LitElement {
       });
       if (data.rules.length === 0) {
         this._revisionNote =
-          data.message ||
-          'That change could not be made. Try saying it another way.';
+          data.message || 'Could not make that change. Try other words.';
         return;
       }
       this._data = data;
@@ -316,8 +313,7 @@ export class ServerRuleSuggestions extends LitElement {
       this._revisionNote = data.message ?? null;
     } catch (err: any) {
       this._revisionNote =
-        err?.message ||
-        'That change could not be made. Try saying it another way.';
+        err?.message || 'Could not make that change. Try other words.';
     } finally {
       this._revising = false;
     }
@@ -384,7 +380,7 @@ export class ServerRuleSuggestions extends LitElement {
       return html`
         <div class="loading" data-testid="suggestions-loading">
           <sl-spinner></sl-spinner>
-          <span>Looking for suggested rules for this server…</span>
+          <span>Finding suggested rules…</span>
         </div>
         <div class="actions">
           <sl-button size="small" @click=${() => this._finish([])}
@@ -437,7 +433,7 @@ export class ServerRuleSuggestions extends LitElement {
         <div class="revise">
           <sl-textarea
             label="Change these in your own words"
-            placeholder="For example: only refunds over 50 dollars need approval"
+            placeholder="Only refunds over $50 need approval"
             rows="2"
             resize="auto"
             .value=${this._instruction}
@@ -457,7 +453,7 @@ export class ServerRuleSuggestions extends LitElement {
               ?disabled=${!this._instruction.trim()}
               ?loading=${this._revising}
               @click=${() => this._revise()}
-              >Change the suggestions</sl-button
+              >Apply</sl-button
             >
             ${
               this._revisionNote
@@ -471,10 +467,7 @@ export class ServerRuleSuggestions extends LitElement {
             }
           </div>
         </div>
-        <sl-details
-          summary="Exact rules and YAML"
-          data-testid="suggestions-yaml"
-        >
+        <sl-details summary="YAML" data-testid="suggestions-yaml">
           <pre>${this._yaml()}</pre>
         </sl-details>
         ${
