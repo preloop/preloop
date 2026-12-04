@@ -712,10 +712,19 @@ JSON
 # api <METHOD> <path> [json]: one console API call as the variant's user.
 # Prints the status and a compact body, never a credential.
 api() {
-  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" -e RIG_METHOD="$1" -e RIG_PATH="$2" -e RIG_BODY="${3:-}" preloop python - <<'PY'
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" -e RIG_METHOD="$1" -e RIG_PATH="$2" -e RIG_BODY="${3:-}" -e RIG_IF_MATCH="${RIG_IF_MATCH:-0}" preloop python - <<'PY'
 import json, os, urllib.error, urllib.request
 
 body = os.environ["RIG_BODY"].encode() or None
+if_match = os.environ["RIG_IF_MATCH"]
+if if_match == "current":
+    # Read the document's revision first, so a second write is not stale.
+    current = urllib.request.Request(
+        "http://127.0.0.1:8000/api/v1" + os.environ["RIG_PATH"],
+        headers={"Authorization": "Bearer " + os.environ["RIG_TOKEN"]},
+    )
+    with urllib.request.urlopen(current, timeout=30) as response:
+        if_match = str(json.load(response).get("revision", 0))
 request = urllib.request.Request(
     "http://127.0.0.1:8000/api/v1" + os.environ["RIG_PATH"],
     data=body,
@@ -723,7 +732,7 @@ request = urllib.request.Request(
     headers={
         "Authorization": "Bearer " + os.environ["RIG_TOKEN"],
         "Content-Type": "application/json",
-        "If-Match": "0",
+        "If-Match": if_match,
     },
 )
 try:
@@ -923,7 +932,7 @@ PY
 # and approving the new content replaces the pin.
 variant_approve_pins() {
   local svc=agent-extensions
-  begin approve-pins "Approve pins the content it approved; a changed skill needs review"
+  begin approve-pins "Approve pins the content it approved; a changed skill runs under Warn and is refused under Block"
   compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/settings.json' <<'JSON'
 {
   "model": "claude-sonnet-4-5",
@@ -954,7 +963,6 @@ RIG-MARKER-PROJECT-SKILL
   api PUT /agents/extension-approvals/claude_code/skill/release-notes '{"approval_state": "approved", "version_constraint": null, "note": null}' | cut -c1-120 | tee -a "$TRANSCRIPT"
   approval_view skill release-notes | tee -a "$TRANSCRIPT"
   expect_here "effective_state=approved approval_mode=pinned pins=1"
-  api PUT /agents/extension-policy/claude_code '{"options": {"deny_unapproved_at_runtime": true}}' | cut -c1-60 | tee -a "$TRANSCRIPT"
 
   call "Approved skill runs." '{"name":"Skill","input":{"skill":"release-notes"}}' go
   expect_here "ACK seen=RIG-MARKER-PROJECT-SKILL"
@@ -964,6 +972,12 @@ RIG-MARKER-PROJECT-SKILL
   run "$svc" "cd ~/work && preloop agents discover --report --project . --device-ref rig-approve-pins --no-onboard-prompt >/dev/null 2>&1; echo reported"
   approval_view skill release-notes | tee -a "$TRANSCRIPT"
   expect_here "effective_state=content_changed approval_mode=pinned pins=1"
+  note "Runtime denial off (Warn or Record, the account default): the console says a changed version still runs, and it does."
+  RIG_IF_MATCH=current api PUT /agents/extension-policy/claude_code '{"options": {"deny_unapproved_at_runtime": false}}' | cut -c1-60 | tee -a "$TRANSCRIPT"
+  call "Changed skill, runtime denial off: Claude Code runs it." '{"name":"Skill","input":{"skill":"release-notes"}}' go
+  expect_here "ACK seen=RIG-MARKER-PROJECT-SKILL"
+  note "Block: the console says a changed version is refused until reviewed."
+  RIG_IF_MATCH=current api PUT /agents/extension-policy/claude_code '{"options": {"deny_unapproved_at_runtime": true}}' | cut -c1-60 | tee -a "$TRANSCRIPT"
   call "Changed skill, still approved by name: Claude Code refuses it." '{"name":"Skill","input":{"skill":"release-notes"}}' go
   expect_here "ACK seen=none"
   run "$svc" "cd ~/work && echo '{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"rig-session\",\"cwd\":\"/home/agent/work\",\"permission_mode\":\"bypassPermissions\",\"tool_name\":\"Skill\",\"tool_input\":{\"skill\":\"release-notes\"}}' | CLAUDE_PROJECT_DIR=/home/agent/work preloop agents permission-hook --source claude_code"
