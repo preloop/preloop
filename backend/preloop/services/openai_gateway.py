@@ -12016,6 +12016,11 @@ class OpenAIGatewayService:
         accumulated_output_text: Optional[str] = None,
     ) -> None:
         """Persist one usage fact for a gateway request."""
+        if getattr(self, "_withhold_request_payload", False):
+            # A classifier flagged this request's text (or could not judge
+            # it) and the request was denied or held: keep the text out of
+            # the search documents written below (#2760 AC7).
+            request_payload = None
         masker = getattr(self, "_execution_credential_masker", None)
         if masker is not None:
             error_detail = masker.mask(error_detail)

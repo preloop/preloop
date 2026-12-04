@@ -1017,6 +1017,84 @@ def _load_sensitive_data_policy(account_id: str):
     return config, detector_config_from(config)
 
 
+def _evaluate_sensitive_tool_target(
+    *,
+    config: Any,
+    target: str,
+    tool_name: str,
+    server_name: Optional[str],
+    managed_agent_id: Optional[str],
+    runtime_session_id: Optional[str],
+    **kwargs: Any,
+) -> Any:
+    """``evaluate_tool_target`` with a classifier runtime when a rule needs one.
+
+    Runs off the event loop. Classifiers used by the rules in scope are
+    resolved (locality, transport, keys) in a short session of their own;
+    the classifier calls themselves run after it closes (#2760 Phase C).
+    """
+    runtime = None
+    rules = sensitive_tool_policy.applicable_rules(
+        config,
+        target,
+        tool_name=tool_name,
+        server_name=server_name,
+        managed_agent_id=managed_agent_id,
+    )
+    names = [rule.classifiers[0] for rule in rules if rule.classifiers]
+    if names:
+        from preloop.services.classifier_detector.runtime import (
+            prepare_tool_runtime,
+        )
+
+        session_uuid: Optional[uuid.UUID] = None
+        try:
+            session_uuid = uuid.UUID(str(runtime_session_id))
+        except (TypeError, ValueError):
+            session_uuid = None
+        db = next(get_db())
+        try:
+            runtime = prepare_tool_runtime(
+                db,
+                account_id=kwargs.get("account_id"),
+                sensitive=config,
+                names=names,
+                runtime_session_id=session_uuid,
+            )
+        except Exception as exc:  # noqa: BLE001 - no runtime fails closed
+            logger.warning("Classifier runtime failed: %s", type(exc).__name__)
+        finally:
+            db.close()
+    outcome = sensitive_tool_policy.evaluate_tool_target(
+        config=config,
+        target=target,
+        tool_name=tool_name,
+        server_name=server_name,
+        managed_agent_id=managed_agent_id,
+        rules=rules,
+        classifier_runtime=runtime,
+        **kwargs,
+    )
+    outcome.classifier_runtime = runtime
+    return outcome
+
+
+def _segment_redacted_result(result: Any, category: str) -> Any:
+    """The tool result with its whole text replaced (segment redaction).
+
+    The call stays a successful call with one text block, so the agent's
+    tool-call / tool-result pairing is unchanged; only the text is gone.
+    """
+    from fastmcp.tools import ToolResult
+    from mcp.types import TextContent
+
+    return ToolResult(
+        content=[TextContent(type="text", text=f"[REDACTED:{category}]")],
+        structured_content=None,
+        is_error=bool(getattr(result, "is_error", False)),
+    )
+
+
 def _preclassify_tool_result_sync(account_id: str, result: Any) -> int:
     """Claim and start classifying a tool result for later model requests.
 
@@ -3123,7 +3201,7 @@ async def {internal_name}({params_str}):
         if sensitive_config is not None and not _bypass_approval_var.get(False):
             args_outcome = await asyncio.get_event_loop().run_in_executor(
                 None,
-                lambda: sensitive_tool_policy.evaluate_tool_target(
+                lambda: _evaluate_sensitive_tool_target(
                     config=sensitive_config,
                     detector_config=sensitive_detectors,
                     target="tool.args",
@@ -3131,6 +3209,7 @@ async def {internal_name}({params_str}):
                     tool_name=name,
                     server_name=scope_server_name,
                     managed_agent_id=scope_agent_id,
+                    runtime_session_id=user_context.runtime_session_id,
                     account_id=user_context.account_id,
                     user_id=user_context.user_id,
                     correlation_id=correlation_id,
@@ -3608,7 +3687,7 @@ async def {internal_name}({params_str}):
             return result
         outcome = await asyncio.get_event_loop().run_in_executor(
             None,
-            lambda: sensitive_tool_policy.evaluate_tool_target(
+            lambda: _evaluate_sensitive_tool_target(
                 config=config,
                 detector_config=detector_config,
                 target="tool.result",
@@ -3616,12 +3695,18 @@ async def {internal_name}({params_str}):
                 tool_name=client_tool_name,
                 server_name=server_name,
                 managed_agent_id=managed_agent_id,
+                runtime_session_id=user_context.runtime_session_id,
                 account_id=user_context.account_id,
                 user_id=user_context.user_id,
                 correlation_id=correlation_id,
             ),
         )
         if outcome.action in ("allow", "notify", "redact"):
+            category = outcome.segment_redaction_category()
+            if category is not None:
+                # A classifier redact rule flagged the result: the agent
+                # receives the call's result with its text replaced.
+                return _segment_redacted_result(result, category)
             upstream_types = outcome.upstream_redaction_types(config)
             if upstream_types:
                 # redact_upstream on tool.result: the agent sees redacted text.
@@ -3678,6 +3763,13 @@ async def {internal_name}({params_str}):
             rule_context=outcome.rule_context(),
         )
         if approved:
+            runtime = getattr(outcome, "classifier_runtime", None)
+            classified = getattr(outcome.summary, "classifier", None)
+            if runtime is not None and classified is not None:
+                # An approved segment does not ask again in this session.
+                await asyncio.get_event_loop().run_in_executor(
+                    None, runtime.record_approval, outcome.rule_id, classified
+                )
             return result
         return _wrapper_tool_error(
             error or "Result withheld: approval was not granted.",

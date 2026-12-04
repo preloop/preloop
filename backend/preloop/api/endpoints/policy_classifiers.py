@@ -6,12 +6,17 @@
 * ``POST /policies/classifiers/eval/report`` turns predictions collected by
   ``preloop policy classifier eval`` into the evaluation report. It receives
   ids, labels, tags and sizes, never text, and calls no model.
+* ``GET /policies/classifiers/status`` reports, per configured classifier,
+  whether its model is local, the latest latency seen in policy decisions
+  and how many decisions failed closed as unavailable in the last hour
+  (Phase C console and Attention card).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, StringConstraints, model_validator
@@ -19,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_for_user
+from preloop.models.crud.audit_log import crud_audit_log
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
@@ -27,8 +33,15 @@ from preloop.services.classifier_detector import (
     classifier_detector_enabled,
 )
 from preloop.services.classifier_detector.client import (
+    UNAVAILABLE_DISABLED,
+    UNAVAILABLE_MODEL_MISSING,
+    UNAVAILABLE_NOT_LOCAL,
     ClassifierClient,
     ClassifierUnavailableError,
+)
+from preloop.services.classifier_detector.locality import (
+    MODEL_NOT_FOUND,
+    check_classifier_model,
 )
 from preloop.services.classifier_detector.transport import build_local_transport
 from preloop.services.classifier_eval import (
@@ -270,3 +283,184 @@ def classifier_eval_report(
         dataset=request.dataset,
     )
     return ClassifierEvalReportResponse(report=report, markdown=render_markdown(report))
+
+
+#: Detector-summary keys the model content policy writes on decision rows.
+SUMMARY_NAME_KEY = "classifier.name"
+SUMMARY_UNAVAILABLE_KEY = "classifier.unavailable"
+SUMMARY_LATENCY_KEY = "classifier.latency_ms"
+
+#: Window for ``blocked_unavailable_last_hour``.
+UNAVAILABLE_WINDOW = timedelta(hours=1)
+#: Window searched for the latest latency and last-seen time.
+ACTIVITY_WINDOW = timedelta(days=1)
+
+
+class ClassifierStatus(BaseModel):
+    """Health of one configured classifier."""
+
+    name: str = Field(..., description="Classifier name")
+    model: str = Field(..., description="Model alias")
+    local: bool = Field(..., description="The alias resolves to a local model")
+    problem: Optional[str] = Field(
+        None,
+        description=(
+            "Why the classifier cannot run: disabled, model_missing or "
+            "model_not_local; null when usable"
+        ),
+    )
+    last_latency_ms: Optional[int] = Field(
+        None, description="Latency on the newest decision row of the last day"
+    )
+    last_seen_at: Optional[datetime] = Field(
+        None, description="Newest decision row of the last day with a verdict"
+    )
+    blocked_unavailable_last_hour: int = Field(
+        0, description="Decisions in the last hour that failed closed as unavailable"
+    )
+
+
+class ClassifierStatusResponse(BaseModel):
+    """Status of every classifier in the account's sensitive_data block."""
+
+    enabled: bool = Field(..., description="PRELOOP_CLASSIFIER_DETECTOR is on")
+    classifiers: List[ClassifierStatus]
+    local_models: List[str] = Field(
+        default_factory=list,
+        description="Gateway aliases of local models a classifier may use",
+    )
+
+
+def _naive_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def summarize_activity(
+    rows: List[Tuple[datetime, Dict[str, Any]]], now: datetime
+) -> Dict[str, Dict[str, Any]]:
+    """Fold decision rows (newest first) into per-classifier activity.
+
+    Args:
+        rows: ``(timestamp, detector_summary)`` pairs, newest first.
+        now: Current time, naive UTC or aware.
+
+    Returns:
+        By classifier name: ``last_latency_ms``, ``last_seen_at`` and
+        ``blocked_unavailable_last_hour``.
+    """
+    cutoff = _naive_utc(now) - UNAVAILABLE_WINDOW
+    activity: Dict[str, Dict[str, Any]] = {}
+    for timestamp, summary in rows:
+        name = summary.get(SUMMARY_NAME_KEY)
+        if not isinstance(name, str):
+            continue
+        entry = activity.setdefault(
+            name,
+            {
+                "last_latency_ms": None,
+                "last_seen_at": None,
+                "blocked_unavailable_last_hour": 0,
+            },
+        )
+        if summary.get(SUMMARY_UNAVAILABLE_KEY):
+            if _naive_utc(timestamp) >= cutoff:
+                entry["blocked_unavailable_last_hour"] += 1
+            continue
+        latency = summary.get(SUMMARY_LATENCY_KEY)
+        if entry["last_seen_at"] is None and isinstance(latency, (int, float)):
+            entry["last_latency_ms"] = int(latency)
+            entry["last_seen_at"] = _naive_utc(timestamp).replace(tzinfo=timezone.utc)
+    return activity
+
+
+def _model_problem(db: Session, account_id: Any, alias: str) -> Optional[str]:
+    try:
+        check = check_classifier_model(db, account_id, alias)
+    except Exception as exc:  # noqa: BLE001 - report, do not fail the page
+        logger.warning("Classifier model lookup failed: %s", type(exc).__name__)
+        return UNAVAILABLE_MODEL_MISSING
+    if check.ok:
+        return None
+    if check.problem == MODEL_NOT_FOUND:
+        return UNAVAILABLE_MODEL_MISSING
+    return UNAVAILABLE_NOT_LOCAL
+
+
+def local_model_aliases(db: Session, account_id: Any) -> List[str]:
+    """Gateway aliases in the account that pass the classifier locality check.
+
+    Args:
+        db: Database session.
+        account_id: Account.
+
+    Returns:
+        Sorted, de-duplicated aliases; empty when the lookup fails.
+    """
+    from preloop.models.crud.ai_model import ai_model as crud_ai_model
+    from preloop.services.local_model_pricing import uses_local_inference
+    from preloop.services.model_runtime_resolver import effective_gateway_alias
+
+    try:
+        inventory = crud_ai_model.get_all_for_account(db, account_id=account_id)
+    except Exception as exc:  # noqa: BLE001 - the picker degrades to free text
+        logger.warning("Classifier model inventory failed: %s", type(exc).__name__)
+        return []
+    aliases = {
+        str(alias)
+        for model in inventory
+        if (alias := effective_gateway_alias(model)) and uses_local_inference(model)
+    }
+    return sorted(aliases)
+
+
+@router.get(
+    "/policies/classifiers/status",
+    response_model=ClassifierStatusResponse,
+    summary="Status of the configured classifiers",
+)
+@require_permission("view_policies")
+def get_classifier_status(
+    account: Account = Depends(get_account_for_user),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> ClassifierStatusResponse:
+    """Locality, latest latency and recent unavailable blocks per classifier.
+
+    Reads decision audit rows' detector summaries (metadata only) from the
+    last day; calls no model.
+    """
+    enabled = classifier_detector_enabled()
+    sensitive = load_sensitive_data_config(db, account.id)
+    names = sensitive.classifier_names()
+    activity: Dict[str, Dict[str, Any]] = {}
+    if names:
+        now = datetime.now(timezone.utc)
+        rows = crud_audit_log.classifier_decision_summaries(
+            db, account_id=account.id, since=now - ACTIVITY_WINDOW
+        )
+        activity = summarize_activity(rows, now)
+    statuses: List[ClassifierStatus] = []
+    for name in names:
+        config = sensitive.classifier(name)
+        if config is None:
+            continue
+        problem = _model_problem(db, account.id, config.model)
+        local = problem is None
+        if local and not enabled:
+            problem = UNAVAILABLE_DISABLED
+        statuses.append(
+            ClassifierStatus(
+                name=config.name,
+                model=config.model,
+                local=local,
+                problem=problem,
+                **activity.get(config.name, {}),
+            )
+        )
+    return ClassifierStatusResponse(
+        enabled=enabled,
+        classifiers=statuses,
+        local_models=local_model_aliases(db, account.id),
+    )

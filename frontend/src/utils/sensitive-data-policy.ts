@@ -62,6 +62,53 @@ export interface ReferenceOnlyForm {
   approverView: ApproverView;
 }
 
+export interface ClassifierCategoryForm {
+  name: string;
+  description: string;
+}
+
+export interface ClassifierExampleForm {
+  text: string;
+  verdict: 'sensitive' | 'clean';
+  /** Category of a sensitive example; ignored for clean ones. */
+  category: string;
+}
+
+/**
+ * The fields of `sensitive_data.detectors.classifiers[]` the console edits
+ * (#2760 §12). Other fields (timeout_ms, scan_roles, keep_warm, ...) are
+ * carried through unchanged on save.
+ */
+export interface ClassifierForm {
+  name: string;
+  model: string;
+  policy: string;
+  categories: ClassifierCategoryForm[];
+  examples: ClassifierExampleForm[];
+  threshold: number;
+}
+
+/** Server default for `threshold`; written only when it differs or was set. */
+export const CLASSIFIER_DEFAULT_THRESHOLD = 0.7;
+export const MAX_CLASSIFIERS = 10;
+export const MAX_CLASSIFIER_POLICY_CHARS = 4000;
+export const MAX_CLASSIFIER_CATEGORIES = 16;
+export const MAX_CLASSIFIER_EXAMPLES = 20;
+export const MAX_CLASSIFIER_EXAMPLE_CHARS = 1000;
+/** Built in to the template; operators cannot declare it. */
+export const CLASSIFIER_MANIPULATION_CATEGORY = 'classifier_manipulation';
+
+export function emptyClassifier(): ClassifierForm {
+  return {
+    name: '',
+    model: '',
+    policy: '',
+    categories: [{ name: '', description: '' }],
+    examples: [],
+    threshold: CLASSIFIER_DEFAULT_THRESHOLD,
+  };
+}
+
 export interface SensitiveDataForm {
   types: Record<string, TypeAction>;
   locales: string[];
@@ -71,6 +118,7 @@ export interface SensitiveDataForm {
   scope: Scope;
   on: SensitiveTarget[];
   referenceOnly: ReferenceOnlyForm[];
+  classifiers: ClassifierForm[];
 }
 
 type Json = Record<string, any>;
@@ -112,6 +160,7 @@ export function emptyForm(): SensitiveDataForm {
     scope: { agents: [], tools: [], servers: [] },
     on: [...ALL_TARGETS],
     referenceOnly: [],
+    classifiers: [],
   };
 }
 
@@ -143,6 +192,12 @@ export function blockToForm(block: unknown): SensitiveDataForm {
       name: String(item.name ?? ''),
       terms: strings(item.terms),
     }));
+
+  form.classifiers = (
+    Array.isArray(detectors.classifiers) ? detectors.classifiers : []
+  )
+    .filter(isObject)
+    .map((item) => readClassifier(item));
 
   const rules = (Array.isArray(block.rules) ? block.rules : []).filter(
     isConsoleRule
@@ -181,6 +236,63 @@ export function blockToForm(block: unknown): SensitiveDataForm {
           : 'redacted',
     }));
   return form;
+}
+
+function readClassifier(item: Json): ClassifierForm {
+  const threshold = Number(item.threshold);
+  return {
+    name: String(item.name ?? ''),
+    model: String(item.model ?? ''),
+    policy: String(item.policy ?? ''),
+    categories: (Array.isArray(item.categories) ? item.categories : [])
+      .filter(isObject)
+      .map((category) => ({
+        name: String(category.name ?? ''),
+        description: String(category.description ?? ''),
+      })),
+    examples: (Array.isArray(item.examples) ? item.examples : [])
+      .filter(isObject)
+      .map((example) => ({
+        text: String(example.text ?? ''),
+        verdict: example.verdict === 'sensitive' ? 'sensitive' : 'clean',
+        category: example.category ? String(example.category) : '',
+      })),
+    threshold: Number.isFinite(threshold)
+      ? threshold
+      : CLASSIFIER_DEFAULT_THRESHOLD,
+  };
+}
+
+function writeClassifier(target: Json, item: ClassifierForm) {
+  target.model = item.model.trim();
+  target.policy = item.policy;
+  target.categories = item.categories
+    .filter((category) => category.name.trim())
+    .map((category) => ({
+      name: category.name.trim(),
+      description: category.description.trim(),
+    }));
+  const examples = item.examples
+    .filter((example) => example.text.trim())
+    .map((example) =>
+      example.verdict === 'sensitive'
+        ? {
+            text: example.text,
+            verdict: 'sensitive',
+            category: example.category.trim(),
+          }
+        : { text: example.text, verdict: 'clean' }
+    );
+  if (examples.length) target.examples = examples;
+  else delete target.examples;
+  // The export leaves the default out; write it only when it differs or
+  // was written before, so an untouched save is a no-op.
+  if (
+    item.threshold !== CLASSIFIER_DEFAULT_THRESHOLD ||
+    'threshold' in target
+  ) {
+    target.threshold = item.threshold;
+  }
 }
 
 function writeScope(target: Json, scope: Scope) {
@@ -258,6 +370,13 @@ export function formToBlock(
   );
   if (keywords.length) detectors.keywords = keywords;
   else delete detectors.keywords;
+  const classifiers = mergeNamed(
+    detectors.classifiers,
+    form.classifiers,
+    writeClassifier
+  );
+  if (classifiers.length) detectors.classifiers = classifiers;
+  else delete detectors.classifiers;
   if (Object.keys(detectors).length) block.detectors = detectors;
   else delete block.detectors;
 
@@ -457,6 +576,78 @@ export function formErrors(
       errors[`name-${index}-${name}`] = `"${name}" is used twice.`;
     }
     names.add(name);
+  });
+  const classifierNames = new Set<string>();
+  form.classifiers.forEach((item, index) => {
+    const name = item.name.trim();
+    const key = `classifier-${index}`;
+    if (!TYPE_NAME_RE.test(name)) {
+      errors[`${key}-name`] =
+        'Use 1-64 lower case letters, digits and underscores.';
+    } else if (classifierNames.has(name)) {
+      errors[`${key}-name`] = `"${name}" is used twice.`;
+    }
+    classifierNames.add(name);
+    if (!item.model.trim()) {
+      errors[`${key}-model`] = 'Pick a local model.';
+    }
+    if (!item.policy.trim()) {
+      errors[`${key}-policy`] = 'Describe what counts as sensitive.';
+    } else if (item.policy.length > MAX_CLASSIFIER_POLICY_CHARS) {
+      errors[`${key}-policy`] =
+        `Keep the policy under ${MAX_CLASSIFIER_POLICY_CHARS} characters.`;
+    }
+    const categories = item.categories.filter((c) => c.name.trim());
+    if (!categories.length) {
+      errors[`${key}-categories`] = 'Add at least one category.';
+    } else if (categories.length > MAX_CLASSIFIER_CATEGORIES) {
+      errors[`${key}-categories`] =
+        `Use at most ${MAX_CLASSIFIER_CATEGORIES} categories.`;
+    }
+    const seen = new Set<string>();
+    categories.forEach((category, categoryIndex) => {
+      const categoryName = category.name.trim();
+      if (
+        !TYPE_NAME_RE.test(categoryName) ||
+        categoryName === CLASSIFIER_MANIPULATION_CATEGORY ||
+        seen.has(categoryName)
+      ) {
+        errors[`${key}-category-${categoryIndex}`] =
+          categoryName === CLASSIFIER_MANIPULATION_CATEGORY
+            ? 'This category is built in.'
+            : seen.has(categoryName)
+              ? `"${categoryName}" is used twice.`
+              : 'Use lower case letters, digits and underscores.';
+      } else if (!category.description.trim()) {
+        errors[`${key}-category-${categoryIndex}`] = 'Describe this category.';
+      }
+      seen.add(categoryName);
+    });
+    if (item.examples.length > MAX_CLASSIFIER_EXAMPLES) {
+      errors[`${key}-examples`] =
+        `Use at most ${MAX_CLASSIFIER_EXAMPLES} examples.`;
+    }
+    item.examples.forEach((example, exampleIndex) => {
+      if (example.text.length > MAX_CLASSIFIER_EXAMPLE_CHARS) {
+        errors[`${key}-example-${exampleIndex}`] =
+          `Keep examples under ${MAX_CLASSIFIER_EXAMPLE_CHARS} characters.`;
+      } else if (
+        example.text.trim() &&
+        example.verdict === 'sensitive' &&
+        !seen.has(example.category.trim()) &&
+        example.category.trim() !== CLASSIFIER_MANIPULATION_CATEGORY
+      ) {
+        errors[`${key}-example-${exampleIndex}`] =
+          'Pick one of the categories above.';
+      }
+    });
+    if (
+      !Number.isFinite(item.threshold) ||
+      item.threshold < 0 ||
+      item.threshold > 1
+    ) {
+      errors[`${key}-threshold`] = 'Use a number from 0 to 1.';
+    }
   });
   if (Object.keys(form.types).length && !form.on.length) {
     errors.on = 'Pick at least one place to check.';

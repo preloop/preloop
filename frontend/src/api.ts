@@ -7679,6 +7679,8 @@ export interface ModelIODetectors {
   pii?: boolean | { types?: string[] };
   injection?: boolean;
   moderation?: boolean | { backend?: string };
+  /** Run a configured classifier (#2760); model.request rules. */
+  classifier?: { name: string };
 }
 
 export interface ModelIORule {
@@ -7751,6 +7753,73 @@ export async function testSensitiveData(body: {
     throw new Error(
       extractErrorMessage(errorData, 'Failed to test sensitive data detectors')
     );
+  }
+  return response.json();
+}
+
+/** Verdict from `POST /policies/classifiers/{name}/test` (#2760 §10). */
+export interface ClassifierTestResponse {
+  classifier: string;
+  model: string;
+  threshold: number;
+  max_chunk_chars: number;
+  verdict: 'sensitive' | 'clean' | null;
+  category: string | null;
+  confidence: number | null;
+  flagged: boolean;
+  /** Reason code when there is no verdict (timeout, model_not_local, ...). */
+  unavailable: string | null;
+  latency_ms: number | null;
+  calls: number;
+}
+
+/** Classify sample text with a configured classifier. Not stored or cached. */
+export async function testClassifier(
+  name: string,
+  text: string
+): Promise<ClassifierTestResponse> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/policies/classifiers/${encodeURIComponent(name)}/test`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    }
+  );
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(
+      extractErrorMessage(errorData, 'Failed to test classifier')
+    );
+  }
+  return response.json();
+}
+
+export interface ClassifierStatusEntry {
+  name: string;
+  model: string;
+  /** The model alias resolves to a local model. */
+  local: boolean;
+  /** disabled, model_missing or model_not_local; null when usable. */
+  problem: string | null;
+  last_latency_ms: number | null;
+  last_seen_at: string | null;
+  blocked_unavailable_last_hour: number;
+}
+
+export interface ClassifierStatusResponse {
+  enabled: boolean;
+  classifiers: ClassifierStatusEntry[];
+  /** Gateway aliases of local models a classifier may use. */
+  local_models: string[];
+}
+
+export async function getClassifierStatus(): Promise<ClassifierStatusResponse> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/policies/classifiers/status`
+  );
+  if (!response.ok) {
+    throw new Error('Failed to fetch classifier status');
   }
   return response.json();
 }

@@ -175,16 +175,41 @@ def test_unknown_classifier_in_model_io_rule() -> None:
         PolicyDocument.model_validate(doc)
 
 
-def test_redact_on_classifier_rules_is_rejected_until_phase_c() -> None:
-    """protects=section 8 (no span redaction); fails_when=redact is accepted
-    on a classifier rule; no_claim=Phase C segment redaction."""
+def test_redact_on_classifier_rules_needs_redact_upstream() -> None:
+    """protects=section 8 (segment redaction only rewrites the upstream copy);
+    fails_when=redact without redact_upstream is accepted on a classifier
+    rule, or the error does not name the field; no_claim=runtime redaction."""
     doc = _document()
+    doc["sensitive_data"]["rules"][0]["on"] = ["model.request", "tool.result"]
     doc["sensitive_data"]["rules"][0]["action"] = "redact"
-    with pytest.raises(ValidationError, match="redact"):
+    with pytest.raises(ValidationError, match="redact_upstream"):
         PolicyDocument.model_validate(doc)
     doc = _document()
     doc["model_io"][0]["conditions"][0]["action"] = "redact"
-    with pytest.raises(ValidationError, match="redact"):
+    with pytest.raises(ValidationError, match="redact_upstream"):
+        PolicyDocument.model_validate(doc)
+
+
+def test_segment_redaction_is_accepted_with_redact_upstream() -> None:
+    """protects=section 8 lifted in Phase C; fails_when=apply still rejects
+    redact + redact_upstream on a classifier rule; no_claim=runtime."""
+    doc = _document()
+    rule = doc["sensitive_data"]["rules"][0]
+    rule.update(
+        on=["model.request", "tool.result"], action="redact", redact_upstream=True
+    )
+    doc["model_io"][0]["conditions"][0]["action"] = "redact"
+    doc["model_io"][0]["redact_upstream"] = True
+    PolicyDocument.model_validate(doc)
+
+
+def test_segment_redaction_does_not_apply_to_tool_args() -> None:
+    """protects=tool-call structure (arguments are not segments);
+    fails_when=redact on a classifier rule watching tool.args is accepted;
+    no_claim=none."""
+    doc = _document()
+    doc["sensitive_data"]["rules"][0].update(action="redact", redact_upstream=True)
+    with pytest.raises(ValidationError, match="tool.args"):
         PolicyDocument.model_validate(doc)
 
 

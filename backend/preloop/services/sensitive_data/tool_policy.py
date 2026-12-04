@@ -80,6 +80,10 @@ class ScanSummary:
     paths: List[str] = field(default_factory=list)
     text_sha256: str = ""
     timed_out: bool = False
+    #: Classifier verdict behind this view (#2760 Phase C). Metadata only.
+    classifier: Optional[Any] = None
+    #: Reason code when the classifier could not decide.
+    classifier_unavailable: Optional[str] = None
 
     def bindings(self) -> Dict[str, Any]:
         """``pii.*`` attributes for rule conditions."""
@@ -100,7 +104,21 @@ class ScanSummary:
         }
         if self.timed_out:
             payload["detector_timeout"] = True
+        if self.classifier is not None:
+            payload.update(self.classifier.summary())
+        if self.classifier_unavailable is not None:
+            from preloop.services.model_content_policy import (
+                CLASSIFIER_UNAVAILABLE_KEY,
+            )
+
+            payload[CLASSIFIER_UNAVAILABLE_KEY] = self.classifier_unavailable
         return payload
+
+    def redaction_category(self) -> Optional[str]:
+        """Category for segment redaction, when a classifier flagged this view."""
+        if self.classifier is None or not self.classifier.flagged:
+            return None
+        return self.classifier.flagged_segments[0].category or "sensitive"
 
     def restricted_to(self, types: Sequence[str]) -> "ScanSummary":
         """Same scan seen through one rule's type list."""
@@ -141,6 +159,20 @@ class ToolPolicyOutcome:
     notices: List[tuple] = field(default_factory=list)
     #: Redact rules that matched: ``(rule, view)``. Never blocking.
     redactions: List[tuple] = field(default_factory=list)
+    #: Classifier runtime used for this evaluation, kept so an approved
+    #: hold can be remembered per segment. Never serialised.
+    classifier_runtime: Optional[Any] = field(default=None, repr=False)
+
+    def segment_redaction_category(self) -> Optional[str]:
+        """Category to replace the whole payload with, when a classifier
+        redact rule with ``redact_upstream`` flagged it (#2760 section 8)."""
+        for rule, view in self.redactions:
+            if not getattr(rule, "redact_upstream", False):
+                continue
+            category: Optional[str] = view.redaction_category()
+            if category is not None:
+                return category
+        return None
 
     def upstream_redaction_types(self, config: SensitiveDataConfig) -> List[str]:
         """Types to strip from the upstream payload (rules with redact_upstream)."""
@@ -397,6 +429,7 @@ def evaluate_tool_target(
     correlation_id: Optional[str] = None,
     rules: Optional[Sequence[SensitiveDataRule]] = None,
     record: bool = True,
+    classifier_runtime: Optional[Any] = None,
 ) -> ToolPolicyOutcome:
     """Evaluate every in-scope rule for ``target`` against ``payload``.
 
@@ -410,6 +443,11 @@ def evaluate_tool_target(
         managed_agent_id: Calling agent, when known.
         account_id, user_id, correlation_id: Audit attribution.
         rules: Pre-selected rules (skips scope resolution when given).
+        record: Write audit rows and notices.
+        classifier_runtime: A runtime from
+            :func:`~preloop.services.classifier_detector.runtime.prepare_tool_runtime`
+            for rules that use a classifier. Without one such a rule is
+            "classifier unavailable" and fails closed.
 
     Returns:
         :class:`ToolPolicyOutcome`. ``allow`` with ``scan=None`` means no
@@ -528,29 +566,30 @@ def evaluate_tool_target(
             else ScanSummary(text_sha256=scan.text_sha256)
         )
         if not view.found and rule.uses_classifier():
-            # Phase A of #2760: classifiers are not enforced on tool targets
-            # yet, so the classifier is unavailable. That follows
-            # on_detector_timeout and is never read as clean.
-            if action == NOTIFY:
-                continue
-            if _timeout_mode(rule) != DetectorTimeoutFailMode.DENY.value:
-                continue
-            outcome.action = DENY
-            outcome.rule = rule
-            outcome.summary = ScanSummary(timed_out=True, text_sha256=scan.text_sha256)
-            outcome.reason = f"classifier unavailable on rule {rule.id}"
-            _audit(
-                outcome, target, tool_name, account_id, user_id, correlation_id
-            ) if record else None
-            return _finish(
-                outcome,
-                record=record,
-                target=target,
-                tool_name=tool_name,
-                account_id=account_id,
-                user_id=user_id,
-                correlation_id=correlation_id,
-            )
+            view = _classify(rule, target, payload, view, classifier_runtime)
+            if view.classifier_unavailable is not None:
+                # The classifier could not decide: on_detector_timeout, never
+                # clean (#2760 section 6). Notify-only rules are skipped.
+                if action == NOTIFY:
+                    continue
+                if _timeout_mode(rule) != DetectorTimeoutFailMode.DENY.value:
+                    continue
+                outcome.action = DENY
+                outcome.rule = rule
+                outcome.summary = view
+                outcome.reason = f"classifier unavailable on rule {rule.id}"
+                _audit(
+                    outcome, target, tool_name, account_id, user_id, correlation_id
+                ) if record else None
+                return _finish(
+                    outcome,
+                    record=record,
+                    target=target,
+                    tool_name=tool_name,
+                    account_id=account_id,
+                    user_id=user_id,
+                    correlation_id=correlation_id,
+                )
         if not view.found:
             continue
         if action == NOTIFY:
@@ -593,6 +632,55 @@ def evaluate_tool_target(
         user_id=user_id,
         correlation_id=correlation_id,
     )
+
+
+def _classify(
+    rule: SensitiveDataRule,
+    target: str,
+    payload: Any,
+    view: ScanSummary,
+    runtime: Optional[Any],
+) -> ScanSummary:
+    """Run the rule's classifier over the payload as one segment.
+
+    Returns:
+        A view that is ``found`` when the classifier flagged the payload,
+        or carries ``classifier_unavailable`` when it could not decide.
+    """
+    from preloop.services.classifier_detector.client import (
+        ClassifierUnavailableError,
+    )
+    from preloop.services.classifier_detector.runtime import tool_target_segment
+    from preloop.services.model_content_policy import default_unavailable_reason
+
+    result = ScanSummary(text_sha256=view.text_sha256)
+    name = rule.classifiers[0] if rule.classifiers else None
+    if runtime is None:
+        result.classifier_unavailable = default_unavailable_reason()
+        return result
+    segment = tool_target_segment(target, payload)
+    if segment is None:
+        return result
+    try:
+        outcome = runtime.evaluate(rule.id, name, segments=[segment])
+    except ClassifierUnavailableError as exc:
+        result.classifier_unavailable = exc.reason
+    except Exception as exc:  # noqa: BLE001 - every failure is unavailable
+        logger.warning(
+            "Classifier failed rule_id=%s error=%s", rule.id, type(exc).__name__
+        )
+        result.classifier_unavailable = "upstream_error"
+    else:
+        result.classifier = outcome
+        result.found = outcome.flagged
+    if result.classifier_unavailable is not None:
+        logger.warning(
+            "Classifier unavailable rule_id=%s classifier=%s reason=%s",
+            rule.id,
+            name,
+            result.classifier_unavailable,
+        )
+    return result
 
 
 def _finish(
@@ -672,6 +760,11 @@ def _build_notice(
         return None
     types = ", ".join(view.types_found) or "none"
     where = f" at {', '.join(view.paths)}" if view.paths else ""
+    # Types and paths only. The excerpt is persisted, so it never holds the
+    # matched value; a classifier hit gets its synthesised excerpt.
+    excerpt = f"{tool_name}: {types} ({view.count} match(es)){where}"
+    if view.classifier is not None and view.classifier.flagged:
+        excerpt = f"{tool_name}: {view.classifier.excerpt()}"
     return PolicyNotice(
         account_id=account_uuid,
         user_id=_uuid_or_none(user_id),
@@ -679,9 +772,7 @@ def _build_notice(
         rule_id=rule.id,
         rule_description=rule.description,
         text_sha256=view.text_sha256,
-        # Types and paths only. The excerpt is persisted, so it never holds
-        # the matched value.
-        excerpt=f"{tool_name}: {types} ({view.count} match(es)){where}",
+        excerpt=excerpt,
         approval_workflow=rule.approval_workflow,
     )
 

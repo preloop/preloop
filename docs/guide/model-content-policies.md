@@ -122,7 +122,9 @@ the rule, and notify-only rules are skipped. None is read as clean.
 Hits for classifier conditions carry a synthesised excerpt (classifier,
 category, confidence, segment role and position) and are written once per
 flagged segment, rule and session; repeats are audited without a new hit.
-`redact` is rejected on a classifier rule. See
+A `redact` condition that reads `classifier.*` replaces whole flagged
+segments with `[REDACTED:<category>]` and needs `redact_upstream: true` on the
+rule; when the classifier is unavailable it follows `on_detector_timeout`. See
 [Classifier detector with a local model](policies/local-classifier.md).
 
 ### Sensitive data types

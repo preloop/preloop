@@ -1535,6 +1535,49 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             ],
         }
 
+    def classifier_decision_summaries(
+        self,
+        db: Session,
+        *,
+        account_id: Union[UUID, str],
+        since: datetime,
+        limit: int = 2000,
+    ) -> List[Tuple[datetime, Dict[str, Any]]]:
+        """Recent policy decision rows that ran or tried to run a classifier.
+
+        Reads only the timestamp and ``details['detector_summary']`` (metadata:
+        classifier name, latency, unavailable reason; never scanned text).
+
+        Args:
+            db: Database session.
+            account_id: Account whose rows to read.
+            since: Oldest timestamp to include (UTC).
+            limit: Most rows to return, newest first.
+
+        Returns:
+            ``(timestamp, detector_summary)`` pairs, newest first.
+        """
+        summary = AuditLog.details["detector_summary"]
+        if since.tzinfo is not None:
+            since = since.astimezone(timezone.utc).replace(tzinfo=None)
+        rows = (
+            db.query(AuditLog.timestamp, summary.label("detector_summary"))
+            .filter(
+                AuditLog.account_id == str(account_id),
+                AuditLog.resource_type == "policy",
+                AuditLog.timestamp >= since,
+                summary.has_key("classifier.name"),  # noqa: W601 - JSONB operator
+            )
+            .order_by(AuditLog.timestamp.desc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            (row.timestamp, row.detector_summary)
+            for row in rows
+            if isinstance(row.detector_summary, dict)
+        ]
+
 
 # Global instance
 crud_audit_log = CRUDAuditLog(AuditLog)

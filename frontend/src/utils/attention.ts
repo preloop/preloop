@@ -35,7 +35,9 @@ import { sessionBelongsToAgent } from './agent-display';
 import { isCliOnboardableAgentKind } from './agent-kinds';
 import { shellQuote } from './shell';
 import {
+  classifierUnavailableItems,
   policyNoticeItems,
+  type AttentionClassifierStatus,
   type AttentionPolicyNotice,
   type AttentionPolicyNoticeEvidence,
 } from './attention-policy';
@@ -308,6 +310,8 @@ export interface AttentionInputs {
   spendOutliers?: SpendOutlierFinding[];
   /** Notify rule hits of the last seven days, one row per rule. */
   policyNotices?: AttentionPolicyNotice[];
+  /** Classifiers with requests blocked as unavailable in the last hour. */
+  classifierStatus?: AttentionClassifierStatus[];
   mcpFindings?: MCPFinding[];
   /** A report permalink can open its resolved evidence without adding alerts. */
   focusedItemId?: string;
@@ -1487,6 +1491,7 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
         evidence: { mcpFinding: finding },
       })),
     ...policyNoticeItems(inputs.policyNotices || []),
+    ...classifierUnavailableItems(inputs.classifierStatus || []),
     ...(inputs.extensionItems || [])
       .filter((item) => /^\/console(?:[/?#][^\\\x00-\x20]*)?$/.test(item.href))
       .map((item): AttentionItem => ({

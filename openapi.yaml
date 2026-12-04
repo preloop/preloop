@@ -27011,6 +27011,34 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/policies/classifiers/status:
+    get:
+      tags:
+      - Policies
+      summary: Status of the configured classifiers
+      description: 'Locality, latest latency and recent unavailable blocks per classifier.
+
+
+        Reads decision audit rows'' detector summaries (metadata only) from the
+
+        last day; calls no model.'
+      operationId: get_classifier_status_api_v1_policies_classifiers_status_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClassifierStatusResponse'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/tools/registry:
     get:
       tags:
@@ -42307,6 +42335,75 @@ components:
         ``assistant`` is off by default: a hosted model''s own earlier reply
 
         holds nothing its provider has not already seen.'
+    ClassifierStatus:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Classifier name
+        model:
+          type: string
+          title: Model
+          description: Model alias
+        local:
+          type: boolean
+          title: Local
+          description: The alias resolves to a local model
+        problem:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Problem
+          description: 'Why the classifier cannot run: disabled, model_missing or
+            model_not_local; null when usable'
+        last_latency_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Latency Ms
+          description: Latency on the newest decision row of the last day
+        last_seen_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Seen At
+          description: Newest decision row of the last day with a verdict
+        blocked_unavailable_last_hour:
+          type: integer
+          title: Blocked Unavailable Last Hour
+          description: Decisions in the last hour that failed closed as unavailable
+          default: 0
+      type: object
+      required:
+      - name
+      - model
+      - local
+      title: ClassifierStatus
+      description: Health of one configured classifier.
+    ClassifierStatusResponse:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+          description: PRELOOP_CLASSIFIER_DETECTOR is on
+        classifiers:
+          items:
+            $ref: '#/components/schemas/ClassifierStatus'
+          type: array
+          title: Classifiers
+        local_models:
+          items:
+            type: string
+          type: array
+          title: Local Models
+          description: Gateway aliases of local models a classifier may use
+      type: object
+      required:
+      - enabled
+      - classifiers
+      title: ClassifierStatusResponse
+      description: Status of every classifier in the account's sensitive_data block.
     ClassifierTestRequest:
       properties:
         text:
@@ -60418,7 +60515,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -60435,7 +60531,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -73876,7 +73971,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;
