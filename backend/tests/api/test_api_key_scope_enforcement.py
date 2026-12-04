@@ -493,3 +493,42 @@ def test_governance_writes_require_account_credentials(
         with pytest.raises(HTTPException) as denied:
             enforce_api_key_route_scope(key, request)
         assert denied.value.status_code == 403
+
+
+@pytest.mark.parametrize("mode", ["enforce", "audit", "off"])
+def test_review_flow_cannot_use_general_flow_api(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Assessment uses scoped MCP even during a legacy scope enforcement rollout."""
+    from types import SimpleNamespace
+    from preloop.api.auth.key_scopes import (
+        api_key_allowed_on_channel,
+        enforce_api_key_route_scope,
+    )
+
+    monkeypatch.setattr(settings, "api_key_scope_enforcement", mode)
+    key = SimpleNamespace(
+        id=uuid4(),
+        name="Reviewer",
+        scopes=["mcp:read", "mcp:write"],
+        context_data={
+            "flow_execution_id": str(uuid4()),
+            "allowed_mcp_tools": [{"name": "propose_flow_change"}],
+        },
+    )
+    for method in ("GET", "PUT"):
+        with pytest.raises(HTTPException) as denied:
+            enforce_api_key_route_scope(
+                key,
+                Request(
+                    {
+                        "type": "http",
+                        "method": method,
+                        "path": "/api/v1/flows/example",
+                        "headers": [],
+                        "query_string": b"",
+                    }
+                ),
+            )
+        assert denied.value.status_code == 403
+    assert not api_key_allowed_on_channel(key, "console")
