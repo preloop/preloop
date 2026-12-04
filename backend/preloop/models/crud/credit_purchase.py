@@ -158,9 +158,7 @@ def list_for_account(
             tuple_(lot.created_at, lot.id) < tuple_(cursor.created_at, cursor.id)
         )
     return list(
-        db.scalars(
-            query.order_by(lot.created_at.desc(), lot.id.desc()).limit(limit)
-        )
+        db.scalars(query.order_by(lot.created_at.desc(), lot.id.desc()).limit(limit))
     )
 
 
