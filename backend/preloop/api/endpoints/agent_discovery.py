@@ -266,6 +266,16 @@ def record_discovery_report(
             None if source_ref is not None else getattr(current_user, "id", None)
         ),
     )
+    restricted = isinstance(context, dict) and "device_report" in context
+    if payload.replaces_workstation_fingerprint and not restricted:
+        # A credential bound to one device never folds another into it.
+        crud_discovery_device.absorb_replaced(
+            db,
+            account_id=account.id,
+            replaced=payload.replaces_workstation_fingerprint,
+            current=payload.workstation_fingerprint,
+            reporter_user_id=getattr(current_user, "id", None),
+        )
     created = 0
     for outcome in outcomes:
         if outcome.created:

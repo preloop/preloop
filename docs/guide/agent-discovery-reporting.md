@@ -274,8 +274,12 @@ report builder does not populate it. Optional evidence fields and the exact
 hash inputs are documented in the [collector field inventory](endpoint-coverage.md#fields-and-data-paths).
 
 The machine id is `/etc/machine-id` on Linux, `IOPlatformUUID` on macOS and
-`MachineGuid` on Windows. When none is available, reporting reuses an existing fallback identity or requires
-`--device-ref`. The read-only collector never creates an identity file.
+`MachineGuid` on Windows. When none is available (a container usually has no
+`/etc/machine-id`), a current-user report, onboarding and the runner share a
+random fallback id saved in the CLI configuration directory, created on first
+use. Only when that directory is not writable does reporting ask for
+`--device-ref`. The elevated all-users collector never creates an identity
+file.
 
 ## What the report never carries
 
@@ -519,7 +523,13 @@ enforcement or use.
 
 For a fleet roster with an explicit administrative identifier, use
 `preloop agents discover --report --device-ref synthetic-device`. This replaces
-OS machine-id discovery for the report fingerprint. The identifier is stripped
+OS machine-id discovery for the report fingerprint. The CLI remembers the
+reference in its configuration directory (`device-ref`), so onboarding and the
+runner on that machine report the same device. When the machine had already
+reported under the CLI's own fallback id, the report also names that earlier
+fingerprint (`replaces_workstation_fingerprint`) and the server folds the
+earlier device into this one, unless another member reported it or registered
+a runner on it. The OS machine id is never used for this. The identifier is stripped
 of surrounding whitespace, then hashed with the same account salt and
 `preloop-workstation:v1:` namespace; the raw value is never sent. It does not
 turn reporting on without `--report` or the existing opt-in environment flag.

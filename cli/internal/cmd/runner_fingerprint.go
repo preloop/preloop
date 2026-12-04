@@ -20,7 +20,7 @@ func runnerWorkstationFingerprint(client *api.Client, deviceRefs ...string) stri
 		machineID = strings.TrimSpace(deviceRefs[0])
 	}
 	if machineID == "" {
-		machineID, err = readMachineID()
+		machineID, err = deviceMachineID("")
 	}
 	if err != nil || strings.TrimSpace(machineID) == "" {
 		return ""

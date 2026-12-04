@@ -83,12 +83,15 @@ type discoveryReportCandidate struct {
 }
 
 type discoveryReportRequest struct {
-	WorkstationFingerprint string                     `json:"workstation_fingerprint"`
-	CLIVersion             string                     `json:"cli_version,omitempty"`
-	OS                     string                     `json:"os"`
-	Device                 *discoveryReportDevice     `json:"device,omitempty"`
-	Candidates             []discoveryReportCandidate `json:"candidates"`
-	Evidence               *inventoryReportEvidence   `json:"evidence,omitempty"`
+	WorkstationFingerprint string `json:"workstation_fingerprint"`
+	// ReplacesWorkstationFingerprint names this machine's earlier identity
+	// when a device reference took over, so the server merges the two.
+	ReplacesWorkstationFingerprint string                     `json:"replaces_workstation_fingerprint,omitempty"`
+	CLIVersion                     string                     `json:"cli_version,omitempty"`
+	OS                             string                     `json:"os"`
+	Device                         *discoveryReportDevice     `json:"device,omitempty"`
+	Candidates                     []discoveryReportCandidate `json:"candidates"`
+	Evidence                       *inventoryReportEvidence   `json:"evidence,omitempty"`
 }
 
 type discoveryReportResponse struct {
@@ -358,7 +361,7 @@ func discoveryLinkFields(client *api.Client, agent AgentConfig) map[string]strin
 	if discoveryLinkSalt == "" {
 		return nil
 	}
-	machineID, err := readMachineID()
+	machineID, err := deviceMachineID("")
 	if err != nil {
 		return nil
 	}

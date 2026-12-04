@@ -170,13 +170,18 @@ func sendAllUsersInventory(w io.Writer, deviceRefs ...string) error {
 // profile reporting and scheduled runner reports. It never resolves credentials
 // or invokes the onboarding command, even when confirmation is enabled.
 func collectDiscoveryInventoryReport(salt, deviceRef string, allUsers bool, projects ...string) (discoveryReportRequest, inventoryEnvelope, error) {
-	machineID := strings.TrimSpace(deviceRef)
+	var machineID string
 	var err error
-	if machineID == "" {
-		machineID, err = readInventoryMachineID()
-		if err != nil {
-			return discoveryReportRequest{}, inventoryEnvelope{}, errors.New("could not determine workstation identity without writing state; supply --device-ref")
+	if allUsers {
+		// An elevated all-users scan never writes state.
+		machineID = strings.TrimSpace(deviceRef)
+		if machineID == "" {
+			if machineID, err = readInventoryMachineID(); err != nil {
+				return discoveryReportRequest{}, inventoryEnvelope{}, errors.New("could not determine workstation identity without writing state; supply --device-ref")
+			}
 		}
+	} else if machineID, err = deviceMachineID(deviceRef); err != nil {
+		return discoveryReportRequest{}, inventoryEnvelope{}, errors.New("could not determine workstation identity: the Preloop config directory is not writable; supply --device-ref")
 	}
 	id := make([]byte, 16)
 	if _, err = rand.Read(id); err != nil {
@@ -222,6 +227,9 @@ func collectDiscoveryInventoryReport(salt, deviceRef string, allUsers bool, proj
 	}
 	if allUsers {
 		appendManagedConfigurationEvidence(&report, salt, inventoryProbes.GOOS, readManagedInventoryConfig)
+	}
+	if !allUsers {
+		report.ReplacesWorkstationFingerprint = replacedMachineFingerprint(salt, machineID)
 	}
 	report.Evidence.EndedAt = inventoryProbes.Now().UTC()
 	return report, scan, nil

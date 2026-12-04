@@ -27,6 +27,12 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.agent_approval import HARNESS_AGENT_KINDS
+from preloop.models.crud.discovered_agent_candidate import (
+    CRUDDiscoveredAgentCandidate,
+)
+from preloop.models.models.discovered_agent_candidate import (
+    CANDIDATE_STATUS_ONBOARDED,
+)
 from preloop.models.models.discovery_device import (
     DEVICE_FIELD_LENGTHS,
     DEVICE_LABEL_MAX_LENGTH,
@@ -380,6 +386,115 @@ class CRUDDiscoveryDevice:
             if found is not None:
                 return True
         return False
+
+    def absorb_replaced(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        replaced: str,
+        current: str,
+        reporter_user_id: UUID | None,
+    ) -> bool:
+        """Fold a machine's earlier device into its current one; caller commits.
+
+        A machine that first reported under the CLI's fallback id and later
+        under a device reference shows as two devices. Onboarded links move
+        to the current fingerprint; the earlier candidates, extensions,
+        observations and device row are removed, since the current report
+        carries the machine's inventory. Runners on the earlier fingerprint
+        follow. A device another member reported, or a runner another member
+        registered, is left alone, so a reporter cannot hide a colleague's
+        machine.
+
+        Args:
+            db: Active session.
+            account_id: Reporting account.
+            replaced: The machine's earlier fingerprint.
+            current: The fingerprint of this report.
+            reporter_user_id: User whose credential sent the report, or the
+                runner's owner for runner reports.
+
+        Returns:
+            True when the earlier device was folded in.
+        """
+        if not replaced or replaced == current:
+            return False
+        if not self.known(db, account_id=account_id, fingerprint=replaced):
+            return False
+        old_row = self._row(db, account_id=account_id, fingerprint=replaced)
+        if (
+            old_row is not None
+            and old_row.reported_by_user_id is not None
+            and old_row.reported_by_user_id != reporter_user_id
+        ):
+            return False
+        runner = models.FlowRunner
+        foreign_runner = db.scalar(
+            select(runner.id)
+            .where(
+                runner.account_id == account_id,
+                runner.workstation_fingerprint == replaced,
+                runner.registered_by_user_id != reporter_user_id,
+            )
+            .limit(1)
+        )
+        if foreign_runner is not None:
+            return False
+        candidate = models.DiscoveredAgentCandidate
+        onboarded = list(
+            db.scalars(
+                select(candidate).where(
+                    candidate.account_id == account_id,
+                    candidate.workstation_fingerprint == replaced,
+                    candidate.status == CANDIDATE_STATUS_ONBOARDED,
+                    candidate.managed_agent_id.is_not(None),
+                )
+            )
+        )
+        links = [
+            (row.agent_kind, row.config_path_hash, row.managed_agent_id, row.os_family)
+            for row in onboarded
+        ]
+        for model in (
+            models.DiscoveredExtension,
+            models.DiscoveredAgentCandidate,
+            models.DiscoveryObservation,
+        ):
+            db.execute(
+                delete(model).where(
+                    model.account_id == account_id,
+                    model.workstation_fingerprint == replaced,
+                )
+            )
+        for kind, path_hash, agent_id, os_family in links:
+            CRUDDiscoveredAgentCandidate(
+                models.DiscoveredAgentCandidate
+            ).link_onboarded(
+                db,
+                account_id=account_id,
+                workstation_fingerprint=current,
+                agent_kind=kind,
+                managed_agent_id=agent_id,
+                config_path_hash=path_hash,
+                os_family=os_family,
+            )
+        db.execute(
+            update(runner)
+            .where(
+                runner.account_id == account_id,
+                runner.workstation_fingerprint == replaced,
+            )
+            .values(workstation_fingerprint=current)
+        )
+        if old_row is not None:
+            new_row = self._row(db, account_id=account_id, fingerprint=current)
+            if new_row is not None and not new_row.label and old_row.label:
+                new_row.label = old_row.label
+                new_row.label_updated_by_user_id = old_row.label_updated_by_user_id
+            db.delete(old_row)
+        db.flush()
+        return True
 
     def _row(
         self, db: Session, *, account_id: UUID, fingerprint: str
