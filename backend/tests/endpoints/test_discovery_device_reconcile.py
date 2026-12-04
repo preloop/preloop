@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -204,25 +204,37 @@ def test_a_fingerprint_cannot_stand_in_for_the_id(
     assert client.post(REPORTS, json=body).status_code == 422
 
 
-def test_fold_waits_while_a_runner_is_bound_to_the_earlier_identity(
+def _runner(
+    account: Any, user: models.User, old: str, **state: Any
+) -> models.FlowRunner:
+    return models.FlowRunner(
+        account_id=account,
+        registered_by_user_id=user.id,
+        name="runner-old",
+        hostname="host.example.com",
+        token_hash=uuid4().hex,
+        workstation_fingerprint=old,
+        **state,
+    )
+
+
+def test_fold_waits_while_a_connected_runner_holds_the_earlier_identity(
     client: Any, db_session: Session, test_user: models.User
 ) -> None:
     """protects=a running runner's cached heartbeat cannot undo a fold;
-    fails_when=the fold proceeds while a runner still holds the earlier
-    fingerprint; no_claim=the runner's own refresh (CLI side).
+    fails_when=the fold proceeds while a connected runner still holds the
+    earlier fingerprint; no_claim=the runner's own refresh (CLI side).
     """
     account = test_user.account_id
     old = _old_fingerprint(client)
     _, kind = _onboard(client, db_session, account, old)
     db_session.add(
-        models.FlowRunner(
-            account_id=account,
-            registered_by_user_id=test_user.id,
-            name="runner-old",
-            hostname="host.example.com",
-            token_hash=uuid4().hex,
+        _runner(
+            account,
+            test_user,
+            old,
             status="online",
-            workstation_fingerprint=old,
+            last_heartbeat=datetime.now(UTC),
         )
     )
     db_session.commit()
@@ -231,6 +243,36 @@ def test_fold_waits_while_a_runner_is_bound_to_the_earlier_identity(
 
     db_session.expire_all()
     assert old in _fingerprints(db_session, account)
+
+
+def test_a_stopped_runner_moves_with_the_folded_device(
+    client: Any, db_session: Session, test_user: models.User
+) -> None:
+    """protects=a machine that once ran a runner can still converge;
+    fails_when=an offline runner row blocks the fold forever or keeps the
+    earlier fingerprint as a runner-only device; no_claim=none.
+    """
+    account = test_user.account_id
+    old = _old_fingerprint(client)
+    _, kind = _onboard(client, db_session, account, old)
+    runner = _runner(
+        account,
+        test_user,
+        old,
+        status="offline",
+        last_heartbeat=datetime.now(UTC) - timedelta(days=3),
+    )
+    db_session.add(runner)
+    db_session.commit()
+
+    assert client.post(REPORTS, json=_report(kind, FALLBACK_ID)).status_code == 202
+
+    db_session.expire_all()
+    assert _fingerprints(db_session, account) == {NEW}
+    db_session.refresh(runner)
+    assert runner.workstation_fingerprint == NEW
+    devices = crud_discovery_device.directory(db_session, account_id=account)
+    assert {d["fingerprint"] for d in devices} == {NEW}
 
 
 def test_report_naming_its_own_id_changes_nothing(

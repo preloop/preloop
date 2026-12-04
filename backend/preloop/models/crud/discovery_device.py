@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.agent_approval import HARNESS_AGENT_KINDS
+from preloop.models.crud.flow_runner import ONLINE_HEARTBEAT_TTL
 from preloop.models.models.discovered_agent_candidate import (
     CANDIDATE_STATUS_ONBOARDED,
 )
@@ -406,9 +407,10 @@ class CRUDDiscoveryDevice:
         status (onboarded links and ignore decisions survive); extensions,
         observations, policy deliveries and the device row of the earlier
         fingerprint go; its bundle expectations are retired and manual ones
-        move. While a runner is still bound to the earlier fingerprint the
-        fold waits: the runner moves itself on its next identity refresh,
-        and a fold now would be undone by its cached heartbeat.
+        move. While a connected runner is still bound to the earlier
+        fingerprint the fold waits: the runner moves itself on its next
+        identity refresh, and a fold now would be undone by its cached
+        heartbeat. Stopped runners move with the device.
 
         Args:
             db: Active session.
@@ -424,17 +426,30 @@ class CRUDDiscoveryDevice:
             return False
         if not self.known(db, account_id=account_id, fingerprint=replaced):
             return False
+        now = now or datetime.now(UTC)
         runner = models.FlowRunner
-        bound_runner = db.scalar(
+        live_runner = db.scalar(
             select(runner.id)
             .where(
                 runner.account_id == account_id,
                 runner.workstation_fingerprint == replaced,
+                runner.status != "offline",
+                runner.last_heartbeat >= now - ONLINE_HEARTBEAT_TTL,
             )
             .limit(1)
         )
-        if bound_runner is not None:
+        if live_runner is not None:
             return False
+        # A stopped runner cannot send a cached heartbeat; when it starts
+        # again it registers under the remembered device reference.
+        db.execute(
+            update(runner)
+            .where(
+                runner.account_id == account_id,
+                runner.workstation_fingerprint == replaced,
+            )
+            .values(workstation_fingerprint=current)
+        )
         self._move_candidates(
             db, account_id=account_id, replaced=replaced, current=current
         )
@@ -454,7 +469,7 @@ class CRUDDiscoveryDevice:
             account_id=account_id,
             replaced=replaced,
             current=current,
-            now=now or datetime.now(UTC),
+            now=now,
         )
         old_row = self._row(db, account_id=account_id, fingerprint=replaced)
         if old_row is not None:
