@@ -25,6 +25,34 @@ import httpx
 
 _DECODED_BODY_HEADERS = ("content-encoding", "content-length", "transfer-encoding")
 
+GOOGLE_ISSUER = "https://accounts.google.com"
+
+#: Advertised issuer spellings mapped to the issuer the authorization server
+#: metadata actually reports. Google's protected-resource metadata lists
+#: ``https://accounts.google.com/`` while its metadata says
+#: ``https://accounts.google.com`` (#2699). Exact issuer matching stays in force
+#: for every other value; trailing slashes are never stripped in general.
+ISSUER_ALIASES = {GOOGLE_ISSUER + "/": GOOGLE_ISSUER}
+
+#: Authorization request parameters owned by the PKCE flow itself.
+PROTECTED_AUTHORIZATION_PARAMS = frozenset(
+    {
+        "response_type",
+        "client_id",
+        "redirect_uri",
+        "state",
+        "code_challenge",
+        "code_challenge_method",
+        "resource",
+        "scope",
+    }
+)
+
+#: Per-issuer defaults; Google returns a refresh token only for offline access.
+DEFAULT_AUTHORIZATION_PARAMS = {
+    GOOGLE_ISSUER: {"access_type": "offline", "prompt": "consent"},
+}
+
 
 class OAuthError(ValueError):
     """A fixed, credential-free error safe for API responses and logs."""
@@ -341,7 +369,10 @@ async def _discover(
             raise OAuthError(
                 "OAuth resource metadata has no valid authorization servers."
             )
+        issuers = [ISSUER_ALIASES.get(item, item) for item in issuers]
         issuer = config.get("issuer")
+        if isinstance(issuer, str):
+            issuer = ISSUER_ALIASES.get(issuer, issuer)
         if issuer and issuer not in issuers:
             raise OAuthError("Configured OAuth issuer contradicts resource metadata.")
         if not issuer and len(issuers) != 1:
@@ -476,6 +507,36 @@ async def configure_client(
     return result
 
 
+def validate_authorization_params(value: Any) -> dict[str, str]:
+    """Return extra authorization query parameters after validating them.
+
+    Args:
+        value: ``auth_config.authorization_params`` (may be None).
+
+    Returns:
+        The parameters as a string-to-string mapping.
+
+    Raises:
+        OAuthError: If the value is not a mapping of non-empty string keys to
+            string values, or names a parameter owned by the PKCE flow.
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not all(
+        isinstance(key, str) and key and isinstance(item, str)
+        for key, item in value.items()
+    ):
+        raise OAuthError(
+            "OAuth authorization_params must map parameter names to strings."
+        )
+    reserved = sorted(PROTECTED_AUTHORIZATION_PARAMS.intersection(value))
+    if reserved:
+        raise OAuthError(
+            "OAuth authorization_params must not set: " + ", ".join(reserved) + "."
+        )
+    return dict(value)
+
+
 def authorization_url(config: dict[str, Any], state: str, verifier: str) -> str:
     """Bind S256, exact redirect, scopes and resource to the selected issuer."""
     challenge = (
@@ -497,6 +558,11 @@ def authorization_url(config: dict[str, Any], state: str, verifier: str) -> str:
     }
     if scope:
         params["scope"] = scope
+    extra = {
+        **DEFAULT_AUTHORIZATION_PARAMS.get(str(config.get("issuer", "")), {}),
+        **validate_authorization_params(config.get("authorization_params")),
+    }
+    params.update(extra)
     endpoint = str(config["authorization_endpoint"])
     if any(key in params for key, _ in parse_qsl(urlsplit(endpoint).query)):
         raise OAuthError(

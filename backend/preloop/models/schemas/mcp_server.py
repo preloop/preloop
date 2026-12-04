@@ -22,6 +22,7 @@ from preloop.utils.redaction import REDACTED_STRING, _is_sensitive_key
 NON_SECRET_AUTH_CONFIG_KEYS = frozenset(
     {
         "authorization_endpoint",
+        "authorization_params",
         "authorization_response_iss_parameter_supported",
         "issuer",
         "resource",
@@ -224,6 +225,24 @@ class MCPServerBase(BaseModel):
         for key in sorted(IDENTITY_FLAG_KEYS):
             if value and key in value and not isinstance(value[key], bool):
                 raise ValueError(f"auth_config.{key} must be true or false")
+        return value
+
+    @field_validator("auth_config")
+    @classmethod
+    def validate_authorization_params(
+        cls, value: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """Extra OAuth authorize parameters must not override the PKCE flow."""
+        from preloop.services.upstream_mcp_oauth import (
+            OAuthError,
+            validate_authorization_params,
+        )
+
+        if value and "authorization_params" in value:
+            try:
+                validate_authorization_params(value["authorization_params"])
+            except OAuthError as error:
+                raise ValueError(f"auth_config.authorization_params: {error}")
         return value
 
     @model_validator(mode="after")

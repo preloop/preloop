@@ -404,3 +404,167 @@ async def test_transport_errors_still_reach_retry_logic(monkeypatch):
     with pytest.raises(OAuthTokenError, match="Reconnect"):
         await http.post(ISSUER + "/token", data={"code": "synthetic-code"})
     assert len(calls) == 4
+
+
+GOOGLE_RESOURCE = "https://calendar.mcp.example.com/mcp/v1"
+
+
+def _google_provider(advertised: str):
+    """Resource metadata advertising Google's issuer with or without a slash."""
+    routes = {
+        GOOGLE_RESOURCE: (401, {}, {}),
+        "https://calendar.mcp.example.com/.well-known/oauth-protected-resource/mcp/v1": (
+            200,
+            {"resource": GOOGLE_RESOURCE, "authorization_servers": [advertised]},
+            {},
+        ),
+        "https://accounts.google.com/.well-known/oauth-authorization-server": (
+            200,
+            {
+                "issuer": "https://accounts.google.com",
+                "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+                "token_endpoint": "https://oauth2.googleapis.com/token",
+                "code_challenge_methods_supported": ["plain", "S256"],
+            },
+            {},
+        ),
+    }
+
+    async def resolve(host, port):
+        return ["93.184.216.34"]
+
+    def handle(request):
+        url = str(request.url.copy_with(host=request.headers["host"]))
+        status, body, headers = routes.get(url, (404, {}, {}))
+        return httpx.Response(status, json=body, headers=headers)
+
+    return OAuthHTTP(transport=httpx.MockTransport(handle), resolver=resolve)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "config",
+    [
+        {},
+        {"issuer": "https://accounts.google.com"},
+        {"issuer": "https://accounts.google.com/"},
+    ],
+)
+async def test_google_trailing_slash_issuer_is_mapped(config):
+    http = _google_provider("https://accounts.google.com/")
+    metadata = await discover(GOOGLE_RESOURCE, config, http)
+    assert metadata["issuer"] == "https://accounts.google.com"
+
+
+@pytest.mark.asyncio
+async def test_trailing_slash_mismatch_still_fails_for_other_issuers(provider):
+    http, routes, _ = provider
+    routes["https://resource.example.com/metadata"][1]["authorization_servers"] = [
+        ISSUER + "/"
+    ]
+    routes["https://identity.example.com/.well-known/openid-configuration/tenant"] = (
+        routes[
+            "https://identity.example.com/.well-known/oauth-authorization-server/tenant"
+        ]
+    )
+    with pytest.raises(OAuthError, match="issuer mismatch"):
+        await discover(RESOURCE, {}, http)
+    with pytest.raises(OAuthError, match="contradicts"):
+        await discover(RESOURCE, {"issuer": ISSUER}, http)
+
+
+def _auth_params(config):
+    from urllib.parse import parse_qs, urlsplit
+    from preloop.services.upstream_mcp_oauth import authorization_url
+
+    base = {
+        "authorization_endpoint": ISSUER + "/authorize",
+        "issuer": ISSUER,
+        "client_id": "synthetic",
+        "redirect_uri": "https://console.example.com/callback",
+        "resource": RESOURCE,
+    }
+    url = authorization_url({**base, **config}, "synthetic-state", "verifier")
+    return parse_qs(urlsplit(url).query)
+
+
+def test_extra_authorization_params_are_sent():
+    params = _auth_params(
+        {"authorization_params": {"access_type": "offline", "prompt": "consent"}}
+    )
+    assert params["access_type"] == ["offline"]
+    assert params["prompt"] == ["consent"]
+    assert params["state"] == ["synthetic-state"]
+
+
+def test_google_defaults_to_offline_access_and_is_overridable():
+    google = {"issuer": "https://accounts.google.com"}
+    params = _auth_params(google)
+    assert params["access_type"] == ["offline"]
+    assert params["prompt"] == ["consent"]
+    params = _auth_params(
+        {**google, "authorization_params": {"prompt": "select_account"}}
+    )
+    assert params["access_type"] == ["offline"]
+    assert params["prompt"] == ["select_account"]
+    assert "access_type" not in _auth_params({})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"state": "x"},
+        {"client_id": "x"},
+        {"redirect_uri": "x"},
+        {"code_challenge": "x"},
+        {"code_challenge_method": "plain"},
+        {"resource": "x"},
+        {"scope": "x"},
+        {"response_type": "token"},
+        {"access_type": 1},
+        {"": "x"},
+        ["access_type"],
+    ],
+)
+def test_protected_or_malformed_authorization_params_rejected(value):
+    from preloop.models.schemas.mcp_server import MCPServerCreate
+    from pydantic import ValidationError
+
+    with pytest.raises(OAuthError):
+        _auth_params({"authorization_params": value})
+    with pytest.raises(ValidationError, match="authorization_params"):
+        MCPServerCreate(
+            name="s",
+            url=RESOURCE,
+            auth_type="oauth",
+            auth_config={"authorization_params": value},
+        )
+
+
+def test_valid_authorization_params_pass_schema():
+    from preloop.models.schemas.mcp_server import MCPServerCreate
+
+    server = MCPServerCreate(
+        name="s",
+        url=RESOURCE,
+        auth_type="oauth",
+        auth_config={"authorization_params": {"access_type": "offline"}},
+    )
+    assert server.auth_config == {"authorization_params": {"access_type": "offline"}}
+
+
+def test_authorization_params_are_public_config():
+    """Not a secret: readable on GET and kept in the public auth_config."""
+    from preloop.models.crud.upstream_mcp_oauth import public_auth_config
+    from preloop.models.schemas.mcp_server import (
+        merge_auth_config,
+        redact_auth_config,
+    )
+
+    params = {"access_type": "offline", "prompt": "consent"}
+    config = {"client_secret": "synthetic-secret", "authorization_params": params}
+    redacted = redact_auth_config(config)
+    assert redacted["authorization_params"] == params
+    assert public_auth_config(config) == {"authorization_params": params}
+    # A detail GET echoed back on save keeps the value unchanged.
+    assert merge_auth_config(redacted, config) == config
