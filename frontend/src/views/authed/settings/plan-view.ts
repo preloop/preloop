@@ -2,6 +2,7 @@ import { REST_API_PREFIX } from '../../../api-path';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { parseUTCDate } from '../../../utils/date';
 import '../../../components/billing-subscription-details';
+import '../../../components/billing-prepaid-credit';
 import type { BillingSummary } from '../../../types/billing-summary';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -610,6 +611,15 @@ export class PlanView extends LitElement {
                         ></billing-subscription-details>`
                       : nothing
                   }
+                  <!-- Renders nothing unless prepaid credit is enabled. -->
+                  <billing-prepaid-credit
+                    return-to=${PLAN_PATH}
+                    checkout-status=${
+                      new URLSearchParams(window.location.search).get(
+                        'credits'
+                      ) ?? ''
+                    }
+                  ></billing-prepaid-credit>
                   ${this._renderCards()}
                   <!--
                     The section confirms the change; the cards above still
