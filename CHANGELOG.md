@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `preloop update` waits for launchd to unload each replaced sidecar job before
+  bootstrapping it again, so the restart no longer fails with
+  "Bootstrap failed: 5: Input/output error".
+- Refreshing an onboarded agent revokes the key it replaces instead of leaving
+  it valid. `preloop agents prune-keys` lists the unused keys earlier refreshes
+  left behind and revokes them with `--apply`.
+- An agent recorded under its hook settings file (for example Devin's
+  `config.json`) is refreshed once, as the installation it belongs to, rather
+  than as a second agent with its own key.
+- `preloop update` no longer offers to set up agents whose installation it
+  cannot confirm; it says why each was skipped.
+- A refresh keeps the routed model within the agent's allowed models and says
+  which model it configured.
+- After a refresh, model-routed agents get the gateway probe
+  `preloop agents validate --live` sends, instead of being reported unverified.
 - Deleting a subaccount whose agents had used the gateway no longer answers
   409 `fk_api_usage_api_key_id_api_key`. Usage, events and people outlive the
   account with their references cleared; those keys are now deferrable, so an

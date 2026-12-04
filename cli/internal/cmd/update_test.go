@@ -725,3 +725,112 @@ func TestUpdateSelectsOnlyRequestedRelease(t *testing.T) {
 		})
 	}
 }
+
+// Devin keeps its hooks in config.json next to mcp_config.json. A ledger
+// record for each is one installation and must be refreshed once.
+func TestUpdateListsAnInstallationRecordedUnderItsHookFileOnce(t *testing.T) {
+	devinSpec := specByName(t, "Devin")
+	home := setupDiscoveryHome(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	agentSpecs = []agentSpec{devinSpec}
+	t.Setenv("APPDATA", filepath.Join(home, "AppData"))
+	mcpPath, err := devinConfigPath("mcp_config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookPath, err := devinConfigPath("config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{mcpPath, hookPath} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	baseURL := "https://preloop.example.com"
+	for _, path := range []string{hookPath, mcpPath} {
+		state := localEnrollmentState{
+			AgentName: "Devin", ConfigPath: path, Level: "spend",
+			ManagedServerURL: baseURL + "/mcp/v1",
+		}
+		if err := saveLocalEnrollmentState(&state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	discovered := []AgentConfig{{Name: "Devin", ConfigPath: mcpPath}}
+	installed, err := installedAgentIntegrations(discovered, baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(installed) != 1 || installed[0].agent.ConfigPath != mcpPath ||
+		installed[0].state.ConfigPath != mcpPath {
+		t.Fatalf("installed = %+v", installed)
+	}
+}
+
+// An agent whose installation cannot be confirmed is not offered: the
+// onboarding run would only answer "No agents to set up".
+func TestUpdateDoesNotOfferAgentsItCannotSetUp(t *testing.T) {
+	hermesSpec := specByName(t, "Hermes")
+	home := setupDiscoveryHome(t)
+	agentSpecs = []agentSpec{hermesSpec}
+	stubRuntimeProbes(t, map[string]string{})
+	full := filepath.Join(home, ".hermes/config.yaml")
+	if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("model: example/model\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items":[]}`)
+	}))
+	defer server.Close()
+	saveRunnerSetupClient(t, server.URL)
+	setFlagURL(t, server.URL)
+	t.Setenv(config.EnvToken, "")
+	oldTTY := loginTerminal
+	oldToken, oldAccount, oldProfile := FlagToken, FlagAccount, FlagProfile
+	FlagToken, FlagAccount, FlagProfile = "", "", ""
+	loginTerminal = func() bool { return true }
+	t.Cleanup(func() {
+		loginTerminal = oldTTY
+		FlagToken, FlagAccount, FlagProfile = oldToken, oldAccount, oldProfile
+	})
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("yes", false, "")
+	cmd.SetOut(&out)
+	cmd.SetIn(strings.NewReader("y\n"))
+	if err := updateAgentIntegrations(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "Set up any newly discovered agents?") ||
+		!strings.Contains(out.String(), "Skipping Hermes:") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+	t.Logf("Update output:\n%s", out.String())
+}
+
+// A refreshed model-routed agent is probed once the refresh is written,
+// instead of reporting its routed login as unverified.
+func TestRefreshProbesRoutedAgentsAfterwards(t *testing.T) {
+	agent := AgentConfig{Name: "Claude Code", ConfigPath: "/synthetic/settings.json"}
+	routed := agentIntegrationRefreshOptions(installedAgentIntegration{agent, localEnrollmentState{Level: "spend"}}, nil, nil, nil)
+	if !routed.LiveValidate || !routed.DeferLiveValidate || routed.SkipLiveValidate {
+		t.Fatalf("routed refresh options = %+v", routed)
+	}
+	tools := agentIntegrationRefreshOptions(installedAgentIntegration{agent, localEnrollmentState{Level: "tools"}}, nil, nil, nil)
+	if tools.DeferLiveValidate || !tools.SkipLiveValidate {
+		t.Fatalf("tools refresh options = %+v", tools)
+	}
+	var out bytes.Buffer
+	verifyRefreshedRoutes(nil, []AgentConfig{{Name: "Cursor", ConfigPath: "/synthetic/mcp.json"}}, &out)
+	if !strings.Contains(out.String(), "Cursor: not checked; this agent has no direct gateway probe") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}

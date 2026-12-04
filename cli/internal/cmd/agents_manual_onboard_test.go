@@ -47,7 +47,14 @@ type manualRigServer struct {
 	onMutation func(request string)
 	// allowedModels, when set, is the agent governance's allowed models.
 	allowedModels []string
+	// distinctKeys gives each issued credential its own token and prefix.
+	distinctKeys bool
+	revoked      map[string]bool
+	keyNames     map[string]interface{}
 }
+
+// rigKey is the synthetic token of credential n when distinctKeys is set.
+func rigKey(n int) string { return fmt.Sprintf("agt_RIGKEY%04d0000000000000000000000000000", n) }
 
 func newManualRigServer(t *testing.T) *manualRigServer {
 	t.Helper()
@@ -202,10 +209,25 @@ func (r *manualRigServer) handle(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && strings.HasSuffix(path, "/credentials"):
 		id := fmt.Sprintf("credential-%d", len(r.credentials)+1)
 		r.credentials = append(r.credentials, id)
+		if r.keyNames == nil {
+			r.keyNames = map[string]interface{}{}
+		}
+		r.keyNames[id] = body["name"]
+		token := r.agentKey
+		if r.distinctKeys {
+			token = rigKey(len(r.credentials))
+		}
 		reply(201, map[string]interface{}{
-			"credential": map[string]interface{}{"id": id, "name": body["name"], "status": "active"},
-			"token":      r.agentKey,
+			"credential": map[string]interface{}{"id": id, "name": body["name"], "status": "active", "key_prefix": token[:14]},
+			"token":      token,
 		})
+	case req.Method == http.MethodDelete && strings.Contains(path, "/credentials/"):
+		if r.revoked == nil {
+			r.revoked = map[string]bool{}
+		}
+		id := path[strings.LastIndex(path, "/")+1:]
+		r.revoked[id] = true
+		reply(200, map[string]interface{}{"id": id, "status": "revoked"})
 	case req.Method == http.MethodPost && strings.HasSuffix(path, "/enrollments"):
 		if r.failEnrollment {
 			reply(500, map[string]interface{}{"detail": "synthetic enrollment store failure"})
@@ -281,8 +303,15 @@ func (r *manualRigServer) handle(w http.ResponseWriter, req *http.Request) {
 					}
 				}
 				credentials := []map[string]interface{}{}
-				for _, credential := range r.credentials {
-					credentials = append(credentials, map[string]interface{}{"id": credential, "api_key_id": "key-" + credential, "status": "active"})
+				for i, credential := range r.credentials {
+					item := map[string]interface{}{"id": credential, "api_key_id": "key-" + credential, "status": "active", "name": r.keyNames[credential]}
+					if r.revoked[credential] {
+						item["status"] = "revoked"
+					}
+					if r.distinctKeys {
+						item["key_prefix"] = rigKey(i + 1)[:14]
+					}
+					credentials = append(credentials, item)
 				}
 				reply(200, map[string]interface{}{"agent": agentView(agent), "credentials": credentials, "enrollments": enrollments})
 				return
