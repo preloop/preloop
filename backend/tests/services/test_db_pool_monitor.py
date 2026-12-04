@@ -1,7 +1,7 @@
 """Tests for the SQLAlchemy connection pool monitor."""
 
 import logging
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -25,7 +25,6 @@ def capture_monitor_logs(
     for factory in (
         "_auth_session_factory",
         "_permission_sync_factory",
-        "_permission_async_factory",
     ):
         monkeypatch.setattr(f"preloop.models.db.session.{factory}", None)
     logger = logging.getLogger("preloop.services.db_pool_monitor")
@@ -190,23 +189,30 @@ def test_auth_pool_observation_does_not_initialize_engine(monkeypatch):
     create.assert_not_called()
 
 
-def test_permission_pools_report_their_fixed_ceilings(
+@pytest.mark.asyncio
+async def test_permission_pools_report_their_fixed_ceilings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The monitor includes initialized reserves without counting general overflow."""
     from preloop.models.db import session
 
     sync = make_engine(make_pool(size=2, checked_out=2))
-    async_engine = make_engine(make_pool(size=3, checked_out=1))
+    async_engine = MagicMock(
+        sync_engine=make_engine(make_pool(size=3, checked_out=1)), dispose=AsyncMock()
+    )
     monkeypatch.setattr(
         session, "_permission_sync_factory", MagicMock(kw={"bind": sync})
     )
+    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/test")
     monkeypatch.setattr(
-        session, "_permission_async_factory", MagicMock(kw={"bind": async_engine})
+        session, "create_async_engine", MagicMock(return_value=async_engine)
     )
     p1, p2, p3 = patch_engines()
-    with p1, p2, p3:
-        stats = collect_pool_stats()
+    async with session.async_db_pool_scope():
+        with session.permission_check_db_scope():
+            session.get_async_session_factory()
+        with p1, p2, p3:
+            stats = collect_pool_stats()
     assert [(entry["engine"], entry["ceiling"]) for entry in stats] == [
         ("permission_sync", 2),
         ("permission_async", 3),

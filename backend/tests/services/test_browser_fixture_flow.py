@@ -11,7 +11,6 @@ import http.client
 import importlib.util
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -298,6 +297,27 @@ def test_unexpected_denials_skips_entries_before_since() -> None:
     assert extra == []
 
 
+def test_cleanup_tracks_this_runs_group_after_browser_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An orphaned helper still counts while a neighbouring browser stays up."""
+    profile_root = "/tmp/current-run"
+    processes = [
+        (101, 101, "S", "chromium --user-data-dir=/tmp/current-run/profile"),
+        (102, 101, "S", "chromium --type=renderer"),
+        (201, 201, "S", "chromium --user-data-dir=/tmp/current-run-neighbour/profile"),
+    ]
+    monkeypatch.setattr(flow, "_processes", lambda: iter(processes))
+    groups: set[int] = set()
+    assert flow.chromium_pids(profile_root, groups) == {101, 102}
+
+    processes.pop(0)
+    assert flow.chromium_pids(profile_root, groups) == {102}
+
+    processes.pop(0)
+    assert flow.chromium_pids(profile_root, groups) == set()
+
+
 def _browsers_root(executable: Path) -> Path:
     """The Playwright browsers directory that holds ``executable``."""
     configured = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
@@ -323,14 +343,6 @@ def test_browsers_root_prefers_env_and_never_loops(
     )
     with pytest.raises(AssertionError):
         _browsers_root(Path("/opt/elsewhere/chrome"))
-
-
-def _free_port() -> int:
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    return port
 
 
 def _chromium_ready() -> bool:
@@ -364,12 +376,12 @@ def test_browser_fixture_flow_end_to_end(tmp_path: Path, fixture_site: int) -> N
         timeout=180,
     )
     assert build.returncode == 0, build.stderr
-    proxy_port = _free_port()
     base_url = f"http://127.0.0.1:{fixture_site}"
     proxy_log = tmp_path / "proxy.log"
     proxy_env = {
         **os.environ,
-        "EGRESS_LISTEN": f"127.0.0.1:{proxy_port}",
+        # A numeric zero requests an OS-assigned port, including this spelling.
+        "EGRESS_LISTEN": "127.0.0.1:00",
         "EGRESS_ALLOWED_ORIGINS": base_url,
         "EGRESS_DENY_PRIVATE": "true",
         # The host-mode fixture is on loopback; only its exact origin is
@@ -382,12 +394,15 @@ def test_browser_fixture_flow_end_to_end(tmp_path: Path, fixture_site: int) -> N
         )
         try:
             deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                try:
-                    with socket.create_connection(("127.0.0.1", proxy_port), 0.2):
-                        break
-                except OSError:
+            with proxy_log.open() as startup_log:
+                while not (startup := startup_log.readline()):
+                    assert proxy.poll() is None, "egress proxy exited before startup"
+                    assert time.monotonic() < deadline, "egress proxy did not start"
                     time.sleep(0.05)
+            assert startup.endswith("\n"), startup
+            ready = json.loads(startup)
+            assert ready["msg"] == "startup", startup
+            assert int(ready["listen"].rsplit(":", 1)[1]) > 0, startup
             located = subprocess.run(
                 [
                     "node",
@@ -412,7 +427,7 @@ def test_browser_fixture_flow_end_to_end(tmp_path: Path, fixture_site: int) -> N
                 {
                     "HOME": str(home),
                     "PRELOOP_HARNESS": "codex",
-                    "PRELOOP_BROWSER_PROXY": f"http://127.0.0.1:{proxy_port}",
+                    "PRELOOP_BROWSER_PROXY": f"http://{ready['listen']}",
                     "PRELOOP_BROWSER_STATE_DIR": str(tmp_path / "state"),
                     "PRELOOP_PLAYWRIGHT_NODE_PATH": str(TOOLS),
                     "PRELOOP_PLAYWRIGHT_MCP_BIN": str(

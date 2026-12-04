@@ -186,17 +186,7 @@ class TestManagedPublicationDecisionPredicate:
         service.approve_request.assert_not_called()
 
 
-@pytest.fixture(scope="class", autouse=True)
-def _drop_process_async_engine_after_class():
-    """Forget the process-wide async engine after this class's shared loop."""
-    yield
-    from preloop.models.db import session as db_session
-
-    db_session._async_engine = None
-    db_session._async_session_factory = None
-
-
-@pytest.mark.asyncio(loop_scope="class")
+@pytest.mark.asyncio
 class TestManagedPublicationDecision:
     async def test_managed_flow_key_cannot_approve_scoped_publication(self, db_engine):
         """Reproduction: managed/flow key + request_approval + /approve."""
@@ -410,31 +400,23 @@ class TestManagedPublicationDecision:
 
             app.dependency_overrides[get_db_session] = _db
             path = f"/api/v1/approval-requests/{request_id}/approve"
-            from preloop.models.db import session as db_session_mod
-
-            db_session_mod._async_engine = None
-            db_session_mod._async_session_factory = None
-            try:
-                with _publisher_patch(), TestClient(app) as client:
-                    denied = client.post(
-                        path,
-                        json={"approved": True, "comment": "managed self-approve"},
-                        headers={"Authorization": f"Bearer {secret}"},
-                    )
-                    assert denied.status_code == 403
-                    assert denied.json()["detail"]["code"] == "api_key_scope_denied"
-                    pending = _row_snapshot(db_engine, seed.account_id, request_id)
-                    assert pending.status == "pending"
-                    assert pending.responses == []
-                    assert pending.decided_by_ai is False
-                    approved = client.post(
-                        path,
-                        json={"approved": True, "comment": "destinations match"},
-                        headers={"Authorization": f"Bearer {human_token}"},
-                    )
-            finally:
-                db_session_mod._async_engine = None
-                db_session_mod._async_session_factory = None
+            with _publisher_patch(), TestClient(app) as client:
+                denied = client.post(
+                    path,
+                    json={"approved": True, "comment": "managed self-approve"},
+                    headers={"Authorization": f"Bearer {secret}"},
+                )
+                assert denied.status_code == 403
+                assert denied.json()["detail"]["code"] == "api_key_scope_denied"
+                pending = _row_snapshot(db_engine, seed.account_id, request_id)
+                assert pending.status == "pending"
+                assert pending.responses == []
+                assert pending.decided_by_ai is False
+                approved = client.post(
+                    path,
+                    json={"approved": True, "comment": "destinations match"},
+                    headers={"Authorization": f"Bearer {human_token}"},
+                )
             assert approved.status_code == 200
             assert approved.json()["status"] == "approved"
             after = _row_snapshot(db_engine, seed.account_id, request_id)

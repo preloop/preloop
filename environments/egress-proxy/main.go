@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/preloop/preloop/environments/egress-proxy/proxy"
@@ -19,16 +20,20 @@ func main() {
 		fmt.Fprintf(os.Stderr, "egress config: %v\n", err)
 		os.Exit(1)
 	}
-	handler := proxy.New(cfg)
-	handler.Log = os.Stdout
-	handler.LogStartup()
-
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "egress listen: %v\n", err)
 		os.Exit(1)
 	}
+	// Load has already validated that the listen address has a numeric port.
+	_, port, _ := net.SplitHostPort(cfg.Listen)
+	if requested, _ := strconv.Atoi(port); requested == 0 {
+		cfg.Listen = ln.Addr().String()
+	}
+	handler := proxy.New(cfg)
+	handler.Log = os.Stdout
 	handler.UseListener(ln.Addr())
+	handler.LogStartup()
 	server := handler.HTTPServer()
 
 	errc := make(chan error, 1)

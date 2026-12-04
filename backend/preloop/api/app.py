@@ -43,7 +43,7 @@ from preloop.utils.integrity_errors import (
     FOREIGN_KEY_VIOLATION,
     integrity_error_diagnostics,
 )
-from preloop.models.db.session import get_db_session
+from preloop.models.db.session import async_db_pool_scope, get_db_session
 from preloop.models.db.setup import setup_database
 from preloop.models.sentry import init_sentry
 from preloop.services.api_usage_recorder import (
@@ -312,6 +312,13 @@ class ApiUsageMiddleware(BaseHTTPMiddleware):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Manage application resources on the loop that serves requests."""
+    async with async_db_pool_scope(), _app_lifespan(app):
+        yield
+
+
+@asynccontextmanager
+async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Startup logic
     logger.info("Starting up application and database...")
     from preloop.agents.images import warn_codex_image_tag_once

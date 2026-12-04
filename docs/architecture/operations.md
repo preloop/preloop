@@ -17,6 +17,9 @@ replaces route authentication; [restricted CI operations](../guide/flows/restric
 documents its freshness and database-error fallback windows. Async session
 teardown has a single shielded cleanup owner so caller cancellation cannot
 interrupt rollback/close or start a concurrent close on the same session.
+The API and NATS worker own their general and permission-check async pools on
+their serving event loop and dispose them at shutdown. Short-lived event loops
+open and close async connections with each session.
 
 ## Upgrade acceptance harness
 

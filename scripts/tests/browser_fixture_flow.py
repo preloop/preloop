@@ -31,9 +31,11 @@ import subprocess
 import sys
 import time
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
@@ -280,30 +282,57 @@ def unexpected_denials(
     return missing, extra
 
 
-def chromium_pids() -> set[int]:
-    """PIDs whose command line matches ``chrom`` (``pgrep -f chrom``)."""
-    try:
-        found = subprocess.run(  # nosec B603 B607 - fixed argv
-            ["pgrep", "-f", "chrom"], capture_output=True, text=True, timeout=10
-        )
-    except FileNotFoundError:
-        return _proc_scan("chrom")
-    own = os.getpid()
-    return {
-        int(pid) for pid in found.stdout.split() if pid.isdigit() and int(pid) != own
-    }
+def chromium_pids(profile_root: str, groups: set[int]) -> set[int]:
+    """Find live browsers using this run's profiles and their process groups.
 
+    Playwright launches Chromium in its own process group. Remember the group
+    while Chromium is alive so helpers are visible even if the leader exits.
 
-def _proc_scan(needle: str) -> set[int]:
-    pids = set()
-    for entry in Path("/proc").glob("[0-9]*"):
-        try:
-            cmdline = (entry / "cmdline").read_bytes().replace(b"\0", b" ")
-        except OSError:
+    Args:
+        profile_root: Private temp directory containing Playwright profiles.
+        groups: Process groups already observed for this run, updated in place.
+
+    Returns:
+        PIDs of live processes in this run's browser groups.
+    """
+    marker = f" --user-data-dir={profile_root}/"
+    live: list[tuple[int, int]] = []
+    for pid, group, state, command in _processes():
+        if state.startswith("Z"):
             continue
-        if needle.encode() in cmdline and int(entry.name) != os.getpid():
-            pids.add(int(entry.name))
-    return pids
+        if marker in command:
+            groups.add(group)
+        live.append((pid, group))
+    return {pid for pid, group in live if group in groups}
+
+
+def _processes() -> Iterator[tuple[int, int, str, str]]:
+    """Read PID, process group, state and arguments on Linux and macOS."""
+    if sys.platform == "linux":
+        for entry in Path("/proc").glob("[0-9]*"):
+            try:
+                # The command name in stat can contain spaces and parentheses.
+                state, _, group, *_ = (
+                    (entry / "stat").read_text().rsplit(")", 1)[1].split()
+                )
+                args = (entry / "cmdline").read_bytes().replace(b"\0", b" ")
+            except OSError:
+                continue  # Exited during the scan, or owned by another user.
+            yield int(entry.name), int(group), state, args.decode(errors="replace")
+        return
+
+    found = subprocess.run(  # nosec B603 B607 - fixed argv
+        ["ps", "-axww", "-o", "pid=,pgid=,stat=,command="],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    for line in found.stdout.splitlines():
+        fields = line.split(maxsplit=3)
+        if len(fields) == 4:
+            pid, group, state, command = fields
+            yield int(pid), int(group), state, command
 
 
 def _text(result: Any) -> str:
@@ -388,14 +417,31 @@ async def run_scenario(
     Returns:
         The observations; ``failures`` is empty when everything passed.
     """
+    # Keep the root short enough for Playwright's Unix socket paths on macOS.
+    with TemporaryDirectory(prefix="preloop-browser-", dir="/tmp") as profile_root:
+        return await _run_scenario(
+            server, base_url, profile_root, tool_timeout, step_timeout
+        )
+
+
+async def _run_scenario(
+    server: McpServerCommand,
+    base_url: str,
+    profile_root: str,
+    tool_timeout: float,
+    step_timeout: float,
+) -> FlowOutcome:
+    """Run the scenario with Playwright's temporary profiles under profile_root."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
     outcome = FlowOutcome()
     base = base_url.rstrip("/")
-    baseline = chromium_pids()
+    groups: set[int] = set()
     params = StdioServerParameters(
-        command=server.command, args=server.args, env=dict(os.environ)
+        command=server.command,
+        args=server.args,
+        env={**os.environ, "TMPDIR": profile_root, "PWTEST_SOCKETS_DIR": profile_root},
     )
 
     def fail(step: str, detail: str = "") -> None:
@@ -420,6 +466,7 @@ async def run_scenario(
 
             # Permitted login.
             url, problem = await _login(call, base)
+            chromium_pids(profile_root, groups)
             outcome.url = url
             if problem:
                 fail("login", problem)
@@ -471,15 +518,19 @@ async def run_scenario(
             else:
                 fail("timeout", f"timed_out={timed_out} responsive={responsive}")
 
+            chromium_pids(profile_root, groups)
+
     # Cleanup: the MCP server is closed; its Chromium must be gone too.
     leaked: set[int] = set()
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        leaked = chromium_pids() - baseline
+        leaked = chromium_pids(profile_root, groups)
         if not leaked:
             break
         await asyncio.sleep(0.5)
-    if leaked:
+    if not groups:
+        fail("cleanup", "no Chromium process found for this run")
+    elif leaked:
         fail("cleanup", f"{len(leaked)} chromium processes left")
     else:
         outcome.notes.append("cleanup: ok, no chromium process after close")
