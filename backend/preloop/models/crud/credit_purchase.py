@@ -91,6 +91,98 @@ def get(
     )
 
 
+def find_by_payment_intent(
+    db: Session, *, payment_intent_id: Any
+) -> models.HostedCreditPurchase | None:
+    """Resolve the purchase a provider reversal names by its payment intent.
+
+    Refund and dispute events carry the payment intent, not our purchase id.
+    The column is unique, so at most one row matches. Malformed ids resolve to
+    nothing instead of raising, because webhooks also deliver foreign events.
+
+    Args:
+        db: Session.
+        payment_intent_id: Provider payment intent identifier.
+
+    Returns:
+        The purchase, or None when no purchase was paid with that intent.
+    """
+    if (
+        not isinstance(payment_intent_id, str)
+        or not payment_intent_id
+        or len(payment_intent_id) > 255
+    ):
+        return None
+    return db.scalar(
+        select(models.HostedCreditPurchase)
+        .where(
+            models.HostedCreditPurchase.stripe_payment_intent_id == payment_intent_id
+        )
+        .execution_options(populate_existing=True)
+    )
+
+
+def list_for_account(
+    db: Session, *, account_id: Any, limit: int = 50
+) -> list[models.HostedCreditPurchase]:
+    """List one account's purchases and grants, newest first.
+
+    Args:
+        db: Session.
+        account_id: Account whose lots are listed.
+        limit: Page size, 1 to 100.
+
+    Returns:
+        Lots ordered by creation time descending.
+
+    Raises:
+        ValueError: When ``limit`` is out of range.
+    """
+    if not 1 <= limit <= 100:
+        raise ValueError("Credit purchase listing size must be between 1 and 100")
+    return list(
+        db.scalars(
+            select(models.HostedCreditPurchase)
+            .where(models.HostedCreditPurchase.account_id == account_id)
+            .order_by(
+                models.HostedCreditPurchase.created_at.desc(),
+                models.HostedCreditPurchase.id.desc(),
+            )
+            .limit(limit)
+        )
+    )
+
+
+def due_for_expiry(db: Session, *, now: datetime, limit: int = 500) -> list[Any]:
+    """Ids of granted lots with credit left whose clock has run out.
+
+    Args:
+        db: Session.
+        now: Aware timestamp to compare with ``expires_at``.
+        limit: Maximum ids returned, so one sweep stays bounded.
+
+    Returns:
+        Purchase ids, soonest expiry first. Pass each to ``hosted_credit.expire``.
+    """
+    stamp = credit._aware(now)
+    return list(
+        db.scalars(
+            select(models.HostedCreditPurchase.id)
+            .where(
+                models.HostedCreditPurchase.status == "granted",
+                models.HostedCreditPurchase.remaining_usd > 0,
+                models.HostedCreditPurchase.expires_at.is_not(None),
+                models.HostedCreditPurchase.expires_at <= stamp,
+            )
+            .order_by(
+                models.HostedCreditPurchase.expires_at.asc(),
+                models.HostedCreditPurchase.id.asc(),
+            )
+            .limit(limit)
+        )
+    )
+
+
 def _locked(
     db: Session, purchase_id: Any, account_id: Any
 ) -> models.HostedCreditPurchase:

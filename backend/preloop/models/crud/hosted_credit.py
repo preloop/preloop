@@ -774,6 +774,87 @@ def release(
     )
 
 
+def revoke_grant(
+    db: Session,
+    *,
+    account_id: Any,
+    purchase_id: Any,
+    amount: Any,
+    operation_key: str,
+    actor: str,
+    note: str,
+) -> models.HostedCreditLedger:
+    """Take back unused credit from a lot that no customer paid for.
+
+    Only promotional grants and adjustments qualify. Paid lots are reversed by
+    refunding the payment with the provider, so money and credit always agree.
+    Credit covered by a live hold cannot be revoked. The entry is a ``refund``
+    tied to the lot; the same key returns it again.
+
+    Args:
+        db: Session; the caller commits.
+        account_id: Account owning the lot.
+        purchase_id: Lot to draw from.
+        amount: Positive USD amount, at most the lot's free remainder.
+        operation_key: Idempotency key chosen by the operator tool.
+        actor: Who revoked it, for the audit trail.
+        note: Required reason.
+
+    Returns:
+        The ledger entry.
+
+    Raises:
+        HostedSpendUnavailableError: Invalid input, foreign or paid lot, or a
+            reused key with different terms.
+        HostedSpendExceededError: The lot has less free credit than ``amount``.
+    """
+    amount = _amount(amount)
+    operation_key = _operation_key(operation_key, limit=128)
+    actor = _actor(actor)
+    reason = _note(note)
+    if reason is None or not reason.strip():
+        raise HostedSpendUnavailableError("Hosted credit revoke needs a reason")
+    lock_account(db, account_id)
+    existing = _entry(db, account_id, operation_key)
+    if existing is not None:
+        if (
+            existing.kind != "refund"
+            or existing.amount != amount
+            or existing.purchase_id != purchase_id
+        ):
+            raise HostedSpendUnavailableError("Conflicting hosted credit revoke")
+        return existing
+    account = _credit_row(db, account_id, lock=True)
+    if account is None:
+        raise HostedSpendUnavailableError("Hosted credit balance is unavailable")
+    lots = _lots_for_update(db, account_id)
+    lot = next((item for item in lots if item.id == purchase_id), None)
+    if lot is None:
+        raise HostedSpendUnavailableError("Hosted credit purchase is unavailable")
+    if lot.stripe_payment_intent_id is not None or lot.stripe_checkout_session_id:
+        raise HostedSpendUnavailableError(
+            "Paid credit is reversed by refunding the payment in Stripe"
+        )
+    free = lot.remaining_usd - _held_by_lot(lots, account.reserved).get(lot.id, ZERO)
+    if amount > free:
+        raise HostedSpendExceededError("Hosted credit lot has less unused credit")
+    lot.remaining_usd -= amount
+    if lot.remaining_usd == ZERO:
+        lot.status = "refunded"
+    account.refunded += amount
+    _rebalance(account)
+    return _append(
+        db,
+        account,
+        kind="refund",
+        amount=amount,
+        operation_key=operation_key,
+        actor=actor,
+        purchase_id=lot.id,
+        note=reason,
+    )
+
+
 def _replay(db: Session, account_id: Any) -> dict[str, Decimal]:
     totals = {name: ZERO for name in _COMPONENTS}
     rows = db.scalars(
