@@ -145,8 +145,8 @@ jobs:
   # ==========================================================================
   # Bootstrap and aggregation always run hosted: optional spot capacity must
   # not gate the picker that decides whether self-hosted capacity is available.
-  # Each shard takes an idle local slot, then a Postgres-ready AWS slot, then
-  # hosted. Frontend and the leaves use the remaining compatible slots.
+  # Each shard takes a Postgres-ready local slot, then a Postgres-ready AWS
+  # slot, then hosted. Frontend and leaves use the remaining compatible slots.
   # The snapshot cannot reserve slots or guarantee they stay online.
   # CI_RUNNER_READ_TOKEN needs repository administration:read.
   # CI_LOCAL_RUNNERS=false disables local routing. CI_AWS_RUNNERS=true enables
@@ -627,9 +627,8 @@ jobs:
   # pgvector/pgvector:pg16 and the drop step removes that container.
   # Local Postgres and runner-user setup: .github/self-hosted-runners.md#postgres.
   #
-  # Self-hosted shards use the runner's Postgres or Docker fallback. Local
-  # slots already exercise this path. AWS requires the Postgres readiness
-  # label so a generic Spot registration alone cannot receive a shard.
+  # Self-hosted shards use the runner's Postgres or Docker fallback. Apply
+  # preloop-ci-postgres after verifying that setup and a full shard under load.
   test-backend:
     permissions:
       contents: read

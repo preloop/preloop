@@ -14,6 +14,7 @@ from tests.ci_workflow import load_ci_jobs, step_script
 
 PICKER = Path(__file__).resolve().parents[2] / ".github/scripts/pick-runners.sh"
 LOCAL = ["self-hosted", "Linux", "X64", "preloop-ci-local"]
+LOCAL_POSTGRES = [*LOCAL, "preloop-ci-postgres"]
 AWS = ["self-hosted", "Linux", "X64", "preloop-ci-aws"]
 AWS_POSTGRES = [*AWS, "preloop-ci-postgres"]
 AWS_BROWSER = [*AWS, "preloop-ci-browser"]
@@ -294,9 +295,9 @@ HOSTED = "ubuntu-24.04"
 @pytest.mark.parametrize(
     ("local", "aws", "expected"),
     [
-        (2, 1, [LOCAL, LOCAL, AWS_POSTGRES, HOSTED]),
+        (2, 1, [LOCAL_POSTGRES, LOCAL_POSTGRES, AWS_POSTGRES, HOSTED]),
         (0, 2, [AWS_POSTGRES, AWS_POSTGRES, HOSTED, HOSTED]),
-        (4, 3, [LOCAL] * 4),
+        (4, 3, [LOCAL_POSTGRES] * 4),
         (0, 0, [HOSTED] * 4),
     ],
 )
@@ -305,14 +306,15 @@ def test_shards_take_only_idle_capable_slots_in_order(
 ) -> None:
     """Each shard takes local, then Postgres-ready AWS, then hosted."""
     runners = [
-        *([_runner(LOCAL)] * local),
+        *([_runner(LOCAL_POSTGRES)] * local),
         *([_runner(AWS_POSTGRES)] * aws),
-        _runner(LOCAL, busy=True),
-        _runner(LOCAL, status="offline"),
+        _runner(LOCAL_POSTGRES, busy=True),
+        _runner(LOCAL),
+        _runner(LOCAL_POSTGRES, status="offline"),
         _runner(AWS_POSTGRES, status="offline"),
         _runner(AWS),
         _runner(AWS_BROWSER),
-        _runner([*LOCAL, "gce-tests-only"]),
+        _runner([*LOCAL_POSTGRES, "gce-tests-only"]),
         _runner([*LOCAL[:-3], LOCAL[-1]]),
     ]
     outputs = _pick(
@@ -326,9 +328,9 @@ def test_shards_take_only_idle_capable_slots_in_order(
     assert json.loads(outputs["backend_runner"]) == dict(
         zip(map(str, range(1, 5)), expected, strict=True)
     )
-    assert int(outputs["observed_idle"]) == expected.count(LOCAL) + expected.count(
-        AWS_POSTGRES
-    )
+    assert int(outputs["observed_idle"]) == expected.count(
+        LOCAL_POSTGRES
+    ) + expected.count(AWS_POSTGRES)
     assert (
         outputs["self_hosted"]
         == str(any(route != HOSTED for route in expected)).lower()
@@ -345,12 +347,12 @@ def test_busy_local_slots_count_towards_measured_parallelism(
     outputs = _pick(
         tmp_path,
         "late",
-        [_runner(LOCAL)] * 5 + [_runner(LOCAL, busy=True)],
+        [_runner(LOCAL_POSTGRES)] * 5 + [_runner(LOCAL, busy=True)],
         BACKEND_SHARDS="4",
         LOCAL_PARALLELISM=limit,
     )
     assert list(json.loads(outputs["backend_runner"]).values()) == (
-        [LOCAL] * local + [HOSTED] * (4 - local)
+        [LOCAL_POSTGRES] * local + [HOSTED] * (4 - local)
     )
 
 
@@ -367,7 +369,7 @@ def test_hosted_for_disabled_untrusted_or_repeated_runs(
     tmp_path: Path, env: dict[str, str]
 ) -> None:
     """Forks, bots and reruns stay hosted even with compatible idle slots."""
-    runners = [_runner(LOCAL), _runner(AWS_POSTGRES), _runner(AWS_BROWSER)]
+    runners = [_runner(LOCAL_POSTGRES), _runner(AWS_POSTGRES), _runner(AWS_BROWSER)]
     config = {"AWS_RUNNERS": "true", **env}
     late = _pick(
         tmp_path,
@@ -434,7 +436,7 @@ def test_frontend_and_leaves_use_compatible_unclaimed_slots(
     outputs = _pick(
         tmp_path,
         "late",
-        [_runner(LOCAL)] * 3 + [_runner(AWS_BROWSER)] + [_runner(AWS)] * 2,
+        [_runner(LOCAL_POSTGRES)] * 3 + [_runner(AWS_BROWSER)] + [_runner(AWS)] * 2,
         BACKEND_SHARDS="1",
         LIGHT_RUNNERS="local",
         LIGHT_CLAIMED="1",
@@ -443,7 +445,7 @@ def test_frontend_and_leaves_use_compatible_unclaimed_slots(
         LEAF_FUZZ="true",
         AWS_RUNNERS=aws_enabled,
     )
-    assert json.loads(outputs["backend_runner"]) == {"1": LOCAL}
+    assert json.loads(outputs["backend_runner"]) == {"1": LOCAL_POSTGRES}
     assert json.loads(outputs["frontend_runner"]) == LOCAL
     assert json.loads(outputs["browser_fixture_runner"]) == (
         AWS_BROWSER if aws_enabled else HOSTED

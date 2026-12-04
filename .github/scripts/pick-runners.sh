@@ -2,12 +2,14 @@
 # Route jobs using one snapshot of online, idle runner registrations.
 # early: optional capacity for Lint and CLI Fast after path detection.
 # late: allocate backend shards first, then frontend and the reusable leaves.
-# AWS jobs that need Postgres or Chromium require an explicit readiness label.
+# Backend shards require Postgres and demonstrated shard capacity.
+# AWS browser jobs also require a Chromium readiness label.
 # A snapshot cannot reserve slots or prevent another run from taking them.
 set -uo pipefail
 
 HOSTED='"ubuntu-24.04"'
 LOCAL='["self-hosted","Linux","X64","preloop-ci-local"]'
+LOCAL_POSTGRES='["self-hosted","Linux","X64","preloop-ci-local","preloop-ci-postgres"]'
 AWS='["self-hosted","Linux","X64","preloop-ci-aws"]'
 AWS_POSTGRES='["self-hosted","Linux","X64","preloop-ci-aws","preloop-ci-postgres"]'
 AWS_BROWSER='["self-hosted","Linux","X64","preloop-ci-aws","preloop-ci-browser"]'
@@ -37,6 +39,7 @@ count_idle() {
 }
 
 local_idle=0
+local_postgres=0
 aws_idle=0
 aws_postgres=0
 aws_browser=0
@@ -52,6 +55,7 @@ elif runners=$(GH_TOKEN="$RUNNER_READ_TOKEN" timeout 15s gh api \
     local_limit="${LOCAL_PARALLELISM:-3}"
     [[ "$local_limit" =~ ^[1-9][0-9]?$ ]] || local_limit=3
     local_idle=$(count_idle "$LOCAL" "$local_limit") || local_idle=0
+    local_postgres=$(count_idle "$LOCAL_POSTGRES") || local_postgres=0
   fi
   if [[ "${AWS_RUNNERS:-}" == true ]]; then
     aws_idle=$(count_idle "$AWS") || aws_idle=0
@@ -62,7 +66,7 @@ else
   note "Could not list repository runners; using hosted runners."
 fi
 
-note "Idle slots: local $local_idle, AWS $aws_idle ($aws_postgres Postgres, $aws_browser Chromium)."
+note "Idle slots: local $local_idle ($local_postgres Postgres), AWS $aws_idle ($aws_postgres Postgres, $aws_browser Chromium)."
 
 case "${1:-}" in
   early)
@@ -90,7 +94,10 @@ case "${1:-}" in
     light_claimed="${LIGHT_CLAIMED:-0}"
     [[ "$light_claimed" =~ ^[12]$ ]] || light_claimed=0
     case "${LIGHT_RUNNERS:-}" in
-      local) local_idle=$((local_idle - light_claimed)) ;;
+      local)
+        local_idle=$((local_idle - light_claimed))
+        local_postgres=$((local_postgres - light_claimed))
+        ;;
       aws)
         aws_idle=$((aws_idle - light_claimed))
         aws_postgres=$((aws_postgres - light_claimed))
@@ -107,9 +114,10 @@ case "${1:-}" in
     aws_shards=0
     for ((group=1; group<=splits; group++)); do
       runner="$HOSTED"
-      if (( local_idle > 0 )); then
-        runner="$LOCAL"
+      if (( local_idle > 0 && local_postgres > 0 )); then
+        runner="$LOCAL_POSTGRES"
         local_idle=$((local_idle - 1))
+        local_postgres=$((local_postgres - 1))
         local_shards=$((local_shards + 1))
       elif (( aws_postgres > 0 && aws_idle > 0 )); then
         runner="$AWS_POSTGRES"
