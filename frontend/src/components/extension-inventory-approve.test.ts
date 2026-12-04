@@ -48,6 +48,7 @@ async function mount(
       .loader=${async () => page}
       .accessLoader=${async () => ({ view: true, manage: true })}
       .statusLoader=${async () => Promise.reject(new Error('no status'))}
+      .modeLoader=${async () => 'block'}
       .approveAsker=${async (options: ApproveDialogOptions) => {
         calls.asked.push(options);
         return answer;
@@ -161,5 +162,17 @@ describe('extension inventory approve pins content', () => {
     expect(
       element.shadowRoot!.querySelector('.content-changed')?.textContent?.trim()
     ).to.equal('Changed since approval');
+    // The badge says what the account's mode does with the change.
+    await waitUntil(() =>
+      element
+        .shadowRoot!.querySelector('.content-changed')
+        ?.getAttribute('title')
+        ?.includes('Block')
+    );
+    expect(
+      element
+        .shadowRoot!.querySelector('.content-changed')!
+        .getAttribute('title')
+    ).to.contain('refused until someone reviews it');
   });
 });

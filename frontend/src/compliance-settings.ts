@@ -153,6 +153,31 @@ export function complianceSectionHref(section: SectionKey): string {
   return `/console/settings/compliance#${SECTION_IDS[section]}`;
 }
 
+/**
+ * The mode as far as an approval dialog can tell: `runs` when runtime denial
+ * is off but Warn and Record could not be told apart, null when unknown.
+ */
+export type ChangedContentMode = ExtensionMode | 'runs' | null;
+
+/** Where "Unapproved extensions" is set. */
+export const EXTENSION_MODE_HREF = complianceSectionHref('extensions');
+
+/**
+ * What happens when a device runs content nobody approved under this mode,
+ * for example a pinned skill that changed since approval.
+ */
+export function changedContentConsequence(mode: ChangedContentMode): string {
+  if (mode === 'block')
+    return 'Unapproved extensions is set to Block: a changed version is refused until someone reviews it.';
+  if (mode === 'warn')
+    return 'Unapproved extensions is set to Warn: a changed version still runs. You are notified; it is not stopped.';
+  if (mode === 'record')
+    return 'Unapproved extensions is set to Record: a changed version still runs and is only listed.';
+  if (mode === 'runs')
+    return 'Runtime denial is off: a changed version still runs; it is not stopped.';
+  return 'Whether a changed version runs depends on the Unapproved extensions setting.';
+}
+
 /** What the page knows about each setting; null where it could not read it. */
 export interface PolicySnapshot {
   mode: ExtensionMode | null;

@@ -1,4 +1,5 @@
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import type { ChangedContentMode } from '../compliance-settings';
 import './extension-approve-dialog';
 import type { ExtensionApproveDialog } from './extension-approve-dialog';
 
@@ -6,14 +7,17 @@ const H1 = 'sha256:' + '1'.repeat(64);
 const H2 = 'sha256:' + '2'.repeat(64);
 
 async function open(
-  options: Parameters<ExtensionApproveDialog['ask']>[0]
+  options: Parameters<ExtensionApproveDialog['ask']>[0],
+  mode: ChangedContentMode = 'warn'
 ): Promise<
   [ExtensionApproveDialog, ReturnType<ExtensionApproveDialog['ask']>]
 > {
   const el = await fixture<ExtensionApproveDialog>(
     html`<extension-approve-dialog></extension-approve-dialog>`
   );
+  el.modeLoader = async () => mode;
   const answer = el.ask(options);
+  await waitUntil(() => el.mode !== undefined);
   await el.updateComplete;
   return [el, answer];
 }
@@ -25,7 +29,6 @@ describe('extension approve dialog', () => {
     const [el, answer] = await open({ name: 'review', hashes: [H1, H2] });
     const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
     expect(text).to.contain('Pins 2 versions devices report now');
-    expect(text).to.contain('A changed version will need review.');
     const codes = el.shadowRoot!.querySelectorAll('.hashes code');
     expect([...codes].map((c) => c.getAttribute('title'))).to.deep.equal([
       H1,
@@ -45,9 +48,44 @@ describe('extension approve dialog', () => {
   it('says the first reported content will need review when none exists', async () => {
     const [el] = await open({ name: 'review', hashes: [] });
     expect(el.shadowRoot!.textContent!.replace(/\s+/g, ' ')).to.contain(
-      'The first content any device reports will need review.'
+      'The first content any device reports is not approved.'
     );
   });
+
+  // protects=the dialog states what a changed version does under the
+  // account's mode and links to the setting; fails_when=it promises review
+  // while Warn lets the change run; no_claim=the hook's own enforcement.
+  for (const [mode, says] of [
+    [
+      'warn',
+      'set to Warn: a changed version still runs. You are notified; it is not stopped.',
+    ],
+    [
+      'block',
+      'set to Block: a changed version is refused until someone reviews it.',
+    ],
+    [
+      'record',
+      'set to Record: a changed version still runs and is only listed.',
+    ],
+    ['runs', 'Runtime denial is off: a changed version still runs'],
+    [null, 'depends on the Unapproved extensions setting'],
+  ] as const) {
+    it(`states what a changed version does under ${mode ?? 'an unknown mode'}`, async () => {
+      for (const hashes of [[H1], []]) {
+        const [el] = await open({ name: 'review', hashes }, mode);
+        const line = el.shadowRoot!.querySelector(
+          '[data-testid="changed-consequence"]'
+        )!;
+        const text = line.textContent!.replace(/\s+/g, ' ');
+        expect(text).to.contain(says);
+        expect(text).not.to.contain('will need review');
+        expect(line.querySelector('a')!.getAttribute('href')).to.equal(
+          '/console/settings/compliance#policy-extensions'
+        );
+      }
+    });
+  }
 
   // protects=any version needs a reason; fails_when=it is accepted blank or
   // the reason is lost; no_claim=none.

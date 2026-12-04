@@ -144,6 +144,7 @@ function deps(
     decide: sinon.stub().resolves(),
     approveContent: sinon.stub().resolves(),
     confirm: sinon.stub().resolves(true),
+    extensionMode: async () => 'warn',
     ...overrides,
   };
 }
@@ -209,6 +210,23 @@ describe('extension-detail-view', () => {
     expect(lines.length).to.equal(1);
     expect(lines[0].textContent).to.contain('Not reported by this device');
     expect(lines[0].textContent).to.contain('publisher');
+  });
+
+  // protects=the changed chip says what happens under the account's mode
+  // and links to the setting; fails_when=a changed skill reads as stopped
+  // while Warn lets it run; no_claim=the hook's own enforcement.
+  it('says what a changed version does under the account mode', async () => {
+    for (const [mode, says] of [
+      ['warn', 'still runs. You are notified; it is not stopped.'],
+      ['block', 'refused until someone reviews it.'],
+    ] as const) {
+      const el = await render(deps({ extensionMode: async () => mode }));
+      const line = q(el, '[data-testid="changed-consequence"]')!;
+      expect(line.textContent!.replace(/\s+/g, ' ')).to.contain(says);
+      expect(line.querySelector('a')!.getAttribute('href')).to.equal(
+        '/console/settings/compliance#policy-extensions'
+      );
+    }
   });
 
   it('shows drift and a line diff of approved against current text', async () => {

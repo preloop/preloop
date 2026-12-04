@@ -12,6 +12,11 @@ import { tableScrollStyles } from '../styles/table-scroll';
 import { formatRelativeTime, parseUTCDate } from '../utils/date';
 import { confirmDialog, showToast } from './confirm-dialog';
 import { approveDialog } from './extension-approve-dialog';
+import {
+  changedContentConsequence,
+  type ChangedContentMode,
+} from '../compliance-settings';
+import { loadExtensionMode } from '../extension-mode-api';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { fleetHref, type FleetFinding } from '../device-fleet-api';
 import { downloadText } from '../utils/records-format';
@@ -210,6 +215,10 @@ export class ExtensionInventory extends LitElement {
   @property({ attribute: false }) bulkUpdater = setBulkExtensionApproval;
   @property({ attribute: false }) confirmBulk = confirmDialog;
   @property({ attribute: false }) approveAsker = approveDialog;
+  @property({ attribute: false }) modeLoader = loadExtensionMode;
+  /** "Unapproved extensions", read once when a row or action needs it. */
+  @state() private changedMode: ChangedContentMode | undefined = undefined;
+  private modeRequest: Promise<ChangedContentMode> | null = null;
   @property({ attribute: false }) hashLoader = getCurrentHashes;
   @state() private selected = new Set<string>();
   @state() private showFullInventory = false;
@@ -688,6 +697,13 @@ export class ExtensionInventory extends LitElement {
           ?.scrollIntoView({ block: 'start' });
       }
       void this.refreshEnforcementStatus();
+      if (
+        this.page.items.some(
+          (row) =>
+            (row as ExtensionAggregate).effective_state === 'content_changed'
+        )
+      )
+        void this.loadMode();
       this.dispatchEvent(
         new CustomEvent('extensions-loaded', {
           detail: {
@@ -843,6 +859,14 @@ export class ExtensionInventory extends LitElement {
     this.selected = next;
   }
 
+  /** The account's mode, read once and shared by badges and bulk approve. */
+  private loadMode(): Promise<ChangedContentMode> {
+    this.modeRequest ??= this.modeLoader()
+      .catch(() => null)
+      .then((mode) => (this.changedMode = mode));
+    return this.modeRequest;
+  }
+
   private async decideSelected(
     state: 'approved' | 'unapproved'
   ): Promise<void> {
@@ -855,6 +879,7 @@ export class ExtensionInventory extends LitElement {
     const count = `${rows.length} ${rows.length === 1 ? 'extension' : 'extensions'}`;
     this.busy = 'bulk';
     try {
+      const mode = state === 'approved' ? await this.loadMode() : null;
       if (
         !(await this.confirmBulk({
           title: action,
@@ -862,7 +887,7 @@ export class ExtensionInventory extends LitElement {
           detail:
             state === 'approved'
               ? [
-                  'Each extension is pinned to the content its devices report now; a changed version will need review. Version constraints are kept.',
+                  `Each extension is pinned to the content its devices report now. ${changedContentConsequence(mode)} Version constraints are kept.`,
                   ...rows.map((row) => {
                     const hashes = (
                       (row as ExtensionAggregate).content_hashes ?? []
@@ -1031,7 +1056,11 @@ export class ExtensionInventory extends LitElement {
         : nothing
     }${
       state === 'content_changed'
-        ? html`<sl-badge variant="warning" pill class="content-changed"
+        ? html`<sl-badge
+            variant="warning"
+            pill
+            class="content-changed"
+            title=${changedContentConsequence(this.changedMode ?? null)}
             >Changed since approval</sl-badge
           >`
         : state === 'content_unverified'
