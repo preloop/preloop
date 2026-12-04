@@ -98,7 +98,14 @@ export function isPreloopHook(row: ExtensionKey): boolean {
   const commands = (row.details?.hook_matchers ?? []).flatMap(
     (matcher) => matcher.commands
   );
-  return commands.length > 0 && commands.every((c) => c.preloop_managed);
+  // The flag comes from the device: trust it only for the Preloop executable.
+  return (
+    commands.length > 0 &&
+    commands.every(
+      (c) =>
+        c.preloop_managed && ['preloop', 'preloop.exe'].includes(c.executable)
+    )
+  );
 }
 
 /** The event a hook runs on; a hashed identifier falls back to its details. */

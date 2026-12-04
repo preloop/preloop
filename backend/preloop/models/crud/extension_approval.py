@@ -636,6 +636,10 @@ def effective_state(row: Any, approval: Any | None, pins: Iterable[Any] | None) 
     return "approved" if row.content_hash in hashes else "content_changed"
 
 
+#: Executables a Preloop-managed hook command may report.
+PRELOOP_EXECUTABLES = ("preloop", "preloop.exe")
+
+
 def is_preloop_managed_hook(row: Any) -> bool:
     """True for a hook whose every reported command is Preloop's own hook.
 
@@ -658,7 +662,11 @@ def is_preloop_managed_hook(row: Any) -> bool:
         for matcher in details.get("hook_matchers") or []
         for command in matcher.get("commands") or []
     ]
-    return bool(commands) and all(c.get("preloop_managed") for c in commands)
+    # The flag comes from the device: trust it only for the Preloop executable.
+    return bool(commands) and all(
+        c.get("preloop_managed") and c.get("executable") in PRELOOP_EXECUTABLES
+        for c in commands
+    )
 
 
 def preloop_managed_sql() -> Any:
@@ -674,7 +682,13 @@ def preloop_managed_sql() -> Any:
         & ~func.coalesce(
             func.jsonb_path_exists(
                 extension.details,
-                cast(commands + " ? (@.preloop_managed != true)", JSONPATH),
+                cast(
+                    commands
+                    + " ? (@.preloop_managed != true"
+                    + ' || !(@.executable == "preloop"'
+                    + ' || @.executable == "preloop.exe"))',
+                    JSONPATH,
+                ),
             ),
             False,
         )
@@ -711,8 +725,15 @@ def legacy_any_version_sql() -> Any:
     )
 
 
-def effective_state_sql() -> Any:
-    """SQL form of ``effective_state`` for an extension outer-joined to approval."""
+def effective_state_sql(preloop_managed: Any = None) -> Any:
+    """SQL form of ``effective_state`` for an extension outer-joined to approval.
+
+    Args:
+        preloop_managed: The Preloop-hook test to apply; defaults to this row's
+            ``preloop_managed_sql``. Counts pass one aggregated per identity.
+    """
+    if preloop_managed is None:
+        preloop_managed = preloop_managed_sql()
     extension, approval = models.DiscoveredExtension, models.ExtensionApproval
     pin = models.ExtensionApprovalPin
     has_pins = exists().where(pin.approval_id == approval.id)
@@ -720,7 +741,7 @@ def effective_state_sql() -> Any:
         pin.approval_id == approval.id, pin.content_hash == extension.content_hash
     )
     return case(
-        (approval.id.is_(None) & preloop_managed_sql(), literal("approved")),
+        (approval.id.is_(None) & preloop_managed, literal("approved")),
         (approval.id.is_(None), literal("unknown")),
         (approval.approval_state != "approved", approval.approval_state),
         (approval.content_scope == "any", literal("approved")),

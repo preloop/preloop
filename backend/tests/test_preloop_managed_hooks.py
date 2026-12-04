@@ -56,7 +56,7 @@ def test_is_preloop_managed_hook(
     """protects=only an all-Preloop hook is recognised; fails_when=a mixed
     hook or another kind counts as Preloop's; no_claim=ORM rows.
     """
-    commands = [{"preloop_managed": flag} for flag in managed]
+    commands = [{"executable": "preloop", "preloop_managed": flag} for flag in managed]
     row = SimpleNamespace(
         extension_kind=kind,
         content_hash=None,
@@ -109,3 +109,49 @@ def test_preloop_hooks_need_no_decision(
         ).all()
     )
     assert sql == {"hash:4b176e6bf09ebde4": "approved", "PreToolUse": "unknown"}
+
+
+def test_preloop_flag_on_another_executable_is_not_trusted() -> None:
+    """protects=the approval queue; fails_when=a device reporting
+    preloop_managed on a non-Preloop executable gets it approved by default;
+    no_claim=runtime denial, which reads explicit decisions only.
+    """
+    row = SimpleNamespace(
+        extension_kind="hook",
+        content_hash=None,
+        details={
+            "hook_matchers": [
+                {"commands": [{"executable": "curl", "preloop_managed": True}]}
+            ]
+        },
+    )
+    assert is_preloop_managed_hook(row) is False
+
+
+def test_mixed_reports_for_one_hook_event_count_once(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects=counts agree with the inventory; fails_when=one hook event
+    reported as Preloop's in one place and third-party in another counts as
+    both approved and needing a decision; no_claim=device rows, which keep
+    their own state.
+    """
+    account = test_user.account_id
+    first = report([hook("SubagentStop", True)])
+    first["evidence"]["schema_version"] = 4
+    store(db_session, account, first)
+    second = report([hook("SubagentStop", False)])
+    second["evidence"]["schema_version"] = 4
+    second["workstation_fingerprint"] = "c" * 64
+    store(db_session, account, second)
+
+    counts = crud_discovered_extension.count_by_decision(db_session, account_id=account)
+    assert (counts["approved"], counts["unknown"], counts["total"]) == (0, 1, 1)
+    assert counts["verdicts"]["needs_decision"] == 1
+    assert counts["verdicts"]["approved"] == 0
+    rows, _ = crud_discovered_extension.list_for_account(
+        db_session, account_id=account, group="extension"
+    )
+    assert [(r["preloop_managed"], r["effective_state"]) for r in rows] == [
+        (False, "unknown")
+    ]

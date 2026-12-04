@@ -31,6 +31,21 @@ from .extension_approval import (
 )
 
 CONTENT_HASH_BUCKETS = 20
+
+
+def identity_preloop_managed() -> Any:
+    """Preloop-hook test over every present row of one extension identity.
+
+    A hook's identifier is its event, so a Preloop hook and a third-party hook
+    on the same event share an identity. Like the grouped inventory, the
+    identity counts as Preloop's only when every one of its rows is.
+    """
+    model = models.DiscoveredExtension
+    return func.bool_and(preloop_managed_sql()).over(
+        partition_by=(model.agent_kind, model.extension_kind, model.extension_id)
+    )
+
+
 #: Devices and people named per extension; the rest load on demand.
 SAMPLE_LIMIT = 20
 
@@ -327,7 +342,7 @@ class CRUDDiscoveredExtension:
                 model.extension_id,
                 case(
                     (
-                        approval.approval_state.is_(None) & preloop_managed_sql(),
+                        approval.approval_state.is_(None) & identity_preloop_managed(),
                         literal("approved"),
                     ),
                     else_=func.coalesce(approval.approval_state, "unknown"),
@@ -335,9 +350,9 @@ class CRUDDiscoveredExtension:
             )
             .outerjoin(approval, approval_join())
             .where(model.account_id == account_id, model.present.is_(True))
-            .distinct()
             .subquery()
         )
+        identities = select(identities).distinct().subquery()
         counts = {"approved": 0, "unapproved": 0, "unknown": 0}
         for state, count in db.execute(
             select(identities.c.state, func.count()).group_by(identities.c.state)
@@ -373,7 +388,7 @@ class CRUDDiscoveredExtension:
         ``content_changed`` and ``content_unverified``.
         """
         model = models.DiscoveredExtension
-        state = effective_state_sql()
+        state = effective_state_sql(identity_preloop_managed())
         verdict = case(
             (state == "approved", literal("approved")),
             (state == "unapproved", literal("not_allowed")),
@@ -383,9 +398,9 @@ class CRUDDiscoveredExtension:
             select(model.agent_kind, model.extension_kind, model.extension_id, verdict)
             .outerjoin(models.ExtensionApproval, approval_join())
             .where(model.account_id == account_id, model.present.is_(True))
-            .distinct()
             .subquery()
         )
+        rows = select(rows).distinct().subquery()
         counts = {"needs_decision": 0, "not_allowed": 0, "approved": 0}
         for key, count in db.execute(
             select(rows.c.verdict, func.count()).group_by(rows.c.verdict)

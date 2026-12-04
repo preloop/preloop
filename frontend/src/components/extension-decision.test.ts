@@ -223,6 +223,19 @@ describe('extension decision context', () => {
     const legacy = { ...preloopHook, preloop_managed: undefined };
     expect(isPreloopHook(legacy)).to.equal(true);
     expect(
+      isPreloopHook({
+        ...legacy,
+        details: {
+          hook_matchers: [
+            {
+              count: 1,
+              commands: [{ executable: 'curl', preloop_managed: true }],
+            },
+          ],
+        },
+      })
+    ).to.equal(false);
+    expect(
       isPreloopHook(
         row({
           extension_kind: 'hook',
