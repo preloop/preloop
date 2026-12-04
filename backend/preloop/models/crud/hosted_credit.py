@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -808,6 +808,12 @@ def revoke_grant(
             reused key with different terms.
         HostedSpendExceededError: The lot has less free credit than ``amount``.
     """
+    try:
+        purchase_id = UUID(str(purchase_id))
+    except ValueError as exc:
+        raise HostedSpendUnavailableError(
+            "Hosted credit purchase is unavailable"
+        ) from exc
     amount = _amount(amount)
     operation_key = _operation_key(operation_key, limit=128)
     actor = _actor(actor)

@@ -170,3 +170,28 @@ def test_revoke_requires_reason_and_owner(db_session, create_account):
         credit.revoke_grant(db_session, account_id=account.id, note="", **base)
     with pytest.raises(HostedSpendUnavailableError):
         credit.revoke_grant(db_session, account_id=other.id, note="why", **base)
+
+
+def test_revoke_accepts_a_string_id_from_an_api(db_session, create_account):
+    account = create_account()
+    lot_id = _promo(db_session, account.id)
+    entry = credit.revoke_grant(
+        db_session,
+        account_id=account.id,
+        purchase_id=str(lot_id),
+        amount="1",
+        operation_key="revoke-str",
+        actor="operator:test",
+        note="api call",
+    )
+    assert entry.purchase_id == lot_id
+    with pytest.raises(HostedSpendUnavailableError):
+        credit.revoke_grant(
+            db_session,
+            account_id=account.id,
+            purchase_id="not-a-uuid",
+            amount="1",
+            operation_key="revoke-bad",
+            actor="operator:test",
+            note="api call",
+        )
