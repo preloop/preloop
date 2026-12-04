@@ -7692,6 +7692,8 @@ export interface ModelIORule {
   detectors?: ModelIODetectors | null;
   detector_timeout_ms?: number;
   on_detector_timeout?: 'allow' | 'deny';
+  /** model.request redact rules: also rewrite the request sent upstream. */
+  redact_upstream?: boolean;
   conditions: ModelIOCondition[];
 }
 

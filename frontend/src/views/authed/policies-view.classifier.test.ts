@@ -162,11 +162,43 @@ describe('PoliciesView classifier detector', () => {
     });
   });
 
-  it('keeps the classifier of an existing rule on edit', async () => {
+  it('hides the Classifier switch on model.response and clears it', async () => {
+    // protects=the 422 the server returns for a classifier off model.request;
+    // fails_when=a response rule can carry detectors.classifier or a stale
+    // classifier name survives a target change; no_claim=none.
+    const element = await mountWithDialog();
+    (element as any)._patchModelIOForm({
+      detectClassifier: true,
+      classifierName: 'program_secrets',
+      redactUpstream: true,
+    });
+    (element as any)._patchModelIOForm({ target: 'model.response' });
+    await element.updateComplete;
+    const keys = Array.from(
+      element.shadowRoot!.querySelectorAll('.detector-row sl-switch')
+    ).map((node) => node.getAttribute('data-detector'));
+    expect(keys).to.deep.equal(['pii', 'injection', 'moderation']);
+    expect(
+      element.shadowRoot!.querySelector('[data-testid="redact-upstream"]')
+    ).to.equal(null);
+    const form = (element as any)._modelIOForm;
+    expect([form.detectClassifier, form.classifierName]).to.deep.equal([
+      false,
+      '',
+    ]);
+    const rule = (element as any).buildModelIORuleFromForm();
+    expect(rule.detectors.classifier).to.be.undefined;
+    expect(rule.redact_upstream).to.equal(false);
+  });
+
+  it('keeps the classifier and redact_upstream of an existing rule on edit', async () => {
+    // protects=whole-rule PUT preserving fields; fails_when=an edit drops
+    // detectors.classifier or resets redact_upstream; no_claim=none.
     const element = await mountWithDialog();
     (element as any).openModelIODialog({
       id: 'hold-secrets',
       target: 'model.request',
+      redact_upstream: true,
       detectors: { classifier: { name: 'program_secrets' } },
       conditions: [
         {

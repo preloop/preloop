@@ -63,6 +63,7 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
@@ -309,6 +310,7 @@ export class PoliciesView extends LitElement {
     detectModeration: false,
     detectClassifier: false,
     classifierName: '',
+    redactUpstream: false,
     onDetectorTimeout: 'deny' as 'allow' | 'deny',
     conditionMode: 'preset' as 'preset' | 'custom',
     presetId: MODEL_IO_PRESETS[0].id,
@@ -1212,6 +1214,7 @@ export class PoliciesView extends LitElement {
       detectModeration: preset.detectModeration,
       detectClassifier: false,
       classifierName: '',
+      redactUpstream: false,
       onDetectorTimeout: 'deny' as 'allow' | 'deny',
       conditionMode: 'preset' as 'preset' | 'custom',
       presetId: preset.id,
@@ -1291,6 +1294,7 @@ export class PoliciesView extends LitElement {
         detectModeration: Boolean(rule.detectors?.moderation),
         detectClassifier: Boolean(rule.detectors?.classifier),
         classifierName: rule.detectors?.classifier?.name || '',
+        redactUpstream: rule.redact_upstream === true,
         onDetectorTimeout: rule.on_detector_timeout || 'deny',
         // An existing rule is shown as it is stored, not as a preset.
         conditionMode: 'custom',
@@ -1328,6 +1332,15 @@ export class PoliciesView extends LitElement {
 
   private _patchModelIOForm(patch: Partial<typeof this._modelIOForm>) {
     const next = { ...this._modelIOForm, ...patch };
+    // Classifiers and upstream rewriting exist only on model.request; the
+    // server rejects them elsewhere with a 422.
+    if (patch.target && patch.target !== this._modelIOForm.target) {
+      next.classifierName = '';
+      if (next.target !== 'model.request') {
+        next.detectClassifier = false;
+        next.redactUpstream = false;
+      }
+    }
     // Tool rules have no notify action; fall back to the dialog's default.
     if (next.ruleType === 'tool' && next.action === 'notify') {
       next.action = 'deny';
@@ -1412,12 +1425,6 @@ export class PoliciesView extends LitElement {
         );
       }
     }
-    if (form.detectClassifier && form.target !== 'model.request') {
-      warnings.push(
-        'Classifiers scan model requests; on model responses the rule ' +
-          'treats the classifier as unavailable and fails closed.'
-      );
-    }
     if (!form.expression.trim() && form.action !== 'allow') {
       warnings.push(
         'Add a condition. An empty condition matches every scanned request.'
@@ -1445,7 +1452,11 @@ export class PoliciesView extends LitElement {
         ? { backend: form.moderationBackend }
         : true;
     }
-    if (form.detectClassifier && form.classifierName) {
+    if (
+      form.target === 'model.request' &&
+      form.detectClassifier &&
+      form.classifierName
+    ) {
       detectors.classifier = { name: form.classifierName };
     }
     // The backend defaults a condition to `simple`, so a CEL expression saved
@@ -1488,6 +1499,7 @@ export class PoliciesView extends LitElement {
       detectors,
       detector_timeout_ms: form.detectorTimeoutMs,
       on_detector_timeout: form.onDetectorTimeout,
+      redact_upstream: form.target === 'model.request' && form.redactUpstream,
       conditions: [primaryCondition, ...extraConditions],
     };
   }
@@ -2892,6 +2904,23 @@ export class PoliciesView extends LitElement {
                       Response: the completion, after the provider replies
                     </sl-radio>
                   </sl-radio-group>
+                  ${
+                    form.target === 'model.request'
+                      ? html`<sl-checkbox
+                            data-testid="redact-upstream"
+                            ?checked=${form.redactUpstream}
+                            @sl-change=${(e: any) =>
+                              this._patchModelIOForm({
+                                redactUpstream: e.target.checked,
+                              })}
+                            >Also rewrite the request sent upstream</sl-checkbox
+                          >
+                          <p class="model-io-hint">
+                            Applies to redact conditions. Off keeps the original
+                            request upstream and redacts only what is stored.
+                          </p>`
+                      : nothing
+                  }
                 </div>
 
                 <div class="form-group">
@@ -3192,7 +3221,10 @@ export class PoliciesView extends LitElement {
           scan.
         </p>
         <div class="detector-row">
-          ${DETECTOR_FACTS.map(
+          ${DETECTOR_FACTS.filter(
+            (detector) =>
+              detector.key !== 'classifier' || form.target === 'model.request'
+          ).map(
             (detector) => html`
               <sl-switch
                 data-detector=${detector.key}
@@ -3206,7 +3238,11 @@ export class PoliciesView extends LitElement {
             `
           )}
         </div>
-        ${form.detectClassifier ? this._renderClassifierPicker() : nothing}
+        ${
+          form.detectClassifier && form.target === 'model.request'
+            ? this._renderClassifierPicker()
+            : nothing
+        }
         <ul class="detector-facts">
           ${DETECTOR_FACTS.map(
             (detector) => html`

@@ -31,7 +31,16 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+)
 from uuid import UUID, uuid4
 
 from anyio import from_thread
@@ -78,6 +87,7 @@ from preloop.services.sensitive_data.policy_store import (
     detector_config_from,
     parse_sensitive_data_config,
 )
+from preloop.services.classifier_detector.segments import normalize_text
 from preloop.services.sensitive_data.redact import redact_structure, redact_text
 from preloop.services.sensitive_data.tool_policy import (
     compile_model_io_rules,
@@ -1141,17 +1151,31 @@ def evaluate_model_io(
                 if outcome is None:
                     # Unavailable: decided after the loop, never as clean.
                     break
-                hit = RedactionHit(
-                    rule_id=rule.id,
-                    types=[],
-                    counts={},
-                    redact_upstream=bool(getattr(rule, "redact_upstream", False)),
-                    segments=list(outcome.positions),
-                    classifier_summary=outcome.summary(),
-                )
-                redactions.append(hit)
-                if record:
-                    _audit_redaction(account_id, user_id, target, digest, hit, rule)
+                hits: List[RedactionHit] = []
+                if outcome.flagged:
+                    # Whole flagged segments (#2760 section 8).
+                    hits.append(
+                        RedactionHit(
+                            rule_id=rule.id,
+                            types=[],
+                            counts={},
+                            redact_upstream=bool(
+                                getattr(rule, "redact_upstream", False)
+                            ),
+                            segments=list(outcome.positions),
+                            classifier_summary=outcome.summary(),
+                        )
+                    )
+                if summary.pii_found or not outcome.flagged:
+                    # The condition also (or only) matched on deterministic
+                    # facts, e.g. ``pii.found || classifier.flagged`` with a
+                    # clean or skipped classifier: those types are redacted
+                    # as on any redact rule.
+                    hits.append(_redaction_hit(rule, text, detector_config))
+                for hit in hits:
+                    redactions.append(hit)
+                    if record:
+                        _audit_redaction(account_id, user_id, target, digest, hit, rule)
                 rule_matched = True
                 break
             if action == REDACT_ACTION:
@@ -1486,6 +1510,154 @@ def redact_request_segments(
     if replaced:
         logger.info("Classifier segment redaction replaced=%s", replaced)
     return replaced
+
+
+def _flagged_texts(
+    gateway: Any,
+    messages: Optional[Sequence[Any]],
+    payload: Optional[Dict[str, Any]],
+    segments: Sequence[tuple[int, Optional[str]]],
+) -> Dict[str, Optional[str]]:
+    """Normalized text of each flagged segment, mapped to its category."""
+    runtime = getattr(gateway, "_classifier_runtime", None)
+    request_segments = getattr(runtime, "segments", None)
+    if not request_segments:
+        from preloop.services.classifier_detector.segments import (
+            extract_request_segments,
+        )
+
+        request_segments = extract_request_segments(messages, payload)
+    wanted = dict(segments)
+    return {
+        segment.text: wanted[segment.index]
+        for segment in request_segments
+        if segment.index in wanted
+    }
+
+
+def _node_text(node: Any) -> str:
+    from preloop.services.classifier_detector.segments import (
+        content_text,
+        normalize_text,
+    )
+
+    return normalize_text(content_text(node) if not isinstance(node, str) else node)
+
+
+def redact_payload_segments(payload: Any, texts: Dict[str, Optional[str]]) -> int:
+    """Replace flagged segment text wherever it sits in a provider payload.
+
+    The gateway forwards some ingress shapes as they arrived (Responses
+    ``input`` items, Anthropic ``system`` and ``messages`` with
+    ``tool_result`` blocks), not the normalized chat messages. This walks
+    the payload and rewrites every ``content``, ``output``, ``text`` or
+    bare string whose normalized text is a flagged segment, keeping every
+    other key (ids, roles, types) as it is.
+
+    Args:
+        payload: The provider-facing payload, rewritten in place.
+        texts: Flagged normalized texts mapped to their categories.
+
+    Returns:
+        How many places were rewritten.
+    """
+    if not texts:
+        return 0
+    replaced = 0
+
+    def visit(node: Any) -> Any:
+        nonlocal replaced
+        if isinstance(node, str):
+            text = normalize_text(node)
+            if text in texts:
+                replaced += 1
+                return _segment_marker(texts[text])
+            return node
+        if isinstance(node, list):
+            for index, item in enumerate(node):
+                node[index] = visit(item)
+            return node
+        if isinstance(node, dict):
+            for key in ("content", "output", "text", "system", "input"):
+                if key not in node or isinstance(node[key], (int, float, bool)):
+                    continue
+                value = node[key]
+                text = _node_text(value) if value is not None else ""
+                if text and text in texts:
+                    node[key] = _replace_content_text(
+                        value, _segment_marker(texts[text])
+                    )
+                    replaced += 1
+                else:
+                    node[key] = visit(value)
+            for key, value in node.items():
+                if key not in ("content", "output", "text", "system", "input"):
+                    if isinstance(value, (list, dict)):
+                        visit(value)
+            return node
+        return node
+
+    visit(payload)
+    return replaced
+
+
+def _leaves(node: Any) -> Iterable[str]:
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, list):
+        for item in node:
+            yield from _leaves(item)
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _leaves(value)
+
+
+def _redact_segments_everywhere(
+    gateway: Any,
+    decision: ModelIODecision,
+    messages: Optional[List[Any]],
+    payload: Optional[Dict[str, Any]],
+    segments: Sequence[tuple[int, Optional[str]]],
+    provider: str,
+) -> None:
+    """Segment redaction on the normalized messages and the provider payload.
+
+    Fails closed: if flagged text is still present in either afterwards
+    (an ingress shape this cannot rewrite), the request is denied.
+    """
+    texts = _flagged_texts(gateway, messages, payload, segments)
+    redact_request_segments(messages, payload, segments)
+    redact_payload_segments(payload, texts)
+    redact_payload_segments(messages, texts)
+    leftover = [
+        text
+        for text in texts
+        for leaf in [*_leaves(payload), *_leaves(messages)]
+        if text and text in normalize_text(leaf)
+    ]
+    if not leftover:
+        return
+    rule_id = next((hit.rule_id for hit in decision.redactions if hit.segments), None)
+    logger.warning(
+        "Classifier segment redaction left flagged text rule_id=%s count=%s",
+        rule_id,
+        len(leftover),
+    )
+    _apply_decision(
+        gateway=gateway,
+        decision=ModelIODecision(
+            action="deny",
+            rule_id=rule_id,
+            rule_description=(
+                f"Segment redaction could not rewrite the request (rule {rule_id})"
+            ),
+            detector_summary={"classifier.redaction_incomplete": True},
+            text_sha256=decision.text_sha256,
+        ),
+        target="model.request",
+        provider=provider,
+        before_provider=True,
+    )
 
 
 def _record_blocking_hit(
@@ -2022,7 +2194,9 @@ def enforce_request_policy(
     # Segments first: their positions refer to the request as it arrived.
     upstream_segments = decision.upstream_redaction_segments()
     if upstream_segments:
-        redact_request_segments(messages, payload, upstream_segments)
+        _redact_segments_everywhere(
+            gateway, decision, messages, payload, upstream_segments, provider
+        )
     upstream_types = decision.upstream_redaction_types()
     if upstream_types:
         redact_request_upstream(

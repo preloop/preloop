@@ -84,6 +84,9 @@ class ScanSummary:
     classifier: Optional[Any] = None
     #: Reason code when the classifier could not decide.
     classifier_unavailable: Optional[str] = None
+    #: Name of the rule's classifier, kept when it could not decide so the
+    #: audit row (and the Attention count) can attribute the failure.
+    classifier_name: Optional[str] = None
 
     def bindings(self) -> Dict[str, Any]:
         """``pii.*`` attributes for rule conditions."""
@@ -112,6 +115,8 @@ class ScanSummary:
             )
 
             payload[CLASSIFIER_UNAVAILABLE_KEY] = self.classifier_unavailable
+            if self.classifier_name:
+                payload.setdefault("classifier.name", self.classifier_name)
         return payload
 
     def redaction_category(self) -> Optional[str]:
@@ -653,8 +658,8 @@ def _classify(
     from preloop.services.classifier_detector.runtime import tool_target_segment
     from preloop.services.model_content_policy import default_unavailable_reason
 
-    result = ScanSummary(text_sha256=view.text_sha256)
     name = rule.classifiers[0] if rule.classifiers else None
+    result = ScanSummary(text_sha256=view.text_sha256, classifier_name=name)
     if runtime is None:
         result.classifier_unavailable = default_unavailable_reason()
         return result

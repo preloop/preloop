@@ -591,3 +591,148 @@ def test_canary_never_reaches_usage_or_otel(action: str) -> None:
         assert CANARY not in repr(seen["provider"])
     else:
         assert seen["provider"] == []
+
+
+# --- review follow-ups --------------------------------------------------------
+
+
+def test_clean_classifier_does_not_suppress_type_redaction(
+    pool: ClassifierPool,
+) -> None:
+    """protects=deterministic redaction on a rule with types and classifiers
+    (``pii.found || classifier.flagged``): an email found by the type scan is
+    redacted when the classifier is clean; fails_when=the hit carries no
+    types and the email reaches upstream; no_claim=none."""
+    from preloop.services.sensitive_data.tool_policy import compile_model_io_rules
+
+    config = SensitiveDataConfig.model_validate(
+        {
+            "detectors": {"classifiers": [CLASSIFIER]},
+            "rules": [
+                {
+                    "id": "mixed",
+                    "on": ["model.request"],
+                    "types": ["email"],
+                    "classifiers": ["program_secrets"],
+                    "action": "redact",
+                    "redact_upstream": True,
+                }
+            ],
+        }
+    )
+    messages = [{"role": "user", "content": "write to jane.doe@example.com"}]
+    rt = runtime(messages, binding(ScriptedFake(judge_secret)), pool=pool)
+    decision = evaluate_model_io(
+        rules=compile_model_io_rules(config),
+        target="model.request",
+        text=messages[0]["content"],
+        classifier_runtime=rt,
+        record=False,
+    )
+    assert decision.action == "redact"
+    assert decision.upstream_redaction_types() == ["email"]
+    assert decision.upstream_redaction_segments() == []
+
+
+def test_responses_and_anthropic_payloads_are_rewritten() -> None:
+    """protects=segment redaction on ingress shapes the gateway forwards as
+    they arrived (Responses ``input`` items with function_call_output,
+    Anthropic ``system`` and ``tool_result`` blocks); fails_when=the canary
+    stays in the provider payload or an id/role/type key changes;
+    no_claim=end-to-end ingress handlers (the walk is shape-agnostic)."""
+    from preloop.services.model_content_policy import redact_payload_segments
+
+    texts = {f"notes: {CANARY}": "program_name"}
+    responses = {
+        "input": [
+            {"role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+            {
+                "type": "function_call",
+                "call_id": "c1",
+                "name": "read",
+                "arguments": "{}",
+            },
+            {
+                "type": "function_call_output",
+                "call_id": "c1",
+                "output": f"notes: {CANARY}",
+            },
+        ]
+    }
+    assert redact_payload_segments(responses, texts) == 1
+    assert responses["input"][2] == {
+        "type": "function_call_output",
+        "call_id": "c1",
+        "output": "[REDACTED:program_name]",
+    }
+    anthropic = {
+        "system": f"notes: {CANARY}",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tu_1",
+                        "content": [{"type": "text", "text": f"notes: {CANARY}"}],
+                    }
+                ],
+            }
+        ],
+    }
+    assert redact_payload_segments(anthropic, texts) == 2
+    assert CANARY not in repr(anthropic) and CANARY not in repr(responses)
+    block = anthropic["messages"][0]["content"][0]
+    assert block["tool_use_id"] == "tu_1" and block["type"] == "tool_result"
+
+
+def test_redaction_that_cannot_reach_the_payload_denies() -> None:
+    """protects=fail closed when segment redaction cannot rewrite the
+    provider payload; fails_when=the request proceeds with flagged text;
+    no_claim=none."""
+    from preloop.services.model_content_policy import (
+        ModelIODecision,
+        RedactionHit,
+        _redact_segments_everywhere,
+    )
+    from preloop.services.model_gateway_errors import ModelGatewayAPIError
+
+    gateway = SimpleNamespace(
+        _classifier_runtime=None,
+        auth_context=SimpleNamespace(account_id=ACCOUNT_ID),
+    )
+    decision = ModelIODecision(
+        action="redact",
+        redactions=[
+            RedactionHit(
+                rule_id="r",
+                types=[],
+                counts={},
+                redact_upstream=True,
+                segments=[(1, "program_name")],
+            )
+        ],
+    )
+    # The flagged text is embedded inside a larger string the walk does not
+    # own (it never matches a whole node), so it survives the rewrite.
+    messages: List[Any] = [{"role": "user", "content": f"notes: {CANARY}"}]
+    payload = {"prompt_cache": {"note": f"prefix notes: {CANARY} suffix"}}
+    with pytest.raises(ModelGatewayAPIError):
+        _redact_segments_everywhere(
+            gateway, decision, messages, payload, [(1, "program_name")], "openai"
+        )
+
+
+def test_unavailable_tool_classifier_is_attributed_by_name() -> None:
+    """protects=the Attention count for tool-only classifiers (the audit
+    summary of an unavailable tool decision names the classifier);
+    fails_when=classifier.name is missing; no_claim=the endpoint query."""
+    outcome = _evaluate_tool(
+        _sensitive(_tool_rule()),
+        "tool.result",
+        CANARY,
+        _tool_runtime(unavailable="model_not_local"),
+    )
+    summary = outcome.detector_summary()
+    assert summary["classifier.unavailable"] == "model_not_local"
+    assert summary["classifier.name"] == "program_secrets"
