@@ -329,8 +329,9 @@ func init() {
 // unscannedProjectRoots lists project roots whose project-scope extensions
 // no report from here would scan: the current directory when it holds agent
 // configuration (.claude, .mcp.json), and project roots an installed plugin
-// names. Roots in projects are scanned already and are not listed. It reads
-// no extension content; a test replaces it.
+// names. Roots in projects are scanned already and are not listed. The scan
+// is a probe: it lists directories and reads agent configuration, but hashes
+// and captures no extension content. A test replaces it.
 var unscannedProjectRoots = func(projects []string) []string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -339,6 +340,8 @@ var unscannedProjectRoots = func(projects []string) []string {
 	found := map[string]bool{}
 	for _, app := range defaultExtensionApps() {
 		scan := newExtensionScan(home, app.id, "", true)
+		// No definition is named "/": nothing is hashed or captured.
+		scan.want = probeOnlyDefinition
 		_, _ = scan.collect(false, projects...)
 		for path, reason := range scan.unscanned {
 			if reason != "extension_project_unscanned" || !filepath.IsAbs(path) {
@@ -356,6 +359,10 @@ var unscannedProjectRoots = func(projects []string) []string {
 	sort.Strings(out)
 	return out
 }
+
+// probeOnlyDefinition is a definition name no extension can have (names
+// never contain a slash), so a scan wanting it hashes nothing.
+const probeOnlyDefinition = "/"
 
 // addProjectsCommand is the command that includes roots in every report.
 func addProjectsCommand(paths []string) string {

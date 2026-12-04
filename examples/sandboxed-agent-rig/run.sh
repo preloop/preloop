@@ -1212,7 +1212,7 @@ JSON
   note "Onboarding from inside the project offers it as a row, on by default."
   run "$svc" "cd ~/proj && PRELOOP_CONFIRM=1 preloop agents onboard --agents claude-code --level native --no-runner 2>&1"
   expect_status 0
-  expect_here "[x] Project /home/agent/proj: report its skills, commands and hooks"
+  expect_here "[x] Project /home/agent/proj: report its skills, commands, hooks, subagents and MCP servers"
   api GET /agents/extension-approvals/claude_code/skill/review-check/current-hashes | tee -a "$TRANSCRIPT"
   expect_here '"content_hashes": ["sha256:'
   run "$svc" "preloop agents discover projects list"
@@ -1223,7 +1223,7 @@ JSON
 
   note "A report run from inside another project scans that project too."
   run "$svc" "cd ~/proj2 && preloop agents discover --report --device-ref rig-project-scope --no-onboard-prompt 2>&1 | grep -E 'Also scanned|Keep in every|Reported'"
-  expect_here "Also scanned for project skills, commands and hooks: /home/agent/proj2"
+  expect_here "Also scanned for project skills, commands, hooks, subagents and MCP servers: /home/agent/proj2"
   expect_here "preloop agents discover projects add /home/agent/proj2"
   api GET /agents/extension-approvals/claude_code/skill/lint-notes/current-hashes | tee -a "$TRANSCRIPT"
   expect_here '"content_hashes": ["sha256:'

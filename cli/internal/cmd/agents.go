@@ -1152,7 +1152,7 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		// every report from this device.
 		if extra := unscannedProjectRoots(projects); len(extra) > 0 {
 			projects = normalizeDiscoveryProjects(append(projects, extra...))
-			fmt.Fprintf(reportOut, "Also scanned for project skills, commands and hooks: %s\n", displayPaths(extra))
+			fmt.Fprintf(reportOut, "Also scanned for project skills, commands, hooks, subagents and MCP servers: %s\n", displayPaths(extra))
 			fmt.Fprintf(reportOut, "Keep in every report from this device: %s\n", addProjectsCommand(extra))
 		}
 		if err := sendDiscoveryReport(client, reportOut, deviceRef, projects...); err != nil {

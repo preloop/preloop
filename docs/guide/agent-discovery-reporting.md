@@ -144,8 +144,9 @@ profiles keeps each profile's own project registry and ignores these roots.
 
 You rarely need to add the root by hand. When `preloop agents onboard` sends the
 extension report, its review lists the current project (and any project root an
-installed plugin names) as a row, on by default; the roots you keep are scanned
-by that report and saved here for every later one. Leave them out with
+installed plugin names) as a row, on by default. A kept root's skills, commands,
+hooks, subagents, MCP servers (`.mcp.json`) and project-scope plugins are scanned
+by that report, and the root is saved here for every later one. Leave them out with
 `--include-projects=false`, or answer no for a row after `e` in the review.
 `preloop agents discover --report` run from inside a project scans that project
 too and prints the `projects add` command that keeps it in later reports.

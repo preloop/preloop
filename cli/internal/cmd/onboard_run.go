@@ -551,7 +551,7 @@ func (r *onboardRun) plan() onboardPlan {
 			plan.Disclosures = append(plan.Disclosures, r.inventory.disclosure())
 			if r.sel.Explain {
 				for _, path := range r.includedProjects() {
-					plan.OptionNotes = append(plan.OptionNotes, "Project "+extensionDisplayText(path)+": its skills, commands and hooks are reported now and in later reports (--include-projects=false leaves it out).")
+					plan.OptionNotes = append(plan.OptionNotes, "Project "+extensionDisplayText(path)+": its skills, commands, hooks, subagents and MCP servers are reported now and in later reports (--include-projects=false leaves it out).")
 				}
 			}
 		}
@@ -676,7 +676,9 @@ func (r *onboardRun) repeatCommand(plan onboardPlan) (commands []string, asksOnc
 		options = append(options, "--no-report-extensions")
 	} else {
 		options = append(options, "--report-extensions")
-		if !r.sel.IncludeProjects {
+		// Kept roots are saved and ride later reports anyway; a declined
+		// one would be offered, and with --yes included, again.
+		if !r.sel.IncludeProjects || r.declinedProjects() {
 			options = append(options, "--include-projects=false")
 		}
 	}

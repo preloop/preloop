@@ -68,7 +68,7 @@ func TestDiscoverReportFromAProjectIncludesIt(t *testing.T) {
 	if !rec.seen(discoveryReportPath) {
 		t.Fatalf("expected a report; calls=%v", rec.paths)
 	}
-	if !strings.Contains(out, "Also scanned for project skills, commands and hooks: "+project) {
+	if !strings.Contains(out, "Also scanned for project skills, commands, hooks, subagents and MCP servers: "+project) {
 		t.Fatalf("output = %q", out)
 	}
 	if !strings.Contains(out, addProjectsCommand([]string{project})) {

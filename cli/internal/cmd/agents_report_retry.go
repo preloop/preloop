@@ -54,7 +54,12 @@ func transientReportError(err error) bool {
 	if reportErrorIsTimeout(err) {
 		return true
 	}
-	// A refused or reset connection; TLS and URL errors are not retried.
+	// A refused or reset connection. A name that does not resolve, and TLS
+	// and URL errors, fail the same way again and are not retried.
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return false
+	}
 	var opErr *net.OpError
 	return errors.As(err, &opErr)
 }

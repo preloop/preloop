@@ -28,7 +28,7 @@ func TestOnboardingOffersTheCurrentProjectOnByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := fake.out.String()
-	if !strings.Contains(out, "[x] Project "+root+": report its skills, commands and hooks") {
+	if !strings.Contains(out, "[x] Project "+root+": report its skills, commands, hooks, subagents and MCP servers") {
 		t.Fatalf("project row missing:\n%s", out)
 	}
 	if !slices.Contains(fake.run.reportProjects(), root) {
@@ -48,8 +48,8 @@ func TestOnboardingProjectsOffLeavesThemOut(t *testing.T) {
 	if err := fake.run.execute(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(fake.out.String(), "[ ] Project "+root+" — Left out of the extension report") {
-		t.Fatalf("output:\n%s", fake.out.String())
+	if strings.Contains(fake.out.String(), root) {
+		t.Fatalf("--include-projects=false still offers the root:\n%s", fake.out.String())
 	}
 	if len(*saved) != 0 || slices.Contains(fake.run.reportProjects(), root) {
 		t.Fatalf("left-out project used: saved=%v", *saved)
@@ -68,6 +68,21 @@ func TestOnboardingNoReportOffersNoProjects(t *testing.T) {
 	}
 	if strings.Contains(fake.out.String(), root) || len(*saved) != 0 {
 		t.Fatalf("project offered without a report:\n%s", fake.out.String())
+	}
+}
+
+// protects=a root declined in the edit step stays declined in the repeat
+// command; fails_when=the Again command would include and report it.
+func TestOnboardingRepeatCommandKeepsADeclinedProject(t *testing.T) {
+	fake := newFakeOnboardRun(t, threeAgents()[:1], reportSelection(), "", true)
+	kept, declined := t.TempDir(), t.TempDir()
+	withProjectRoots(fake, []string{kept, declined})
+	fake.run.sel.projectsExcluded = map[string]bool{declined: true}
+	if got := fake.run.includedProjects(); len(got) != 1 || got[0] != kept {
+		t.Fatalf("included = %v", got)
+	}
+	if command, _ := fake.run.againCommand(fake.run.plan()); !strings.Contains(command, "--include-projects=false") {
+		t.Fatalf("again command would report the declined root: %s", command)
 	}
 }
 

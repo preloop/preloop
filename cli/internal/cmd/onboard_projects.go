@@ -16,7 +16,7 @@ import (
 // projectCandidates are the project roots the review offers. They are
 // looked up once per run, and only when the run sends a report.
 func (r *onboardRun) projectCandidates() []string {
-	if !r.sel.ReportExtensions || r.base.DryRun {
+	if !r.sel.ReportExtensions || !r.sel.IncludeProjects || r.base.DryRun {
 		return nil
 	}
 	if !r.projectRootsReady {
@@ -27,6 +27,16 @@ func (r *onboardRun) projectCandidates() []string {
 		}
 	}
 	return r.projectRoots
+}
+
+// declinedProjects reports whether the person left out an offered root.
+func (r *onboardRun) declinedProjects() bool {
+	for _, path := range r.projectCandidates() {
+		if r.sel.projectsExcluded[path] {
+			return true
+		}
+	}
+	return false
 }
 
 // includedProjects are the offered roots the person kept.
@@ -55,7 +65,7 @@ func (r *onboardRun) showProjectRows() {
 	for _, path := range r.projectCandidates() {
 		label := "Project " + extensionDisplayText(path)
 		if r.sel.IncludeProjects && !r.sel.projectsExcluded[path] {
-			fmt.Fprintf(r.output, "  [x] %s: report its skills, commands and hooks, now and in later reports\n", label) //nolint:errcheck
+			fmt.Fprintf(r.output, "  [x] %s: report its skills, commands, hooks, subagents and MCP servers, now and in later reports\n", label) //nolint:errcheck
 			continue
 		}
 		r.skippedLine(label, "Left out of the extension report")
@@ -70,7 +80,7 @@ func (p *plainReviewer) chooseProjects() error {
 	}
 	for _, path := range r.projectCandidates() {
 		current := r.sel.IncludeProjects && !r.sel.projectsExcluded[path]
-		keep, err := p.askYesNo("Report skills, commands and hooks of project "+extensionDisplayText(path)+"?", current)
+		keep, err := p.askYesNo("Report the skills, commands, hooks, subagents and MCP servers of project "+extensionDisplayText(path)+"?", current)
 		if err != nil {
 			return err
 		}

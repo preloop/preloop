@@ -97,6 +97,19 @@ func TestReportUploadDoesNotRetryAClientError(t *testing.T) {
 	}
 }
 
+// A name that does not resolve fails the same way again: no retry.
+func TestReportUploadDoesNotRetryAnUnresolvableHost(t *testing.T) {
+	waits := stubReportBackoff(t)
+	client := api.NewClientWithToken("http://preloop-rig-host.invalid", "token")
+	var response discoveryReportResponse
+	if err := postInventoryReport(client, discoveryReportRequest{}, &response); err == nil {
+		t.Fatal("expected an error")
+	}
+	if len(*waits) != 0 {
+		t.Fatalf("retried a DNS failure: waits=%v", *waits)
+	}
+}
+
 func TestReportUploadRetriesAGatewayTimeout(t *testing.T) {
 	stubReportBackoff(t)
 	var calls atomic.Int32
