@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -53,8 +54,8 @@ func TestCurrentUserReportCreatesWorkstationIdentityWhenWritable(t *testing.T) {
 // When the config dir cannot be written, the report still asks for
 // --device-ref rather than failing silently.
 func TestCurrentUserReportAsksForDeviceRefWhenStateIsReadOnly(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permission bits do not make the directory read-only here")
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
