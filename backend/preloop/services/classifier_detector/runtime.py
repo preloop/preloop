@@ -450,7 +450,9 @@ def resolve_binding(
         try:
             from preloop.services.sensitive_data.reference import newest_salt_secret
 
-            account_key = derive_account_key(newest_salt_secret(account_id, db))
+            # Its own short session: creating the first salt commits, and the
+            # gateway's request session must not be committed mid-request.
+            account_key = derive_account_key(newest_salt_secret(account_id))
         except Exception as exc:  # noqa: BLE001 - fail closed below
             logger.warning("Classifier key unavailable: %s", type(exc).__name__)
             return ClassifierBinding(

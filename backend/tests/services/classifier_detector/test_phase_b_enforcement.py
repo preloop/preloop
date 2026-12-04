@@ -519,3 +519,30 @@ def test_runtime_reports_not_configured_for_unknown_classifier(
     with pytest.raises(ClassifierUnavailableError) as info:
         rt.evaluate("r", "other_classifier")
     assert info.value.reason == "not_configured"
+
+
+def test_resolving_a_binding_never_commits_the_request_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """protects=the gateway's request session (the account salt is read in a
+    session of its own, which may create and commit the first salt);
+    fails_when=resolve_binding hands the request session to the salt loader
+    or commits it; no_claim=locality (Phase A tests)."""
+    from preloop.services.classifier_detector import runtime as runtime_module
+    from tests.services.classifier_detector.fakes import classifier_definition
+
+    seen: List[Any] = []
+
+    def fake_secret(account_id: Any, db: Any = None) -> bytes:
+        seen.append(db)
+        return b"s" * 32
+
+    monkeypatch.setattr(
+        "preloop.services.sensitive_data.reference.newest_salt_secret", fake_secret
+    )
+    monkeypatch.setenv("PRELOOP_CLASSIFIER_DETECTOR", "")
+    db = MagicMock()
+    bound = runtime_module.resolve_binding(db, ACCOUNT_ID, classifier_definition())
+    assert seen == [None]
+    assert bound.unavailable == "disabled"
+    db.commit.assert_not_called()
