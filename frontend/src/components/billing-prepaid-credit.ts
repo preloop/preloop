@@ -52,6 +52,15 @@ export const CREDIT_POLL_LIMIT_MS = 60000;
 
 const CREDITS_URL = `${REST_API_PREFIX}/billing/credits`;
 
+/** Session key holding when the reader left for checkout, in ms. */
+export const CHECKOUT_STARTED_KEY = 'preloop:credit-checkout-started';
+/** A checkout session stays open about this long. */
+const CHECKOUT_LIFETIME_MS = 35 * 60 * 1000;
+const CHECKOUT_FAILED = 'Could not open checkout. Try again in a minute.';
+
+type FetchResult =
+  { kind: 'ok'; state: CreditState } | { kind: 'absent' } | { kind: 'error' };
+
 function signedUsd(value: string): string {
   const amount = Number(value);
   const sign = amount > 0 ? '+' : amount < 0 ? '−' : '';
@@ -90,17 +99,33 @@ export class BillingPrepaidCredit extends LitElement {
   @state() private _cursor: string | null = null;
   @state() private _buying = '';
   @state() private _error = '';
+  /** The first read failed for a reason other than "not offered here". */
+  @state() private _loadFailed = false;
+  @state() private _loadingOlder = false;
   @state() private _arrived = false;
+  @state() private _pollExpired = false;
 
   private _pollTimer: ReturnType<typeof setTimeout> | null = null;
   private _pollStarted = 0;
+  /** Purchases recorded at or after this instant belong to this checkout. */
+  private _checkoutStartedAt = 0;
 
   connectedCallback(): void {
     super.connectedCallback();
+    if (this.checkoutStatus === 'processing') {
+      this._checkoutStartedAt = this._takeCheckoutStart();
+    }
     void this._load().then(() => {
-      if (this.checkoutStatus === 'processing' && this._state?.enabled) {
+      if (this.checkoutStatus !== 'processing') return;
+      if (this._purchaseArrived()) {
+        this._arrived = true;
+        return;
+      }
+      // Poll even when the first read failed: a blip right after paying
+      // must not leave the reader without their balance.
+      if (this._state?.enabled || this._loadFailed) {
         this._pollStarted = Date.now();
-        this._schedulePoll(this._state.balance_usd);
+        this._schedulePoll();
       }
     });
   }
@@ -111,48 +136,98 @@ export class BillingPrepaidCredit extends LitElement {
     this._pollTimer = null;
   }
 
-  private async _fetchState(cursor?: string): Promise<CreditState | null> {
+  /**
+   * When the checkout this return belongs to was opened.
+   *
+   * Stored just before leaving for checkout. Without it (another tab, or a
+   * bookmarked return link) any purchase from the last checkout lifetime
+   * counts, which is how long a checkout session stays open.
+   */
+  private _takeCheckoutStart(): number {
+    const fallback = Date.now() - CHECKOUT_LIFETIME_MS;
+    try {
+      const stored = Number(sessionStorage.getItem(CHECKOUT_STARTED_KEY));
+      sessionStorage.removeItem(CHECKOUT_STARTED_KEY);
+      return Number.isFinite(stored) && stored > 0 ? stored : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  /** A server-recorded purchase newer than this checkout, not a balance delta. */
+  private _purchaseArrived(): boolean {
+    return (this._state?.history ?? []).some(
+      (entry) =>
+        entry.type === 'purchase' &&
+        parseUTCDate(entry.created_at).getTime() >= this._checkoutStartedAt
+    );
+  }
+
+  private async _fetchState(cursor?: string): Promise<FetchResult> {
     const url = cursor
       ? `${CREDITS_URL}?cursor=${encodeURIComponent(cursor)}`
       : CREDITS_URL;
     try {
       const response = await fetchWithAuth(url);
-      if (!response.ok) return null;
-      return (await response.json()) as CreditState;
+      // 404: this installation does not offer prepaid credit at all.
+      if (response.status === 404) return { kind: 'absent' };
+      if (!response.ok) return { kind: 'error' };
+      return { kind: 'ok', state: (await response.json()) as CreditState };
     } catch {
-      return null;
+      return { kind: 'error' };
     }
   }
 
+  /**
+   * Read the newest page. A failure keeps the last known state, and a
+   * refresh keeps older pages the reader already opened.
+   */
   private async _load(): Promise<void> {
-    const next = await this._fetchState();
-    this._state = next;
-    this._older = [];
-    this._cursor = next?.next_cursor ?? null;
+    const result = await this._fetchState();
+    if (result.kind === 'error') {
+      if (!this._state) this._loadFailed = true;
+      return;
+    }
+    this._loadFailed = false;
+    const first = this._state === null;
+    this._state = result.kind === 'ok' ? result.state : null;
+    if (first) this._cursor = this._state?.next_cursor ?? null;
   }
 
-  private _schedulePoll(startingBalance: string): void {
-    if (Date.now() - this._pollStarted >= CREDIT_POLL_LIMIT_MS) return;
+  private _schedulePoll(): void {
+    if (Date.now() - this._pollStarted >= CREDIT_POLL_LIMIT_MS) {
+      this._pollExpired = true;
+      return;
+    }
     this._pollTimer = setTimeout(async () => {
       this._pollTimer = null;
       await this._load();
-      if (this._state && this._state.balance_usd !== startingBalance) {
+      if (this._purchaseArrived()) {
         this._arrived = true;
         return;
       }
-      if (this.isConnected) this._schedulePoll(startingBalance);
+      if (this.isConnected) this._schedulePoll();
     }, CREDIT_POLL_INTERVAL_MS);
   }
 
   private async _showOlder(): Promise<void> {
-    if (!this._cursor) return;
-    const page = await this._fetchState(this._cursor);
-    if (!page) {
-      this._error = 'Could not load older credit history.';
-      return;
+    if (!this._cursor || this._loadingOlder) return;
+    this._loadingOlder = true;
+    try {
+      const page = await this._fetchState(this._cursor);
+      if (page.kind !== 'ok') {
+        this._error = 'Could not load older credit history.';
+        return;
+      }
+      this._older = [...this._older, ...page.state.history];
+      this._cursor = page.state.next_cursor;
+    } finally {
+      this._loadingOlder = false;
     }
-    this._older = [...this._older, ...page.history];
-    this._cursor = page.next_cursor;
+  }
+
+  private async _retry(): Promise<void> {
+    await this._load();
   }
 
   private async _buy(pack: CreditPack): Promise<void> {
@@ -166,22 +241,28 @@ export class BillingPrepaidCredit extends LitElement {
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
+        const detail = body?.detail;
         this._error =
-          typeof body?.detail === 'string'
-            ? body.detail
-            : 'Could not open checkout. Try again in a minute.';
+          typeof detail === 'string'
+            ? detail
+            : typeof detail?.message === 'string'
+              ? detail.message
+              : CHECKOUT_FAILED;
         return;
       }
       if (body?.action === 'redirect' && typeof body.url === 'string') {
+        try {
+          sessionStorage.setItem(CHECKOUT_STARTED_KEY, String(Date.now()));
+        } catch {
+          // Without storage the return page falls back to a time window.
+        }
         this.navigate(body.url);
         return;
       }
       this._error =
-        typeof body?.message === 'string'
-          ? body.message
-          : 'Could not open checkout. Try again in a minute.';
+        typeof body?.message === 'string' ? body.message : CHECKOUT_FAILED;
     } catch {
-      this._error = 'Could not open checkout. Try again in a minute.';
+      this._error = CHECKOUT_FAILED;
     } finally {
       this._buying = '';
     }
@@ -198,7 +279,9 @@ export class BillingPrepaidCredit extends LitElement {
         ${
           this._arrived
             ? 'Payment received. Your credit is ready to use.'
-            : 'Payment received. Your credit appears here within a few seconds.'
+            : this._pollExpired
+              ? 'Your payment is still being processed. Refresh this page in a few minutes to see your credit.'
+              : 'Payment received. Your credit appears here within a few seconds.'
         }
       </p>`;
     }
@@ -242,6 +325,7 @@ export class BillingPrepaidCredit extends LitElement {
           ? html`<button
               class="link"
               data-testid="credit-older"
+              ?disabled=${this._loadingOlder}
               @click=${() => void this._showOlder()}
             >
               Show older
@@ -251,8 +335,32 @@ export class BillingPrepaidCredit extends LitElement {
     `;
   }
 
+  /** The newest page then older pages, each entry once. */
+  private _entries(state: CreditState): CreditHistoryEntry[] {
+    const seen = new Set<string>();
+    return [...state.history, ...this._older].filter((entry) => {
+      if (seen.has(entry.id)) return false;
+      seen.add(entry.id);
+      return true;
+    });
+  }
+
   render() {
     const state = this._state;
+    if (!state && this._loadFailed) {
+      return html`<section class="card" data-testid="prepaid-credit-error">
+        <h2>Prepaid credit</h2>
+        ${this._renderBanner()}
+        <p class="error" role="alert">Could not load your prepaid credit.</p>
+        <button
+          class="link"
+          data-testid="credit-retry"
+          @click=${() => void this._retry()}
+        >
+          Try again
+        </button>
+      </section>`;
+    }
     if (!state?.enabled) return nothing;
     const held = Number(state.held_usd);
     return html`
@@ -315,7 +423,7 @@ export class BillingPrepaidCredit extends LitElement {
             : nothing
         }
         <h3>History</h3>
-        ${this._renderHistory([...state.history, ...this._older])}
+        ${this._renderHistory(this._entries(state))}
       </section>
     `;
   }

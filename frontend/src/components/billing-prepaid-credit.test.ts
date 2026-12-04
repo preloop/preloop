@@ -3,10 +3,22 @@ import sinon from 'sinon';
 
 import { invalidateApiCaches } from '../api';
 import './billing-prepaid-credit';
+import { CHECKOUT_STARTED_KEY } from './billing-prepaid-credit';
 import type {
   BillingPrepaidCredit,
+  CreditHistoryEntry,
   CreditState,
 } from './billing-prepaid-credit';
+
+function purchaseAt(when: Date): CreditHistoryEntry {
+  return {
+    id: `p-${when.getTime()}`,
+    created_at: when.toISOString(),
+    type: 'purchase',
+    amount_usd: '10.00',
+    balance_after_usd: '23.34',
+  };
+}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -60,6 +72,7 @@ describe('billing-prepaid-credit', () => {
   });
   afterEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     fetchStub?.restore();
     sinon.restore();
   });
@@ -167,6 +180,7 @@ describe('billing-prepaid-credit', () => {
     expect(assign.firstCall.args[0]).to.equal(
       'https://checkout.example/session'
     );
+    expect(Number(sessionStorage.getItem(CHECKOUT_STARTED_KEY))).to.be.above(0);
     const post = fetchStub
       .getCalls()
       .find((call) => String(call.args[0]).endsWith('/checkout'))!;
@@ -217,12 +231,21 @@ describe('billing-prepaid-credit', () => {
     );
   });
 
-  it('polls after a paid checkout until the credit arrives', async () => {
-    const clock = sinon.useFakeTimers({ shouldAdvanceTime: true });
+  it('polls after a paid checkout until its purchase is recorded', async () => {
+    const clock = sinon.useFakeTimers({
+      now: Date.now(),
+      shouldAdvanceTime: true,
+    });
+    sessionStorage.setItem(CHECKOUT_STARTED_KEY, String(Date.now() - 1000));
     let reads = 0;
     stub(() => {
       reads += 1;
-      return json(reads < 2 ? credits() : credits({ balance_usd: '23.34' }));
+      if (reads === 1) return json(credits());
+      // Usage moving the balance is not the purchase arriving.
+      if (reads === 2) return json(credits({ balance_usd: '13.00' }));
+      return json(
+        credits({ history: [purchaseAt(new Date()), ...credits().history] })
+      );
     });
     const el = await mount('processing');
     await waitUntil(() => byId(el, 'credit-banner'));
@@ -230,9 +253,104 @@ describe('billing-prepaid-credit', () => {
       'within a few seconds'
     );
     await clock.tickAsync(3000);
+    expect(byId(el, 'credit-banner')!.textContent).to.contain(
+      'within a few seconds'
+    );
+    await clock.tickAsync(3000);
     await waitUntil(() =>
       byId(el, 'credit-banner')!.textContent!.includes('ready to use')
     );
+    expect(sessionStorage.getItem(CHECKOUT_STARTED_KEY)).to.equal(null);
     clock.restore();
+  });
+
+  it('settles at once when the purchase is already on the first read', async () => {
+    sessionStorage.setItem(CHECKOUT_STARTED_KEY, String(Date.now() - 5000));
+    stub(() =>
+      json(credits({ history: [purchaseAt(new Date()), ...credits().history] }))
+    );
+    const el = await mount('processing');
+    await waitUntil(() =>
+      byId(el, 'credit-banner')?.textContent?.includes('ready to use')
+    );
+    expect(fetchStub.callCount).to.equal(1);
+  });
+
+  it('says the payment is still processing when polling gives up', async () => {
+    const clock = sinon.useFakeTimers({
+      now: Date.now(),
+      shouldAdvanceTime: true,
+    });
+    stub(() => json(credits()));
+    const el = await mount('processing');
+    await clock.tickAsync(64000);
+    await waitUntil(() =>
+      byId(el, 'credit-banner')!.textContent!.includes('still being processed')
+    );
+    clock.restore();
+  });
+
+  it('recovers from a failed first read after checkout', async () => {
+    const clock = sinon.useFakeTimers({
+      now: Date.now(),
+      shouldAdvanceTime: true,
+    });
+    let reads = 0;
+    stub(() => {
+      reads += 1;
+      return reads === 1 ? json({ detail: 'boom' }, 500) : json(credits());
+    });
+    const el = await mount('processing');
+    await waitUntil(() => byId(el, 'prepaid-credit-error'));
+    expect(byId(el, 'credit-retry')).to.exist;
+    await clock.tickAsync(3000);
+    await waitUntil(() => card(el));
+    expect(byId(el, 'credit-available')!.textContent).to.contain('$12.34');
+    clock.restore();
+  });
+
+  it('offers a retry when the first read fails', async () => {
+    let fail = true;
+    stub(() => (fail ? json({ detail: 'boom' }, 503) : json(credits())));
+    const el = await mount();
+    await waitUntil(() => byId(el, 'prepaid-credit-error'));
+    fail = false;
+    (byId(el, 'credit-retry') as HTMLButtonElement).click();
+    await waitUntil(() => card(el));
+  });
+
+  it('loads an older page once when clicked twice', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    stub(async (url) => {
+      if (url.includes('cursor=b')) {
+        await gate;
+        return json(
+          credits({
+            history: [
+              {
+                id: 'c',
+                created_at: '2026-11-01T10:00:00Z',
+                type: 'expired',
+                amount_usd: '-1.00',
+                balance_after_usd: '0.00',
+              },
+            ],
+            next_cursor: null,
+          })
+        );
+      }
+      return json(credits({ next_cursor: 'b' }));
+    });
+    const el = await mount();
+    await waitUntil(() => byId(el, 'credit-older'));
+    const older = byId(el, 'credit-older') as HTMLButtonElement;
+    older.click();
+    await el.updateComplete;
+    expect(older.disabled).to.equal(true);
+    older.click();
+    release();
+    await waitUntil(() => !byId(el, 'credit-older'));
+    expect(el.shadowRoot!.querySelectorAll('tbody tr').length).to.equal(3);
   });
 });
