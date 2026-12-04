@@ -67,7 +67,7 @@ OVERRIDES: dict[str, Callable[[Connection, dict[str, dict]], dict[str, Any]]] = 
 _FKS = text(
     """
     SELECT c.conname, src.relname AS src, tgt.relname AS tgt,
-           c.confdeltype, c.condeferrable
+           c.confdeltype, c.condeferrable, c.condeferred
     FROM pg_constraint c
     JOIN pg_class src ON src.oid = c.conrelid
     JOIN pg_class tgt ON tgt.oid = c.confrelid
@@ -115,6 +115,35 @@ def test_every_key_into_account_data_cascades_nulls_or_defers(
         "These keys stop an account delete. Give them ON DELETE CASCADE or "
         "SET NULL, or make a key between two rows of one account DEFERRABLE "
         "INITIALLY IMMEDIATE:\n" + "\n".join(sorted(offenders))
+    )
+
+
+def test_rows_that_outlive_the_account_defer_their_keys(db_session: Session) -> None:
+    """A row the delete keeps, with several keys into it, defers those keys.
+
+    A usage row survives its account: each of its keys into the account's
+    data is ``SET NULL``. When one delete nulls two of its columns, Postgres
+    re-checks every key of a row this transaction already updated, and the
+    second ``SET NULL`` finds the first column's parent (an API key, say)
+    already gone. Deferred keys are checked at commit, once every column is
+    null.
+    """
+    fks = list(db_session.execute(_FKS))
+    closure = _cascade_closure(fks)
+    into_closure: dict[str, list[Any]] = {}
+    for fk in fks:
+        if fk.tgt in closure and fk.src not in closure:
+            into_closure.setdefault(fk.src, []).append(fk)
+    offenders = [
+        f"{fk.conname}: {fk.src} -> {fk.tgt}"
+        for keys in into_closure.values()
+        if len(keys) > 1
+        for fk in keys
+        if not fk.condeferrable or fk.condeferred
+    ]
+    assert offenders == [], (
+        "Make these keys DEFERRABLE INITIALLY IMMEDIATE (other statements "
+        "still check them at once):\n" + "\n".join(sorted(offenders))
     )
 
 
@@ -298,9 +327,55 @@ def seeded_subaccount(
             logger.warning("Could not remove seeded accounts", exc_info=True)
 
 
+def _seed_gateway_usage(conn: Connection, seeded: dict[str, dict]) -> uuid.UUID:
+    """Record a gateway request made with one of the subaccount's own keys.
+
+    Shaped like real gateway traffic: account, key, model and session are
+    set, and no flow. Unlike the generic row, no ORM relationship reaches it
+    before the account goes, so its keys are nulled inside the delete.
+    """
+    usage_id = uuid.uuid4()
+    conn.execute(
+        text(
+            "INSERT INTO api_usage (id, account_id, api_key_id, ai_model_id,"
+            " runtime_session_id, action_type, endpoint, method, status_code,"
+            " duration, timestamp) VALUES (:id, :account, :key, :model,"
+            " :session, 'model_gateway', '/v1/messages', 'POST', 200, 0.5, now())"
+        ),
+        {
+            "id": usage_id,
+            "account": seeded["account"]["id"],
+            "key": seeded["api_key"]["id"],
+            "model": seeded["ai_model"]["id"],
+            "session": seeded["runtime_session"]["id"],
+        },
+    )
+    return usage_id
+
+
+def _delete_with_orm(db_engine: Engine, child_id: uuid.UUID) -> None:
+    """As the subaccount route does it: member rows, then the account."""
+    with Session(db_engine) as session:
+        for user in session.query(models.User).filter_by(account_id=child_id):
+            session.delete(user)
+        session.flush()
+        session.delete(session.get(models.Account, child_id))
+        session.commit()
+
+
+def _delete_with_sql(db_engine: Engine, child_id: uuid.UUID) -> None:
+    """Without the ORM: every dependent row is left to the keys."""
+    with db_engine.begin() as conn:
+        conn.execute(text("SET CONSTRAINTS ALL DEFERRED"))
+        conn.execute(text('DELETE FROM "user" WHERE account_id = :a'), {"a": child_id})
+        conn.execute(text("DELETE FROM account WHERE id = :a"), {"a": child_id})
+
+
+@pytest.mark.parametrize("delete", [_delete_with_orm, _delete_with_sql])
 def test_deleting_a_subaccount_seeded_in_every_table(
     db_engine: Engine,
     seeded_subaccount: tuple[uuid.UUID, dict[str, dict], dict[str, str]],
+    delete: Callable[[Engine, uuid.UUID], None],
 ) -> None:
     """Every account-scoped table is seeded, and the delete removes it all."""
     child_id, seeded, failures = seeded_subaccount
@@ -333,13 +408,66 @@ def test_deleting_a_subaccount_seeded_in_every_table(
                 {"p": seeded["ci_principal"]["project_id"]},
             )
 
-    # As the subaccount route does it: member rows, then the account.
-    with Session(db_engine) as session:
-        for user in session.query(models.User).filter_by(account_id=child_id):
-            session.delete(user)
-        session.flush()
-        session.delete(session.get(models.Account, child_id))
-        session.commit()
+    # Usage made with the subaccount's own keys (#2748 follow-up).
+    assert seeded["api_usage"]["api_key_id"] == seeded["api_key"]["id"]
+    with db_engine.begin() as conn:
+        usage_ids = [seeded["api_usage"]["id"], _seed_gateway_usage(conn, seeded)]
+        # The other rows that outlive the account, with every reference set.
+        user_id = seeded["user"]["id"]
+        conn.execute(
+            text(
+                "UPDATE person SET primary_user_id = :u, last_active_user_id = :u"
+                " WHERE id = :p"
+            ),
+            {"u": user_id, "p": seeded["person"]["id"]},
+        )
+        conn.execute(
+            text("UPDATE event SET account_id = :a, user_id = :u WHERE id = :e"),
+            {"a": child_id, "u": user_id, "e": seeded["event"]["id"]},
+        )
+
+    try:
+        delete(db_engine, child_id)
+
+        # Usage is billing history: it outlives the account, detached from it.
+        with db_engine.connect() as conn:
+            kept = conn.execute(
+                text(
+                    "SELECT account_id, api_key_id, ai_model_id, runtime_session_id"
+                    " FROM api_usage WHERE id = ANY(:ids)"
+                ),
+                {"ids": usage_ids},
+            ).all()
+            person = conn.execute(
+                text(
+                    "SELECT primary_user_id, last_active_user_id FROM person"
+                    " WHERE id = :p"
+                ),
+                {"p": seeded["person"]["id"]},
+            ).one()
+            event = conn.execute(
+                text("SELECT account_id, user_id FROM event WHERE id = :e"),
+                {"e": seeded["event"]["id"]},
+            ).one_or_none()
+        assert [tuple(row) for row in kept] == [(None, None, None, None)] * 2
+        assert tuple(person) == (None, None)
+        # Account.events cascades in the ORM, so the route deletes the event;
+        # without the ORM the key keeps it, detached.
+        expected_event = None if delete is _delete_with_orm else (None, None)
+        assert (event and tuple(event)) == expected_event
+    finally:
+        # Detached rows survive the account; do not leak them to other tests.
+        with db_engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM api_usage WHERE id = ANY(:ids)"), {"ids": usage_ids}
+            )
+            conn.execute(
+                text("DELETE FROM event WHERE id = :e"), {"e": seeded["event"]["id"]}
+            )
+            conn.execute(
+                text("DELETE FROM person WHERE id = :p"),
+                {"p": seeded["person"]["id"]},
+            )
 
     left = []
     with db_engine.connect() as conn:

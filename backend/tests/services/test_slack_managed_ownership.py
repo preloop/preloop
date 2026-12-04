@@ -55,7 +55,9 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
             )
             db.add(user)
             db.flush()
-            users[label] = SimpleNamespace(id=user.id, account_id=account.id)
+            users[label] = SimpleNamespace(
+                id=user.id, account_id=account.id, person_id=user.person_id
+            )
         db.commit()
     current = {"user": users["a"]}
     app = FastAPI()
@@ -92,6 +94,11 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     with factory() as db:
         for user in users.values():
             db.query(models.Account).filter_by(id=user.account_id).delete()
+        # A person outlives its memberships; a leftover one keeps the address
+        # taken for later tests in the same database.
+        db.query(models.Person).filter(
+            models.Person.id.in_([user.person_id for user in users.values()])
+        ).delete(synchronize_session=False)
         db.commit()
     engine.dispose()
 

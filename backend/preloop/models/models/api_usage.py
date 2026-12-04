@@ -68,23 +68,35 @@ class ApiUsage(Base):
         UUID(as_uuid=True), primary_key=True, index=False, default=uuid.uuid4
     )
 
+    # Usage is billing history and outlives what it references: every key is
+    # SET NULL. They are deferrable because one account delete can null
+    # several of a row's columns, and Postgres re-checks the other keys of a
+    # row the transaction already updated, whose parents are gone by then.
+    # The account delete defers them to commit (see models.account).
+
     # Request details
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("user.id", ondelete="SET NULL"),
+        ForeignKey(
+            "user.id", ondelete="SET NULL", deferrable=True, initially="IMMEDIATE"
+        ),
         nullable=True,
         index=True,
     )
     account_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("account.id", ondelete="SET NULL"),
+        ForeignKey(
+            "account.id", ondelete="SET NULL", deferrable=True, initially="IMMEDIATE"
+        ),
         nullable=True,
         # No single-column index: the account-leading composites below serve
         # account-only filters and the FK lookup.
     )
     api_key_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("api_key.id", ondelete="SET NULL"),
+        ForeignKey(
+            "api_key.id", ondelete="SET NULL", deferrable=True, initially="IMMEDIATE"
+        ),
         nullable=True,
         index=True,
     )
@@ -96,25 +108,39 @@ class ApiUsage(Base):
     auth_subject_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     ai_model_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("ai_model.id", ondelete="SET NULL"),
+        ForeignKey(
+            "ai_model.id", ondelete="SET NULL", deferrable=True, initially="IMMEDIATE"
+        ),
         nullable=True,
         index=True,
     )
     flow_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("flow.id", ondelete="SET NULL"),
+        ForeignKey(
+            "flow.id", ondelete="SET NULL", deferrable=True, initially="IMMEDIATE"
+        ),
         nullable=True,
         index=True,
     )
     flow_execution_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("flow_execution.id", ondelete="SET NULL"),
+        ForeignKey(
+            "flow_execution.id",
+            ondelete="SET NULL",
+            deferrable=True,
+            initially="IMMEDIATE",
+        ),
         nullable=True,
         index=True,
     )
     runtime_session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("runtime_session.id", ondelete="SET NULL"),
+        ForeignKey(
+            "runtime_session.id",
+            ondelete="SET NULL",
+            deferrable=True,
+            initially="IMMEDIATE",
+        ),
         nullable=True,
         index=True,
     )

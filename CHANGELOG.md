@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Deleting a subaccount whose agents had used the gateway no longer answers
+  409 `fk_api_usage_api_key_id_api_key`. Usage, events and people outlive the
+  account with their references cleared; those keys are now deferrable, so an
+  account delete checks them at commit, after every reference is cleared.
 - Resuming a manual setup after the container was recreated no longer stops at
   "Apply the managed MCP registration" when `~/.claude.json` was lost: resume
   writes the managed MCP server entry back when the file is writable, and
