@@ -1,6 +1,7 @@
 import { expect } from '@open-wc/testing';
 import {
   alertForMode,
+  changedContentConsequence,
   budgetSummary,
   complianceDefaults,
   complianceSectionHref,
@@ -163,6 +164,34 @@ describe('compliance settings', () => {
     // the row ids; no_claim=none.
     expect(complianceSectionHref('runner')).to.equal(
       '/console/settings/compliance#policy-runner'
+    );
+  });
+
+  // protects=Block names only what the hook compares; fails_when=a mixed
+  // bulk approve or an unchecked kind promises a refusal; no_claim=none.
+  it('scopes the Block consequence to the kinds runtime denial compares', () => {
+    for (const kinds of [
+      ['skill'],
+      ['command'],
+      ['subagent'],
+      ['skill', 'subagent'],
+    ])
+      expect(changedContentConsequence('block', kinds)).to.contain(
+        'a changed version is refused until someone reviews it, on agents with the Preloop hook installed.'
+      );
+    expect(changedContentConsequence('block', ['mcp_server'])).to.contain(
+      'matched by name: a changed version still runs.'
+    );
+    expect(changedContentConsequence('block', ['plugin'])).to.contain(
+      'does not check a changed plugin: it still runs.'
+    );
+    for (const kinds of [[], ['skill', 'plugin'], ['hook', 'mcp_server']])
+      expect(changedContentConsequence('block', kinds)).to.equal(
+        'Unapproved extensions is set to Block: a changed skill, command or subagent is refused until someone reviews it, on agents with the Preloop hook installed. A changed plugin, hook or MCP server still runs.'
+      );
+    // Without Block every kind still runs, so the kind does not matter.
+    expect(changedContentConsequence('warn', ['mcp_server'])).to.equal(
+      changedContentConsequence('warn', ['skill'])
     );
   });
 });

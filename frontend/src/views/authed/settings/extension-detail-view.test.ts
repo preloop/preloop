@@ -218,7 +218,10 @@ describe('extension-detail-view', () => {
   it('says what a changed version does under the account mode', async () => {
     for (const [mode, says] of [
       ['warn', 'still runs. You are notified; it is not stopped.'],
-      ['block', 'refused until someone reviews it.'],
+      [
+        'block',
+        'refused until someone reviews it, on agents with the Preloop hook installed.',
+      ],
     ] as const) {
       const el = await render(deps({ extensionMode: async () => mode }));
       const line = q(el, '[data-testid="changed-consequence"]')!;
@@ -227,6 +230,30 @@ describe('extension-detail-view', () => {
         '/console/settings/compliance#policy-extensions'
       );
     }
+  });
+
+  // protects=a pinned, unchanged extension page does not wait on the mode;
+  // fails_when=every pinned page reads policy, features, profile and fleet
+  // rules first; no_claim=none.
+  it('reads the mode only when content changed', async () => {
+    const extensionMode = sinon.stub().resolves('warn');
+    const approved = {
+      ...ROW,
+      effective_state: 'approved',
+      content_hashes: [],
+    };
+    const el = await render(
+      deps({
+        extensionMode,
+        extensions: (async () => ({
+          items: [approved],
+          next_cursor: null,
+          completeness: 'complete',
+        })) as never,
+      })
+    );
+    expect(q(el, '[data-testid="content-changed"]')).to.equal(null);
+    expect(extensionMode.called).to.equal(false);
   });
 
   it('shows drift and a line diff of approved against current text', async () => {

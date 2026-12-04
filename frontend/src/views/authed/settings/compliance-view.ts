@@ -887,6 +887,7 @@ export class ComplianceView extends LitElement {
     if (!row || !this.canManage || this.busy) return;
     const choice = await this.deps.askApprove({
       name: item.name,
+      kind: row.extension_kind,
       hashes: await this.deps.currentHashes(row),
       pinOnly: true,
       title: `Pin current content of ${item.name}`,
@@ -925,6 +926,7 @@ export class ComplianceView extends LitElement {
       // One extension: say which content is pinned, or approve any version.
       const choice = await this.deps.askApprove({
         name: items[0].name,
+        kind: single.extension_kind,
         hashes: await this.deps.currentHashes(single as ExtensionKey),
         hasPins:
           single.approval_state === 'approved' &&
@@ -940,7 +942,12 @@ export class ComplianceView extends LitElement {
       !(await this.deps.confirm(
         `${word} ${what}?`,
         action === 'approve'
-          ? `Approves ${what} ${scope} Each extension is pinned to the content its devices report now. ${changedContentConsequence(await this.deps.extensionMode().catch(() => null))}`
+          ? `Approves ${what} ${scope} Each extension is pinned to the content its devices report now. ${changedContentConsequence(
+              await this.deps.extensionMode().catch(() => null),
+              items.flatMap((i) =>
+                i.extension ? [i.extension.extension_kind] : []
+              )
+            )}`
           : `Marks ${what} not allowed ${scope}`,
         word
       ))

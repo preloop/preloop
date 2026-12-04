@@ -62,7 +62,7 @@ describe('extension approve dialog', () => {
     ],
     [
       'block',
-      'set to Block: a changed version is refused until someone reviews it.',
+      'set to Block: a changed version is refused until someone reviews it, on agents with the Preloop hook installed.',
     ],
     [
       'record',
@@ -73,7 +73,10 @@ describe('extension approve dialog', () => {
   ] as const) {
     it(`states what a changed version does under ${mode ?? 'an unknown mode'}`, async () => {
       for (const hashes of [[H1], []]) {
-        const [el] = await open({ name: 'review', hashes }, mode);
+        const [el] = await open(
+          { name: 'review', hashes, kind: 'skill' },
+          mode
+        );
         const line = el.shadowRoot!.querySelector(
           '[data-testid="changed-consequence"]'
         )!;
@@ -126,4 +129,25 @@ describe('extension approve dialog', () => {
     el.cancel();
     expect(await answer).to.equal(null);
   });
+
+  // protects=Block is claimed only for kinds the hook compares by content;
+  // fails_when=a changed MCP server, plugin or hook reads as refused under
+  // Block while it still runs; no_claim=the hook's own matching.
+  for (const [kind, says] of [
+    [
+      'mcp_server',
+      'an MCP server is matched by name: a changed version still runs.',
+    ],
+    ['plugin', 'Block does not check a changed plugin: it still runs.'],
+    ['hook', 'Block does not check a changed hook: it still runs.'],
+  ] as const) {
+    it(`does not promise a refusal for a changed ${kind} under Block`, async () => {
+      const [el] = await open({ name: 'thing', hashes: [H1], kind }, 'block');
+      const text = el
+        .shadowRoot!.querySelector('[data-testid="changed-consequence"]')!
+        .textContent!.replace(/\s+/g, ' ');
+      expect(text).to.contain(says);
+      expect(text).not.to.contain('refused');
+    });
+  }
 });

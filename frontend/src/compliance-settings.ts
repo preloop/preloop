@@ -162,13 +162,41 @@ export type ChangedContentMode = ExtensionMode | 'runs' | null;
 /** Where "Unapproved extensions" is set. */
 export const EXTENSION_MODE_HREF = complianceSectionHref('extensions');
 
+/** Kinds whose changed content the Preloop hook compares under Block. */
+const CONTENT_CHECKED = new Set(['skill', 'command', 'subagent']);
+
+const UNCHECKED_LABEL: Record<string, string> = {
+  plugin: 'plugin',
+  hook: 'hook',
+};
+
 /**
- * What happens when a device runs content nobody approved under this mode,
- * for example a pinned skill that changed since approval.
+ * What happens when a device runs a changed version of a pinned extension
+ * under this mode. Runtime denial compares content only for skills,
+ * commands and subagents; an MCP server is matched by name, and plugins
+ * and hooks are not runtime-deny targets, so those still run under Block.
+ *
+ * Args:
+ *   mode: The account's mode, see `ChangedContentMode`.
+ *   kinds: The extension kinds in question; empty or omitted for any kind.
  */
-export function changedContentConsequence(mode: ChangedContentMode): string {
-  if (mode === 'block')
-    return 'Unapproved extensions is set to Block: a changed version is refused until someone reviews it.';
+export function changedContentConsequence(
+  mode: ChangedContentMode,
+  kinds: readonly string[] = []
+): string {
+  if (mode === 'block') {
+    const unique = [...new Set(kinds)];
+    const checked = unique.filter((kind) => CONTENT_CHECKED.has(kind));
+    const refused =
+      'a changed version is refused until someone reviews it, on agents with the Preloop hook installed.';
+    if (unique.length && checked.length === unique.length)
+      return `Unapproved extensions is set to Block: ${refused}`;
+    if (unique.length === 1 && unique[0] === 'mcp_server')
+      return 'Unapproved extensions is set to Block, but an MCP server is matched by name: a changed version still runs.';
+    if (unique.length === 1 && UNCHECKED_LABEL[unique[0]])
+      return `Unapproved extensions is set to Block, but Block does not check a changed ${UNCHECKED_LABEL[unique[0]]}: it still runs.`;
+    return 'Unapproved extensions is set to Block: a changed skill, command or subagent is refused until someone reviews it, on agents with the Preloop hook installed. A changed plugin, hook or MCP server still runs.';
+  }
   if (mode === 'warn')
     return 'Unapproved extensions is set to Warn: a changed version still runs. You are notified; it is not stopped.';
   if (mode === 'record')

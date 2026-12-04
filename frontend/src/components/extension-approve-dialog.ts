@@ -25,6 +25,8 @@ export interface ApproveDialogOptions {
   /** Hide "Approve any version", for example on "Pin current content". */
   pinOnly?: boolean;
   title?: string;
+  /** The extension's kind: Block compares changed content only for some. */
+  kind?: string;
 }
 
 export interface ApproveDialogResult {
@@ -151,7 +153,10 @@ export class ExtensionApproveDialog extends LitElement {
   private consequence() {
     if (this.mode === undefined) return nothing;
     return html`<p class="meta consequence" data-testid="changed-consequence">
-      ${changedContentConsequence(this.mode)}
+      ${changedContentConsequence(
+        this.mode,
+        this.options?.kind ? [this.options.kind] : []
+      )}
       <a href=${EXTENSION_MODE_HREF} @click=${() => this.cancel()}
         >Change setting</a
       >

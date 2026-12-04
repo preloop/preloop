@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
@@ -814,6 +815,7 @@ export class ExtensionInventory extends LitElement {
   ): Promise<boolean> {
     const choice = await this.approveAsker({
       name: row.details?.name || row.extension_id,
+      kind: row.extension_kind,
       hashes: await this.currentHashes(row),
       hasPins:
         row.approval_state === 'approved' &&
@@ -887,7 +889,10 @@ export class ExtensionInventory extends LitElement {
           detail:
             state === 'approved'
               ? [
-                  `Each extension is pinned to the content its devices report now. ${changedContentConsequence(mode)} Version constraints are kept.`,
+                  `Each extension is pinned to the content its devices report now. ${changedContentConsequence(
+                    mode,
+                    rows.map((row) => row.extension_kind)
+                  )} Version constraints are kept.`,
                   ...rows.map((row) => {
                     const hashes = (
                       (row as ExtensionAggregate).content_hashes ?? []
@@ -1056,12 +1061,19 @@ export class ExtensionInventory extends LitElement {
         : nothing
     }${
       state === 'content_changed'
-        ? html`<sl-badge
-            variant="warning"
-            pill
-            class="content-changed"
-            title=${changedContentConsequence(this.changedMode ?? null)}
-            >Changed since approval</sl-badge
+        ? html`<sl-tooltip
+            class="content-changed-tip"
+            content=${changedContentConsequence(
+              this.changedMode ?? null,
+              row ? [row.extension_kind] : []
+            )}
+            ><sl-badge
+              variant="warning"
+              pill
+              class="content-changed"
+              tabindex="0"
+              >Changed since approval</sl-badge
+            ></sl-tooltip
           >`
         : state === 'content_unverified'
           ? html`<sl-badge variant="neutral" pill class="content-unverified"
@@ -1680,6 +1692,7 @@ export class ExtensionInventory extends LitElement {
       // Approving new content replaces older pins unless asked to keep them.
       const choice = await this.approveAsker({
         name: row.details?.name || row.extension_id,
+        kind: row.extension_kind,
         hashes: [contentHash],
         hasPins: true,
         pinOnly: true,
