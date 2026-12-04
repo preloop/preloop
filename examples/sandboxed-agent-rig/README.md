@@ -24,6 +24,7 @@ Guide for users: [Sandboxed and containerised agents](../../docs/guide/clients/s
 | `approve-pins` | writable volume | writable volume | none (API key upstream) | Approve with the console's request body (no hash) pins the project skill's current content; an edit reads `content_changed`; with runtime denial off (Warn or Record) real Claude Code still runs it, and with Block on it refuses it and `extensions check --online` reports it; approving again replaces the pin and it runs; **Approve any version** needs a reason and lets later edits run |
 | `project-scope` | writable volume | writable volume | none (API key upstream) | a project skill is inventoried without a separate opt-in: the partial listing names `preloop agents discover projects add <root>`; onboarding from inside the project offers it as a row, on by default, and saves it for later reports; `discover --report` from inside another project scans that one too; real Claude Code runs the approved project skill with runtime denial on; offboarding with no terminal fails and names `--yes` |
 | `subscription-picker` | writable home, then the read-only bind mount | writable volume | done inside the container (credentials file), settings name no model, account has an API-key model | the subscription login is the proposed model ahead of the account's API-key model; cancelling changes nothing |
+| `device-identity` | writable volume | writable volume, no `/etc/machine-id` | none (API key upstream) | onboarding sends its extension report without `--device-ref`; a root saved with `agents discover projects add .` is scanned by `agents extensions` with no flag; a later report under `--device-ref` folds the onboarding device into it and the runner joins it, so the account holds one device and Claude Code is not counted as not onboarded; real Claude Code answers |
 | `team-compose` | read-only bind mount; the image is `examples/claude-team-compose` with the Preloop hook bundle in managed settings | writable volumes (home and `~/.preloop`) | a Team login, pointed at the mock | the managed hook refuses a tool call before onboarding; native onboarding with no manual step; `status --check` ok; the same tool call runs; a stale overlay fails the check until `enforcement sync` |
 
 `./run.sh discovery-freshness` (not in the default set; it takes about eight
@@ -42,7 +43,7 @@ typical host user.
 
 ```bash
 ./run.sh                 # all variants
-./run.sh ro-settings     # one variant (writable, ro-settings, ro-native, recreate, ro-everything, wrong-owner, no-login, stale-login, subscription-picker, extension-enforcement, approve-pins, project-scope, team-compose)
+./run.sh ro-settings     # one variant (writable, ro-settings, ro-native, recreate, ro-everything, wrong-owner, no-login, stale-login, subscription-picker, extension-enforcement, approve-pins, project-scope, device-identity, team-compose)
 KEEP=1 ./run.sh          # leave the stack up to look around
 RIG_SUBNET=172.31.239.0/24 RIG_TAG=rig2 COMPOSE_PROJECT_NAME=rig2 ./run.sh  # beside another rig
 ```

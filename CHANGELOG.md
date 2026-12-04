@@ -21,6 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   link and the timeout while it waits (Claude Code streams it as hook
   progress). Onboarding states in one line that approvals are on and where
   they go.
+- A machine without a platform machine id (most containers) is one device.
+  Onboarding, discovery reports and the runner use one identity: a
+  `--device-ref` given to `agents discover --report` is remembered, and a
+  report that takes over from the CLI's random fallback id carries that id so
+  the server can verify and fold the earlier device into the current one. Agent types no longer count such a machine twice or
+  list its onboarded agent as not onboarded.
+- Onboarding and current-user reports create the fallback workstation id when
+  `~/.preloop` is writable instead of printing "could not determine
+  workstation identity without writing state; supply --device-ref".
+- `agents extensions` treats the current directory as scanned when it is a
+  saved project root reached through another path (a symlink, or `/tmp` and
+  `/private/tmp`), and its coverage note names saved roots.
+
 - `preloop update` waits for launchd to unload each replaced sidecar job before
   bootstrapping it again, so the restart no longer fails with
   "Bootstrap failed: 5: Input/output error".

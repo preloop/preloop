@@ -879,7 +879,7 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 			// its contents. The caller can explicitly include it with --project.
 			if cwd, err := os.Getwd(); err != nil {
 				scan.fail("extension_unreadable")
-			} else if !isHome(cwd) && !projectHashes[scan.projectHash(cwd)] {
+			} else if !isHome(cwd) && !projectHashes[scan.projectHash(cwd)] && !sameAsAnyProject(cwd, projects) {
 				for _, name := range []string{".claude", ".mcp.json"} {
 					if _, err := os.Lstat(filepath.Join(cwd, name)); err == nil {
 						scan.skipProject(cwd, "extension_project_unscanned")
@@ -1027,4 +1027,22 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 	}
 	sort.Strings(errors)
 	return scan.extensions, errors
+}
+
+// sameAsAnyProject reports whether dir is one of the scanned project roots
+// reached through another path, such as a symlink or a macOS /tmp alias.
+func sameAsAnyProject(dir string, projects map[string]json.RawMessage) bool {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	for path := range projects {
+		if !filepath.IsAbs(path) {
+			continue
+		}
+		if other, err := os.Stat(path); err == nil && os.SameFile(info, other) {
+			return true
+		}
+	}
+	return false
 }
