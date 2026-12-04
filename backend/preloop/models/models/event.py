@@ -89,7 +89,9 @@ class Event(Base):
     # Account identification - REQUIRED for all events
     account_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("account.id", ondelete="SET NULL"),
+        ForeignKey(
+            "account.id", ondelete="SET NULL", deferrable=True, initially="IMMEDIATE"
+        ),
         nullable=True,
         # Indexed by ix_event_account_timestamp (account_id leads), which
         # replaced the single-column ix_event_account_id.
@@ -105,7 +107,9 @@ class Event(Base):
     )
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("user.id", ondelete="SET NULL"),
+        ForeignKey(
+            "user.id", ondelete="SET NULL", deferrable=True, initially="IMMEDIATE"
+        ),
         nullable=True,
         index=True,
         comment="User who triggered event (null for system events or anonymous)",
