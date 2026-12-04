@@ -1,11 +1,11 @@
 """Bounded scalar projections for flow assessment and verified evidence."""
 
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 from urllib.parse import urlsplit
 
-from sqlalchemy import Select, and_, case, func, or_, select, tuple_
+from sqlalchemy import Select, and_, case, func, or_, select, tuple_, literal, union_all
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -48,6 +48,22 @@ def aggregates(
     end: datetime,
 ) -> dict[str, Any]:
     """Compute statistics over [start, end), independent of page size."""
+    window = AggregateWindow(flow_id, project_id, start, end)
+    return window_aggregates(db, account_id=account_id, windows=[window])[0]
+
+
+class AggregateWindow(NamedTuple):
+    """One authorized target and the half-open interval to compare."""
+
+    flow_id: UUID
+    project_id: UUID | None
+    start: datetime
+    end: datetime
+
+
+def _window_query(account_id: UUID, window: AggregateWindow, index: int) -> Select:
+    """Compile the same projection for single reads and batched follow-ups."""
+    flow_id, project_id, start, end = window
     run = models.FlowExecution
     duration = func.extract("epoch", run.end_time - run.start_time)
     # Only explicit outcome markers count as known no-op observations.
@@ -58,6 +74,7 @@ def aggregates(
     finished = run.end_time.is_not(None)
     query = _scoped(
         select(
+            literal(index).label("window_index"),
             func.count().label("runs"),
             func.avg(case((run.status == "SUCCEEDED", 1.0), else_=0.0))
             .filter(finished)
@@ -76,7 +93,28 @@ def aggregates(
         flow_id,
         project_id,
     ).where(run.start_time >= start, run.start_time < end)
-    values = dict(db.execute(query).one()._mapping)
+    return query
+
+
+def window_aggregates(
+    db: Session, *, account_id: UUID, windows: list[AggregateWindow]
+) -> list[dict[str, Any]]:
+    """Read each distinct evaluation window in one bounded database round trip."""
+    if not windows:
+        return []
+    query = union_all(
+        *(_window_query(account_id, window, i) for i, window in enumerate(windows))
+    ).order_by("window_index")
+    return [
+        _window_values(dict(row), windows[row["window_index"]])
+        for row in db.execute(query).mappings()
+    ]
+
+
+def _window_values(values: dict[str, Any], window: AggregateWindow) -> dict[str, Any]:
+    """Normalize SQL numeric types and compute the rate over the full interval."""
+    values.pop("window_index")
+    start, end = window.start, window.end
     values["runs_per_day"] = values["runs"] * 86400 / (end - start).total_seconds()
     return {
         key: float(value)
@@ -142,30 +180,37 @@ def rows(
     ]
 
 
-def delivery_state(
-    db: Session, *, account_id: UUID, execution_id: UUID, destination: dict[str, Any]
-) -> str | None:
+def delivery_states(
+    db: Session, *, account_id: UUID, destinations: dict[UUID, dict[str, Any]]
+) -> dict[UUID, str]:
     """Match the confirmed destination against this execution's recorded forge URL."""
+    if not destinations:
+        return {}
     pr = models.IssueCostPullRequest
     binding = models.IssueCostExecution
-    row = db.execute(
-        select(binding.pr_key, pr.state, pr.merged_at)
+    rows = db.execute(
+        select(binding.execution_id, binding.pr_key, pr.state, pr.merged_at)
         .join(
             pr, and_(pr.account_id == binding.account_id, pr.pr_key == binding.pr_key)
         )
-        .where(binding.account_id == account_id, binding.execution_id == execution_id)
-    ).one_or_none()
-    if row is None:
-        return None
+        .where(binding.account_id == account_id, binding.execution_id.in_(destinations))
+    ).all()
     paths = {
         "github": "pull",
         "gitlab": "-/merge_requests",
         "bitbucket": "pull-requests",
     }
-    segment = paths.get(destination.get("provider", ""))
-    if not segment:
-        return None
-    expected = f"/{destination['repository']}/{segment}/{destination['pull_request']}"
-    if urlsplit(row.pr_key).path.rstrip("/").lower() != expected.lower():
-        return None
-    return "merged" if row.merged_at else row.state
+    states = {}
+    for row in rows:
+        destination = destinations[row.execution_id]
+        segment = paths.get(destination.get("provider", ""))
+        if not segment:
+            continue
+        expected = (
+            f"/{destination['repository']}/{segment}/{destination['pull_request']}"
+        )
+        if urlsplit(row.pr_key).path.rstrip("/").lower() == expected.lower() and (
+            row.merged_at or row.state
+        ):
+            states[row.execution_id] = "merged" if row.merged_at else row.state
+    return states

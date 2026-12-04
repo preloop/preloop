@@ -16,6 +16,9 @@ def upgrade() -> None:
     """Preserve historical documents as read-only, unverified proposals."""
     op.add_column("flow", sa.Column("review_grant", postgresql.JSONB()))
     op.alter_column(TABLE, "project_id", nullable=True)
+    op.create_index(
+        "ix_flow_change_proposal_queue", TABLE, ["account_id", "created_at", "id"]
+    )
     for name in ("proposer_flow_id", "proposer_execution_id", "decided_by"):
         op.add_column(TABLE, sa.Column(name, sa.Uuid()))
     for name in ("proposer_flow_id", "proposer_execution_id"):
@@ -37,6 +40,15 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Require projectless reviews to be archived before restoring NOT NULL."""
+    if op.get_bind().scalar(
+        sa.text(
+            "SELECT EXISTS (SELECT 1 FROM flow_change_proposal WHERE project_id IS NULL)"
+        )
+    ):
+        raise RuntimeError(
+            "Archive and remove projectless flow change proposals before downgrading."
+        )
+    op.drop_index("ix_flow_change_proposal_queue", table_name=TABLE)
     op.alter_column(TABLE, "project_id", nullable=False)
     for name in (
         "proposer_execution_id",

@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -93,8 +93,17 @@ def list_reviews(
     if proposer_flow_id:
         query = query.where(proposal.proposer_flow_id == proposer_flow_id)
     if after:
-        query = query.where(proposal.id > after)
-    return list(db.scalars(query.order_by(proposal.id).limit(limit)))
+        anchor = (
+            select(proposal.created_at, proposal.id)
+            .where(proposal.account_id == account_id, proposal.id == after)
+            .scalar_subquery()
+        )
+        query = query.where(tuple_(proposal.created_at, proposal.id) < anchor)
+    return list(
+        db.scalars(
+            query.order_by(proposal.created_at.desc(), proposal.id.desc()).limit(limit)
+        )
+    )
 
 
 def by_digest(

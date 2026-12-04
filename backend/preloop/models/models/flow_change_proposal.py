@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, String, Text
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -13,6 +13,10 @@ class FlowChangeProposal(Base):
     """A proposal binds its author, target, base and review content by digest."""
 
     __tablename__ = "flow_change_proposal"
+
+    __table_args__ = (
+        Index("ix_flow_change_proposal_queue", "account_id", "created_at", "id"),
+    )
 
     account_id: Mapped[UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE")

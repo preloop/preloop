@@ -53,12 +53,15 @@ def visible_targets(
     *,
     project_id: UUID | None,
     flow_id: UUID | None,
+    only_ids: set[UUID] | None = None,
     after: UUID | None = None,
     limit: int = 1,
     lock: bool = False,
 ) -> tuple[list[models.Flow], UUID | None, UUID | None]:
     """Advance over hidden records within a fixed query budget."""
     project, ids = review_scope(db, caller, project_id)
+    if only_ids is not None:
+        ids = list(only_ids if ids is None else only_ids.intersection(ids))
     visible: list[models.Flow] = []
     # Bound visibility scans even for an account full of hidden resources.
     for _ in range(4):

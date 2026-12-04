@@ -53,6 +53,20 @@ class CRUDFlow(CRUDBase[models.Flow]):
         """Initialize with the Flow model."""
         super().__init__(model=models.Flow)
 
+    def lock_review_pair(
+        self, db: Session, *, account_id: UUID, caller_id: UUID, target_id: UUID
+    ) -> None:
+        """Share-lock both flows in the UUID order used by human decisions."""
+        db.execute(
+            select(models.Flow.id)
+            .where(
+                models.Flow.account_id == account_id,
+                models.Flow.id.in_([caller_id, target_id]),
+            )
+            .order_by(models.Flow.id)
+            .with_for_update(read=True)
+        ).all()
+
     def review_caller(
         self,
         db: Session,

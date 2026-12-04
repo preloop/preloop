@@ -382,29 +382,38 @@ def _propose(
     return {"digest": digest, "document": document}
 
 
-def _run_summary(db: Session, account_id: UUID, row: dict[str, Any]) -> dict[str, Any]:
-    """Read the same trusted output and delivery evidence as the execution API."""
-    outcome = execution_outcome.read(
+def _run_summaries(
+    db: Session, account_id: UUID, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Project each run on the page with a bounded set of account-scoped queries."""
+    outcomes = execution_outcome.read_many(
         db,
         account_id=account_id,
         project_id=None,
-        execution_id=row["execution_id"],
-        offset=0,
+        execution_ids=[row["execution_id"] for row in rows],
     )
-    if outcome is None:
-        raise ToolError("Execution unavailable")
+    destinations = {
+        run_id: item["delivery"]["destination"]
+        for run_id, item in outcomes.items()
+        if item["delivery"]["destination"]
+    }
+    states = flow_history.delivery_states(
+        db, account_id=account_id, destinations=destinations
+    )
+    summaries = []
+    for row in rows:
+        run_id = row["execution_id"]
+        outcome = outcomes.get(run_id)
+        if outcome is None:
+            raise ToolError("Execution unavailable")
+        outcome["delivery"]["pull_request_state"] = states.get(run_id)
+        summaries.append(_run_summary(row, outcome))
+    return summaries
+
+
+def _run_summary(row: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any]:
+    """Format the safe scalar projection of one run."""
     delivery = outcome["delivery"]
-    dest = delivery["destination"]
-    delivery["pull_request_state"] = (
-        flow_history.delivery_state(
-            db,
-            account_id=account_id,
-            execution_id=row["execution_id"],
-            destination=dest,
-        )
-        if dest
-        else None
-    )
     output = outcome["output"]
     summary = _display(row.pop("summary", None))
     return cast(
@@ -465,6 +474,13 @@ def _scoped(
     ):
         raise ToolError("Flow credential unavailable")
     execution_id = UUID(context.flow_execution_id)
+    if isinstance(request, ProposeFlowChange):
+        crud_flow.lock_review_pair(
+            db,
+            account_id=account_id,
+            caller_id=UUID(context.flow_id),
+            target_id=request.flow_id,
+        )
     bound = crud_flow.review_caller(
         db,
         account_id=account_id,
@@ -534,9 +550,7 @@ def _scoped(
             "start": start,
             "end": anchor,
             "aggregates": flow_history.aggregates(db, **scope, start=start, end=anchor),
-            "executions": [
-                _run_summary(db, account_id, row) for row in rows[: request.limit]
-            ],
+            "executions": _run_summaries(db, account_id, rows[: request.limit]),
             "next_before": {
                 "start_time": last["start_time"],
                 "execution_id": last["execution_id"],
@@ -550,7 +564,7 @@ def _scoped(
         )
         if not rows:
             raise ToolError("Execution unavailable")
-        return _run_summary(db, account_id, rows[0])
+        return _run_summaries(db, account_id, rows)[0]
     if isinstance(request, InspectFlows):
         return {"project_id": project_id, **_detail(flow)}
     if isinstance(request, ProposeFlowChange):
@@ -598,17 +612,32 @@ def _feedback(
         after=request.after,
         limit=request.limit + 1,
     )
-    items = []
-    for row in rows[: request.limit]:
-        if _digest(row.document) != row.digest:
-            raise ToolError("Proposal integrity check failed")
+    page = rows[: request.limit]
+    targets: dict[UUID | None, set[UUID]] = {}
+    for row in page:
+        targets.setdefault(row.project_id, set()).add(row.flow_id)
+    authorized: set[tuple[UUID | None, UUID]] = set()
+    for project_id, flow_ids in targets.items():
         try:
-            page, project, _ = visible_targets(
-                db, user, caller, flow_id=row.flow_id, project_id=row.project_id
+            flows, project, _ = visible_targets(
+                db,
+                user,
+                caller,
+                flow_id=None,
+                project_id=project_id,
+                only_ids=flow_ids,
+                limit=len(flow_ids),
             )
         except ToolError:
             continue
-        if not page or project != row.project_id:
+        if project == project_id:
+            authorized.update((project_id, f.id) for f in flows)
+    items = []
+    measurements: list[tuple[dict[str, Any], flow_history.AggregateWindow]] = []
+    for row in page:
+        if _digest(row.document) != row.digest:
+            raise ToolError("Proposal integrity check failed")
+        if (row.project_id, row.flow_id) not in authorized:
             continue
         document = json.loads(row.document)
         item = {
@@ -624,28 +653,38 @@ def _feedback(
             start = row.decided_at.astimezone(UTC).replace(tzinfo=None)
             end = start + timedelta(days=document["evaluation_window_days"])
             complete = end <= datetime.now(UTC).replace(tzinfo=None)
-            stats = (
-                flow_history.aggregates(
-                    db,
-                    account_id=user.account_id,
-                    flow_id=row.flow_id,
-                    project_id=project,
-                    start=start,
-                    end=end,
-                )
-                if complete
-                else {}
-            )
             item["measurement"] = {
                 "metric": metric,
                 "before": document["evidence"]["value"],
-                "after": stats.get(metric),
-                "runs": stats.get("runs"),
+                "after": None,
+                "runs": None,
                 "start": start,
                 "end": end,
                 "complete": complete,
             }
+            if complete:
+                measurements.append(
+                    (
+                        item["measurement"],
+                        flow_history.AggregateWindow(
+                            row.flow_id, row.project_id, start, end
+                        ),
+                    )
+                )
         items.append(item)
+    windows = list(dict.fromkeys(w for _, w in measurements))
+    values = dict(
+        zip(
+            windows,
+            flow_history.window_aggregates(
+                db, account_id=user.account_id, windows=windows
+            ),
+            strict=True,
+        )
+    )
+    for measurement, window in measurements:
+        stats = values[window]
+        measurement.update(after=stats[measurement["metric"]], runs=stats["runs"])
     return {
         "proposals": items,
         "next_after": rows[request.limit - 1].id if len(rows) > request.limit else None,

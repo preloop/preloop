@@ -728,3 +728,207 @@ async def test_apply_cron_model_and_public_preset(
         **changes["schedule"],
         "payload": {"internal": "private-schedule-value"},
     }
+
+
+async def test_review_http_grant_queue_and_decision(
+    scope: Scenario, db_session: Session, test_user: models.User
+) -> None:
+    """Use real credentials and the mounted routes, including pagination and denial."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from preloop.api.auth.jwt import create_access_token
+    from preloop.api.endpoints.flow_reviews import router
+    from preloop.models.crud import crud_account, crud_user
+    from preloop.models.db.session import get_db_session
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    headers = {
+        "Authorization": "Bearer " + create_access_token({"sub": str(test_user.id)})
+    }
+    queue = "/api/v1/flow-change-proposals"
+    grant_path = f"/api/v1/flows/{scope.actor.flow_id}/review-grant"
+    caller = db_session.get(models.Flow, scope.actor.flow_id)
+    revision = caller.config_revision
+    with TestClient(app, headers=headers) as client:
+        assert client.get(grant_path).json()["mode"] == "project"
+        assert (
+            client.put(grant_path, json={"mode": "flows", "flow_ids": []}).status_code
+            == 422
+        )
+        grant = {"mode": "flows", "flow_ids": [str(scope.flow.id)]}
+        assert client.put(grant_path, json=grant).json() == {
+            **grant,
+            "project_id": None,
+        }
+        assert caller.config_revision == revision
+
+        first = await scope.call("propose_flow_change", scope.proposal)
+        second = await scope.call(
+            "propose_flow_change",
+            {**scope.proposal, "changes": {"timeout_seconds": 600}},
+        )
+        old = (
+            db_session.query(models.FlowChangeProposal)
+            .filter_by(digest=first["digest"])
+            .one()
+        )
+        old.created_at -= timedelta(days=1)
+        db_session.flush()
+        page = client.get(queue, params={"limit": 1}).json()
+        assert page["proposals"][0]["digest"] == second["digest"]
+        next_page = client.get(
+            queue, params={"limit": 1, "after": page["next_after"]}
+        ).json()
+        assert next_page["next_after"] is None
+        assert next_page["proposals"][0]["digest"] == first["digest"]
+        path = queue + "/" + second["digest"]
+        assert client.get(path).json()["document"] == second["document"]
+        note = {"decision": "accept", "note": "Use ten minutes."}
+        action = create_access_token(
+            {
+                "sub": str(test_user.id),
+                "purpose": "channel_action",
+                "channel_method": "POST",
+                "channel_path": path + "/decision",
+            },
+            auth_context={
+                "amr": ["chat"],
+                "auth_account_id": str(test_user.account_id),
+            },
+        )
+        assert (
+            client.post(
+                path + "/decision",
+                headers={"Authorization": "Bearer " + action},
+                json=note,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(path + "/decision", json=note).json()["applied_revision"] == 2
+        )
+
+        # A rolling upgrade can still receive a document from a v1 replica.
+        legacy = dict(
+            first["document"],
+            version=1,
+            diff=[{"field": "max_budget", "before": 10, "after": 5}],
+            evidence={"metric": "cost_usd", "observed_mean": 8.5, "sample_count": 1},
+            access_changes=[],
+        )
+        for name in ("proposer_flow_id", "requested_changes"):
+            legacy.pop(name)
+        old.document = json.dumps(legacy, sort_keys=True)
+        old.digest = definitions._digest(old.document)
+        db_session.flush()
+        assert (
+            client.post(queue + "/" + old.digest + "/decision", json=note).status_code
+            == 409
+        )
+
+        other = crud_account.create(
+            db_session, obj_in={"organization_name": "Another account"}
+        )
+        visitor = crud_user.create(
+            db_session,
+            obj_in={
+                "account_id": other.id,
+                "username": "other-reviewer",
+                "email": "other@example.com",
+                "hashed_password": "unused",
+                "is_active": True,
+                "email_verified": True,
+            },
+        )
+        foreign = {
+            "Authorization": "Bearer " + create_access_token({"sub": str(visitor.id)})
+        }
+        assert client.get(path, headers=foreign).status_code == 404
+        assert (
+            client.post(path + "/decision", headers=foreign, json=note).status_code
+            == 404
+        )
+        assert client.get(grant_path, headers=foreign).status_code == 404
+        assert client.get(queue, headers=foreign).json()["proposals"] == []
+        _, secret = crud_api_key.create_runtime_key(
+            db_session,
+            name="Example",
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+        )
+        key = {"Authorization": "Bearer " + secret}
+        assert client.get(queue, headers=key).status_code == 403
+        assert (
+            client.post(path + "/decision", headers=key, json=note).status_code == 403
+        )
+        assert client.put(grant_path, headers=key, json=grant).status_code == 403
+
+
+async def test_history_page_uses_constant_queries(
+    scope: Scenario, db_session: Session
+) -> None:
+    """Adding runs to a single history page does not add database round trips."""
+    from sqlalchemy import event
+
+    run = db_session.get(models.FlowExecution, scope.actor.flow_execution_id)
+    db_session.add_all(
+        [
+            models.FlowExecution(
+                flow_id=scope.flow.id,
+                status="SUCCEEDED",
+                start_time=run.start_time - timedelta(hours=i),
+            )
+            for i in range(1, 25)
+        ]
+    )
+    db_session.flush()
+    counts = []
+    queries: list[str] = []
+
+    def record(*args: Any) -> None:
+        queries.append(args[2])
+
+    connection = db_session.connection()
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        for limit in (1, 25):
+            queries.clear()
+            page = await scope.call(
+                "list_flow_executions", {**scope.target, "limit": limit}
+            )
+            assert len(page["executions"]) == limit
+            counts.append(len(queries))
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+    assert counts[1] <= counts[0]
+
+
+async def test_projectless_downgrade_explains_archive_step(
+    scope: Scenario, db_session: Session
+) -> None:
+    """Refuse the downgrade before DDL and leave the projectless document intact."""
+    from importlib import import_module
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from preloop.models.crud import crud_flow
+
+    caller = db_session.get(models.Flow, scope.actor.flow_id)
+    crud_flow.set_review_grant(db_session, flow=caller, grant={"mode": "account"})
+    receipt = await scope.call(
+        "propose_flow_change", {**scope.proposal, "project_id": None}
+    )
+    migration = import_module("preloop.models.alembic.versions.20270123_flow_review")
+    with (
+        Operations.context(MigrationContext.configure(db_session.connection())),
+        pytest.raises(RuntimeError, match="Archive and remove projectless"),
+    ):
+        migration.downgrade()
+    assert (
+        db_session.query(models.FlowChangeProposal)
+        .filter_by(digest=receipt["digest"])
+        .one()
+        .project_id
+        is None
+    )

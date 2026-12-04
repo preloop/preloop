@@ -141,10 +141,21 @@ def list_proposals(
         after=after,
         limit=limit + 1,
     )
+    page = rows[:limit]
+    targets = crud_flow.review_targets(
+        db,
+        account_id=current_user.account_id,
+        project_id=None,
+        ids=[row.flow_id for row in page],
+        limit=limit,
+    )
+    visible = {
+        f.id: f for f in filter_viewable(db, current_user, VISIBLE_FLOW, targets)
+    }
     items = []
-    for row in rows[:limit]:
-        target = crud_flow.get(db, account_id=current_user.account_id, id=row.flow_id)
-        if target and filter_viewable(db, current_user, VISIBLE_FLOW, [target]):
+    for row in page:
+        target = visible.get(row.flow_id)
+        if target:
             items.append({**_detail(row), "flow_name": _display(target.name)})
     return {
         "proposals": items,
@@ -197,7 +208,12 @@ def decide_proposal(
             return _detail(row)
         raise HTTPException(409, "Proposal is " + row.status)
     if status == "applied":
-        doc = VerifiedProposal.model_validate(document)
+        try:
+            doc = VerifiedProposal.model_validate(document)
+        except ValidationError:
+            raise HTTPException(
+                409, "Proposal lacks verified revision evidence"
+            ) from None
         if (
             doc.account_id != current_user.account_id
             or doc.flow_id != flow.id
