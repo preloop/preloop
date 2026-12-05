@@ -128,3 +128,13 @@ test("a Talk turn runs once the Preloop hook is trusted", async () => {
   assert.equal(outcome.reply_text, "ran");
   assert.equal(state.runs, 1);
 });
+
+test("an unreadable hooks.json refuses the turn instead of counting as absent", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "codex-home-"));
+  await fs.mkdir(path.join(home, "hooks.json"));
+  let probed = false;
+  const result = await checkPreloopHook("/tmp", home, async () => { probed = true; });
+  assert.equal(result.state, "inactive");
+  assert.match(result.reason, /cannot read hooks.json/);
+  assert.equal(probed, false);
+});

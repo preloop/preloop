@@ -55,13 +55,18 @@ export function isPreloopApprovalCommand(command: unknown): boolean {
   return base === "preloop" || base === "preloop.exe";
 }
 
-/** True when the user-level hooks.json declares a Preloop permission hook. */
+/**
+ * True when the user-level hooks.json declares a Preloop permission hook.
+ * Only a missing file means "not declared"; any other read error throws, so
+ * an unreadable file is never taken for "approvals not installed".
+ */
 export function preloopHookDeclared(codexHome: string): boolean {
   try {
     return fs.readFileSync(path.join(codexHome, "hooks.json"), "utf8")
       .includes(PRELOOP_HOOK_MARKER);
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 }
 
@@ -159,7 +164,11 @@ export async function checkPreloopHook(
   codexHome: string,
   probe: HookListProbe,
 ): Promise<HookTrustResult> {
-  if (!preloopHookDeclared(codexHome)) return { state: "absent" };
+  try {
+    if (!preloopHookDeclared(codexHome)) return { state: "absent" };
+  } catch (error) {
+    return { state: "inactive", reason: `cannot read hooks.json: ${(error as Error).message}` };
+  }
   try {
     return classifyHookList(await probe(cwd), cwd);
   } catch (error) {
