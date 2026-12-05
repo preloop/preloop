@@ -358,7 +358,7 @@ async def run_scheduler_async(
 
     # Keep local classifier models loaded (#2779). The interval stays below
     # the model server's unload timeout; a pass with no classifiers is one
-    # indexed query.
+    # query over the account table.
     async def _publish_classifier_keep_warm() -> None:
         try:
             await event_bus_service.publish_task("keep_classifier_models_warm")
