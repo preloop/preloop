@@ -274,6 +274,39 @@ sensitive_data:
     );
   });
 
+  it('applies a hand-written rule in the test preview and the summary', async () => {
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/sensitive-data/types')) return json(TYPES);
+        if (url.includes('/sensitive-data/test')) {
+          expect(JSON.parse(String(init?.body)).types).to.deep.equal(['email']);
+          return json({
+            matches: [{ type: 'email', start: 5, end: 18, confidence: 1 }],
+            types_found: ['email'],
+            count: 1,
+            redacted_preview: 'mail [REDACTED:email]',
+          });
+        }
+        return json({}, 404);
+      }
+    );
+    const el = await mount(HAND_WRITTEN);
+    expect($(el, '[data-testid="sensitive-summary"]').textContent).to.contain(
+      'covered by the rule mask-mail in the policy YAML'
+    );
+    const textarea = $<HTMLTextAreaElement>(el, '#sd-test-text');
+    textarea.value = 'mail a@example.com';
+    textarea.dispatchEvent(new Event('input'));
+    $<HTMLButtonElement>(el, '[data-testid="sensitive-test"]').click();
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="sensitive-stored"]')
+    );
+    expect($(el, '[data-testid="sensitive-stored"]').textContent).to.equal(
+      'mail [REDACTED:email]'
+    );
+  });
+
   it('shows the empty and error states of the test box', async () => {
     let fail = false;
     fetchStub.callsFake(async (input: RequestInfo | URL) => {

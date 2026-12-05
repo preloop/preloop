@@ -738,6 +738,20 @@ export function summarize(
       sentences.push(`${capitalize(subject)} are reported but left as is.`);
     }
   }
+  // Types only a hand-written rule covers: say so, so the Summary does not
+  // read as if the page sets nothing while a row shows the type covered.
+  const byRule = new Map<string, string[]>();
+  for (const [type, coverage] of Object.entries(form.handWritten)) {
+    if (type in form.types) continue;
+    byRule.set(coverage.ruleId, [...(byRule.get(coverage.ruleId) ?? []), type]);
+  }
+  for (const [ruleId, types] of byRule) {
+    sentences.push(
+      `${capitalize(list(types.map(name)))} ${
+        types.length === 1 ? 'is' : 'are'
+      } covered by the rule ${ruleId || 'without an id'} in the policy YAML.`
+    );
+  }
   for (const entry of form.referenceOnly) {
     const targets = [
       ...entry.scope.tools,
@@ -779,6 +793,23 @@ export interface MatchSpan {
  * store nothing, redact types become `[REDACTED:<type>]`, detect-only types
  * stay as written.
  */
+/**
+ * The action each type gets under the whole policy: the console's own
+ * choice, else a hand-written rule's when its action is one the console
+ * knows. Used by the test preview so "Stored as" matches the policy.
+ */
+export function effectiveTypes(
+  form: SensitiveDataForm
+): Record<string, TypeAction> {
+  const types: Record<string, TypeAction> = {};
+  for (const [type, coverage] of Object.entries(form.handWritten)) {
+    if ((ACTION_ORDER as string[]).includes(coverage.action)) {
+      types[type] = coverage.action as TypeAction;
+    }
+  }
+  return { ...types, ...form.types };
+}
+
 export function storedForm(
   text: string,
   matches: MatchSpan[],

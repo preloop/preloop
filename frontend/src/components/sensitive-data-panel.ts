@@ -38,6 +38,7 @@ import {
   readSensitiveData,
   rekeyType,
   segments,
+  effectiveTypes,
   storedForm,
   summarize,
   withSensitiveData,
@@ -498,7 +499,7 @@ export class SensitiveDataPanel extends LitElement {
     }
     this._classifierResult = null;
     try {
-      const types = Object.keys(this._form.types);
+      const types = Object.keys(effectiveTypes(this._form));
       const detectors = this._block?.detectors;
       this._testResult = await testSensitiveData({
         text,
@@ -1664,7 +1665,7 @@ export class SensitiveDataPanel extends LitElement {
     const stored = storedForm(
       this._testedText,
       result.matches,
-      this._form.types
+      effectiveTypes(this._form)
     );
     const matches = segments(this._testedText, result.matches).map((part) =>
       part.type
