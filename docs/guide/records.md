@@ -12,7 +12,7 @@ Enterprise.
 1. In the console sidebar, open **Audit**.
 2. Click **Records**.
 
-![Settings > Records with the audit integrity summary](../assets/screenshots/guide/records.png)
+![Audit > Records with the audit integrity summary](../assets/screenshots/guide/records.png)
 
 The page opens at `/console/settings/records`. It has five sections:
 **Audit integrity**, **Signing keys**, **Retention**, **Legal holds** and

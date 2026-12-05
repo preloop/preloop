@@ -131,8 +131,7 @@ Arguments: {"command": "kubectl rollout restart deployment/api"}
 
 The justification is stored as `agent_reasoning` on the approval request, so it is visible wherever the request is: notifications, the request detail page, and webhook payloads.
 
-!!! cloud "Cloud and Enterprise"
-    The **Audit > All events** view, which lists every tool call with its arguments, reasoning and action, comes from the audit plugin. In open-source Preloop, the same calls appear in each runtime session's timeline.
+**Audit > All events** lists every tool call with its arguments, reasoning and action. The same calls also appear in each runtime session's timeline. See [Review audit events](../audit-events.md).
 
 ---
 
