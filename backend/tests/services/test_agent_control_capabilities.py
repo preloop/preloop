@@ -87,6 +87,7 @@ def test_agent_fields_use_presence_report(monkeypatch) -> None:
             "models": [{"id": "model-a", "label": "Model A"}],
             "modes": [{"id": "plan", "label": "Plan"}],
             "current_model": "model-a",
+            "current_mode": "plan",
         },
     )
     fields = _managed_agent_control_fields(
@@ -98,6 +99,7 @@ def test_agent_fields_use_presence_report(monkeypatch) -> None:
     assert fields["control_models"] == [{"id": "model-a", "label": "Model A"}]
     assert fields["control_modes"] == [{"id": "plan", "label": "Plan"}]
     assert fields["control_current_model"] == "model-a"
+    assert fields["control_current_mode"] == "plan"
     assert fields["control_offline_reason"] is None
 
 
@@ -189,3 +191,15 @@ def test_presence_keeps_reported_ids_across_heartbeats() -> None:
     snapshot = manager._presence["agent-1"]
     assert snapshot["capability_ids"] == ["set_model"]
     assert snapshot["models"] == ["m"]
+
+
+def test_presence_keeps_reported_current_mode_across_heartbeats() -> None:
+    from preloop.api.endpoints.agent_control import AgentControlConnectionManager
+
+    manager = AgentControlConnectionManager()
+    manager.record_presence(
+        "agent-1",
+        {"capability_ids": ["set_mode"], "current_mode": "plan"},
+    )
+    manager.record_presence("agent-1", {"session_mode": "remote"})
+    assert manager._presence["agent-1"]["current_mode"] == "plan"

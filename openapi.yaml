@@ -59536,6 +59536,11 @@ components:
           - type: string
           - type: 'null'
           title: Control Current Model
+        control_current_mode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Control Current Mode
         control_state:
           type: string
           title: Control State

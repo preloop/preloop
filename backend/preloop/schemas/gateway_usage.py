@@ -660,6 +660,7 @@ class ManagedAgentSummary(BaseModel):
     control_models: List[dict[str, str]] = Field(default_factory=list)
     control_modes: List[dict[str, str]] = Field(default_factory=list)
     control_current_model: Optional[str] = None
+    control_current_mode: Optional[str] = None
     control_state: str = "unsupported"
     control_enabled: bool = False
     control_online: bool = False

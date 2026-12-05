@@ -22,6 +22,7 @@ agent:
 | `control_models` | `{id, label}[]` | *new*. Models the plugin reports as selectable. Empty when `set_model` is not a capability. |
 | `control_modes` | `{id, label}[]` | *new*. Modes (for example `default`, `plan`, `accept_edits`, `full_auto`) the plugin reports. |
 | `control_current_model` | `string \| null` | *new*. Model the plugin reports as active. |
+| `control_current_mode` | `string \| null` | *new*. Mode the plugin reports as active (presence key `current_mode`). `null` until the plugin reports one; clients then rely on `mode_changed`. |
 
 Capability ids (a client shows a control only when its id is present):
 
@@ -159,9 +160,9 @@ sessions-first home for mobile and web.
 
 - Presence `capabilities` frame (and the `session_mode` frame when the values
   change) carries `capability_ids: string[]` (section 1 ids the plugin
-  supports), `models: [{id,label}]`, `modes: [{id,label}]` and
-  `current_model: string|null`. The server builds `control_capabilities` from
-  `capability_ids`; the older `capabilities` dict stays for old servers.
+  supports), `models: [{id,label}]`, `modes: [{id,label}]`,
+  `current_model: string|null` and `current_mode: string|null`. The server
+  builds `control_capabilities` from `capability_ids`; the older `capabilities` dict stays for old servers.
 - Model and mode: the server sends `{type:"command", name:"set_model"|"set_mode",
   message_id, payload:{runtime_session_id, model|mode}}`. The plugin answers
   with `command_ack` and `command_result`, then emits `model_changed {model}` or

@@ -837,6 +837,11 @@ def _managed_agent_control_fields(
             if can_set_model and isinstance(snapshot.get("current_model"), str)
             else None
         ),
+        "control_current_mode": (
+            str(snapshot.get("current_mode"))[:200]
+            if can_set_mode and isinstance(snapshot.get("current_mode"), str)
+            else None
+        ),
         "control_modes": reported_choices(
             snapshot.get("modes"), validation.get("control_modes")
         )

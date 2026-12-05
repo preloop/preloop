@@ -354,7 +354,13 @@ class AgentControlConnectionManager:
                 incoming["capabilities"] = previous_capabilities
         # The plugin reports its control ids, models and modes on the
         # capabilities frame and again only when they change.
-        for key in ("capability_ids", "models", "modes", "current_model"):
+        for key in (
+            "capability_ids",
+            "models",
+            "modes",
+            "current_model",
+            "current_mode",
+        ):
             if key not in incoming and key in previous:
                 incoming[key] = previous[key]
         self._presence[managed_agent_id] = incoming
