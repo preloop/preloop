@@ -376,7 +376,8 @@ the next request's `before`. Each page uses the calling run's start time as
 the window end. The aggregate covers the whole window. The success rate
 uses finished runs and the no-op rate uses finished runs with a recorded
 `early_stop` boolean. Missing observations return null. Cost is in USD as
-recorded. A delivery without a matching publisher acknowledgement remains
+recorded. Each run carries `model_requests`, the number of model gateway
+requests it made (one per model turn, the count `max_turns` is enforced on). A delivery without a matching publisher acknowledgement remains
 unconfirmed. The summary includes bounded result text and excludes logs,
 workspace contents and raw results.
 
