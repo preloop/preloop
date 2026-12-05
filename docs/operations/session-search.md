@@ -1,6 +1,6 @@
-# Session search
+# Operate session search
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Searching session content is two mechanisms with one entry point. Keyword
 search reads a corpus of text chunks, `session_search_document`, and is the
@@ -13,6 +13,8 @@ has been indexed. It merges those matches first, deduplicates by session ID,
 and labels identity and content hits separately. If either source fails, the
 other source's results remain available alongside the error.
 
+![The Sessions view with search, filters and the Semantic search settings link](../images/reference/console-sessions.png)
+
 A content link opens the activity page around its activity, usage or delivered
 note ID. The matching row scrolls into view and is marked for two seconds.
 Activity pages use 20 prompt turns by default in the console, keeping transcript
@@ -23,7 +25,7 @@ A focused window exposes **Load newer activity** so the rest of a large turn sta
 reachable. A 2,000-row safety cap can split unusually large turns; `partial_turn`
 identifies that case and the cursors preserve access to rows on both sides. Without the opt-in the existing activity overview is unchanged.
 
-## What is in the corpus, and when it got there
+## What is in the search corpus, and when it got there
 
 Chunks are written on the request path, as the content is stored. A gateway
 interaction becomes `gateway_interaction` chunks, a tool call becomes a
@@ -68,7 +70,7 @@ of the window it covered, `indexed_from` and `indexed_through`, plus
 `backfill_complete` and `backfill_state`, and the console shows a notice
 naming the date the corpus reaches back to.
 
-## The history backfill
+## Index older sessions with the history backfill
 
 `SESSION_SEARCH_BACKFILL_ENABLED` (default **false**) starts a sweeper on the
 API role that walks each account's runtime sessions newest first and derives
@@ -105,10 +107,10 @@ writes rows or an account fails.
 Turning the sweeper off leaves everything it wrote in place. Turning it back
 on resumes from the watermark.
 
-## Who may search
+## Control who may search
 
 The core gates the endpoint with `view_runtime_sessions`, the permission
-every read role already has. Enterprise deployments require a second
+every read role already has. Preloop Enterprise deployments require a second
 permission, `search_session_content`, because reading a session you were
 pointed at and asking every transcript in the account a question are
 different acts. The enterprise role table is in `plugins/rbac/README.md` of
@@ -133,7 +135,7 @@ Every search, answered or refused, is audited with the actor and the source
 (`console` or `mcp`), so the trail separates a person's search from an
 agent's.
 
-## Turning on semantic search for an account
+## Turn on semantic search for an account
 
 Semantic search needs vectors, and vectors cost provider spend, so an account
 opts in explicitly. In the console, open **Sessions**, then **Semantic search
@@ -175,20 +177,12 @@ earlier opt in; a refusal (no model, a non-https or loopback endpoint) is a
 save leaves embedding on. `daily_cap_usd: null` clears the account cap back
 to the deployment default.
 
-Reading takes `view_runtime_sessions`; writing takes `manage_budgets`,
-because widening the scope is a spending decision. `scope` is
-`summaries_only` (the default, about one chunk per session) or `full` (every
-chunk, transcripts included, roughly forty times the storage and spend). An
-unknown scope is a 422. The deployment kill switch is
-`SESSION_EMBEDDING_ENABLED`; with it off no account embeds, and keyword
-indexing is unaffected. `SESSION_EMBEDDING_DAILY_CAP_USD` (default 2.0 USD)
-is the per-account daily ceiling on purpose-tagged `session_embedding`
-spend, and an account may set its own on the setting row. Reaching the cap is
-a degraded state, not an error: chunks stay pending for the next day's run.
-[`session-embedding.md`](session-embedding.md) covers the worker, the scope
-arithmetic and the shared API key allow-list.
+Reading takes `view_runtime_sessions`; writing takes `manage_budgets`. For
+the `scope` values, the deployment kill switch (`SESSION_EMBEDDING_ENABLED`),
+the daily cap, the worker settings and the shared API key allow-list, see
+[Run the session embedding worker](session-embedding.md).
 
-## Degraded reasons the answer can carry
+## Understand degraded search answers
 
 A search never errors because half of it could not run. It returns what it
 could and names what it could not, in `degraded.reasons`.
@@ -208,7 +202,7 @@ could and names what it could not, in `degraded.reasons`.
 Keyword results are never degraded by any of these: the keyword half of a
 keyword search reads the whole corpus.
 
-## Reading an empty answer
+## Diagnose an empty search answer
 
 Three different things look identical to a user and are distinguishable from
 one response:

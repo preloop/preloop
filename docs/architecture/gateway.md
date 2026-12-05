@@ -1,6 +1,6 @@
 # OpenAI-Compatible Model Gateway
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
 
 Managed runtimes send model traffic through Preloop's OpenAI- and Anthropic-compatible gateway. This chapter covers gateway ingress, accounting, budgets, and the runtime session identity layer used for browsing and audit.
 

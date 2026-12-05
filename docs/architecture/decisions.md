@@ -1,6 +1,6 @@
 # Technical Decisions
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
 
 This chapter records technical choices: FastAPI for the REST API, Python, PostgreSQL, and how the stack is deployed (Compose, Helm, service roles).
 
@@ -8,7 +8,7 @@ Decisions that need a recorded status (Proposed, Accepted, Superseded) live as n
 
 - [ADR 0001: API versioning before 1.0](decisions/0001-api-versioning.md) (Accepted)
 
-## REST API Implementation
+## Why FastAPI for the REST API
 Preloop implements a RESTful HTTP API using FastAPI, which provides:
 - High performance with Starlette and Pydantic
 - Automatic OpenAPI documentation generation
@@ -17,13 +17,13 @@ Preloop implements a RESTful HTTP API using FastAPI, which provides:
 - Dependency injection system
 - Middleware for authentication, logging, etc.
 
-## Language and Framework
+## Why Python
 Python is chosen as the primary language due to its strong ecosystem for machine learning and data processing, which is essential for similarity search and embedding generation. FastAPI is used for the REST API due to its performance, type safety, and automatic OpenAPI documentation generation.
 
-## Database
+## Why PostgreSQL
 PostgreSQL with the PGVector extension is used. The `preloop.models` module encapsulates all database interaction logic, providing a clean separation from the API and synchronization services. This allows for centralized data management and schema evolution.
 
-## Deployment
+## How Preloop is deployed
 The system is designed to be containerized using Docker, enabling easy deployment in various environments including Kubernetes clusters. Stateless components enable horizontal scaling under load.
 
 *   **Service roles:** `PRELOOP_SERVICE_ROLE` (`all` | `api` | `gateway`, default `all`) gates which subsystems boot in a given container: API-only deployments skip gateway-only surfaces and gateway-only deployments skip the MCP server, NATS WS consumer, execution monitor, plugins' API workers, and approval-repair passes. `create_app` lazy-imports API-only routers and MCP/auth so a dedicated gateway does not load the control-plane import graph. Compose already splits `api` and `gateway`. The Helm chart sets `PRELOOP_SERVICE_ROLE=api` and `PRELOOP_SERVICE_ROLE=gateway` on those Deployments so Kubernetes pods do not fall back to `all` and import the control plane into every gateway replica.
@@ -46,7 +46,7 @@ rejections and unhandled errors retain it. CLI and console REST URL builders
 share a prefix within each client; they do not negotiate versions by header.
 
 
-### Native permission-check database capacity
+### Reserve database connections for permission checks
 
 API processes reserve two synchronous and two asynchronous connections for native
 permission checks, including credential classification, policy evaluation and
@@ -55,7 +55,7 @@ base size and has zero overflow. General request capacity remains available
 to API listings, reporting and background work through the usual pools.
 
 `DATABASE_PERMISSION_SYNC_POOL_SIZE` and `DATABASE_PERMISSION_ASYNC_POOL_SIZE`
-configure the respective reserves. Keep the configured `DATABASE_POOL_SIZE`
+configure the respective reserves (default 2 each). Keep the configured `DATABASE_POOL_SIZE`
 larger than each reserve to preserve the existing connection budget and at
 least one general connection per driver. `DATABASE_PERMISSION_POOL_TIMEOUT`
 defaults to three seconds for a reserved checkout.

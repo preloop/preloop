@@ -21,7 +21,7 @@ The generator is pinned by digest in the workflows.
 When enabled, Docker Hub backend/console mirror inventories are also read back
 and compared with GHCR. Moving aliases such as `latest` are not additional image
 variants. Runtime plugins publish npm/PyPI packages; their test Dockerfiles are
-not release images. GitLab development builds and Enterprise Edition images are
+not release images. GitLab development builds and Preloop Enterprise images are
 outside this GitHub version-tag inventory.
 
 Scanner builds use native runners per architecture because inventory generation

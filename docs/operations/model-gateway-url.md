@@ -1,6 +1,9 @@
-# Which gateway URL an agent calls
+# Check which gateway URL an agent calls
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
+
+The *model gateway* is the Preloop service that proxies agent model traffic
+(`/openai`, `/anthropic`, `/gemini`) to the upstream provider.
 
 Every agent that routes model traffic through Preloop is told one base URL,
 and a wrong one fails the same way each time: `404 Not Found` from
@@ -28,6 +31,14 @@ one, highest precedence first:
 | `PRELOOP_API_SERVICE_HTTP_ENDPOINT` under Kubernetes | The API Service, with the gateway Service substituted (below) |
 | `http://host.docker.internal:8000/openai/v1` | The compose and single-node default |
 
+In the release Compose file, host port `8000` is the API service
+(`PRELOOP_SERVICE_ROLE=api`) and the gateway is published on host port `8001`.
+If agent containers on a Compose install get `404` from `/openai/v1`, set
+`PRELOOP_MODEL_GATEWAY_URL=http://host.docker.internal:8001/openai/v1` in the
+`environment` of the services that launch agents. The release Compose file
+does not forward this variable from `.env`, so add it with a Compose override
+file.
+
 ## In a Kubernetes deployment: the gateway Service, not the API Service
 
 The chart splits the image by role. API pods run
@@ -46,7 +57,7 @@ trailing `-api` in the API Service host for `-gateway` before appending
 explicitly `all`, which means one process is serving both surfaces and the
 API Service really does answer gateway routes.
 
-Checking a live deployment:
+To check a live deployment:
 
 ```sh
 kubectl set env deploy/<release>-api --list | grep MODEL_GATEWAY
@@ -101,3 +112,8 @@ The hostname check is best-effort against DNS rebinding: the upstream client
 resolves the name again and the connection is not pinned to the checked
 address. A hostname that does not resolve is not refused, since there is
 nothing to dial.
+
+## Related
+
+- [Expose Preloop with TLS](tls.md): proxy routes for `/openai/`, `/anthropic/` and `/gemini/`
+- [Install the open-source stack](installation.md)

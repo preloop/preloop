@@ -1,6 +1,6 @@
-# Request rate limiting
+# Configure request rate limiting
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop. On Preloop Cloud the limits are managed for you.
 
 Preloop throttles public, authentication and selected authenticated endpoints. Every
 rule is a fixed window: at most *limit* requests per *window* seconds for one
@@ -68,7 +68,7 @@ When the repository lookup budget is exhausted, a project refresh returns
 ¹ These two rules key on the leftmost `X-Forwarded-For` address, as before,
 not on the trusted-proxy walk described below.
 
-## Configuration
+## Change the limits
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -114,18 +114,18 @@ follows:
 | Passkey challenges, telemetry ingest, test push, tracker tests, repository lookups | `auth.passkey_challenge`, `telemetry.otlp_ingest`, `notifications.test_push`, `trackers.connection_test`, `projects.repository_metadata_lookup` | Same rule, in-process counters |
 | Second-factor proofs | the fixed MFA budgets | Refused: the proof is not accepted |
 
-The first six classes neither fail open nor fail closed. A request is never
+The first six classes neither fail open (allow everything) nor fail closed (refuse everything). A request is never
 refused because the limiter failed, so sign-in, token renewal and approval
 links stay up; it is never left unthrottled either, so a degraded database is
 not a window for unlimited guessing. Each replica enforces the full budget on
 its own until the store answers again, which is at most N times the budget
 across N replicas.
 
-Second-factor proofs are the exception. Their budgets are counted in the same
+Second-factor proofs are the exception (see [MFA limits](mfa.md#understand-storage-limits-and-rollback)). Their budgets are counted in the same
 transaction that accepts the proof, are not configurable, and have no
 in-process fallback: when the count cannot be read, the proof fails.
 
-## Sizing the defaults
+## Check the defaults against your traffic
 
 A limit that refuses ordinary use is worse than none, so the defaults leave
 room for the bursts below. Every per-address rule counts all users behind one
@@ -177,7 +177,8 @@ OpenTelemetry counter `preloop_rate_limit_hits_total{rule}`. Store fallbacks
 increment `preloop_rate_limit_store_errors_total{rule}`. Counters are exported
 when OTLP metrics are configured.
 
-Ingress-level limits remain a useful optional extra layer.
+Ingress-level limits remain a useful optional extra layer. For a host reverse
+proxy, see [Expose Preloop with TLS](tls.md).
 
 ### Failed-login audit events
 

@@ -1,11 +1,16 @@
-# Operating authenticator authentication
+# Run authenticator (MFA) sign-in
 
-Authenticator apps and recovery codes are available in Preloop without an
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Organization-wide policies are Preloop Enterprise only.
+
+Multi-factor authentication (MFA) asks for a second proof after the password.
+Authenticator apps (TOTP, time-based one-time passwords) and recovery codes are available in Preloop without an
 edition plugin. Enrollment is optional per user. Organization-wide policies,
 coverage reporting, and resetting another member from the console are separate
 Preloop Enterprise features supplied through optional policy hooks.
 
-## Lost phone and recovery codes
+![Settings > Security, showing the Authenticator app and Passkeys sections](../images/reference/console-security.png)
+
+## Reset a user who lost their phone and recovery codes
 
 Confirm the person's identity out of band. From the API installation, run:
 
@@ -23,7 +28,7 @@ Never put a secret or recovery code in the reason.
 This works on single-user installations. It requires administrative access to
 the server, not a working browser session for the locked-out user.
 
-## Restoring a database: keep SECRET_KEY
+## Restore a database without breaking MFA: keep SECRET_KEY
 
 Authenticator secrets are encrypted with `SECURITY__ENCRYPTION_KEY`. When that
 setting is empty, as in the release compose bundle, the key is derived from
@@ -47,7 +52,7 @@ A user with no recovery code left needs a reset with `scripts/reset_mfa.py`
 (see above) or, in Preloop Enterprise, **Reset sign-in** from an
 administrator.
 
-## Storage, limits, and rollback
+## Understand storage, limits, and rollback
 
 Back up the database and its encryption key together. TOTP secrets use the same
 Fernet encryption utility and key configuration as the secret service. Recovery
@@ -131,8 +136,13 @@ in a URL fragment, which is removed immediately. No session token is minted
 before proof. CLI social sign-in returns the completed token pair only to a
 validated loopback callback after the second factor succeeds.
 
-
 CLI social sign-in binds the loopback callback from validated OAuth state into the
 signed MFA challenge. Verification rejects a changed callback before consuming
 the code, and returns only the signed callback for browser delivery. The fragment
 address is a hint, never the authority for where completed tokens are sent.
+
+## Related
+
+- [Passkeys](../guide/users/passkeys.md)
+- [Upgrade Preloop](upgrade.md): back up the database and `.env` together
+- [Request rate limiting](rate-limiting.md)

@@ -1,11 +1,14 @@
-# Weekly report settings
+# Configure the weekly report
+
+Editions: Preloop Cloud and Preloop Enterprise. The settings API lives in Preloop; report delivery comes from the commercial plugin.
 
 The weekly report is enabled by default and runs deterministic checks for every account, including accounts with no review settings row. Account report opt-outs and recipient preferences still apply. Quiet exception weeks send no email.
 
-Model analysis is off by default in 1.0.0 and is planned to return in 1.1.0. The global `GOVERNANCE_REVIEW_MODEL_ANALYSIS_ENABLED` setting defaults to `false`. Each account's `governance_review_settings.model_analysis_override` is nullable: `true` enables analysis, `false` disables it, and `null` inherits the global default. An account value wins even when the global default differs. Account admins choose **Model analysis for this account** on the review settings page; platform admins use the same selector on the account details page. This permits testing on one account while the global default remains off.
+Model analysis is off by default. The global `GOVERNANCE_REVIEW_MODEL_ANALYSIS_ENABLED` setting defaults to `false`. Each account's `governance_review_settings.model_analysis_override` is nullable: `true` enables analysis, `false` disables it, and `null` inherits the global default. An account value wins even when the global default differs. Account admins choose **Model analysis for this account** on the review settings page; platform admins use the same selector on the account details page. This permits testing on one account while the global default remains off.
 
-When the effective value is off, no analysis model is resolved, no model budget is reserved, and no session work is queued. Deterministic reports are complete and say “Model analysis is not enabled.” The same gate covers session digests, semantic policy findings and follow-up checks, the AI usage policy summary, and optional exception-email synthesis. The latter retains its separate account opt-in and caps. When analysis is enabled, existing model selection, consent, allowance admission and daily/weekly limits apply; unknown allowances refuse summaries, and exhausted allowances do not prevent deterministic findings.
+When the effective value is off, no analysis model is resolved, no model budget is reserved, and no session work is queued. Deterministic reports are complete and say "Model analysis is not enabled." The same gate covers session digests, semantic policy findings and follow-up checks, the AI usage policy summary, and optional exception-email synthesis. The latter retains its separate account opt-in and caps. When analysis is enabled, existing model selection, consent, allowance admission and daily/weekly limits apply; unknown allowances refuse summaries, and exhausted allowances do not prevent deterministic findings.
 
+## Choose who receives reports
 
 Account settings expose independent switches through
 `GET` and `PUT /api/v1/weekly-report/preferences`:
@@ -37,6 +40,8 @@ a member may update only their own unsubscribe preference. CRUD serializes
 account changes and commits their audit records atomically. The console controls
 are gated by the existing governance-review capability. Report delivery, plan
 defaults and comparison orchestration are provided by the commercial plugin.
+
+## How personal reports are scoped
 
 The read-only report projections filter by account and optional attributed user
 before aggregation. Personal approvals count requests triggered through that

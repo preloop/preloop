@@ -1,6 +1,6 @@
 # ADR 0001: API versioning before 1.0
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
 
 | | |
 |---|---|

@@ -1,6 +1,6 @@
 # Redaction: what is masked, where, and what is not
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
 Preloop masks secrets before it logs, stores or forwards data it handles. It
 does this with field-name redaction and pattern redaction, applied at
