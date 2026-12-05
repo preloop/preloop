@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Flow pre-check, part 2 (#2541): `applies_to: [event]` evaluates the
+  pre-check on tracker and webhook events (continuations of an earlier run
+  never do), and `skip_unchanged: true` skips with reason `unchanged` when the
+  matched work equals that of the last successful run. The CLI gains
+  `preloop flow precheck <flow>` (exit 0 run, 3 skip, 1 error) and
+  `preloop flow trigger --no-precheck`; `flow trigger` and `--wait` treat a
+  `SKIPPED` execution as finished successfully and print the reason.
+- The daily CI and QA preset (#2544) reads the failing checks and failed runs
+  from `trigger_event.payload.precheck` when a pre-check is set, and a red
+  default branch now preempts every other candidate. The guide documents an
+  hourly schedule with a pre-check for GitHub repositories.
+
 - Flows can inspect their own run history and propose evidence-backed changes
   to flows in an operator-selected scope. Review diffs and apply or reject
   them under **Flows → Review proposals**. A disabled weekly preset follows

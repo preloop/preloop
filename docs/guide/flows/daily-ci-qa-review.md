@@ -111,28 +111,54 @@ For a busy repository, an interval schedule (every 2 hours, say) gives
 faster feedback. A tick with no new CI result costs a handful of provider
 requests and one short model turn, because the collector caches completed
 runs and the run stops early. With the flow pre-check stage (#2541), a tick
-with nothing new does not start a run at all. For example, run only when
-the default branch is red or a CI run failed since the last run:
+with nothing new does not start a run at all.
+
+The recommended setup for GitHub repositories checks every hour and runs
+only when the default branch is red or a CI run failed since the last run,
+and still reviews once a day:
 
 <!-- example: fragment -->
 ```yaml
+schedule_config:
+  type: interval
+  every: 1
+  unit: hours
 precheck:
   version: 1
   applies_to: [schedule]
   run_if: any
   max_skip_hours: 24
+  skip_unchanged: true
   checks:
     - id: main_red
       type: default_branch_ci
       state: failing
+      required_only: true
     - id: new_failures
       type: failed_ci_runs
       since: last_run
 ```
 
-The runs the pre-check matched are read first by the collector. With
-`max_skip_hours: 24`, the flow still reviews once a day even when nothing
-failed.
+- An hour with a green default branch and no new failed run is recorded as
+  `SKIPPED`: no runner, no model call, no cost. Consecutive skips fold into
+  one row with a count.
+- When `main_red` matches, the run receives the failing checks (names,
+  URLs, head SHA) in `{{trigger_event.payload.precheck}}`, and the prompt
+  makes the red default branch the only candidate: reproduce, fix, one pull
+  request against the default branch.
+- `skip_unchanged: true` stops the flow from running again every hour on
+  the same red head with the same failing checks after a run that
+  succeeded (for example one that already delivered the fix). A new commit,
+  a new failing check or a new failed run starts a run again.
+- `max_skip_hours: 24` forces a run once a day when nothing matched, so the
+  daily report still appears.
+- Keep the schedule payload (the knobs) when you change the schedule type.
+
+The preset does not ship with this pre-check enabled: a pre-check can only
+read GitHub repositories today, and the preset also serves GitLab. On a
+GitLab repository keep the daily schedule without a pre-check. The prompt
+works the same either way: without a `precheck` object it collects and
+ranks as usual, and a red default branch still comes first.
 
 ## Setting it up
 

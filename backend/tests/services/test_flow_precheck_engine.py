@@ -149,6 +149,8 @@ def facts(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
         "last_run_at": NOW - timedelta(hours=1),
         "last_real_run_at": NOW - timedelta(hours=1),
         "active": set(),
+        "last_real_status": None,
+        "last_real_digest": None,
     }
     monkeypatch.setattr(
         engine,
@@ -162,6 +164,8 @@ def facts(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
             last_run_at=state["last_run_at"],
             last_real_run_at=state["last_real_run_at"],
             active_pull_request_urls=set(state["active"]),
+            last_real_status=state["last_real_status"],
+            last_real_digest=state["last_real_digest"],
         ),
     )
 
@@ -230,8 +234,8 @@ class TestSchema:
             {"checks": [{"id": "x", "type": "issues"}] * 2},
             {"checks": [{"id": f"c{i}", "type": "issues"} for i in range(9)]},
             {"checks": [{"id": "Bad Id", "type": "issues"}]},
-            {"applies_to": ["event"], "checks": [{"id": "x", "type": "issues"}]},
-            {"skip_unchanged": True, "checks": [{"id": "x", "type": "issues"}]},
+            {"applies_to": ["push"], "checks": [{"id": "x", "type": "issues"}]},
+            {"skip_unchanged": "maybe", "checks": [{"id": "x", "type": "issues"}]},
             {"on_error": "skip", "checks": [{"id": "x", "type": "issues"}]},
         ],
     )
@@ -655,6 +659,83 @@ class TestEngine:
 
         assert len(json.dumps(outcome.document).encode()) <= MAX_CONTEXT_BYTES
         assert any(e["truncated"] for e in outcome.document["checks"].values())
+
+
+class TestPart2Schema:
+    def test_event_and_skip_unchanged_are_accepted(self) -> None:
+        parsed = FlowPrecheck.model_validate(
+            {**PRS, "applies_to": ["event"], "skip_unchanged": True}
+        )
+        assert parsed.applies_to == ["event"]
+        assert parsed.skip_unchanged is True
+
+    def test_skip_unchanged_defaults_off(self) -> None:
+        assert FlowPrecheck.model_validate(PRS).skip_unchanged is False
+
+
+class TestEventTrigger:
+    async def test_event_kind_is_gated_only_when_listed(self, facts) -> None:
+        assert await run(PRS, FakeReader(), kind="event") is None
+        on_event = {**PRS, "applies_to": ["event"]}
+        assert (await run(on_event, FakeReader(), kind="event")).action == "skip"
+        assert await run(on_event, FakeReader(), kind="schedule") is None
+
+
+class TestSkipUnchanged:
+    async def _digest_of_a_run(self, facts: Dict[str, Any]) -> str:
+        outcome = await run(PRS, FakeReader(prs=[pr(1)]))
+        assert outcome.action == "run"
+        return str(outcome.document["digest"])
+
+    async def test_same_items_after_a_success_skip_as_unchanged(self, facts) -> None:
+        facts["last_real_status"] = "SUCCEEDED"
+        facts["last_real_digest"] = await self._digest_of_a_run(facts)
+        outcome = await run({**PRS, "skip_unchanged": True}, FakeReader(prs=[pr(1)]))
+        assert outcome.action == "skip"
+        assert outcome.reason == "unchanged"
+        assert outcome.document["reason"] == "unchanged"
+        assert outcome.summary.startswith("Unchanged since the last run")
+
+    async def test_off_by_default_runs_again(self, facts) -> None:
+        facts["last_real_status"] = "SUCCEEDED"
+        facts["last_real_digest"] = await self._digest_of_a_run(facts)
+        assert (await run(PRS, FakeReader(prs=[pr(1)]))).action == "run"
+
+    async def test_a_new_head_runs(self, facts) -> None:
+        facts["last_real_status"] = "SUCCEEDED"
+        facts["last_real_digest"] = await self._digest_of_a_run(facts)
+        reader = FakeReader(prs=[pr(1, head_sha="fffffff")])
+        outcome = await run({**PRS, "skip_unchanged": True}, reader)
+        assert outcome.action == "run"
+
+    @pytest.mark.parametrize("status", ["FAILED", "STOPPED", "RUNNING"])
+    async def test_a_previous_run_that_did_not_succeed_runs(
+        self, facts, status: str
+    ) -> None:
+        facts["last_real_status"] = status
+        facts["last_real_digest"] = await self._digest_of_a_run(facts)
+        outcome = await run({**PRS, "skip_unchanged": True}, FakeReader(prs=[pr(1)]))
+        assert outcome.action == "run"
+
+    async def test_no_previous_digest_runs(self, facts) -> None:
+        facts["last_real_status"] = "SUCCEEDED"
+        outcome = await run({**PRS, "skip_unchanged": True}, FakeReader(prs=[pr(1)]))
+        assert outcome.action == "run"
+
+    async def test_max_skip_hours_still_forces(self, facts) -> None:
+        facts["last_real_status"] = "SUCCEEDED"
+        facts["last_real_digest"] = await self._digest_of_a_run(facts)
+        facts["last_real_run_at"] = NOW - timedelta(hours=30)
+        precheck = {**PRS, "skip_unchanged": True, "max_skip_hours": 24}
+        outcome = await run(precheck, FakeReader(prs=[pr(1)]))
+        assert outcome.action == "run"
+        assert outcome.document["forced"] is True
+
+    async def test_nothing_matched_keeps_reason_nothing_to_do(self, facts) -> None:
+        facts["last_real_status"] = "SUCCEEDED"
+        facts["last_real_digest"] = compute_digest({})
+        outcome = await run({**PRS, "skip_unchanged": True}, FakeReader())
+        assert outcome.reason == "nothing_to_do"
 
 
 class TestDigest:

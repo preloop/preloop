@@ -69,12 +69,14 @@ _RESERVED_BYTES = 1024
 #: Longest tracker title copied into the decision document.
 MAX_TITLE_CHARS = 120
 
-#: Skip reasons. ``unchanged`` and ``held`` are produced by later features
-#: that build on this engine.
+#: Skip reasons. ``held`` is produced by a later feature that builds on
+#: this engine.
 SKIP_NOTHING_TO_DO = "nothing_to_do"
+#: ``skip_unchanged``: the matched items equal those of the last real run.
+SKIP_UNCHANGED = "unchanged"
 
 #: Trigger kinds the engine is called for.
-TriggerKind = Literal["schedule", "manual", "dry_run"]
+TriggerKind = Literal["schedule", "manual", "event", "dry_run"]
 
 #: Tracker types whose projects are code repositories. A Jira project on a
 #: flow names issues, not a repository, so it is not a pre-check target.
@@ -471,6 +473,10 @@ class _InternalFacts:
     last_run_at: datetime
     last_real_run_at: Optional[datetime]
     active_pull_request_urls: Set[str]
+    #: Status of the newest non-skipped execution, if any.
+    last_real_status: Optional[str] = None
+    #: Digest of the pre-check that started that execution, if one ran.
+    last_real_digest: Optional[str] = None
 
 
 def _read_internal_facts(
@@ -485,13 +491,20 @@ def _read_internal_facts(
     )
     last = crud_flow_execution.last_non_skipped(db, flow_id=flow.id)
     last_real: Optional[datetime] = None
+    last_status: Optional[str] = None
+    last_digest: Optional[str] = None
     last_run_at = created
     if last is not None:
         last_real = _parse_iso(last.start_time)
+        last_status = str(last.status or "") or None
         details: Dict[str, Any] = dict(last.trigger_event_details or {})
         payload: Dict[str, Any] = details.get("payload") or {}
         scheduled = _parse_iso(payload.get("scheduled_at")) if payload else None
         last_run_at = scheduled or last_real or created
+        previous = payload.get("precheck") if isinstance(payload, Mapping) else None
+        if isinstance(previous, Mapping) and not previous.get("precheck_error"):
+            digest = previous.get("digest")
+            last_digest = digest if isinstance(digest, str) else None
     active: Set[str] = set()
     if needs_active and getattr(flow, "account_id", None) is not None:
         for url in crud_flow_execution.active_pull_request_urls(
@@ -504,6 +517,8 @@ def _read_internal_facts(
         last_run_at=last_run_at,
         last_real_run_at=last_real,
         active_pull_request_urls=active,
+        last_real_status=last_status,
+        last_real_digest=last_digest,
     )
 
 
@@ -545,8 +560,9 @@ async def evaluate_precheck(
         flow: The flow row.
         event_data: The trigger about to start a run; a schedule trigger
             carries ``payload.previous_scheduled_at``.
-        trigger_kind: ``schedule`` or ``manual`` evaluate only when the
-            pre-check lists them in ``applies_to``; ``dry_run`` always does.
+        trigger_kind: ``schedule``, ``manual`` or ``event`` evaluate only
+            when the pre-check lists them in ``applies_to``; ``dry_run``
+            always does.
         precheck: A draft to evaluate instead of the stored one (dry run).
         reader_factory: Builds a reader for a tracker; defaults to
             :func:`~preloop.services.flow_precheck_reader.build_reader`.
@@ -701,26 +717,40 @@ async def evaluate_precheck(
 
     matched = [entry["matched"] for entry in results.values()]
     should_run = any(matched) if parsed.run_if == "any" else all(matched)
-    forced = False
-    if not should_run and parsed.max_skip_hours is not None:
+    # Computed before capping, so a truncation does not change the identity
+    # of the work.
+    digest = compute_digest(results)
+    overdue = False
+    if parsed.max_skip_hours is not None:
         reference = facts.last_real_run_at or _parse_iso(
             getattr(flow, "created_at", None)
         )
-        if reference is not None and moment - reference >= timedelta(
+        overdue = reference is not None and moment - reference >= timedelta(
             hours=parsed.max_skip_hours
-        ):
-            forced = True
+        )
+    reason = SKIP_NOTHING_TO_DO
+    if (
+        should_run
+        and parsed.skip_unchanged
+        and facts.last_real_status == "SUCCEEDED"
+        and facts.last_real_digest == digest
+    ):
+        should_run = False
+        reason = SKIP_UNCHANGED
+    forced = not should_run and overdue
     cap_document(document)
-    document["digest"] = compute_digest(results)
+    document["digest"] = digest
     summary = _summary(results)
     if should_run or forced:
         document["decision"] = "run"
         document["forced"] = forced
         return PrecheckOutcome(action="run", document=document, summary=summary)
     document["decision"] = "skip"
-    document["reason"] = SKIP_NOTHING_TO_DO
+    document["reason"] = reason
+    if reason == SKIP_UNCHANGED:
+        summary = f"Unchanged since the last run: {summary}"[:1000]
     return PrecheckOutcome(
-        action="skip", document=document, summary=summary, reason=SKIP_NOTHING_TO_DO
+        action="skip", document=document, summary=summary, reason=reason
     )
 
 

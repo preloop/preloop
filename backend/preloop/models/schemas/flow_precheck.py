@@ -218,9 +218,8 @@ PrecheckCheck = Annotated[
     Field(discriminator="type"),
 ]
 
-#: Trigger kinds a pre-check can gate. Event triggers arrive in a later
-#: release; until then a pre-check that names them is refused.
-PrecheckTriggerKind = Literal["schedule", "manual"]
+#: Trigger kinds a pre-check can gate.
+PrecheckTriggerKind = Literal["schedule", "manual", "event"]
 
 
 def _default_applies_to() -> List[PrecheckTriggerKind]:
@@ -237,7 +236,8 @@ class FlowPrecheck(_Strict):
         description=(
             "Trigger kinds that evaluate the pre-check. schedule: every tick. "
             "manual: console, API and CLI runs, unless the caller passes "
-            "skip_precheck. Retries, continuations, delegated children and "
+            "skip_precheck. event: tracker and webhook events that matched "
+            "the trigger, except continuations of an earlier run. Retries, continuations, delegated children and "
             "restricted CI runs never evaluate it."
         ),
     )
@@ -258,6 +258,14 @@ class FlowPrecheck(_Strict):
         description=(
             "Run anyway (forced) once the newest execution that was not "
             "skipped is older than this."
+        ),
+    )
+    skip_unchanged: bool = Field(
+        default=False,
+        description=(
+            "Skip (reason unchanged) when the matched items are the same as "
+            "the newest run that was not skipped, and that run succeeded. "
+            "max_skip_hours still forces a run."
         ),
     )
     checks: List[PrecheckCheck] = Field(min_length=1, max_length=MAX_PRECHECK_CHECKS)

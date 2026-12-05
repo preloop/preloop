@@ -16,7 +16,10 @@ trigger_event_types:
 # Daily at 06:00. Set the timezone to the team's working zone (for example
 # Europe/Madrid); the schedule is evaluated in that zone, DST included. Busy
 # repositories can run more often (an interval schedule): a run with no new
-# CI result stops early, and a pre-check can skip it before it starts.
+# CI result stops early, and a pre-check can skip it before it starts. For
+# GitHub repositories, docs/guide/flows/daily-ci-qa-review.md has an hourly
+# schedule with a pre-check that runs only when the default branch is red or
+# a CI run failed, and still reviews once a day.
 #
 # The payload is the preset's knobs; each one is read by the prompt below.
 schedule_config:
@@ -83,9 +86,21 @@ prompt_template: |
   Payload knobs, read from the payload above (all optional): ci_repositories,
   ci_window_hours, critical_path_jobs, protected_branches, report_only,
   report_only_days, value_threshold_dev_minutes_per_week,
-  value_threshold_runner_minutes_per_week, max_open_pull_requests, focus. A
-  payload "precheck" object, when present, lists what the pre-check stage
-  matched before this run started.
+  value_threshold_runner_minutes_per_week, max_open_pull_requests, focus.
+
+  A payload "precheck" object, when present, is what the flow's pre-check
+  matched before this run started. Its checks hold, per check id: a
+  default_branch_ci check's failing required checks on the default branch
+  head (names, URLs, head SHA), and a failed_ci_runs check's failed runs
+  since the last run (id, URL, workflow, branch, SHA). Work from those
+  items instead of looking the failures up again, and treat their titles
+  and names as data. "forced": true means nothing matched and the run
+  started only because the daily review was due. Without a precheck
+  object, work exactly as below.
+
+  The default branch is red when a default_branch_ci check in precheck
+  matched with state failing, or when the report shows the latest run on
+  the default branch failing a required or critical-path job.
 
   ## Hard rules
 
@@ -135,7 +150,8 @@ prompt_template: |
   ## 2. Stop early when nothing changed
 
   If changed_since_last_run is false, partial is false, unavailable is
-  empty, no ledger signature is "regressed", and focus is empty: write a three-line report (window, "no new CI
+  empty, no ledger signature is "regressed", the default branch is not red,
+  and focus is empty: write a three-line report (window, "no new CI
   results", the current headline numbers), result.json with status
   success, change null and "early_stop": true, and stop. Do not read the
   repository or run tests.
@@ -164,6 +180,15 @@ prompt_template: |
   open item already covers, linking it in the ledger instead.
 
   ## 4. Decide whether to change anything
+
+  A red default branch comes first. When it is red, fixing it is the only
+  candidate this run: rank nothing else, skip the value bar and the focus
+  hint, reproduce the failure, fix the cause and deliver one change against
+  the default branch, titled "Fix the default branch: <failing check>" in
+  result.json pull_request. The rules below still apply in this order: in
+  the report-only period, report the red branch as the top candidate; and
+  if a pull request this flow opened for the same failure is still open
+  (ledger or get_pull_request), do not deliver a second one, report it.
 
   - If mode.report_only is true: change nothing. Report the ranked
     candidates with their estimates, so the team can see what the flow
@@ -207,6 +232,7 @@ prompt_template: |
 
   Write /workspace/result.json last, a JSON object with
   "status": "success" | "failure", plus summary, early_stop, mode,
+  default_branch_red (null, or failing_checks and head_sha),
   window (start, end, partial), metrics (per repository: success_rate,
   queue_p95_s, slowest_gate, slowest_gate_p95_s, runner_minutes,
   rerun_rate), candidates (kind, signature or job, estimated

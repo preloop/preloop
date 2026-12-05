@@ -52033,13 +52033,15 @@ components:
             enum:
             - schedule
             - manual
+            - event
           type: array
           minItems: 1
           title: Applies To
           description: 'Trigger kinds that evaluate the pre-check. schedule: every
             tick. manual: console, API and CLI runs, unless the caller passes skip_precheck.
-            Retries, continuations, delegated children and restricted CI runs never
-            evaluate it.'
+            event: tracker and webhook events that matched the trigger, except continuations
+            of an earlier run. Retries, continuations, delegated children and restricted
+            CI runs never evaluate it.'
         run_if:
           type: string
           enum:
@@ -52067,6 +52069,13 @@ components:
           title: Max Skip Hours
           description: Run anyway (forced) once the newest execution that was not
             skipped is older than this.
+        skip_unchanged:
+          type: boolean
+          title: Skip Unchanged
+          description: Skip (reason unchanged) when the matched items are the same
+            as the newest run that was not skipped, and that run succeeded. max_skip_hours
+            still forces a run.
+          default: false
         checks:
           items:
             oneOf:

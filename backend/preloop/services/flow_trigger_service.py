@@ -3110,6 +3110,30 @@ class FlowTriggerService:
                             flow.id,
                             ci_resume.get("execution_id"),
                         )
+                    if (
+                        source_execution is None
+                        and isinstance(getattr(flow, "precheck", None), dict)
+                        # A halted account reads no tracker: the start below
+                        # records the kill-switch block as for any flow.
+                        and not self._flows_halted(flow.account_id)
+                    ):
+                        # A continuation of an earlier run never evaluates
+                        # the pre-check: that run already decided there was
+                        # work. Fresh runs do when applies_to lists event; a
+                        # flow without a stored pre-check skips this block.
+                        gated = await self._gate_on_precheck(
+                            flow, event_copy, trigger_kind="event"
+                        )
+                        if isinstance(gated, str):
+                            logger.info(
+                                "Flow '%s' (%s) not started for %s: %s",
+                                flow.name,
+                                flow.id,
+                                event_type,
+                                gated,
+                            )
+                            continue
+                        event_copy = gated
                     from preloop.services.event_review import (
                         EventReviewUnavailableError,
                         build_event_review_binding,
@@ -3223,7 +3247,7 @@ class FlowTriggerService:
         Args:
             flow: Flow about to get an execution.
             event_data: Trigger the execution would be created from.
-            trigger_kind: ``schedule`` or ``manual``.
+            trigger_kind: ``schedule``, ``manual`` or ``event``.
 
         Returns:
             The event data to run with (carrying the decision document at
@@ -3638,11 +3662,18 @@ class FlowTriggerService:
             if precheck is not None:
                 outcome, recorded = precheck
                 if recorded is not None:
+                    # The stored document carries what the recording added
+                    # (a folded skip's skip_count), the decision does not.
+                    stored = (
+                        (recorded.trigger_event_details or {}).get("payload") or {}
+                    ).get("precheck")
                     return {
                         "id": str(recorded.id),
                         "status": recorded.status,
                         "flow_id": flow_id_str,
-                        "precheck": outcome.document,
+                        "precheck": stored
+                        if isinstance(stored, dict)
+                        else outcome.document,
                     }
                 from preloop.services.flow_precheck import with_precheck_document
 

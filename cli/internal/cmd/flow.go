@@ -85,6 +85,8 @@ var flowTriggerCmd = &cobra.Command{
 In CI (stdin is not a TTY) the command waits for a terminal status by default
 and streams execution logs to stdout. The same logs remain visible in the
 console execution view. Exit status is non-zero on FAILED, STOPPED, or TIMEOUT.
+A run the flow's pre-check skipped (SKIPPED, nothing to do) exits 0 and prints
+the reason; --no-precheck starts the run without evaluating the pre-check.
 
 With --stop-on-interrupt (default on when stdin is not a TTY), SIGINT or
 SIGTERM during --wait stops the execution on the server, prints its id and
@@ -101,11 +103,12 @@ Examples:
 }
 
 func init() {
-	flowCmd.AddCommand(flowTriggerCmd, newFlowRetryCmd())
+	flowCmd.AddCommand(flowTriggerCmd, newFlowRetryCmd(), newFlowPrecheckCmd())
 	flowTriggerCmd.Flags().String("payload", "", "JSON trigger payload, or - to read stdin")
 	flowTriggerCmd.Flags().Bool("wait", false, "stream logs until the execution finishes (default on when stdin is not a TTY)")
 	flowTriggerCmd.Flags().String("runner", "", "pin the execution to a self-hosted runner id, name, or label")
 	flowTriggerCmd.Flags().Duration("timeout", defaultFlowWaitTimeout, "how long --wait will poll before exiting")
+	flowTriggerCmd.Flags().Bool("no-precheck", false, "start the run without evaluating the flow's pre-check")
 	flowTriggerCmd.Flags().Bool("stop-on-interrupt", false, "stop the execution when --wait is interrupted by SIGINT or SIGTERM (default on when stdin is not a TTY)")
 }
 
@@ -173,6 +176,10 @@ func runFlowTrigger(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	noPrecheck, err := cmd.Flags().GetBool("no-precheck")
+	if err != nil {
+		return err
+	}
 
 	client, err := api.NewClient(FlagToken, FlagURL)
 	if err != nil {
@@ -184,8 +191,12 @@ func runFlowTrigger(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	triggerPath := flowsPath + "/" + flowID + "/trigger"
+	if noPrecheck {
+		triggerPath += "?skip_precheck=true"
+	}
 	var result flowTriggerResult
-	if err := client.Post(flowsPath+"/"+flowID+"/trigger", payload, &result); err != nil {
+	if err := client.Post(triggerPath, payload, &result); err != nil {
 		return fmt.Errorf("failed to trigger flow: %w", err)
 	}
 	if result.ID == "" {
@@ -194,6 +205,11 @@ func runFlowTrigger(cmd *cobra.Command, args []string) error {
 
 	fmt.Fprintf(cmd.OutOrStdout(), "Triggered flow %s (execution %s, status %s)\n",
 		flowID, result.ID, result.Status)
+	if strings.EqualFold(result.Status, statusSkipped) {
+		// Recorded terminal by the pre-check: there is nothing to wait for.
+		fmt.Fprintln(cmd.OutOrStdout(), skippedLine(result.ID, result.Precheck))
+		return nil
+	}
 
 	if !wait {
 		return nil
@@ -207,9 +223,10 @@ func runFlowTrigger(cmd *cobra.Command, args []string) error {
 }
 
 type flowTriggerResult struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	FlowID string `json:"flow_id"`
+	ID       string         `json:"id"`
+	Status   string         `json:"status"`
+	FlowID   string         `json:"flow_id"`
+	Precheck map[string]any `json:"precheck,omitempty"`
 }
 
 type flowStopResult struct {
@@ -218,8 +235,9 @@ type flowStopResult struct {
 }
 
 type flowExecutionStatus struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
+	ID       string         `json:"id"`
+	Status   string         `json:"status"`
+	Precheck map[string]any `json:"precheck,omitempty"`
 }
 
 type flowLogsResponse struct {
@@ -409,6 +427,10 @@ func waitForExecutionUntil(
 		if status == "SUCCEEDED" {
 			return nil
 		}
+		if status == statusSkipped {
+			fmt.Fprintln(out, skippedLine(executionID, exec.Precheck))
+			return nil
+		}
 		if terminalFailureStatuses[status] {
 			return fmt.Errorf("execution %s %s", executionID, status)
 		}
@@ -498,7 +520,7 @@ func stopInterruptedExecution(client *api.Client, executionID string, sig os.Sig
 	var current flowExecutionStatus
 	if err := client.Get(executionPath, &current); err == nil {
 		status := strings.ToUpper(strings.TrimSpace(current.Status))
-		if status == "SUCCEEDED" || terminalFailureStatuses[status] {
+		if status == "SUCCEEDED" || status == statusSkipped || terminalFailureStatuses[status] {
 			fmt.Fprintf(out, "Received %s; execution %s had already finished (final status %s)\n", sig, executionID, status)
 			return interrupted(status)
 		}
