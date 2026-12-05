@@ -825,6 +825,9 @@ describe('FlowView detail page language', () => {
       const text = (cell.textContent || '').replace(/\s+/g, ' ').trim();
       expect(text).to.contain('None.');
       expect(cell.querySelector('[data-run-limits-hint]')).to.exist;
+      // #2817: a plain label, no internal config key.
+      expect(text).to.contain('Advanced limits');
+      expect(text).not.to.contain('agent_config');
     } finally {
       element.remove();
     }

@@ -472,6 +472,34 @@ describe('ApprovalsView', () => {
       ).to.deep.equal(['done']);
     });
 
+    it('shows no countdown on a row whose agent stopped waiting (#2818)', async () => {
+      const notice =
+        'The agent stopped waiting, so this call will not run. Approving or ' +
+        'denying only records your decision; if the agent tries the call ' +
+        'again, it asks for a new approval.';
+      const element = await renderList([
+        baseRequest({
+          id: 'stopped',
+          expires_at: inMinutes(50),
+          execution_notice: notice,
+          rule_context: {
+            source: 'tool_default_workflow',
+            decision: 'require_approval',
+            rule_name: 'Example rule',
+            caller_stopped_at: new Date().toISOString(),
+          },
+        } as any),
+        baseRequest({ id: 'live', expires_at: inMinutes(40) }),
+      ]);
+      const row = (id: string) =>
+        element.shadowRoot!.querySelector(`[data-request-id="${id}"]`)!;
+      expect(row('stopped').textContent).to.contain(
+        'only records your decision'
+      );
+      expect(row('stopped').textContent).not.to.contain('expires');
+      expect(row('live').textContent).to.contain('expires');
+    });
+
     it('approves from the row without leaving the list', async () => {
       const element = await renderList([
         baseRequest({ id: 'ar-1', expires_at: inMinutes(10) }),

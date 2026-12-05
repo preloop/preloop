@@ -2,7 +2,8 @@ import { hasExternalDecision } from '../actions/approval-actions';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import { parseUTCDate } from '../utils/date';
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import consoleStyles from '../styles/console-styles.css?inline';
 import { customElement, property, state } from 'lit/decorators.js';
 import { approveRequest, declineRequest, getApprovalRequest } from '../api';
 import type { ApprovalRequest, ApprovalDecisionOptions } from '../types';
@@ -34,84 +35,89 @@ export class SessionApprovalCard extends LitElement {
   @state() private error = '';
   @state() private voted = false;
   @state() private forbidden = false;
-  static styles = css`
-    :host {
-      font-family: var(--sl-font-sans, system-ui, sans-serif);
-      color: var(--sl-color-neutral-900);
-      display: block;
-      margin: 0.5rem 0;
-    }
-    article {
-      border: 1px solid var(--sl-color-warning-400);
-      border-radius: 0.5rem;
-      padding: 0.8rem;
-      background: var(--sl-color-neutral-50);
-      overflow-wrap: anywhere;
-    }
-    article:focus-visible {
-      outline: 2px solid var(--sl-color-primary-600);
-      outline-offset: 2px;
-    }
-    .keys {
-      color: var(--console-meta-color, var(--sl-color-neutral-600));
-      font-size: var(--console-text-meta, 0.8125rem);
-    }
-    kbd {
-      font-family: var(
-        --console-font-mono,
-        'JetBrains Mono',
-        ui-monospace,
-        monospace
-      );
-    }
-    header,
-    .actions {
-      display: flex;
-      gap: 0.6rem;
-      flex-wrap: wrap;
-      align-items: center;
-    }
-    header {
-      font-weight: 600;
-    }
-    pre {
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-      max-height: 20rem;
-      overflow: auto;
-    }
-    textarea {
-      font: inherit;
-      box-sizing: border-box;
-      width: 100%;
-      margin: 0.5rem 0;
-      color: inherit;
-      background: var(--sl-color-neutral-0);
-      border: 1px solid var(--sl-color-neutral-300);
-    }
-    button,
-    a {
-      min-height: 2.5rem;
-    }
-    button:focus-visible,
-    a:focus-visible {
-      outline: 2px solid var(--sl-color-primary-500);
-    }
-    .error {
-      color: var(--sl-color-danger-700);
-    }
-    /* Phone: 44px tap targets for the decision (DESIGN.md D24). */
-    @media (max-width: 720px) {
-      .actions sl-button {
-        --sl-input-height-medium: 44px;
-        min-width: 44px;
+  // The console stylesheet carries the chip recipe and the link colour
+  // (DESIGN.md, Chips and Contrast), which a shadow root does not inherit.
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      :host {
+        font-family: var(--sl-font-sans, system-ui, sans-serif);
+        color: var(--sl-color-neutral-900);
+        display: block;
+        margin: 0.5rem 0;
+      }
+      article {
+        border: 1px solid var(--sl-color-warning-400);
+        border-radius: 0.5rem;
+        padding: 0.8rem;
+        background: var(--sl-color-neutral-50);
+        overflow-wrap: anywhere;
+      }
+      article:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: 2px;
+      }
+      .keys {
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        font-size: var(--console-text-meta, 0.8125rem);
+      }
+      kbd {
+        font-family: var(
+          --console-font-mono,
+          'JetBrains Mono',
+          ui-monospace,
+          monospace
+        );
+      }
+      header,
+      .actions {
+        display: flex;
+        gap: 0.6rem;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      header {
+        font-weight: 600;
+      }
+      pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 20rem;
+        overflow: auto;
+      }
+      textarea {
+        font: inherit;
+        box-sizing: border-box;
+        width: 100%;
+        margin: 0.5rem 0;
+        color: inherit;
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-300);
       }
       button,
       a {
-        min-height: 44px;
+        min-height: 2.5rem;
       }
-    }
-  `;
+      button:focus-visible,
+      a:focus-visible {
+        outline: 2px solid var(--sl-color-primary-500);
+      }
+      .error {
+        color: var(--sl-color-danger-700);
+      }
+      /* Phone: 44px tap targets for the decision (DESIGN.md D24). */
+      @media (max-width: 720px) {
+        .actions sl-button {
+          --sl-input-height-medium: 44px;
+          min-width: 44px;
+        }
+        button,
+        a {
+          min-height: 44px;
+        }
+      }
+    `,
+  ];
   protected willUpdate(changed: Map<string | number | symbol, unknown>): void {
     const previous = changed.get('request') as ApprovalRequest | undefined;
     if (this.request?.status !== 'pending') this.voted = false;
@@ -266,6 +272,8 @@ export class SessionApprovalCard extends LitElement {
       <header>
         <span>${r.tool_name}</span
         ><sl-badge
+          pill
+          class="chip"
           variant=${approvedAtTimeout ? 'neutral' : approvalStatusVariant(r.status)}
           >${approvedAtTimeout ? 'Approved at timeout' : approvalStatusLabel(r.status)}</sl-badge
         >

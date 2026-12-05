@@ -13,6 +13,12 @@ import {
 } from './failure-category';
 
 describe('failure-category', () => {
+  it('names no internal config keys in its tooltips (#2817)', () => {
+    for (const meta of Object.values(FAILURE_CATEGORY_META)) {
+      expect(meta.tooltip).not.to.match(/agent_config/);
+    }
+  });
+
   it('covers the vocabulary the server stores', () => {
     expect(Object.keys(FAILURE_CATEGORY_META)).to.have.members([
       'flow_config',

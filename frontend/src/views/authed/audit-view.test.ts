@@ -13,6 +13,16 @@ describe('AuditView', () => {
   let wsConnectStub: sinon.SinonStub;
   let wsCallback: ((message: any) => void) | null = null;
 
+  it('draws a pending approval with the shared neutral treatment (#2814)', () => {
+    const view = document.createElement('audit-view') as any;
+    expect(view._getOutcomeBadge('pending_approval').variant).to.equal(
+      'neutral'
+    );
+    expect(view._getOutcomeBadge('require_approval').variant).to.equal(
+      'warning'
+    );
+  });
+
   it('names extension findings and their lifecycle from the audit snapshot', async () => {
     const findings = [
       ...fleetExtensionFindings,
