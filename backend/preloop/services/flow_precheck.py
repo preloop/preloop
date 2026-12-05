@@ -41,6 +41,7 @@ from typing import (
     Sequence,
     Set,
 )
+from urllib.parse import unquote, urlsplit
 
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
@@ -272,6 +273,31 @@ def _as_mapping(value: Any) -> Dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def _gitlab_clone_slug(url: str, tracker: Any) -> str:
+    """Return a GitLab clone path on the saved tracker's configured origin."""
+    details = tracker.connection_details or {}
+    tracker_url = details.get("url") or tracker.url or "https://gitlab.com"
+    try:
+        host = urlsplit(tracker_url)
+        clone = urlsplit(url)
+        if (host.scheme, host.hostname, host.port) != (
+            clone.scheme,
+            clone.hostname,
+            clone.port,
+        ):
+            return ""
+    except ValueError:
+        return ""
+    base = host.path.rstrip("/").removesuffix("/api/v4") + "/"
+    if not clone.path.startswith(base):
+        return ""
+    path = unquote(clone.path[len(base) :]).rstrip("/").removesuffix(".git")
+    parts = path.split("/")
+    if len(parts) < 2 or any(part in ("", ".", "..", "-") for part in parts):
+        return ""
+    return path
+
+
 def resolve_flow_repositories(
     db: Session,
     *,
@@ -322,11 +348,13 @@ def resolve_flow_repositories(
         entry = _as_mapping(entry)
         if entry.get("project_id") or not entry.get("tracker_id"):
             continue
-        match = _GITHUB_URL.match(str(entry.get("repository_url") or "").strip())
-        if not match:
-            continue
+        url = str(entry.get("repository_url") or "").strip()
         tracker = crud_tracker.get(db, id=entry["tracker_id"], account_id=account_id)
-        if tracker is not None:
+        if tracker is None:
+            continue
+        if tracker.tracker_type == "gitlab":
+            add(_gitlab_clone_slug(url, tracker), tracker)
+        elif match := _GITHUB_URL.match(url):
             add(f"{match.group(1)}/{match.group(2)}", tracker)
     return list(found.values())
 

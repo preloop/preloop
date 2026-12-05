@@ -107,15 +107,10 @@ The same data is `GET /api/v1/flows/{flow_id}/ci-health?days=7`.
 
 ## Running it often, cheaply
 
-For a busy repository, an interval schedule (every 2 hours, say) gives
-faster feedback. A tick with no new CI result costs a handful of provider
-requests and one short model turn, because the collector caches completed
-runs and the run stops early. With the flow pre-check stage (#2541), a tick
-with nothing new does not start a run at all.
-
-The recommended setup for GitHub repositories checks every hour and runs
-only when the default branch is red or a CI run failed since the last run,
-and still reviews once a day:
+New clones check an hour at a time for GitHub and GitLab. They run when
+the default branch is red, a run on the default branch or a pull or merge
+request has failed since the last run, or 24 hours have elapsed without
+a run. The preset stores this configuration.
 
 <!-- example: fragment -->
 ```yaml
@@ -137,6 +132,7 @@ precheck:
     - id: new_failures
       type: failed_ci_runs
       since: last_run
+      scope: default_branch_and_pull_requests
 ```
 
 - An hour with a green default branch and no new failed run is recorded as
@@ -150,22 +146,23 @@ precheck:
   the same red head with the same failing checks after a run that
   succeeded (for example one that already delivered the fix). A new commit,
   a new failing check or a new failed run starts a run again.
-- `max_skip_hours: 24` forces a run once a day when nothing matched, so the
-  daily report still appears.
+- `max_skip_hours: 24` forces a review on the next hourly tick when the
+  flow has gone 24 hours without a run, including when matched work is
+  unchanged. Each triggered run produces the report.
 - Keep the schedule payload (the knobs) when you change the schedule type.
 
-The preset does not ship with this pre-check enabled: a pre-check can only
-read GitHub repositories today, and the preset also serves GitLab. On a
-GitLab repository keep the daily schedule without a pre-check. The prompt
-works the same either way: without a `precheck` object it collects and
-ranks as usual, and a red default branch still comes first.
+Existing flows keep their saved schedule and pre-check settings. To adopt
+the hourly setup on an existing flow, copy the configuration above and
+retain the schedule payload. The collector reports the latest default
+branch status. Measuring how long the branch spent red requires a history
+of branch-state transitions.
 
 ## Setting it up
 
 Clone the preset, add the repository to the flow's git clone
-configuration (and any other repositories to `ci_repositories`), and set
-the schedule's timezone to the team's zone (the schedule is evaluated in
-that zone, so 06:00 stays 06:00 across DST). Set `critical_path_jobs` to
+configuration, and enable the flow. The pre-check reads the flow's own
+repositories. Add any additional report-only repositories to
+`ci_repositories`. Set `critical_path_jobs` to
 the jobs your branch protection requires. Keep the
 `{{trigger_event.payload}}` line if you customize the prompt.
 

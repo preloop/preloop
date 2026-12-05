@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Annotated, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 #: Most checks one pre-check may hold.
 MAX_PRECHECK_CHECKS = 8
@@ -191,10 +191,27 @@ class FailedCiRunsCheck(_CheckBase):
     branches: NameList = Field(
         default_factory=list, description="Only these branches; empty means all."
     )
+    scope: Literal["all", "default_branch_and_pull_requests"] = Field(
+        default="all",
+        description=(
+            "With default_branch_and_pull_requests, include runs on the default "
+            "branch and runs triggered by pull or merge requests. Omit branches "
+            "when using this scope."
+        ),
+    )
     workflows: NameList = Field(
         default_factory=list,
         description="Only these workflow names; empty means all.",
     )
+
+    @model_validator(mode="after")
+    def _exclusive_branch_filters(self) -> FailedCiRunsCheck:
+        """Keep a named branch list and the default-branch scope unambiguous."""
+        if self.branches and self.scope != "all":
+            raise ValueError(
+                "branches and default_branch_and_pull_requests are exclusive"
+            )
+        return self
 
 
 class IssuesCheck(_CheckBase):

@@ -463,3 +463,29 @@ async def test_failed_runs_scan_a_full_page() -> None:
         limit=reader_module.FAILED_RUNS_SCAN,
     )
     assert recorder.requests[0].url.params["per_page"] == "100"
+
+
+async def test_failed_runs_scope_includes_the_default_branch_and_pr_events() -> None:
+    """Query both PR event types and emit overlapping runs once."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/repos/{REPO}":
+            return httpx.Response(200, json={"default_branch": "trunk"})
+        return httpx.Response(
+            200,
+            json={"workflow_runs": [{"id": 5, "name": "tests"}], "total_count": 1},
+        )
+
+    recorder = Recorder(handle)
+    page = await _reader(recorder).list_failed_ci_runs(
+        REPO,
+        since=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        branches=[],
+        limit=100,
+        default_branch_and_pull_requests=True,
+    )
+    assert [run.id for run in page.items] == [5]
+    assert [
+        (request.url.params.get("branch"), request.url.params.get("event"))
+        for request in recorder.requests[1:]
+    ] == [("trunk", None), (None, "pull_request"), (None, "pull_request_target")]

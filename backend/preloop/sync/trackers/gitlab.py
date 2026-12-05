@@ -100,6 +100,7 @@ class GitLabTracker(BaseTracker):
         connection_details: Dict[str, Any],
         *,
         initialize_client: bool = True,
+        authenticate: bool = True,
         request_timeout: Optional[float] = None,
     ) -> None:
         """
@@ -125,7 +126,8 @@ class GitLabTracker(BaseTracker):
             if probe_timeout() is not None:
                 bounded["timeout"] = probe_timeout()
             self.gl = gitlab.Gitlab(self.url, private_token=api_key, **bounded)
-            self.gl.auth()
+            if authenticate:
+                self.gl.auth()
         except gitlab.exceptions.GitlabAuthenticationError as e:
             raise TrackerAuthenticationError("GitLab authentication failed") from e
         except (
@@ -197,7 +199,12 @@ class GitLabTracker(BaseTracker):
             raise TrackerResponseError(f"GitLab API error: {e}")
 
     async def conditional_get(
-        self, path: str, etag: Optional[str], *, streamed: bool = False
+        self,
+        path: str,
+        etag: Optional[str],
+        *,
+        streamed: bool = False,
+        request_timeout: Optional[float] = None,
     ) -> ConditionalResponse:
         """GET an API path with ``If-None-Match``; 304 means unchanged.
 
@@ -209,6 +216,7 @@ class GitLabTracker(BaseTracker):
             path: Path under ``/api/v4``.
             etag: Validator from the previous read, or None for a plain GET.
             streamed: Return the raw response body for bounded trace reads.
+            request_timeout: Bound the read and refuse redirects when provided.
 
         Returns:
             The status, the body on 200, and the validator for next time.
@@ -218,6 +226,7 @@ class GitLabTracker(BaseTracker):
             TrackerAuthenticationError: On 401.
             TrackerResponseError: On any other error status.
             TrackerConnectionError: On network failure.
+            requests.Timeout: A read with a request timeout did not complete.
         """
         if self.gl is None:
             raise TrackerConnectionError("GitLab client is not initialized")
@@ -229,26 +238,37 @@ class GitLabTracker(BaseTracker):
                 opts["stream"] = True
             if etag:
                 opts["headers"]["If-None-Match"] = etag
+            if request_timeout is not None:
+                opts.update(timeout=request_timeout, allow_redirects=False)
             return gl.session.request("GET", gl._build_url(path), **opts)
 
         try:
             response = await asyncio.to_thread(send)
+        except requests.Timeout as e:
+            if request_timeout is not None:
+                raise
+            raise TrackerConnectionError("GitLab request timed out") from e
         except Exception as e:
             raise TrackerConnectionError(f"GitLab connection error: {e}")
         if streamed and response.status_code >= 300:
             response.close()
         if response.status_code == HTTP_STATUS_NOT_MODIFIED:
             return ConditionalResponse(
-                HTTP_STATUS_NOT_MODIFIED, None, response.headers.get("ETag") or etag
+                HTTP_STATUS_NOT_MODIFIED,
+                None,
+                response.headers.get("ETag") or etag,
+                response.headers,
             )
         if response.status_code == HTTP_STATUS_UNAUTHORIZED:
             raise TrackerAuthenticationError("GitLab authentication failed")
-        if response.status_code == 429:
+        if response.status_code == 429 or (
+            request_timeout is not None and response.headers.get("Retry-After")
+        ):
             raise TrackerRateLimitError(
-                "GitLab rate limit reached (429).",
+                "GitLab rate limit reached.",
                 retry_after=parse_retry_after(response.headers),
             )
-        if response.status_code >= 400:
+        if response.status_code >= (300 if request_timeout is not None else 400):
             raise TrackerResponseError(
                 f"GitLab API error: {response.status_code}",
                 status_code=response.status_code,
@@ -257,6 +277,7 @@ class GitLabTracker(BaseTracker):
             response.status_code,
             response if streamed else response.json(),
             response.headers.get("ETag"),
+            response.headers,
         )
 
     async def _make_request_no_retry(self, method, *args, **kwargs):

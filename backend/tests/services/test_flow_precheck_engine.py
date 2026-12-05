@@ -91,7 +91,7 @@ class FakeReader:
         return value
 
     async def list_open_pull_requests_with_state(
-        self, repository: str, *, include_drafts: bool
+        self, repository: str, *, include_drafts: bool, claim_labels: Sequence[str] = ()
     ) -> ReadPage:
         items = tuple(p for p in self.prs if include_drafts or not p.is_draft)
         return await self._answer(ReadPage(items=items), kind="prs")
@@ -102,7 +102,13 @@ class FakeReader:
         return await self._answer(self.branch, kind="branch")
 
     async def list_failed_ci_runs(
-        self, repository: str, *, since: datetime, branches: Sequence[str], limit: int
+        self,
+        repository: str,
+        *,
+        since: datetime,
+        branches: Sequence[str],
+        limit: int,
+        default_branch_and_pull_requests: bool = False,
     ) -> ReadPage:
         items = tuple(r for r in self.runs if r.created_at and r.created_at >= since)
         return await self._answer(
@@ -273,10 +279,12 @@ class TestScope:
             repositories_for_check(check, [])
 
     def test_a_tracker_without_a_reader_is_refused(self) -> None:
-        gitlab = PrecheckRepository(slug="g/r", tracker_type="gitlab", tracker=None)
+        bitbucket = PrecheckRepository(
+            slug="g/r", tracker_type="bitbucket", tracker=None
+        )
         check = FlowPrecheck.model_validate(PRS).checks[0]
-        with pytest.raises(PrecheckConfigError, match="gitlab trackers"):
-            repositories_for_check(check, [gitlab])
+        with pytest.raises(PrecheckConfigError, match="bitbucket trackers"):
+            repositories_for_check(check, [bitbucket])
 
 
 # -- open_pull_requests -------------------------------------------------------

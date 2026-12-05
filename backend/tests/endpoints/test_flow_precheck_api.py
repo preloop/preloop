@@ -8,8 +8,11 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
-from preloop.models.crud import crud_flow, crud_flow_execution
+from preloop.models import models
+from preloop.models.crud import crud_flow, crud_flow_execution, crud_tracker
 from preloop.models.models.organization import Organization
 from preloop.models.models.project import Project
 from preloop.services import flow_precheck as engine
@@ -63,6 +66,48 @@ def test_a_precheck_round_trips(client, project) -> None:
     stored = response.json()["precheck"]
     assert stored["checks"][0]["type"] == "open_pull_requests"
     assert stored["on_error"] == "fail"
+
+
+@pytest.mark.parametrize("via_clone_url", [False, True])
+def test_gitlab_scope_can_be_saved(
+    client: TestClient,
+    db_session: Session,
+    test_tracker: models.Tracker,
+    project: Project,
+    via_clone_url: bool,
+) -> None:
+    """Store pre-checks on synced and URL-configured self-managed projects."""
+    origin = "https://forge.example.com/gitlab"
+    crud_tracker.update(
+        db_session,
+        db_obj=test_tracker,
+        obj_in={"tracker_type": "gitlab", "connection_details": {"url": origin}},
+    )
+    body = _body(project, precheck=PR_CHECK)
+    if via_clone_url:
+        body["trigger_project_ids"] = []
+        body["git_clone_config"] = {
+            "enabled": True,
+            "repositories": [
+                {
+                    "tracker_id": str(test_tracker.id),
+                    "repository_url": f"{origin}/example-team/tools/app.git",
+                }
+            ],
+        }
+    response = client.post(FLOWS_URL, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["precheck"]["checks"][0]["id"] == "stale_prs"
+
+    if via_clone_url:
+        body["git_clone_config"]["repositories"][0]["repository_url"] = (
+            "https://other.example.com/gitlab/example-team/tools/app.git"
+        )
+        response = client.put(
+            f"{FLOWS_URL}/{response.json()['id']}",
+            json={"git_clone_config": body["git_clone_config"]},
+        )
+        assert response.status_code == 422, response.text
 
 
 @pytest.mark.parametrize(

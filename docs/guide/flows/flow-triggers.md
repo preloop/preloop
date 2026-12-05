@@ -244,14 +244,19 @@ Set `precheck` on the flow (API: `POST /api/v1/flows` or `PUT
 |-------|--------------|
 | `open_pull_requests` | Open pull requests pass the author, label and draft filters, have one of the `needs_any` reasons (any reason when empty), were not updated for `idle_hours`, and nobody owns them. A pull request is owned when a running Preloop execution is bound to it (`exclude.active_execution`, default on) or it carries one of `exclude.claim_labels` applied less than `claim_max_age_hours` ago. Approved and mergeable pull requests are left out (`exclude.approved_and_mergeable`, default on). |
 | `default_branch_ci` | The head of `branch` (the default branch when empty) is in `state` (`failing` or `passing`). With `required_only` (default) only the checks branch protection requires count. |
-| `failed_ci_runs` | Workflow runs failed since `since`: `last_run` (the newest run of this flow that was not skipped), `previous_tick`, or `{"hours": N}`. Optional `branches` and `workflows` filters. |
+| `failed_ci_runs` | Workflow runs or pipelines failed since `since`: `last_run` (the newest run of this flow that was not skipped), `previous_tick`, or `{"hours": N}`. Filter by `branches` or use `scope: default_branch_and_pull_requests`. `workflows` filters by workflow or pipeline name. |
 | `issues` | Open issues match `labels` (`any`, `all`, `none`), `milestone` and `unassigned`, ordered by `order_by_labels`. |
 
 Every check takes `repositories` (default: the repositories of the flow's
 projects, from `trigger_project_ids` and `git_clone_config.repositories`;
 naming another one is refused with 422), `min_count` (default 1) and
 `max_items` (default 25, at most 50). A flow holds at most 8 checks.
-GitHub repositories are supported.
+GitHub and GitLab repositories are supported, including self-managed GitLab.
+GitLab checks use the saved tracker URL and credential. For `required_only`,
+GitLab uses the jobs in the current head pipeline whose `allow_failure` is
+false. A branch without a pipeline has no check state. The GitLab reader
+uses bounded REST pages and marks a capped merge-request or issue scan
+as truncated in the decision document.
 
 - `run_if`: `any` runs when one check matches, `all` only when every one does.
 - `max_skip_hours`: run anyway (`"forced": true`) once the last run that was

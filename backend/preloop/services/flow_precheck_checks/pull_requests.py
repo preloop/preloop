@@ -90,7 +90,13 @@ async def evaluate_open_pull_requests(
     for repo in ctx.repositories:
         reader = await ctx.readers(repo)
         page = await reader.list_open_pull_requests_with_state(
-            repo.slug, include_drafts=check.include_drafts
+            repo.slug,
+            include_drafts=check.include_drafts,
+            claim_labels=(
+                check.exclude.claim_labels
+                if check.exclude.claim_max_age_hours is not None
+                else ()
+            ),
         )
         more_upstream = more_upstream or page.truncated
         for pr in page.items:
