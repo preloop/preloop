@@ -248,9 +248,11 @@ func installHumanItems(out io.Writer) error {
 func removeHumanItems() error {
 	mcpPath, settingsPath, statePath := claudeUserMCPConfigPath(), claudeUserSettingsPath(), humanItemsStatePath()
 	if mcpPath != "" {
+		// A file that does not parse holds nothing this CLI wrote that it
+		// can safely edit; offboarding must not stop on it.
 		doc, existed, err := loadJSONDocumentIfExists(mcpPath)
 		if err != nil {
-			return err
+			doc, existed = map[string]interface{}{}, false
 		}
 		changed := false
 		if servers, ok := asObjectMap(doc["mcpServers"]); ok {
@@ -280,7 +282,7 @@ func removeHumanItems() error {
 	if state.DenyAdded && settingsPath != "" {
 		doc, existed, err := loadJSONDocumentIfExists(settingsPath)
 		if err != nil {
-			return err
+			existed = false
 		}
 		if permissions, ok := asObjectMap(doc["permissions"]); ok && existed {
 			deny := asArrayValue(permissions["deny"])

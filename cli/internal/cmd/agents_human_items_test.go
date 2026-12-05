@@ -208,3 +208,12 @@ func TestAskBridgeSessionWarning(t *testing.T) {
 		t.Fatalf("warning with a healthy bridge: %s", w)
 	}
 }
+
+func TestRemoveHumanItemsSkipsMalformedFiles(t *testing.T) {
+	p := withHumanItemsPaths(t, inProcessSelfTest)
+	writeHIJSON(t, p.mcp, `{not json`)
+	writeHIJSON(t, p.settings, `{not json`)
+	if err := removeHumanItems(); err != nil {
+		t.Fatalf("malformed config blocked removal: %v", err)
+	}
+}
