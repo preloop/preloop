@@ -38,7 +38,9 @@ BASE = "b" * 40
 
 def orchestrator() -> FlowExecutionOrchestrator:
     """A restricted-CI read-only native review with isolated persistence."""
-    orch = FlowExecutionOrchestrator(MagicMock(), "flow", {}, MagicMock())
+    db = MagicMock()
+    db.execute.return_value.first.return_value = None
+    orch = FlowExecutionOrchestrator(db, "flow", {}, MagicMock())
     orch.flow = SimpleNamespace(
         result_schema=SCHEMA,
         validate_result=True,

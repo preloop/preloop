@@ -9229,6 +9229,7 @@ class FlowExecutionOrchestrator:
                 "Could not read model call evidence for an execution timeout"
             )
             return
+        self._end_read_transaction()
         if evidence is None:
             return
 
@@ -10406,7 +10407,6 @@ class FlowExecutionOrchestrator:
                 )
             self._name_stream_stall(timeout_result, timeout_budget)
             self._explain_model_call_timeout(timeout_result, timeout_budget, elapsed)
-            self._end_read_transaction()
             return timeout_result
 
         except Exception as e:
