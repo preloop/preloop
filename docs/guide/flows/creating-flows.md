@@ -1,6 +1,6 @@
 # Creating Flows
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab MR, a Jira ticket, or any HTTP webhook) with approval workflows enforced on every prelooped tool call.
 
@@ -251,6 +251,8 @@ Narrow when the flow triggers with filters:
 - **Merged** - Only trigger if PR/MR is merged
 - **Mergeable State** - GitHub: clean, unstable, dirty, blocked
 - **Target branch** - Branch a PR/MR merges into (`target_branch`, set through the API)
+
+**Filter logic:**
 
 - All filters are AND (all must match)
 - Within `labels`, any one label is enough (OR)

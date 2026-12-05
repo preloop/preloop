@@ -1,6 +1,6 @@
 # Workspace recovery acceptance
 
-Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 [Issue #386](https://github.com/preloop/preloop/issues/386) extends the shipped checkpoint transport rather than adding another
 storage path. The following acceptance was exercised on 2026-09-19 using

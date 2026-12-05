@@ -2,7 +2,7 @@
 
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
 
-Restricted CI credentials (CI identities) are available in open source Preloop
+Restricted CI credentials (CI identities) are available in open-source Preloop
 for an account's human owner. Each one identifies a stable machine principal
 (a non-human identity that a CI job uses) bound to one project and one approved
 hosted flow. The flow is either dedicated to that project, as described next,

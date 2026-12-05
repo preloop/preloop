@@ -272,7 +272,7 @@ usage, budgets, quota, execution costs or per-issue cost rollups.
 
 ## Optional organization activity and inventory
 
-When the server exposes `copilot_seat_activity`, the OSS console adds vendor
+When the server exposes `copilot_seat_activity`, the open-source console adds vendor
 activity in Cost and inventory gaps in Agents. Access requires `view_cost`
 and the installed billing service's `reconciliation` capability. An absent
 plugin or a denied entitlement hides this data without a background upgrade

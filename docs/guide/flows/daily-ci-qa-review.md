@@ -1,6 +1,6 @@
 # Daily CI and QA review preset
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 The **Daily CI and QA review** preset
 (`backend/presets/023-daily-ci-qa-review.yaml`) reviews your repositories'

@@ -7,7 +7,7 @@ billing plugin that adds negotiated model pricing, provider billing
 reconciliation, metered hosted-model analysis, subscriptions, and notifications
 on budget limits.
 
-OSS owns the `ApiUsage` ledger, cost summaries, budgets and their enforcement.
+Open-source Preloop owns the `ApiUsage` ledger, cost summaries, budgets and their enforcement.
 The billing plugin is gated in the shared console by feature flags.
 
 ---
@@ -21,7 +21,7 @@ these flags are true:
 |------|---------|
 | `billing` | Plan and subscription UI (**Settings > Plan**) and the Cloud and Enterprise Cost panels |
 | `model_price_overrides` | Account-scoped negotiated pricing for gateway cost estimates |
-| `session_optimization` | Always `true`: [session optimization](../cost/session-optimization.md) ships in OSS. Cloud meters hosted-model analysis at request time (HTTP 402 via the authorizer hook), never by hiding the UI. |
+| `session_optimization` | Always `true`: [session optimization](../cost/session-optimization.md) ships in open-source Preloop. Cloud meters hosted-model analysis at request time (HTTP 402 via the authorizer hook), never by hiding the UI. |
 
 ---
 

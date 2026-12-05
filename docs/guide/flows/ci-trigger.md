@@ -1,6 +1,6 @@
 # Trigger a flow from CI
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 GitHub Actions and GitLab CI call the Preloop CLI. Preloop does not dispatch
 into your CI APIs. The CLI blocks (when stdin is not a TTY), streams

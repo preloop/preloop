@@ -1,6 +1,6 @@
 # Execution environments and checkpoint recovery
 
-Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Default images are generic harness/toolchain images. They do not bundle the
 Preloop application, PostgreSQL, or another customer's application. A project can
@@ -281,7 +281,7 @@ upload a workspace checkpoint; the run logs
 `PRELOOP_CHECKPOINT skipped workspace_snapshots_never`). Preset 002 and the
 other review and implementation presets set nothing and inherit `when_dirty`.
 
-`WORKSPACE_SNAPSHOT_TTL_HOURS` defaults to 24 in open source Preloop. Preloop
+`WORKSPACE_SNAPSHOT_TTL_HOURS` defaults to 24 in open-source Preloop. Preloop
 Cloud sets it to 168. With `when_dirty`, clean review runs store no workspace
 payload, so that window applies to implementation snapshots and to the
 metadata row of a clean run.

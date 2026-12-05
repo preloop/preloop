@@ -1,6 +1,6 @@
 # Supported-release vulnerability maintenance
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 This controller keeps one durable work item per opted-in product, supported
 release, and advisory/component pair. It is not a backport factory, not a

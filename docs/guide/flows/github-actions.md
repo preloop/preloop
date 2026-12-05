@@ -1,6 +1,6 @@
 # Trigger flows from GitHub Actions
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 For a machine identity limited to one project and dedicated hosted review flow,
 use [native restricted CI setup](restricted-ci.md). It includes a distinct

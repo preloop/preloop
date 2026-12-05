@@ -1,6 +1,6 @@
 # Jira project repository binding
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 A Jira project tracks issues but has no git repository. A flow triggered by a
 Jira issue event can still clone, push and open a pull request once the Jira

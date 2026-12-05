@@ -1,6 +1,6 @@
 # Usage hooks: live conversation tracking in Cost analytics
 
-Editions: Preloop, Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop, Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 `preloop usage hook` ships conversation lifecycle and usage events to
 `POST /api/v1/usage/ingest` so chats appear in the Cost analytics

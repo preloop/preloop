@@ -1,6 +1,6 @@
 # Flow to flow delegation: the object shapes
 
-Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 For how to turn delegation on and the rules that govern it, see
 [Delegation: one flow running another](flows/flow-delegation.md).
