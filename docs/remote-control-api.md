@@ -143,3 +143,31 @@ Users can switch each category off in notification preferences.
 
 Live sessions first, then by `last_activity_at` descending. This is the
 sessions-first home for mobile and web.
+
+## 9. Plugin wire (server <-> claude/codex/opencode plugins)
+
+- Presence `capabilities` frame (and the `session_mode` frame when the values
+  change) carries `capability_ids: string[]` (section 1 ids the plugin
+  supports), `models: [{id,label}]`, `modes: [{id,label}]` and
+  `current_model: string|null`. The server builds `control_capabilities` from
+  `capability_ids`; the older `capabilities` dict stays for old servers.
+- Model and mode: the server sends `{type:"command", name:"set_model"|"set_mode",
+  message_id, payload:{runtime_session_id, model|mode}}`. The plugin answers
+  with `command_ack` and `command_result`, then emits `model_changed {model}` or
+  `mode_changed {mode}`.
+- Prompts are always forwarded. A plugin accepts a prompt during a running
+  turn, queues it locally (or injects it into the turn when the runtime allows),
+  and emits `prompt_queued {command_id, position}` and later
+  `prompt_dequeued {command_id}`. It never answers `turn_in_progress`.
+- Attachments: the prompt payload carries
+  `attachments: [{attachment_id, filename, content_type, size, url}]`. The
+  plugin fetches `url`
+  (`GET /api/v1/agents/{id}/control/attachments/{attachment_id}/content`) with
+  its agent token. Images go to the model as images; other files are written
+  to the workspace and referenced by path.
+- Approvals: the decision the hook or plugin reads includes
+  `scope: once|session|always`. The server enforces session and always scopes
+  on the hook path; a runtime-native approval maps `session` to its own
+  session-wide accept.
+- Progress kinds from plugins: `turn_completed {final_text}` and
+  `waiting_input {reason: "question"|"plan_approval"|"permission", text}`.
