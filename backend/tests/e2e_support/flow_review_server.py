@@ -156,7 +156,6 @@ def seed() -> dict[str, str]:
         db.commit()
         return {
             "username": user.username,
-            "password": PASSWORD,
             "runtime_token": token,
             "project_id": str(project.id),
             "flow_id": str(target.id),

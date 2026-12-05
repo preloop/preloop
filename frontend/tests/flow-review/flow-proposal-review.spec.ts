@@ -8,9 +8,12 @@ const python =
 const apiPort = Number(process.env.PRELOOP_FLOW_REVIEW_API_PORT || 58161);
 const api = `http://127.0.0.1:${apiPort}`;
 
+// Same synthetic value as PASSWORD in flow_review_server.py; the seed
+// command does not print it, so it never reaches CI logs.
+const password = 'synthetic-flow-review-password';
+
 interface Seed {
   username: string;
-  password: string;
   runtime_token: string;
   project_id: string;
   flow_id: string;
@@ -104,7 +107,7 @@ test('a reviewing flow proposes a change that an operator accepts in the console
   await username.click();
   await page.keyboard.type(fixture.username);
   await page.locator('sl-input[name="password"]').click();
-  await page.keyboard.type(fixture.password);
+  await page.keyboard.type(password);
   await page.locator('sl-button[type="submit"]').click();
   await page.waitForURL(/\/console/, { timeout: 30_000 });
 
