@@ -461,6 +461,21 @@ The table includes setup outside the three CLI levels. The onboarding review off
 
 "MCP firewall: Yes" means tool calls are governed. Automatic gateway rows meter every model call the adapter rewrites. Manual BYOK rows meter the calls the client sends to the gateway URLs above. GitHub-hosted Copilot models and Cursor bundled models stay on their own providers, so cost analytics and model budgets do not apply to that traffic.
 
+### Remote control sidecars
+
+Remote control is on at every onboarding level except `native`. For Codex CLI and OpenCode, onboarding installs a sidecar service that keeps the agent reachable from the console without an open terminal or window. On macOS it is a launchd agent; on Linux it is a systemd user unit. `preloop update` recreates a missing service, unless you disabled it. Claude Code is reachable through its plugin while Claude Code runs; `preloop claude sidecar enable` adds the same kind of service.
+
+```bash
+preloop claude sidecar enable|status|disable
+preloop codex sidecar enable|status|disable   # --app-server-daemon also starts `codex app-server daemon`
+preloop opencode sidecar enable|status|disable
+```
+
+- **Codex CLI:** the sidecar runs headless turns with `codex exec`. Codex runs the Preloop hooks only after you trust them, so after onboarding open `codex`, run `/hooks` and trust them. Until you do, the sidecar refuses remote Codex prompts rather than run them without approvals.
+- **OpenCode:** the sidecar runs `opencode serve` on `127.0.0.1`. A prompt's working directory selects the OpenCode instance for that directory. While an OpenCode window is open, the window owns the connection.
+
+Pass `--no-sidecar` to `preloop agents onboard` to skip the service. You can enable it later.
+
 Claude Code discovery: the CLI treats `~/.claude.json` or a `claude` binary on `PATH` as install markers (fresh installs have no `~/.claude/settings.json` yet) and bootstraps the canonical `~/.claude/settings.json` during onboarding.
 
 ## Policies

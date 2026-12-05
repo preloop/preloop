@@ -1016,7 +1016,7 @@ func init() {
 	agentsEnrollCmd.Flags().Bool("skip-live-validate", false, "do not run a direct gateway route/accounting probe after onboarding (overrides --live-validate)")
 	agentsEnrollCmd.Flags().StringSlice("tags", []string{}, "add key-value tags to the enrolled agent (e.g., --tags ext=true,env=prod)")
 	agentsEnrollCmd.Flags().Bool("no-usage-hooks", false, "Cursor only: do not install the usage hooks that store conversations as runtime sessions with a token estimate (installed by default)")
-	agentsEnrollCmd.Flags().Bool("no-sidecar", false, "Codex CLI only: do not install and start the Agent Control sidecar service (run preloop codex sidecar enable later)")
+	agentsEnrollCmd.Flags().Bool("no-sidecar", false, "Codex CLI and OpenCode: do not install and start the remote control sidecar service (run preloop codex|opencode sidecar enable later)")
 	agentsEnrollCmd.Flags().Bool("store-transcript", false, "Cursor only: have the usage hooks also ship transcript text as session activities (default: counts, title and a short summary only)")
 	agentsEnrollCmd.Flags().Bool("manual", false, "print the configuration change for you to apply instead of writing it (automatic when the agent's configuration is read-only)")
 	agentsEnrollCmd.Flags().String("manual-output", "", "directory to save the manual setup instructions in (mode 0700; they contain the agent key)")
