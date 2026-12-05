@@ -31,7 +31,12 @@ from preloop.services.approval_attribution import (
 )
 from preloop.services.approval_service import ApprovalService
 from preloop.services.product_provenance import confers_publication_authority
-from preloop.models.crud import crud_approval_event, crud_approval_request
+from preloop.models.crud import (
+    UNSCOPABLE_TOOLS,
+    crud_approval_event,
+    crud_approval_request,
+    crud_approval_scope_grant,
+)
 from preloop.models.db.session import get_async_db_session, get_db_session
 from preloop.models.models import ApprovalRequest
 from preloop.models.models.user import User
@@ -657,6 +662,61 @@ def get_approval_request_history(
     return response
 
 
+def _require_scopable(approval_request: Any, scope: str) -> None:
+    """Refuse a ``session``/``always`` scope the request cannot carry.
+
+    Args:
+        approval_request: The pending request.
+        scope: Requested scope.
+
+    Raises:
+        HTTPException: 400 when the scope does not apply to this request.
+    """
+    if scope == "once":
+        return
+    if approval_request.tool_name in UNSCOPABLE_TOOLS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{approval_request.tool_name} is decided one call at a time",
+        )
+    if approval_request.managed_agent_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="scope needs a request raised by a managed agent",
+        )
+    if scope == "session" and approval_request.runtime_session_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="scope=session needs a request raised inside a session",
+        )
+
+
+def _remember_scope(
+    db: Session, approval_request: Any, scope: str, user_id: uuid.UUID
+) -> None:
+    """Store a ``session``/``always`` approval as a scope grant.
+
+    Args:
+        db: Sync database session.
+        approval_request: The approved request.
+        scope: Approved scope.
+        user_id: Approver.
+    """
+    if scope == "once" or getattr(approval_request, "status", None) != "approved":
+        # A quorum vote that did not resolve the request remembers nothing.
+        return
+    crud_approval_scope_grant.create_grant(
+        db,
+        account_id=approval_request.account_id,
+        managed_agent_id=approval_request.managed_agent_id,
+        tool_name=approval_request.tool_name,
+        scope=scope,
+        runtime_session_id=approval_request.runtime_session_id,
+        created_by_user_id=user_id,
+        source_approval_request_id=approval_request.id,
+    )
+
+
 def _decision_for_path(
     decision: Optional[ApprovalDecision], *, approving: bool
 ) -> ApprovalDecision:
@@ -667,6 +727,11 @@ def _decision_for_path(
     instead of silently doing the opposite of what one half of it says.
     """
     decision = decision or ApprovalDecision()
+    if not approving and decision.scope != "once":
+        raise HTTPException(
+            status_code=400,
+            detail="scope applies to approvals only; a decline is always once",
+        )
     if decision.approved is not None and decision.approved != approving:
         route = "approve" if approving else "decline"
         raise HTTPException(
@@ -858,6 +923,8 @@ async def approve_request(
         _reject_managed_publication_decision(current_user, approval_request)
         _reject_managed_maintenance_decision(current_user, approval_request)
 
+        _require_scopable(approval_request, decision.scope)
+
         answer, comment = _resolve_form_answer(
             approval_request,
             decision,
@@ -877,11 +944,16 @@ async def approve_request(
                 else {}
             ),
             structured_answer=answer,
+            scope=decision.scope,
         )
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to approve request")
 
         await _advance_security_maintenance(db, updated)
+        scope = decision.scope
+        await run_db_off_loop(
+            lambda: _remember_scope(db, updated, scope, current_user.id)
+        )
 
         # Name the agent, key, session and flow run on the async session the
         # handler already holds (the sync request session would block the

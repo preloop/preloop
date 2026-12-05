@@ -56,6 +56,21 @@ def sidecar_features(db: Session, agent: Any) -> dict[str, Any]:
     }
 
 
+def plugin_reports_capability(db: Session, agent: Any, capability: str) -> bool:
+    """Whether the agent's connected plugin reported ``capability``.
+
+    Args:
+        db: Database session.
+        agent: Managed agent row.
+        capability: Capability id, for example ``set_model``.
+
+    Returns:
+        True when the plugin's latest hello lists the capability as enabled.
+    """
+    capabilities = sidecar_features(db, agent).get("capabilities") or {}
+    return bool(capabilities.get(capability))
+
+
 def require_features(features: dict[str, Any], required: list[str]) -> None:
     """Refuse unsupported requests before persisting or sending a command."""
     capabilities = features.get("capabilities") or {}

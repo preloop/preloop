@@ -379,6 +379,130 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             .all()
         )
 
+    def list_queued_prompts(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        managed_agent_id: Union[uuid.UUID, str],
+        runtime_session_id: Optional[Union[uuid.UUID, str]] = None,
+        now: Optional[datetime] = None,
+        limit: int = 100,
+    ) -> List[AgentControlCommand]:
+        """List prompts still waiting to be sent, oldest first.
+
+        Args:
+            db: Database session.
+            account_id: Owning or consuming account.
+            managed_agent_id: Agent the prompts address.
+            runtime_session_id: Restrict to one session when set.
+            now: Unexpired-at reference; defaults to the current time.
+            limit: Maximum rows returned.
+
+        Returns:
+            Pending ``send_message`` commands in send order.
+        """
+        now = now or datetime.now(timezone.utc)
+        query = db.query(AgentControlCommand).filter(
+            or_(
+                AgentControlCommand.account_id == account_id,
+                AgentControlCommand.consuming_account_id == account_id,
+            ),
+            AgentControlCommand.managed_agent_id == managed_agent_id,
+            AgentControlCommand.kind == "command",
+            AgentControlCommand.status == "pending",
+            AgentControlCommand.envelope["name"].astext == "send_message",
+            (AgentControlCommand.expires_at.is_(None))
+            | (AgentControlCommand.expires_at > now),
+        )
+        if runtime_session_id is not None:
+            query = query.filter(
+                AgentControlCommand.runtime_session_id == runtime_session_id
+            )
+        return (
+            query.order_by(AgentControlCommand.created_at, AgentControlCommand.id)
+            .limit(max(1, limit))
+            .all()
+        )
+
+    def queue_position(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        managed_agent_id: Union[uuid.UUID, str],
+        command_id: str,
+    ) -> Optional[int]:
+        """Return the 1-based place of a queued prompt in its session's queue.
+
+        Args:
+            db: Database session.
+            account_id: Owning account of the agent.
+            managed_agent_id: Agent the prompt addresses.
+            command_id: The queued prompt's command id.
+
+        Returns:
+            The position, or None when the prompt is no longer queued.
+        """
+        record = self.get_by_command_id(
+            db,
+            account_id=account_id,
+            managed_agent_id=managed_agent_id,
+            command_id=command_id,
+        )
+        if record is None or record.status != "pending":
+            return None
+        queued = self.list_queued_prompts(
+            db,
+            account_id=account_id,
+            managed_agent_id=managed_agent_id,
+            runtime_session_id=record.runtime_session_id,
+        )
+        for index, row in enumerate(queued, start=1):
+            if row.command_id == command_id:
+                return index
+        return None
+
+    def cancel_queued_prompt(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        managed_agent_id: Union[uuid.UUID, str],
+        command_id: str,
+        cancelled_by_user_id: Optional[Union[uuid.UUID, str]] = None,
+        commit: bool = True,
+    ) -> Optional[AgentControlCommand]:
+        """Withdraw a queued prompt that has not been sent yet.
+
+        Args:
+            db: Database session.
+            account_id: Owning or consuming account.
+            managed_agent_id: Agent the prompt addresses.
+            command_id: The queued prompt's command id.
+            cancelled_by_user_id: Operator who cancelled it.
+            commit: Commit the change.
+
+        Returns:
+            The row (status ``cancelled`` when it was still pending), or
+            None when no such prompt exists.
+        """
+        record = self.get_for_consumer(
+            db,
+            account_id=account_id,
+            managed_agent_id=managed_agent_id,
+            command_id=command_id,
+        )
+        if record is None or record.kind != "command":
+            return None
+        if record.status == "pending":
+            record.status = "cancelled"
+            record.cancelled_at = datetime.now(timezone.utc)
+            record.cancelled_by_user_id = cancelled_by_user_id
+            if commit:
+                db.commit()
+        return record
+
     def mark_delivered_many(
         self,
         db: Session,

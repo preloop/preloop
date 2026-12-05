@@ -200,10 +200,10 @@ def test_command_stays_pending_when_only_published_to_nats(
 
 
 @patch("preloop.api.endpoints.agent_control.get_nats_client")
-def test_command_marked_failed_when_no_channel_available(
+def test_command_is_queued_when_no_channel_available(
     mock_get_nats_client, client, db_session, test_user
 ):
-    """No local socket and no NATS: 503, and the row records the failure."""
+    """No local socket and no NATS: the prompt stays queued for a reconnect."""
     managed_agent, _ = _setup_controllable_agent(
         client, db_session, test_user, session_source_id="openclaw-persist-failed"
     )
@@ -214,15 +214,15 @@ def test_command_marked_failed_when_no_channel_available(
         json={"message": "Nobody is listening"},
     )
 
-    assert response.status_code == 503
+    assert response.status_code == 202, response.text
+    assert response.json()["delivery"] == "queued"
     records = crud_agent_control_command.list_recent_for_agent(
         db_session,
         account_id=test_user.account_id,
         managed_agent_id=managed_agent.id,
     )
     assert len(records) == 1
-    assert records[0].status == "failed"
-    assert "unavailable" in records[0].last_error
+    assert records[0].status == "pending"
 
 
 # ---------------------------------------------------------------------------

@@ -135,11 +135,14 @@ def test_busy_owned_prompt_and_interactive_note(
             json={"message": "Example follow-up", "target_session_id": str(session.id)},
         )
     assert response.status_code == 202, response.text
+    body = response.json()
+    # Never a note: a busy turn queues the prompt, a terminal session queues
+    # it for its hooks.
+    assert body["note_id"] is None
+    assert body["delivery"] == "queued"
     if owned:
-        assert response.json()["note_id"] is None
         send.assert_called_once()
     else:
-        assert response.json()["note_id"]
         send.assert_not_called()
 
 
@@ -437,7 +440,9 @@ def test_failed_prompt_delivery_keeps_pending_notes(
             f"/api/v1/agents/{agent.id}/control/prompts",
             json={"message": "Resume", "target_session_id": str(session.id)},
         )
-    assert response.status_code == 503, response.text
+    # An offline agent keeps the prompt queued for its reconnect.
+    assert response.status_code == 202, response.text
+    assert response.json()["delivery"] == "queued"
     db_session.refresh(note)
     assert note.status == "pending"
 
@@ -456,7 +461,8 @@ def test_prompt_note_does_not_need_a_live_binding(
     )
     assert response.status_code == 202, response.text
     body = response.json()
-    assert body["note_id"]
+    assert body["note_id"] is None
+    assert body["delivery"] == "queued"
     assert body["command_envelope"]["runtime_session_id"] == str(session.id)
 
 

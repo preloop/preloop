@@ -1,5 +1,6 @@
 """Live progress from a Codex TUI thread is broadcast only to its own session."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
@@ -13,6 +14,7 @@ from preloop.api.endpoints import agent_control
 from preloop.models import models
 from preloop.models.crud import crud_runtime_session
 from preloop.schemas.agent_control import AgentControlInboundEnvelope
+from preloop.services import session_progress_log
 from preloop.services.account_realtime import (
     ACCOUNT_REALTIME_TOPICS,
     ACCOUNT_TOPIC_SESSION_PROGRESS,
@@ -23,6 +25,7 @@ from preloop.services.account_realtime import (
 def _clear_target_cache() -> Iterator[None]:
     agent_control._session_progress_targets.clear()
     agent_control._session_progress_buckets.clear()
+    session_progress_log.clear()
     yield
     agent_control._session_progress_targets.clear()
     agent_control._session_progress_buckets.clear()
@@ -217,7 +220,9 @@ async def test_reply_delta_published_only_to_owning_account_with_runtime_session
     event = emit.call_args.args[0]
     assert event["account_id"] == owner_account
     assert event["runtime_session_id"] == str(session.id)
-    assert event["payload"]["seq"] == 7
+    # The server numbers the stream; the sidecar's counter is diagnostics.
+    assert event["payload"]["seq"] == 1
+    assert event["payload"]["agent_seq"] == 7
 
     manager = WebSocketManager()
     mine = MagicMock(send_text=AsyncMock())
@@ -234,9 +239,11 @@ async def test_reply_delta_published_only_to_owning_account_with_runtime_session
 
 def test_session_progress_seq_is_a_bounded_non_negative_int() -> None:
     base = {"kind": "assistant_delta", "delta": "x"}
-    assert agent_control._session_progress_payload({**base, "seq": 3})["seq"] == 3
+    clean = agent_control._session_progress_payload({**base, "seq": 3})
+    assert clean["agent_seq"] == 3
+    assert "seq" not in clean
     for bad in (-1, True, "4", 2**40):
-        assert "seq" not in agent_control._session_progress_payload(
+        assert "agent_seq" not in agent_control._session_progress_payload(
             {**base, "seq": bad}
         )
 
@@ -506,3 +513,113 @@ def test_command_message_finds_the_session_a_command_was_recorded_on(
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_server_assigns_gap_free_seq_per_session_and_keeps_it_for_resume() -> (
+    None
+):
+    """Throttled deltas never leave a gap: seq is assigned after the throttle."""
+    account_id, agent_id = str(uuid4()), str(uuid4())
+    connection = _connection(account_id, agent_id)
+    session = SimpleNamespace(id=uuid4())
+    with (
+        patch.object(
+            agent_control.crud_runtime_session,
+            "get_open_by_source_id",
+            return_value=session,
+        ),
+        patch.object(
+            agent_control,
+            "session_managed_agent",
+            return_value=SimpleNamespace(id=agent_id),
+        ),
+        patch.object(agent_control, "emit_account_event") as emit,
+    ):
+        for index in range(40):
+            await agent_control._emit_session_progress(
+                _FakeDatabase(), connection, _delta("thread-tui", seq=index)
+            )
+    seqs = [call.args[0]["payload"]["seq"] for call in emit.call_args_list]
+    assert seqs == list(range(1, len(seqs) + 1))
+    replay = session_progress_log.events_after(str(session.id), 1)
+    assert [event["seq"] for event in replay.events] == seqs[1:]
+    assert replay.latest_seq == seqs[-1]
+    assert replay.reset is False
+
+
+def test_new_kinds_carry_their_fields_and_diff_is_capped() -> None:
+    big = "+" * (70 * 1024)
+    clean = agent_control._session_progress_payload(
+        {"kind": "file_edit", "path": "src/app.py", "diff": big}
+    )
+    assert clean is not None
+    assert clean["path"] == "src/app.py"
+    assert len(clean["diff"]) == 64 * 1024
+    assert clean["diff_truncated"] is True
+    small = agent_control._session_progress_payload(
+        {"kind": "file_edit", "path": "a", "diff": "@@ -1 +1 @@\n-a\n+b"}
+    )
+    assert "diff_truncated" not in small
+    for kind, field, value in (
+        ("waiting_input", "text", "Which branch?"),
+        ("waiting_input", "reason", "plan_approval"),
+        ("turn_completed", "final_text", "Done.\nDetails"),
+        ("model_changed", "model", "model-b"),
+        ("mode_changed", "mode", "plan"),
+        ("prompt_queued", "position", 2),
+        ("prompt_dequeued", "queued_command_id", "cmd-q"),
+    ):
+        clean = agent_control._session_progress_payload({"kind": kind, field: value})
+        assert clean == {"kind": kind, field: value}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "pushed"),
+    [("turn_completed", True), ("waiting_input", True), ("assistant_delta", False)],
+)
+async def test_turn_end_and_waiting_input_schedule_a_talk_push(
+    kind: str, pushed: bool
+) -> None:
+    account_id, agent_id = str(uuid4()), str(uuid4())
+    session = SimpleNamespace(id=uuid4())
+    with patch.object(
+        agent_control.talk_push, "notify_talk_event", return_value=1
+    ) as notify:
+        await _emit(
+            _connection(account_id, agent_id),
+            _delta("thread-tui", kind=kind, text="Pick one", final_text="Done"),
+            session=session,
+            owner_id=agent_id,
+        )
+        await asyncio.gather(*list(agent_control._talk_push_tasks))
+    assert notify.called is pushed
+    if pushed:
+        kwargs = notify.call_args.kwargs
+        assert kwargs["kind"] == kind
+        assert kwargs["runtime_session_id"] == str(session.id)
+        assert kwargs["managed_agent_id"] == agent_id
+        assert kwargs["text"] == ("Done" if kind == "turn_completed" else "Pick one")
+
+
+@pytest.mark.asyncio
+async def test_queue_events_name_the_queued_command_without_scoping_by_it() -> None:
+    """A queued command is not running; its id must not route the event."""
+    account_id, agent_id = str(uuid4()), str(uuid4())
+    session = SimpleNamespace(id=uuid4())
+    with patch.object(
+        agent_control.crud_agent_control_command, "get_by_command_id"
+    ) as by_command:
+        emit = await _emit(
+            _connection(account_id, agent_id),
+            _delta("thread-tui", kind="prompt_queued", command_id="cmd-q", position=1),
+            session=session,
+            owner_id=agent_id,
+        )
+    by_command.assert_not_called()
+    payload = emit.call_args.args[0]["payload"]
+    assert payload["kind"] == "prompt_queued"
+    assert payload["queued_command_id"] == "cmd-q"
+    assert payload["position"] == 1
+    assert "command_id" not in payload

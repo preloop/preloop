@@ -10,7 +10,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, Awaitable, Callable, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Optional, TypeVar, Union
 
 import nats.errors
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
@@ -22,6 +22,7 @@ from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from starlette import status
 from starlette.requests import Request
 
+from preloop.services.talk_capabilities import plugin_reports_capability
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth import get_current_active_user
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
@@ -53,12 +54,14 @@ from preloop.schemas.agent_control import (
     AgentControlInboundEnvelope,
     AgentControlSendMessageRequest,
     AgentControlSessionActionRequest,
+    AgentControlSessionSettingRequest,
     AgentControlSessionMode,
     AgentControlVoiceTranscriptRequest,
     RuntimeSessionControlResponse,
 )
 from preloop.services.sidecar_versions import REQUIRED_SIDECAR_VERSIONS
 from preloop.services.session_search_index import request_embedding
+from preloop.services import session_progress_log, talk_push
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_AGENT_CONTROL,
     ACCOUNT_TOPIC_RUNTIME_SESSIONS,
@@ -344,11 +347,16 @@ class AgentControlConnectionManager:
         incoming = dict(payload or {})
         # Heartbeat and status frames omit capabilities. Replacing the whole
         # entry would drop desktop (and interrupt) about 30s after connect.
+        previous = self._presence.get(managed_agent_id, {})
         if "capabilities" not in incoming:
-            previous = self._presence.get(managed_agent_id, {})
             previous_capabilities = previous.get("capabilities")
             if isinstance(previous_capabilities, dict):
                 incoming["capabilities"] = previous_capabilities
+        # The plugin reports its control ids, models and modes on the
+        # capabilities frame and again only when they change.
+        for key in ("capability_ids", "models", "modes", "current_model"):
+            if key not in incoming and key in previous:
+                incoming[key] = previous[key]
         self._presence[managed_agent_id] = incoming
 
     async def send_to_agent(
@@ -437,6 +445,150 @@ def _connection_envelope(
         timestamp=datetime.now(UTC),
         payload=payload or {},
     )
+
+
+#: Sessions Agent Control cannot type into but whose harness hooks read
+#: queued input at the next turn boundary (a terminal the user runs).
+HOOK_QUEUED_REASON_CODES = frozenset(
+    {"terminal_session", "turn_in_progress", "not_managed"}
+)
+
+
+def _queue_prompt_for_hooks(
+    db: Session,
+    *,
+    agent: Any,
+    session: Any,
+    current_user: models.User,
+    text: str,
+    reason: Optional[str],
+) -> AgentControlCommandResponse:
+    """Queue a prompt that the session's own hooks pick up.
+
+    The session runs in a terminal Agent Control cannot type into. Its
+    harness hooks read queued input at the next turn boundary, so the line
+    is stored for them and reported as a queued prompt.
+
+    Args:
+        db: Database session.
+        agent: Managed agent that owns the session.
+        session: Target runtime session.
+        current_user: Operator who typed the line.
+        text: Prompt text.
+        reason: Why the prompt waits, shown to the operator.
+
+    Returns:
+        A ``queued`` response; ``note_id`` stays empty.
+    """
+    from preloop.api.endpoints.operator_notes import _create_note
+    from preloop.schemas.operator_notes import OperatorNoteCreate
+
+    queued = _create_note(
+        db,
+        request=Request({"type": "http", "headers": []}),
+        current_user=current_user,
+        payload=OperatorNoteCreate(text=text, runtime_session_id=session.id),
+        route_session=False,
+    )
+    envelope = AgentControlEnvelope(
+        type="command",
+        name="send_message",
+        message_id=str(queued.command_id),
+        account_id=agent.account_id,
+        managed_agent_id=agent.id,
+        runtime_session_id=session.id,
+        session_source_type=agent.session_source_type,
+        session_source_id=agent.session_source_id,
+        timestamp=datetime.now(UTC),
+        payload={"text": text, "delivery_route": "session_hooks"},
+    )
+    from preloop.services.agent_control_dispatch import publish_queue_event
+
+    publish_queue_event(
+        account_id=current_user.account_id,
+        runtime_session_id=session.id,
+        kind="prompt_queued",
+        command_id=str(queued.command_id),
+        position=1,
+    )
+    return AgentControlCommandResponse(
+        command_id=queued.command_id,
+        managed_agent_id=agent.id,
+        runtime_session_id=session.id,
+        target_session_id=session.id,
+        session_mode="existing",
+        command_status="pending",
+        command_envelope=envelope,
+        delivery_message=reason,
+        delivery="queued",
+        queue_position=1,
+    )
+
+
+def _prompt_delivery(
+    db: Session,
+    *,
+    agent: Any,
+    dispatched: Any,
+    session: Any = None,
+    account_id: Any = None,
+) -> dict[str, Any]:
+    """Say whether a routed prompt runs now or waits in the queue.
+
+    Args:
+        db: Database session.
+        agent: Managed agent the prompt was sent to.
+        dispatched: Result of dispatching the prompt.
+        session: Target session, when the prompt addressed one.
+        account_id: Caller's account, which receives the queue event.
+
+    Returns:
+        ``delivery``, ``queue_position`` and ``control_offline_reason``
+        fields for :class:`AgentControlCommandResponse`.
+    """
+    from preloop.services.agent_control_dispatch import (
+        control_offline_reason,
+        publish_queue_event,
+    )
+
+    envelope = getattr(dispatched, "envelope", None)
+    payload = getattr(envelope, "payload", None) or {}
+    # A Herdr pane is only targeted while idle; its runner types it now.
+    herdr = payload.get("delivery_route") == "herdr_pane"
+    queued = bool(getattr(dispatched, "queued", False)) or (
+        not herdr
+        and not getattr(dispatched, "local_delivery", False)
+        and getattr(dispatched, "subject", None) is None
+    )
+    if not queued and session is not None:
+        from preloop.services.agent_control_dispatch import BUSY_TURN_STATES
+
+        # The plugin takes a prompt mid-turn and runs it after the turn.
+        queued = (
+            getattr(session, "ended_at", None) is None
+            and getattr(session, "turn_state", None) in BUSY_TURN_STATES
+        )
+    if not queued:
+        return {"delivery": "immediate"}
+    position = crud_agent_control_command.queue_position(
+        db,
+        account_id=str(agent.account_id),
+        managed_agent_id=str(agent.id),
+        command_id=str(dispatched.command_id),
+    )
+    publish_queue_event(
+        account_id=account_id or agent.account_id,
+        runtime_session_id=getattr(dispatched, "history_session_id", None)
+        or getattr(envelope, "runtime_session_id", None),
+        kind="prompt_queued",
+        command_id=str(dispatched.command_id),
+        position=position,
+    )
+    return {
+        "delivery": "queued",
+        "queue_position": position,
+        "control_offline_reason": control_offline_reason(db, agent),
+    }
 
 
 def _command_source(metadata: dict[str, Any]) -> Optional[str]:
@@ -764,12 +916,74 @@ async def _subscribe_to_commands(
         return None
 
 
+def _is_held_prompt(envelope: Any) -> bool:
+    """Say whether a stored envelope is a prompt held behind a running turn."""
+    from preloop.services.agent_control_dispatch import HOLD_UNTIL_IDLE_KEY
+
+    payload = envelope.get("payload") if isinstance(envelope, dict) else None
+    return isinstance(payload, dict) and bool(payload.get(HOLD_UNTIL_IDLE_KEY))
+
+
+def _releasable_commands(
+    db: Session,
+    connection: AgentControlConnectionContext,
+    pending: list[Any],
+) -> list[Any]:
+    """Drop queued prompts whose session is still mid-turn.
+
+    A prompt queued behind a running turn is held on the server. Once one
+    prompt of a session is held, later prompts of that session wait too, so
+    queued prompts run in the order they were typed.
+
+    Args:
+        db: Database session.
+        connection: The agent's control connection.
+        pending: Pending commands in send order.
+
+    Returns:
+        The commands that may be sent now, in order.
+    """
+    from preloop.services.agent_control_dispatch import held_prompt_is_releasable
+
+    blocked: set[str] = set()
+    sessions: dict[str, Any] = {}
+    releasable = []
+    for record in pending:
+        session_key = str(record.runtime_session_id or "")
+        if session_key and session_key in blocked:
+            continue
+        if session_key and session_key not in sessions:
+            sessions[session_key] = crud_runtime_session.get_account_session(
+                db,
+                account_id=str(connection.account_id),
+                runtime_session_id=session_key,
+            )
+        if not held_prompt_is_releasable(
+            dict(record.envelope), sessions.get(session_key)
+        ):
+            blocked.add(session_key)
+            continue
+        releasable.append(record)
+    return releasable
+
+
 async def _redeliver_pending_commands(
     database: _ControlDatabase,
     connection: AgentControlConnectionContext,
     websocket: WebSocket,
+    *,
+    held_only: bool = False,
 ) -> None:
-    """Load plain command envelopes, release the connection, then redeliver."""
+    """Load plain command envelopes, release the connection, then redeliver.
+
+    Args:
+        database: Control database runner.
+        connection: The agent's control connection.
+        websocket: The agent's socket.
+        held_only: Only send prompts that were held behind a running turn.
+            Used on heartbeats and turn ends, so a command another replica
+            is delivering right now is not sent twice.
+    """
     now = datetime.now(UTC)
 
     def load(db: Session) -> list[tuple[str, dict[str, Any]]]:
@@ -790,7 +1004,9 @@ async def _redeliver_pending_commands(
                 now=now,
             )
             snapshots = [
-                (record.command_id, dict(record.envelope)) for record in pending
+                (record.command_id, dict(record.envelope))
+                for record in _releasable_commands(db, connection, pending)
+                if not held_only or _is_held_prompt(record.envelope)
             ]
         db.commit()
         return snapshots
@@ -804,9 +1020,19 @@ async def _redeliver_pending_commands(
         )
         return
 
-    for _, envelope in pending:
+    from preloop.services.agent_control_dispatch import publish_queue_event
+
+    for command_id, envelope in pending:
         if not await _send_control_command(database, connection, websocket, envelope):
             break
+        if _is_held_prompt(envelope):
+            publish_queue_event(
+                account_id=connection.account_id,
+                runtime_session_id=envelope.get("runtime_session_id"),
+                kind="prompt_dequeued",
+                command_id=command_id,
+                reason="sent",
+            )
 
 
 _COMMAND_ACK_NAMES = {
@@ -1296,6 +1522,16 @@ SESSION_PROGRESS_KINDS = frozenset(
         "tool_start",
         "tool_end",
         "usage",
+        # The agent is blocked on the user outside an approval request.
+        "waiting_input",
+        # Server-side: a Talk prompt was queued behind a running turn, or
+        # left the queue for delivery.
+        "prompt_queued",
+        "prompt_dequeued",
+        "model_changed",
+        "mode_changed",
+        # One file edit with its unified diff, for the Talk diff view.
+        "file_edit",
     }
 )
 _SESSION_PROGRESS_TEXT_FIELDS = {
@@ -1306,8 +1542,25 @@ _SESSION_PROGRESS_TEXT_FIELDS = {
     "status": 40,
     "delta": 2000,
     "command": 400,
+    # waiting_input: why the agent stopped (question, plan_approval,
+    # permission) and what it asked.
+    "reason": 40,
+    "text": 2000,
+    # turn_completed: the final reply; its first line is the push body.
+    "final_text": 4000,
+    # prompt_queued / prompt_dequeued: the queued Talk command. Not the
+    # envelope's ``command_id``, which scopes a command turn's progress.
+    "queued_command_id": 200,
+    "model": 200,
+    "mode": 100,
+    "path": 1000,
+    "diff": 64 * 1024,
 }
-_SESSION_PROGRESS_INT_FIELDS = ("exit_code", "duration_ms")
+#: Queue bookkeeping kinds whose ``command_id`` names the queued command.
+_QUEUE_KINDS = frozenset({"prompt_queued", "prompt_dequeued"})
+#: Fields cut to their limit rather than kept whole; a cut diff says so.
+_SESSION_PROGRESS_TRUNCATION_FLAGS = {"diff": "diff_truncated"}
+_SESSION_PROGRESS_INT_FIELDS = ("exit_code", "duration_ms", "position")
 _SESSION_PROGRESS_USAGE_FIELDS = (
     "input_tokens",
     "cached_input_tokens",
@@ -1334,15 +1587,19 @@ def _session_progress_payload(payload: dict[str, Any]) -> Optional[dict[str, Any
         value = payload.get(field)
         if isinstance(value, str):
             clean[field] = value[:limit]
+            flag = _SESSION_PROGRESS_TRUNCATION_FLAGS.get(field)
+            if flag and len(value) > limit:
+                clean[flag] = True
     for field in _SESSION_PROGRESS_INT_FIELDS:
         value = payload.get(field)
         if isinstance(value, int) and not isinstance(value, bool):
             clean[field] = value
     seq = payload.get("seq")
-    # Per-session event counter: a viewer that sees a jump knows it missed
-    # events (dropped by the throttle or the socket) and re-reads the thread.
+    # The sidecar's own counter is kept as ``agent_seq`` for diagnostics; the
+    # ``seq`` viewers see is assigned by the server (session_progress_log) so
+    # server-side kinds share one gap-free stream that clients can resume.
     if isinstance(seq, int) and not isinstance(seq, bool) and 0 <= seq < 2**31:
-        clean["seq"] = seq
+        clean["agent_seq"] = seq
     clean = _sanitize_agent_control_payload(clean)
     usage = payload.get("usage")
     if kind == "usage" and isinstance(usage, dict):
@@ -1530,10 +1787,16 @@ async def _emit_session_progress(
     source_id = inbound.payload.get("session_source_id")
     if not isinstance(source_id, str) or not 0 < len(source_id) <= 200:
         return
-    payload = _session_progress_payload(inbound.payload)
+    raw = inbound.payload
+    if raw.get("kind") in _QUEUE_KINDS:
+        # Queue events name the queued command, which is not running yet, so
+        # it must not scope the event like a running command turn does.
+        raw = {key: value for key, value in raw.items() if key != "command_id"}
+        raw["queued_command_id"] = inbound.payload.get("command_id")
+    payload = _session_progress_payload(raw)
     if payload is None:
         return
-    command_id = inbound.payload.get("command_id")
+    command_id = raw.get("command_id")
     if command_id is not None and (
         not isinstance(command_id, str) or not 0 < len(command_id) <= 200
     ):
@@ -1574,18 +1837,55 @@ async def _emit_session_progress(
         connection, source_id
     ):
         return
+    stamped = session_progress_log.record(
+        runtime_session_id, {**payload, "message_id": inbound.message_id}
+    )
     emit_account_event(
         build_account_event(
             account_id=account_id,
             topic=ACCOUNT_TOPIC_SESSION_PROGRESS,
             event_type="managed_agent_session_progress",
-            payload={**payload, "message_id": inbound.message_id},
+            payload=stamped,
             managed_agent_id=connection.managed_agent_id,
             runtime_session_id=runtime_session_id,
             session_source_type=connection.session_source_type,
             session_source_id=source_id,
         )
     )
+    if payload["kind"] in talk_push.PUSH_KINDS:
+        _schedule_talk_push(
+            database,
+            kind=payload["kind"],
+            agent_account_id=str(connection.account_id),
+            runtime_session_id=runtime_session_id,
+            managed_agent_id=connection.managed_agent_id,
+            command_id=command_id,
+            text=payload.get(
+                "final_text" if payload["kind"] == "turn_completed" else "text"
+            ),
+        )
+
+
+_talk_push_tasks: set[asyncio.Task[Any]] = set()
+
+
+def _schedule_talk_push(database: Any, **kwargs: Any) -> None:
+    """Send a Talk push off the control socket's path; never raises.
+
+    Args:
+        database: The connection's ``_ControlDatabase``.
+        **kwargs: Arguments for :func:`talk_push.notify_talk_event`.
+    """
+
+    async def _send() -> None:
+        try:
+            await database.run(partial(talk_push.notify_talk_event, **kwargs))
+        except Exception:  # noqa: BLE001 - a push must not break the socket
+            logger.warning("Talk push failed", exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(_send())
+    _talk_push_tasks.add(task)
+    task.add_done_callback(_talk_push_tasks.discard)
 
 
 async def _emit_agent_message(
@@ -2000,6 +2300,15 @@ async def managed_agent_control_websocket(
             await _emit_agent_message(connection, inbound)
             if inbound.type == "event" and inbound.name == "session_progress":
                 await _emit_session_progress(database, connection, inbound)
+            if inbound.type == "heartbeat" or (
+                inbound.type == "event"
+                and inbound.name == "session_progress"
+                and inbound.payload.get("kind") == "turn_completed"
+            ):
+                # A prompt queued behind a turn runs once that turn ends.
+                await _redeliver_pending_commands(
+                    database, connection, websocket, held_only=True
+                )
             if inbound.type == "heartbeat":
                 ack = _connection_envelope(
                     connection,
@@ -2368,65 +2677,47 @@ async def _route_managed_agent_prompt(
     )
     herdr_target = None
     cancel_notes_for = None
+    hold_until_idle = False
     if target_session is not None and native_target and not request.interrupt:
-        from preloop.api.endpoints.operator_notes import _create_note
-        from preloop.schemas.operator_notes import OperatorNoteCreate
         from preloop.services.agent_control_dispatch import resume_command
 
         decision = resolve_session_control_mode(
             db, account_id=str(current_user.account_id), session=target_session
         )
+        if decision.mode == "note" and decision.reason_code not in (
+            HOOK_QUEUED_REASON_CODES
+        ):
+            # A line typed into Talk is always a prompt. When no prompt can
+            # reach this session, say why instead of filing a note.
+            raise HTTPException(
+                409,
+                {
+                    "code": "control_unsupported",
+                    "reason_code": decision.reason_code,
+                    "message": decision.reason,
+                    "resume_command": resume_command(target_session),
+                },
+            )
         if decision.mode == "note":
-            if decision.reason_code not in {
-                "terminal_session",
-                "turn_in_progress",
-                "not_managed",
-            }:
+            if request.attachment_ids:
                 raise HTTPException(
                     409,
                     {
-                        "code": decision.reason_code
-                        if decision.reason_code
-                        in {"agent_blocked", "herdr_unavailable"}
-                        else "session_unavailable",
-                        "message": decision.reason,
-                        "resume_command": resume_command(target_session),
+                        "code": "control_unsupported",
+                        "reason_code": decision.reason_code,
+                        "message": "Attachments need a session Preloop runs; "
+                        "this one runs in a terminal",
                     },
                 )
-            note = _create_note(
+            return _queue_prompt_for_hooks(
                 db,
-                request=Request({"type": "http", "headers": []}),
+                agent=agent,
+                session=target_session,
                 current_user=current_user,
-                payload=OperatorNoteCreate(
-                    text=request.message, runtime_session_id=target_session.id
-                ),
-                route_session=False,
+                text=request.message,
+                reason=decision.reason,
             )
-            # No live binding is required here: the note is already
-            # persisted, so the envelope only describes it.
-            envelope = AgentControlEnvelope(
-                type="command",
-                name="operator_note",
-                message_id=str(note.command_id),
-                account_id=agent.account_id,
-                managed_agent_id=agent.id,
-                runtime_session_id=target_session.id,
-                session_source_type=agent.session_source_type,
-                session_source_id=agent.session_source_id,
-                timestamp=datetime.now(UTC),
-                payload={"text": request.message},
-            )
-            return AgentControlCommandResponse(
-                command_id=note.command_id,
-                note_id=note.command_id,
-                managed_agent_id=agent.id,
-                runtime_session_id=target_session.id,
-                target_session_id=target_session.id,
-                session_mode="existing",
-                command_status="pending",
-                command_envelope=envelope,
-                delivery_message=decision.reason,
-            )
+        hold_until_idle = decision.hold_until_idle
         herdr_target = decision.herdr_target
         # Supersede pending notes only once the prompt was delivered.
         cancel_notes_for = target_session.id
@@ -2480,6 +2771,16 @@ async def _route_managed_agent_prompt(
                 require_features(features, ["start_directory"])
             except TalkCapabilityError as exc:
                 raise HTTPException(409, str(exc)) from exc
+    if request.attachment_ids:
+        from preloop.api.endpoints.agent_control_attachments import (
+            resolve_attachments,
+        )
+
+        if herdr_target is not None:
+            raise HTTPException(409, "Attachments cannot be typed into a terminal pane")
+        identity["attachments"] = resolve_attachments(
+            db, current_user.account_id, agent.id, request.attachment_ids
+        )
     try:
         if herdr_target is not None:
             if (
@@ -2506,7 +2807,6 @@ async def _route_managed_agent_prompt(
                 db,
                 managed_agent=agent,
                 text=request.message,
-                metadata=request.metadata,
                 start_new_session=request.start_new_session,
                 target_session_id=request.target_session_id,
                 source=_command_source(request.metadata),
@@ -2515,14 +2815,20 @@ async def _route_managed_agent_prompt(
                 spawn_worktree=request.spawn_worktree,
                 voice=request.voice,
                 session_mode=session_mode,
+                metadata=request.metadata,
                 session_identity=identity,
                 created_by_user_id=current_user.id,
-                require_delivery=True,
+                # Offline agents keep the prompt pending; it is redelivered
+                # when the agent reconnects.
+                require_delivery=False,
                 consuming_account_id=current_user.account_id,
+                hold_until_idle=hold_until_idle,
             )
     except AgentControlDispatchError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    if cancel_notes_for is not None:
+    if cancel_notes_for is not None and (
+        dispatched.local_delivery or dispatched.subject is not None
+    ):
         crud_agent_control_command.cancel_pending_session_notes(
             db,
             account_id=current_user.account_id,
@@ -2640,6 +2946,13 @@ async def _route_managed_agent_prompt(
         expires_at=expires_at,
         command_ttl_seconds=command_ttl_seconds,
         command_envelope=public_envelope,
+        **_prompt_delivery(
+            db,
+            agent=agent,
+            dispatched=dispatched,
+            session=target_session,
+            account_id=current_user.account_id,
+        ),
     )
 
 
@@ -2708,14 +3021,35 @@ def get_agent_directories(
 @require_permission("control_managed_agent")
 async def send_managed_agent_command(
     agent_id: str,
-    request: AgentControlSendMessageRequest,
+    request: Union[AgentControlSessionSettingRequest, AgentControlSendMessageRequest],
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> AgentControlCommandResponse:
-    """Backward-compatible route for sending text commands to an agent."""
+    """Send a text command, or a ``set_model``/``set_mode`` session setting."""
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "control_managed_agent")
     )
+    if isinstance(request, AgentControlSessionSettingRequest):
+        field = "model" if request.type == "set_model" else "mode"
+        return await _route_session_action(
+            agent_id=agent_id,
+            name=request.type,
+            request=AgentControlSessionActionRequest(
+                target_session_id=request.runtime_session_id,
+                metadata={**request.metadata, "command": request.type},
+            ),
+            current_user=current_user,
+            db=db,
+            extra_payload={
+                field: getattr(request, field),
+                "runtime_session_id": (
+                    str(request.runtime_session_id)
+                    if request.runtime_session_id
+                    else None
+                ),
+            },
+            required_capability=request.type,
+        )
     return await _route_managed_agent_prompt(
         agent_id=agent_id,
         request=request,
@@ -2900,8 +3234,26 @@ async def _route_session_action(
     request: AgentControlSessionActionRequest,
     current_user: models.User,
     db: Session,
+    extra_payload: Optional[dict[str, Any]] = None,
+    required_capability: Optional[str] = None,
 ) -> AgentControlCommandResponse:
-    """Persist and deliver request_takeover or release."""
+    """Persist and deliver a session action (takeover, release, set_model...).
+
+    Args:
+        agent_id: Managed agent id.
+        name: Envelope name sent to the plugin.
+        request: Session target and consent.
+        current_user: Caller.
+        db: Database session.
+        extra_payload: Command-specific fields merged into the payload.
+        required_capability: Plugin-reported capability the agent must have.
+
+    Returns:
+        The persisted command.
+
+    Raises:
+        HTTPException: 404 for an unknown agent, 409 when it cannot take it.
+    """
     prompt = AgentControlSendMessageRequest(
         message=name,
         consent_request_id=request.consent_request_id,
@@ -2932,6 +3284,19 @@ async def _route_session_action(
             status_code=status.HTTP_409_CONFLICT,
             detail="Managed agent does not have an Agent Control plugin configured",
         )
+    if required_capability is not None and not plugin_reports_capability(
+        db, agent, required_capability
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "capability_unsupported",
+                "capability": required_capability,
+                "message": (
+                    f"This agent's plugin does not report {required_capability}"
+                ),
+            },
+        )
     session_mode, target_session = _resolve_session_mode(
         db,
         account_id=str(current_user.account_id),
@@ -2949,6 +3314,7 @@ async def _route_session_action(
         ),
         "spawn_worktree": request.spawn_worktree,
     }
+    payload.update(extra_payload or {})
     payload.update(_existing_session_identity(target_session))
     envelope = _operator_command_envelope(agent, name=name, payload=payload)
     try:

@@ -234,6 +234,7 @@ class ApprovalRequestUpdate(BaseModel):
     ai_reasoning: Optional[str] = None
     # Bypass tracking (auto-approved without a human under a time-boxed bypass)
     auto_approved_reason: Optional[str] = None
+    approval_scope: Optional[str] = None
     auto_approval_bypass_id: Optional[UUID] = None
 
 
@@ -318,6 +319,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # MUST NOT count them as human approvals in approval-rate stats.
     timeout_decision: Literal["decline", "approve"] = "decline"
     auto_approved_reason: Optional[str] = None
+    approval_scope: Optional[str] = None
     auto_approval_bypass_id: Optional[UUID] = None
     # Why this request exists: the rule that gated the call, snapshotted at
     # creation time. Optional for backward compatibility: rows created before
@@ -543,6 +545,15 @@ class ApprovalDecision(BaseModel):
             "Validated against that schema server-side; x-autofill fields "
             "(author, date) are stamped by the platform and anything sent for "
             "them is ignored."
+        ),
+    )
+
+    scope: Literal["once", "session", "always"] = Field(
+        default="once",
+        description=(
+            "On /approve: also approve later calls of this tool by this agent, "
+            "for the rest of this session ('session') or until revoked "
+            "('always'). Default 'once' approves this call only."
         ),
     )
 
