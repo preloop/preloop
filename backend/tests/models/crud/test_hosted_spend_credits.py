@@ -812,8 +812,10 @@ def test_held_allowance_alone_can_make_credit_contention(
         first = reserve(db, account_id, amount="2", monthly="2")
         db.commit()
         assert credit.balance(db, account_id=account_id)["reserved"] == 0
-        with pytest.raises(spend.HostedCreditHeldError):
+        with pytest.raises(spend.HostedCreditHeldError) as caught:
             reserve(db, account_id, amount="2", monthly="2")
+        assert caught.value.allowance_held == Decimal("2")
+        assert caught.value.held == 0
         db.rollback()
         spend.settle(db, account_id=account_id, reservation_id=first.id, actual="0")
         db.commit()
@@ -835,3 +837,27 @@ def test_spent_credit_is_still_plain_exhaustion(
         db.rollback()
         assert not isinstance(caught.value, spend.HostedCreditHeldError)
         assert str(caught.value) == "Prepaid credit is exhausted"
+
+
+def test_debt_above_the_floor_with_a_sibling_hold_is_held(
+    db_engine: Engine, account_id: UUID
+) -> None:
+    """Allowance-covered call, balance negative above the floor: only held."""
+    with Session(db_engine) as db:
+        grant(db, account_id, "2.2")
+        db.commit()
+        sibling = reserve(db, account_id, amount="1", monthly="0")
+        overrun = reserve(db, account_id, amount="1", monthly="0")
+        spend.settle(db, account_id=account_id, reservation_id=overrun.id, actual="2.6")
+        db.commit()
+        state = credit.balance(db, account_id=account_id)
+        assert state["balance"] < 0 and state["reserved"] == Decimal("1.1")
+        with pytest.raises(spend.HostedCreditHeldError) as caught:
+            reserve(db, account_id, amount="1", monthly="2")
+        db.rollback()
+        assert caught.value.required == 0
+        spend.settle(db, account_id=account_id, reservation_id=sibling.id, actual="0")
+        db.commit()
+        row = reserve(db, account_id, amount="1", monthly="2")
+        spend.settle(db, account_id=account_id, reservation_id=row.id, actual="0")
+        db.commit()

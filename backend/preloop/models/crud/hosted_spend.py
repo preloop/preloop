@@ -35,12 +35,29 @@ class HostedCreditHeldError(HostedSpendExceededError):
     plain ``HostedSpendExceededError`` means the purchased credit is spent.
     """
 
-    def __init__(self, *, required: Decimal, balance: Decimal, held: Decimal) -> None:
+    def __init__(
+        self,
+        *,
+        required: Decimal,
+        balance: Decimal,
+        held: Decimal,
+        allowance_held: Decimal = ZERO,
+    ) -> None:
+        """Record the arithmetic behind the refusal.
+
+        Args:
+            required: Credit share this request needs once no hold is
+                outstanding (zero when its allowance would cover it).
+            balance: Credit balance before outstanding holds.
+            held: Credit held by outstanding reservations.
+            allowance_held: Monthly allowance held by outstanding reservations.
+        """
         super().__init__("Prepaid credit is held by outstanding calls")
         self.reason = "held"
         self.required = required
         self.balance = balance
         self.held = held
+        self.allowance_held = allowance_held
 
 
 def money(value: Any) -> Decimal:
@@ -179,9 +196,16 @@ def _raise_if_only_held(
     if monthly_limit is not None:
         allowance_part = min(amount, max(money(monthly_limit) - period.spent, ZERO))
     credit_part = money((amount - allowance_part) * multiplier)
-    if balance > hosted_credit.CREDIT_FLOOR and credit_part <= balance:
+    # Debt above the floor never blocks a request its allowance covers, so a
+    # zero credit share only needs the floor; any other share needs balance.
+    if balance > hosted_credit.CREDIT_FLOOR and (
+        credit_part == ZERO or credit_part <= balance
+    ):
         raise HostedCreditHeldError(
-            required=credit_part, balance=balance, held=credit_held
+            required=credit_part,
+            balance=balance,
+            held=credit_held,
+            allowance_held=period.reserved,
         )
 
 
