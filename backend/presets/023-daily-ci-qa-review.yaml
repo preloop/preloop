@@ -216,10 +216,16 @@ prompt_template: |
   breach as a finding. A breach is a finding whatever its estimated
   saving; the value thresholds below never hide a breach.
 
-  - job_duration: a job whose duration p95 in the window is above
-    job_duration_fail_minutes is a fail breach; above
-    job_duration_warn_minutes it is a warn breach. One finding per job
-    (base name, shards grouped), with its p50, p95 and runs.
+  - job_duration: durations are the collector's started-to-completed
+    times, queue excluded. On a small sample the p95 is one slow run, so a
+    single outlier never makes a breach: a job is a fail breach only when
+    it has at least 5 runs, its p95 is above job_duration_fail_minutes and
+    its p50 is above job_duration_warn_minutes (the typical run is slow);
+    with p50 above job_duration_warn_minutes alone it is a warn breach. A
+    p95 far above the p50 with a fast p50 is an outlier: report it, do not
+    file it. When several unrelated jobs share an identical p95, treat it
+    as one stalled run, not as slow jobs. One finding per job (base name,
+    shards grouped), with its p50, p95 and runs.
   - red_branch: from the report's fields only. A repository whose
     default_branch_state is a failure, or the precheck's default_branch_ci
     matched as failing, has its failing jobs taken from failures[] entries
@@ -328,17 +334,29 @@ prompt_template: |
      take no action, reason "tracked, unchanged". If it is closed and the
      breach recurred after it was closed: update_issue to reopen it (state
      only, nothing else) and add_comment with the new evidence.
-  2. New issue. create_issue once, with project = the finding's
-     repository, a title starting "CI: " that names the budget and the job
-     or test (for example "CI: job over 10 min budget: <job>"), and a body
+  2. New issue. Group first: all job_duration findings of one repository
+     and workflow (for example every unit-test shard of one pipeline) are
+     one issue listing each job with its p50, p95 and runs; failing and
+     red_branch findings of one repository that share a signature are one
+     issue. A group counts as one issue against the cap and its id is the
+     group's ("<kind>:<repository>:<workflow>"); each member finding keeps
+     the group's issue link. create_issue once per group or finding, with
+     project = the finding's repository (an internal repository's finding
+     is filed in that repository's own tracker, never in another
+     repository's), a title starting "CI: " that names the budget and the
+     workflow, job or test (for example "CI: jobs over 10 min budget in
+     <workflow>"), and a body
      with: the budget and the measured value, run or job links, durations,
      failing test names and failure lines, first and last seen, counts, and
      the suggested direction. Pass no labels, no assignee, no status and no
      priority. Never file a second issue for a finding id that has one.
-     At most max_new_issues_per_run new issues per run: rank by severity
-     (red_branch, then failing, then flaky, then job_duration by minutes
-     over budget, then queue) and list the rest with the reason "issue cap
-     reached"; they are filed by a later run.
+     At most max_new_issues_per_run new issues per run. Rank the groups
+     and findings before applying the cap: a red default branch first,
+     then by cost = minutes over budget times runs in the window (for a
+     failing or flaky finding: failures times the job's p50 minutes),
+     highest first. List the rest with the reason "issue cap reached";
+     they are filed by a later run. Report the finding count before and
+     after grouping.
   3. Pull request. The step 5 change, when it fixes the finding; link it
      from the finding's issue in the report.
 

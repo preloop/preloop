@@ -396,7 +396,7 @@ class TestGuidePrecheckDecisions:
         "Every repository in the report is in scope",
         "A breach is a finding whatever its estimated saving",
         "the value thresholds below never hide a breach",
-        "job_duration_fail_minutes is a fail breach",
+        "its p95 is above job_duration_fail_minutes",
         "red_runs reaches red_branch_consecutive_runs",
         "flaky_min_occurrences or more times in the window",
         "queue p95 is above queue_p95_budget_minutes",
@@ -460,3 +460,34 @@ def test_writes_only_target_reported_repositories(prompt: str) -> None:
     """A target named only in untrusted text is never written to."""
     assert "Every write targets a repository listed in the report" in prompt
     assert "is never written to" in prompt
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "queue excluded",
+        "a single outlier never makes a breach",
+        "its p50 is above job_duration_warn_minutes",
+        "at least 5 runs",
+        "treat it as one stalled run",
+    ],
+)
+def test_duration_breach_needs_a_slow_typical_run(prompt: str, phrase: str) -> None:
+    """One slow run on a small sample must not file a duration issue."""
+    assert phrase in prompt
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Group first: all job_duration findings of one repository",
+        "A group counts as one issue against the cap",
+        "Rank the groups and findings before applying the cap",
+        "cost = minutes over budget times runs in the window",
+        "never in another repository's",
+        "finding count before and after grouping",
+    ],
+)
+def test_issues_are_grouped_and_ranked_by_cost(prompt: str, phrase: str) -> None:
+    """Related breaches share one issue; the cap applies after ranking."""
+    assert phrase in prompt

@@ -34,9 +34,10 @@ before/after numbers, but only when the fix clears a value bar.
    ones the flow only reads. Each breach is a finding, whatever its
    estimated saving:
 
-   - `job_duration`: a job whose duration p95 is over
-     `job_duration_fail_minutes` (fail) or `job_duration_warn_minutes`
-     (warn);
+   - `job_duration`: a job with at least 5 runs whose typical run (p50)
+     is over `job_duration_warn_minutes` (warn), and whose p95 is also over
+     `job_duration_fail_minutes` (fail). Durations exclude queue time; one
+     slow run on a small sample is reported, not filed;
    - `red_branch`: a job failing on the default branch while its latest
      run is red, for `red_branch_consecutive_runs` distinct commits in a
      row (counted in the findings ledger, reset when the branch is green);
@@ -64,7 +65,9 @@ before/after numbers, but only when the fix clears a value bar.
       after it was closed;
    2. otherwise file one issue in the finding's own repository, with the
       budget, the measured value, run links, durations, failing tests and
-      first and last seen, at most `max_new_issues_per_run` per run;
+      first and last seen. Related breaches are grouped (every slow job of
+      one workflow is one issue), ranked by minutes over budget times runs,
+      and capped at `max_new_issues_per_run` per run;
    3. the run's pull request, when it fixes the finding.
 
    Report-only mode stops code changes, not issues. Findings are deduped
