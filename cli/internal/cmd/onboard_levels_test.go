@@ -326,3 +326,26 @@ func TestAllRefreshesExplicitControlForKnownAgent(t *testing.T) {
 		}
 	}
 }
+
+// protects=a person onboarding Codex with approvals learns to trust the
+// hooks in Codex; fails_when=the receipt omits the "Action needed" line
+// (headless Codex skips an untrusted hook and Preloop refuses its prompts).
+func TestReceiptTellsCodexUserToTrustHooks(t *testing.T) {
+	approvals := true
+	for _, tc := range []struct {
+		agent AgentConfig
+		want  bool
+	}{
+		{AgentConfig{Name: "Codex CLI"}, true},
+		{AgentConfig{Name: "Claude Code"}, false},
+	} {
+		var out bytes.Buffer
+		sel := testSelection("native")
+		sel.Approvals = &approvals
+		r := &onboardRun{output: &out, sel: sel, baseURL: "http://localhost:8000"}
+		r.shortReceipt([]agentOnboardingOutcome{{Agent: tc.agent, Status: agentOnboardingStatusOnboarded}}, nil)
+		if got := strings.Contains(out.String(), "Action needed: open codex, run /hooks"); got != tc.want {
+			t.Errorf("%s: trust note shown=%v want %v\n%s", tc.agent.Name, got, tc.want, out.String())
+		}
+	}
+}
