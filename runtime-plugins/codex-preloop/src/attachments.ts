@@ -44,12 +44,32 @@ export function sanitizeFilename(name: string): string {
 }
 
 /** Resolve a possibly relative attachment URL against the control origin. */
+const ATTACHMENT_CONTENT_PATH =
+  /^\/api\/v1\/agents\/([A-Za-z0-9_-]+)\/control\/attachments\/([A-Za-z0-9_-]+)\/content$/;
+
+/**
+ * The only URL an attachment may be fetched from: the Preloop server's
+ * attachment content route. The bearer token must never reach another host,
+ * so the request URL is rebuilt from the configured origin and the two ids
+ * instead of using the server-sent string.
+ */
+export function attachmentContentUrl(raw: string, origin: string): string {
+  const parsed = new URL(raw, origin);
+  const match = ATTACHMENT_CONTENT_PATH.exec(parsed.pathname);
+  if (parsed.origin !== origin || !match) {
+    throw new Error("attachment url is not a Preloop attachment on this server");
+  }
+  const agentId = encodeURIComponent(match[1]!);
+  const attachmentId = encodeURIComponent(match[2]!);
+  return `${origin}/api/v1/agents/${agentId}/control/attachments/${attachmentId}/content`;
+}
+
+/** Download URL for an attachment, pinned to the control server's origin. */
 export function attachmentUrl(url: string, controlWsUrl?: string): string {
-  if (/^https?:\/\//i.test(url)) return url;
-  if (!controlWsUrl) throw new Error(`attachment url ${url} is not absolute`);
+  if (!controlWsUrl) throw new Error("attachments need the control server url");
   const base = new URL(controlWsUrl);
   base.protocol = base.protocol === "ws:" ? "http:" : "https:";
-  return new URL(url, base).toString();
+  return attachmentContentUrl(url, base.origin);
 }
 
 export function isImageAttachment(attachment: PromptAttachment): boolean {

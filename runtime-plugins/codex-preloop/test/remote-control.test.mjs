@@ -202,8 +202,8 @@ test("attachments: images become image input, files are written and referenced",
     const { sidecar, state } = makeSidecar({ config: { workspace_root: workspace } });
     const seen = [];
     sidecar.attachmentFetch = fakeFetch({
-      "https://example.com/api/v1/attachments/a1": Buffer.from("png-bytes"),
-      "https://example.com/api/v1/attachments/a2": Buffer.from("notes"),
+      "https://example.com/api/v1/agents/ag1/control/attachments/a1/content": Buffer.from("png-bytes"),
+      "https://example.com/api/v1/agents/ag1/control/attachments/a2/content": Buffer.from("notes"),
     }, seen);
     await sidecar.dispatch({
       type: "command",
@@ -212,8 +212,8 @@ test("attachments: images become image input, files are written and referenced",
         text: "look",
         start_new_session: true,
         attachments: [
-          { attachment_id: "a1", filename: "shot.png", content_type: "image/png", size: 9, url: "/api/v1/attachments/a1" },
-          { attachment_id: "a2", filename: "../notes v1.txt", content_type: "text/plain", size: 5, url: "https://example.com/api/v1/attachments/a2" },
+          { attachment_id: "a1", filename: "shot.png", content_type: "image/png", size: 9, url: "/api/v1/agents/ag1/control/attachments/a1/content" },
+          { attachment_id: "a2", filename: "../notes v1.txt", content_type: "text/plain", size: 5, url: "https://example.com/api/v1/agents/ag1/control/attachments/a2/content" },
         ],
       },
     });
@@ -239,8 +239,8 @@ test("attachments reach a TUI thread as localImage input", async () => {
     const appServer = fakeAppServer();
     appServer.threadCwd = () => workspace;
     const { sidecar } = makeSidecar({ appServer });
-    sidecar.attachmentFetch = fakeFetch({ "https://example.com/i": Buffer.from("x") }, []);
-    await sidecar.dispatch({ type: "command", name: "send_message", payload: { session_source_id: "tui-thread", text: "", attachments: [{ attachment_id: "i1", filename: "a.jpg", content_type: "image/jpeg", url: "https://example.com/i" }] } });
+    sidecar.attachmentFetch = fakeFetch({ "https://example.com/api/v1/agents/ag1/control/attachments/i1/content": Buffer.from("x") }, []);
+    await sidecar.dispatch({ type: "command", name: "send_message", payload: { session_source_id: "tui-thread", text: "", attachments: [{ attachment_id: "i1", filename: "a.jpg", content_type: "image/jpeg", url: "https://example.com/api/v1/agents/ag1/control/attachments/i1/content" }] } });
     assert.deepEqual(appServer.calls.turns[0].options.images, [path.join(workspace, ".preloop", "attachments", "i1-a.jpg")]);
     sidecar.stop();
   } finally {
@@ -251,9 +251,11 @@ test("attachments reach a TUI thread as localImage input", async () => {
 test("attachment limits, names and urls", async () => {
   assert.equal(sanitizeFilename("../../etc/passwd"), "passwd");
   assert.equal(sanitizeFilename("..."), "file");
-  assert.equal(attachmentUrl("/a/b", "ws://localhost:8000/ws"), "http://localhost:8000/a/b");
-  await assert.rejects(prepareAttachments(Array(6).fill({ url: "https://example.com/x" }), "t", os.tmpdir(), "t", undefined, async () => { throw new Error("unused"); }), /at most 5/);
-  await assert.rejects(prepareAttachments([{ url: "https://example.com/x", size: 11 * 1024 * 1024 }], "t", os.tmpdir(), "t", undefined, async () => { throw new Error("unused"); }), /exceeds 10 MB/);
+  assert.equal(attachmentUrl("/api/v1/agents/ag1/control/attachments/a/content", "ws://localhost:8000/ws"), "http://localhost:8000/api/v1/agents/ag1/control/attachments/a/content");
+  assert.throws(() => attachmentUrl("https://other.example.org/api/v1/agents/ag1/control/attachments/a/content", "ws://localhost:8000/ws"), /not a Preloop attachment/);
+  assert.throws(() => attachmentUrl("/a/b", "ws://localhost:8000/ws"), /not a Preloop attachment/);
+  await assert.rejects(prepareAttachments(Array(6).fill({ url: "/api/v1/agents/ag1/control/attachments/x/content" }), "t", os.tmpdir(), "t", undefined, async () => { throw new Error("unused"); }), /at most 5/);
+  await assert.rejects(prepareAttachments([{ url: "/api/v1/agents/ag1/control/attachments/x/content", size: 11 * 1024 * 1024 }], "t", os.tmpdir(), "t", undefined, async () => { throw new Error("unused"); }), /exceeds 10 MB/);
 });
 
 function fakeDaemon() {

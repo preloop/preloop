@@ -43,6 +43,26 @@ export function sanitizeFilename(name: string | undefined): string {
   return (cleaned || "attachment").slice(0, 120);
 }
 
+const ATTACHMENT_CONTENT_PATH =
+  /^\/api\/v1\/agents\/([A-Za-z0-9_-]+)\/control\/attachments\/([A-Za-z0-9_-]+)\/content$/;
+
+/**
+ * The only URL an attachment may be fetched from: the Preloop server's
+ * attachment content route. The bearer token must never reach another host,
+ * so the request URL is rebuilt from the configured origin and the two ids
+ * instead of using the server-sent string.
+ */
+export function attachmentContentUrl(raw: string, origin: string): string {
+  const parsed = new URL(raw, origin);
+  const match = ATTACHMENT_CONTENT_PATH.exec(parsed.pathname);
+  if (parsed.origin !== origin || !match) {
+    throw new Error("attachment url is not a Preloop attachment on this server");
+  }
+  const agentId = encodeURIComponent(match[1]!);
+  const attachmentId = encodeURIComponent(match[2]!);
+  return `${origin}/api/v1/agents/${agentId}/control/attachments/${attachmentId}/content`;
+}
+
 /**
  * HTTP origin of the Preloop API, derived from the control WebSocket URL.
  * Attachment URLs must live there: the agent bearer token is only ever sent
@@ -82,11 +102,7 @@ export async function prepareAttachments(
     if (!attachment.url) {
       throw new Error(`attachment ${name} has no url`);
     }
-    const url = new URL(attachment.url, origin);
-    if (url.origin !== origin) {
-      throw new Error(`attachment ${name} is not hosted by the Preloop server`);
-    }
-    const response = await doFetch(url.href, {
+    const response = await doFetch(attachmentContentUrl(attachment.url, origin), {
       headers: { Authorization: `Bearer ${options.bearerToken}` },
     });
     if (!response.ok) {

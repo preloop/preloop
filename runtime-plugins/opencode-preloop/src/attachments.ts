@@ -52,6 +52,26 @@ export function sanitizeFilename(name: string): string {
  * absolute path in the returned `notes`, which the caller appends to the
  * prompt text.
  */
+const ATTACHMENT_CONTENT_PATH =
+  /^\/api\/v1\/agents\/([A-Za-z0-9_-]+)\/control\/attachments\/([A-Za-z0-9_-]+)\/content$/;
+
+/**
+ * The only URL an attachment may be fetched from: the Preloop server's
+ * attachment content route. The bearer token must never reach another host,
+ * so the request URL is rebuilt from the configured origin and the two ids
+ * instead of using the server-sent string.
+ */
+export function attachmentContentUrl(raw: string, origin: string): string {
+  const parsed = new URL(raw, origin);
+  const match = ATTACHMENT_CONTENT_PATH.exec(parsed.pathname);
+  if (parsed.origin !== origin || !match) {
+    throw new Error("attachment url is not a Preloop attachment on this server");
+  }
+  const agentId = encodeURIComponent(match[1]!);
+  const attachmentId = encodeURIComponent(match[2]!);
+  return `${origin}/api/v1/agents/${agentId}/control/attachments/${attachmentId}/content`;
+}
+
 export async function materializeAttachments(
   attachments: PromptAttachment[],
   options: {
@@ -80,7 +100,10 @@ export async function materializeAttachments(
         `attachment ${attachment.filename ?? attachment.attachment_id} exceeds 10 MB`,
       );
     }
-    const url = new URL(attachment.url, options.baseUrl).toString();
+    if (!options.baseUrl) {
+      throw new Error("attachments need the Preloop server url");
+    }
+    const url = attachmentContentUrl(attachment.url, new URL(options.baseUrl).origin);
     const response = await options.fetchImpl(url, {
       method: "GET",
       headers: { authorization: `Bearer ${options.bearerToken}` },

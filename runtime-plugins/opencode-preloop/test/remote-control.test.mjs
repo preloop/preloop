@@ -307,7 +307,7 @@ test("attachments: images become file parts, other files land in the workspace",
   const requests = [];
   const fetchImpl = async (url, init) => {
     requests.push({ url, auth: init?.headers?.authorization });
-    const body = url.endsWith("img") ? Buffer.from([1, 2, 3]) : Buffer.from("hello");
+    const body = url.includes("/att1/") ? Buffer.from([1, 2, 3]) : Buffer.from("hello");
     return {
       ok: true,
       status: 200,
@@ -327,14 +327,14 @@ test("attachments: images become file parts, other files land in the workspace",
         text: "look at these",
         attachments: [
           { attachment_id: "att1", filename: "photo.png", content_type: "image/png", size: 3,
-            url: "/api/v1/attachments/att1/img" },
+            url: "/api/v1/agents/ag1/control/attachments/att1/content" },
           { attachment_id: "att2", filename: "../notes v1.txt", content_type: "text/plain", size: 5,
-            url: "https://example.com/api/v1/attachments/att2/file" },
+            url: "https://example.com/api/v1/agents/ag1/control/attachments/att2/content" },
         ],
       },
     });
     assert.deepEqual(requests.map((r) => r.auth), ["Bearer synthetic-token", "Bearer synthetic-token"]);
-    assert.equal(requests[0].url, "https://example.com/api/v1/attachments/att1/img");
+    assert.equal(requests[0].url, "https://example.com/api/v1/agents/ag1/control/attachments/att1/content");
     const parts = calls[0].body.parts;
     assert.equal(parts[0].type, "text");
     const saved = path.join(workspace, ".preloop", "attachments", "att2-notes_v1.txt");

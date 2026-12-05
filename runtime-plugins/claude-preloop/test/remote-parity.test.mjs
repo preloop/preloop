@@ -237,8 +237,8 @@ test("attachments: images become blocks, files are written to the workspace", as
   const seen = [];
   const prepared = await prepareAttachments(
     [
-      { attachment_id: "a1", filename: "shot.png", content_type: "image/png", url: "/api/v1/attachments/a1" },
-      { attachment_id: "a2", filename: "../../notes.txt", content_type: "text/plain", url: "https://preloop.example.invalid/api/v1/attachments/a2" },
+      { attachment_id: "a1", filename: "shot.png", content_type: "image/png", url: "/api/v1/agents/ag1/control/attachments/a1/content" },
+      { attachment_id: "a2", filename: "../../notes.txt", content_type: "text/plain", url: "https://preloop.example.invalid/api/v1/agents/ag1/control/attachments/a2/content" },
     ],
     {
       controlWsUrl: baseConfig.control_ws_url,
@@ -246,8 +246,8 @@ test("attachments: images become blocks, files are written to the workspace", as
       workspace,
       fetch: fakeFetch(
         {
-          "https://preloop.example.invalid/api/v1/attachments/a1": Buffer.from("png"),
-          "https://preloop.example.invalid/api/v1/attachments/a2": Buffer.from("hello"),
+          "https://preloop.example.invalid/api/v1/agents/ag1/control/attachments/a1/content": Buffer.from("png"),
+          "https://preloop.example.invalid/api/v1/agents/ag1/control/attachments/a2/content": Buffer.from("hello"),
         },
         seen,
       ),
@@ -271,7 +271,7 @@ test("attachments: limits and foreign hosts are refused", async () => {
   );
   await assert.rejects(
     prepareAttachments([{ url: "https://other.example.org/x" }], options),
-    /not hosted/,
+    /not a Preloop attachment/,
   );
   assert.equal(sanitizeFilename("../a b?.txt"), "a_b_.txt");
   assert.equal(sanitizeFilename(".."), "attachment");
@@ -283,8 +283,8 @@ test("send_message with attachments sends image blocks and file paths", async ()
   const sidecar = new PreloopClaudeSidecar(undefined, gatedFactory(state));
   sidecar.configure({ ...baseConfig, workspace_root: workspace });
   sidecar.attachmentFetch = fakeFetch({
-    "https://preloop.example.invalid/a/1": Buffer.from("img"),
-    "https://preloop.example.invalid/a/2": Buffer.from("csv"),
+    "https://preloop.example.invalid/api/v1/agents/ag1/control/attachments/1/content": Buffer.from("img"),
+    "https://preloop.example.invalid/api/v1/agents/ag1/control/attachments/2/content": Buffer.from("csv"),
   });
   const pending = sidecar.dispatch({
     type: "command",
@@ -293,8 +293,8 @@ test("send_message with attachments sends image blocks and file paths", async ()
     payload: {
       text: "look",
       attachments: [
-        { attachment_id: "1", filename: "a.jpg", content_type: "image/jpeg", url: "/a/1" },
-        { attachment_id: "2", filename: "d.csv", content_type: "text/csv", url: "/a/2" },
+        { attachment_id: "1", filename: "a.jpg", content_type: "image/jpeg", url: "/api/v1/agents/ag1/control/attachments/1/content" },
+        { attachment_id: "2", filename: "d.csv", content_type: "text/csv", url: "/api/v1/agents/ag1/control/attachments/2/content" },
       ],
     },
   });
