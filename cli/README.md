@@ -302,6 +302,34 @@ preloop approvals approve <id>         # Approve a request
 preloop approvals deny <id>            # Deny a request
 ```
 
+### Needs you (human items)
+
+Questions agents asked you that are still open, or answered but not yet
+picked up by a session. Requires an agent credential on this machine
+(`preloop agents onboard --approvals`).
+
+```bash
+preloop needs                       # this repository's open and answered items
+preloop needs --all                 # every repository
+preloop needs --count               # status line segment, cached for 60 s
+preloop needs --expire              # apply defaults and holds to past-due items
+preloop needs ack <id>              # mark an answer as picked up
+preloop answer <id> b               # pick option b
+preloop answer <id> "after the freeze" <id2> a   # several answers at once
+```
+
+`preloop answer` uses your logged-in credential through the normal decision
+endpoints, never an item's one-time token.
+
+With `preloop agents onboard --agents claude-code --approvals --human-items`,
+Claude Code launches `preloop mcp-bridge`, a local stdio MCP server
+registered as `preloop-ask`. Its `ask_user` shows the question in a terminal
+dialog and in Preloop at the same time; the first answer wins and closes the
+other. Onboarding runs a bridge self-test first and changes nothing when it
+fails; the session-start hook repeats it and prints the restoring command.
+Set `PRELOOP_ASK_BRIDGE_DEBUG_LOG=<file>` to log protocol events (never
+bodies or tokens).
+
 ### Agents
 
 ```bash

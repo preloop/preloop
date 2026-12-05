@@ -89,6 +89,9 @@ type sessionStartRequest struct {
 	ParentSessionID string `json:"parent_session_id,omitempty"`
 	FirstPrompt     string `json:"first_prompt,omitempty"`
 	Alias           string `json:"alias,omitempty"`
+	// Repository is the repository identity observed from cwd, so answers
+	// to questions asked in this repository can be delivered here.
+	Repository *repositoryIdentity `json:"repository,omitempty"`
 }
 
 type sessionStartResponse struct {
@@ -306,6 +309,7 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 	if credErr != nil {
 		return nil
 	}
+	sessionRepo := sessionRepository(event.Cwd, isPrompt)
 	registered := false
 	if needsRegistration {
 		req := sessionStartRequest{
@@ -315,6 +319,7 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 			Cwd:             strings.TrimSpace(event.Cwd),
 			ParentSessionID: strings.TrimSpace(os.Getenv(parentSessionEnvVar)),
 			Alias:           strings.TrimSpace(os.Getenv(sessionAliasEnvVar)),
+			Repository:      sessionRepo,
 		}
 		if isPrompt {
 			req.FirstPrompt = event.Prompt
@@ -367,9 +372,27 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 		if isPrompt {
 			noteEvent = noteEventUserPromptSubmit
 		}
-		additionalContext = claimNotesForHook(cred, externalID, noteEvent)
+		additionalContext = claimNotesForHookInRepo(cred, externalID, noteEvent, sessionRepo)
+	}
+	if !isPrompt && source == permissionSourceClaudeCode && !sessionHookRegisterOnly(cmd) {
+		if warning := askBridgeSessionWarning(); warning != "" {
+			fmt.Fprintln(errOut, warning) //nolint:errcheck
+			if compatibilityNotice == "" {
+				// Shown to the person, not the model.
+				compatibilityNotice = warning
+			}
+		}
 	}
 	return nil
+}
+
+// sessionRepository resolves the repository only at session start; a prompt
+// must not pay for a git call.
+func sessionRepository(cwd string, isPrompt bool) *repositoryIdentity {
+	if isPrompt {
+		return nil
+	}
+	return resolveRepositoryIdentity(cwd)
 }
 
 func sessionHookRegisterOnly(cmd *cobra.Command) bool {

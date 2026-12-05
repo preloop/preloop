@@ -601,6 +601,11 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		if err := installApprovalHooks(agent, baseURL, credentialResp.Token, detail); err != nil {
 			return err
 		}
+		if isClaudeCodeAgent(agent) {
+			if err := applyHumanItemsSetting(opts.HumanItems, detail); err != nil {
+				return err
+			}
+		}
 		ui.step(stepHooks, stepStatusOK, "approval hooks installed")
 		switch permissionSourceForAgent(agent) {
 		case permissionSourceClaudeCode:

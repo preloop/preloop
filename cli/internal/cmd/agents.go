@@ -1060,6 +1060,7 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.Bool("allow-model-fallback", false, "with --level spend, set up agents without model spend when their model login is unavailable")
 	flags.Bool("agent-control", false, "also enable prompts from the console (Claude Code requires Node.js 20+)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
+	flags.Bool("human-items", false, "with --approvals, Claude Code only: serve ask_user from the local bridge so a question shows in the terminal and in Preloop at once (\"Needs you\")")
 	flags.String("model", "", "choose a model and use --level spend")
 	flags.Bool("explain", false, "print the full credential custody and plan text before the confirmation, and the detailed result after it")
 	flags.StringSlice("agents", nil, "agents to onboard, by id (for example claude-code,codex-cli,cursor); default: every onboardable agent found")
@@ -1430,6 +1431,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	skipLiveValidate, _ := cmd.Flags().GetBool("skip-live-validate")
 	tagsInput, _ := cmd.Flags().GetStringSlice("tags")
 	approvals, _ := cmd.Flags().GetBool("approvals")
+	humanItems, _ := cmd.Flags().GetBool("human-items")
 	noUsageHooks, _ := cmd.Flags().GetBool("no-usage-hooks")
 	noSidecar, _ := cmd.Flags().GetBool("no-sidecar")
 	storeTranscript, _ := cmd.Flags().GetBool("store-transcript")
@@ -1470,6 +1472,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		LiveValidate:           liveValidate,
 		SkipLiveValidate:       skipLiveValidate,
 		Approvals:              approvals,
+		HumanItems:             humanItems,
 		NoUsageHooks:           noUsageHooks,
 		NoSidecar:              noSidecar,
 		StoreTranscript:        storeTranscript,
