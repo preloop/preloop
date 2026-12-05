@@ -3110,6 +3110,26 @@ class FlowTriggerService:
                             flow.id,
                             ci_resume.get("execution_id"),
                         )
+                    if source_execution is None and isinstance(
+                        getattr(flow, "precheck", None), dict
+                    ):
+                        # A continuation of an earlier run never evaluates
+                        # the pre-check: that run already decided there was
+                        # work. Fresh runs do when applies_to lists event; a
+                        # flow without a stored pre-check skips this block.
+                        gated = await self._gate_on_precheck(
+                            flow, event_copy, trigger_kind="event"
+                        )
+                        if isinstance(gated, str):
+                            logger.info(
+                                "Flow '%s' (%s) not started for %s: %s",
+                                flow.name,
+                                flow.id,
+                                event_type,
+                                gated,
+                            )
+                            continue
+                        event_copy = gated
                     from preloop.services.event_review import (
                         EventReviewUnavailableError,
                         build_event_review_binding,
@@ -3223,7 +3243,7 @@ class FlowTriggerService:
         Args:
             flow: Flow about to get an execution.
             event_data: Trigger the execution would be created from.
-            trigger_kind: ``schedule`` or ``manual``.
+            trigger_kind: ``schedule``, ``manual`` or ``event``.
 
         Returns:
             The event data to run with (carrying the decision document at

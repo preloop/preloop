@@ -518,3 +518,150 @@ def test_repositories_come_from_projects_and_clone_urls(
         },
     )
     assert [repo.slug for repo in found] == [REPO, "acme/docs"]
+
+
+def make_event_flow(
+    db: Session, account: Account, project: Project, precheck: Optional[dict]
+) -> Flow:
+    return crud_flow.create(
+        db=db,
+        flow_in=FlowCreate(
+            name=f"On push {uuid4().hex[:8]}",
+            trigger_event_source="github",
+            trigger_event_types=["push"],
+            # Any project's push matches; the pre-check reads the clone's.
+            git_clone_config={
+                "enabled": True,
+                "repositories": [
+                    {
+                        "project_id": str(project.id),
+                        "tracker_id": str(project.organization.tracker_id),
+                    }
+                ],
+            },
+            prompt_template="Work only on {{trigger_event.payload.precheck}}",
+            agent_type="openhands",
+            agent_config={},
+            precheck=precheck,
+        ),
+        account_id=account.id,
+    )
+
+
+def push_event(account: Account) -> Dict[str, Any]:
+    return {
+        "source": "github",
+        "type": "push",
+        "payload": {"message": "Synthetic commit"},
+        "account_id": account.id,
+    }
+
+
+def _assert_no_run_started(downstream: Any) -> None:
+    # The event path fetches its NATS client once per event, before any flow
+    # is considered, so only start, claim and lease are asserted here.
+    downstream.start.assert_not_called()
+    downstream.claim.assert_not_called()
+    downstream.lease.assert_not_called()
+
+
+class TestEventTrigger:
+    """``applies_to: [event]`` gates tracker and webhook events (part 2)."""
+
+    async def test_event_not_listed_runs_as_before(
+        self, db_session, account, project, reader, downstream
+    ) -> None:
+        flow = make_event_flow(db_session, account, project, PR_CHECK)
+
+        await FlowTriggerService(db_session).process_event(push_event(account))
+
+        downstream.start.assert_called_once()
+        event = downstream.start.call_args.kwargs["event_data"]
+        assert "precheck" not in event["payload"]
+        assert executions(db_session, flow) == []
+
+    async def test_nothing_to_do_on_an_event_records_a_skip(
+        self, db_session, account, project, reader, downstream
+    ) -> None:
+        flow = make_event_flow(
+            db_session, account, project, {**PR_CHECK, "applies_to": ["event"]}
+        )
+
+        await FlowTriggerService(db_session).process_event(push_event(account))
+        await FlowTriggerService(db_session).process_event(push_event(account))
+
+        _assert_no_run_started(downstream)
+        rows = executions(db_session, flow)
+        assert [row.status for row in rows] == ["SKIPPED"]
+        precheck = rows[0].trigger_event_details["payload"]["precheck"]
+        assert precheck["skip_count"] == 2
+
+    async def test_a_match_on_an_event_runs_with_the_items(
+        self, db_session, account, project, reader, downstream
+    ) -> None:
+        reader["r"] = FakeReader(prs=[pr(7)])
+        make_event_flow(
+            db_session, account, project, {**PR_CHECK, "applies_to": ["event"]}
+        )
+
+        await FlowTriggerService(db_session).process_event(push_event(account))
+
+        downstream.start.assert_called_once()
+        event = downstream.start.call_args.kwargs["event_data"]
+        precheck = event["payload"]["precheck"]
+        assert precheck["decision"] == "run"
+        assert precheck["checks"]["stale_prs"]["items"][0]["number"] == 7
+        assert event["payload"]["message"] == "Synthetic commit"
+
+    async def test_an_error_on_an_event_records_a_failure(
+        self, db_session, account, project, reader, downstream
+    ) -> None:
+        reader["r"] = FakeReader(error=PrecheckError("server_error", "502"))
+        flow = make_event_flow(
+            db_session, account, project, {**PR_CHECK, "applies_to": ["event"]}
+        )
+
+        await FlowTriggerService(db_session).process_event(push_event(account))
+
+        _assert_no_run_started(downstream)
+        rows = executions(db_session, flow)
+        assert [row.status for row in rows] == ["FAILED"]
+        assert rows[0].failure_category == "precheck_failed"
+
+
+class TestSkipUnchangedAgainstTheDatabase:
+    async def test_same_work_after_a_success_folds_into_an_unchanged_skip(
+        self, db_session, account, project, reader, downstream
+    ) -> None:
+        reader["r"] = FakeReader(prs=[pr(3)])
+        flow = make_flow(
+            db_session, account, project, {**PR_CHECK, "skip_unchanged": True}
+        )
+        outcome = await engine.evaluate_precheck(
+            db_session, flow, {"payload": {}}, trigger_kind="schedule"
+        )
+        assert outcome is not None and outcome.action == "run"
+        crud_flow_execution.create(
+            db_session,
+            obj_in=FlowExecutionCreate(
+                flow_id=flow.id,
+                status="SUCCEEDED",
+                start_time=datetime.now(timezone.utc) - timedelta(minutes=30),
+                trigger_event_details={"payload": {"precheck": outcome.document}},
+            ),
+        )
+
+        service = FlowTriggerService(db_session)
+        assert await service.run_scheduled_tick(flow.id) == "skipped_precheck"
+        assert await service.run_scheduled_tick(flow.id) == "skipped_precheck"
+
+        _assert_nothing_dispatched(downstream)
+        skipped = [r for r in executions(db_session, flow) if r.status == "SKIPPED"]
+        assert len(skipped) == 1
+        precheck = skipped[0].trigger_event_details["payload"]["precheck"]
+        assert precheck["reason"] == "unchanged"
+        assert precheck["skip_count"] == 2
+
+        reader["r"] = FakeReader(prs=[pr(3, head_sha="fffffff")])
+        assert await service.run_scheduled_tick(flow.id) == "triggered"
+        downstream.start.assert_called_once()

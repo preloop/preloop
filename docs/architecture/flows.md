@@ -197,10 +197,15 @@ A flow's `precheck` (#2541) is evaluated by `FlowTriggerService` before an
 execution row exists: in `run_scheduled_tick` after the enabled, kill switch
 and overlap checks, and in `trigger_flow` only when the manual trigger
 endpoint asks for it (never for a retry, continuation, conversation turn or
-delegated child). The engine (`services/flow_precheck.py`) resolves the
+delegated child), and in `_process_event` when `applies_to` lists `event`,
+after trigger matching, deduplication and the resume binding, and only for a
+fresh run (a pull request comment or CI failure resuming an earlier run is
+not evaluated). A flow with no stored pre-check does not enter the stage on
+any path. The engine (`services/flow_precheck.py`) resolves the
 repositories of the flow's own projects, reads Preloop facts through
 `crud_flow_execution` (`last_non_skipped` for `since: last_run` and
-`max_skip_hours`, `active_pull_request_urls` for ownership), and runs the
+`max_skip_hours`, `skip_unchanged`'s comparison with that run's status and
+decision digest, `active_pull_request_urls` for ownership), and runs the
 built-in checks (`services/flow_precheck_checks/`) against a read-only
 tracker reader (`services/flow_precheck_reader.py`: GET and GraphQL queries
 only, a shared request and wall-clock budget, a rate-limit floor, a 60 s TTL

@@ -261,10 +261,23 @@ GitHub repositories are supported.
   (unreachable, auth, rate limit, timeout) and does not start the agent; it
   counts towards the consecutive-failure alert. `run` starts the run and
   names the error in `precheck.precheck_error`.
-- `applies_to`: `schedule` (default) and/or `manual`. A manual run from the
-  console, API or CLI evaluates the pre-check only when `manual` is listed;
-  `POST /api/v1/flows/{id}/trigger?skip_precheck=true` bypasses it. Retries,
-  continuations, delegated child runs and restricted CI runs never evaluate it.
+- `applies_to`: any of `schedule` (default), `manual` and `event`. A manual
+  run from the console, API or CLI evaluates the pre-check only when `manual`
+  is listed; `POST /api/v1/flows/{id}/trigger?skip_precheck=true` (CLI:
+  `preloop flow trigger --no-precheck`) bypasses it. With `event`, a tracker
+  or webhook event that matched the flow's trigger and `trigger_config`
+  evaluates the pre-check before its run starts; a skip is recorded and
+  folded the same way. Retries, continuations (a pull request comment or CI
+  failure resuming an earlier run), delegated child runs and restricted CI
+  runs never evaluate it.
+- `skip_unchanged` (default `false`): skip with reason `unchanged` when a
+  check matched the same work as the newest run that was not skipped, and
+  that run `SUCCEEDED`. "The same work" is a digest over the matched items'
+  repository, number or id, head SHA, reasons and failing checks, so a new
+  commit, a new reason or a new item runs again; titles and timestamps do
+  not count. `max_skip_hours` still forces a run. This keeps an hourly flow
+  from handling the same untouched pull request or the same red head every
+  hour.
 
 The decision is at `{{trigger_event.payload.precheck}}`:
 
@@ -301,7 +314,17 @@ before the window also contributes the skips it recorded before it.
 
 `POST /api/v1/flows/{id}/precheck/evaluate` is a dry run: it returns the
 decision without creating an execution. Send `{"precheck": {...}}` to try a
-draft. The caller must be allowed to run the flow.
+draft. The caller must be allowed to run the flow. From the CLI:
+
+```bash
+preloop flow precheck pull-request-shepherd         # decision and items
+preloop flow precheck pull-request-shepherd --json  # the full response
+```
+
+It exits 0 when the flow would run, 3 when it would be skipped and 1 when the
+pre-check failed. `preloop flow trigger` prints the reason and exits 0 when
+the pre-check skipped the run, and `--wait` treats a `SKIPPED` execution as
+finished successfully.
 
 Limits per evaluation: 20 seconds (`PRELOOP_PRECHECK_TIMEOUT_SECONDS`) and
 30 tracker requests (`PRELOOP_PRECHECK_MAX_REQUESTS`). Reads are cached for

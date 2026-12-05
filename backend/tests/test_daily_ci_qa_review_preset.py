@@ -227,3 +227,143 @@ def test_preset_names_no_deployment(preset: dict[str, Any]) -> None:
     text = PRESET_PATH.read_text().lower()
     for word in ("spacecode", "preloop-ee", "preloop/preloop"):
         assert word not in text
+
+
+# -- the pre-check (#2544) ---------------------------------------------------
+
+GUIDE_PATH = (
+    Path(__file__).resolve().parents[2] / "docs/guide/flows/daily-ci-qa-review.md"
+)
+
+
+def _guide_precheck_setup() -> dict[str, Any]:
+    """The hourly schedule and pre-check the guide recommends for GitHub."""
+    text = GUIDE_PATH.read_text()
+    section = text[text.index("## Running it often, cheaply") :]
+    block = section[section.index("```yaml") + len("```yaml") :]
+    loaded: dict[str, Any] = yaml.safe_load(block[: block.index("```")])
+    return loaded
+
+
+def test_the_preset_ships_without_a_precheck(preset: dict[str, Any]) -> None:
+    """GitLab has no pre-check reader yet, so the preset keeps none (#2544)."""
+    assert "precheck" not in preset
+
+
+def test_the_guide_setup_is_a_valid_flow(preset: dict[str, Any]) -> None:
+    """The documented hourly schedule and pre-check validate on the preset."""
+    setup = _guide_precheck_setup()
+    data = {k: v for k, v in preset.items() if k not in {"slug"}}
+    data["precheck"] = setup["precheck"]
+    data["schedule_config"] = {
+        **setup["schedule_config"],
+        "payload": preset["schedule_config"]["payload"],
+    }
+    flow = schemas.FlowCreate(**data)
+    assert flow.precheck is not None
+    assert flow.precheck.max_skip_hours == 24
+    assert flow.precheck.skip_unchanged is True
+    assert [c.type for c in flow.precheck.checks] == [
+        "default_branch_ci",
+        "failed_ci_runs",
+    ]
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        'A payload "precheck" object, when present',
+        "Work from those items instead of looking the failures up again",
+        '"forced": true means nothing matched',
+        "Without a precheck object, work exactly as below.",
+        "A red default branch comes first.",
+        "fixing it is the only candidate this run",
+        "do not deliver a second one",
+        "the default branch is not red",
+        "default_branch_red",
+    ],
+)
+def test_prompt_puts_a_red_default_branch_first(prompt: str, phrase: str) -> None:
+    """The prompt reads the pre-check and lets a red branch preempt (#2544)."""
+    assert phrase in prompt
+
+
+class TestGuidePrecheckDecisions:
+    """The guide's pre-check skips a quiet hour, runs on red, forces daily."""
+
+    @pytest.fixture
+    def evaluate(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+        from datetime import timedelta
+
+        from preloop.services import flow_precheck as engine
+        from tests.services.test_flow_precheck_engine import (
+            NOW,
+            REPOSITORY,
+            flow_with,
+        )
+
+        state: dict[str, Any] = {"last_real_run_at": NOW - timedelta(hours=1)}
+        monkeypatch.setattr(
+            engine, "resolve_flow_repositories", lambda db, **kw: [REPOSITORY]
+        )
+        monkeypatch.setattr(
+            engine,
+            "_read_internal_facts",
+            lambda db, flow, needs_active: engine._InternalFacts(
+                last_run_at=state["last_real_run_at"],
+                last_real_run_at=state["last_real_run_at"],
+                active_pull_request_urls=set(),
+            ),
+        )
+
+        async def inline(operation: Any) -> Any:
+            return operation()
+
+        monkeypatch.setattr(engine, "_off_loop", inline)
+        precheck = _guide_precheck_setup()["precheck"]
+
+        async def run(reader: Any, *, hours_since_run: float = 1) -> Any:
+            state["last_real_run_at"] = NOW - timedelta(hours=hours_since_run)
+
+            async def factory(tracker: Any, budget: Any) -> Any:
+                return reader
+
+            return await engine.evaluate_precheck(
+                None,  # type: ignore[arg-type]
+                flow_with(precheck),
+                {"payload": {}},
+                trigger_kind="schedule",
+                reader_factory=factory,
+                now=NOW,
+            )
+
+        return run
+
+    @pytest.mark.asyncio
+    async def test_green_and_no_failures_is_skipped(self, evaluate: Any) -> None:
+        from tests.services.test_flow_precheck_engine import FakeReader, green_branch
+
+        outcome = await evaluate(FakeReader(branch=green_branch()))
+        assert outcome.action == "skip"
+        assert outcome.reason == "nothing_to_do"
+
+    @pytest.mark.asyncio
+    async def test_a_red_default_branch_runs_with_the_failing_checks(
+        self, evaluate: Any
+    ) -> None:
+        from tests.services.test_flow_precheck_engine import FakeReader, red_branch
+
+        outcome = await evaluate(FakeReader(branch=red_branch()))
+        assert outcome.action == "run"
+        assert outcome.document["forced"] is False
+        main_red = outcome.document["checks"]["main_red"]
+        assert main_red["matched"] is True
+        assert "tests" in str(main_red["items"])
+
+    @pytest.mark.asyncio
+    async def test_a_quiet_day_still_gets_its_daily_run(self, evaluate: Any) -> None:
+        from tests.services.test_flow_precheck_engine import FakeReader, green_branch
+
+        outcome = await evaluate(FakeReader(branch=green_branch()), hours_since_run=25)
+        assert outcome.action == "run"
+        assert outcome.document["forced"] is True
