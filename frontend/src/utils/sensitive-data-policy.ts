@@ -747,9 +747,9 @@ export function summarize(
   }
   for (const [ruleId, types] of byRule) {
     sentences.push(
-      `${capitalize(list(types.map(name)))} ${
-        types.length === 1 ? 'is' : 'are'
-      } covered by the rule ${ruleId || 'without an id'} in the policy YAML.`
+      `${capitalize(list(types.map(name)))} matches are handled by the rule ${
+        ruleId || 'without an id'
+      } in the policy YAML.`
     );
   }
   for (const entry of form.referenceOnly) {
