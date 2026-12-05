@@ -676,6 +676,8 @@ export class SessionManager {
   private nextSettings: SessionSettings = {};
   /** Model last selected remotely; reported as current_model. */
   currentModel: string | null = null;
+  /** Permission mode last selected remotely; reported as current_mode. */
+  currentMode: string | null = null;
 
   private readonly log: (line: string) => void;
   private readonly resolveExecutable: () => Promise<ClaudeExecutable>;
@@ -926,6 +928,7 @@ export class SessionManager {
     settings: SessionSettings,
   ): Promise<{ sessionId?: string; status: "applied" | "deferred" | "stored" }> {
     if (settings.model !== undefined) this.currentModel = settings.model;
+    if (settings.mode !== undefined) this.currentMode = settings.mode;
     const session = targetSessionId
       ? this.findBySessionId(targetSessionId)
       : this.mostRecentSession();

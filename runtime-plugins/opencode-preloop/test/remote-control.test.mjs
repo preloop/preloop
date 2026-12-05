@@ -167,6 +167,8 @@ test("set_model and set_mode emit changes and apply to the next prompt", async (
   assert.equal(progress(socket, "model_changed")[0].payload.session_source_id, "ses_a");
   const modeFrame = socket.frames.find((f) => f.name === "session_mode");
   assert.equal(modeFrame.payload.current_model, "example/model-b");
+  const lastModeFrame = socket.frames.filter((f) => f.name === "session_mode").at(-1);
+  assert.equal(lastModeFrame.payload.current_mode, "plan");
   const results = socket.frames.filter((f) => f.name === "command_result");
   assert.deepEqual(results.map((f) => f.message_id), ["m-1", "m-2"]);
 

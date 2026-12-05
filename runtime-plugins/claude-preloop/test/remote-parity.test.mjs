@@ -192,6 +192,9 @@ test("set_mode dispatch validates the mode and acks idle sessions", async () => 
   });
   assert.equal(result, "model:sonnet:stored");
   assert.equal(sidecar.capabilitiesPayload().current_model, "sonnet");
+  assert.equal(sidecar.capabilitiesPayload().current_mode, null);
+  await sidecar.dispatch({ type: "command", name: "set_mode", message_id: "m-2", payload: { mode: "plan" } });
+  assert.equal(sidecar.capabilitiesPayload().current_mode, "plan");
   sidecar.stop();
 });
 

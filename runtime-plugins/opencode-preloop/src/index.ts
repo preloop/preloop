@@ -269,6 +269,7 @@ export class PreloopOpenCodePlugin {
   private sessionModel = new Map<string, string>();
   private sessionMode = new Map<string, string>();
   private lastModel: string | null = null;
+  private lastMode: string | null = null;
 
   /** Sessions with a running turn, from OpenCode events or a blocking prompt. */
   private busySessions = new Set<string>();
@@ -538,6 +539,7 @@ export class PreloopOpenCodePlugin {
         models: this.models,
         modes: this.modes,
         current_model: this.currentModel(),
+        current_mode: this.lastMode,
         session_mode: this.currentSessionMode(),
         runtime_principal_id: config.runtime_principal_id,
         runtime_principal_name: config.runtime_principal_name,
@@ -558,6 +560,7 @@ export class PreloopOpenCodePlugin {
         models: this.models,
         modes: this.modes,
         current_model: this.currentModel(),
+        current_mode: this.lastMode,
       },
     });
   }
@@ -1008,7 +1011,9 @@ export class PreloopOpenCodePlugin {
     }
     const sessionId = this.resolveSessionId(payload);
     this.sessionMode.set(sessionId, mode);
+    this.lastMode = mode;
     this.emitProgress(sessionId, "mode_changed", { mode });
+    this.publishSessionMode();
     return { mode, runtime_session_id: sessionId };
   }
 

@@ -104,6 +104,9 @@ type VersionInfo struct {
 // Accepts reports whether the version satisfies the bounds the instance supplies.
 // Older servers may omit either bound.
 func (info VersionInfo) Accepts(candidate string) bool {
+	// A dev build (X.Y.Z-N-g<sha>) is a few commits past the X.Y.Z tag; it
+	// counts as that release, or no instance could accept its own dev CLI.
+	candidate = describeBase(candidate)
 	if info.MinClientVersion != "" && NormalizeVersion(candidate) != NormalizeVersion(info.MinClientVersion) {
 		cmp, ok := CompareVersions(candidate, info.MinClientVersion)
 		if !ok || cmp < 0 {
@@ -441,4 +444,14 @@ func ForceCheck(pre bool, pinned, urlOverride string) (*VersionInfo, error) {
 	}
 
 	return instanceReleaseInfo(urlOverride, nil)
+}
+
+// describeBase returns X.Y.Z for a git-describe build X.Y.Z-N-g<hex> (with
+// or without a leading v) and the input unchanged otherwise.
+func describeBase(v string) string {
+	core, pre := splitReleaseVersion(strings.TrimPrefix(v, "v"))
+	if _, ok := parseGitDescribeDistance(pre); ok {
+		return core
+	}
+	return v
 }

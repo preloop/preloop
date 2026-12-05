@@ -365,6 +365,7 @@ export class PreloopClaudeSidecar {
       models: CLAUDE_MODELS.map((item) => ({ ...item })),
       modes: CLAUDE_MODES.map((item) => ({ ...item })),
       current_model: this.sessions?.currentModel ?? null,
+      current_mode: this.sessions?.currentMode ?? null,
     };
   }
 

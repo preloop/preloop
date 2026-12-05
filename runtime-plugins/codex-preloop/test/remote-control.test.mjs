@@ -140,6 +140,7 @@ test("set_model and set_mode apply to the next TUI turn and emit *_changed", asy
   assert.equal(progress(sent, "mode_changed")[0].payload.session_source_id, "tui-thread");
   const presence = sent.filter((e) => e.name === "session_mode").at(-1);
   assert.equal(presence.payload.current_model, "model-a");
+  assert.equal(presence.payload.current_mode, "read-only");
   assert.ok(Array.isArray(presence.payload.modes));
 
   await sidecar.dispatch({ type: "command", name: "send_message", payload: { text: "go", session_source_id: "tui-thread" } });

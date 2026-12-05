@@ -455,6 +455,12 @@ export class PreloopCodexSidecar {
       ?? null;
   }
 
+  /** Mode (sandbox) last selected remotely, for the session or the default. */
+  currentAgentMode(sessionId?: string): string | null {
+    const override = sessionId ? this.overrides.get(sessionId) : undefined;
+    return override?.mode ?? this.defaultOverride.mode ?? null;
+  }
+
   /** Load the model list from the daemon, else fall back to the config. */
   async refreshModels(timeoutMs = MODEL_LIST_TIMEOUT_MS): Promise<ControlOption[]> {
     let models: ControlOption[] = [];
@@ -512,6 +518,7 @@ export class PreloopCodexSidecar {
           models: this.models,
           modes: this.modes(),
           current_model: this.currentModel(),
+          current_mode: this.currentAgentMode(),
           session_mode: this.currentMode(),
           owned_session_ids: this.sessions?.ownedSessionIds() ?? [],
           reachable_session_ids: this.reachableSessionIds(),
@@ -1038,6 +1045,7 @@ export class PreloopCodexSidecar {
         models: this.models,
         modes: this.modes(),
         current_model: this.currentModel(sessionId),
+        current_mode: this.currentAgentMode(sessionId),
       },
     });
   }
