@@ -34,6 +34,7 @@ import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
   approvalStatusLabel,
   approvalStatusVariant,
+  callerStoppedWaiting,
   decisionOutcome,
   isResolvedStatus,
   isExpiringSoon,
@@ -2363,7 +2364,7 @@ export class ApprovalsView extends AuthedElement {
                 // window any more, so no countdown is shown for it (#2818).
                 request.expires_at &&
                 waiting &&
-                !request.rule_context?.caller_stopped_at
+                !callerStoppedWaiting(request)
                   ? html`
                       <sl-tooltip
                         content="Expires: ${this.formatFullDate(

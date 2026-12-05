@@ -821,6 +821,25 @@ describe('ApprovalView', () => {
       expect(deny.hasAttribute('outline'), 'Deny must be outline').to.be.true;
     });
 
+    it('shows no countdown once the agent stopped waiting (#2818)', async () => {
+      const base = pendingRequest();
+      const element = await renderRequest({
+        ...base,
+        execution_notice:
+          'The agent stopped waiting, so this call will not run.',
+        rule_context: {
+          ...(base.rule_context || {}),
+          source: 'tool_default_workflow',
+          decision: 'require_approval',
+          rule_name: 'Example rule',
+          caller_stopped_at: new Date().toISOString(),
+        },
+      } as any);
+      const text = element.shadowRoot!.textContent || '';
+      expect(text).to.contain('this call will not run');
+      expect(text).not.to.contain('expires in');
+    });
+
     it('names the comment field and hides the shortcut from screen readers', async () => {
       const element = await renderRequest(pendingRequest());
       const bar = element.shadowRoot?.querySelector(
