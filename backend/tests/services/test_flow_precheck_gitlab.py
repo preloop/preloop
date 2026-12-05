@@ -32,8 +32,12 @@ STAMP = NOW.isoformat()
 TRACKER = SimpleNamespace(
     id="tracker-gitlab",
     tracker_type="gitlab",
+    auth_type="api_token",
     connection_details={"url": f"{ORIGIN}/gitlab/api/v4"},
     resolved_api_key="synthetic-token",
+    credentials_secret=SimpleNamespace(
+        id="secret-gitlab", backend_type="local_encrypted", version=1
+    ),
 )
 
 
@@ -340,18 +344,27 @@ async def test_issue_pages_are_capped_and_etag_preserves_pagination(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("versioned", [True, False])
 async def test_rotated_credential_cannot_reuse_an_old_response(
     gitlab_api: tuple[dict, list],
+    versioned: bool,
 ) -> None:
     """Partition the TTL and ETag caches when a tracker changes credentials."""
     routes, calls = gitlab_api
     routes[("/issues", 1)] = (200, [{"iid": 1}], {"ETag": '"v1"'})
-    first = await build_reader(TRACKER, PrecheckBudget())
+    tracker = SimpleNamespace(**vars(TRACKER))
+    if not versioned:
+        tracker.credentials_secret = None
+    first = await build_reader(tracker, PrecheckBudget())
     await first.list_issues(REPO, labels_all=[], milestone=None, unassigned=False)
 
-    rotated = SimpleNamespace(**{**vars(TRACKER), "resolved_api_key": "rotated-token"})
+    tracker.resolved_api_key = "rotated-token"
+    if versioned:
+        tracker.credentials_secret = SimpleNamespace(
+            **{**vars(tracker.credentials_secret), "version": 2}
+        )
     routes[("/issues", 1)] = (200, [{"iid": 2}], {})
-    second = await build_reader(rotated, PrecheckBudget())
+    second = await build_reader(tracker, PrecheckBudget())
     result = await second.list_issues(
         REPO, labels_all=[], milestone=None, unassigned=False
     )
