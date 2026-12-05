@@ -1588,6 +1588,10 @@ def _register_control_plane_routes(
         prefix="/api/v1",
         tags=["Agent Permissions"],
     )
+    # Human items ("Needs you") for the CLI's local MCP bridge.
+    from preloop.api.endpoints import agent_items
+
+    app.include_router(agent_items.router, prefix="/api/v1")
     from preloop.api.endpoints import chat
 
     app.include_router(chat.router, prefix="/api/v1")
