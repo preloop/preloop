@@ -945,8 +945,10 @@ def merge_model_io_rules(
     decision are hoisted: ``deny`` is at least as strict, ``notify`` and
     ``redact`` do not end the evaluation, and ``sensitive_data`` rules cannot
     ``allow``. A ``require_approval`` rule is not hoisted: an approved hold
-    would let through content a classifier ``deny`` blocks. The remaining
-    compiled rules follow the ``model_io`` rules in listed order.
+    would let through content a classifier ``deny`` blocks. After the
+    ``model_io`` rules come the compiled classifier rules, then the compiled
+    ``require_approval`` rules without a classifier, each group in listed
+    order.
 
     Args:
         stored: The account's ``model_io`` rules, in order.
@@ -966,8 +968,13 @@ def merge_model_io_rules(
         for rule in compiled_rules
         if not rule.uses_classifier() and not _holds_for_approval(rule)
     ]
-    rest = [rule for rule in compiled_rules if rule not in hoisted]
-    return stored_rules[:cut] + hoisted + stored_rules[cut:] + rest
+    classifier_rules = [rule for rule in compiled_rules if rule.uses_classifier()]
+    holds = [
+        rule
+        for rule in compiled_rules
+        if rule not in hoisted and rule not in classifier_rules
+    ]
+    return stored_rules[:cut] + hoisted + stored_rules[cut:] + classifier_rules + holds
 
 
 def _holds_for_approval(rule: ModelIORule) -> bool:

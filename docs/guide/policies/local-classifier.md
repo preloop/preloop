@@ -189,9 +189,11 @@ Rules evaluate in order and the first terminal match wins, so a deny from an
 earlier regex or keyword rule ends the evaluation before any classifier call.
 `model_io` rules keep the order you write. Rules from `sensitive_data.rules`
 that use no classifier (types, patterns, keyword lists) run before the first
-`model_io` rule that uses a classifier, and `sensitive_data` rules that use a
-classifier run last. A keyword deny under `sensitive_data.rules` therefore
-decides before a classifier rule under `model_io`, without a classifier call.
+`model_io` rule that uses a classifier, except `require_approval` holds. After
+the `model_io` rules come the `sensitive_data` rules that use a classifier,
+then those holds, each in the order you write. A keyword deny therefore
+decides before any classifier call, and an approval hold never preempts a
+classifier deny (approving the hold would let the content through).
 Inside one rule the deterministic detectors run first under
 `detector_timeout_ms`; the classifier runs only when a condition reads
 `classifier.*`, under its own `timeout_ms`. With

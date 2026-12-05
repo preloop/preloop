@@ -760,3 +760,43 @@ def test_deterministic_approval_hold_does_not_preempt_a_classifier_deny(
     )
     assert decision.action == "deny"
     assert decision.rule_id == "classify-secrets"
+
+
+def test_compiled_hold_runs_after_a_compiled_classifier_deny(
+    pool: ClassifierPool,
+) -> None:
+    """protects=classifier deny over a sensitive_data approval hold in the
+    same block; fails_when=a hold listed before a sensitive_data classifier
+    rule ends the evaluation first; no_claim=none."""
+    from preloop.services.sensitive_data.policy_store import detector_config_from
+    from preloop.services.sensitive_data.tool_policy import (
+        compile_model_io_rules,
+        merge_model_io_rules,
+    )
+
+    sensitive = _keyword_block(
+        {
+            "id": "hold-codenames",
+            "on": ["model.request"],
+            "types": ["codenames"],
+            "action": "require_approval",
+            "approval_workflow": "security-review",
+        },
+        {
+            "id": "deny-secrets",
+            "on": ["model.request"],
+            "classifiers": ["program_secrets"],
+            "action": "deny",
+        },
+    )
+    rules = merge_model_io_rules([], compile_model_io_rules(sensitive))
+    rt = runtime(
+        _messages({"role": "user", "content": f"Phoenix {CANARY} secret"}),
+        binding(ScriptedFake(judge_secret)),
+        pool=pool,
+    )
+    decision = _evaluate(
+        rules, rt, record=False, detector_config=detector_config_from(sensitive)
+    )
+    assert decision.action == "deny"
+    assert decision.rule_id is not None and "deny-secrets" in decision.rule_id
