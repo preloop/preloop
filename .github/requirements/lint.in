@@ -3,4 +3,4 @@ pip
 pre-commit
 ruff
 # Security floor for the pre-commit/virtualenv dependency.
-filelock>=4.2.1
+filelock>=4.3.0
