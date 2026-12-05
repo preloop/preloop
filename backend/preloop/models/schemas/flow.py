@@ -1775,7 +1775,9 @@ class FlowExecutionLimits(BaseModel):
         description=(
             "Hard ceiling on input+output tokens attributed to one execution. "
             "The gateway sums the run's usage before each model request and "
-            "refuses once the total has reached it."
+            "refuses once the total has reached it. Cached input tokens "
+            "count toward it; the stop message shows the cached and uncached "
+            "split."
         ),
     )
     max_usd: Optional[float] = Field(
@@ -1784,8 +1786,9 @@ class FlowExecutionLimits(BaseModel):
         le=1_000_000,
         description=(
             "Hard ceiling in USD on the estimated cost attributed to one "
-            "execution. Unpriced runs are not compared (an unknown cost is "
-            "not an exceeded one)."
+            "execution. Subscription-covered requests, which record $0, "
+            "count at their API-equivalent catalog estimate. Unpriced runs "
+            "are not compared (an unknown cost is not an exceeded one)."
         ),
     )
     max_turns: Optional[int] = Field(
@@ -2434,6 +2437,43 @@ class RunPresetRequest(BaseModel):
             if len(self.targets) > TRIAGE_BATCH_MAX:
                 raise ValueError(f"targets supports at most {TRIAGE_BATCH_MAX} entries")
         return self
+
+
+class ApplyPresetRequest(BaseModel):
+    """Body for POST /flows/{flow_id}/apply-preset."""
+
+    preset_id: UUID
+    dry_run: bool = Field(
+        default=False,
+        description="Validate and return the diff without saving anything.",
+    )
+
+
+class AppliedFieldChange(BaseModel):
+    """One field the preset changes: the stored value and the new one."""
+
+    before: Any = None
+    after: Any = None
+
+
+class ApplyPresetResponse(BaseModel):
+    """Result of applying a preset to an existing flow."""
+
+    flow_id: UUID
+    preset_id: UUID
+    dry_run: bool
+    changed_fields: Dict[str, AppliedFieldChange]
+    ignored_preset_limits: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "The preset's agent_config.limits, which were not applied: the "
+            "flow keeps its own run limits. Null when the preset has none."
+        ),
+    )
+    flow: Optional["FlowResponse"] = Field(
+        default=None,
+        description="The saved flow. Null for a dry run.",
+    )
 
 
 class RunPresetItemResult(BaseModel):

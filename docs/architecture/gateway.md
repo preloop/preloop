@@ -198,7 +198,14 @@ forecast: the request that crosses a ceiling completes once so the agent can
 emit its verdict, and the next one is refused. A run whose usage is entirely
 unpriced passes the USD check, for the same reason an unpriced model passes a
 hard limit. Refusal marks the execution `FAILED` with the `budget_exceeded`
-failure category and a message naming the ceiling. `max_turns` is counted at
+failure category and a message naming the ceiling key, its value and the
+measured usage, for example `execution token ceiling reached: 2100000 tokens
+used of 2000000 allowed (limit agent_config.limits.max_total_tokens=2000000)`.
+Cached input tokens count toward `max_total_tokens` (the ceiling bounds the
+context a run pushes through the model, and a cache read is still context);
+when a run had cache reads the token stop message adds the cached and
+uncached split.
+`max_turns` is counted at
 the gateway as one turn per model request, since no bundled runtime exposes a
 usable max-turns flag.
 
@@ -208,8 +215,15 @@ unbounded unless the operator sets `PRELOOP_DEFAULT_MAX_TOTAL_TOKENS`,
 every flow that does not set that ceiling (`0` or unset means none). The
 flow's own value wins per key. A run stopped by such a default ceiling fails with the `default_limit_reached` category instead of
 `budget_exceeded`, and its message names the key, the value and the setting
-that changes it. A subscription run priced at $0 never reaches the USD
-ceiling but is still stopped by tokens and turns. Flow reads return the
+that changes it. A subscription (OAuth login) request records $0 spend and
+keeps the catalog price of its tokens as `meta_data.api_equivalent_cost`;
+`max_usd` compares recorded spend plus that API-equivalent estimate, the stop
+message says when the estimate is included, and the execution metrics report
+it as `limit_status.api_equivalent_cost_usd`. A subscription request on a model
+with no catalog price adds nothing, so a flow with `max_usd` on an unpriced
+model gets a `max_usd_unpriced_model` entry in `config_warnings`, and one on a
+subscription model gets `max_usd_subscription_estimate`. Tokens and turns
+bound every run regardless of cost. Flow reads return the
 effective ceilings as `effective_limits` (`{kind: {value, source}}`, where
 `source` is `flow` or `environment`), and the console shows them on the
 flow page as **Run limits** ("None" with a hint when nothing is set).

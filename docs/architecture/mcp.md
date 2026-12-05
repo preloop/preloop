@@ -376,14 +376,19 @@ the next request's `before`. Each page uses the calling run's start time as
 the window end. The aggregate covers the whole window. The success rate
 uses finished runs and the no-op rate uses finished runs with a recorded
 `early_stop` boolean. Missing observations return null. Cost is in USD as
-recorded. A delivery without a matching publisher acknowledgement remains
+recorded. Each run carries `model_requests`, the number of model gateway
+requests it made (one per model turn, the count `max_turns` is enforced on). A delivery without a matching publisher acknowledgement remains
 unconfirmed. The summary includes bounded result text and excludes logs,
 workspace contents and raw results.
 
 To review another flow, grant the history and inspection tools and choose
 **May review flows** under the reviewing flow's **Governance** section.
 The default scope covers flows with exactly the same single trigger project.
-An operator can select a project, specific flows or the account. All reads
+An operator can select a project, specific flows or the account. Project and
+account scopes accept an exclusion list (`exclude_flow_ids`, for example
+canary or other reviewer flows) and skip disabled flows unless
+`include_disabled` is set. Selected flows are reviewed whether enabled or
+not. A flow can never review itself. All reads
 check account, resource visibility and the applicable tracker scope.
 Restricted CI reviews retain their isolated execution policy.
 
@@ -399,7 +404,9 @@ cannot change its own authority.
 
 Open **Flows → Review proposals** to read the diff and evidence. Accepting
 applies a new revision in the same transaction as the decision and audit
-record. A changed base marks the proposal stale. Rejection records the note.
+record. Only a signed-in console session can change the review scope or
+decide a proposal: API keys, paired channel actions and `preloop` CLI login
+tokens get 403. A changed base marks the proposal stale. Rejection records the note.
 Historical proposals with unverified evidence remain readable as stale.
 The proposer reads its decisions with `list_flow_change_decisions`. After
 the evaluation window closes, the tool computes the same metric over an

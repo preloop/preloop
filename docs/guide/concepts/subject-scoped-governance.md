@@ -77,6 +77,33 @@ override with a `require_approval` rule on `update_issue`: the agent can still
 call it, but each call now waits for a human, while every other flow keeps the
 account behaviour.
 
+### Restricting a tool by its arguments
+
+Allowed MCP Tools work per tool name. To allow a tool only for some argument
+values, for example `create_issue` only in one repository, add ordered rules
+with conditions to the flow's governance override. Rules run top to bottom and
+the first match decides:
+
+```json
+{
+  "tool_rules": {
+    "create_issue": [
+      {"action": "allow", "condition_type": "simple",
+       "condition_expression": "args.project == 'example-org/app'"},
+      {"action": "deny"}
+    ]
+  }
+}
+```
+
+The final rule has no condition, so it matches every other call. Keep it:
+once a flow has any rule for a tool, a call that matches none of them is
+allowed, and the account rules for that tool are not consulted. Simple
+conditions support `==`, `!=`, numeric comparisons, `.contains('...')` and
+`.matches('regex')`; use `condition_type: "cel"` for combined conditions such
+as `args.project == 'example-org/app' && args.priority != 'critical'`.
+The same rules can be set on an API key or a managed agent.
+
 ---
 
 ## Primary Use Case

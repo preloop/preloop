@@ -44,6 +44,22 @@ Start from a template for common automation scenarios (auto-triage issues, deplo
 
 Flows cloned from a preset track their source: if the preset is later updated, the flow shows a **preset update available** badge and you can apply or dismiss the update. Applying overwrites the prompt/tools unless you customized them (customizations are flagged as `prompt_customized` / `tools_customized`).
 
+To apply any preset to a flow that already exists, use
+`POST /api/v1/flows/{flow_id}/apply-preset` with `{"preset_id": "...", "dry_run": true}`
+to preview, then again without `dry_run` to save. It copies the preset's
+description, icon, prompt, harness (`agent_type`), MCP server and tool
+allowlists, result schema and `validate_result`, and merges the preset's
+`agent_config` keys over the flow's, except run limits: the flow's `limits` are always kept and a preset's `limits` are ignored (the response, dry run included, reports them as `ignored_preset_limits`).
+Preset fields that are unset never clear a value. The flow keeps its id,
+name, triggers, schedule, webhook credentials, model binding, repository
+config, callable flows, custom commands, review grant, enabled state and
+preset link. The response lists `changed_fields` with `before` and `after`
+values (and the saved `flow` when not a dry run). The change runs the same
+validation as `PUT /api/v1/flows/{flow_id}`, so it cannot grant anything a
+normal edit by you could not; it bumps the flow revision, accepts `If-Match`,
+and is recorded in the audit log as `preset_applied`. The console does not
+offer this action yet.
+
 For the Pull Request Reviewer, the review delivery gate is off unless the flow
 itself sets `git_clone_config.review_publication.required: true`. The current
 preset copies that block into new flows; existing derived flows never inherit
@@ -685,6 +701,7 @@ object is replaced whole, a read-modify-write of one is exactly where
 
 The same `If-Match` is accepted by the other flow write actions:
 `POST /api/v1/flows/{flow_id}/webhook-secret/rotate`,
+`POST /api/v1/flows/{flow_id}/apply-preset`,
 `POST /api/v1/flows/{flow_id}/apply-preset-update`,
 `POST /api/v1/flows/{flow_id}/dismiss-preset-update` (which does not change
 the revision) and `PUT /api/v1/ci-identities/shared-flows/{flow_id}`.

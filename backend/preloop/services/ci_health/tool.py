@@ -32,6 +32,10 @@ from preloop.models.db.session import get_session_factory
 from preloop.schemas.ci_health import CI_HEALTH_REPORT_TOOL, CiHealthReport
 from preloop.services import flow_state_tools
 from preloop.services.dynamic_fastmcp import DynamicFastMCP
+from preloop.services.flow_ci_feedback import (
+    CI_FAILURE_EVENT_TYPES,
+    extract_ci_failure,
+)
 
 from . import ledger as ledger_mod
 from .collector import Options, Target, collect, precheck_focus
@@ -74,6 +78,38 @@ def published_pull_requests(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
         )
     return list(reversed(published))
+
+
+def trigger_focus(details: Any) -> Optional[dict[str, Any]]:
+    """The failing CI run that triggered this execution, if any.
+
+    A flow triggered by a GitHub ``workflow_run`` / ``check_run`` /
+    ``check_suite`` or GitLab ``pipeline`` / ``job`` failure carries that
+    event in ``trigger_event_details``. Scheduled runs, manual runs and
+    passing runs return None, so the report keeps its usual order.
+
+    Args:
+        details: The execution's ``trigger_event_details``.
+
+    Returns:
+        ``event_type``, ``name``, ``url``, ``branch`` and ``head_sha`` of the
+        failure, or None.
+    """
+    if not isinstance(details, dict):
+        return None
+    event_type = details.get("type") or details.get("event_type")
+    if not isinstance(event_type, str) or event_type not in CI_FAILURE_EVENT_TYPES:
+        return None
+    failure = extract_ci_failure(event_type, details)
+    if not failure:
+        return None
+    return {
+        "event_type": event_type,
+        "name": failure.get("name"),
+        "url": failure.get("url"),
+        "branch": failure.get("branch"),
+        "head_sha": failure.get("head_sha"),
+    }
 
 
 def _default_projects(flow: models.Flow) -> list[str]:
@@ -182,6 +218,7 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
                 "precheck": (payload or {}).get("precheck")
                 if isinstance(payload, dict)
                 else None,
+                "trigger": trigger_focus(details),
             }
 
         prepared = await run_db_off_loop(prepare)
@@ -226,16 +263,26 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
         flow_id = bound.flow.id
         execution_id = bound.execution.id
 
+    # An event-triggered run reads the failing run that triggered it first,
+    # and treats its branch as protected unless the caller named branches.
+    trigger = prepared["trigger"]
+    focus_urls = precheck_focus(prepared["precheck"])
+    protected_branches = list(request.protected_branches)
+    if trigger:
+        if trigger.get("url"):
+            focus_urls.add(trigger["url"])
+        if trigger.get("branch") and not protected_branches:
+            protected_branches = [trigger["branch"]]
     options = Options(
         window_hours=request.window_hours,
         branches=request.branches,
         critical_path_jobs=request.critical_path_jobs,
-        protected_branches=request.protected_branches,
+        protected_branches=protected_branches,
         max_runs=request.max_runs,
         max_failed_logs=request.max_failed_logs,
         report_only=request.report_only,
         report_only_days=request.report_only_days,
-        focus_urls=precheck_focus(prepared["precheck"]),
+        focus_urls=focus_urls,
     )
     report, ledger = await collect(
         targets,
@@ -283,6 +330,7 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
         "stopped": budget.stopped,
     }
     report["precheck_focus"] = sorted(options.focus_urls)[:20]
+    report["trigger_focus"] = trigger
     return report
 
 

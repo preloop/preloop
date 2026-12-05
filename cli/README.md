@@ -539,6 +539,18 @@ preloop flow trigger nightly-review --wait --timeout 30m
 preloop flow trigger nightly-review --runner local
 ```
 
+Inspect flows and their executions (each command accepts `--json`):
+
+```bash
+preloop flow show <flow-id-or-name>                          # configuration summary
+preloop flow executions list [flow-id-or-name] --limit 25 --status failed
+preloop flow executions show <execution-id>                  # status, timing, tokens, cost
+```
+
+`flow executions show` reads `GET /api/v1/flows/executions/{id}` and its
+`/metrics`; with `--json` it prints `{"execution": ..., "metrics": ...}`
+(`metrics` is null when the server does not return them).
+
 Read-only review flows can have Preloop post the validated review and a
 commit status on the pull request:
 

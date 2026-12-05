@@ -11,6 +11,8 @@ export class FlowReviewGrant extends LitElement {
   @state() private mode: Scope = 'project';
   @state() private selected: string[] = [];
   @state() private project = '';
+  @state() private excluded: string[] = [];
+  @state() private includeDisabled = false;
   @state() private flows: FlowSummary[] = [];
   @state() private loaded = false;
   @state() private saving = false;
@@ -40,6 +42,8 @@ export class FlowReviewGrant extends LitElement {
       this.mode = grant.mode;
       this.selected = grant.flow_ids;
       this.project = grant.project_id ?? '';
+      this.excluded = grant.exclude_flow_ids ?? [];
+      this.includeDisabled = grant.include_disabled ?? false;
       this.flows = flows.flows.filter((f) => f.id !== id && !f.is_preset);
       this.loaded = true;
     } catch (error) {
@@ -59,6 +63,8 @@ export class FlowReviewGrant extends LitElement {
           flow_ids: this.mode === 'flows' ? this.selected : [],
           project_id:
             this.mode === 'project' ? this.project.trim() || null : null,
+          exclude_flow_ids: this.mode === 'flows' ? [] : this.excluded,
+          include_disabled: this.mode !== 'flows' && this.includeDisabled,
         }),
       });
       if (!r.ok) throw new Error('Could not save the selected review scope.');
@@ -108,6 +114,27 @@ export class FlowReviewGrant extends LitElement {
               >`
             : nothing
         }
+        ${
+          this.mode !== 'flows'
+            ? html`<label
+                  >Except these flows
+                  <select
+                    multiple
+                    @change=${(e: Event) => (this.excluded = Array.from((e.target as HTMLSelectElement).selectedOptions, (o) => o.value))}
+                  >
+                    ${this.flows.map((f) => html`<option value=${f.id} .selected=${this.excluded.includes(f.id)}>${f.name}</option>`)}
+                  </select></label
+                >
+                <label class="inline"
+                  ><input
+                    type="checkbox"
+                    .checked=${this.includeDisabled}
+                    @change=${(e: Event) => (this.includeDisabled = (e.target as HTMLInputElement).checked)}
+                  />
+                  Include disabled flows</label
+                >`
+            : nothing
+        }
         <sl-button
           size="small"
           ?disabled=${!this.loaded || this.saving || (this.mode === 'flows' && !this.selected.length)}
@@ -130,6 +157,10 @@ export class FlowReviewGrant extends LitElement {
     label {
       display: grid;
       gap: 0.25rem;
+    }
+    label.inline {
+      display: flex;
+      align-items: center;
     }
     select,
     input {

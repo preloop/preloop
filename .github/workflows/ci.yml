@@ -87,6 +87,7 @@ jobs:
       fuzz: ${{ steps.out.outputs.fuzz }}
       browser_fixture: ${{ steps.out.outputs.browser_fixture }}
       totp: ${{ steps.out.outputs.totp }}
+      flow_review: ${{ steps.out.outputs.flow_review }}
       release_validation: ${{ steps.out.outputs.release_validation }}
       upgrade: ${{ steps.out.outputs.upgrade }}
       claude: ${{ steps.out.outputs.claude }}
@@ -1369,6 +1370,16 @@ jobs:
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
+  leaf-flow-review:
+    needs: [changes, fast]
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.flow_review == 'true') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/flow-review-e2e.yml
+    with:
+      full: ${{ needs.changes.outputs.full == 'true' }}
+      checkout_ref: ${{ github.sha }}
+
   leaf-release-validation:
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.release_validation == 'true') }}
@@ -1472,6 +1483,7 @@ jobs:
       - leaf-fuzz
       - leaf-browser-fixture
       - leaf-totp
+      - leaf-flow-review
       - leaf-release-validation
       - leaf-upgrade
       - leaf-claude
@@ -1608,6 +1620,7 @@ jobs:
           LEAF_FUZZ: ${{ needs.leaf-fuzz.result }}
           LEAF_BROWSER_FIXTURE: ${{ needs.leaf-browser-fixture.result }}
           LEAF_TOTP: ${{ needs.leaf-totp.result }}
+          LEAF_FLOW_REVIEW: ${{ needs.leaf-flow-review.result }}
           LEAF_RELEASE_VALIDATION: ${{ needs.leaf-release-validation.result }}
           LEAF_UPGRADE: ${{ needs.leaf-upgrade.result }}
           LEAF_CLAUDE: ${{ needs.leaf-claude.result }}
@@ -1647,6 +1660,7 @@ jobs:
           check leaf-fuzz "$LEAF_FUZZ"
           check leaf-browser-fixture "$LEAF_BROWSER_FIXTURE"
           check leaf-totp "$LEAF_TOTP"
+          check leaf-flow-review "$LEAF_FLOW_REVIEW"
           check leaf-release-validation "$LEAF_RELEASE_VALIDATION"
           check leaf-upgrade "$LEAF_UPGRADE"
           check leaf-claude "$LEAF_CLAUDE"

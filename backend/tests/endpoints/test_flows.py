@@ -1466,6 +1466,7 @@ def test_get_flow_execution_metrics_includes_limits_and_limit_status(
         "total_tokens": 250,
         "estimated_cost_usd": 1.5,
         "turns": 3,
+        "api_equivalent_cost_usd": None,
     }
 
 
