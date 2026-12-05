@@ -5,12 +5,12 @@
       "id": "preloop-inference-hook-setup",
       "file": "preloop-inference-hook-setup.png",
       "evidence_kind": "local_synthetic_ui",
-      "source_sha": "95ec6d3151e1047814ee80cc0f79744874d54929",
+      "source_sha": "cb356e0f47685eb002e8cd25bcc259cdb95d1b31",
       "fixture_source": "frontend/scripts/capture-inference-hooks.mjs",
       "fixture_sha256": "349f53e5af0a099d794b021eddb74ca699665a1b2bf2d0d3877479573c631f7d",
-      "image_sha256": "3edb2f63c193075119727ec1f93c0ebd7e42d406a05cadb7183d49ba22abbb03",
-      "captured_at": "2026-10-14T17:29:45.230Z",
-      "browser_version": "156.0.8078.4",
+      "image_sha256": "fbb4227b6011db04220a6b6a255e8d8cb3b980f42bc5f292539e99777c90f3e8",
+      "captured_at": "2026-12-05T04:37:42.245Z",
+      "browser_version": "159.0.8154.6",
       "viewport": {
         "width": 1400,
         "height": 1000
@@ -21,12 +21,12 @@
       "id": "preloop-inference-hook-health",
       "file": "preloop-inference-hook-health.png",
       "evidence_kind": "local_synthetic_ui",
-      "source_sha": "95ec6d3151e1047814ee80cc0f79744874d54929",
+      "source_sha": "cb356e0f47685eb002e8cd25bcc259cdb95d1b31",
       "fixture_source": "frontend/scripts/capture-inference-hooks.mjs",
       "fixture_sha256": "349f53e5af0a099d794b021eddb74ca699665a1b2bf2d0d3877479573c631f7d",
-      "image_sha256": "3e9a670990abc8d5ca3d5ba6235228847994286f7d31de9d92c8257551bdfa0a",
-      "captured_at": "2026-10-14T17:29:45.424Z",
-      "browser_version": "156.0.8078.4",
+      "image_sha256": "21812d7d29c1357ec08b884e4ed91ccf28ae284ed95f5c0afebe85f9e82f0ba6",
+      "captured_at": "2026-12-05T04:37:42.408Z",
+      "browser_version": "159.0.8154.6",
       "viewport": {
         "width": 1400,
         "height": 1000

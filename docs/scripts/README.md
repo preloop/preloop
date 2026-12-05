@@ -5,14 +5,17 @@ and the landing page. It runs against a local stack only, never staging or
 production, and it uses no real provider keys: every model call goes to a
 local OpenAI-compatible stub.
 
-Output: dark theme, no annotations, framed like the images they replace so the
-console content keeps the same size in the page:
+Output: no annotations, framed like the images they replace so the console
+content keeps the same size in the page. Each image keeps the theme it was
+published in:
 
 | Images | CSS viewport | File size |
 | --- | --- | --- |
 | docs `*/dark/*.png` (dashboard, cost, optimize tab) | 1600x950 | 1600x950 |
 | docs `quickstart/*.png` (add model, flow form, run dialog, executions) | 1400x900 | 1400x900 |
 | landing `frontend/public/assets/screenshots/quickstart/dark/*.png` | 1600x950 | 3200x1900 |
+| docs `settings/*.png` (users, teams, members, roles, invitation), light | 1600x1100 | 1600x1100 |
+| docs `sensitive-data/*.png` (the Sensitive data panel only), light | 1440 wide | 1200 wide |
 
 Pages render at device scale factor 2; docs files are downscaled to 1x. A
 wider viewport makes the content column smaller relative to the image, which
@@ -28,6 +31,7 @@ when you rerun it. For the landing stills it also writes the `-800.webp` and
 | `compose.screenshots.yml` | Compose overlay: remapped ports (console 18373, API 18300, gateway 18301, stub 18390), `PRELOOP_DISABLE_TELEMETRY=true` on every Preloop service, the model stub and the example MCP server. |
 | `opencode.Dockerfile` | OpenCode agent image with a writable `/workspace`, so a local flow run can start. |
 | `stub_model.py` | OpenAI-compatible stub. Returns fixed replies with token usage, calls `pay` for flow prompts, and answers approval-summary prompts. |
+| `seed_settings.py` | EE only, after `seed.py`, inside the API container: gives the local account a Team plan override through the billing service (seats and RBAC), then adds three users, the Support and Finance teams with members and team roles, and one pending invitation through the API. |
 | `seed.py` | Signs up a local user and adds the example MCP server, the quickstart `pay` rules and workflows, two stub models, an API key, three agents, an account budget and two preset flows. Then 20 gateway sessions and 7 MCP calls through the tool firewall: one allowed, one denied, one approved and one declined through the approvals API while the agent waits, one left pending for Support. |
 
 ## Which backend
@@ -40,7 +44,13 @@ backend built from this checkout: the preloop-ee Dockerfile with this repository
 tagged `preloop-shots/preloop-ee:local`. To use it, export
 `PRELOOP_SHOTS_IMAGE=preloop-shots/preloop-ee:local` and add
 `-f docs/scripts/screenshot-stack/compose.ee.yml` after the screenshots
-overlay. The seed account is on the EE free plan, so the seed creates three
+overlay. Build the EE image with
+`--build-arg PRELOOP_OSS_SHA=$(git rev-parse HEAD)`. The overlay also stops
+`up` from rebuilding the Preloop services from this repository's Dockerfile
+(the base file sets `pull_policy: build`), which would otherwise replace the
+EE image under the same tag; check with
+`docker run --rm --entrypoint ls $PRELOOP_SHOTS_IMAGE /app` that `plugins`
+is there. The settings and sensitive-data captures need the EE backend. The seed account is on the EE free plan, so the seed creates three
 agents (the plan's cap), skips budget notifications and does not add a second
 user. The capture closes the "3 of 3 agents" plan banner with its own close
 button.
@@ -62,6 +72,11 @@ docker run --rm -e PRELOOP_DISABLE_TELEMETRY=true \
   -v "$PWD/docs/scripts/screenshot-stack:/kit:ro" \
   preloop-shots/preloop:local python /kit/seed.py
 
+# EE stack only: users, teams and an invitation for the settings captures
+docker cp docs/scripts/screenshot-stack/seed_settings.py \
+  "$($COMPOSE ps -q api)":/tmp/seed_settings.py
+$COMPOSE exec -T -e PRELOOP_DISABLE_TELEMETRY=true api python /tmp/seed_settings.py
+
 python -m pip install playwright pillow httpx
 python -m playwright install chromium
 python docs/scripts/capture_screenshots.py            # all captures
@@ -79,9 +94,12 @@ The browser runs with `timezone_id="UTC"`, because the API returns naive UTC
 timestamps and pending approvals otherwise render as expired in other time
 zones.
 
-## Not captured here
+## Captured by other scripts, or not captured
 
-- `settings/*.png` (users, teams, invitations): available in Preloop (OSS), Preloop Cloud and Preloop Enterprise; advanced controls remain capability-gated.
+- `anthropic/*.png`: `frontend/scripts/capture-inference-hooks.mjs <console URL>`
+  (synthetic API fixtures).
+- `sessions/live-session-after-*.png`: `frontend/scripts/capture-live-session.mjs
+  skip <console URL>` (component harness, synthetic fixtures).
 - `quickstart/mobile_approval.png`: a mobile app screenshot.
 - Landing animations (`.mp4`, `agents-onboarding.webp`): recorded, not
   captured.

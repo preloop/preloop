@@ -149,7 +149,8 @@ The following desktop example uses synthetic session and approval data:
 
 ![Named tools and pending approval in a synthetic session](../../assets/screenshots/sessions/live-session-after-desktop.png)
 
-Screenshot reproduction: run local Vite servers for the base and implementation
-revisions, then from `frontend` run
-`PRELOOP_DISABLE_TELEMETRY=true node scripts/capture-live-session.mjs http://127.0.0.1:5190 http://127.0.0.1:5189`.
+Screenshot reproduction: run a local Vite server for the current revision, then
+from `frontend` run
+`PRELOOP_DISABLE_TELEMETRY=true node scripts/capture-live-session.mjs skip http://127.0.0.1:5189`.
+To compare two revisions, pass the base revision's server instead of `skip`.
 The script intercepts all API reads and uses a fixed clock and generic fixtures.

@@ -1,6 +1,8 @@
 """Capture the documentation and landing screenshots from a local stack.
 
-Dark theme, framing per image (see WIDE and NARROW), PNG, no annotations.
+Each image keeps the theme it was published in (dark for the console pages and
+quickstart dialogs, light for settings and the sensitive-data panel), with a
+framing per image (WIDE, NARROW, SETTINGS, PANEL). PNG, no annotations.
 Run it against the local screenshot stack described in README.md, never
 against staging or production. File names are stable: every capture
 overwrites the file the docs or the landing page already reference.
@@ -37,6 +39,12 @@ LANDING_DARK = (
 # 1400x900, as before).
 WIDE = {"width": 1600, "height": 950}
 NARROW = {"width": 1400, "height": 900}
+# Settings pages (docs settings/*.png) are light theme at 1600x1100; the
+# sensitive-data panel (docs sensitive-data/*.png) is light theme, 1200 wide.
+SETTINGS = {"width": 1600, "height": 1100}
+# Tall enough that the whole panel renders before the element screenshot.
+PANEL = {"width": 1440, "height": 3200}
+PANEL_WIDTH = 1200
 VIEWPORT = dict(WIDE)
 SCALE = 2
 # Stills the landing page serves with -800/-1600 webp derivatives.
@@ -137,6 +145,24 @@ async def shoot(page: Page, name: str, *targets: Path) -> None:
             write_webp(t)
 
 
+async def blur_focus(page: Page) -> None:
+    """Drop focus moved to the page heading on navigation (no focus ring)."""
+    await page.evaluate(
+        "() => { let a = document.activeElement;"
+        " while (a && a.shadowRoot && a.shadowRoot.activeElement)"
+        " a = a.shadowRoot.activeElement; if (a && a.blur) a.blur(); }"
+    )
+    await page.wait_for_timeout(300)
+
+
+async def use_theme(page: Page, args, theme: str) -> None:
+    """Switch the console theme the way the Appearance setting stores it."""
+    await page.emulate_media(color_scheme=theme)
+    await page.evaluate("(t) => localStorage.setItem('theme', t)", theme)
+    await page.goto(args.base_url + "/console")
+    await page.wait_for_load_state("networkidle")
+
+
 async def wait_view(page: Page, tag: str, timeout: int = 30_000) -> None:
     await page.wait_for_function(
         "(sel) => {"
@@ -203,6 +229,12 @@ def api_client(args) -> httpx.Client:
 async def cap_dashboard(page, args, api):
     await page.goto(args.base_url + "/console")
     await wait_view(page, "dashboard-view")
+    # The seed account has done every setup step but "Invite a teammate";
+    # hide the card with its own control, as a set-up account would.
+    hide = page.get_by_role("button", name="Hide Next steps")
+    if await hide.count():
+        await hide.first.click()
+        await page.wait_for_timeout(800)
     await shoot(
         page,
         "dashboard",
@@ -214,6 +246,7 @@ async def cap_dashboard(page, args, api):
 async def cap_cost_page(page, args, api):
     await page.goto(args.base_url + "/console/cost")
     await wait_view(page, "cost-view")
+    await blur_focus(page)
     await shoot(
         page,
         "cost_page",
@@ -224,8 +257,14 @@ async def cap_cost_page(page, args, api):
 
 async def cap_audit_page(page, args, api):
     # Needs an EE backend: the timeline reads /api/v1/audit-logs (audit plugin).
-    await page.goto(args.base_url + "/console/audit")
+    # Governed activity only: the capture's own sign-ins would otherwise top
+    # the timeline.
+    await page.goto(
+        args.base_url
+        + "/console/audit?event_type=tool_call&event_type=model_gateway_request"
+    )
     await wait_view(page, "audit-view")
+    await blur_focus(page)
     await shoot(page, "audit_page", LANDING_DARK / "audit_page.png")
 
 
@@ -497,6 +536,141 @@ async def cap_flow_run(page, args, api):
     )
 
 
+# Settings (light theme). Needs seed_settings.py: users, teams and an invite.
+
+
+async def open_settings(page, args, path: str, tag: str) -> None:
+    await page.goto(args.base_url + "/console/settings/" + path)
+    await wait_view(page, tag)
+    await blur_focus(page)
+
+
+async def team_action(page, team: str, item: str) -> None:
+    await page.get_by_role("button", name="Actions for " + team).click()
+    await page.wait_for_timeout(500)
+    await page.locator("sl-menu-item:visible").filter(has_text=item).first.click()
+    await page.locator("sl-dialog[open]").first.wait_for(timeout=20_000)
+    await page.wait_for_load_state("networkidle")
+    await page.wait_for_timeout(1200)
+
+
+async def cap_settings(page, args, api):
+    shots = DOCS_SHOTS / "settings"
+    await open_settings(page, args, "users", "user-management-view")
+    await shoot(page, "users-overview", shots / "users-overview.png")
+    await open_settings(page, args, "teams", "team-management-view")
+    await shoot(page, "teams-overview", shots / "teams-overview.png")
+    await team_action(page, "Support", "Members")
+    await shoot(page, "teams-members-modal", shots / "teams-members-modal.png")
+    await page.keyboard.press("Escape")
+    await open_settings(page, args, "teams", "team-management-view")
+    await team_action(page, "Support", "Manage roles")
+    await shoot(page, "teams-roles-modal", shots / "teams-roles-modal.png")
+    await page.keyboard.press("Escape")
+    await page.goto(args.base_url + "/console/settings/invitations")
+    await page.wait_for_load_state("networkidle")
+    await page.wait_for_timeout(1500)
+    await page.get_by_role("button", name="Send invitation").click()
+    dialog = page.locator("sl-dialog[open]").first
+    await dialog.wait_for(timeout=20_000)
+    await dialog.locator("textarea").first.fill("erin@example.com")
+    teams = dialog.locator('sl-select[placeholder^="Select teams"]').first
+    await teams.click()
+    await page.wait_for_timeout(400)
+    await teams.locator("sl-option").filter(has_text="Support").first.click()
+    # Close the open list without closing the dialog (Escape would close both).
+    await dialog.get_by_text("Email addresses").first.click()
+    await page.wait_for_timeout(600)
+    await shoot(page, "invitations-send-modal", shots / "invitations-send-modal.png")
+
+
+# Sensitive data (light theme). The panel on Policies > Sensitive data is
+# loaded with the docs example policy and the example tool and server names,
+# without saving; the image is the panel itself, 1200 pixels wide.
+# The form only reflects rules it wrote itself, so the example's data types
+# and actions are then set with the panel's own controls, as the guide's
+# "Sensitive data" steps do. Action order in the panel: notify, redact, deny.
+ACTIONS = {"notify": 0, "redact": 1, "deny": 2}
+SENSITIVE = {
+    "payments": (
+        "submit_payment",
+        "payments-example",
+        [("credit_card", "deny"), ("iban", "redact")],
+    ),
+    "patient-records": (
+        "read_patient_record",
+        "records-example",
+        [
+            ("date_of_birth", "redact"),
+            ("medical_record_number", "redact"),
+            ("national_id", "deny"),
+        ],
+    ),
+}
+
+
+async def cap_sensitive_data(page, args, api):
+    examples = REPO / "docs" / "guide" / "examples" / "sensitive-data"
+    for name, (tool, server, types) in SENSITIVE.items():
+        await page.goto(args.base_url + "/console/policies?tab=sensitive-data")
+        await wait_view(page, "policies-view")
+        await page.wait_for_function(
+            "() => {" + DEEP_QUERY + "return deepQuery(document,"
+            " 'sensitive-data-panel'); }",
+            timeout=30_000,
+        )
+        await page.evaluate(
+            "([yaml, tool, server]) => {"
+            + DEEP_QUERY
+            + "const p = deepQuery(document, 'sensitive-data-panel');"
+            " p.tools = [...new Set([...(p.tools || []), tool])];"
+            " p.servers = [...new Set([...(p.servers || []), server])];"
+            " p.policyYaml = yaml; }",
+            [(examples / (name + ".yaml")).read_text(), tool, server],
+        )
+        await page.wait_for_timeout(1500)
+        panel = page.locator("sensitive-data-panel").first
+        for type_id, action in types:
+            row = panel.locator('.type-row[data-type="%s"]' % type_id)
+            box = row.locator('input[type="checkbox"]')
+            if not await box.is_checked():
+                await box.check()
+            await (
+                row.locator('fieldset input[type="radio"]').nth(ACTIONS[action]).check()
+            )
+        await page.wait_for_timeout(800)
+        await blur_focus(page)
+        # Stop above "Generated YAML": the guide prints the example policy
+        # right above the image, and the panel's own YAML repeats the
+        # hand-written rules next to the console-* ones it adds.
+        box = await panel.bounding_box()
+        yaml = panel.locator("section:has(#sd-yaml)").first
+        top = (await yaml.bounding_box())["y"] if await yaml.count() else None
+        bottom = top - 8 if top else box["y"] + box["height"]
+        data = await page.screenshot(
+            type="png",
+            full_page=True,
+            clip={
+                "x": box["x"],
+                "y": box["y"],
+                "width": box["width"],
+                "height": bottom - box["y"],
+            },
+        )
+        img = Image.open(io.BytesIO(data)).convert("RGB")
+        height = round(img.height * PANEL_WIDTH / img.width)
+        target = DOCS_SHOTS / "sensitive-data" / (name + ".png")
+        # A 256-colour palette keeps the flat light UI sharp at a fraction
+        # of the bytes of a truecolour PNG.
+        img.resize((PANEL_WIDTH, height), Image.LANCZOS).quantize(
+            256, method=Image.Quantize.MEDIANCUT
+        ).save(target, "PNG", optimize=True)
+        print("saved", target.relative_to(REPO))
+
+
+FRAMINGS = {"settings": SETTINGS, "panel": PANEL, "narrow": NARROW}
+
+
 # Order matters: the flow captures create state the earlier ones should not show.
 CAPTURES = [
     ("dashboard", cap_dashboard),
@@ -505,7 +679,11 @@ CAPTURES = [
     ("audit_page", cap_audit_page),
     ("agent_bubble", cap_agent_bubble),
     ("optimize-tab", cap_optimize_tab),
-    ("narrow", None),
+    ("light-settings", None),
+    ("settings", cap_settings),
+    ("light-panel", None),
+    ("sensitive-data", cap_sensitive_data),
+    ("dark-narrow", None),
     ("add-ai-model-dialog", cap_add_ai_model_dialog),
     ("flow-create-form", cap_flow_create_form),
     ("flow-run", cap_flow_run),
@@ -527,17 +705,19 @@ async def main():
             timezone_id="UTC",
         )
         await context.add_init_script(
-            "try { localStorage.setItem('theme', 'dark');"
+            "try { if (!localStorage.getItem('theme')) localStorage.setItem('theme', 'dark');"
             " localStorage.setItem('dashboard_welcome_dismissed', 'true'); } catch (e) {}"
         )
         page = await context.new_page()
         await login(page, args)
         await dismiss_plan_nudges(page, args)
         for name, fn in CAPTURES:
-            if fn is None:  # switch to the quickstart dialog framing
+            if fn is None:  # switch framing and theme for the captures below
+                theme, framing = name.split("-", 1)
                 VIEWPORT.clear()
-                VIEWPORT.update(NARROW)
+                VIEWPORT.update(FRAMINGS[framing])
                 await page.set_viewport_size(VIEWPORT)
+                await use_theme(page, args, theme)
                 continue
             if only and name not in only:
                 continue

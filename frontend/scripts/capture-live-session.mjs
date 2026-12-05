@@ -5,7 +5,8 @@ import path from 'node:path';
 process.env.PRELOOP_DISABLE_TELEMETRY = 'true';
 const beforeUrl = process.argv[2] || 'http://127.0.0.1:5190';
 const afterUrl = process.argv[3] || 'http://127.0.0.1:5189';
-for (const url of [beforeUrl, afterUrl]) {
+// Pass "skip" as the before URL to refresh only the current ("after") images.
+for (const url of [beforeUrl, afterUrl].filter((u) => u !== 'skip')) {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname))
     throw new Error('Synthetic screenshots require local Vite servers.');
 }
@@ -34,7 +35,7 @@ approval.expires_at = '2026-10-02T10:10:30Z';
 for (const [revision, baseUrl] of [
   ['before', beforeUrl],
   ['after', afterUrl],
-]) {
+].filter(([, url]) => url !== 'skip')) {
   const context = await browser.newContext({
     viewport: { width: 1150, height: 1100 },
     timezoneId: 'UTC',
@@ -131,7 +132,11 @@ for (const [revision, baseUrl] of [
   });
   if (revision === 'after') {
     await page.getByRole('button', { name: 'Approve', exact: true }).waitFor();
-    await page.locator('session-tool-card summary').click();
+    await page
+      .locator('session-tool-card')
+      .getByRole('button', { name: 'Arguments & result' })
+      .first()
+      .click();
     await page.locator('session-tool-card pre').first().waitFor();
     if (await page.locator('session-approval-card sl-button sl-button').count())
       throw new Error('Decision actions are nested');
