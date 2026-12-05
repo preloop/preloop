@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Flow pre-check in the console (#2541): a **Pre-check** section on schedule
+  flows edits `applies_to`, `run_if`, `on_error`, `max_skip_hours`,
+  `skip_unchanged` and up to eight checks, and **Evaluate now** shows the
+  decision and matched items of the unsaved draft. `SKIPPED` executions render
+  neutral with their fold count and summary, the executions list hides them
+  behind a default-on, remembered **Hide skipped** switch and offers
+  **Skipped** as a status, and the execution page shows a **Pre-check** panel
+  (decision, reason, deciding rule, matched items) for runs that had one.
+  `GET /api/v1/flows/executions` gains `exclude_status` and the
+  `precheck_*` fold fields on each row.
 - Flow pre-check, part 2 (#2541): `applies_to: [event]` evaluates the
   pre-check on tracker and webhook events (continuations of an earlier run
   never do), and `skip_unchanged: true` skips with reason `unchanged` when the

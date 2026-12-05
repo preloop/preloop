@@ -24,6 +24,7 @@ export const FLOW_EXECUTION_STATUSES = [
   'TIMEOUT',
   'STOPPED',
   'CANCELLED',
+  'SKIPPED',
 ] as const;
 
 /** What each status filter option reads, in sentence case. */
@@ -39,6 +40,7 @@ export const FLOW_EXECUTION_STATUS_LABELS: Record<
   TIMEOUT: 'Timed out',
   STOPPED: 'Stopped',
   CANCELLED: 'Cancelled',
+  SKIPPED: 'Skipped',
 };
 
 /**
@@ -51,6 +53,20 @@ export function flowExecutionStatusQuery(status: string): string[] | undefined {
   if (!status || status === 'all') return undefined;
   if (status === 'TIMEOUT') return ['TIMEOUT', 'TIMED_OUT'];
   return [status];
+}
+
+/**
+ * Statuses to leave out server-side.
+ *
+ * "Hide skipped" drops SKIPPED rows (#2541), unless the operator asked for
+ * exactly those with the status filter: a filter that shows nothing because
+ * a toggle hides it would look like an empty list.
+ */
+export function flowExecutionExcludeQuery(
+  filters: Pick<FlowExecutionListFilters, 'status' | 'hideSkipped'>
+): string[] | undefined {
+  if (!filters.hideSkipped || filters.status === 'SKIPPED') return undefined;
+  return ['SKIPPED'];
 }
 
 /** Range values the executions range control offers. */
@@ -73,6 +89,8 @@ export interface FlowExecutionListFilters {
   flow: string | null;
   range: FlowExecutionRange;
   q: string;
+  /** Leave out runs the pre-check skipped. On by default. */
+  hideSkipped: boolean;
 }
 
 export const DEFAULT_FLOW_EXECUTION_FILTERS: FlowExecutionListFilters = {
@@ -80,6 +98,7 @@ export const DEFAULT_FLOW_EXECUTION_FILTERS: FlowExecutionListFilters = {
   flow: null,
   range: 'month',
   q: '',
+  hideSkipped: true,
 };
 
 export function isFlowExecutionStatus(
@@ -108,7 +127,8 @@ export function isDefaultFlowExecutionFilters(
     filters.status === DEFAULT_FLOW_EXECUTION_FILTERS.status &&
     filters.flow === DEFAULT_FLOW_EXECUTION_FILTERS.flow &&
     filters.range === DEFAULT_FLOW_EXECUTION_FILTERS.range &&
-    filters.q === DEFAULT_FLOW_EXECUTION_FILTERS.q
+    filters.q === DEFAULT_FLOW_EXECUTION_FILTERS.q &&
+    filters.hideSkipped === DEFAULT_FLOW_EXECUTION_FILTERS.hideSkipped
   );
 }
 
@@ -140,6 +160,9 @@ export function sanitizeFlowExecutionFilters(
   }
   if (typeof value.q === 'string') {
     filters.q = value.q.slice(0, FLOW_EXECUTION_QUERY_MAX);
+  }
+  if (typeof value.hideSkipped === 'boolean') {
+    filters.hideSkipped = value.hideSkipped;
   }
   return filters;
 }
@@ -194,7 +217,11 @@ function storedShapeDiffers(
   filters: FlowExecutionListFilters
 ): boolean {
   const keys = Object.keys(parsed);
-  if (keys.some((key) => !['status', 'flow', 'range', 'q'].includes(key))) {
+  if (
+    keys.some(
+      (key) => !['status', 'flow', 'range', 'q', 'hideSkipped'].includes(key)
+    )
+  ) {
     return true;
   }
   if (parsed.status !== filters.status) return true;
@@ -202,6 +229,11 @@ function storedShapeDiffers(
   if (storedFlow !== filters.flow) return true;
   if (parsed.range !== filters.range) return true;
   if (parsed.q !== filters.q) return true;
+  const storedHide =
+    parsed.hideSkipped === undefined
+      ? DEFAULT_FLOW_EXECUTION_FILTERS.hideSkipped
+      : parsed.hideSkipped;
+  if (storedHide !== filters.hideSkipped) return true;
   return false;
 }
 

@@ -751,6 +751,10 @@ Each time a flow triggers, an **execution** is created.
 - `SUCCEEDED` - Completed successfully
 - `FAILED` - Execution failed (see logs for details)
 - `STOPPED` - Stopped by a user
+- `SKIPPED` - The flow's pre-check found nothing to do, so no agent started.
+  Consecutive skips fold into one row with a count. The executions list hides
+  them until you turn off **Hide skipped**; see
+  [Pre-check](flow-triggers.md#pre-check-skip-a-tick-when-there-is-nothing-to-do)
 
 ### Viewing Execution Details
 

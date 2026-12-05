@@ -158,6 +158,22 @@ Execution pages update in real-time via WebSocket:
 
 ---
 
+### SKIPPED
+
+**Meaning:** The flow's pre-check ran before the execution was dispatched and
+found nothing to do. No agent started, nothing was billed, and no webhook,
+comment or alert was sent.
+
+**What you see:** a neutral **Skipped** chip, and on the execution page a
+**Pre-check** panel with the reason, the rule that decided and each check's
+result. Consecutive skips with the same reason fold into one execution with a
+count. The executions list hides skips by default (**Hide skipped**). See
+[Pre-check](flow-triggers.md#pre-check-skip-a-tick-when-there-is-nothing-to-do).
+
+**Final State:** Yes
+
+---
+
 ### STOPPED
 
 **Meaning:** Stopped by a user
