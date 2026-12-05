@@ -446,12 +446,24 @@ func ForceCheck(pre bool, pinned, urlOverride string) (*VersionInfo, error) {
 	return instanceReleaseInfo(urlOverride, nil)
 }
 
-// describeBase returns X.Y.Z for a git-describe build X.Y.Z-N-g<hex> (with
-// or without a leading v) and the input unchanged otherwise.
+// describeBase returns the tag a git-describe build was cut from: X.Y.Z for
+// X.Y.Z-N-g<hex> and X.Y.Z-rc.K for X.Y.Z-rc.K-N-g<hex> (with or without a
+// leading v, and with the -dirty mark of an uncommitted tree). Any other
+// input is returned unchanged.
 func describeBase(v string) string {
-	core, pre := splitReleaseVersion(strings.TrimPrefix(v, "v"))
+	public, _, _ := strings.Cut(strings.TrimPrefix(v, "v"), "+")
+	public = strings.TrimSuffix(public, "-dirty")
+	core, pre := splitReleaseVersion(public)
 	if _, ok := parseGitDescribeDistance(pre); ok {
 		return core
+	}
+	// The distance and hash are the last two dash-separated fields.
+	if hashAt := strings.LastIndex(public, "-"); hashAt > 0 {
+		if countAt := strings.LastIndex(public[:hashAt], "-"); countAt > 0 {
+			if _, ok := parseGitDescribeDistance(public[countAt+1:]); ok {
+				return public[:countAt]
+			}
+		}
 	}
 	return v
 }

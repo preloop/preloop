@@ -535,7 +535,7 @@ func newNoticeWriter(out io.Writer, width int) *noticeWriter {
 }
 
 // noticeActionablePrefixes start a line a person has to act on.
-var noticeActionablePrefixes = []string{"Warning:", "Error", "✗", "Repair:", "Fix the failure"}
+var noticeActionablePrefixes = []string{"Warning:", "Error", "✗", "Repair:", "Fix the failure", "Action needed:"}
 
 // noticeProblemWords mark a line that reports something that did not
 // happen. The apply helpers were written to print to a terminal and do not

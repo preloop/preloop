@@ -384,8 +384,7 @@ func existingApprovalHookWaitBudget(agent AgentConfig) int {
 // codexHookTrustNote tells the user to trust the hook in Codex. Codex skips
 // an untrusted hook without a word in headless runs, so the remote control
 // sidecar refuses prompts until the hook is trusted.
-const codexHookTrustNote = "  Action needed: open codex, run /hooks and trust the Preloop hooks. Until then Codex skips them\n" +
-	"        and Preloop refuses remote prompts for Codex rather than run them without approvals."
+const codexHookTrustNote = "  Action needed: open codex, run /hooks and trust the Preloop hooks; until then Codex skips them and Preloop refuses remote Codex prompts."
 
 func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Writer) error {
 	if isExtensionHarness(agent) {
