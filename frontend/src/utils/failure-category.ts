@@ -104,7 +104,7 @@ export const FAILURE_CATEGORY_META: Record<string, FailureCategoryMeta> = {
   default_limit_reached: {
     label: 'default limit reached',
     tooltip:
-      'The run reached a default token, USD or turn ceiling the flow did not set. Set agent_config.limits on the flow to raise it.',
+      'The run reached a default token, USD or turn ceiling the flow did not set. Raise it under Advanced limits when you edit the flow.',
   },
   repeated_upstream_failure: {
     label: 'repeated upstream failure',
@@ -190,7 +190,7 @@ export const FAILURE_CATEGORY_META: Record<string, FailureCategoryMeta> = {
   model_stream_idle: {
     label: 'model stream idle',
     tooltip:
-      'The run reached its time limit while the model stream was sending nothing. Lower agent_config.stream_idle_timeout_seconds or use another model; a longer limit rarely helps.',
+      'The run reached its time limit while the model stream was sending nothing. Lower the model stream idle timeout on the flow or use another model; a longer limit rarely helps.',
   },
   approval_denied: {
     label: 'approval denied',

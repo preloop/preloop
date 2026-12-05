@@ -17,6 +17,18 @@ export const HOLD_DOES =
 export const HOLD_DOES_NOT =
   'It is not WORM and it is not object lock. An operator with database access can still delete the row, and a backup restore can still bring a purged row back.';
 
+/**
+ * How an evidence-status value reads. ``pending`` is a run that has not
+ * ended: its pack is captured at the end, so nothing is missing yet (#2816).
+ */
+export const EVIDENCE_STATUS_LABEL: Record<string, string> = {
+  available: 'Present',
+  pending: 'Available when the run ends',
+  missing: 'Missing',
+  expired: 'Expired',
+  failed: 'Failed',
+};
+
 export const DEFAULT_VERIFY_ROWS = 10_000;
 export const MIN_HOLD_REASON = 8;
 export const MAX_HOLD_REASON = 2000;
