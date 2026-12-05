@@ -80,12 +80,12 @@ When triggered (manually or via webhook), the flow will:
      After payment completes, report the status. Do not retry if declined.
      ```
 
-   Under **MCP Server Tools**, make sure **pay** is checked. You can uncheck other tools.
+   Open **Allowed MCP tools**, search for `pay` and make sure **pay** is checked under **MCP server tools**. You can uncheck other tools.
 
 2. Click **Create flow** at the bottom
 
 ![Create Flow](../assets/screenshots/quickstart/flow-create-form.png)
-*The tools section of the new flow, with **pay** checked under MCP Server Tools*
+*The Allowed MCP tools section of the new flow, with **pay** checked under MCP server tools*
 
 **✓ Checkpoint:** Your flow is created!
 

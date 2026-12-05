@@ -43,11 +43,11 @@ The current team UI supports:
 
 - creating a team with **Team name** and **Description**
 - editing that basic metadata later
-- opening a **Team Members** modal to add or remove members
-- opening **Manage Team Roles** to assign RBAC roles to the team
+- opening **Members** from the team's actions menu to add or remove members
+- opening **Manage roles** from the same menu to assign RBAC roles to the team
 
 <figure>
-  <img src="../../../assets/screenshots/settings/teams-overview.png" alt="Team Management page in Preloop" style="width: 100%; border-radius: 12px;">
+  <img src="../../../assets/screenshots/settings/teams-overview.png" alt="Teams page in Preloop" style="width: 100%; border-radius: 12px;">
   <figcaption>The Teams page is a lightweight management surface for team metadata, members, and team roles.</figcaption>
 </figure>
 
@@ -80,36 +80,36 @@ Keep team names stable so they remain meaningful when reused in multiple approva
 
 Members are managed after the team is created.
 
-From **Team Members** you can:
+From **Members** you can:
 
 - review the current member list
 - add a user to the team
 - remove a user from the team
 
 <figure>
-  <img src="../../../assets/screenshots/settings/teams-members-modal.png" alt="Team Members modal in Preloop" style="width: 100%; border-radius: 12px;">
-  <figcaption>Members are managed from the Team Members modal after the team already exists.</figcaption>
+  <img src="../../../assets/screenshots/settings/teams-members-modal.png" alt="Team members modal in Preloop" style="width: 100%; border-radius: 12px;">
+  <figcaption>Members are managed from the Team members modal after the team already exists.</figcaption>
 </figure>
 
 ### Team Roles
 
 Team roles are RBAC roles assigned to the team itself. Every user on that team inherits those permissions.
 
-This is why each user on the **Users** page shows both:
+This is why the **Users** page lists, for each user:
 
-- **Roles**: assigned to the user directly
-- **From teams**: inherited through team membership
+- **Roles**: the roles assigned to the user directly and the roles inherited through their teams
+- **Teams**: the teams the user belongs to
 
 Use team roles when you want a permission change to apply to a group instead of managing each user individually.
 
 <figure>
-  <img src="../../../assets/screenshots/settings/teams-roles-modal.png" alt="Manage Team Roles modal in Preloop" style="width: 100%; border-radius: 12px;">
+  <img src="../../../assets/screenshots/settings/teams-roles-modal.png" alt="Manage team roles modal in Preloop" style="width: 100%; border-radius: 12px;">
   <figcaption>Team roles are RBAC roles assigned to the team, then inherited by each member.</figcaption>
 </figure>
 
 <figure>
-  <img src="../../../assets/screenshots/settings/users-overview.png" alt="User Management page showing direct and inherited roles" style="width: 100%; border-radius: 12px;">
-  <figcaption>The Users page shows the difference between direct roles and roles inherited through teams.</figcaption>
+  <img src="../../../assets/screenshots/settings/users-overview.png" alt="Users page showing roles and team membership" style="width: 100%; border-radius: 12px;">
+  <figcaption>The Users page shows each user's roles, including those inherited through teams, and their team membership.</figcaption>
 </figure>
 
 ### Invitations
@@ -123,7 +123,7 @@ This is useful for onboarding because it lets you:
 - give them inherited permissions through those teams
 
 <figure>
-  <img src="../../../assets/screenshots/settings/invitations-send-modal.png" alt="Send Invitation modal with optional teams" style="width: 100%; border-radius: 12px;">
+  <img src="../../../assets/screenshots/settings/invitations-send-modal.png" alt="Invite team members modal with optional teams" style="width: 100%; border-radius: 12px;">
   <figcaption>Invitations can pre-assign a new user to one or more teams during onboarding.</figcaption>
 </figure>
 

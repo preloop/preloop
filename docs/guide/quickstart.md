@@ -241,7 +241,7 @@ Every tool call (allowed, denied, or approved) is recorded. Open **Audit > Sessi
 
 Preloop attributes every token and tool call to the specific agent or user.
 
-1. Navigate to **Cost** in the sidebar
+1. Navigate to **Cost > Spend** in the sidebar
 2. View the dashboard showing estimated spend, request counts, and token usage
 3. Drill down into per-agent or per-tool costs to identify high-spend patterns
 

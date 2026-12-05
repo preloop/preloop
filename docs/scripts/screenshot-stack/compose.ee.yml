@@ -6,16 +6,30 @@
 # export PRELOOP_SHOTS_IMAGE=<that tag> and add this file after
 # compose.screenshots.yml. It drops the `.:/app` source mount from the base
 # file, which would otherwise hide the EE plugins baked into the image.
+# The base file sets `pull_policy: build`, which makes `up` rebuild these
+# services from the open-source Dockerfile and retag the result with
+# PRELOOP_SHOTS_IMAGE, replacing the EE image. `build: !reset null` and
+# `pull_policy: never` keep the image you built.
 services:
   migrate:
+    build: !reset null
+    pull_policy: never
     volumes: !reset []
   api:
+    build: !reset null
+    pull_policy: never
     volumes: !override
       - /var/run/docker.sock:/var/run/docker.sock
   gateway:
+    build: !reset null
+    pull_policy: never
     volumes: !reset []
   scheduler:
+    build: !reset null
+    pull_policy: never
     volumes: !reset []
   worker:
+    build: !reset null
+    pull_policy: never
     volumes: !override
       - /var/run/docker.sock:/var/run/docker.sock
