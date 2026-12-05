@@ -706,7 +706,7 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
             assert request.rule_context["caller_stopped_at"]
             assert request.summary == "Allow safe_tool with amount=50?"
             assert request.status == "pending"
-            assert "Approving will not run" in request.execution_notice
+            assert "this call will not run" in request.execution_notice
         async with get_async_db_session() as db:
             service = ApprovalService(db, "https://example.com")
             decided = await service.approve_request(first, channel="console")

@@ -436,7 +436,13 @@ class ApprovalRequest(Base):
             if self.status == "approved":
                 return "Approved, not executed: agent stopped."
             if self.status == "pending":
-                return "The agent stopped waiting. Approving will not run this call."
+                # Approving cannot resume a call whose caller has gone, and
+                # a retry raises a new request, so the vote is a record only.
+                return (
+                    "The agent stopped waiting, so this call will not run. "
+                    "Approving or denying only records your decision; if the "
+                    "agent tries the call again, it asks for a new approval."
+                )
         if context.get("mcp_execution") == "poll":
             if self.status == "pending":
                 return "The agent must poll for the decision to run this call."

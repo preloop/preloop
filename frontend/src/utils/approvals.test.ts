@@ -186,8 +186,9 @@ describe('approvalStatusLabel', () => {
 });
 
 describe('approvalStatusVariant', () => {
-  it('colours a denied request red and a waiting one amber', () => {
-    expect(approvalStatusVariant('pending')).to.equal('warning');
+  it('colours a denied request red and a waiting one neutral', () => {
+    // DESIGN.md: pending is a state, not a problem, so it is neutral.
+    expect(approvalStatusVariant('pending')).to.equal('neutral');
     expect(approvalStatusVariant('approved')).to.equal('success');
     expect(approvalStatusVariant('declined')).to.equal('danger');
     expect(approvalStatusVariant('expired')).to.equal('neutral');
