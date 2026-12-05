@@ -1580,17 +1580,20 @@ describe('talk-composer remote control parity', () => {
     ]);
   });
 
-  it('keeps attachments when the send fails', async () => {
+  it('resends the attachments of a failed prompt on retry', async () => {
     const el = await mountWith({
       control_capabilities: ['send_text_prompt', 'attachments_image'],
     });
     await attachOne(el);
+    let fail = true;
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('/runtime-sessions/') && url.endsWith('/control'))
         return json({ runtime_session_id: 'sess-1', mode: 'command' });
       if (url.endsWith('/control/prompts'))
-        return json({ detail: 'agent unavailable' }, 503);
+        return fail
+          ? json({ detail: 'agent unavailable' }, 503)
+          : json({ command_id: 'cmd-2', delivery: 'immediate' }, 202);
       return json({ items: [] });
     });
     await submit(el, 'see the screenshot');
@@ -1599,10 +1602,16 @@ describe('talk-composer remote control parity', () => {
       () => !el.shadowRoot!.querySelector('[data-state="sending"]')
     );
     await el.updateComplete;
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="composer-attachments"]'),
-      'attachments were dropped by a failed send'
-    ).to.exist;
+    // The failed turn owns its files; they are not left for the next line.
+    expect(el.shadowRoot!.querySelector('[data-testid="composer-attachments"]'))
+      .to.not.exist;
+    fail = false;
+    const failed = (el as unknown as { pending: Array<{ id: string }> })
+      .pending[0];
+    await el.retry(failed.id);
+    const bodies = bodiesTo('/control/prompts');
+    expect(bodies.length).to.equal(2);
+    expect(bodies[1].attachment_ids).to.deep.equal(['att-1']);
   });
 
   it('rejects a non-image when the agent takes images only', async () => {

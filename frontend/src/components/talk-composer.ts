@@ -1408,11 +1408,14 @@ export class TalkComposer extends LitElement {
       )
     );
     // The turn goes where it was typed, not wherever the window is now.
-    await this.deliver({
-      ...message,
-      targetSessionId: message.targetSessionId ?? null,
-      startNewSession: Boolean(message.startNewSession),
-    });
+    await this.deliver(
+      {
+        ...message,
+        targetSessionId: message.targetSessionId ?? null,
+        startNewSession: Boolean(message.startNewSession),
+      },
+      message.attachmentIds ?? []
+    );
   }
 
   /** An explicit new target releases a completed start that could not bind. */
@@ -1517,6 +1520,8 @@ export class TalkComposer extends LitElement {
     // The turn shows in the thread before the server has seen it: a chat that
     // swallows what you typed until a round trip finishes reads as broken.
     // Clearing the box now also means a second Enter cannot resend it.
+    const attachmentIds = this.attachments.map((item) => item.attachment_id);
+    if (attachmentIds.length) pending.attachmentIds = attachmentIds;
     this.setPending([...this.pending, pending]);
     this.setMessage('');
     this.historyCursor = null;
@@ -1524,10 +1529,10 @@ export class TalkComposer extends LitElement {
     // names the session it created (deliver), never under a shared key.
     if (targetSessionId) this.remember(targetSessionId, text);
     this.lastInputMode = 'text';
-    const attachmentIds = this.attachments.map((item) => item.attachment_id);
-    const sent = await this.deliver(pending, attachmentIds);
-    // Only a delivered prompt used them; after a failure Retry keeps them.
-    if (sent && attachmentIds.length) this.attachments = [];
+    // The turn owns its files from here: Retry resends them, and they are
+    // never left in the composer to ride along with a later line.
+    this.attachments = [];
+    await this.deliver(pending, pending.attachmentIds ?? []);
   }
 
   private async deliver(

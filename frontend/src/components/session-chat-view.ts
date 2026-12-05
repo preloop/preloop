@@ -112,6 +112,8 @@ const GESTURE_EVENTS = [
 export interface PendingTalkMessage {
   id: string;
   text: string;
+  /** Uploaded attachment ids this turn sends, kept so Retry resends them. */
+  attachmentIds?: string[];
   at: string;
   /**
    * `sending` until the server answers. A command turn is then `sent`. A
