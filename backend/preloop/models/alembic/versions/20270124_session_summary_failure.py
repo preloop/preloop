@@ -1,7 +1,7 @@
 """Record why the last runtime session summary attempt produced nothing.
 
 Revision ID: 20270124_session_summary_failure
-Revises: 20270123_credit_expiry_index
+Revises: 20270123_flow_review
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270124_session_summary_failure"
-down_revision = "20270123_credit_expiry_index"
+down_revision = "20270123_flow_review"
 branch_labels = None
 depends_on = None
 

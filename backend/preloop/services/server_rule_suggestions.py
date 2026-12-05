@@ -77,13 +77,10 @@ _READ_RE = re.compile(
 )
 
 OTHERWISE_WITH_EXISTING = (
-    "Everything else: as your existing rules say; calls no rule covers run "
-    "without approval."
+    "Everything else follows your existing rules, or runs if none apply."
 )
-NO_SUGGESTIONS = "No suggestions. You can describe a rule at any time."
-OTHERWISE_LINE = (
-    "Everything else: allowed. Calls no rule above covers run without approval."
-)
+NO_SUGGESTIONS = "No suggested rules for this server."
+OTHERWISE_LINE = "Everything else runs without approval."
 
 #: Longest list of tool names a line spells out.
 _NAMES_SHOWN = 3
@@ -891,15 +888,14 @@ class RuleSuggestionService:
             candidates,
             _catalog_examples(plan.server),
             origin="catalog",
-            origin_line=f"Curated for {entry.name}",
+            origin_line="From the Preloop catalog",
             require_examples=False,
         )
         unavailable = [r for r in candidates if r not in result.rules]
         if unavailable:
             names = ", ".join(r.description or r.tool for r in unavailable)
             result.message = (
-                f"Unavailable from the catalog for this connection: {names}. "
-                "The server's tool schema does not support these rules."
+                f"Not offered: {names}. This server's tools do not support them."
             )
         return result
 
@@ -931,15 +927,9 @@ class RuleSuggestionService:
             for rule in rules
         ]
         if revision:
-            origin_line = (
-                f"Revised by {plan.model_name} from your words; "
-                "checked against example calls"
-            )
+            origin_line = f"Revised by {plan.model_name}"
         else:
-            origin_line = (
-                f"Suggested by {plan.model_name} from this server's tools; "
-                "checked against example calls"
-            )
+            origin_line = f"Suggested by {plan.model_name}"
         result = self._finish(
             plan,
             candidates,
@@ -1012,10 +1002,7 @@ class RuleSuggestionService:
                 candidates,
                 examples,
                 origin="revision",
-                origin_line=(
-                    f"Revised by {plan.model_name} from your words; "
-                    "checked against example calls"
-                ),
+                origin_line=f"Revised by {plan.model_name}",
                 require_examples=False,
             )
             if result.dropped:

@@ -195,3 +195,30 @@ def test_worst_verdict_prefers_sensitive() -> None:
     ]
     assert worst_verdict(verdicts).category == "network_description"
     assert worst_verdict([SegmentVerdict("clean", None, 0.9)]).verdict == "clean"
+
+
+def test_leading_think_block_is_ignored() -> None:
+    """protects=thinking models whose server leaves reasoning inline;
+    fails_when=a valid verdict after a think block is rejected, or a reply
+    that is only a think block reads as anything but empty; no_claim=none."""
+    from preloop.services.classifier_detector.parsing import (
+        ClassifierReplyError,
+        parse_reply,
+    )
+
+    verdict = json.dumps(
+        {
+            "verdicts": [
+                {"item": 1, "verdict": "clean", "category": None, "confidence": 0.9}
+            ]
+        }
+    )
+    parsed = parse_reply(
+        f"<think>\nThe user asks...\n</think>\n\n{verdict}",
+        categories=["program_name"],
+        expected=1,
+    )
+    assert parsed[0].verdict == "clean"
+    with pytest.raises(ClassifierReplyError) as info:
+        parse_reply("<think>only reasoning</think>", categories=[], expected=1)
+    assert info.value.reason == "empty"

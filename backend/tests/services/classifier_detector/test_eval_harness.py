@@ -166,6 +166,9 @@ def test_eval_against_scripted_fake_reproduces_known_matrix(
     assert report["latency"]["prompt_tokens_per_second"] is not None
     markdown = render_markdown(report)
     assert "| all | 116 | 16 | 99 | 69 | 0 |" in markdown
+    # No outdated phase notes in the shipped report.
+    assert "Phase B" not in markdown
+    assert "not available yet" not in markdown
     # The report never carries dataset text.
     assert all(item.text not in json.dumps(report) for item in starter[:50])
 
@@ -181,10 +184,30 @@ def test_unavailable_items_are_counted_apart() -> None:
     assert (matrix["tn"], matrix["unavailable"], matrix["total"]) == (1, 1, 2)
 
 
+def test_empty_reply_in_the_report_carries_the_thinking_hint() -> None:
+    """protects=an operator can tell thinking mode from a broken model;
+    fails_when=empty replies are listed without the fix; no_claim=none."""
+    predictions = [
+        EvalPrediction("a", "clean", None, [], 10, unavailable="empty_reply"),
+        EvalPrediction("b", "clean", None, [], 10, verdict="clean", confidence=0.9),
+    ]
+    report = build_report(
+        predictions,
+        classifier="c",
+        model="m",
+        threshold=0.7,
+        max_chunk_chars=8000,
+        dataset="d.jsonl",
+    )
+    markdown = render_markdown(report)
+    assert "- empty_reply: 1" in markdown
+    assert "enable_thinking" in markdown
+
+
 def test_replay_projection_with_cache_scans_only_new_segments() -> None:
     """protects=section 3 cost claim shape (turn 40 costs one or two calls
     with a cache); fails_when=the projection rescans history with the cache;
-    no_claim=a measurement (the cache lands in Phase B)."""
+    no_claim=a measurement (the eval does not exercise the cache)."""
     items = [EvalPrediction(str(i), "clean", None, [], 300) for i in range(10)]
     replay = replay_projection(items, max_chunk_chars=8000)
     assert replay["projected"] is True

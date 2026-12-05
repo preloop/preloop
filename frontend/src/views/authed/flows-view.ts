@@ -1764,6 +1764,9 @@ export class FlowsView extends LitElement {
         width="extra-wide"
       >
         <div slot="main-column" class="header-actions">
+          <sl-button href="/console/flows/proposals"
+            >Review proposals</sl-button
+          >
           <sl-button href=${router.urlForPath('/console/flows/executions')}>
             View executions
           </sl-button>

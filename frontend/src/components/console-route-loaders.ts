@@ -50,6 +50,7 @@ export const consoleRouteLoaders = {
     import('../views/authed/settings/invitation-management-view'),
   'notification-preferences-view': () =>
     import('../views/authed/notification-preferences-view'),
+  'flow-proposals-view': () => import('../views/authed/flow-proposals-view'),
   'flows-view': () => import('../views/authed/flows-view'),
   'runners-view': () => import('../views/authed/runners-view'),
   'flow-view': () => import('../views/authed/flow-view'),

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Flows can inspect their own run history and propose evidence-backed changes
+  to flows in an operator-selected scope. Review diffs and apply or reject
+  them under **Flows → Review proposals**. A disabled weekly preset follows
+  up on decisions, and the daily CI and QA preset reads its own history.
 - Classifier detector, Phase C (#2763): classifier rules are enforced on
   `tool.args` (before the call) and `tool.result` (before the agent sees it);
   a tool result shares its verdict with the next `model.request`. Segment

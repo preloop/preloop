@@ -33,6 +33,7 @@ from typing import (
 from preloop.services.classifier_detector.chunking import batch_items
 from preloop.services.classifier_detector.client import (
     UNAVAILABLE_TIMEOUT,
+    UNAVAILABLE_UPSTREAM,
     CallStats,
     ClassifierClient,
     ClassifierPool,
@@ -345,10 +346,17 @@ class ClassifierBinding:
         account_id: Owning account.
         config: The classifier definition.
         config_digest: :func:`~.segments.config_hash` for the resolved model.
-        account_key: Key for :func:`~.segments.segment_key`.
+        account_key: Key for :func:`~.segments.segment_key`; empty until
+            ``key_loader`` has run.
         transport: Sends calls to the local model; None when unavailable.
         unavailable: Reason code when the classifier cannot run.
         model_alias: The classifier's ``model``.
+        key_loader: Derives ``account_key`` on first use. The gateway resolves
+            bindings while its request transaction is open; on a fresh account
+            deriving the key creates the account's first salt, an ``UPDATE``
+            of the account row, which must not run while that transaction may
+            hold the row lock (a new runtime session bumps the account's
+            access generation in the same transaction).
     """
 
     account_id: Any
@@ -358,16 +366,48 @@ class ClassifierBinding:
     transport: Optional[ClassifierTransport] = None
     unavailable: Optional[str] = None
     model_alias: Optional[str] = None
+    key_loader: Optional[Callable[[], bytes]] = field(default=None, repr=False)
 
     @property
     def name(self) -> str:
         """Classifier name."""
         return self.config.name
 
+    def resolved_account_key(self) -> bytes:
+        """``account_key``, deriving it with ``key_loader`` on first use.
+
+        Raises:
+            ClassifierUnavailableError: No key and none can be derived.
+        """
+        if self.account_key:
+            return self.account_key
+        if self.key_loader is None:
+            raise ClassifierUnavailableError(UNAVAILABLE_UPSTREAM, "no account key")
+        try:
+            key = self.key_loader()
+        except ClassifierUnavailableError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            logger.warning("Classifier key unavailable: %s", type(exc).__name__)
+            raise ClassifierUnavailableError(
+                UNAVAILABLE_UPSTREAM, "account key unavailable"
+            ) from exc
+        if not key:
+            raise ClassifierUnavailableError(UNAVAILABLE_UPSTREAM, "empty account key")
+        self.account_key = key
+        return key
+
     def key(self, segment: Segment) -> str:
-        """The segment key of ``segment`` under this classifier."""
+        """The segment key of ``segment`` under this classifier.
+
+        Raises:
+            ClassifierUnavailableError: The account key cannot be derived.
+        """
         return segment_key(
-            self.account_key, self.config_digest, segment.role, segment.text
+            self.resolved_account_key(),
+            self.config_digest,
+            segment.role,
+            segment.text,
         )
 
     def cache_key(self, key: str) -> CacheKey:
@@ -642,8 +682,11 @@ def start_background_scan(
     store = store or NullVerdictStore()
     cache = cache or default_cache()
     by_cache_key: Dict[CacheKey, Segment] = {}
-    for segment in segments:
-        by_cache_key.setdefault(binding.cache_key(binding.key(segment)), segment)
+    try:
+        for segment in segments:
+            by_cache_key.setdefault(binding.cache_key(binding.key(segment)), segment)
+    except ClassifierUnavailableError:
+        return None  # the request path classifies (and fails closed) itself
     owned, _waiting = cache.claim(list(by_cache_key))
     if not owned:
         return None

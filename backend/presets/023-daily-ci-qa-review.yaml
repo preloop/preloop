@@ -64,6 +64,7 @@ allowed_mcp_servers:
   - preloop-mcp
 allowed_mcp_tools:
   - name: ci_health_report
+  - name: list_flow_executions
   - name: get_flow_state
   - name: search_issues
   - name: get_issue
@@ -125,6 +126,11 @@ prompt_template: |
   If the report has partial: true, say so in the report and work with what
   it has. If it fails or no repository could be read, write the report
   with the error, set status to failure with the reason, and stop.
+
+  Call list_flow_executions with no flow_id and days 14 for this flow's
+  past runs. Compare prior run outcomes, duration, tokens, recorded cost
+  and delivery. Keep CI signature memory in the collector ledger. If there
+  are no past runs, record this run as the baseline.
 
   ## 2. Stop early when nothing changed
 

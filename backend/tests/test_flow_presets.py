@@ -491,6 +491,7 @@ class TestRealPresetSlugs:
 # Maps preset file -> the exact status/verdict vocabulary line its prompt
 # documents (whitespace-normalized).
 PRESET_COMPLETION_MARKERS = {
+    "026-weekly-flow-review.yaml": '"status": "success" | "error"',
     "024-ask-preloop.yaml": '"status": "success" | "error"',
     "025-ask-agent.yaml": '"status": "success" | "error"',
     "012-issue-refinement-readiness.yaml": '"status": "success"',

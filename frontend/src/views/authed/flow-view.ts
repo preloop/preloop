@@ -1,3 +1,4 @@
+import '../../components/flow-review-grant';
 import '../../components/flow-conversation-list';
 import '../../components/flow-ci-health-card';
 import {
@@ -1210,12 +1211,13 @@ export class FlowView extends LitElement {
   renderGovernanceCard() {
     if (!this.flowId) return '';
     return html`<flow-governance-card
-      .flowId=${this.flowId}
-      .allowedToolNames=${(this.flow.allowed_mcp_tools || []).map(
-        (tool) => tool.tool_name
-      )}
-      ?inheritsFromAgent=${this.flowRunsAsAgent()}
-    ></flow-governance-card>`;
+        .flowId=${this.flowId}
+        .allowedToolNames=${(this.flow.allowed_mcp_tools || []).map(
+          (tool) => tool.tool_name
+        )}
+        ?inheritsFromAgent=${this.flowRunsAsAgent()}
+      ></flow-governance-card>
+      ${this.canEditFlows ? html`<flow-review-grant .flowId=${this.flowId}></flow-review-grant>` : nothing}`;
   }
 
   /** Employee flows run as a managed agent, whose settings fill gaps. */

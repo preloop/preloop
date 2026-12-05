@@ -117,7 +117,9 @@ def test_local_classifier_model_passes_with_a_phase_warning(
     assert "PRELOOP_CLASSIFIER_DETECTOR is off" in check.warnings[0]
     monkeypatch.setenv("PRELOOP_CLASSIFIER_DETECTOR", "true")
     check = check_policy_classifiers(MagicMock(), uuid.uuid4(), policy)
-    assert "not available yet" in check.warnings[0]
+    # Enforcement ships (#2760 Phases B and C): with the flag on there is
+    # nothing to warn about.
+    assert check.warnings == []
 
 
 def test_model_io_only_document_resolves_against_the_stored_block(
@@ -238,4 +240,102 @@ def test_runner_transport_sends_a_schema_call_without_tools(
     assert body["stream"] is False
     assert "tools" not in body
     assert completion.call_args.kwargs["total_seconds"] == 5.0
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert (out.content, out.prompt_tokens, out.completion_tokens) == ("{}", 12, 3)
+
+
+def test_runner_transport_keeps_operator_template_kwargs_but_disables_thinking(
+    mocker: MockerFixture,
+) -> None:
+    """protects=thinking off for classifier calls on a runner model;
+    fails_when=an operator's enable_thinking=true reaches the classifier
+    call, or their other template keys are dropped; no_claim=server
+    behaviour."""
+    from preloop.services.classifier_detector.client import ClassifierCall
+    from preloop.services.classifier_detector.transport import _runner_transport
+
+    model = _model("local-classifier", endpoint_type="runner")
+    model.model_parameters = {
+        "chat_template_kwargs": {"enable_thinking": True, "custom": "kept"}
+    }
+    reply = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="", reasoning_content="hmm")
+            )
+        ],
+        usage=None,
+    )
+    completion = mocker.patch(
+        "preloop.services.runner_model_proxy.runner_completion", return_value=reply
+    )
+    out = _runner_transport(model)(
+        ClassifierCall(
+            model_alias="local-classifier",
+            messages=[{"role": "user", "content": "x"}],
+            response_format={"type": "json_schema"},
+            max_tokens=72,
+            timeout_s=5.0,
+            metadata={},
+        )
+    )
+    body = completion.call_args.args[1]
+    assert body["chat_template_kwargs"] == {
+        "enable_thinking": False,
+        "custom": "kept",
+    }
+    assert out.content == ""
+    assert out.reasoning is True
+
+
+@pytest.mark.parametrize(
+    ("litellm_model", "expect_kwargs"),
+    [("openai/qwen", True), ("anthropic/claude", False)],
+)
+def test_endpoint_transport_disables_thinking_on_openai_compatible_routes(
+    mocker: MockerFixture, litellm_model: str, expect_kwargs: bool
+) -> None:
+    """protects=thinking off through litellm for llama.cpp/vLLM endpoints;
+    fails_when=extra_body lacks enable_thinking=false on an OpenAI-compatible
+    route, or a top-level copy is left beside it; no_claim=other routes."""
+    import litellm
+
+    from preloop.services.classifier_detector.client import ClassifierCall
+    from preloop.services.classifier_detector.transport import _endpoint_transport
+
+    model = _model("local-classifier")
+    mocker.patch(
+        "preloop.services.model_credentials.resolve_model_call_credentials",
+        return_value=MagicMock(),
+    )
+    mocker.patch(
+        "preloop.services.model_credentials.build_aux_kwargs",
+        return_value={"chat_template_kwargs": {"enable_thinking": True}},
+    )
+    mocker.patch(
+        "preloop.services.litellm_routing.to_litellm_model",
+        return_value=litellm_model,
+    )
+    reply = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))],
+        usage=None,
+    )
+    completion = mocker.patch.object(litellm, "completion", return_value=reply)
+    _endpoint_transport(MagicMock(), model)(
+        ClassifierCall(
+            model_alias="local-classifier",
+            messages=[{"role": "user", "content": "x"}],
+            response_format={"type": "json_schema"},
+            max_tokens=72,
+            timeout_s=5.0,
+            metadata={},
+        )
+    )
+    kwargs = completion.call_args.kwargs
+    if expect_kwargs:
+        assert kwargs["extra_body"]["chat_template_kwargs"] == {
+            "enable_thinking": False
+        }
+        assert "chat_template_kwargs" not in kwargs
+    else:
+        assert "chat_template_kwargs" not in kwargs.get("extra_body", {})

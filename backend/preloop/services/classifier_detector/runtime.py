@@ -3,8 +3,8 @@
 :func:`prepare_request_runtime` runs inside the gateway's policy-read window,
 while the request's database session is still open: it resolves each
 classifier the request's rules use (locality re-check, transport, config
-hash, account key). Everything after that uses short sessions of its own, so
-the request session can be released before any slow call.
+hash). Everything after that, the account key included, uses short sessions
+of its own, so the request session can be released before any slow call.
 
 :meth:`ClassifierRuntime.evaluate` scans the request's segments for one rule
 and returns a :class:`ClassifierOutcome`: the condition bindings, the
@@ -15,6 +15,7 @@ excerpt. None of these carries scanned text.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence
@@ -441,23 +442,58 @@ class ClassifierRuntime:
         return bool(fresh)
 
 
+def account_key_loader(account_id: Any) -> Callable[[], bytes]:
+    """A memoised loader of the account's classifier key.
+
+    The key comes from the account's newest sensitive-data salt, read in a
+    short session of its own. On a fresh account that read creates and
+    commits the first salt, an ``UPDATE`` of the account row. The loader
+    therefore runs on first use, after the gateway has released its request
+    session, never inside the policy-read window: a request that opens a new
+    runtime session holds the account row lock until that release (the
+    access-generation trigger), and the salt write would wait on it until
+    the statement timeout.
+
+    Args:
+        account_id: Account.
+
+    Returns:
+        A thread-safe loader that derives the key once.
+    """
+    from preloop.services.sensitive_data.reference import newest_salt_secret
+
+    lock = threading.Lock()
+    loaded: List[bytes] = []
+
+    def load() -> bytes:
+        with lock:
+            if not loaded:
+                loaded.append(derive_account_key(newest_salt_secret(account_id)))
+            return loaded[0]
+
+    return load
+
+
 def resolve_binding(
     db: Session,
     account_id: Any,
     config: ClassifierDefinition,
     *,
     account_key: Optional[bytes] = None,
+    key_loader: Optional[Callable[[], bytes]] = None,
 ) -> ClassifierBinding:
     """Resolve one classifier: locality, transport, config hash, account key.
 
     Never raises: a classifier that cannot run is returned with
-    ``unavailable`` set, which fails closed at evaluation.
+    ``unavailable`` set, which fails closed at evaluation. The account key is
+    not read here: it is derived on first use (see :func:`account_key_loader`).
 
     Args:
         db: Open session (the gateway's, inside its policy-read window).
         account_id: Account.
         config: The classifier definition.
         account_key: Precomputed account key (tests).
+        key_loader: Shared key loader; one per account by default.
 
     Returns:
         The binding.
@@ -468,29 +504,15 @@ def resolve_binding(
     )
     from preloop.services.classifier_detector.transport import transport_for_model
 
-    if account_key is None:
-        try:
-            from preloop.services.sensitive_data.reference import newest_salt_secret
-
-            # Its own short session: creating the first salt commits, and the
-            # gateway's request session must not be committed mid-request.
-            account_key = derive_account_key(newest_salt_secret(account_id))
-        except Exception as exc:  # noqa: BLE001 - fail closed below
-            logger.warning("Classifier key unavailable: %s", type(exc).__name__)
-            return ClassifierBinding(
-                account_id=account_id,
-                config=config,
-                config_digest=config_hash(config, config.model),
-                account_key=b"",
-                unavailable="upstream_error",
-                model_alias=config.model,
-            )
     binding = ClassifierBinding(
         account_id=account_id,
         config=config,
         config_digest=config_hash(config, config.model),
-        account_key=account_key,
+        account_key=account_key or b"",
         model_alias=config.model,
+        key_loader=(
+            None if account_key else key_loader or account_key_loader(account_id)
+        ),
     )
     if not classifier_detector_enabled():
         binding.unavailable = UNAVAILABLE_DISABLED
@@ -538,15 +560,12 @@ def resolve_bindings(
         Bindings by name; unknown names are absent (and fail closed).
     """
     bindings: Dict[str, ClassifierBinding] = {}
-    account_key: Optional[bytes] = None
+    key_loader = account_key_loader(account_id)
     for name in dict.fromkeys(names):
         config = sensitive.classifier(name) if sensitive is not None else None
         if config is None:
             continue
-        binding = resolve_binding(db, account_id, config, account_key=account_key)
-        if binding.account_key:
-            account_key = binding.account_key
-        bindings[name] = binding
+        bindings[name] = resolve_binding(db, account_id, config, key_loader=key_loader)
     return bindings
 
 
