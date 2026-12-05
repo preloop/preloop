@@ -17,6 +17,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 MAX_REPLY_CHARS = 64_000
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*\n(.*)\n```$", re.DOTALL)
+#: A leading reasoning block that a server left inline in ``content``
+#: (thinking models behind a server that does not split it out).
+_THINK_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
 _ITEM_KEYS = frozenset({"item", "verdict", "category", "confidence"})
 
 
@@ -74,6 +77,11 @@ def _reject_constant(name: str) -> Any:
     raise ClassifierReplyError("schema", f"non-finite number {name} in reply")
 
 
+def _strip_think(raw: str) -> str:
+    """Drop one leading ``<think>...</think>`` block, if any."""
+    return _THINK_RE.sub("", raw, count=1)
+
+
 def _strip_fence(raw: str) -> str:
     text = raw.strip()
     match = _FENCE_RE.match(text)
@@ -89,7 +97,10 @@ def parse_reply(
     """Parse and validate a reply that must judge ``expected`` items.
 
     A single surrounding Markdown code fence is tolerated for backends
-    without schema-constrained decoding. Everything else must match the
+    without schema-constrained decoding, and so is one leading
+    ``<think>...</think>`` block from a thinking model whose server left its
+    reasoning inline. A reply that is empty once that block is removed is
+    ``empty``, not ``not_json``. Everything else must match the
     schema in :func:`preloop.services.classifier_detector.template.response_schema`:
     no extra keys, no duplicate keys, items numbered 1..expected exactly
     once, a known verdict, a category from ``categories`` on every sensitive
@@ -113,6 +124,9 @@ def parse_reply(
         raise ClassifierReplyError("empty", "empty reply")
     if len(raw) > MAX_REPLY_CHARS:
         raise ClassifierReplyError("too_long", "reply exceeds the size limit")
+    raw = _strip_think(raw)
+    if not raw.strip():
+        raise ClassifierReplyError("empty", "reply holds only reasoning")
     try:
         payload = json.loads(
             _strip_fence(raw),

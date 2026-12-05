@@ -935,8 +935,33 @@ def compile_model_io_rules(
 def merge_model_io_rules(
     stored: Iterable[ModelIORule], compiled: Iterable[ModelIORule]
 ) -> List[ModelIORule]:
-    """Hand-written rules first, then compiled ones (first match wins)."""
-    return list(stored) + list(compiled)
+    """Merge ``model_io`` rules with the ones compiled from ``sensitive_data``.
+
+    Rules evaluate in order and the first terminal match wins. ``model_io``
+    rules keep their order. A compiled rule without a classifier (regex,
+    checksum, keyword) runs before the first ``model_io`` rule that uses
+    one, so a cheap deterministic deny decides before any classifier call
+    (#2760 section 4). Compiled classifier rules come last, after every
+    deterministic rule, each group in listed order.
+    Hoisting cannot weaken a classifier rule: ``sensitive_data`` rules cannot
+    ``allow``, and ``notify`` and ``redact`` do not end the evaluation.
+
+    Args:
+        stored: The account's ``model_io`` rules, in order.
+        compiled: Rules compiled from ``sensitive_data.rules``, in order.
+
+    Returns:
+        The evaluation order.
+    """
+    stored_rules = list(stored)
+    compiled_rules = list(compiled)
+    cut = next(
+        (index for index, rule in enumerate(stored_rules) if rule.uses_classifier()),
+        len(stored_rules),
+    )
+    deterministic = [rule for rule in compiled_rules if not rule.uses_classifier()]
+    classifier = [rule for rule in compiled_rules if rule.uses_classifier()]
+    return stored_rules[:cut] + deterministic + stored_rules[cut:] + classifier
 
 
 def redact_tool_result(result: Any, detector_config: DetectorConfig) -> Any:

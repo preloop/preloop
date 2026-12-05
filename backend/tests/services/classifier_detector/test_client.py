@@ -245,3 +245,45 @@ def test_logs_carry_no_scanned_text(
     )
     assert caplog.records
     assert all(CANARY not in record.getMessage() for record in caplog.records)
+
+
+def test_empty_replies_are_reported_as_empty_reply(
+    pool: ClassifierPool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """protects=empty content from a thinking model; fails_when=two empty
+    replies read as a generic invalid reply, or the log lacks the thinking
+    hint; no_claim=what the real server returns."""
+    from preloop.services.classifier_detector.client import TransportReply
+
+    calls: list = []
+
+    def thinking_server(call: object) -> TransportReply:
+        calls.append(call)
+        return TransportReply(content="", reasoning=True)
+
+    client = ClassifierClient(classifier_definition(), thinking_server, pool=pool)
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(ClassifierUnavailableError) as info:
+            client.classify(["anything"])
+    assert info.value.reason == "empty_reply"
+    assert "thinking" in str(info.value)
+    assert len(calls) == 2
+    assert any("enable_thinking" in record.getMessage() for record in caplog.records)
+
+
+def test_empty_then_malformed_reply_stays_invalid_reply(pool: ClassifierPool) -> None:
+    """protects=empty_reply only when every attempt was empty; fails_when=a
+    malformed second reply is blamed on thinking mode; no_claim=none."""
+    fake = ScriptedFake(replies=["", "not json"])
+    client = ClassifierClient(classifier_definition(), fake, pool=pool)
+    with pytest.raises(ClassifierUnavailableError) as info:
+        client.classify(["anything"])
+    assert info.value.reason == "invalid_reply"
+
+
+def test_calls_ask_the_server_to_skip_thinking(pool: ClassifierPool) -> None:
+    """protects=thinking disabled on every classifier call; fails_when=the
+    call does not ask for it; no_claim=transport encoding (transport tests)."""
+    fake = ScriptedFake()
+    ClassifierClient(classifier_definition(), fake, pool=pool).classify(["x"])
+    assert fake.calls[0].disable_thinking is True

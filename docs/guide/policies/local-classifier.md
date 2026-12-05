@@ -46,6 +46,12 @@ evaluated against model I/O rules and its request and response bodies are
 never captured. It uses temperature 0, a small reply budget, no tools, and a
 JSON-schema response format where the model server supports it.
 
+Calls also ask the server to skip the model's reasoning phase
+(`chat_template_kwargs: {enable_thinking: false}`), because a thinking model
+spends the small reply budget on reasoning and returns no answer. See
+[Local model setup](../sensitive-data.md#local-model-setup-for-classifiers)
+for servers that ignore the switch.
+
 ## Configure a classifier
 
 Classifiers are declared once per account under
@@ -181,6 +187,11 @@ messages, each harmless on its own, can pass.
 
 Rules evaluate in order and the first terminal match wins, so a deny from an
 earlier regex or keyword rule ends the evaluation before any classifier call.
+`model_io` rules keep the order you write. Rules from `sensitive_data.rules`
+that use no classifier (types, patterns, keyword lists) run before the first
+`model_io` rule that uses a classifier, and `sensitive_data` rules that use a
+classifier run last. A keyword deny under `sensitive_data.rules` therefore
+decides before a classifier rule under `model_io`, without a classifier call.
 Inside one rule the deterministic detectors run first under
 `detector_timeout_ms`; the classifier runs only when a condition reads
 `classifier.*`, under its own `timeout_ms`. With

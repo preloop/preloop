@@ -545,8 +545,13 @@ def test_resolving_a_binding_never_commits_the_request_session(
     monkeypatch.setenv("PRELOOP_CLASSIFIER_DETECTOR", "")
     db = MagicMock()
     bound = runtime_module.resolve_binding(db, ACCOUNT_ID, classifier_definition())
-    assert seen == [None]
+    # The salt is not read inside the policy-read window (it may write the
+    # account row the request transaction holds); it is read on first use.
+    assert seen == []
     assert bound.unavailable == "disabled"
+    assert len(bound.resolved_account_key()) == 32
+    bound.resolved_account_key()
+    assert seen == [None]
     db.commit.assert_not_called()
 
 
@@ -619,3 +624,103 @@ def test_failing_classifier_condition_stores_no_excerpt(pool: ClassifierPool) ->
     assert decision.action == "deny"
     assert len(hits) == 1
     assert hits[0].excerpt is None
+
+
+# --- rule order across model_io and sensitive_data --------------------------
+
+
+def _keyword_block(*rules: Dict[str, Any]) -> SensitiveDataConfig:
+    return SensitiveDataConfig.model_validate(
+        {
+            "detectors": {
+                "keywords": [{"name": "codenames", "terms": ["Phoenix"]}],
+                "classifiers": [
+                    {
+                        "name": "program_secrets",
+                        "model": "local-classifier",
+                        "policy": "Flag internal program names.",
+                        "categories": [
+                            {"name": "program_name", "description": "A program"}
+                        ],
+                    }
+                ],
+            },
+            "rules": list(rules),
+        }
+    )
+
+
+def test_keyword_deny_decides_before_a_model_io_classifier_rule(
+    pool: ClassifierPool,
+) -> None:
+    """protects=AC6 across blocks (a deterministic deny produces zero
+    classifier calls); fails_when=a sensitive_data keyword deny runs after a
+    model_io classifier rule, so the classifier is called first;
+    no_claim=classifier verdicts."""
+    from preloop.services.sensitive_data.policy_store import detector_config_from
+    from preloop.services.sensitive_data.tool_policy import (
+        compile_model_io_rules,
+        merge_model_io_rules,
+    )
+
+    sensitive = _keyword_block(
+        {
+            "id": "deny-codenames",
+            "on": ["model.request"],
+            "types": ["codenames"],
+            "action": "deny",
+        }
+    )
+    rules = merge_model_io_rules([rule("deny")], compile_model_io_rules(sensitive))
+    fake = ScriptedFake(judge_secret)
+    rt = runtime(
+        _messages({"role": "user", "content": "status of Phoenix?"}),
+        binding(fake),
+        pool=pool,
+    )
+    decision = _evaluate(
+        rules, rt, record=False, detector_config=detector_config_from(sensitive)
+    )
+    assert decision.action == "deny"
+    assert decision.rule_id is not None and "deny-codenames" in decision.rule_id
+    assert fake.calls == []
+
+
+def test_merge_keeps_model_io_order_and_puts_classifier_rules_last() -> None:
+    """protects=documented merge order; fails_when=model_io rules are
+    reordered or a compiled classifier rule runs before a deterministic one;
+    no_claim=evaluation (test above)."""
+    from preloop.services.sensitive_data.tool_policy import (
+        compile_model_io_rules,
+        merge_model_io_rules,
+    )
+
+    deterministic_io = ModelIORule.model_validate(
+        {
+            "id": "io-first",
+            "target": "model.request",
+            "conditions": [{"expression": "text.size() > 0", "action": "notify"}],
+        }
+    )
+    sensitive = _keyword_block(
+        {
+            "id": "sd-classifier",
+            "on": ["model.request"],
+            "classifiers": ["program_secrets"],
+            "action": "deny",
+        },
+        {
+            "id": "sd-keyword",
+            "on": ["model.request"],
+            "types": ["codenames"],
+            "action": "deny",
+        },
+    )
+    merged = merge_model_io_rules(
+        [deterministic_io, rule("deny")], compile_model_io_rules(sensitive)
+    )
+    order = [r.id for r in merged]
+    assert order[0] == "io-first"
+    assert "sd-keyword" in order[1]
+    assert order[2] == "classify-secrets"
+    assert "sd-classifier" in order[3]
