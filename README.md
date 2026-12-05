@@ -106,7 +106,7 @@ Flows can also open [interactive hosted conversations](docs/guide/flows/interact
 - [Issue Triage Assistant](docs/guide/flows/issue-triage.md) and issue refinement
 - [Pull Request Reviewer](docs/guide/flows/pull-request-review.md)
 - [Delivery Report](docs/guide/flows/delivery-report.md): a weekly report with proposals for human decisions and project reruns. See what landed, what the available evidence supports against stated criteria, and which gaps deserve investigation
-- [Weekly flow review](docs/architecture/mcp.md#current-flow-definitions-and-change-proposals) reviews run history and proposes changes for a person to accept or reject in the console.
+- [Weekly flow review](docs/architecture/mcp.md#current-flow-definitions-and-change-proposals) checks for recurring failures and successful runs that skip required work, then proposes evidence-backed changes for a person to accept or reject in the console.
 - [Daily CI and QA review](docs/guide/flows/daily-ci-qa-review.md): reads GitHub Actions or GitLab CI through the server-side [CI health collector](docs/guide/flows/ci-health.md), keeps a failure ledger across runs, reports only for its first two weeks, then fixes the most valuable flaky test, slow gate or coverage gap in one measured pull request; the flow page shows CI health and the weekly value
 - [Automated issue implementation](docs/guide/flows/automated-issue-implementation.md)
 - [Security audit presets](docs/guide/flows/security-audit-presets.md): SBOM verify, exploit check, release audit. They collect machine evidence for CRA- and EU AI Act-style reviews. That is not a conformity assessment, certification, or legal advice.

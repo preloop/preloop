@@ -375,11 +375,18 @@ The default window is 14 days, with a maximum of 90. Use `next_before` as
 the next request's `before`. Each page uses the calling run's start time as
 the window end. The aggregate covers the whole window. The success rate
 uses finished runs and the no-op rate uses finished runs with a recorded
-`early_stop` boolean. Missing observations return null. Cost is in USD as
-recorded. Each run carries `model_requests`, the number of model gateway
+`early_stop` boolean. The failure rate uses runs with an end time and a
+success or failure status. It excludes skips, stops and unfinished runs.
+Missing observations return null. Cost is in USD as recorded. Each run
+carries `model_requests`, the number of model gateway
 requests it made (one per model turn, the count `max_turns` is enforced on). A delivery without a matching publisher acknowledgement remains
-unconfirmed. The summary includes bounded result text and excludes logs,
-workspace contents and raw results.
+unconfirmed. The summary includes the run's revision, failure category,
+bounded result text, explicit early-stop marker, recorded action count and
+reported action, issue and pull request counts. Missing counts remain null.
+The summary excludes logs, workspace contents and raw results.
+With `review_thresholds`, the tool flags a high failure rate or a high
+early-stop rate among successful runs with recorded markers. An early-stop
+flag prompts inspection of the result and the flow's expected deliverable.
 
 To review another flow, grant the history and inspection tools and choose
 **May review flows** under the reviewing flow's **Governance** section.
@@ -393,9 +400,31 @@ check account, resource visibility and the applicable tracker scope.
 Restricted CI reviews retain their isolated execution policy.
 
 The disabled **Weekly flow review** preset runs on Mondays at 07:00 UTC.
-Choose a model, configure its scope and enable the flow to begin. It uses
-flow state to reconcile previous decisions before proposing up to three
-changes. A proposal names the target and its exact configuration revision.
+Choose a model, configure its scope and enable the flow to begin. It reviews
+14 days of history and reconciles previous decisions in flow state. For
+each flow it reads the current prompt to identify which output is due and
+checks successful runs for evidence that they delivered it. An early stop
+on a quiet trigger can be expected. A result that explicitly skipped work
+the prompt required counts against the no-action threshold. Missing result
+or delivery evidence is reported as unknown. Failure findings include the
+top recorded categories and examples.
+
+Edit the schedule payload to adjust the review thresholds. Rates range
+from 0 to 1. The minimum applies to completed runs for the failure check
+and recent, assessable successful runs where output was due for the
+no-action check.
+
+| Schedule input | Default | Finding |
+| --- | --- | --- |
+| `minimum_runs` | `10` | Minimum sample for either check. |
+| `failure_rate_threshold` | `0.20` | The failure rate exceeds the threshold. |
+| `no_action_rate_threshold` | `1.0` | The share of eligible successes without the required action meets or exceeds the threshold. |
+
+The preset submits up to three concrete proposals per run. Its final
+report lists every reviewed flow, citing evidence for each finding and
+giving the disposition when it proposes no change. The agent reports
+through its final answer and confirms completion in the execution log.
+A proposal names the target and its exact configuration revision.
 The server verifies cited execution IDs and computes the named metric.
 With only execution IDs, it records runs per day for the follow-up.
 Prompts, model bindings, schedules, trigger subscriptions, existing tool

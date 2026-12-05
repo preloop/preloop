@@ -491,7 +491,6 @@ class TestRealPresetSlugs:
 # Maps preset file -> the exact status/verdict vocabulary line its prompt
 # documents (whitespace-normalized).
 PRESET_COMPLETION_MARKERS = {
-    "026-weekly-flow-review.yaml": '"status": "success" | "error"',
     "024-ask-preloop.yaml": '"status": "success" | "error"',
     "025-ask-agent.yaml": '"status": "success" | "error"',
     "012-issue-refinement-readiness.yaml": '"status": "success"',
@@ -519,6 +518,9 @@ PRESET_COMPLETION_MARKERS = {
     "023-daily-ci-qa-review.yaml": '"status": "success" | "failure"',
 }
 
+# These presets report in the agent's final answer and confirm through logs.
+LOG_COMPLETION_PRESETS = {"026-weekly-flow-review.yaml"}
+
 # Presets that run no agent, so there is no result.json to confirm. Their
 # control plane decides the terminal status itself; each entry must enable
 # the block that makes the orchestrator skip the agent (issue #961).
@@ -541,7 +543,7 @@ def _parse_completion_marker(marker: str) -> tuple[str, list[str]]:
 
 
 class TestShippedPresetCompletionContracts:
-    """Each shipped preset prompt pins its result.json completion contract."""
+    """Each shipped preset pins its completion channel."""
 
     def _shipped_preset_files(self):
         from preloop.flow_presets import DEFAULT_PRESETS_DIR
@@ -553,10 +555,41 @@ class TestShippedPresetCompletionContracts:
     def test_every_shipped_preset_has_a_known_completion_marker(self):
         """New presets must register their completion vocabulary here."""
         names = [path.name for path in self._shipped_preset_files()]
-        assert names == sorted([*PRESET_COMPLETION_MARKERS, *CONTROL_PLANE_PRESETS]), (
-            "shipped presets and PRESET_COMPLETION_MARKERS out of sync — "
-            "every shipped preset needs an explicit result.json completion "
-            "contract and a marker entry in this test"
+        assert names == sorted(
+            [
+                *PRESET_COMPLETION_MARKERS,
+                *LOG_COMPLETION_PRESETS,
+                *CONTROL_PLANE_PRESETS,
+            ]
+        ), (
+            "Shipped presets and completion markers are out of sync. "
+            "Register each preset's completion channel."
+        )
+
+    @pytest.mark.parametrize("filename", sorted(LOG_COMPLETION_PRESETS))
+    def test_log_completion_without_a_workspace(self, filename: str) -> None:
+        """Recognize the report's final confirmation without a shell or file."""
+        from preloop.agents.codex import CodexAgent
+        from preloop.flow_presets import DEFAULT_PRESETS_DIR
+        from preloop.services.flow_orchestrator import (
+            FLOW_FAILURE_REPORT_PREFIX,
+            FLOW_SUCCESS_SENTINEL,
+            _failure_report_in_log_lines,
+            _sentinel_in_log_lines,
+        )
+
+        data = yaml.safe_load((DEFAULT_PRESETS_DIR / filename).read_text())
+        prompt = data["prompt_template"]
+        assert FLOW_SUCCESS_SENTINEL in prompt
+        assert FLOW_FAILURE_REPORT_PREFIX in prompt
+        assert "/workspace" not in prompt
+        assert CodexAgent._shell_locked(CodexAgent.__new__(CodexAgent), data)
+        assert not _sentinel_in_log_lines(prompt.splitlines())
+        assert _failure_report_in_log_lines(prompt.splitlines()) is None
+        assert _sentinel_in_log_lines(["Review complete", FLOW_SUCCESS_SENTINEL])
+        assert (
+            _failure_report_in_log_lines([f"{FLOW_FAILURE_REPORT_PREFIX} No history"])
+            == "No history"
         )
 
     @pytest.mark.parametrize("filename", sorted(PRESET_COMPLETION_MARKERS))

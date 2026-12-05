@@ -4,20 +4,22 @@ import json
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+import yaml
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from sqlalchemy.orm import Session
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from preloop.models import models
-from preloop.models.crud import crud_api_key, crud_api_usage
+from preloop.models import models, schemas
+from preloop.models.crud import crud_api_key, crud_api_usage, crud_flow_execution
 from preloop.schemas.flow_change import FLOW_DEFINITION_TOOLS
 from preloop.services import flow_definition_tools as definitions
 from preloop.services.dynamic_mcp_server import UserContext
@@ -479,6 +481,163 @@ async def test_history_self_without_grant_and_foreign_execution_denied(
         await scope.call("get_flow_execution_summary", {"execution_id": str(other.id)})
     with pytest.raises(ToolError):
         await scope.call("list_flow_executions", {"flow_id": str(scope.flow.id)})
+
+
+@pytest.fixture(scope="module")
+def weekly_review_thresholds() -> dict[str, Any]:
+    """Use the settings the shipped weekly schedule passes to the tool."""
+    path = Path(__file__).resolve().parents[2] / "presets/026-weekly-flow-review.yaml"
+    return yaml.safe_load(path.read_text())["schedule_config"]["payload"]
+
+
+@pytest.fixture(params=[True, False], ids=["all-no-action", "healthy-acting"])
+def weekly_success_results(request: pytest.FixtureRequest) -> dict[str, Any]:
+    """Define repeated successful runs of a flow that owes an issue each time."""
+    return {
+        "early_stop": request.param,
+        "summary": "Skipped issue creation." if request.param else "Filed a QA issue.",
+        "actions_taken": 0 if request.param else 1,
+        "issues_filed": [] if request.param else [{"internal": "private issue body"}],
+        "pull_requests_created": [],
+        "other_report_data": "private report contents",
+    }
+
+
+async def test_weekly_review_uses_successful_run_results_to_propose_changes(
+    scope: Scenario,
+    db_session: Session,
+    weekly_review_thresholds: dict[str, Any],
+    weekly_success_results: dict[str, Any],
+) -> None:
+    """A repeated missing deliverable yields a pending proposal with run IDs."""
+    scope.flow.prompt_template = "File one QA issue on every scheduled run."
+    db_session.flush()
+    detail = await scope.call("inspect_flows", scope.target)
+    now = datetime.now(UTC)
+    for hours in range(3, 3 + weekly_review_thresholds["minimum_runs"]):
+        started = now - timedelta(hours=hours)
+        crud_flow_execution.create(
+            db_session,
+            schemas.FlowExecutionCreate(
+                flow_id=scope.flow.id,
+                status="SUCCEEDED",
+                start_time=started,
+                end_time=started + timedelta(minutes=1),
+                result=weekly_success_results,
+                actions_taken_summary=[{"description": "private action details"}],
+            ),
+        )
+
+    history = await scope.call(
+        "list_flow_executions",
+        {**scope.target, "limit": 3, "review_thresholds": weekly_review_thresholds},
+    )
+    no_action = weekly_success_results["early_stop"]
+    stats = history["aggregates"]
+    assert stats["success_rate"] == 1
+    assert stats["no_op_rate"] == int(no_action)
+    assert stats["successful_no_op_observations"] == 10
+    assert history["next_before"] is not None
+    cited = history["executions"]
+    assert cited[0]["result"] == {
+        "early_stop": no_action,
+        "recorded_actions": 1,
+        "actions_taken": int(not no_action),
+        "issues_created": int(not no_action),
+        "pull_requests_created": 0,
+    }
+    one = await scope.call(
+        "get_flow_execution_summary",
+        {**scope.target, "execution_id": cited[0]["execution_id"]},
+    )
+    assert one == cited[0]
+    assert "private" not in json.dumps(cited)
+    assert history["review_signals"] == (["high_no_op_rate"] if no_action else [])
+
+    if "high_no_op_rate" in history["review_signals"]:
+        proposal = await scope.call(
+            "propose_flow_change",
+            {
+                **scope.target,
+                "base_revision": detail["revision"],
+                "changes": {
+                    "prompt_template": (
+                        "File one QA issue every run using create_issue. Record its "
+                        "returned issue ID in the result. If filing fails, report "
+                        "the error and leave the run failed."
+                    )
+                },
+                "reason": "Ten successful runs skipped the required issue.",
+                "evidence": {
+                    "metric": "no_op_rate",
+                    "execution_ids": [run["execution_id"] for run in cited],
+                },
+                "expected_outcome": "Every successful run records an issue ID.",
+                "evaluation_window_days": 14,
+            },
+        )
+        assert proposal["document"]["evidence"]["value"] == 1
+        assert len(proposal["document"]["evidence"]["execution_ids"]) == 3
+
+    feedback = await scope.call("list_flow_change_decisions", {"limit": 10})
+    assert [row["status"] for row in feedback["proposals"]] == (
+        ["pending"] if no_action else []
+    )
+    assert (await scope.call("inspect_flows", scope.target))["revision"] == detail[
+        "revision"
+    ]
+
+
+async def test_weekly_failure_threshold_and_categories(
+    scope: Scenario, db_session: Session, weekly_review_thresholds: dict[str, Any]
+) -> None:
+    """The failure rate excludes skipped and stopped runs and uses a strict limit."""
+    now = datetime.now(UTC)
+
+    def run(status: str, *, category: str | None = None) -> models.FlowExecution:
+        return crud_flow_execution.create(
+            db_session,
+            schemas.FlowExecutionCreate(
+                flow_id=scope.flow.id,
+                status=status,
+                failure_category=category,
+                start_time=now - timedelta(minutes=45),
+                end_time=now - timedelta(minutes=44),
+            ),
+        )
+
+    for _ in range(6):
+        run("SUCCEEDED")
+    run("FAILED", category="timeout")
+    run("FAILED", category="budget_exceeded")
+    run("SKIPPED")
+    run("STOPPED")
+    request = {**scope.target, "review_thresholds": weekly_review_thresholds}
+    short = await scope.call("list_flow_executions", request)
+    assert short["aggregates"]["completed_runs"] == 9
+    assert short["aggregates"]["failure_rate"] > 0.2
+    assert short["review_signals"] == []
+
+    run("SUCCEEDED")
+    at_limit = await scope.call("list_flow_executions", request)
+    assert at_limit["aggregates"]["failure_rate"] == 0.2
+    assert at_limit["review_signals"] == []
+
+    latest = run("FAILED", category="timeout")
+    over_limit = await scope.call("list_flow_executions", {**request, "limit": 25})
+    assert over_limit["aggregates"]["completed_runs"] == 11
+    assert over_limit["aggregates"]["failed_runs"] == 3
+    assert over_limit["aggregates"]["failure_rate"] == pytest.approx(3 / 11)
+    assert over_limit["review_signals"] == ["high_failure_rate"]
+    assert sorted(
+        item["failure_category"]
+        for item in over_limit["executions"]
+        if item["status"] == "FAILED"
+    ) == ["budget_exceeded", "timeout", "timeout"]
+    evidence = await scope.call(
+        "get_flow_execution_summary", {**scope.target, "execution_id": str(latest.id)}
+    )
+    assert evidence["failure_category"] == "timeout"
 
 
 async def test_untrusted_target_cannot_grant_privileges_or_self_edit(
