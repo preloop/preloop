@@ -413,6 +413,21 @@ class TestManualTrigger:
         assert result["precheck"]["decision"] == "skip"
         _assert_nothing_dispatched(downstream)
 
+    async def test_a_folded_manual_skip_returns_its_skip_count(
+        self, db_session, account, project, reader, downstream
+    ) -> None:
+        flow = make_flow(
+            db_session, account, project, {**PR_CHECK, "applies_to": ["manual"]}
+        )
+        service = FlowTriggerService(db_session)
+        with patch("preloop.services.flow_trigger_service.prepare_execution_routing"):
+            await service.trigger_flow(flow.id, evaluate_precheck=True)
+            result = await service.trigger_flow(flow.id, evaluate_precheck=True)
+
+        assert result["status"] == "SKIPPED"
+        assert result["precheck"]["skip_count"] == 2
+        assert result["precheck"]["reason"] == "nothing_to_do"
+
     async def test_retries_and_children_never_evaluate(
         self, db_session, account, project, reader, downstream, monkeypatch
     ) -> None:
@@ -627,6 +642,21 @@ class TestEventTrigger:
         rows = executions(db_session, flow)
         assert [row.status for row in rows] == ["FAILED"]
         assert rows[0].failure_category == "precheck_failed"
+
+
+    async def test_a_halted_account_reads_no_tracker_on_an_event(
+        self, db_session, account, project, reader, downstream
+    ) -> None:
+        flow = make_event_flow(
+            db_session, account, project, {**PR_CHECK, "applies_to": ["event"]}
+        )
+        with patch.object(FlowTriggerService, "_flows_halted", return_value=True):
+            await FlowTriggerService(db_session).process_event(push_event(account))
+
+        assert reader["r"].calls == []
+        assert executions(db_session, flow) == []
+        # The start path, unchanged, is what records the kill-switch block.
+        downstream.start.assert_called_once()
 
 
 class TestSkipUnchangedAgainstTheDatabase:

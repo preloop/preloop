@@ -560,8 +560,9 @@ async def evaluate_precheck(
         flow: The flow row.
         event_data: The trigger about to start a run; a schedule trigger
             carries ``payload.previous_scheduled_at``.
-        trigger_kind: ``schedule`` or ``manual`` evaluate only when the
-            pre-check lists them in ``applies_to``; ``dry_run`` always does.
+        trigger_kind: ``schedule``, ``manual`` or ``event`` evaluate only
+            when the pre-check lists them in ``applies_to``; ``dry_run``
+            always does.
         precheck: A draft to evaluate instead of the stored one (dry run).
         reader_factory: Builds a reader for a tracker; defaults to
             :func:`~preloop.services.flow_precheck_reader.build_reader`.

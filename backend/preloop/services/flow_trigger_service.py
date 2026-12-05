@@ -3110,8 +3110,12 @@ class FlowTriggerService:
                             flow.id,
                             ci_resume.get("execution_id"),
                         )
-                    if source_execution is None and isinstance(
-                        getattr(flow, "precheck", None), dict
+                    if (
+                        source_execution is None
+                        and isinstance(getattr(flow, "precheck", None), dict)
+                        # A halted account reads no tracker: the start below
+                        # records the kill-switch block as for any flow.
+                        and not self._flows_halted(flow.account_id)
                     ):
                         # A continuation of an earlier run never evaluates
                         # the pre-check: that run already decided there was
@@ -3658,11 +3662,18 @@ class FlowTriggerService:
             if precheck is not None:
                 outcome, recorded = precheck
                 if recorded is not None:
+                    # The stored document carries what the recording added
+                    # (a folded skip's skip_count), the decision does not.
+                    stored = (
+                        (recorded.trigger_event_details or {}).get("payload") or {}
+                    ).get("precheck")
                     return {
                         "id": str(recorded.id),
                         "status": recorded.status,
                         "flow_id": flow_id_str,
-                        "precheck": outcome.document,
+                        "precheck": stored
+                        if isinstance(stored, dict)
+                        else outcome.document,
                     }
                 from preloop.services.flow_precheck import with_precheck_document
 
