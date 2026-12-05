@@ -3266,6 +3266,136 @@ export async function sendAgentControlCommand(
 }
 
 /**
+ * Send a prompt (remote-control-api §2). A follow-up is always a prompt: the
+ * server starts it now (`delivery: 'immediate'`) or holds it until the turn
+ * ends or the agent reconnects (`delivery: 'queued'`), never a note.
+ */
+export async function sendAgentControlPrompt(
+  agentId: string,
+  payload: AgentControlCommandRequest & { attachment_ids?: string[] }
+): Promise<AgentControlCommandResponse> {
+  const url = `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/control/prompts`;
+  const response = await ownerConsentRequest(fetchWithAuth, url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (response.ok) return response.json().catch(() => ({}));
+  const errorData = await response.json().catch(() => ({}));
+  throw new Error(extractErrorMessage(errorData, 'Failed to send the prompt'));
+}
+
+/** Change the model or mode of a session (remote-control-api §3). */
+export async function sendAgentControlSetting(
+  agentId: string,
+  payload: {
+    type: 'set_model' | 'set_mode';
+    runtime_session_id?: string | null;
+    model?: string;
+    mode?: string;
+  }
+): Promise<AgentControlCommandResponse> {
+  const url = `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/control/commands`;
+  const response = await fetchWithAuth(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (response.ok) return response.json().catch(() => ({}));
+  const errorData = await response.json().catch(() => ({}));
+  throw new Error(
+    extractErrorMessage(errorData, `Could not apply ${payload.type}`)
+  );
+}
+
+/** An uploaded attachment, referenced by id from a prompt. */
+export interface AgentControlAttachment {
+  attachment_id: string;
+  filename: string;
+  content_type: string;
+  size: number;
+}
+
+/** Upload one file for the next prompt (remote-control-api §4). */
+export async function uploadAgentControlAttachment(
+  agentId: string,
+  file: File
+): Promise<AgentControlAttachment> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/control/attachments`,
+    { method: 'POST', body: form }
+  );
+  if (response.ok) return response.json();
+  const errorData = await response.json().catch(() => ({}));
+  throw new Error(
+    extractErrorMessage(errorData, `Could not upload ${file.name}`)
+  );
+}
+
+/** One prompt waiting for the running turn or for the agent to reconnect. */
+export interface QueuedPrompt {
+  command_id: string;
+  text: string;
+  created_at: string;
+  position: number;
+}
+
+/** Prompts queued for a session, in delivery order. */
+export async function getAgentControlQueue(
+  agentId: string,
+  runtimeSessionId?: string | null
+): Promise<QueuedPrompt[]> {
+  const query = runtimeSessionId
+    ? `?runtime_session_id=${encodeURIComponent(runtimeSessionId)}`
+    : '';
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/control/queue${query}`
+  );
+  if (!response.ok) return [];
+  const data = (await response.json().catch(() => ({}))) as {
+    items?: QueuedPrompt[];
+  };
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+/** Cancel a queued prompt that has not been delivered yet. */
+export async function cancelAgentControlQueued(
+  agentId: string,
+  commandId: string
+): Promise<void> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/control/queue/${encodeURIComponent(commandId)}`,
+    { method: 'DELETE' }
+  );
+  if (!response.ok && response.status !== 404) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(
+      extractErrorMessage(errorData, 'Could not cancel the queued prompt')
+    );
+  }
+}
+
+/** Events replayed after a known `seq` (remote-control-api §6). */
+export interface SessionProgressReplay {
+  events: Record<string, unknown>[];
+  latest_seq: number;
+  reset?: boolean;
+}
+
+export async function getRuntimeSessionProgress(
+  runtimeSessionId: string,
+  afterSeq: number
+): Promise<SessionProgressReplay> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/runtime-sessions/${encodeURIComponent(runtimeSessionId)}/progress?after_seq=${afterSeq}`
+  );
+  if (!response.ok) throw new Error('Could not resume the live stream');
+  return response.json();
+}
+
+/**
  * Send an operator note: a short instruction delivered to a running agent at
  * its next turn boundary. Same permission as the kill switch, and recorded as
  * a human decision.
@@ -8490,6 +8620,7 @@ export function buildApprovalDecisionBody(
   if (options.answer_text != null && options.answer_text !== '') {
     body.answer_text = options.answer_text;
   }
+  if (approved && options.scope) body.scope = options.scope;
   // The filled-in form. Sent only when there is one, so a plain approve keeps
   // producing byte-for-byte the payload older backends already accept.
   if (options.answer != null) {

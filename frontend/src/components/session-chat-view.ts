@@ -157,8 +157,16 @@ export class SessionChatView extends LitElement {
     now: Date.now(),
   };
   private renderApproval(request: ApprovalRequest) {
-    return renderSessionApproval(this, this.approvalState, request);
+    return renderSessionApproval(
+      this,
+      this.approvalState,
+      request,
+      this.approvalScopes
+    );
   }
+  /** Approval scopes beyond `once` the agent supports (session, always). */
+  @property({ attribute: false }) approvalScopes: Array<'session' | 'always'> =
+    [];
   @property({ attribute: false }) recordingSync: RecordingSync | undefined;
   @property({ type: Boolean }) recordingEnabled = false;
   @property({ attribute: false }) recordingActivityId: string | null = null;
