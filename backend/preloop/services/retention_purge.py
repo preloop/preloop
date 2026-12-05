@@ -30,7 +30,10 @@ request path in a background task, the same shape as
 go in the same transaction as the record, not on a later sweep: today that is
 the session search corpus, wired per class through
 :func:`preloop.services.session_search_retention.delete_derived_chunks` and
-counted separately as ``derived_deleted``. A deletion that leaves a searchable
+counted separately as ``derived_deleted``. Per-session digest segments
+leave with their session through the foreign-key cascade and are named in
+``cascade_counts``; segments past retention of a session that is still kept
+are deleted by the same pass (:func:`_purge_expired_digest_segments`). A deletion that leaves a searchable
 copy behind is not a deletion, and one that is only eventually true leaves a
 window in which search answers from a record the account was told was gone.
 
@@ -49,14 +52,14 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, not_, select, update
 from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import crud_audit_log
+from preloop.models.crud import crud_audit_log, crud_governance_session_digest
 from preloop.models.crud import retention_sweeps
 from preloop.models.crud.history_policy import lock_account_for_retention
 from preloop.models.crud.legal_hold import execution_in_account
@@ -84,6 +87,12 @@ from preloop.services.session_search_retention import delete_derived_chunks
 logger = logging.getLogger(__name__)
 
 AUDIT_ACTION_PURGE = "retention_purge"
+
+#: ``cascade_counts`` key: digest segments the session delete cascades.
+DIGEST_CASCADE_KEY = "governance_session_digest"
+#: ``cascade_counts`` key: digest segments past retention whose session is
+#: still kept (a long-running session), deleted by the runtime-session pass.
+DIGEST_EXPIRED_KEY = "governance_session_digest_expired"
 AUDIT_ACTION_PREVIEW = "retention_purge_preview"
 
 #: Approval requests still waiting on a human are never purged, whatever the
@@ -489,6 +498,26 @@ def purge_class(
         result.deleted = count_purgeable(
             db, account_id=account_id, record_class=record_class, cutoff=cutoff
         )
+        if record_class == CLASS_RUNTIME_SESSIONS:
+            # Only sessions this pass would keep: segments of a purgeable
+            # session leave by cascade and are not "expired" in a real run.
+            expired = crud_governance_session_digest.count_expired_segments(
+                db,
+                account_id=account_id,
+                cutoff=cutoff,
+                session_hold_filters=[
+                    *_hold_filters_for_model(models.RuntimeSession),
+                    not_(
+                        and_(
+                            *class_filters(
+                                CLASS_RUNTIME_SESSIONS, cutoff, account_id=account_id
+                            )
+                        )
+                    ),
+                ],
+            )
+            if expired:
+                result.cascade_counts[DIGEST_EXPIRED_KEY] = expired
         return result
     pruned_seq = 0
     for _ in range(max_batches):
@@ -541,6 +570,13 @@ def purge_class(
             result.cascade_counts["runtime_session_artifact"] = (
                 prior + _count_cascading_session_artifacts(db, ids)
             )
+            digests = crud_governance_session_digest.count_for_sessions(
+                db, session_ids=ids
+            )
+            if digests:
+                result.cascade_counts[DIGEST_CASCADE_KEY] = (
+                    result.cascade_counts.get(DIGEST_CASCADE_KEY, 0) + digests
+                )
         if record_class == CLASS_EVIDENCE:
             _expire_receipts_for_artifacts(db, account_id=account_id, artifact_ids=ids)
         if record_class == CLASS_AUDIT:
@@ -573,6 +609,16 @@ def purge_class(
             break
     else:
         result.more_remaining = True
+    if record_class == CLASS_RUNTIME_SESSIONS:
+        _purge_expired_digest_segments(
+            db,
+            account_id=account_id,
+            effective_policy=effective_policy,
+            result=result,
+            batch_size=batch_size,
+            max_batches=max(0, max_batches - result.batches),
+            deadline=deadline,
+        )
     if record_class == CLASS_EVIDENCE:
         locked_account = lock_account_for_retention(db, account_id=account_id)
         if locked_account is None:
@@ -591,6 +637,91 @@ def purge_class(
     if pruned_seq:
         _raise_chain_floor(db, account_id=account_id, up_to_seq=pruned_seq, now=now)
     return result
+
+
+def _purge_expired_digest_segments(
+    db: Session,
+    *,
+    account_id: Any,
+    effective_policy: Callable[[models.Account], tuple[int, datetime]],
+    result: ClassResult,
+    batch_size: int,
+    max_batches: int,
+    deadline: Optional[float],
+) -> None:
+    """Delete digest segments past retention from sessions that are kept.
+
+    A session's digest segments go with the session through ``ON DELETE
+    CASCADE``. A session that stays active for longer than the retention
+    period is kept, and so would every segment it ever had; this removes the
+    segments whose ``window_end`` is older than the runtime-session cutoff.
+    Segments of a held session stay, and so does each session's newest
+    segment, which the digest sweep needs to continue the session.
+
+    Same bounds as the class itself, and the same budget: batches of
+    ``batch_size``, each its own transaction under a fresh account lock and
+    policy read, at most ``max_batches`` (what the session batches left of
+    ``RETENTION_PURGE_MAX_BATCHES``), and the class deadline. Each batch
+    counts in ``result.batches`` and ``applied_cutoffs``.
+
+    Args:
+        db: Database session.
+        account_id: Account being purged.
+        effective_policy: The class's policy reader (days, cutoff).
+        result: The class result; updated in place.
+        batch_size: Rows per batch.
+        max_batches: Batches left in the class budget.
+        deadline: Monotonic deadline, if any.
+    """
+    hold = _hold_filters_for_model(models.RuntimeSession)
+    if max_batches <= 0:
+        # The session batches spent the budget. Say whether segments wait.
+        if result.retention_days != -1:
+            waiting = crud_governance_session_digest.expired_segment_ids(
+                db,
+                account_id=account_id,
+                cutoff=result.cutoff,
+                session_hold_filters=hold,
+                limit=1,
+            )
+            if waiting:
+                result.more_remaining = True
+        db.commit()
+        return
+    for _ in range(max_batches):
+        if deadline is not None and time.monotonic() >= deadline:
+            result.more_remaining = True
+            return
+        locked_account = lock_account_for_retention(db, account_id=account_id)
+        if locked_account is None:
+            db.commit()
+            return
+        retained_days, cutoff = effective_policy(locked_account)
+        if retained_days == -1:
+            db.commit()
+            return
+        ids = crud_governance_session_digest.expired_segment_ids(
+            db,
+            account_id=account_id,
+            cutoff=cutoff,
+            session_hold_filters=hold,
+            limit=batch_size,
+        )
+        if not ids:
+            db.commit()
+            return
+        deleted = crud_governance_session_digest.delete_ids(db, ids=ids)
+        db.commit()
+        result.cascade_counts[DIGEST_EXPIRED_KEY] = (
+            result.cascade_counts.get(DIGEST_EXPIRED_KEY, 0) + deleted
+        )
+        result.batches += 1
+        result.applied_cutoffs.append(
+            {"retention_days": retained_days, "cutoff": cutoff.isoformat()}
+        )
+        if len(ids) < batch_size:
+            return
+    result.more_remaining = True
 
 
 def _count_cascading_session_artifacts(db: Session, session_ids: Sequence[Any]) -> int:
@@ -695,7 +826,7 @@ def purge_account(
             )
             continue
         results.append(result)
-        if result.deleted:
+        if result.deleted or result.cascade_counts.get(DIGEST_EXPIRED_KEY):
             try:
                 crud_audit_log.log_action(
                     db,

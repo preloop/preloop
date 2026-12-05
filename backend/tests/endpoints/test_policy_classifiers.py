@@ -424,3 +424,50 @@ def test_status_is_empty_without_classifiers(client: TestClient) -> None:
     response = client.get("/api/v1/policies/classifiers/status")
     assert response.status_code == 200, response.text
     assert response.json()["classifiers"] == []
+
+
+def test_status_reports_the_last_keep_warm_ping(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """protects=#2779 keep-warm visibility; fails_when=the status hides the
+    last ping outcome or calls an in-use classifier cold; no_claim=the ping
+    itself (tests/services/classifier_detector/test_keep_warm.py)."""
+    from datetime import datetime, timedelta, timezone
+
+    from preloop.models.crud import crud_local_model_keep_warm
+
+    monkeypatch.setenv("PRELOOP_CLASSIFIER_DETECTOR", "true")
+    _store_classifier(client, db_session, test_user)
+    [before] = client.get("/api/v1/policies/classifiers/status").json()["classifiers"]
+    assert before["keep_warm"] is True
+    assert before["keep_warm_last_success_at"] is None
+
+    model = (
+        db_session.query(models.AIModel)
+        .filter(models.AIModel.account_id == test_user.account_id)
+        .one()
+    )
+    now = datetime.now(timezone.utc)
+    for when, reason in ((now - timedelta(minutes=4), None), (now, "timeout")):
+        assert crud_local_model_keep_warm.claim(
+            db_session,
+            account_id=test_user.account_id,
+            ai_model_id=model.id,
+            now=when,
+            lease=timedelta(minutes=2),
+        )
+        crud_local_model_keep_warm.release(
+            db_session,
+            ai_model_id=model.id,
+            now=when,
+            latency_ms=120,
+            failure_reason=reason,
+        )
+
+    [after] = client.get("/api/v1/policies/classifiers/status").json()["classifiers"]
+    assert after["keep_warm_last_success_at"] is not None
+    assert after["keep_warm_last_failure_at"] is not None
+    assert after["keep_warm_last_failure_reason"] == "timeout"

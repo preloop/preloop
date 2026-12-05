@@ -53,6 +53,7 @@ DISPATCHABLE_TASKS: tuple[str, ...] = (
     "expire_pending_enrollments",
     "prune_api_traffic",
     "sweep_classifier_verdicts",
+    "keep_classifier_models_warm",
     "run_data_backfills",
     "evaluate_spend_outliers",
     "evaluate_spend_outlier_sessions",
@@ -1148,6 +1149,28 @@ async def sweep_classifier_verdicts() -> dict[str, int]:
             db.close()
 
     return await asyncio.to_thread(_sweep)
+
+
+async def keep_classifier_models_warm() -> dict[str, int]:
+    """Ping local classifier models so they stay loaded (#2779).
+
+    Every ``CLASSIFIER_KEEP_WARM_INTERVAL_SECONDS``. One-token generation per
+    model, at most one in flight per model; see
+    :mod:`preloop.services.classifier_detector.keep_warm`.
+
+    Returns:
+        Counts of targets, pings and skips.
+    """
+    from preloop.services.classifier_detector.keep_warm import run_keep_warm
+
+    def _run() -> dict[str, int]:
+        db = next(get_db_session())
+        try:
+            return run_keep_warm(db).as_dict()
+        finally:
+            db.close()
+
+    return await asyncio.to_thread(_run)
 
 
 async def reconcile_security_maintenance() -> dict[str, object]:

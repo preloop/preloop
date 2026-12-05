@@ -43,6 +43,7 @@ from preloop.services.classifier_detector.locality import (
     MODEL_NOT_FOUND,
     check_classifier_model,
 )
+from preloop.services.classifier_detector.keep_warm import warm_classifier_names
 from preloop.services.classifier_detector.transport import build_local_transport
 from preloop.services.classifier_eval import (
     MAX_CATEGORY_CHARS,
@@ -55,6 +56,7 @@ from preloop.services.classifier_eval import (
     build_report,
     render_markdown,
 )
+from preloop.services.model_content_policy import load_model_io_rules
 from preloop.services.policy.classifier_schema import (
     CLASSIFIER_CHUNK_CHARS_MAX,
     CLASSIFIER_CHUNK_CHARS_MIN,
@@ -318,6 +320,22 @@ class ClassifierStatus(BaseModel):
     blocked_unavailable_last_hour: int = Field(
         0, description="Decisions in the last hour that failed closed as unavailable"
     )
+    keep_warm: bool = Field(
+        False,
+        description=(
+            "The model is pinged to stay loaded: keep_warm is set or an "
+            "enabled rule uses the classifier"
+        ),
+    )
+    keep_warm_last_success_at: Optional[datetime] = Field(
+        None, description="Last keep-warm ping of the model that succeeded"
+    )
+    keep_warm_last_failure_at: Optional[datetime] = Field(
+        None, description="Last keep-warm ping of the model that failed"
+    )
+    keep_warm_last_failure_reason: Optional[str] = Field(
+        None, description="Reason code of the last failed keep-warm ping"
+    )
 
 
 class ClassifierStatusResponse(BaseModel):
@@ -375,17 +393,43 @@ def summarize_activity(
     return activity
 
 
-def _model_problem(db: Session, account_id: Any, alias: str) -> Optional[str]:
+def _model_problem(
+    db: Session, account_id: Any, alias: str
+) -> Tuple[Optional[str], Optional[Any]]:
+    """Why the alias cannot be used, and the resolved local model's id."""
     try:
         check = check_classifier_model(db, account_id, alias)
     except Exception as exc:  # noqa: BLE001 - report, do not fail the page
         logger.warning("Classifier model lookup failed: %s", type(exc).__name__)
-        return UNAVAILABLE_MODEL_MISSING
-    if check.ok:
-        return None
+        return UNAVAILABLE_MODEL_MISSING, None
+    if check.ok and check.model is not None:
+        return None, check.model.id
     if check.problem == MODEL_NOT_FOUND:
-        return UNAVAILABLE_MODEL_MISSING
-    return UNAVAILABLE_NOT_LOCAL
+        return UNAVAILABLE_MODEL_MISSING, None
+    return UNAVAILABLE_NOT_LOCAL, None
+
+
+def _keep_warm_fields(
+    db: Session, account_id: Any, model_ids: List[Any]
+) -> Dict[Any, Dict[str, Any]]:
+    """Keep-warm outcome columns per model id; empty when the read fails."""
+    from preloop.models.crud import crud_local_model_keep_warm
+
+    try:
+        rows = crud_local_model_keep_warm.get_for_models(
+            db, account_id=account_id, ai_model_ids=model_ids
+        )
+    except Exception as exc:  # noqa: BLE001 - report, do not fail the page
+        logger.warning("Keep-warm state read failed: %s", type(exc).__name__)
+        return {}
+    return {
+        model_id: {
+            "keep_warm_last_success_at": row.last_success_at,
+            "keep_warm_last_failure_at": row.last_failure_at,
+            "keep_warm_last_failure_reason": row.last_failure_reason,
+        }
+        for model_id, row in rows.items()
+    }
 
 
 def local_model_aliases(db: Session, account_id: Any) -> List[str]:
@@ -441,12 +485,23 @@ def get_classifier_status(
             db, account_id=account.id, since=now - ACTIVITY_WINDOW
         )
         activity = summarize_activity(rows, now)
-    statuses: List[ClassifierStatus] = []
+    warm = (
+        set(warm_classifier_names(sensitive, load_model_io_rules(db, account.id)))
+        if names
+        else set()
+    )
+    resolved: List[Tuple[ClassifierDefinition, Optional[str], Optional[Any]]] = []
     for name in names:
         config = sensitive.classifier(name)
         if config is None:
             continue
-        problem = _model_problem(db, account.id, config.model)
+        problem, model_id = _model_problem(db, account.id, config.model)
+        resolved.append((config, problem, model_id))
+    keep_warm_state = _keep_warm_fields(
+        db, account.id, [model_id for _, _, model_id in resolved if model_id]
+    )
+    statuses: List[ClassifierStatus] = []
+    for config, problem, model_id in resolved:
         local = problem is None
         if local and not enabled:
             problem = UNAVAILABLE_DISABLED
@@ -456,7 +511,9 @@ def get_classifier_status(
                 model=config.model,
                 local=local,
                 problem=problem,
+                keep_warm=config.name in warm,
                 **activity.get(config.name, {}),
+                **keep_warm_state.get(model_id, {}),
             )
         )
     return ClassifierStatusResponse(

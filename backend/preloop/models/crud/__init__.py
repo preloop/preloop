@@ -108,6 +108,10 @@ from .classifier_verdict import (
     crud_classifier_segment_state,
     crud_classifier_verdict,
 )
+from .local_model_keep_warm import (
+    CRUDLocalModelKeepWarm,
+    crud_local_model_keep_warm,
+)
 from . import audit_outbox as crud_audit_outbox
 from . import delivery_report_policy as crud_delivery_report_policy
 from .audit_log import CRUDAuditLog
@@ -581,6 +585,8 @@ __all__ = [
     "CRUDClassifierVerdict",
     "crud_classifier_segment_state",
     "crud_classifier_verdict",
+    "CRUDLocalModelKeepWarm",
+    "crud_local_model_keep_warm",
     "CRUDSpendOutlierFinding",
     "CRUDSpendOutlierSettings",
     "crud_spend_outlier_finding",

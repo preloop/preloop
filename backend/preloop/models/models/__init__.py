@@ -162,6 +162,7 @@ from .policy_notice_hit import PolicyNoticeHit
 from .account_milestone import AccountMilestone
 from .attention_dismissal import AttentionDismissal
 from .classifier_verdict import ClassifierSegmentState, ClassifierVerdict
+from .local_model_keep_warm import LocalModelKeepWarm
 from .spend_outlier import SpendOutlierFinding, SpendOutlierSettings
 from .governance_review import (
     GovernanceFinding,
@@ -450,6 +451,7 @@ __all__ = [
     "AttentionDismissal",
     "ClassifierSegmentState",
     "ClassifierVerdict",
+    "LocalModelKeepWarm",
     "SpendOutlierFinding",
     "SpendOutlierSettings",
     "GovernanceFinding",

@@ -42594,6 +42594,32 @@ components:
           title: Blocked Unavailable Last Hour
           description: Decisions in the last hour that failed closed as unavailable
           default: 0
+        keep_warm:
+          type: boolean
+          title: Keep Warm
+          description: 'The model is pinged to stay loaded: keep_warm is set or an
+            enabled rule uses the classifier'
+          default: false
+        keep_warm_last_success_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Keep Warm Last Success At
+          description: Last keep-warm ping of the model that succeeded
+        keep_warm_last_failure_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Keep Warm Last Failure At
+          description: Last keep-warm ping of the model that failed
+        keep_warm_last_failure_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Keep Warm Last Failure Reason
+          description: Reason code of the last failed keep-warm ping
       type: object
       required:
       - name

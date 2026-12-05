@@ -111,9 +111,10 @@ def _runner_transport(model: Any) -> ClassifierTransport:
             messages=call.messages,
             temperature=call.temperature,
             max_tokens=call.max_tokens,
-            response_format=call.response_format,
             stream=False,
         )
+        if call.response_format is not None:
+            body["response_format"] = call.response_format
         if call.cache_prompt:
             # llama.cpp keeps the KV cache of the identical system prefix.
             body["cache_prompt"] = True
@@ -171,10 +172,11 @@ def _endpoint_transport(db: Session, model: Any) -> ClassifierTransport:
             messages=call.messages,
             temperature=call.temperature,
             max_tokens=call.max_tokens,
-            response_format=call.response_format,
             timeout=max(call.timeout_s, 0.1),
             stream=False,
         )
+        if call.response_format is not None:
+            kwargs["response_format"] = call.response_format
         kwargs.pop("tools", None)
         if _accepts_extra_body(litellm_model) and (
             call.cache_prompt or call.disable_thinking

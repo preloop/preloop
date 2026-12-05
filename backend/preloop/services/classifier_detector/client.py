@@ -102,7 +102,8 @@ class ClassifierCall:
     Attributes:
         model_alias: Gateway alias of the classifier model.
         messages: Chat messages from the template.
-        response_format: ``json_schema`` response format.
+        response_format: ``json_schema`` response format, or ``None`` for a
+            plain text reply (the keep-warm ping).
         max_tokens: Reply budget.
         timeout_s: Seconds left before the evaluation deadline.
         metadata: Non-content metadata (purpose, classifier, template).
@@ -117,7 +118,7 @@ class ClassifierCall:
 
     model_alias: str
     messages: List[Dict[str, str]]
-    response_format: Dict[str, Any]
+    response_format: Optional[Dict[str, Any]]
     max_tokens: int
     timeout_s: float
     metadata: Dict[str, str]
