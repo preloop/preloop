@@ -82,6 +82,8 @@ The shared frontend gates Cloud and Enterprise panels behind feature flags such 
   so they appear on the Copilot and Claude Code tab, not as sessions
 - **Session drill-down**: jump from a cost row into the runtime session timeline
 
+![Cost > Spend with daily spend and budget health](../../assets/screenshots/guide/cost.png)
+
 Enterprise accounts can additionally configure budget policies and model price overrides from the same area when the billing plugin is enabled. See [Enterprise Billing & FinOps](../integrations/enterprise-billing.md).
 
 ---

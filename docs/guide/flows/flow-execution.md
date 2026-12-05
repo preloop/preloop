@@ -31,6 +31,8 @@ If a tool call requires approval, the execution stays `RUNNING` while it waits: 
 
 ## View executions
 
+![The Flow executions page with runs, their status, model and cost](../../assets/screenshots/guide/executions.png)
+
 ### All executions
 
 Open **Flows**, then go to `/console/flows/executions` to see every run across

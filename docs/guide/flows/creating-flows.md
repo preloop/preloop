@@ -29,6 +29,8 @@ Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab M
 
 ## Creating Your First Flow
 
+![The Flows page with five flows, their triggers and recent runs](../../assets/screenshots/guide/flows.png)
+
 ### Step 1: Navigate to Flows
 
 1. Click **Flows** in the left sidebar

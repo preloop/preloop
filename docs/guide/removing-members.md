@@ -5,6 +5,8 @@ access to the account in one database transaction. The console's remove and
 deactivate actions, bulk removal and `PATCH /api/v1/users/{id}` with
 `"is_active": false` all use the same operation.
 
+![Settings > Users, where each member row has an actions menu](../assets/screenshots/guide/users.png)
+
 ## What is revoked
 
 - The membership is marked inactive.

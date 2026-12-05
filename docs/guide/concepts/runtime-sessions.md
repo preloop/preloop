@@ -23,6 +23,8 @@ One enrolled installation can accumulate many sessions over time while keeping o
 
 ## Where Sessions Appear
 
+![The Sessions page with the session list and an open session timeline](../../assets/screenshots/guide/sessions.png)
+
 In the console you can inspect sessions from:
 
 - **Agents**: live canvas and detail views for enrolled runtimes

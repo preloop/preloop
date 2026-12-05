@@ -118,6 +118,8 @@ After adding the server:
 3. Tools appear in your tools list
 4. Each tool shows its source server
 
+![The Tools page with an external MCP server, its tools and the rules on each tool](../../assets/screenshots/guide/tools.png)
+
 ---
 
 ## Example: Adding the Example MCP Server

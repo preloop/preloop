@@ -1267,6 +1267,8 @@ EE adds `view_ci_identities` and `manage_ci_identities`, intersected with curren
 project/flow and action permissions. Only owner/admin gain the new permissions
 by default; custom roles can explicitly grant them. View does not imply manage.
 
+![Settings > CI identities with the Create identity form](../../assets/screenshots/guide/ci.png)
+
 CLI setup uses your saved human login or `PRELOOP_TOKEN` from a secret manager.
 These commands reject the plaintext `--token` flag. Never put credentials in
 URLs, shell arguments or JSON request files.

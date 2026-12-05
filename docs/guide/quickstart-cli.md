@@ -90,6 +90,8 @@ are configured. MCP-only and tools-plus-hooks setup keep the existing model logi
 
 The **Agents** page lists every onboarded agent. The toolbar switches between the list, cards and canvas layouts; the canvas shows each agent connected to its tools and AI models, and you can pan and zoom it to inspect each runtime.
 
+![The Agents page listing onboarded agents with their status, requests and spend](../assets/screenshots/guide/agents-list.png)
+
 <figure>
   <img src="../../assets/animations/quickstart/dark/agents-onboarding.webp" alt="Preloop onboarding all detected agents and refreshing the agents canvas" style="width: 100%; border-radius: 8px;">
   <figcaption>Onboarding all detected agents refreshes the live agents canvas.</figcaption>

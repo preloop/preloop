@@ -24,6 +24,8 @@ answers 403.
   reports appears as "Expected, never seen".
 - **Settings**: the alert rules below.
 
+![The Device fleet page with device counts and the device list](../assets/screenshots/guide/device-fleet.png)
+
 ## Alert rules
 
 The extension rule is enabled by default on servers that provide it; the other

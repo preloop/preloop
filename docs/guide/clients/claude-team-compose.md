@@ -79,6 +79,8 @@ Claude Code (native)
   off   routing  model calls use the agent's own login or key
 ```
 
+![The Agents page, where each onboarded role appears as its own Claude Code agent](../../assets/screenshots/guide/agents.png)
+
 | Check | `ok` means | Fails when |
 |-------|-----------|------------|
 | `hooks` | The approval hook is registered in a settings file Claude Code loads, and its credential is present | The hook is missing, its credential is missing, `CLAUDE_CODE_SIMPLE` is set, or *managed hooks only* is on while the hook sits in user settings |

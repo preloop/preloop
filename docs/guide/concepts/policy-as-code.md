@@ -8,6 +8,8 @@ Define and manage your AI agent governance policies declaratively using YAML fil
 
 ## Overview
 
+![The Policies page with the rules, YAML and sensitive data tabs](../../assets/screenshots/guide/policies.png)
+
 Policy-as-code lets you:
 
 - **Define policies in YAML**: MCP servers, approval workflows, tool configurations, and defaults

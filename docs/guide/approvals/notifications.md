@@ -28,6 +28,8 @@ Mobile push and opted-in private chat delivery start as soon as the approval is 
 
 Each user can configure delivery in **Settings → Notifications**.
 
+![Settings > Notifications with email and mobile push channels](../../assets/screenshots/guide/notif.png)
+
 | Setting | Values | Description |
 |---------|--------|-------------|
 | `preferred_channel` | `email`, `mobile_push` | Which channel to prioritize |
