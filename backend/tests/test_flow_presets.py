@@ -575,6 +575,39 @@ class TestShippedPresetCompletionContracts:
             f"{filename} prompt must document its completion status vocabulary"
         )
 
+    @pytest.mark.parametrize("filename", sorted(PRESET_COMPLETION_MARKERS))
+    def test_result_json_writer_has_a_tool_that_can_write_it(self, filename):
+        """A preset told to write result.json must keep a file-writing tool.
+
+        Writing the file is a native tool of the agent runtime, not an MCP
+        tool: Codex writes it with its shell, OpenCode with its write tool.
+        allowed_mcp_tools cannot grant either. The Codex shell exists unless
+        ``sandbox_type`` is ``read-only``, so a Codex preset that must write
+        the file declares the ``exec`` sandbox explicitly rather than relying
+        on the implicit default.
+        """
+        from preloop.agents.codex import CodexAgent
+        from preloop.flow_presets import DEFAULT_PRESETS_DIR
+
+        path = DEFAULT_PRESETS_DIR / filename
+        if not path.exists():
+            pytest.skip(f"{filename} not shipped in this layout")
+        data = yaml.safe_load(path.read_text())
+        agent_type = data["agent_type"]
+        config = data.get("agent_config") or {}
+        assert agent_type in {"codex", "opencode"}, (
+            f"{filename}: no known native file writer for agent {agent_type!r}"
+        )
+        if agent_type == "codex":
+            assert config.get("sandbox_type") == "exec", (
+                f"{filename}: writes /workspace/result.json, so it must declare "
+                "agent_config.sandbox_type: exec (the Codex shell)"
+            )
+            locked = CodexAgent._shell_locked(
+                CodexAgent.__new__(CodexAgent), {"agent_config": config}
+            )
+            assert not locked, f"{filename}: Codex has no shell to write the file"
+
     @pytest.mark.parametrize("filename", sorted(CONTROL_PLANE_PRESETS))
     def test_control_plane_presets_really_skip_the_agent(self, filename):
         """An exempt preset must enable the block that replaces the agent."""
