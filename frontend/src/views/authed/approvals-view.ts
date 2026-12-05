@@ -2362,9 +2362,7 @@ export class ApprovalsView extends AuthedElement {
               ${
                 // A caller that stopped waiting is not waiting on this
                 // window any more, so no countdown is shown for it (#2818).
-                request.expires_at &&
-                waiting &&
-                !callerStoppedWaiting(request)
+                request.expires_at && waiting && !callerStoppedWaiting(request)
                   ? html`
                       <sl-tooltip
                         content="Expires: ${this.formatFullDate(

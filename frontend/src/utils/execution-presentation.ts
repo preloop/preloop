@@ -124,7 +124,11 @@ const TOOL_CALL_PENDING_STATUSES = new Set([
 const TOOL_CALL_FAILED_STATUSES = new Set(['error', 'failed', 'refused']);
 
 /** Tool-call statuses that mean the call ran and finished well. */
-const TOOL_CALL_SUCCESS_STATUSES = new Set(['success', 'succeeded', 'completed']);
+const TOOL_CALL_SUCCESS_STATUSES = new Set([
+  'success',
+  'succeeded',
+  'completed',
+]);
 
 /**
  * Chip variant for a tool call on a run's timeline. A call held for approval
