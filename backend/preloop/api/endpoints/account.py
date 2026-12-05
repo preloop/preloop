@@ -211,18 +211,17 @@ from preloop.api.heavy_routes import heavy_route
 
 from preloop.schemas.approval_readiness import ApprovalReadiness
 from preloop.services.approval_readiness import describe_readiness, native_workflow
+from preloop.services.agent_control_dispatch import (
+    build_control_capabilities,
+    offline_reason_code,
+    reported_choices,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 public_router = APIRouter()  # Public endpoints (no auth required)
 
-AGENT_CONTROL_CAPABILITIES = [
-    "send_text_prompt",
-    "send_voice_transcript",
-    "target_existing_session",
-    "start_new_session",
-]
 AGENT_CONTROL_INPUT_MODES = ["text", "voice_transcript"]
 AGENT_CONTROL_OUTPUT_MODES = ["event", "status", "text"]
 AGENT_CONTROL_SUPPORTED_AGENT_KINDS = {
@@ -803,20 +802,51 @@ def _managed_agent_control_fields(
         session_mode = "offline"
     elif session_mode not in {"local", "remote", "queued"}:
         session_mode = "remote"
-    capabilities = list(AGENT_CONTROL_CAPABILITIES) if control_enabled else []
-    if active_session_only:
-        capabilities = [
-            capability
-            for capability in capabilities
-            if capability not in {"start_new_session", "send_voice_transcript"}
-        ]
-    if control_enabled and not active_session_only:
-        capabilities.extend(["request_takeover", "release"])
-    if supports_interrupt and "interrupt" not in capabilities:
-        capabilities.append("interrupt")
+    validation = (control_enrollment or {}).get("validation_result")
+    validation = validation if isinstance(validation, dict) else {}
+    capabilities: list[str] = []
+    if control_enabled:
+        # Built from the ids the plugin reports on its capabilities frame.
+        capabilities = build_control_capabilities(
+            snapshot.get("capability_ids", validation.get("control_capability_ids")),
+            excluded=frozenset({"start_new_session", "send_voice_transcript"})
+            if active_session_only
+            else frozenset(),
+            supports_interrupt=supports_interrupt,
+            approvals_through_preloop=True,
+        )
+    can_set_model = "set_model" in capabilities
+    can_set_mode = "set_mode" in capabilities
     return {
         "control_feature_name": "Agent Control",
         "control_capabilities": capabilities,
+        "control_offline_reason": offline_reason_code(
+            agent_kind=agent_kind,
+            online=control_online,
+            configured=control_configured,
+            active=summary.get("lifecycle_state") == "active",
+            last_heartbeat_at=heartbeat_at,
+        ),
+        "control_models": reported_choices(
+            snapshot.get("models"), validation.get("control_models")
+        )
+        if can_set_model
+        else [],
+        "control_current_model": (
+            str(snapshot.get("current_model"))[:200]
+            if can_set_model and isinstance(snapshot.get("current_model"), str)
+            else None
+        ),
+        "control_current_mode": (
+            str(snapshot.get("current_mode"))[:200]
+            if can_set_mode and isinstance(snapshot.get("current_mode"), str)
+            else None
+        ),
+        "control_modes": reported_choices(
+            snapshot.get("modes"), validation.get("control_modes")
+        )
+        if can_set_mode
+        else [],
         "control_state": control_state,
         "control_enabled": control_enabled,
         "control_online": control_online,

@@ -75,6 +75,243 @@ class DispatchResult:
     expires_at: datetime
     command_ttl_seconds: int
     history_session_id: Optional[Union[UUID, str]] = None
+    #: True when the prompt was stored to run after the current turn or
+    #: after the agent reconnects, rather than sent now.
+    queued: bool = False
+
+
+#: Payload key on a queued prompt that must wait for its session to go idle.
+HOLD_UNTIL_IDLE_KEY = "hold_until_idle"
+#: Session turn states during which a held prompt stays queued.
+BUSY_TURN_STATES = frozenset({"working", "waiting_for_approval"})
+#: Command-mode reasons under which a typed line is queued as a prompt
+#: instead of starting a turn now. A follow-up is always a prompt.
+QUEUED_REASON_CODES = frozenset(
+    {"turn_in_progress", "sidecar_update_required", "control_offline"}
+)
+#: Queued reasons whose prompt the server holds until the turn ends. An
+#: offline prompt is simply left pending and redelivered on reconnect.
+HELD_REASON_CODES = frozenset({"turn_in_progress", "sidecar_update_required"})
+
+
+def publish_queue_event(
+    *,
+    account_id: Any,
+    runtime_session_id: Any,
+    kind: str,
+    command_id: str,
+    position: Optional[int] = None,
+    reason: Optional[str] = None,
+) -> None:
+    """Tell session viewers a prompt joined or left the queue.
+
+    Args:
+        account_id: Account whose viewers see the session.
+        runtime_session_id: Session the prompt targets; nothing is sent
+            when it is unknown.
+        kind: ``prompt_queued`` or ``prompt_dequeued``.
+        command_id: The queued prompt's command id.
+        position: 1-based queue place, for ``prompt_queued``.
+        reason: ``sent`` or ``cancelled``, for ``prompt_dequeued``.
+    """
+    if runtime_session_id is None:
+        return
+    from preloop.services.session_progress_log import publish
+
+    payload: dict[str, Any] = {"kind": kind, "queued_command_id": str(command_id)}
+    if position is not None:
+        payload["position"] = position
+    if reason is not None:
+        payload["reason"] = reason
+    try:
+        publish(str(account_id), str(runtime_session_id), payload)
+    except Exception:  # noqa: BLE001 - a live hint must never fail a prompt
+        logger.warning("Could not publish %s for %s", kind, command_id)
+
+
+def held_prompt_is_releasable(envelope: dict[str, Any], session: Any) -> bool:
+    """Say whether a pending command may be sent now.
+
+    Args:
+        envelope: Stored command envelope.
+        session: Its runtime session row, or None when unknown.
+
+    Returns:
+        False only for a held prompt whose session is still mid-turn.
+    """
+    payload = envelope.get("payload") if isinstance(envelope, dict) else None
+    if not isinstance(payload, dict) or not payload.get(HOLD_UNTIL_IDLE_KEY):
+        return True
+    if session is None or getattr(session, "ended_at", None) is not None:
+        return True
+    return getattr(session, "turn_state", None) not in BUSY_TURN_STATES
+
+
+#: Ids the server can honor; a client shows a control only when listed.
+SERVER_CONTROL_CAPABILITIES = (
+    "send_text_prompt",
+    "send_voice_transcript",
+    "target_existing_session",
+    "start_new_session",
+    "interrupt",
+    "request_takeover",
+    "release",
+    "queue_prompt",
+    "set_model",
+    "set_mode",
+    "attachments_image",
+    "attachments_file",
+    "approval_scope_session",
+    "approval_scope_always",
+)
+#: What an agent whose plugin reports no capability ids can do.
+MINIMAL_CONTROL_CAPABILITIES = (
+    "send_text_prompt",
+    "target_existing_session",
+    "queue_prompt",
+)
+
+
+def build_control_capabilities(
+    capability_ids: Any,
+    *,
+    excluded: frozenset[str] = frozenset(),
+    supports_interrupt: bool = False,
+    approvals_through_preloop: bool = False,
+) -> list[str]:
+    """Capability ids for an agent, from what its plugin reported.
+
+    Args:
+        capability_ids: The plugin's ``capability_ids`` list, or None when
+            the plugin did not report one (older plugins).
+        excluded: Ids this agent kind cannot honor whatever it reports.
+        supports_interrupt: The plugin advertised interrupt support.
+        approvals_through_preloop: The agent's approvals are decided in
+            Preloop (hook or plugin), so the server can remember a decision
+            for the session or always whatever the plugin reports.
+
+    Returns:
+        The reported ids the server supports (the minimal set when none
+        were reported), in :data:`SERVER_CONTROL_CAPABILITIES` order.
+        ``queue_prompt`` is always present: the server queues every prompt
+        that cannot start a turn right away.
+    """
+    if isinstance(capability_ids, (list, tuple)):
+        enabled = {item for item in capability_ids if isinstance(item, str)}
+    else:
+        enabled = set(MINIMAL_CONTROL_CAPABILITIES)
+    enabled |= {"send_text_prompt", "queue_prompt"}
+    if supports_interrupt:
+        enabled.add("interrupt")
+    if approvals_through_preloop:
+        enabled |= {"approval_scope_session", "approval_scope_always"}
+    return [
+        item
+        for item in SERVER_CONTROL_CAPABILITIES
+        if item in enabled and item not in excluded
+    ]
+
+
+def reported_choices(*reports: Any) -> list[dict[str, str]]:
+    """Normalize a plugin's model or mode list to ``{id, label}`` items.
+
+    Args:
+        *reports: Candidate lists; the first non-empty one is used. Items
+            are strings or dicts with ``id`` and optional ``label``.
+
+    Returns:
+        Up to 50 unique choices.
+    """
+    for report in reports:
+        if not isinstance(report, list) or not report:
+            continue
+        choices: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in report[:50]:
+            if isinstance(item, str):
+                ident, label = item, item
+            elif isinstance(item, dict) and isinstance(item.get("id"), str):
+                ident = item["id"]
+                raw_label = item.get("label")
+                label = raw_label if isinstance(raw_label, str) else ident
+            else:
+                continue
+            ident, label = ident[:200], str(label)[:200]
+            if ident and ident not in seen:
+                seen.add(ident)
+                choices.append({"id": ident, "label": label})
+        if choices:
+            return choices
+    return []
+
+
+#: Agent kinds whose control channel is a background sidecar service. An
+#: OpenCode window plugin takes over from its sidecar while open, so with no
+#: connection at all the sidecar is what stopped.
+_SIDECAR_KINDS = frozenset({"claude_code", "codex", "opencode"})
+
+
+def offline_reason_code(
+    *,
+    agent_kind: Optional[str],
+    online: bool,
+    configured: bool,
+    active: bool = True,
+    last_heartbeat_at: Optional[datetime] = None,
+) -> Optional[str]:
+    """Say why an agent cannot take a prompt right now.
+
+    Args:
+        agent_kind: The agent's kind.
+        online: A control channel is connected.
+        configured: A verified control plugin is installed.
+        active: The agent's lifecycle state is active.
+        last_heartbeat_at: Last control heartbeat, if any.
+
+    Returns:
+        None when online, else ``agent_inactive``, ``not_installed``,
+        ``never_connected``, ``sidecar_stopped`` or ``disconnected``.
+    """
+    if online:
+        return None
+    if not active:
+        return "agent_inactive"
+    if not configured:
+        return "not_installed"
+    if last_heartbeat_at is None:
+        return "never_connected"
+    kind = str(agent_kind or "").lower()
+    if kind in _SIDECAR_KINDS:
+        return "sidecar_stopped"
+    return "disconnected"
+
+
+def control_offline_reason(db: Session, agent: Any) -> Optional[str]:
+    """Offline reason for one managed agent row.
+
+    Args:
+        db: Database session.
+        agent: Managed agent ORM row.
+
+    Returns:
+        See :func:`offline_reason_code`.
+    """
+    from preloop.services.agent_control_presence import control_heartbeat_is_fresh
+
+    heartbeat = getattr(agent, "control_last_heartbeat_at", None)
+    online = getattr(agent, "runtime_session_id", None) is not None and (
+        control_heartbeat_is_fresh(heartbeat)
+    )
+    return offline_reason_code(
+        agent_kind=getattr(agent, "agent_kind", None)
+        or getattr(agent, "session_source_type", None),
+        online=online,
+        configured=agent_has_control_config(
+            db, account_id=str(agent.account_id), agent=agent
+        ),
+        active=getattr(agent, "lifecycle_state", "active") == "active",
+        last_heartbeat_at=heartbeat,
+    )
 
 
 def agent_has_control_config(db: Session, *, account_id: str, agent: Any) -> bool:
@@ -259,6 +496,7 @@ async def persist_and_deliver_command(
     require_delivery: bool = True,
     consuming_account_id: Optional[Union[UUID, str]] = None,
     history_session_id: Optional[Union[UUID, str]] = None,
+    hold_until_idle: bool = False,
 ) -> DispatchResult:
     """Persist one command then deliver it locally or via NATS.
 
@@ -271,6 +509,9 @@ async def persist_and_deliver_command(
         expires_at: Optional expiry; defaults to the configured TTL.
         require_delivery: When True, raise if neither local WS nor NATS
             accepted the envelope. When False, leave the row pending.
+        hold_until_idle: Persist the command as a queued prompt without
+            sending it. It is released by :func:`held_prompt_is_releasable`
+            once its session's turn ends or the agent reconnects.
 
     Returns:
         DispatchResult with command id, delivery flags, and expiry.
@@ -288,6 +529,10 @@ async def persist_and_deliver_command(
     command_ttl_seconds = int(settings.agent_control_command_ttl_seconds)
     command_expires_at = expires_at or (now + timedelta(seconds=command_ttl_seconds))
     envelope = envelope.model_copy(update={"expires_at": command_expires_at})
+    if hold_until_idle:
+        envelope = envelope.model_copy(
+            update={"payload": {**envelope.payload, HOLD_UNTIL_IDLE_KEY: True}}
+        )
     crud_agent_control_command.create_command(
         db,
         account_id=agent.account_id,
@@ -303,13 +548,26 @@ async def persist_and_deliver_command(
     delivery_agent_id = str(agent.id)
     await run_db_off_loop(partial(control_connection.release_read_transaction, db))
     command_status = "pending"
+    subject: Optional[str] = None
+    if hold_until_idle:
+        db.commit()
+        return DispatchResult(
+            command_id=envelope.message_id,
+            envelope=envelope,
+            local_delivery=False,
+            subject=None,
+            command_status=command_status,
+            expires_at=command_expires_at,
+            command_ttl_seconds=command_ttl_seconds,
+            history_session_id=history_session_id,
+            queued=True,
+        )
     local_delivery = await agent_control_manager.send_to_agent(
         managed_agent_id=delivery_agent_id,
         envelope=envelope,
     )
     if local_delivery:
         command_status = "delivered"
-    subject: Optional[str] = None
     if not local_delivery:
         from preloop.utils.control_credentials import protect_control_credentials
 
@@ -370,6 +628,7 @@ async def dispatch_operator_message(
     expires_at: Optional[datetime] = None,
     consuming_account_id: Optional[Union[UUID, str]] = None,
     history_session_id: Optional[Union[UUID, str]] = None,
+    hold_until_idle: bool = False,
 ) -> DispatchResult:
     """Build, persist, and deliver one ``send_message`` command.
 
@@ -390,6 +649,7 @@ async def dispatch_operator_message(
         created_by_user_id: Optional operator user id.
         require_delivery: See :func:`persist_and_deliver_command`.
         expires_at: Optional command expiry.
+        hold_until_idle: Queue the prompt until the session's turn ends.
 
     Returns:
         DispatchResult for the persisted command.
@@ -510,6 +770,7 @@ async def dispatch_operator_message(
         require_delivery=require_delivery,
         consuming_account_id=consuming_account_id,
         history_session_id=history_session_id,
+        hold_until_idle=hold_until_idle,
     )
 
 
@@ -589,8 +850,23 @@ class SessionControlMode:
     send_path: Optional[str] = None
     herdr_target: Optional[dict[str, str]] = None
 
+    @property
+    def queued(self) -> bool:
+        """True when a line is stored as a prompt that runs later."""
+        return self.mode == "command" and self.reason_code in QUEUED_REASON_CODES
+
+    @property
+    def hold_until_idle(self) -> bool:
+        """True when the server holds the prompt until the turn ends."""
+        return self.mode == "command" and self.reason_code in HELD_REASON_CODES
+
     def preview(self, session: Any) -> DeliveryPreview:
         """Describe the same route used when the operator sends a line."""
+        if self.queued:
+            return DeliveryPreview(
+                state="queued",
+                description=self.reason or "Queued as the next prompt",
+            )
         if self.mode == "command":
             if self.reason_code == "runner_away":
                 return DeliveryPreview(
@@ -634,6 +910,10 @@ class SessionControlMode:
     def delivery(self) -> str:
         """``turn`` when a line starts an agent turn, ``note`` otherwise."""
         return "turn" if self.mode == "command" else "note"
+
+
+#: Reason shown when a line arrives while the session's turn is running.
+QUEUED_TURN_REASON = "Queued; runs as the next prompt when this turn ends"
 
 
 #: Note-mode reason for a live session the agent's plugin cannot type into.
@@ -996,7 +1276,7 @@ def resolve_session_control_mode(
         and getattr(session, "turn_state", None) in {"working", "waiting_for_approval"}
     ):
         return SessionControlMode(
-            "note", "turn_in_progress", "Delivers at the agent's next step", agent
+            "command", "turn_in_progress", QUEUED_TURN_REASON, agent
         )
     kind = str(agent.agent_kind or agent.session_source_type or "").lower()
     name = agent.display_name or kind or "the agent"
@@ -1029,10 +1309,11 @@ def resolve_session_control_mode(
     ):
         seconds = int(AGENT_CONTROL_PRESENCE_TTL.total_seconds())
         unavailable = SessionControlMode(
-            "note",
+            "command",
             "control_offline",
             f"{name} has no live Agent Control connection (no heartbeat in the "
-            f"last {seconds}s). Reconnect the sidecar to send a prompt.",
+            f"last {seconds}s). Your prompt is queued and runs when it "
+            "reconnects.",
             agent,
         )
     elif not session_reachable_by_control(agent, session):
@@ -1078,7 +1359,10 @@ def resolve_session_control_mode(
                 require_features(sidecar_features(db, agent), ["followup_prompts"])
             except TalkCapabilityError as exc:
                 return SessionControlMode(
-                    "note", "sidecar_update_required", str(exc), agent
+                    "command",
+                    "sidecar_update_required",
+                    f"{exc} Your prompt is queued and runs when this turn ends.",
+                    agent,
                 )
         if (
             getattr(session, "turn_state", None) in {"working", "waiting_for_approval"}
@@ -1086,7 +1370,7 @@ def resolve_session_control_mode(
             and owned is not True
         ):
             return SessionControlMode(
-                "note", "turn_in_progress", "Delivers at the agent's next step", agent
+                "command", "turn_in_progress", QUEUED_TURN_REASON, agent
             )
         return SessionControlMode("command", None, None, agent)
     if owned is True:
@@ -1103,7 +1387,7 @@ def resolve_session_control_mode(
     if location.get("multiplexer") == "herdr":
         if location.get("state") == "working":
             return SessionControlMode(
-                "note", "turn_in_progress", "Delivers at the agent's next step", agent
+                "command", "turn_in_progress", QUEUED_TURN_REASON, agent
             )
         if location.get("state") == "blocked":
             return SessionControlMode(

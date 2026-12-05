@@ -519,9 +519,9 @@ async def test_live_socket_revalidation_survives_late_redelivery(
     """
     original = control._redeliver_pending_commands
 
-    async def late(*args: Any) -> None:
+    async def late(*args: Any, **kwargs: Any) -> None:
         await asyncio.sleep(0.1)
-        await original(*args)
+        await original(*args, **kwargs)
 
     monkeypatch.setattr(control, "_redeliver_pending_commands", late)
     await assert_change_closes_live_socket(

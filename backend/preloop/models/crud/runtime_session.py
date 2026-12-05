@@ -18,6 +18,7 @@ from sqlalchemy import (
     literal,
     literal_column,
     or_,
+    select,
     tuple_,
     text,
     update,
@@ -2328,6 +2329,82 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             )
             .first()
         )
+
+    #: Source types an Agent Control agent can drive from Talk.
+    CONTROLLABLE_SOURCE_TYPES = (
+        "claude_code",
+        "codex",
+        "opencode",
+        "hermes",
+        "openclaw",
+        "pi",
+        "deepseek",
+        "nanobot",
+    )
+    #: How far back "recent" sessions reach in the cross-agent list.
+    RECENT_WINDOW = timedelta(days=7)
+
+    def list_agent_sessions_page(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        status: str,
+        limit: int,
+        offset: int,
+        now: Optional[datetime] = None,
+    ) -> list[tuple[RuntimeSession, bool, int]]:
+        """One page of agent sessions, live first, then most recent.
+
+        Args:
+            db: Database session.
+            account_id: Account whose sessions to list.
+            status: ``live`` (open and active within :attr:`ACTIVE_WINDOW`),
+                ``recent`` (active within :attr:`RECENT_WINDOW`, not live) or
+                ``all`` (both).
+            limit: Page size.
+            offset: Rows to skip.
+            now: Override for tests.
+
+        Returns:
+            ``(session, is_live, queued_prompt_count)`` tuples. Sub-agent
+            sessions are left out; they show under their parent.
+        """
+        now = now or datetime.now(UTC)
+        activity = func.coalesce(self.model.last_activity_at, self.model.started_at)
+        live = and_(
+            self.model.ended_at.is_(None),
+            activity >= now - self.ACTIVE_WINDOW,
+        )
+        queued = (
+            select(func.count(models.AgentControlCommand.id))
+            .where(
+                models.AgentControlCommand.runtime_session_id == self.model.id,
+                models.AgentControlCommand.status == "pending",
+                models.AgentControlCommand.kind == "command",
+            )
+            .correlate(self.model)
+            .scalar_subquery()
+        )
+        is_live = case((live, True), else_=False)
+        query = db.query(self.model, is_live, queued).filter(
+            self.model.account_id == account_id,
+            self.model.session_source_type.in_(self.CONTROLLABLE_SOURCE_TYPES),
+            self.model.parent_session_id.is_(None),
+        )
+        if status == "live":
+            query = query.filter(live)
+        else:
+            query = query.filter(activity >= now - self.RECENT_WINDOW)
+            if status == "recent":
+                query = query.filter(~live)
+        rows = (
+            query.order_by(is_live.desc(), activity.desc(), self.model.id)
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        return [(row[0], bool(row[1]), int(row[2] or 0)) for row in rows]
 
     def set_desktop_endpoint(
         self,

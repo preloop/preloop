@@ -106,6 +106,14 @@ func testSelection(level string) onboardSelection {
 	return s
 }
 
+// toolsOnlySelection is tools with --no-agent-control: MCP and nothing else.
+func toolsOnlySelection() onboardSelection {
+	s := testSelection("tools")
+	s.AgentControl = false
+	s.controlChosen = true
+	return s
+}
+
 func reportSelection() onboardSelection {
 	s := testSelection("tools")
 	s.ReportExtensions = true
@@ -280,7 +288,7 @@ func TestLevelAndLegacyFlags(t *testing.T) {
 		{nil, "full"}, {[]string{"--level", "tools"}, "tools"}, {[]string{"--level", "native"}, "native"}, {[]string{"--level", "spend"}, "spend"}, {[]string{"--no-model-routing"}, "tools"}, {[]string{"--governance-only"}, "native"}, {[]string{"--approvals"}, "native"}, {[]string{"--model", "example/model"}, "spend"},
 	} {
 		s, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, tc.args...), nil)
-		if err != nil || s.level() != tc.level || s.AgentControl != (tc.level == "full") || !s.ReportExtensions {
+		if err != nil || s.level() != tc.level || s.AgentControl != (tc.level != "native") || !s.ReportExtensions {
 			t.Errorf("%v: level %s, error %v", tc.args, s.level(), err)
 		}
 	}
@@ -333,7 +341,7 @@ func TestRunUnderYesAppliesEveryAgentWithoutAsking(t *testing.T) {
 			if opts.Approvals {
 				t.Fatalf("%s enabled approval hooks for %s without --approvals", mode, name)
 			}
-			if !opts.NoAgentControl || !opts.NoModelRouting {
+			if opts.NoAgentControl || !opts.NoModelRouting {
 				t.Fatalf("%s changed a default for %s: %+v", mode, name, opts)
 			}
 		}
@@ -883,11 +891,11 @@ func TestInteractiveOnboardingCanChooseTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := fake.appliedOpts["Claude Code"]
-	if !opts.NoModelRouting || opts.Approvals || !opts.NoAgentControl {
-		t.Fatal("the default must install tool governance with approval hooks")
+	if !opts.NoModelRouting || opts.Approvals || opts.NoAgentControl {
+		t.Fatal("tools must install tool governance with remote control")
 	}
 	output := fake.out.String()
-	if !strings.Contains(output, "MCP tools only.") ||
+	if !strings.Contains(output, "MCP tools and remote control.") ||
 		!strings.Contains(output, "Full onboarding.") {
 		t.Fatal("the goal choice is missing")
 	}

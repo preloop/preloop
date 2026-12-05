@@ -37,6 +37,11 @@ export type CodexThreadOptions = {
   model?: string;
 };
 
+/** Turn input: plain text, or text plus local image paths (SDK `Input`). */
+export type CodexInput =
+  | string
+  | ({ type: "text"; text: string } | { type: "local_image"; path: string })[];
+
 export type CodexRunOptions = {
   signal?: AbortSignal;
   onSessionStarted?: (id: string) => Promise<void>;
@@ -45,7 +50,7 @@ export type CodexRunOptions = {
 /** One Codex thread. `id` may be null until the first turn starts. */
 export interface CodexThread {
   readonly id: string | null;
-  run(input: string, options?: CodexRunOptions): Promise<CodexTurn>;
+  run(input: CodexInput, options?: CodexRunOptions): Promise<CodexTurn>;
 }
 
 /**
@@ -82,6 +87,16 @@ export type SendMessageParams = {
   startNewSession?: boolean;
   commandId?: string;
   onSessionStarted?: (id: string, cwd?: string) => void;
+  /** Absolute paths of images to send with the text as image input. */
+  images?: string[];
+  /** Model override for this and later turns of the thread. */
+  model?: string;
+  /** Sandbox mode override for this and later turns of the thread. */
+  sandboxMode?: string;
+  /** The prompt waits behind `position` earlier turns of the same thread. */
+  onQueued?: (position: number, sessionId: string | undefined) => void;
+  /** A prompt reported by `onQueued` is starting its own turn now. */
+  onDequeued?: (sessionId: string | undefined) => void;
 };
 
 /** Talk has no implicit deadline. Flows keep their budget and any host cap. */
@@ -110,6 +125,10 @@ type OwnedThread = {
   registrar: SessionRegistrar;
   /** Prior turn on this thread. The next turn waits so two runs cannot overlap. */
   tail?: Promise<void>;
+  /** Turns accepted for this thread and not finished yet (running + queued). */
+  depth: number;
+  client: CodexClient;
+  options: CodexThreadOptions;
 };
 
 /** Options passed to `new Codex(...)`. Approval policy is intentionally absent. */
@@ -197,10 +216,10 @@ export const sdkCodexClientFactory: CodexClientFactory = (config) => {
 type SdkThread = {
   readonly id: string | null;
   run(
-    input: string,
+    input: CodexInput,
     options?: { signal?: AbortSignal },
   ): Promise<{ finalResponse: string; usage: CodexUsage | null }>;
-  runStreamed?(input: string, options?: { signal?: AbortSignal }): Promise<{ events: AsyncIterable<{
+  runStreamed?(input: CodexInput, options?: { signal?: AbortSignal }): Promise<{ events: AsyncIterable<{
     type: string; thread_id?: string; item?: {type: string; text?: string};
     usage?: CodexUsage; error?: {message: string};
   }> }>;
@@ -318,6 +337,8 @@ export class SessionManager {
     const client = gateway ? await ensureSdkClient(this.clientFactory, taskConfig) : await this.clientOrLoad();
     const cwd = (resumeId && this.restored.get(resumeId)) || params.cwd;
     const options = threadOptionsFor(taskConfig, cwd);
+    if (params.model) options.model = params.model;
+    if (params.sandboxMode) options.sandboxMode = params.sandboxMode;
     const thread = resumeId
       ? client.resumeThread(resumeId, options)
       : client.startThread(options);
@@ -326,6 +347,9 @@ export class SessionManager {
       thread,
       lastActivity: Date.now(),
       cwd: options.workingDirectory,
+      depth: 0,
+      client,
+      options,
       registrar: taskConfig.codex_employee_scoped
         ? new SessionRegistrar({control_ws_url: taskConfig.control_ws_url, bearer_token: taskConfig.codex_gateway_api_key}, "codex")
         : this.registrar,
@@ -364,10 +388,26 @@ export class SessionManager {
     // interrupt) or calling thread.run twice on a live SDK thread.
     params.onDelivery?.("queued");
     const previous = session.tail ?? Promise.resolve();
+    const owned = session;
+    const position = owned.depth;
+    owned.depth += 1;
+    if (position > 0) params.onQueued?.(position, owned.thread.id ?? undefined);
+    const input: CodexInput = params.images?.length
+      ? [
+          { type: "text", text: params.text },
+          ...params.images.map((image) => ({ type: "local_image" as const, path: image })),
+        ]
+      : params.text;
     const run = async () => {
-      await session.activeRun;
-      params.onDelivery?.("sent");
-      return this.runTurn(session, params.text, timeoutMs, params.onSessionStarted);
+      try {
+        await owned.activeRun;
+        if (position > 0) params.onDequeued?.(owned.thread.id ?? undefined);
+        this.applyOverrides(owned, params);
+        params.onDelivery?.("sent");
+        return await this.runTurn(owned, input, timeoutMs, params.onSessionStarted);
+      } finally {
+        owned.depth -= 1;
+      }
     };
     const outcome = previous.then(
       run,
@@ -380,9 +420,24 @@ export class SessionManager {
     return outcome;
   }
 
+  /**
+   * Apply a model or sandbox change to an owned thread before its next turn.
+   * SDK thread options are fixed per thread object, so a changed thread is
+   * resumed by id with the new options (same rollout, same history).
+   */
+  private applyOverrides(session: OwnedThread, params: SendMessageParams): void {
+    const model = params.model ?? session.options.model;
+    const sandboxMode = params.sandboxMode ?? session.options.sandboxMode;
+    if (model === session.options.model && sandboxMode === session.options.sandboxMode) return;
+    const options = { ...session.options, sandboxMode, ...(model ? { model } : {}) };
+    session.options = options;
+    const id = session.thread.id;
+    if (id) session.thread = session.client.resumeThread(id, options);
+  }
+
   private async runTurn(
     session: OwnedThread,
-    text: string,
+    text: CodexInput,
     timeoutMs: number,
     onSessionStarted?: (id: string, cwd?: string) => void,
   ): Promise<TurnOutcome> {

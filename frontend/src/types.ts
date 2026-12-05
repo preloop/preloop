@@ -923,6 +923,12 @@ export interface ManagedAgentSummary {
     | string;
   control_enabled?: boolean;
   control_online?: boolean;
+  /** Why the control channel is down; null when online (remote-control-api §1). */
+  control_offline_reason?: string | null;
+  /** Models the plugin reports as selectable (needs `set_model`). */
+  control_models?: { id: string; label: string }[];
+  /** Modes the plugin reports (needs `set_mode`). */
+  control_modes?: { id: string; label: string }[];
   supports_new_session?: boolean;
   supports_existing_session?: boolean;
   supports_voice?: boolean;
@@ -968,6 +974,10 @@ export interface AgentControlCommandResponse {
   session_mode?: string | null;
   message?: string | null;
   metadata?: Record<string, unknown> | null;
+  /** `/control/prompts`: started now, or held until the turn ends/reconnect. */
+  delivery?: 'immediate' | 'queued';
+  queue_position?: number | null;
+  control_offline_reason?: string | null;
   [key: string]: unknown;
 }
 
@@ -3022,6 +3032,8 @@ export interface ApprovalDecisionOptions {
   selected_option?: string | null;
   answer_text?: string | null;
   answer?: Record<string, unknown> | null;
+  /** How far an approval reaches (remote-control-api §5); default `once`. */
+  scope?: 'once' | 'session' | 'always' | null;
 }
 
 /**

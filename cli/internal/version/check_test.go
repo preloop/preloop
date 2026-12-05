@@ -361,3 +361,17 @@ func TestMatchingUnpublishedBuildIsCompatible(t *testing.T) {
 		t.Fatal("unpublished version must match the instance")
 	}
 }
+
+func TestDevBuildOfAnAcceptedReleaseIsCompatible(t *testing.T) {
+	info := VersionInfo{MinClientVersion: "0.14.0", MaxClientVersion: "0.15.0"}
+	for _, candidate := range []string{"v0.15.0-678-g5c9e8bc3", "0.15.0-1-gabc1234", "v0.14.0-3-g0123abc"} {
+		if !info.Accepts(candidate) {
+			t.Errorf("dev build %s of an accepted release was refused", candidate)
+		}
+	}
+	for _, candidate := range []string{"v0.16.0-2-g5c9e8bc3", "v0.13.9-40-gabcdef0", "0.16.0", "0.15.1-rc.1"} {
+		if info.Accepts(candidate) {
+			t.Errorf("%s accepted outside 0.14.0..0.15.0", candidate)
+		}
+	}
+}

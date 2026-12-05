@@ -21,7 +21,9 @@
 //
 // Approval requests are fanned out by the daemon to every subscriber. The
 // driver never answers them: the TUI shows its own prompt, and Preloop's
-// approval workflow stays the authority through the Codex hooks.
+// approval workflow stays the authority through the Codex hooks. The driver
+// does report them as `waiting_input` so a remote viewer sees the session is
+// blocked on the user.
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -30,8 +32,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { pluginVersion } from "./maintenance.generated.js";
+import { appServerSandboxPolicy } from "./mode.js";
+import type { ControlOption } from "./mode.js";
 import type {
   CodexClient,
+  CodexInput,
   CodexRunOptions,
   CodexThread,
   CodexThreadOptions,
@@ -81,7 +86,59 @@ export type AppServerEvent =
       status: string;
       duration_ms: number | null;
     }
-  | { kind: "usage"; turn_id: string; usage: CodexUsage };
+  | { kind: "usage"; turn_id: string; usage: CodexUsage }
+  | {
+      kind: "waiting_input";
+      reason: "question" | "plan_approval" | "permission";
+      text: string;
+      turn_id: string;
+    };
+
+/** Per-turn overrides and image inputs for `sendTurn`. */
+export type AppServerTurnOptions = {
+  model?: string;
+  /** Codex sandbox mode id (see `availableModes` in mode.ts). */
+  sandboxMode?: string;
+  /** Absolute paths of images sent as `localImage` input items. */
+  images?: string[];
+};
+
+/**
+ * Map a daemon-to-client request (approval, question) to the
+ * `waiting_input` event it implies. The request itself is never answered.
+ */
+export function mapServerRequest(
+  method: string,
+  params: unknown,
+): { threadId: string; event: AppServerEvent } | undefined {
+  const p = asObject(params);
+  const threadId = asString(p?.threadId);
+  if (!p || !threadId) return undefined;
+  const turnId = asString(p.turnId) ?? "";
+  if (method === "item/tool/requestUserInput") {
+    const questions = Array.isArray(p.questions) ? p.questions : [];
+    const text = questions
+      .map((question) => asString(asObject(question)?.question) ?? "")
+      .filter(Boolean)
+      .join("\n");
+    return {
+      threadId,
+      event: { kind: "waiting_input", reason: "question", text, turn_id: turnId },
+    };
+  }
+  if (/requestApproval$/.test(method)) {
+    const command = asString(p.command);
+    const reason = asString(p.reason);
+    const text = command
+      ? `Approve command: ${command}`
+      : reason ?? (method.includes("fileChange") ? "Approve file changes" : "Approval requested");
+    return {
+      threadId,
+      event: { kind: "waiting_input", reason: "permission", text, turn_id: turnId },
+    };
+  }
+  return undefined;
+}
 
 type JsonObject = Record<string, unknown>;
 
@@ -367,6 +424,8 @@ type ThreadState = {
   subscribed: boolean;
   activeTurnId?: string;
   waiters: TurnWaiter[];
+  /** Working directory reported by `thread/read`. */
+  cwd?: string;
   /** Reply text and usage seen per turn, so a fast turn is never lost. */
   turns: Map<string, { text: string; usage: CodexUsage | null; done: boolean }>;
 };
@@ -396,6 +455,7 @@ export class AppServerDriver implements CodexClient {
   private pending = new Map<number, Pending>();
   private threads = new Map<string, ThreadState>();
   private reachable: string[] = [];
+  private cwds = new Map<string, string>();
   private pollTimer?: ReturnType<typeof setInterval>;
   private readonly transportFactory: AppServerTransportFactory;
   private readonly socketExists: () => boolean;
@@ -417,6 +477,33 @@ export class AppServerDriver implements CodexClient {
   /** Native thread ids of TUI sessions this driver can type into. */
   reachableThreadIds(): string[] {
     return [...this.reachable];
+  }
+
+  /** Working directory of a loaded thread, when the daemon reported it. */
+  threadCwd(threadId: string): string | undefined {
+    return this.cwds.get(threadId);
+  }
+
+  /**
+   * Models the daemon offers (`model/list`). Returns the options and the
+   * daemon's default model id. Throws when the daemon is unreachable.
+   */
+  async listModels(): Promise<{ models: ControlOption[]; defaultModel?: string }> {
+    const models: ControlOption[] = [];
+    let defaultModel: string | undefined;
+    let cursor: string | null = null;
+    do {
+      const page = asObject(await this.request("model/list", cursor ? { cursor } : {}));
+      for (const entry of Array.isArray(page?.data) ? page.data : []) {
+        const model = asObject(entry);
+        const id = asString(model?.model) ?? asString(model?.id);
+        if (!model || !id || model.hidden === true) continue;
+        models.push({ id, label: asString(model.displayName) ?? id });
+        if (model.isDefault === true) defaultModel = id;
+      }
+      cursor = asString(page?.nextCursor) ?? null;
+    } while (cursor);
+    return { models, defaultModel };
   }
 
   isReachable(threadId: string | undefined): boolean {
@@ -480,7 +567,11 @@ export class AppServerDriver implements CodexClient {
         if (typeof id !== "string") continue;
         const read = asObject(await this.request("thread/read", { threadId: id }));
         const thread = asObject(read?.thread);
-        if (thread && thread.ephemeral === false) ids.push(id);
+        if (thread && thread.ephemeral === false) {
+          ids.push(id);
+          const cwd = asString(thread.cwd);
+          if (cwd) this.cwds.set(id, cwd);
+        }
       }
       cursor = asString(page?.nextCursor) ?? null;
     } while (cursor);
@@ -572,9 +663,17 @@ export class AppServerDriver implements CodexClient {
       else pending.resolve(message.result);
       return;
     }
-    // Server requests (approvals) carry an id and a method. They are left to
-    // the TUI and the Codex hooks; see the header comment.
-    if (!method || message.id !== undefined) return;
+    // Server requests (approvals, questions) carry an id and a method. They
+    // are left to the TUI and the Codex hooks (see the header comment); a
+    // subscribed thread reports them as waiting_input.
+    if (!method) return;
+    if (message.id !== undefined) {
+      const request = mapServerRequest(method, message.params);
+      if (request && this.threads.get(request.threadId)?.subscribed) {
+        this.options.onEvent?.(request.threadId, request.event);
+      }
+      return;
+    }
     this.trackTurns(method, message.params);
     const mapped = mapNotification(method, message.params);
     if (mapped && this.threads.get(mapped.threadId)?.subscribed) {
@@ -684,10 +783,12 @@ export class AppServerDriver implements CodexClient {
     threadId: string,
     text: string,
     signal?: AbortSignal,
+    options: AppServerTurnOptions = {},
   ): Promise<CodexTurn & { turnId: string; steered: boolean }> {
     await this.subscribe(threadId);
     const state = this.threads.get(threadId)!;
-    const input = [{ type: "text", text, text_elements: [] }];
+    const input: JsonObject[] = [{ type: "text", text, text_elements: [] }];
+    for (const image of options.images ?? []) input.push({ type: "localImage", path: image });
     let turnId: string;
     let steered = false;
     if (state.activeTurnId) {
@@ -701,7 +802,15 @@ export class AppServerDriver implements CodexClient {
       turnId = asString(result?.turnId) ?? state.activeTurnId;
       steered = true;
     } else {
-      const result = asObject(await this.request("turn/start", { threadId, input }));
+      // Model and mode overrides apply from this turn on. A steered line
+      // joins the running turn, so they wait for the next turn/start.
+      const params: JsonObject = { threadId, input };
+      if (options.model) params.model = options.model;
+      const sandboxPolicy = options.sandboxMode
+        ? appServerSandboxPolicy(options.sandboxMode)
+        : undefined;
+      if (sandboxPolicy) params.sandboxPolicy = sandboxPolicy;
+      const result = asObject(await this.request("turn/start", params));
       turnId = asString(asObject(result?.turn)?.id) ?? "";
       if (!turnId) throw new Error("turn/start returned no turn id");
       // A fast turn can complete before this response arrives; never
@@ -741,8 +850,11 @@ export class AppServerDriver implements CodexClient {
   resumeThread(id: string, _options: CodexThreadOptions): CodexThread {
     return {
       id,
-      run: async (input: string, runOptions?: CodexRunOptions) => {
-        const turn = await this.sendTurn(id, input, runOptions?.signal);
+      run: async (input: CodexInput, runOptions?: CodexRunOptions) => {
+        const parts = typeof input === "string" ? [{ type: "text" as const, text: input }] : input;
+        const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
+        const images = parts.flatMap((part) => (part.type === "local_image" ? [part.path] : []));
+        const turn = await this.sendTurn(id, text, runOptions?.signal, { images });
         return { finalResponse: turn.finalResponse, usage: turn.usage };
       },
     };

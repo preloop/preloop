@@ -26,6 +26,12 @@ import './approval-rule-context-block';
 export class SessionApprovalCard extends LitElement {
   @property({ attribute: false }) request!: ApprovalRequest;
   @property({ type: Boolean }) canDecide = false;
+  /**
+   * Scopes beyond `once` the agent supports. With any, Approve becomes
+   * Allow once plus Allow for this session / Always allow.
+   */
+  @property({ attribute: false }) approvalScopes: Array<'session' | 'always'> =
+    [];
   @property({ type: String }) author = '';
   @property({ type: Number }) now = Date.now();
   @state() private busy = false;
@@ -220,10 +226,15 @@ export class SessionApprovalCard extends LitElement {
     }
   }
 
-  private async approve(): Promise<void> {
+  private async approve(
+    scope: 'once' | 'session' | 'always' | null = null
+  ): Promise<void> {
     const form = this.renderRoot.querySelector<AnswerForm>('answer-form');
     if (form && !form.validate()) return;
-    await this.decide(true, { answer: form ? form.answer : null });
+    await this.decide(true, {
+      answer: form ? form.answer : null,
+      ...(scope ? { scope } : {}),
+    });
   }
   private async deny(): Promise<void> {
     if (this.busy || this.confirming) return;
@@ -310,13 +321,45 @@ export class SessionApprovalCard extends LitElement {
                       ></textarea>
                     </label>
                     <div class="actions">
-                      <sl-button
-                        ?disabled=${this.busy || this.confirming}
-                        variant="success"
-                        @click=${() => this.approve()}
-                      >
-                        ${this.busy ? 'Posting…' : 'Approve'}</sl-button
-                      ><sl-button
+                      ${
+                        this.approvalScopes.length
+                          ? html`<sl-button
+                                ?disabled=${this.busy || this.confirming}
+                                variant="success"
+                                data-testid="approve-once"
+                                @click=${() => this.approve('once')}
+                                >${this.busy ? 'Posting…' : 'Allow once'}</sl-button
+                              >${
+                                this.approvalScopes.includes('session')
+                                  ? html`<sl-button
+                                      ?disabled=${this.busy || this.confirming}
+                                      variant="success"
+                                      outline
+                                      data-testid="approve-session"
+                                      @click=${() => this.approve('session')}
+                                      >Allow for this session</sl-button
+                                    >`
+                                  : nothing
+                              }${
+                                this.approvalScopes.includes('always')
+                                  ? html`<sl-button
+                                      ?disabled=${this.busy || this.confirming}
+                                      variant="success"
+                                      outline
+                                      data-testid="approve-always"
+                                      @click=${() => this.approve('always')}
+                                      >Always allow</sl-button
+                                    >`
+                                  : nothing
+                              }`
+                          : html`<sl-button
+                              ?disabled=${this.busy || this.confirming}
+                              variant="success"
+                              @click=${() => this.approve()}
+                            >
+                              ${this.busy ? 'Posting…' : 'Approve'}</sl-button
+                            >`
+                      }<sl-button
                         ?disabled=${this.busy || this.confirming}
                         variant="danger"
                         outline

@@ -129,7 +129,8 @@ describe('talk-composer', () => {
     );
     await waitUntil(() => controlCalls(fetchStub).length > 0);
     const [url, init] = controlCalls(fetchStub)[0].args;
-    expect(url).to.contain('/agents/agent-1/control/command');
+    // A follow-up is always a prompt (remote-control-api §2).
+    expect(url).to.contain('/agents/agent-1/control/prompts');
     expect(JSON.parse(init.body).message).to.equal('ship it');
   });
 
@@ -220,7 +221,7 @@ describe('talk-composer', () => {
 
     await waitUntil(() => controlCalls(fetchStub).length === 2);
     expect(controlCalls(fetchStub)[0].args[0]).to.contain('/control/takeover');
-    expect(controlCalls(fetchStub)[1].args[0]).to.contain('/control/command');
+    expect(controlCalls(fetchStub)[1].args[0]).to.contain('/control/prompts');
   });
 
   it('uses the active harness session without requesting a new process', async () => {
@@ -240,7 +241,7 @@ describe('talk-composer', () => {
     );
     el.sessionId = null;
     await el.updateComplete;
-    expect(el.shadowRoot!.textContent).to.contain('Interrupt');
+    expect(el.shadowRoot!.textContent).to.contain('Stop');
     expect(el.shadowRoot!.textContent).not.to.contain('Release');
     const input = textarea(el);
     input.value = 'continue';
@@ -307,7 +308,9 @@ describe('talk-composer session scoping', () => {
 
   function commandBodies(): Array<Record<string, unknown>> {
     return controlCalls(fetchStub)
-      .filter((call) => String(call.args[0]).includes('/control/command'))
+      .filter((call) =>
+        /\/control\/(commands|prompts)$/.test(String(call.args[0]))
+      )
       .map((call) => JSON.parse(call.args[1].body));
   }
 
@@ -481,149 +484,38 @@ describe('talk-composer per-session routing', () => {
     sinon.restore();
   });
 
-  it('terminal session sends an operator note, not a command', async () => {
+  function noteCalls(): sinon.SinonSpyCall[] {
+    return fetchStub
+      .getCalls()
+      .filter((call) =>
+        String(call.args[0]).endsWith('/api/v1/operator-notes')
+      );
+  }
+
+  function promptCalls(): sinon.SinonSpyCall[] {
+    return fetchStub
+      .getCalls()
+      .filter((call) => String(call.args[0]).endsWith('/control/prompts'));
+  }
+
+  it('a line on a terminal session is a prompt, never a note', async () => {
     route(terminalControl());
     const el = await mountRouted();
 
     await type(el, 'use the staging bucket');
-    await waitUntil(
-      () => el.pendingMessages[0]?.state === 'waiting',
-      'note never sent'
-    );
+    await waitUntil(() => el.pendingMessages[0]?.state === 'sent');
 
-    const noteCall = fetchStub
-      .getCalls()
-      .find((call) => String(call.args[0]).endsWith('/api/v1/operator-notes'));
-    expect(noteCall, 'POST /operator-notes').to.exist;
-    const body = JSON.parse(String((noteCall!.args[1] as RequestInit).body));
-    expect(body).to.deep.equal({
-      text: 'use the staging bucket',
-      runtime_session_id: 'sess-1',
+    expect(noteCalls()).to.have.length(0);
+    expect(promptCalls()).to.have.length(1);
+    const body = JSON.parse(String(promptCalls()[0].args[1].body));
+    expect(body).to.include({
+      message: 'use the staging bucket',
+      target_session_id: 'sess-1',
     });
-    expect(controlCalls(fetchStub)).to.have.length(0);
-    expect(el.pendingMessages[0].noteId).to.equal('note-1');
+    expect(el.pendingMessages[0].noteId).to.equal(undefined);
   });
 
-  it('terminal session mode line states when the note is read', async () => {
-    route(terminalControl());
-    const el = await mountRouted();
-    const mode = () =>
-      el
-        .shadowRoot!.querySelector('[data-testid="composer-mode"]')!
-        .textContent!.trim();
-
-    expect(mode()).to.equal(
-      'Terminal session. The sidecar does not own it, so your message is a note read at its next tool call or when the turn ends.'
-    );
-    expect(el.shadowRoot!.textContent).to.not.contain('Queued for delivery');
-
-    el.sessionIdle = true;
-    await el.updateComplete;
-    expect(mode()).to.contain(
-      'It is idle: it reads this with your next prompt in the terminal.'
-    );
-  });
-
-  it('note bubble shows Read at tool call on operator_note_delivered', async () => {
-    route(terminalControl());
-    const el = await mountRouted();
-    await type(el, 'pause before deploy');
-    await waitUntil(() => el.pendingMessages[0]?.state === 'waiting');
-
-    el.handleRealtime({
-      event_type: 'runtime_session_updated',
-      payload: {
-        runtime_session_id: 'sess-1',
-        activity_type: 'agent_control_message',
-        metadata: {
-          kind: 'operator_note',
-          note_id: 'note-1',
-          hook_event: 'pre_tool_use',
-          delivered_at: '2026-10-21T10:12:40Z',
-        },
-      },
-    });
-
-    const item = el.pendingMessages[0];
-    expect(item.state).to.equal('read');
-    expect(item.readPoint).to.equal('tool call');
-    expect(item.readAt).to.equal('2026-10-21T10:12:40Z');
-
-    // The thread renders "Read at tool call <time>" for that state.
-    await import('./session-chat-view');
-    const view = await fixture(
-      html`<session-chat-view .pending=${[item]}></session-chat-view>`
-    );
-    await (view as unknown as { updateComplete: Promise<unknown> })
-      .updateComplete;
-    const label = view.shadowRoot!.querySelector(
-      '[data-testid="pending-note-state"]'
-    )!;
-    expect(label.textContent!.replace(/\s+/g, ' ').trim()).to.match(
-      /^Read at tool call \S/
-    );
-  });
-
-  it('a delivered note leaves exactly one bubble', async () => {
-    route(terminalControl());
-    const el = await mountRouted();
-    await type(el, 'rebase first');
-    await waitUntil(() => el.pendingMessages[0]?.state === 'waiting');
-
-    // Not echoed yet: the pending bubble stays.
-    el.clearSentPending(new Set());
-    expect(el.pendingMessages).to.have.length(1);
-
-    el.handleRealtime({
-      payload: {
-        runtime_session_id: 'sess-1',
-        metadata: {
-          kind: 'operator_note',
-          note_id: 'note-1',
-          hook_event: 'stop',
-          delivered_at: '2026-10-21T10:12:40Z',
-        },
-      },
-    });
-    // The reload shows the note on the timeline: the pending copy goes.
-    el.clearSentPending(new Set(['note-1']));
-    expect(el.pendingMessages).to.have.length(0);
-
-    // The timeline copy carries the read point itself.
-    await import('./session-chat-view');
-    const view = await fixture(
-      html`<session-chat-view
-        .activity=${[
-          {
-            id: 'act-1',
-            activity_type: 'agent_control_message',
-            timestamp: '2026-10-21T10:12:40Z',
-            title: 'Operator message',
-            summary: 'rebase first',
-            status: 'delivered',
-            metadata: {
-              kind: 'operator_note',
-              note_id: 'note-1',
-              delivery_event: 'stop',
-              author_display: 'Ada',
-              author_auth_method: 'jwt',
-            },
-          },
-        ]}
-      ></session-chat-view>`
-    );
-    await (view as unknown as { updateComplete: Promise<unknown> })
-      .updateComplete;
-    const bubbles = view.shadowRoot!.querySelectorAll(
-      '.bubble[data-kind="operator"]'
-    );
-    expect(bubbles).to.have.length(1);
-    expect(
-      bubbles[0].querySelector('[data-testid="note-read-at"]')!.textContent
-    ).to.contain('Read at turn end');
-  });
-
-  it('a line typed before the mode is known still goes as a note', async () => {
+  it('a line typed before the mode is known is a prompt', async () => {
     let releaseControl: () => void = () => {};
     const controlReady = new Promise<void>((resolve) => {
       releaseControl = resolve;
@@ -633,9 +525,6 @@ describe('talk-composer per-session routing', () => {
       if (url.endsWith('/control') && url.includes('/runtime-sessions/')) {
         await controlReady;
         return json(terminalControl());
-      }
-      if (url.endsWith('/api/v1/operator-notes')) {
-        return json({ note_id: 'note-early', state: 'pending' }, 201);
       }
       if (url.includes('/control/')) {
         return json({ status: 'delivered', published: true });
@@ -648,25 +537,20 @@ describe('talk-composer per-session routing', () => {
     await el.updateComplete;
     await type(el, 'early line');
     releaseControl();
-    await waitUntil(() => el.pendingMessages[0]?.state === 'waiting');
-
-    expect(el.pendingMessages[0].noteId).to.equal('note-early');
-    expect(controlCalls(fetchStub)).to.have.length(0);
+    await waitUntil(() => el.pendingMessages[0]?.state === 'sent');
+    expect(noteCalls()).to.have.length(0);
+    expect(promptCalls()).to.have.length(1);
   });
 
-  it('a command refused as terminal_session is resent as a note', async () => {
+  it('a refused prompt stays a failed prompt with Retry, not a note', async () => {
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith('/control') && url.includes('/runtime-sessions/')) {
-        // An older answer said command; the server has since learned better.
         return json({
           ...terminalControl(),
           mode: 'command',
           reason_code: null,
         });
-      }
-      if (url.endsWith('/api/v1/operator-notes')) {
-        return json({ note_id: 'note-409', state: 'pending' }, 201);
       }
       if (url.includes('/control/')) {
         return json(
@@ -678,95 +562,97 @@ describe('talk-composer per-session routing', () => {
     });
     const el = await mountRouted();
     await type(el, 'refused line');
-    await waitUntil(() => el.pendingMessages[0]?.state === 'waiting');
-
-    expect(el.pendingMessages).to.have.length(1);
-    expect(el.pendingMessages[0].noteId).to.equal('note-409');
-  });
-
-  it('two Enters before the mode is known send one note to the typed session', async () => {
-    let releaseControl: () => void = () => {};
-    const controlReady = new Promise<void>((resolve) => {
-      releaseControl = resolve;
-    });
-    fetchStub.callsFake(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith('/control') && url.includes('/runtime-sessions/')) {
-        await controlReady;
-        return json(terminalControl());
-      }
-      if (url.endsWith('/api/v1/operator-notes')) {
-        return json({ note_id: 'note-once', state: 'pending' }, 201);
-      }
-      if (url.includes('/control/')) {
-        return json({ status: 'delivered', published: true });
-      }
-      return new Response('', { status: 200 });
-    });
-    const el = await fixture<TalkComposer>(
-      html`<talk-composer .agent=${agent()} sessionId="sess-1"></talk-composer>`
-    );
-    await el.updateComplete;
-    await type(el, 'only once');
-    textarea(el).dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
-    );
-    // The operator switches sessions while the read is in flight.
-    el.sessionId = 'sess-2';
-    await el.updateComplete;
-    releaseControl();
-    await waitUntil(() => el.pendingMessages[0]?.state === 'waiting');
-
-    expect(el.pendingMessages).to.have.length(1);
-    expect(el.pendingMessages[0].targetSessionId).to.equal('sess-1');
-    const notes = fetchStub
-      .getCalls()
-      .filter((call) =>
-        String(call.args[0]).endsWith('/api/v1/operator-notes')
-      );
-    expect(notes).to.have.length(1);
-    expect(
-      JSON.parse(String((notes[0].args[1] as RequestInit).body))
-        .runtime_session_id
-    ).to.equal('sess-1');
-  });
-
-  it('retry re-routes a failed command as a note once the mode is note', async () => {
-    let commandStatus = 500;
-    let mode = 'command';
-    fetchStub.callsFake(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith('/control') && url.includes('/runtime-sessions/')) {
-        return json({ ...terminalControl(), mode });
-      }
-      if (url.endsWith('/api/v1/operator-notes')) {
-        return json({ note_id: 'note-retry', state: 'pending' }, 201);
-      }
-      if (url.includes('/control/')) {
-        return json({ detail: 'boom' }, commandStatus);
-      }
-      return new Response('', { status: 200 });
-    });
-    const el = await mountRouted();
-    await type(el, 'retry me');
     await waitUntil(() => el.pendingMessages[0]?.state === 'failed');
-    const commandsBefore = controlCalls(fetchStub).length;
+    expect(noteCalls()).to.have.length(0);
+  });
 
-    mode = 'note';
-    el.handleRealtime({ payload: { runtime_session_id: 'sess-1' } });
-    await waitUntil(
-      () =>
-        el
-          .shadowRoot!.querySelector('[data-testid="composer-mode"]')
-          ?.textContent?.includes('Terminal session'),
-      'mode never became note'
+  it('a queued reply shows the queue with its position and cancels it', async () => {
+    let queue = [
+      {
+        command_id: 'cmd-q',
+        text: 'after this turn',
+        created_at: '2026-12-05T10:00:00Z',
+        position: 1,
+      },
+    ];
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/control') && url.includes('/runtime-sessions/'))
+          return json({
+            ...terminalControl(),
+            mode: 'command',
+            reason_code: null,
+          });
+        if (url.includes('/control/queue/cmd-q') && init?.method === 'DELETE') {
+          queue = [];
+          return new Response(null, { status: 204 });
+        }
+        if (url.includes('/control/queue')) return json({ items: queue });
+        if (url.endsWith('/control/prompts'))
+          return json({
+            command_id: 'cmd-q',
+            delivery: 'queued',
+            queue_position: 1,
+          });
+        if (url.includes('/control/')) return json({ status: 'delivered' });
+        return new Response('', { status: 200 });
+      }
     );
-    await el.retry(el.pendingMessages[0].id);
+    const el = await mountRouted();
+    await type(el, 'after this turn');
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('[data-testid="queued-prompt"]'),
+      'queue never shown'
+    );
+    const item = el.shadowRoot!.querySelector('[data-testid="queued-prompt"]')!;
+    expect(item.textContent).to.contain('Queued (#1)');
+    expect(item.textContent).to.contain('after this turn');
+    expect(el.pendingMessages[0].deliveryMessage).to.contain('Queued (#1)');
 
-    expect(el.pendingMessages[0].state).to.equal('waiting');
-    expect(el.pendingMessages[0].noteId).to.equal('note-retry');
-    expect(controlCalls(fetchStub).length).to.equal(commandsBefore);
-    commandStatus = 200;
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="queued-cancel"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(
+      () => !el.shadowRoot!.querySelector('[data-testid="queued-prompt"]'),
+      'cancel did not clear the queue'
+    );
+    expect(el.pendingMessages).to.have.length(0);
+  });
+
+  it('Stop is always visible, enabled only while a turn runs', async () => {
+    route({ ...terminalControl(), mode: 'command', reason_code: null });
+    const el = await mountRouted();
+    const stop = () =>
+      el.shadowRoot!.querySelector(
+        '[data-testid="composer-stop"]'
+      ) as HTMLElement & { disabled: boolean };
+    expect(stop(), 'Stop shows with no turn running').to.exist;
+    expect(stop().disabled).to.equal(true);
+
+    el.turnRunning = true;
+    await el.updateComplete;
+    expect(stop().disabled).to.equal(false);
+    stop().click();
+    await waitUntil(() =>
+      controlCalls(fetchStub).some((call) =>
+        String(call.args[1]?.body ?? '').includes('"interrupt":true')
+      )
+    );
+  });
+
+  it('a note-mode session still shows Stop (disabled) and no Release', async () => {
+    route(terminalControl());
+    const el = await mountRouted();
+    const stop = el.shadowRoot!.querySelector(
+      '[data-testid="composer-stop"]'
+    ) as HTMLElement & { disabled: boolean };
+    expect(stop.disabled).to.equal(true);
+    expect(buttons(el)).to.not.include('Release');
+    expect(el.shadowRoot!.textContent).to.not.contain('You have this session');
+    expect(el.shadowRoot!.textContent).to.contain('queued as the next prompt');
   });
 
   it('retry stays a command when the session still takes commands', async () => {
@@ -1501,5 +1387,179 @@ describe('Talk start options recovery', () => {
     ) as HTMLElement & { options: unknown };
     expect(picker.options).to.equal(null);
     el.remove();
+  });
+});
+
+describe('talk-composer remote control parity', () => {
+  let fetchStub: sinon.SinonStub;
+
+  function json(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-token');
+    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/runtime-sessions/') && url.endsWith('/control'))
+        return json({ runtime_session_id: 'sess-1', mode: 'command' });
+      if (url.endsWith('/control/attachments'))
+        return json({
+          attachment_id: 'att-1',
+          filename: 'shot.png',
+          content_type: 'image/png',
+          size: 4,
+        });
+      if (url.includes('/control/'))
+        return json({ command_id: 'cmd-1', delivery: 'immediate' });
+      return new Response('', { status: 200 });
+    });
+  });
+
+  afterEach(() => {
+    sinon.restore();
+  });
+
+  async function mountWith(
+    overrides: Partial<ManagedAgentSummary>
+  ): Promise<TalkComposer> {
+    const el = await fixture<TalkComposer>(
+      html`<talk-composer
+        .agent=${agent(overrides)}
+        sessionId="sess-1"
+      ></talk-composer>`
+    );
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('[data-testid="composer-mode"]'),
+      'mode line never rendered'
+    );
+    return el;
+  }
+
+  function bodiesTo(suffix: string): Array<Record<string, unknown>> {
+    return fetchStub
+      .getCalls()
+      .filter((call) => String(call.args[0]).endsWith(suffix))
+      .map((call) =>
+        call.args[1]?.body instanceof FormData
+          ? {}
+          : JSON.parse(String(call.args[1]?.body ?? '{}'))
+      );
+  }
+
+  it('hides the model and mode pickers without the capability', async () => {
+    const el = await mountWith({
+      control_models: [{ id: 'm1', label: 'Model one' }],
+      control_modes: [{ id: 'plan', label: 'Plan' }],
+    });
+    expect(el.shadowRoot!.querySelector('[data-testid="composer-model"]')).to
+      .not.exist;
+    expect(el.shadowRoot!.querySelector('[data-testid="composer-mode-picker"]'))
+      .to.not.exist;
+  });
+
+  it('sends set_model and set_mode from the pickers', async () => {
+    const el = await mountWith({
+      control_capabilities: ['send_text_prompt', 'set_model', 'set_mode'],
+      control_models: [{ id: 'm1', label: 'Model one' }],
+      control_modes: [{ id: 'plan', label: 'Plan' }],
+    });
+    const model = el.shadowRoot!.querySelector(
+      '[data-testid="composer-model"]'
+    ) as HTMLElement & { value: string };
+    const mode = el.shadowRoot!.querySelector(
+      '[data-testid="composer-mode-picker"]'
+    ) as HTMLElement & { value: string };
+    expect(model).to.exist;
+    model.value = 'm1';
+    model.dispatchEvent(new CustomEvent('sl-change'));
+    mode.value = 'plan';
+    mode.dispatchEvent(new CustomEvent('sl-change'));
+    await waitUntil(() => bodiesTo('/control/commands').length === 2);
+    expect(bodiesTo('/control/commands')).to.deep.equal([
+      { type: 'set_model', runtime_session_id: 'sess-1', model: 'm1' },
+      { type: 'set_mode', runtime_session_id: 'sess-1', mode: 'plan' },
+    ]);
+  });
+
+  it('shows the attach button only with an attachment capability', async () => {
+    const plain = await mountWith({});
+    expect(plain.shadowRoot!.querySelector('[data-testid="composer-attach"]'))
+      .to.not.exist;
+    const images = await mountWith({
+      control_capabilities: ['send_text_prompt', 'attachments_image'],
+    });
+    const input = images.shadowRoot!.querySelector(
+      '[data-testid="composer-file-input"]'
+    ) as HTMLInputElement;
+    expect(input.accept).to.contain('image/png');
+  });
+
+  it('uploads a file and sends its id with the next prompt', async () => {
+    const el = await mountWith({
+      control_capabilities: ['send_text_prompt', 'attachments_image'],
+    });
+    const input = el.shadowRoot!.querySelector(
+      '[data-testid="composer-file-input"]'
+    ) as HTMLInputElement;
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['abcd'], 'shot.png', { type: 'image/png' }));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+    await waitUntil(
+      () =>
+        el.shadowRoot!.querySelector('[data-testid="composer-attachments"]'),
+      'attachment never listed'
+    );
+
+    const box = textarea(el);
+    box.value = 'see the screenshot';
+    box.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await el.updateComplete;
+    box.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    );
+    await waitUntil(() => bodiesTo('/control/prompts').length === 1);
+    expect(bodiesTo('/control/prompts')[0].attachment_ids).to.deep.equal([
+      'att-1',
+    ]);
+    expect(el.shadowRoot!.querySelector('[data-testid="composer-attachments"]'))
+      .to.not.exist;
+  });
+
+  it('rejects a non-image when the agent takes images only', async () => {
+    const el = await mountWith({
+      control_capabilities: ['send_text_prompt', 'attachments_image'],
+    });
+    const input = el.shadowRoot!.querySelector(
+      '[data-testid="composer-file-input"]'
+    ) as HTMLInputElement;
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['x'], 'notes.txt', { type: 'text/plain' }));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+    await waitUntil(() => el.shadowRoot!.querySelector('.error'));
+    expect(el.shadowRoot!.querySelector('.error')!.textContent).to.contain(
+      'images only'
+    );
+    expect(bodiesTo('/control/attachments')).to.have.length(0);
+  });
+
+  it('shows why an offline agent is offline and that messages queue', async () => {
+    const el = await mountWith({
+      control_online: false,
+      control_offline_reason: 'sidecar_stopped',
+    });
+    const reason = el.shadowRoot!.querySelector(
+      '[data-testid="composer-offline-reason"]'
+    );
+    expect(reason!.textContent).to.contain(
+      'sidecar on the host is not running'
+    );
+    expect(reason!.textContent).to.contain('queued');
   });
 });

@@ -17,12 +17,14 @@ import './session-approval-card';
 export function renderSessionApproval(
   host: LitElement,
   state: SessionApprovalState,
-  request: ApprovalRequest
+  request: ApprovalRequest,
+  approvalScopes: Array<'session' | 'always'> = []
 ) {
   return html`<div tabindex="-1" data-approval-id=${request.id}>
     <session-approval-card
       .request=${request}
       .canDecide=${state.canDecide}
+      .approvalScopes=${approvalScopes}
       .author=${state.author}
       .now=${state.now}
       @session-approval-updated=${(event: CustomEvent<ApprovalRequest>) => host.renderRoot.querySelector<SessionLiveActivity>('session-live-activity')?.updateRequest(event.detail)}
