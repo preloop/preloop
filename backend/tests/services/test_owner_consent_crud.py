@@ -180,4 +180,11 @@ def test_day_long_workflow_window_keeps_all_seconds() -> None:
             request_key="day-long-request",
             details={},
         )
-    assert 86400 <= (approval.expires_at - before).total_seconds() < 86401
+    after = datetime.utcnow()
+    # expires_at is utcnow()+86400 inside get_or_create; bound it by the
+    # wall clock around the call so a slow CI worker cannot flake the test.
+    assert (
+        before + timedelta(seconds=86400)
+        <= approval.expires_at
+        <= after + timedelta(seconds=86400)
+    )
