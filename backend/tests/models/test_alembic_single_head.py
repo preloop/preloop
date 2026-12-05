@@ -776,4 +776,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert summary_failure.down_revision == flow_review.revision
     keep_warm = script.get_revision("20270124_local_model_keep_warm")
     assert keep_warm.down_revision == summary_failure.revision
-    assert script.get_heads() == [keep_warm.revision]
+    branch_history = script.get_revision("20270125_default_branch_ci")
+    assert branch_history.down_revision == keep_warm.revision
+    assert script.get_heads() == [branch_history.revision]

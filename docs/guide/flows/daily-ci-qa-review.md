@@ -121,6 +121,7 @@ schedule_config:
   unit: hours
 precheck:
   version: 1
+  governor: exempt
   applies_to: [schedule]
   run_if: any
   max_skip_hours: 24
@@ -130,6 +131,7 @@ precheck:
       type: default_branch_ci
       state: failing
       required_only: true
+      skip_if_own_fix_open: true
     - id: new_failures
       type: failed_ci_runs
       since: last_run
@@ -147,16 +149,34 @@ precheck:
   the same red head with the same failing checks after a run that
   succeeded (for example one that already delivered the fix). A new commit,
   a new failing check or a new failed run starts a run again.
+- The scheduler skips while this flow has an active execution. When the
+  default branch is red and a fix from this flow is still open, the pre-check
+  skips the tick with `open_default_branch_fix` and names the pull or merge
+  request. It checks GitHub or GitLab for open requests targeting that branch.
 - `max_skip_hours: 24` forces a review on the next hourly tick when the
   flow has gone 24 hours without a run, including when matched work is
-  unchanged. Each triggered run produces the report.
+  unchanged. An open default-branch fix takes priority over the forced review.
 - Keep the schedule payload (the knobs) when you change the schedule type.
 
 Existing flows keep their saved schedule and pre-check settings. To adopt
 the hourly setup on an existing flow, copy the configuration above and
-retain the schedule payload. The collector reports the latest default
-branch status. Measuring how long the branch spent red requires a history
-of branch-state transitions.
+retain the schedule payload. Add `git_clone_config.default_branch_fix_label`
+with the label you want to use (the preset uses `ci-fix`).
+
+### Time the default branch spent red
+
+The daily report and `result.json` copy `default_branch_red_time` from the
+collector. Each repository has `seconds` and `covered_from`. A duration is
+available when observed states cover the whole report window. A missing
+baseline, missing or pending checks, or an unsuccessful read can leave a gap.
+The duration is then null and `covered_from` gives the start of the latest
+covered interval when known.
+
+The pre-check and collector sample the required checks and head SHA. A change
+takes effect at the time it is observed. Brief transitions between samples can
+be missed. History keeps the latest 100 state or head transitions per tracker
+and repository, matching the collector's existing retention of “100 history
+points.” Repeated observations of the same head and state use one row.
 
 ## Setting it up
 
@@ -173,7 +193,11 @@ tracker whose credential can read CI: Actions read on GitHub, or
 under `unavailable`, and the run says so.
 
 The preset uses legacy publication: the platform pushes the agent's commit
-to a new branch and opens the pull request. Isolated publication also
+to a new branch and opens the pull request. A default-branch repair is titled
+`Fix the default branch: <failing check>` and gets the configured fix label in
+the repository receiving the new pull or merge request. On GitHub the
+publication credential needs permission to apply the label and to create it
+if it is missing. Isolated publication also
 requires a repository-specific verification profile in `mode: gate` and a
 digest-pinned verification image under `git_clone_config.verification`;
 add both before switching `publication_mode` to `isolated`.

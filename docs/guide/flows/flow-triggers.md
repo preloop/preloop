@@ -263,7 +263,15 @@ false. A branch without a pipeline has no check state. The GitLab reader
 uses bounded REST pages and marks a capped merge-request or issue scan
 as truncated in the decision document.
 
+- `governor`: `obey` or `exempt` (the default). Use `checks: []` only with
+  `obey`. The API and `preloop flow precheck` show the saved setting.
+  Governor enforcement is not available yet.
 - `run_if`: `any` runs when one check matches, `all` only when every one does.
+- `skip_if_own_fix_open`: on a failing `default_branch_ci` check with the
+  default branch selected, skip the tick with reason `open_default_branch_fix`
+  when a repair from this flow is still open. The skip names the request and
+  takes priority over other matches and `max_skip_hours`. The CI and QA
+  preset enables this on GitHub and GitLab.
 - `max_skip_hours`: run anyway (`"forced": true`) once the last run that was
   not skipped is this old.
 - `on_error`: `fail` (default) records a `FAILED` execution with

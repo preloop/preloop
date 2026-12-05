@@ -20,6 +20,7 @@ from uuid import UUID
 MAX_TITLE_BYTES = 256
 MAX_BODY_BYTES = 60000
 MAX_ARTIFACT_BYTES = 256 * 1024
+DEFAULT_BRANCH_FIX_TITLE_PREFIX = "Fix the default branch: "
 PROVENANCE_MAX_RECORDS = 200
 # First record plus this many repairs fills PROVENANCE_MAX_RECORDS.
 PROVENANCE_RECENT_RECORDS = 199
@@ -35,6 +36,11 @@ _PROVENANCE_RECORD = re.compile(
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\)"
     r" \u2014 published `([0-9a-f]{40}|[0-9a-f]{64})`$"
 )
+
+
+def ci_health_branch_prefix(flow_id: str, *, red: bool = False) -> str:
+    """Namespace auto-generated CI health branches by flow, including repairs."""
+    return f"preloop/ci-health-{UUID(flow_id).hex}-" + ("red-" if red else "")
 
 
 @dataclass(frozen=True)

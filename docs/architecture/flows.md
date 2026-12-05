@@ -226,6 +226,14 @@ A skipped or failed row never reaches model routing, dispatch,
 `claim_execution`, the runner lease or owner consent. `SKIPPED` is in every
 terminal set and is neutral for failure streaks.
 
+The CI health preset adds an open-fix guard to its failing default-branch
+check. Scheduled overlap includes executions waiting for a human or child
+flow. The guard checks same-repository open pull or merge requests against
+the flow's repair branch prefix and records the blocking request on a skip.
+The evaluator and CI collector share required-check state classification.
+They write observed state and head changes through the CRUD layer, and the
+collector measures red time only over windows covered by the retained samples.
+
 ## Configuration revisions and conditional writes
 
 `flow.config_revision` (#2375) increases by one in the same flush as any

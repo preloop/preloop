@@ -66,6 +66,7 @@ def test_a_precheck_round_trips(client, project) -> None:
     stored = response.json()["precheck"]
     assert stored["checks"][0]["type"] == "open_pull_requests"
     assert stored["on_error"] == "fail"
+    assert stored["governor"] == "exempt"
 
 
 @pytest.mark.parametrize("via_clone_url", [False, True])
@@ -151,6 +152,23 @@ def test_a_precheck_change_bumps_the_revision(client, project) -> None:
         f"{FLOWS_URL}/{created['id']}", json={"precheck": PR_CHECK}
     ).json()
     assert updated["revision"] == created["revision"] + 1
+
+
+def test_governor_round_trip_bumps_revision(
+    client: TestClient, project: Project
+) -> None:
+    """An obey marker survives writes and reads, including a governor-only draft."""
+    created = client.post(FLOWS_URL, json=_body(project, precheck=PR_CHECK)).json()
+    path = f"{FLOWS_URL}/{created['id']}"
+    obey = {"governor": "obey", "checks": []}
+    response = client.put(path, json={"precheck": obey})
+    assert response.status_code == 200, response.text
+    assert response.json()["revision"] == created["revision"] + 1
+    assert client.get(path).json()["precheck"]["governor"] == "obey"
+    assert (
+        client.post(f"{path}/precheck/evaluate").json()["document"]["governor"]
+        == "obey"
+    )
 
 
 def test_the_dry_run_returns_a_decision_and_creates_nothing(

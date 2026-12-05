@@ -223,6 +223,8 @@ def test_prompt_defines_the_report_and_result(prompt: str) -> None:
     """The report and the machine result are both instructed."""
     assert "/workspace/evidence/ci-qa-report.md" in prompt
     assert '"status": "success" | "failure"' in prompt
+    assert "default_branch_red_time" in prompt
+    assert "covered_from" in prompt
 
 
 def test_preset_names_no_deployment(preset: dict[str, Any]) -> None:
@@ -259,6 +261,9 @@ def test_the_preset_ships_the_documented_precheck(preset: dict[str, Any]) -> Non
     assert flow.precheck is not None
     assert flow.precheck.max_skip_hours == 24
     assert flow.precheck.skip_unchanged is True
+    assert flow.precheck.governor == "exempt"
+    assert flow.precheck.checks[0].skip_if_own_fix_open is True
+    assert preset["git_clone_config"]["default_branch_fix_label"] == "ci-fix"
     assert [c.type for c in flow.precheck.checks] == [
         "default_branch_ci",
         "failed_ci_runs",
@@ -312,7 +317,7 @@ class TestPresetPrecheckDecisions:
         monkeypatch.setattr(
             engine,
             "_read_internal_facts",
-            lambda db, flow, needs_active: engine._InternalFacts(
+            lambda db, flow, **kwargs: engine._InternalFacts(
                 last_run_at=state["last_real_run_at"],
                 last_real_run_at=state["last_real_run_at"],
                 active_pull_request_urls=set(),
@@ -323,6 +328,13 @@ class TestPresetPrecheckDecisions:
             return operation()
 
         monkeypatch.setattr(engine, "_off_loop", inline)
+        from preloop.models.crud import crud_flow_execution
+
+        monkeypatch.setattr(
+            crud_flow_execution,
+            "published_default_branch_fixes",
+            lambda *a, **kw: set(),
+        )
         precheck = preset["precheck"]
 
         async def run(reader: Any, *, hours_since_run: float = 1) -> Any:
@@ -370,3 +382,88 @@ class TestPresetPrecheckDecisions:
         outcome = await evaluate(FakeReader(branch=green_branch()), hours_since_run=24)
         assert outcome.action == "run"
         assert outcome.document["forced"] is True
+
+    @pytest.mark.asyncio
+    async def test_records_the_state_of_a_skipped_tick(
+        self, monkeypatch: pytest.MonkeyPatch, preset: dict[str, Any]
+    ) -> None:
+        """A quiet schedule still contributes a green head to report history."""
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from uuid import uuid4
+
+        from preloop.services import flow_precheck as engine
+        from preloop.services.ci_health import branch_history
+        from tests.services.test_flow_precheck_engine import (
+            NOW,
+            REPOSITORY,
+            FakeReader,
+            flow_with,
+            green_branch,
+        )
+
+        tracker_id = uuid4()
+        repo = replace(REPOSITORY, tracker=SimpleNamespace(id=tracker_id))
+        samples = []
+        monkeypatch.setattr(branch_history, "record_observations", samples.extend)
+        monkeypatch.setattr(
+            engine, "resolve_flow_repositories", lambda db, **kw: [repo]
+        )
+        monkeypatch.setattr(
+            engine,
+            "_read_internal_facts",
+            lambda *a, **kw: engine._InternalFacts(NOW, NOW, set()),
+        )
+
+        async def factory(tracker: Any, budget: Any) -> Any:
+            return FakeReader(branch=green_branch())
+
+        flow = flow_with(preset["precheck"])
+        outcome = await engine.evaluate_precheck(
+            None, flow, {}, trigger_kind="schedule", reader_factory=factory, now=NOW
+        )
+        assert outcome.action == "skip"
+        [sample] = samples
+        assert (sample.tracker_id, sample.state, sample.head_sha) == (
+            tracker_id,
+            "passing",
+            "abc",
+        )
+        await engine.evaluate_precheck(
+            None, flow, {}, trigger_kind="dry_run", reader_factory=factory, now=NOW
+        )
+        assert samples == [sample]
+
+    @pytest.mark.asyncio
+    async def test_red_with_open_own_fix_skips_even_overdue(
+        self, evaluate: Any
+    ) -> None:
+        """A renamed repair still blocks a second repair from this flow."""
+        from preloop.services.flow_precheck_reader import OpenFixCandidate
+        from preloop.utils.pr_metadata import ci_health_branch_prefix
+        from tests.services.test_flow_precheck_engine import (
+            FakeReader,
+            flow_with,
+            red_branch,
+        )
+
+        prefix = ci_health_branch_prefix(flow_with({}).id, red=True)
+        other = OpenFixCandidate(
+            1,
+            "https://example.com/pull/1",
+            "other-branch",
+            "Fix the default branch: tests",
+        )
+        own = OpenFixCandidate(
+            42, "https://example.com/pull/42", prefix + "deadbeef", "Renamed repair"
+        )
+        reader = FakeReader(branch=red_branch(), fixes=[other, own])
+        outcome = await evaluate(reader, hours_since_run=25)
+        assert outcome.action == "skip"
+        assert outcome.reason == "open_default_branch_fix"
+        assert "https://example.com/pull/42" in outcome.summary
+        assert outcome.document["blocked_by"]["number"] == 42
+        assert [call["kind"] for call in reader.calls] == ["branch", "fixes"]
+
+        reader.fixes = [other]
+        assert (await evaluate(reader)).action == "run"
