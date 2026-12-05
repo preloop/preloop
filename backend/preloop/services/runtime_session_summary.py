@@ -20,7 +20,8 @@ SUMMARY_INPUT_CHAR_CAP = 12_000
 #: by that pass and returns empty content.
 SUMMARY_OUTPUT_TOKEN_BUDGET = 1_024
 
-#: Stored summary length. The prompt asks for far less.
+#: Stored summary length, applied after credential masking. The prompt asks
+#: for far less.
 SUMMARY_STORED_CHAR_CAP = 1_000
 
 SUMMARY_SYSTEM_PROMPT = (
@@ -101,7 +102,9 @@ def summary_text_from_response(response: Any) -> str:
         response: Chat completion response object.
 
     Returns:
-        The stripped summary text, capped at :data:`SUMMARY_STORED_CHAR_CAP`.
+        The full stripped summary text. The stored-length cap is applied by
+        ``crud_runtime_session.record_summary_outcome`` after credentials are
+        masked, so a credential crossing the cap can never survive as a prefix.
 
     Raises:
         SummaryUnavailableError: When the model produced no visible text.
@@ -114,7 +117,7 @@ def summary_text_from_response(response: Any) -> str:
     content = getattr(message, "content", None)
     text = str(content).strip() if content else ""
     if text:
-        return text.strip("\"'")[:SUMMARY_STORED_CHAR_CAP]
+        return text.strip("\"'")
     if getattr(choice, "finish_reason", None) == "length":
         raise SummaryUnavailableError(REASON_OUTPUT_BUDGET_EXHAUSTED)
     raise SummaryUnavailableError(REASON_EMPTY_OUTPUT)

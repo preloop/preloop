@@ -12748,7 +12748,6 @@ class OpenAIGatewayService:
             summary = self._generate_runtime_session_summary(
                 summary_model=default_model,
                 existing_summary=existing_summary,
-                usage=usage,
                 request_payload=request_payload,
                 response_payload=response_payload,
                 recent_interactions=crud_runtime_session_activity.list_recent_model_gateway_call_payloads_for_session(
@@ -12804,6 +12803,7 @@ class OpenAIGatewayService:
                 summary=summary,
                 failure_reason=failure_reason,
                 observed_at=observed_at,
+                max_chars=summary_job.SUMMARY_STORED_CHAR_CAP,
             )
         except Exception:  # noqa: BLE001 - optional work never fails the call
             self.db.rollback()
@@ -12844,7 +12844,6 @@ class OpenAIGatewayService:
         *,
         summary_model: GatewayModel,
         existing_summary: Optional[str],
-        usage: Any,
         request_payload: Optional[Dict[str, Any]],
         response_payload: Optional[Dict[str, Any]],
         recent_interactions: Optional[list[dict[str, Any]]] = None,

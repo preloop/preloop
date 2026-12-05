@@ -2255,6 +2255,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         summary: Optional[str],
         failure_reason: Optional[str],
         observed_at: datetime,
+        max_chars: int = 1_000,
     ) -> Optional[RuntimeSession]:
         """Store a generated summary, or the reason the attempt produced none.
 
@@ -2270,6 +2271,8 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             summary: Generated summary text, or ``None`` for a failed attempt.
             failure_reason: Short machine-readable reason for a failed attempt.
             observed_at: Time of the gateway call that triggered the attempt.
+            max_chars: Stored summary length, applied after masking so a
+                credential crossing the cap cannot survive as a prefix.
 
         Returns:
             The updated runtime session, or ``None`` when it was not found.
@@ -2286,7 +2289,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             return db_obj
         from preloop.models.crud.execution_credentials import for_session
 
-        summary = for_session(db, db_obj.id).mask(summary)
+        summary = for_session(db, db_obj.id).mask(summary)[:max_chars]
         if summary != db_obj.summary or db_obj.summary_updated_at is None:
             db_obj.summary = summary
             db_obj.summary_updated_at = observed_at

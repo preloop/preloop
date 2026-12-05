@@ -60,7 +60,6 @@ def _generate(service: OpenAIGatewayService) -> str | None:
         return service._generate_runtime_session_summary(
             summary_model=_model(),
             existing_summary=None,
-            usage=_usage(),
             request_payload={"messages": [{"role": "user", "content": "hello"}]},
             response_payload={"choices": []},
         )

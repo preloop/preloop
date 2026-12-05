@@ -389,8 +389,10 @@ class RuntimeSessionSummary(BaseModel):
     summary: Optional[str] = None
     summary_updated_at: Optional[datetime] = None
     #: Why the latest summary attempt produced no text, for example
-    #: ``output_budget_exhausted`` or ``no_default_model``. ``None`` once a
-    #: summary is stored or when no attempt has run.
+    #: ``output_budget_exhausted`` or ``no_default_model``. It describes the
+    #: latest attempt only: a failure after an earlier success keeps that
+    #: summary, so both fields can be set. The next successful attempt clears
+    #: it; ``None`` also means no attempt has failed yet.
     summary_failure_reason: Optional[str] = None
     started_at: datetime
     last_activity_at: Optional[datetime] = None

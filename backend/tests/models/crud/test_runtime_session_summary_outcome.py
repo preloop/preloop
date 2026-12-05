@@ -2,7 +2,10 @@
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
+
+from preloop.utils.execution_credentials import CredentialMasker
 
 from preloop.models.crud import crud_runtime_session, crud_session_search_document
 from preloop.models.models.session_search_document import (
@@ -85,3 +88,29 @@ def test_missing_session_is_a_no_op(db_session: Any, test_user: Any) -> None:
         )
         is None
     )
+
+
+def test_credential_crossing_the_cap_is_masked_not_cut(
+    db_session: Any, test_user: Any
+) -> None:
+    """Masking runs before the length cap, so no credential prefix is stored."""
+    token = "pl_exec_" + "s" * 40
+    prefix = "x" * 990
+    session = _session(db_session, test_user.account_id)
+    with patch(
+        "preloop.models.crud.execution_credentials.for_session",
+        return_value=CredentialMasker.from_values([token]),
+    ):
+        crud_runtime_session.record_summary_outcome(
+            db_session,
+            account_id=str(test_user.account_id),
+            runtime_session_id=str(session.id),
+            summary=prefix + token,
+            failure_reason=None,
+            observed_at=datetime.now(timezone.utc),
+            max_chars=1_000,
+        )
+    db_session.refresh(session)
+    assert len(session.summary) <= 1_000
+    assert session.summary.startswith(prefix + "[REDACTED")
+    assert "pl_exec_" not in session.summary
