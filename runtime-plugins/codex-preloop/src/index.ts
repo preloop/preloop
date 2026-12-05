@@ -18,6 +18,7 @@ import { knownCheckouts } from "./checkouts.js";
 
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -40,7 +41,9 @@ import {
 } from "./sessions.js";
 import { SessionActivity, TranscriptObserver } from "./observer.js";
 import { AppServerDriver, AppServerEvent } from "./app-server-client.js";
-import { LauncherBridge, OwnershipMode } from "./mode.js";
+import { LauncherBridge, OwnershipMode, availableModes } from "./mode.js";
+import type { ControlOption } from "./mode.js";
+import { FetchLike, PromptAttachment, prepareAttachments } from "./attachments.js";
 import {
   WorkspaceError,
   resolveWorkingDirectory,
@@ -65,12 +68,20 @@ export type {
 } from "./sessions.js";
 export { TranscriptObserver, summarizeRolloutRecords } from "./observer.js";
 export type { SessionActivity } from "./observer.js";
-export { LauncherBridge, defaultSocketPath } from "./mode.js";
-export type { OwnershipMode, IpcMessage } from "./mode.js";
+export { LauncherBridge, defaultSocketPath, availableModes } from "./mode.js";
+export type { OwnershipMode, IpcMessage, ControlOption } from "./mode.js";
 export { WorkspaceManager } from "./workspace.js";
 export { AppServerDriver, mapNotification } from "./app-server-client.js";
 export type { AppServerEvent, AppServerTransport } from "./app-server-client.js";
 export type { WorkspaceSpec } from "./workspace.js";
+
+/** Sidecar-originated session_progress kinds, beside the daemon's. */
+type ProgressEvent =
+  | AppServerEvent
+  | { kind: "prompt_queued"; command_id?: string; position: number }
+  | { kind: "prompt_dequeued"; command_id?: string }
+  | { kind: "model_changed"; model: string }
+  | { kind: "mode_changed"; mode: string };
 
 export type OperatorCommand = {
   message_id?: string;
@@ -93,8 +104,17 @@ export type OperatorCommand = {
     start_new_session?: boolean;
     cwd?: string;
     spawn_worktree?: boolean;
+    model?: string;
+    mode?: string;
+    attachments?: PromptAttachment[];
   };
 };
+
+/** Model or mode chosen remotely for one session (or for new sessions). */
+type SessionOverride = { model?: string; mode?: string };
+
+/** Longest the capabilities frame waits for the daemon's model list. */
+const MODEL_LIST_TIMEOUT_MS = 3_000;
 
 /** Headers the Agent Control WS already accepts (Authorization: Bearer). */
 export function controlAuthHeaders(token: string): { Authorization: string } {
@@ -152,6 +172,15 @@ export class PreloopCodexSidecar {
   /** Bounded dedupe for a non-employee sidecar. Not written to disk. */
   private memoryOutcomes = new Map<string, StoredCommandOutcome>();
   private ledgerLoaded = false;
+  /** Models reported by `model/list` (or the configured model). */
+  private models: ControlOption[] = [];
+  private daemonDefaultModel?: string;
+  /** set_model / set_mode choices keyed by native or runtime session id. */
+  private readonly overrides = new Map<string, SessionOverride>();
+  /** Choices made without a session id; they apply to new sessions. */
+  private defaultOverride: SessionOverride = {};
+  /** Downloads prompt attachments. Replaced in tests. */
+  attachmentFetch?: FetchLike;
 
   /**
    * Path of the durable employee ledger, when this command needs one.
@@ -363,11 +392,99 @@ export class PreloopCodexSidecar {
     socket.on("open", () => {
       this.log("Agent Control: connected; announcing capabilities");
       this.reconnectAttempts = 0;
-      this.sendEnvelope({
-        type: "presence",
-        name: "capabilities",
-        message_id: randomUUID(),
-        payload: {
+      void this.refreshModels(MODEL_LIST_TIMEOUT_MS).then(() => {
+        if (this.socket !== socket) return;
+        this.sendEnvelope({
+          type: "presence",
+          name: "capabilities",
+          message_id: randomUUID(),
+          payload: this.capabilitiesPayload(config),
+        });
+        this.startHeartbeat(config);
+        void knownCheckouts(config, this.observer?.recentDirectories()).then(checkouts => {
+          if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+          this.sendEnvelope({ type: "presence", name: "checkout_inventory", payload: { checkouts, version: pluginVersion, plugin_path: pluginPath } });
+        });
+      });
+    });
+
+    socket.on("message", (data) => {
+      void this.handleFrame(socket, websocketDataToString(data));
+    });
+    this.wireClose(socket);
+  }
+
+  /**
+   * Capability ids this sidecar really implements. `set_model` needs a
+   * model list (from the daemon or the config).
+   */
+  capabilityIds(): string[] {
+    const ids = [
+      "send_text_prompt",
+      "send_voice_transcript",
+      "target_existing_session",
+      "start_new_session",
+      "interrupt",
+      "request_takeover",
+      "release",
+      "queue_prompt",
+      "set_mode",
+      "attachments_image",
+      "attachments_file",
+      // Tool approvals go through Preloop (the ~/.codex/hooks.json hook), and
+      // the server enforces session and always scope on its side.
+      "approval_scope_session",
+      "approval_scope_always",
+    ];
+    if (this.models.length > 0) ids.splice(8, 0, "set_model");
+    return ids;
+  }
+
+  /** Selectable modes (Codex sandbox modes allowed by this config). */
+  modes(): ControlOption[] {
+    return availableModes((this.controlConfig ?? this.verify()).codex_allow_full_access === true);
+  }
+
+  /** Model new turns use when no session override is set. */
+  currentModel(sessionId?: string): string | null {
+    const override = sessionId ? this.overrides.get(sessionId) : undefined;
+    return override?.model
+      ?? this.defaultOverride.model
+      ?? (this.controlConfig?.codex_model?.trim() || undefined)
+      ?? this.daemonDefaultModel
+      ?? null;
+  }
+
+  /** Load the model list from the daemon, else fall back to the config. */
+  async refreshModels(timeoutMs = MODEL_LIST_TIMEOUT_MS): Promise<ControlOption[]> {
+    let models: ControlOption[] = [];
+    if (this.appServer && typeof this.appServer.listModels === "function") {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const listed = await Promise.race([
+          this.appServer.listModels(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("model/list timed out")), timeoutMs);
+          }),
+        ]);
+        models = listed.models;
+        this.daemonDefaultModel = listed.defaultModel;
+      } catch (error) {
+        this.log(`codex app-server model list unavailable: ${errorMessage(error)}`);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    const configured = this.controlConfig?.codex_model?.trim();
+    if (configured && !models.some((model) => model.id === configured)) {
+      models.unshift({ id: configured, label: configured });
+    }
+    this.models = models;
+    return models;
+  }
+
+  capabilitiesPayload(config: ControlConfig): Record<string, unknown> {
+    return {
           status: "online",
           protocol: PROTOCOL,
           runtime: this.runtime,
@@ -391,25 +508,20 @@ export class PreloopCodexSidecar {
             // Delegated to the ~/.codex/hooks.json approval hook, not us.
             tool_approval: true,
           },
+          capability_ids: this.capabilityIds(),
+          models: this.models,
+          modes: this.modes(),
+          current_model: this.currentModel(),
           session_mode: this.currentMode(),
           owned_session_ids: this.sessions?.ownedSessionIds() ?? [],
           reachable_session_ids: this.reachableSessionIds(),
           queued_count: 0,
           runtime_principal_id: config.runtime_principal_id,
           runtime_principal_name: config.runtime_principal_name,
-        },
-      });
-      this.startHeartbeat(config);
-      void knownCheckouts(config, this.observer?.recentDirectories()).then(checkouts => {
-        if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
-        this.sendEnvelope({ type: "presence", name: "checkout_inventory", payload: { checkouts, version: pluginVersion, plugin_path: pluginPath } });
-      });
-    });
+    };
+  }
 
-    socket.on("message", (data) => {
-      void this.handleFrame(socket, websocketDataToString(data));
-    });
-
+  private wireClose(socket: WebSocket): void {
     socket.on("close", (code, reason) => {
       this.log(`Agent Control: connection closed (code ${code})`);
       this.stopHeartbeat();
@@ -609,6 +721,9 @@ export class PreloopCodexSidecar {
     if (command.name === "release") {
       return this.releaseToLocal(targetSessionId ?? resumeSessionId);
     }
+    if (command.name === "set_model" || command.name === "set_mode") {
+      return this.applySessionSetting(command.name, payload);
+    }
     if (command.name !== "send_message") {
       return undefined;
     }
@@ -628,17 +743,32 @@ export class PreloopCodexSidecar {
       return "interrupted";
     }
 
-    const text = payload.text ?? payload.message ?? "";
+    let text = payload.text ?? payload.message ?? "";
+    const hasAttachments = Array.isArray(payload.attachments) && payload.attachments.length > 0;
+    const override = this.overrideFor(targetSessionId, resumeSessionId);
     const liveThread = payload.start_new_session === true
       ? undefined
       : this.appServerThread(targetSessionId, resumeSessionId);
     if (liveThread) {
       // A TUI on the shared daemon: type into it. Never resume it through
       // the SDK (that would fork the user's session) and never take over.
-      if (!text.trim()) {
+      // A line sent while a turn runs is steered into that turn (never
+      // rejected, never queued); model and mode wait for the next turn.
+      if (!text.trim() && !hasAttachments) {
         throw new Error("send_message requires non-empty text");
       }
-      const turn = await this.appServer!.sendTurn(liveThread, text);
+      const config = this.verify();
+      const prepared = await prepareAttachments(payload.attachments, text,
+        this.appServer!.threadCwd?.(liveThread) ?? config.workspace_root ?? os.homedir(),
+        config.bearer_token, config.control_ws_url, this.attachmentFetch);
+      const turnOptions = {
+        ...(override.model ? { model: override.model } : {}),
+        ...(override.mode ? { sandboxMode: override.mode } : {}),
+        ...(prepared.images.length ? { images: prepared.images } : {}),
+      };
+      const turn = Object.keys(turnOptions).length
+        ? await this.appServer!.sendTurn(liveThread, prepared.text, undefined, turnOptions)
+        : await this.appServer!.sendTurn(liveThread, prepared.text);
       return {
         reply_text: turn.finalResponse,
         session_id: liveThread,
@@ -653,7 +783,7 @@ export class PreloopCodexSidecar {
       await this.takeOver(nativeTarget);
     }
 
-    if (!text.trim()) {
+    if (!text.trim() && !hasAttachments) {
       throw new Error("send_message requires non-empty text");
     }
     const messageId = command.message_id;
@@ -680,6 +810,11 @@ export class PreloopCodexSidecar {
         "the Codex sidecar does not create git worktrees",
       );
     }
+    const config = this.verify();
+    const prepared = await prepareAttachments(payload.attachments, text,
+      cwd ?? config.workspace_root ?? os.homedir(), config.bearer_token,
+      config.control_ws_url, this.attachmentFetch);
+    text = prepared.text;
     const preparedCheckout = workspacePath !== undefined;
     if (preparedCheckout && cwd) {
       this.workspaces?.hold(cwd);
@@ -695,12 +830,64 @@ export class PreloopCodexSidecar {
         metadata: payload.metadata,
         cwd,
         startNewSession: payload.start_new_session === true,
+        ...(prepared.images.length ? { images: prepared.images } : {}),
+        ...(override.model ? { model: override.model } : {}),
+        ...(override.mode ? { sandboxMode: override.mode } : {}),
+        onQueued: (position, sessionId) => {
+          const id = sessionId ?? resumeSessionId ?? targetSessionId;
+          if (id) this.sendSessionProgress(id, { kind: "prompt_queued", command_id: command.message_id, position });
+        },
+        onDequeued: (sessionId) => {
+          const id = sessionId ?? resumeSessionId ?? targetSessionId;
+          if (id) this.sendSessionProgress(id, { kind: "prompt_dequeued", command_id: command.message_id });
+        },
       });
     } finally {
       if (preparedCheckout && cwd) {
         this.workspaces?.release(cwd);
       }
     }
+  }
+
+  private overrideFor(...ids: (string | undefined)[]): SessionOverride {
+    const merged: SessionOverride = { ...this.defaultOverride };
+    for (const id of [...ids].reverse()) {
+      const override = id ? this.overrides.get(id) : undefined;
+      if (override?.model) merged.model = override.model;
+      if (override?.mode) merged.mode = override.mode;
+    }
+    return merged;
+  }
+
+  /**
+   * set_model / set_mode. The choice is stored per session and applied to
+   * the next turn; a running turn keeps its settings.
+   */
+  private applySessionSetting(
+    name: "set_model" | "set_mode",
+    payload: NonNullable<OperatorCommand["payload"]>,
+  ): string {
+    const value = (name === "set_model" ? payload.model : payload.mode)?.trim();
+    if (!value) throw new Error(`${name} requires a ${name === "set_model" ? "model" : "mode"}`);
+    if (name === "set_mode" && !this.modes().some((mode) => mode.id === value)) {
+      throw new Error(`Unsupported mode ${JSON.stringify(value)}`);
+    }
+    if (name === "set_model" && this.models.length > 0 && !this.models.some((model) => model.id === value)) {
+      throw new Error(`Unsupported model ${JSON.stringify(value)}`);
+    }
+    const key = name === "set_model" ? "model" : "mode";
+    const ids = [...new Set([resolveResumeSessionId(payload), resolveTargetSessionId(payload)]
+      .filter((id): id is string => typeof id === "string"))];
+    if (ids.length === 0) this.defaultOverride = { ...this.defaultOverride, [key]: value };
+    for (const id of ids) this.overrides.set(id, { ...this.overrides.get(id), [key]: value });
+    const progressId = ids[0];
+    if (progressId) {
+      this.sendSessionProgress(progressId, name === "set_model"
+        ? { kind: "model_changed", model: value }
+        : { kind: "mode_changed", mode: value });
+    }
+    this.publishPresence(progressId);
+    return value;
   }
 
   /**
@@ -748,7 +935,7 @@ export class PreloopCodexSidecar {
    * PROGRESS_FLUSH_MS; any other event of the thread flushes them first so
    * the order is kept.
    */
-  private sendSessionProgress(threadId: string, event: AppServerEvent): void {
+  private sendSessionProgress(threadId: string, event: ProgressEvent): void {
     const pending = this.pendingDeltas.get(threadId);
     if (event.kind === "assistant_delta" || event.kind === "status_title") {
       const sameItem =
@@ -780,7 +967,7 @@ export class PreloopCodexSidecar {
     this.emitSessionProgress(threadId, pending);
   }
 
-  private emitSessionProgress(threadId: string, event: AppServerEvent): void {
+  private emitSessionProgress(threadId: string, event: ProgressEvent): void {
     const seq = (this.progressSeq.get(threadId) ?? 0) + 1;
     this.progressSeq.set(threadId, seq);
     this.sendEnvelope({
@@ -835,7 +1022,7 @@ export class PreloopCodexSidecar {
   }
 
   /** Send the session_mode presence frame, with the reachable list. */
-  private publishPresence(): void {
+  private publishPresence(sessionId?: string): void {
     this.sendEnvelope({
       type: "presence",
       name: "session_mode",
@@ -847,6 +1034,9 @@ export class PreloopCodexSidecar {
         session_id: this.launcher.lastSessionId,
         owned_session_ids: this.sessions?.ownedSessionIds() ?? [],
         reachable_session_ids: this.reachableSessionIds(),
+        models: this.models,
+        modes: this.modes(),
+        current_model: this.currentModel(sessionId),
       },
     });
   }
