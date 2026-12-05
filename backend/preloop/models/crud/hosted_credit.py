@@ -177,6 +177,20 @@ def reservation_available(db: Session, *, account_id: Any) -> Decimal | None:
     return row.balance - row.reserved
 
 
+def reservation_capacity(
+    db: Session, *, account_id: Any
+) -> tuple[Decimal, Decimal] | None:
+    """Return ``(balance, reserved)`` for a locked wallet, or ``None`` if absent.
+
+    Callers hold the account lock. Used to tell credit held by outstanding
+    reservations apart from credit that is spent.
+    """
+    row = _credit_row(db, account_id, lock=True)
+    if row is None:
+        return None
+    return row.balance, row.reserved
+
+
 def _entry(
     db: Session, account_id: Any, operation_key: str
 ) -> models.HostedCreditLedger | None:

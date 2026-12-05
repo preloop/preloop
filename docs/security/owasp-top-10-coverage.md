@@ -1,6 +1,6 @@
 # OWASP Top 10 coverage: what Preloop does and does not do
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
 This page maps Preloop to the **OWASP Top 10 for Agentic Applications (2026)** and the
 **OWASP Top 10 for LLM Applications (2026)**, entry by entry. It exists so that anyone
@@ -21,7 +21,7 @@ Rules this page follows:
   under **Polarity**.
 - Preloop is not a certification, a conformity assessment, or legal advice.
 
-Edition labels used below: **Preloop (OSS)** is the Apache-2.0 repository, including users, invitations and teams with no access controls between users of an account. **Preloop Cloud** and **Preloop Enterprise** add roles, RBAC/ABAC, multi-approver workflows and AI-driven approvals. Unless stated
+Edition labels used below: **Preloop (OSS)** is the open source Apache-2.0 repository, including users, invitations and teams with no access controls between users of an account. **Preloop Cloud** and **Preloop Enterprise** add roles, RBAC/ABAC, multi-approver workflows and AI-driven approvals. Unless stated
 otherwise, a control below ships in OSS.
 
 <!-- MAINTAINERS: do not reword the "Mechanism" paragraphs casually. External graders
@@ -64,8 +64,8 @@ Docs: [Safety Layer](../guide/concepts/safety-layer.md), [Conditional Approval (
 ### ASI03:2026 Identity and Privilege Abuse
 
 **Mechanism.** Provider API keys and MCP server credentials are held in Preloop's
-secret store, encrypted with an application key derived from `SECRET_KEY`; agents
-never receive them. Onboarding mints a per-runtime credential, and the gateway issues
+secret store, encrypted with the deployment key (`SECURITY__ENCRYPTION_KEY`, or a key
+derived from `SECRET_KEY` when that is unset); agents never receive them. Onboarding mints a per-runtime credential, and the gateway issues
 short-lived gateway tokens to enrolled runtimes. Tool lists, allowed-model lists and
 budgets resolve per **subject** (API key or managed agent), so one runtime token sees
 only the tools and models intended for it. A subscription credential stored on one
@@ -92,7 +92,7 @@ provenance and checksums.
 
 Default posture: catalogue allowlist applies to any onboarded agent. Edition: OSS.
 Docs: [External MCP Tools](../guide/tools/external-mcp.md), security audit presets in the
-repository, `docs/release-verification.md`.
+repository, [Release verification](../release-verification.md).
 
 ### ASI05:2026 Unexpected Code Execution
 
@@ -122,7 +122,8 @@ sender. Preloop does not authenticate, sign or inspect agent-to-agent messages t
 do not pass through its gateway or MCP endpoint. Parent/child identity for harness
 subagents is documented as observed behaviour only; nothing is enforced.
 
-Edition: OSS. Docs: flow delegation and operator notes pages in the repository.
+Edition: OSS. Docs: [Flow delegation shapes](../guide/flow-delegation-shapes.md),
+[Operator notes](../guide/operator-notes.md).
 
 ### ASI08:2026 Cascading Failures
 
@@ -138,8 +139,8 @@ delegation tree, so fan-out from one parent is visible.
 Default posture: budgets and kill switch are off until configured/activated. Edition:
 OSS. Code: `backend/preloop/services/kill_switch.py`,
 `backend/preloop/services/model_gateway_budget_enforcer.py`,
-`backend/preloop/services/flow_delegation_budget.py`. Docs: account kill switch page
-in the repository, [Cost Analytics & Budgets](../guide/concepts/cost-analytics.md).
+`backend/preloop/services/flow_delegation_budget.py`. Docs: [Account kill switch](../guide/account-kill-switch.md),
+[Cost Analytics & Budgets](../guide/concepts/cost-analytics.md).
 
 ### ASI09:2026 Human-Agent Trust Exploitation
 

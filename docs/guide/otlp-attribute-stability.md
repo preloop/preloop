@@ -1,6 +1,6 @@
 # OTLP attribute stability policy
 
-Editions: OSS, Cloud, Enterprise.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise.
 
 This page states which OTLP span attributes and metrics you can build
 dashboards and alerts on, and how changes to them are announced. It covers

@@ -1,4 +1,4 @@
-# Attaching to a session from the terminal
+# Attach to a session from the terminal
 
 `preloop sessions attach` follows one running session as it happens, one line
 per event, and lets you talk back: a typed line becomes an operator note, and

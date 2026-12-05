@@ -1,6 +1,6 @@
 # The open-source control plane for AI agents
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 AI agents now deploy code, change infrastructure, move money, touch production data, and burn model spend, in seconds, without anyone in the loop. The problem is not that agents are useless. The problem is that uncontrolled tool access, model access, and runtime identity turn one bad prompt, one hallucination, or one compromised agent into a production incident, a runaway bill, or an audit gap.
 
@@ -70,8 +70,8 @@ AI Agent → Preloop → [Policy check]  → Allow / Deny / Require Approval →
 Preloop works with OpenClaw, OpenCode, Claude Code, Codex CLI, Gemini CLI, Hermes, Cursor, Cline, Windsurf, and other MCP-compatible agents or managed runtimes.
 
 !!! info "Edition notes"
-    - **Open Source** gives you the core control plane: policy enforcement, approvals (including native tool approvals) and `ask_user` questions, the model gateway, cost analytics and budgets, runtime sessions with the full session-optimization loop (analyze / apply / replay-verify, BYOK-powered), tracker integrations, agentic flows, and Agent Control backend APIs.
-    - **Cloud / Enterprise** add richer controls: users, roles and teams, multi-approver and AI-driven approvals, per-user and per-team budgets with limit notifications, model price overrides (including multi-currency), metered hosted-model analysis, and provider billing reconciliation. See [Enterprise Billing & FinOps](guide/integrations/enterprise-billing.md).
+    - **Preloop** (open source) gives you the core control plane: policy enforcement, approvals (including native tool approvals) and `ask_user` questions, the model gateway, cost analytics and budgets, runtime sessions with the full session-optimization loop (analyze / apply / replay-verify, BYOK-powered), tracker integrations, agentic flows, and Agent Control backend APIs.
+    - **Preloop Cloud** (hosted; Teams is one of its plans) and **Preloop Enterprise** (self-hosted commercial) add richer controls: users, roles and teams, multi-approver and AI-driven approvals, per-user and per-team budgets with limit notifications, model price overrides (including multi-currency), metered hosted-model analysis, and provider billing reconciliation. See [Enterprise Billing & FinOps](guide/integrations/enterprise-billing.md).
     - **Mobile apps** are proprietary clients that work with hosted and self-hosted Preloop deployments.
 
 ## Start Here

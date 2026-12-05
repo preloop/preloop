@@ -1,6 +1,6 @@
 # CRA Article 14 reporting runbooks
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
 Operational fill-in templates for the three reports CRA Article 14 requires
 from a manufacturer once it becomes aware of an actively exploited

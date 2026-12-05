@@ -279,11 +279,15 @@ def _gitlab_clone_slug(url: str, tracker: Any) -> str:
     tracker_url = details.get("url") or tracker.url or "https://gitlab.com"
     try:
         host = urlsplit(tracker_url)
-        clone = urlsplit(url)
-        if (host.scheme, host.hostname, host.port) != (
-            clone.scheme,
-            clone.hostname,
-            clone.port,
+        clone = urlsplit(url if "://" in url else f"{host.scheme}://{url}")
+        default_ports = {"https": 443, "http": 80}
+        if (
+            host.scheme not in default_ports
+            or not host.hostname
+            or host.scheme != clone.scheme
+            or host.hostname != clone.hostname
+            or (host.port or default_ports[host.scheme])
+            != (clone.port or default_ports[clone.scheme])
         ):
             return ""
     except ValueError:

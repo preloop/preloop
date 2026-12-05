@@ -6,8 +6,14 @@ deposited since its last run and turns what they say into suggestions for a
 person and approved actions. Every run that finds transcripts leaves one
 report artifact listing them.
 
-It ships disabled. Open **Flows > New flow**, pick **Transcript evaluation**
-under *Scheduled*, review the options below and enable it.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Cross-agent
+mode needs a grant written through Preloop Enterprise governance settings (see
+below).
+
+It ships disabled. Open **Flows > Create flow**, pick **Transcript evaluation**
+under *Scheduled review*, review the options below and enable it. Transcripts
+are usually produced by the
+[Audio transcription agent](audio-transcription-agent.md).
 
 ## What one run does
 
@@ -68,7 +74,7 @@ other schedule; the window follows.
   prompt to do so.
 - **Cross-agent mode** (`scope: account`) evaluates transcripts deposited by
   any agent of the account. It needs the `artifact_search.account_scope`
-  grant for this flow, which is written through the Enterprise Edition
+  grant for this flow, which is written through the Preloop Enterprise
   governance settings. Without the grant `search_artifacts` refuses the call
   with `account_scope_not_granted`; the run ends with status `error` and that
   reason instead of quietly evaluating a narrower set.

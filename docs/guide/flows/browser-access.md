@@ -1,6 +1,6 @@
 # Browser access for flow agents
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 This page says what enforces network access for a flow agent that drives a
 browser, and what does not. The profile that installs the browser is

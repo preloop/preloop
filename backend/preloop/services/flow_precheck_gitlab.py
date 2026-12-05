@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -17,6 +17,7 @@ from preloop.services.flow_precheck_reader import (
     CAUSE_BAD_RESPONSE,
     CAUSE_NOT_FOUND,
     CAUSE_RATE_LIMITED,
+    CAUSE_REQUEST_BUDGET,
     CAUSE_SERVER_ERROR,
     CAUSE_TIMEOUT,
     CAUSE_UNREACHABLE,
@@ -154,7 +155,9 @@ class GitLabPrecheckReader:
         )
         return cls(client, budget, credential_scope=credential_scope)
 
-    async def _get(self, path: str, **params: Any) -> ConditionalResponse:
+    async def _get(
+        self, path: str, *, request_ceiling: int | None = None, **params: Any
+    ) -> ConditionalResponse:
         """GET a fixed API path, preserving pagination metadata on cache hits."""
         if params:
             path = f"{path}?{urlencode(sorted(params.items()))}"
@@ -163,6 +166,10 @@ class GitLabPrecheckReader:
         if cached is not None:
             return cached
         previous: ConditionalResponse | None = ETAG_CACHE.get(key)
+        if request_ceiling is not None and self._budget.requests >= request_ceiling:
+            raise PrecheckError(
+                CAUSE_REQUEST_BUDGET, "GitLab merge request scan reached its limit"
+            )
         self._budget.spend()
         try:
             response = await self._client.conditional_get(
@@ -215,9 +222,11 @@ class GitLabPrecheckReader:
         RESULT_CACHE.put(key, response, self._cache_ttl)
         return response
 
-    async def _object(self, path: str) -> dict[str, Any]:
+    async def _object(
+        self, path: str, *, request_ceiling: int | None = None
+    ) -> dict[str, Any]:
         """GET an object or report a malformed response."""
-        body = (await self._get(path)).body
+        body = (await self._get(path, request_ceiling=request_ceiling)).body
         if not isinstance(body, dict):
             raise PrecheckError(CAUSE_BAD_RESPONSE, "GitLab returned an invalid object")
         return body
@@ -230,14 +239,28 @@ class GitLabPrecheckReader:
         return branch
 
     async def _pages(
-        self, path: str, *, max_pages: int, per_page: int = _PAGE_SIZE, **params: Any
+        self,
+        path: str,
+        *,
+        max_pages: int,
+        per_page: int = _PAGE_SIZE,
+        max_items: int | None = None,
+        keep: Callable[[dict[str, Any]], bool] | None = None,
+        request_ceiling: int | None = None,
+        **params: Any,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Follow pagination hints using only a locally generated page number."""
         items: list[dict[str, Any]] = []
         for page in range(1, max_pages + 1):
-            response = await self._get(path, per_page=per_page, page=page, **params)
+            response = await self._get(
+                path,
+                per_page=per_page,
+                page=page,
+                request_ceiling=request_ceiling,
+                **params,
+            )
             rows = _rows(response)
-            items.extend(rows)
+            items.extend(row for row in rows if keep is None or keep(row))
             next_page = response.headers.get("X-Next-Page")
             link = response.headers.get("Link")
             if next_page is not None:
@@ -248,6 +271,8 @@ class GitLabPrecheckReader:
                 )
             else:
                 has_more = len(rows) >= per_page
+            if max_items is not None and len(items) >= max_items:
+                return items[:max_items], has_more or len(items) > max_items
             if not has_more:
                 return items, False
         return items, True
@@ -261,34 +286,40 @@ class GitLabPrecheckReader:
     ) -> ReadPage:
         """Read the oldest updated open merge requests and enrich their state."""
         path = f"{_project_path(repository)}/merge_requests"
-        rows, truncated = await self._pages(
-            path,
-            max_pages=MAX_PULL_REQUEST_PAGES,
-            per_page=_MAX_MERGE_REQUEST_DETAILS,
-            state="opened",
-            scope="all",
-            order_by="updated_at",
-            sort="asc",
-        )
-        candidates = [row for row in rows if include_drafts or not _draft(row)]
+        # Leave some room for other checks in this evaluation.
+        ceiling = self._budget.max_requests - min(5, self._budget.max_requests // 4)
         items: list[PullRequestState] = []
-        for row in candidates[:_MAX_MERGE_REQUEST_DETAILS]:
-            number = _number(row, "iid")
-            details_path = f"{path}/{number}"
-            detail = await self._object(details_path)
-            if detail.get("state", "opened") != "opened":
-                continue
-            if not include_drafts and _draft(detail):
-                continue
-            item, partial = await self._merge_request(
-                repository, details_path, number, detail, claim_labels
+        try:
+            rows, truncated = await self._pages(
+                path,
+                max_pages=MAX_PULL_REQUEST_PAGES,
+                per_page=_MAX_MERGE_REQUEST_DETAILS,
+                max_items=_MAX_MERGE_REQUEST_DETAILS,
+                keep=lambda row: include_drafts or not _draft(row),
+                request_ceiling=ceiling,
+                state="opened",
+                scope="all",
+                order_by="updated_at",
+                sort="asc",
             )
-            items.append(item)
-            truncated = truncated or partial
-        return ReadPage(
-            items=tuple(items),
-            truncated=truncated or len(candidates) > _MAX_MERGE_REQUEST_DETAILS,
-        )
+            for row in rows:
+                number = _number(row, "iid")
+                details_path = f"{path}/{number}"
+                detail = await self._object(details_path, request_ceiling=ceiling)
+                if detail.get("state", "opened") != "opened":
+                    continue
+                if not include_drafts and _draft(detail):
+                    continue
+                item, partial = await self._merge_request(
+                    repository, details_path, number, detail, claim_labels, ceiling
+                )
+                items.append(item)
+                truncated = truncated or partial
+        except PrecheckError as exc:
+            if exc.cause != CAUSE_REQUEST_BUDGET:
+                raise
+            truncated = True
+        return ReadPage(items=tuple(items), truncated=truncated)
 
     async def _merge_request(
         self,
@@ -297,19 +328,24 @@ class GitLabPrecheckReader:
         number: int,
         row: dict[str, Any],
         claim_labels: Sequence[str],
+        request_ceiling: int,
     ) -> tuple[PullRequestState, bool]:
         """Map one merge request and the review metadata GitLab serves separately."""
         mergeable = _mergeable(row)
         labels = tuple(row.get("labels") or ())
         review = row.get("detailed_merge_status") == "requested_changes"
         if not review and row.get("reviewers"):
-            reviewers = _rows(await self._get(f"{path}/reviewers"))
+            reviewers = _rows(
+                await self._get(f"{path}/reviewers", request_ceiling=request_ceiling)
+            )
             review = any(
                 entry.get("state") == "requested_changes" for entry in reviewers
             )
         decision = "CHANGES_REQUESTED" if review else None
         if decision is None and mergeable == "MERGEABLE":
-            approvals = await self._object(f"{path}/approvals")
+            approvals = await self._object(
+                f"{path}/approvals", request_ceiling=request_ceiling
+            )
             if approvals.get("approved_by") and not approvals.get("approvals_left"):
                 decision = "APPROVED"
 
@@ -320,7 +356,9 @@ class GitLabPrecheckReader:
             or row.get("blocking_discussions_resolved") is False
         ):
             discussions, truncated = await self._pages(
-                f"{path}/discussions", max_pages=_MAX_DISCUSSION_PAGES
+                f"{path}/discussions",
+                max_pages=_MAX_DISCUSSION_PAGES,
+                request_ceiling=request_ceiling,
             )
             unresolved = sum(
                 any(
@@ -336,7 +374,9 @@ class GitLabPrecheckReader:
         wanted = {label.casefold() for label in claim_labels}
         if wanted.intersection(label.casefold() for label in labels):
             events, more = await self._pages(
-                f"{path}/resource_label_events", max_pages=_MAX_LABEL_EVENT_PAGES
+                f"{path}/resource_label_events",
+                max_pages=_MAX_LABEL_EVENT_PAGES,
+                request_ceiling=request_ceiling,
             )
             truncated = truncated or more
             for event in events:

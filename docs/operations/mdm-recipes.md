@@ -1,10 +1,15 @@
-# Staged MDM deployment recipes
+# Roll out Preloop hooks with your MDM in stages
 
-Use existing endpoint tooling to deliver a reviewed Claude Code hook overlay,
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
+
+MDM (mobile device management) tools such as Jamf, Fleet, Intune and Kandji
+deliver files and scripts to managed computers. Use existing endpoint tooling to deliver a reviewed Claude Code hook overlay,
 then verify the actual application before expanding the pilot. These recipes
 use plain file/script delivery. They do not require a Preloop signed PKG or MSI;
 those artifacts are not supplied here ([packaging work](https://github.com/preloop/preloop/issues/1343)).
 No OS, MDM vendor or Claude plan is assumed for an organization.
+
+![Agents > Extensions, with the Enforcement settings and the Download policy file button](../images/reference/console-extensions.png)
 
 Before selecting a rollout population, review the
 [per-OS coverage boundaries](../guide/endpoint-coverage.md#platform-scope) and
@@ -14,13 +19,9 @@ the server's discovery purge does not rotate MDM logs or local inventory files.
 
 ## Scope and prerequisites
 
-Source contracts reviewed on 2026-10-15 at Preloop commit
-`1f64f12fd8eaae54e562ec4a00b08a0c9a71cb2c`. The latest published release checked
-was v0.16.0: the examples require a reviewed candidate build containing these
-commands. Check `preloop agents managed-config claude-code --help` and
+The commands below ship in current Preloop CLI releases. Check `preloop agents managed-config claude-code --help` and
 `preloop agents discover --help` on the exact binary you distribute. Record its
-version and SHA256 and the server version. Source availability does not mean
-that a published installer includes the command.
+version and SHA256 and the server version. An older CLI build may not include every command.
 
 | Recipe | OS/app scope | Required tooling and version check | Local checks | Tenant completion |
 | --- | --- | --- | --- | --- |
@@ -76,7 +77,7 @@ user means pending, not successful enrollment. All-profile discovery does not
 authorize enrolling every user. Live Jamf-root and Intune-SYSTEM enrollment
 acceptance is still unverified.
 
-## Prepare one reviewed artifact
+## Prepare one reviewed file
 
 Download the [offline exporter wrapper](../assets/mdm-recipes/export-overlay.sh)
 and use your approved candidate binary. This wrapper never installs anything:
@@ -113,7 +114,7 @@ Windows). Restrict parent directories against user replacement. No secrets
 belong in this world-readable file. Restart Code and inspect `/status` for the
 effective managed source before testing actions.
 
-## Jamf Pro: plain delivery first
+## Deliver with Jamf Pro (plain delivery first)
 
 1. In a pilot-scoped Jamf policy, use the organization's existing package or
    [script delivery](https://learn.jamf.com/en-US/bundle/jamf-pro-documentation-current/page/Scripts.html)
@@ -138,7 +139,7 @@ execution. Plain file delivery does not depend on this optional service.
 
 - [ ] Jamf tenant pilot, restart, allow/deny/outage and rollback recorded.
 
-## Fleet: GitOps and script context
+## Deliver with Fleet (GitOps and scripts)
 
 Review Fleet's [scripts guide](https://fleetdm.com/guides/scripts) and
 [GitOps YAML schema](https://fleetdm.com/docs/configuration/yaml-files).
@@ -160,7 +161,7 @@ Record Fleet execution status separately from application verification.
 
 - [ ] Fleet tenant pilot and app-user scheduler validated; Linux distro recorded if used.
 
-## Intune macOS
+## Deliver with Intune on macOS
 
 Follow [Intune macOS shell scripts](https://learn.microsoft.com/en-us/intune/device-management/tools/run-shell-scripts-macos).
 Assign a small pilot group. Use a root-context delivery script or existing
@@ -176,7 +177,7 @@ its effective source after delivery. Record missing-session and retry behavior.
 
 - [ ] Intune macOS tenant delivery, signed-in collection and rollback validated.
 
-## Intune Windows
+## Deliver with Intune on Windows
 
 Follow [Intune PowerShell scripts](https://learn.microsoft.com/en-us/intune/device-management/tools/run-powershell-scripts-windows).
 Use your existing Win32/software delivery mechanism for the approved executable
@@ -199,7 +200,7 @@ and verify the actual managed source, allow/deny, missing user and rollback.
 
 - [ ] Intune Windows PowerShell syntax/runtime and tenant acceptance validated.
 
-## Kandji
+## Deliver with Kandji
 
 Use [Custom Scripts](https://support.kandji.io/kb/custom-scripts-overview) or the
 organization's approved custom software distribution. Custom Scripts execute as
@@ -215,7 +216,7 @@ per-user collector schedule independent of the file delivery library item.
 
 - [ ] Kandji tenant delivery, per-user scheduler, drift and rollback validated.
 
-## Inventory and reporting schedule
+## Schedule inventory and reporting
 
 The supplied user scripts run `agents discover --inventory`: safe offline JSON,
 no auth, upload, onboarding or usage observation. Pin the CLI path; collect in
@@ -289,7 +290,7 @@ per extension, up to 200 per app context). Allow for the larger report when
 sizing MDM output capture. Existing v1/v2 reports remain accepted; a v3 collector
 retries without extensions only when the server rejects the schema version.
 
-## Extension compliance check
+## Check extension compliance {#extension-compliance-check}
 
 Download the account policy from the console Extensions tab (**Download policy
 file**) or `GET /api/v1/agents/extension-approvals/export` (`view_agents`). The
@@ -316,7 +317,7 @@ preloop agents extensions check --policy-file /path/to/policy.json
 The check proves that extension files are present or absent in the locations
 the collector reads. It does not prove what the agent loaded or executed.
 
-## Extension restrictions
+## Restrict extensions {#extension-restrictions}
 
 The **Extensions → Enforcement** card renders an account's explicit marketplace
 policy and Unapproved marketplace plugin names into a separate drop-in. It does
@@ -405,8 +406,8 @@ operator's intended channel in the manifest; it does not change the JSON or
 verify delivery. The default is `--delivery endpoint_file`.
 
 **Delivery is unverified for agents routed through Preloop with a non-default
-`ANTHROPIC_BASE_URL`.** The Team/Enterprise organisation experiment in #2320
-criterion 11a has not been performed. Do not assume that onboarding through
+`ANTHROPIC_BASE_URL`.** Delivery through a vendor organization console has not been tested with
+Preloop routing ([#2320](https://github.com/preloop/preloop/issues/2320)). Do not assume that onboarding through
 Preloop receives admin-console policy. Prefer the endpoint file for Preloop
 routes, personal plans, API keys and cloud-provider routes. For eligible managed
 plans, the vendor console can simplify rollout only after delivery is verified
@@ -432,8 +433,7 @@ bundle and other managed sources. Reverting Preloop or downgrading the policy
 migration does not remove files already deployed to devices. Registered extension
 bundle revisions then remain inert metadata.
 
-
-## Daily reporting from an installed runner
+## Report daily from an installed runner
 
 A resident runner now supplies recurring discovery without a second MDM task.
 It reports agents and extensions with its own reporting capability after a short
@@ -462,7 +462,6 @@ last attempt, result and last success. No extra report token is required. Report
 never enroll agents or modify application files; installation and enrollment stay
 separate MDM actions. See the [automatic reporting contract](../guide/agent-discovery-reporting.md#automatic-runner-reports)
 for retries, disclosure and privacy controls.
-
 
 Automatic reports also follow the extension content privacy controls:
 `discovery.extension_content: false` or `PRELOOP_NO_EXTENSION_CONTENT=1` turns

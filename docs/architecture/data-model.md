@@ -1,6 +1,6 @@
 # preloop.models
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
 
 `preloop.models` is the data layer: SQLAlchemy, Pydantic, CRUD, and Alembic. This chapter covers models, PostgreSQL + PGVector, the schema, and backend project layout.
 
@@ -28,10 +28,9 @@ The backend codebase is organized to separate concerns between the data models, 
 
 *   **`backend/preloop/sync/`**:
     *   **`scanner/`**: Core logic for polling trackers and processing data.
-    *   **`trackers/`**: Client implementations for different issue trackers (Jira, GitHub, GitLab).
-    *   **`embeddings/`**: Logic for generating vector embeddings from issue text.
-    *   **`scheduler/`**: Task scheduling logic for regular synchronization.
-    *   **`worker/`**: Worker process logic for consuming tasks from NATS.
+    *   **`trackers/`**: Client implementations for issue trackers (Jira, GitHub, GitLab, Azure DevOps, Bitbucket Cloud, Bitbucket Data Center).
+    *   **`services/`**: Long-running services, including the NATS worker (`nats_worker.py`), flow schedules and the event bus.
+    *   **`tasks.py`**: Task definitions consumed by the worker.
 
 *   **`backend/preloop/api/`**:
     *   **`endpoints/`**: API route definitions grouped by resource.
@@ -52,7 +51,7 @@ The detailed schema is defined using SQLAlchemy models within the `preloop.model
 *   **Trackers:** Holds specific tracker instance details and encrypted credentials.
 *   **Issues:** Stores core issue data (ID, title, description, status, labels, etc.) synchronized from trackers.
 *   **Issue Embeddings:** Contains vector embeddings (using PGVector `vector` type) linked to issues, used for similarity search.
-*   **Session search corpus:** `session_search_document` stores one chunk per slice of session content (gateway interaction, transcript message, tool call, operator note, session summary) with a stored `tsvector` plus an optional 1536-dimension embedding and partial HNSW index. `MODEL_GATEWAY_CAPTURE_CONTENT` gates stored text; `SESSION_SEARCH_INDEX_ENABLED` disables writes. `session_embedding_setting` is the per-account opt-in for the embedding worker. `POST /api/v1/runtime-sessions/search` reads the corpus in `keyword`, `semantic` or `hybrid` mode; the vector half only scores chunks stamped with the model that embedded the query, and anything that narrows coverage is named in the response's degraded block. `session_saved_search` stores a named, re-runnable question (query, mode, validated filters, snippet preferences) for one user inside one account, private until shared with the account, with the filter schema version and the ranking constants in force when it was saved so a re-run can say what no longer holds.
+*   **Session search corpus:** `session_search_document`, `session_embedding_setting` and `session_saved_search`. See [Session search corpus](#session-search-corpus) below.
 *   **Users:** Account-scoped identity. `user.auth_generation` (integer, default 0) is stamped on JWTs as `gen` and incremented by `POST /auth/sessions/revoke-all` so every outstanding access and refresh token is rejected.
 *   **CLI sessions (`cli_session`):** One row per CLI login (user, created, `last_seen_at`, user agent, host name, `revoked_at`). CLI JWTs carry the row id as `sid`; the refresh token's `jti` must match `refresh_jti`. Revoking the row rejects that login's tokens only.
 *   **Review publication receipts (`review_publication_receipt`):** One row per pull request review the code host accepted during a flow run, written by the MCP `update_pull_request` tool (account, execution, provider, repository, PR, head SHA when reported, action, provider review id). The review publication gate reads it; see [flows](flows.md#review-publication-receipts).
@@ -61,7 +60,7 @@ The detailed schema is defined using SQLAlchemy models within the `preloop.model
 Schema migrations are managed using Alembic within `preloop.models`.
 
 
-## Transactions and asynchronous request handling
+## Keep database work off the event loop
 
 Keep synchronous CRUD and password/credential work off the API event loop.
 Synchronous FastAPI handlers and dependencies already execute in workers. Async
@@ -127,7 +126,7 @@ The terminal body is still sent before deferred success accounting. Gemini close
 its nested stream explicitly so partial usage is recorded before request cleanup.
 
 
-## Connection-hold diagnostics
+## Diagnose held database connections
 
 Request sync and async engines enable `DB_POOL_HOLD_DIAGNOSTICS=true` by default.
 Each API and dedicated gateway process observes its own engines; the separate

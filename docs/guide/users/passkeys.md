@@ -1,6 +1,6 @@
 # Passkeys and passkey-only sign-in
 
-Editions: all (Preloop, Preloop Cloud, Preloop Enterprise).
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
 
 A passkey signs you in with your device's screen lock, fingerprint or
 security key instead of a password. Preloop asks the device to verify you
@@ -16,6 +16,8 @@ factor when prompted. For your first factor, sign in again if prompted. Your bro
 operating system asks you to confirm with your PIN, fingerprint or face. A
 security key without a PIN is refused with "This security key did not verify
 you. Set a PIN or biometric on it, or register a different passkey."
+
+![Settings > Security with password, authenticator app and passkey sections](../../assets/screenshots/guide/security.png)
 
 ## Require a passkey to sign in
 

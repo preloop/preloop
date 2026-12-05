@@ -1,6 +1,6 @@
 # Issue Triage Assistant preset
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Triage turns the issue itself into a spec and applies its complexity, risk and
 readiness tags. It writes a replaceable "Ready for development" section in the
@@ -12,6 +12,9 @@ up the issue without reading the flow execution output.
 
 The preset ships as `backend/presets/001-issue-triage-assistant.yaml`
 (slug `issue-triage-assistant`) and runs for `issue_opened` and `issue_updated`.
+
+For the full issue path from triage to merge, see
+[Issue lifecycle](issue-lifecycle.md).
 
 ## How it updates an issue
 
@@ -73,7 +76,8 @@ configuration, not part of the model's tool call, and it is part of the flow's
 context identity, so changing it invalidates stored assessment packets. An
 invalid block disables dispatch.
 
-An implementation flow such as the Automated Issue Implementation preset then
+An implementation flow such as the
+[Automated Issue Implementation](automated-issue-implementation.md) preset then
 triggers on `issue_labeled` with `trigger_config: {"labels": ["agent-ready"]}`.
 Bot-applied label events pass the loop guard, and a labeled event matches on the
 label it carries, so the complexity, risk and readiness label events of the same
@@ -176,7 +180,7 @@ issue list and choose **Run triage on selected**. Both call
 `POST /api/v1/flows/run-preset` with slug `issue-triage-assistant`.
 
 - Single run: `{ "preset_slug": "issue-triage-assistant", "target": { "kind": "issue", "issue_id": "..." } }`
-- Batch: `{ "preset_slug": "issue-triage-assistant", "targets": [ ... ] }` (1–25 issues, duplicate ids dropped, ownership checked before launch, per-item errors)
+- Batch: `{ "preset_slug": "issue-triage-assistant", "targets": [ ... ] }` (1 to 25 issues, duplicate ids dropped, ownership checked before launch, per-item errors)
 
 `confirm_create` is unchanged: a probe does not start a run. Production
 runs use `test_mode=false`. Implementer and reviewer run-preset behavior is
@@ -287,7 +291,8 @@ implementation flow and model; neither preset recommends them.
 
 ## Implementation freshness and publication
 
-Preset 011 refreshes the original issue and uses the controller-bound PR during
+The [Automated Issue Implementation](automated-issue-implementation.md)
+preset refreshes the original issue and uses the controller-bound PR during
 continuations. It reconciles current source, acceptance and linked work, preserves
 unpushed work on divergence, and implements only remaining in-scope behavior.
 Already-satisfied, overlapping or blocked work gets an honest failure report

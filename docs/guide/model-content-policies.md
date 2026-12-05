@@ -1,6 +1,6 @@
 # Model content policies
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 For detection limits, storage modes, reference-only verification and complete
 patient/payment examples, see [Sensitive-data handling](sensitive-data.md).
@@ -33,11 +33,11 @@ next to Tools), available by default to users with `view_policies` permission.
 Operators can hide the page with `PRELOOP_POLICIES_CONSOLE=false`; instance
 admins retain access and backend permission checks remain in force.
 The per-tool approval widget on Tools links here through **Manage in Policies**.
-In the OSS edition, `/console/governance` redirects here. With the Enterprise
+In open-source Preloop, `/console/governance` redirects here. With the Preloop Enterprise
 weekly review enabled, that route opens the report under **Audit > Weekly review**.
 
 Create, edit, disable, and delete rules from the Rules list. The
-primary action is Describe a change: the account default model proposes
+primary action is **Describe a change**: the account default model proposes
 an edited YAML document. The UI shows a unified YAML diff against the
 current export. Save applies it; Discard does not. Generation never
 auto-applies.
@@ -246,7 +246,7 @@ For a tool that returns the consent it acted under:
 sensitive_data:
   reference_only:
     - id: owner-data-reference-only
-      scope: {tools: [read_scope], servers: [lifecare-sandbox-source]}
+      scope: {tools: [read_scope], servers: [records-sandbox]}
       keep_fields:
         - "$.scope"              # from the arguments, stored under kept
         - "$result.consent_id"   # from the result, stored under kept_result
@@ -404,7 +404,7 @@ Where hits show up:
   the 7 days ending at `now` by default, or exactly the `start` and `end`
   the caller passes; both bounds are always applied, and the section
   reports the window it covered as `window_start` and `window_end`. The
-  digest is sent by the EE optimization plugin; without it, nothing is
+  digest is sent by the Preloop Enterprise optimization plugin; without it, nothing is
   sent.
 - `GET /api/v1/policies/notices/summary?days=7` (requires
   `view_policies`). `group_by` is `rule` (the default), `user`, or

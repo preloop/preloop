@@ -1,6 +1,6 @@
 # CI health collector
 
-`ci_health_report` is a builtin MCP tool that reads a repository's CI on the
+`ci_health_report` is a built-in MCP tool that reads a repository's CI on the
 server and returns one compact JSON report. It also keeps a failure ledger
 for the calling flow. A flow calls it first, then spends its model budget
 on judgment (what to fix, whether it is worth it) instead of on paging
@@ -37,11 +37,12 @@ All arguments are optional.
 | `branches` | all | Only runs on these branches. |
 | `protected_branches` | default branch | Their failures are read first. |
 | `critical_path_jobs` | none | Globs of the jobs that gate a merge (`test*`, `lint`). Without them, a run's gate is whichever job finished last. |
-| `max_runs` | 300 | Newest runs read per repository. |
-| `max_failed_logs` | 20 | Failed-job logs downloaded in total; other failed jobs get a job-level signature. |
-| `max_requests` | 500 | Provider requests per call, across repositories. |
+| `max_runs` | 300 | Newest runs read per repository (up to 1000). |
+| `max_failed_logs` | 20 | Failed-job logs downloaded in total (up to 50); other failed jobs get a job-level signature. |
+| `max_requests` | 500 | Provider requests per call, across repositories (10-2000). |
 | `rate_limit_floor` | 300 | Stop when the provider reports fewer remaining requests. |
-| `report_only` | `auto` | `auto` reports `mode.report_only: true` for the first `report_only_days` (14) after the ledger was created; `on` and `off` force it. |
+| `report_only` | `auto` | `auto` reports `mode.report_only: true` for the first `report_only_days` after the ledger was created; `on` and `off` force it. |
+| `report_only_days` | 14 | Length of the automatic report-only period (0-90). |
 | `ledger_updates` | none | Up to 50 `{signature_id, status, linked, note}` changes; see below. |
 
 ## What it returns
@@ -162,9 +163,8 @@ state cap.
 
 ## With a pre-check
 
-When the flow has a pre-check (the deterministic pre-run stage of #2541)
-that started the run,
-the URLs of the runs it matched (for example a "new failed runs" check)
+A pre-check is a deterministic stage that runs before the agent starts
+(see #2541). When a pre-check started the run, the URLs of the runs it matched (for example a "new failed runs" check)
 are read first. They are listed in `precheck_focus`. The pre-check decides
 *whether* a run is worth starting, using a few cheap requests. The collector
 does the heavier reading inside the run.
@@ -189,7 +189,8 @@ The flow page shows a **CI health** card for any flow with a ledger:
 - the failures worth a look;
 - the value the flow delivered over the last 7 days.
 
-The data is `GET /api/v1/flows/{flow_id}/ci-health?days=N` (`view_flows`).
+The data is `GET /api/v1/flows/{flow_id}/ci-health?days=N` (`view_flows`;
+`days` is 1-30, default 7).
 It is built from the ledger and the flow's executions (tokens, estimated
 cost, published pull requests), and calls no provider. See
 [Daily CI and QA review](daily-ci-qa-review.md#results-in-the-console).

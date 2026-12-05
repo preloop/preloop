@@ -1,6 +1,6 @@
 # Codex CLI onboarding
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 `preloop agents onboard "Codex CLI"` enrolls Codex, routes model traffic
 through the Preloop gateway, and can install approval hooks with

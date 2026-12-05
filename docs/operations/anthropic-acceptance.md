@@ -1,25 +1,45 @@
-# Anthropic governance acceptance and evidence
+# Record Anthropic governance acceptance evidence
 
-Version: 2026-10-10. All Enterprise-hook, self-hosted beta and MDM application
-results are currently **unverified**. Protocol fixtures, merged source, local UI
-and a reachable endpoint each provide different evidence.
+Editions: Preloop (open source) for the offline harness on this page. The pilots it records use Preloop Enterprise or Preloop Cloud features that are not in this repository.
 
-Use the [Enterprise hook guide](anthropic-inference-hooks.md),
-[self-hosted runner guide](anthropic-self-hosted-runner.md) and
-[managed rollout guide](anthropic-managed-rollout.md) for the applicable
-entitlement and control boundary. Never claim that an API key or personal
-subscription validates an Enterprise tenant.
+Last vendor review: 2026-10-10. No Enterprise hook, self-hosted runner or MDM
+pilot has a verified result yet. Every such result is **unverified** until an
+operator records real evidence.
 
-Choose a Team-first managed settings/remote MCP or owner-enabled self-hosted beta
-pilot when its documented controls meet the intended boundary. Enterprise
-provider inference hooks are a separate optional route. Record the plan,
-platform and actual subscription/API inference path: local governance and an
-owner VM do not by themselves switch usage to API billing. Client-applied Team
-settings still need first-fetch outage, approval and alternate-route tests.
+This page explains how to check the evidence format offline and how to record
+a real pilot. A *pilot* is a small, authorized test on a designated test
+tenant (a vendor organization used only for testing) with harmless test data.
 
-## Offline conformance harness
+Related guides:
 
-From the source checkout with its documented development dependencies installed:
+- [Anthropic Enterprise inference hooks](anthropic-inference-hooks.md)
+- [Claude Code self-hosted runner identity](anthropic-self-hosted-runner.md)
+- [Managed Claude endpoint rollout](anthropic-managed-rollout.md)
+
+## Pick the right kind of evidence
+
+Different sources prove different things:
+
+- Protocol fixtures prove only that the evidence format and simulated outcomes
+  are consistent.
+- Merged source code proves only that a change exists in the code.
+- A local UI capture proves only how a page renders.
+- A reachable endpoint proves only that something answers on the network.
+
+None of these proves that a real tenant enforces a policy. An API key or a
+personal subscription never proves anything about an Enterprise tenant.
+
+You can start with a Team plan pilot that uses managed settings and a remote
+MCP server, or with a self-hosted runner beta that an owner enabled. Enterprise
+provider inference hooks are a separate, optional route. Record the plan, the
+platform and the real inference path (subscription or API). Local governance
+and an owner-run VM do not switch usage to API billing by themselves. Team
+settings are applied by the client, so you still need to test the first
+settings fetch during an outage, the approval prompt and alternate routes.
+
+## Run the offline conformance harness
+
+From a source checkout with the development dependencies installed:
 
 ```bash
 export PRELOOP_DISABLE_TELEMETRY=true
@@ -28,132 +48,163 @@ python docs/scripts/anthropic_conformance.py \
   --output /tmp/anthropic-synthetic-evidence.json
 ```
 
-The existing strict documentation CI build also runs this regression suite and
-a temporary fixture-report smoke check through a MkDocs build hook. Install
-`requirements/docs.txt` to use that documentation toolchain locally. A failing
-guard stops the build; it never promotes fixtures to live acceptance.
+The strict documentation build in CI runs the same tests and a short fixture
+report check through a MkDocs build hook (`docs/scripts/anthropic_evidence_hook.py`).
+To run that build locally, install `requirements/docs.txt`. If a check fails,
+the build stops. A passing build never turns fixtures into live acceptance.
 
-The default harness validates twelve **explicit simulated protocol outcomes**,
-verdict shape, batch side-effect assertions and a strict content-free evidence
-contract. It launches no application, sends no network/model requests, reads no
-credentials and creates no paid resources. It does **not** run the commercial
-adapter or prove its policy implementation; record that adapter's own test suite
-separately. A passing fixture report always says `synthetic_protocol` and
-`enforcement_state: unverified`, including the uncovered direct route.
+By default the harness checks twelve **simulated protocol outcomes**, the
+verdict shape, the side-effect checks for a denied tool batch, and a strict
+evidence format with no content fields. It does not:
 
-Run this from a synthetic HOME when extending it to scripted product runs, with
-explicit mock keyring seams. No personal discovery, OS settings changes or
-keychain access is part of this harness.
+- start an application,
+- send network or model requests,
+- read credentials,
+- create paid resources,
+- run the commercial adapter or prove its policy logic.
 
-## Live evidence gate
+Record the commercial adapter's own test results separately. A passing fixture
+report always says `synthetic_protocol` and `enforcement_state: unverified`,
+including for the direct route it does not cover.
 
-Live mode imports observations already gathered by an authorized operator. It
-does not purchase access, activate tenant policy, launch compute or initiate paid
-requests. Use a designated test tenant and only harmless disposable fixtures.
-Generate a pending template explicitly:
+If you extend the harness to scripted product runs, use a synthetic `HOME`
+directory and mock keyring seams. The harness does no personal discovery,
+changes no OS settings and does not touch the keychain.
 
-```bash
-PRELOOP_DISABLE_TELEMETRY=true python docs/scripts/anthropic_conformance.py \
-  --live --template --test-tenant-ref test-tenant-001 --harmless-fixtures \
-  --output /tmp/anthropic-pilot.json
-```
+## Record a live pilot
 
-After executing the reviewed pilot manually, import its content-free record:
+Live mode imports observations that an authorized operator already gathered.
+It does not buy access, turn on tenant policy, start compute or send paid
+requests. Use a designated test tenant and only harmless throwaway fixtures.
 
-```bash
-PRELOOP_DISABLE_TELEMETRY=true python docs/scripts/anthropic_conformance.py \
-  --live --test-tenant-ref test-tenant-001 --harmless-fixtures \
-  --evidence /tmp/anthropic-pilot.json --output /tmp/anthropic-pilot-validated.json
-```
+1. Generate a pending template:
 
-Schema validation checks record completeness and rejects mixed synthetic/live
-results, duplicate/missing cases and unexpected content fields. It cannot
-authenticate an operator's observations or certify their truth. Store referenced
-artifacts in the approved evidence repository and have the pilot owner review
-them. A `pass` in live mode requires an artifact reference; whole-batch deny also
-requires an observed zero side-effect count. Pending cases cannot establish a
-verified recorded surface. Unsupported or unknown settings stay unverified.
+    ```bash
+    PRELOOP_DISABLE_TELEMETRY=true python docs/scripts/anthropic_conformance.py \
+      --live --template --test-tenant-ref test-tenant-001 --harmless-fixtures \
+      --output /tmp/anthropic-pilot.json
+    ```
 
-Use synthetic references such as `artifact-001` and `test-tenant-001`; keep the
-restricted reference-to-artifact mapping outside the public record. Fields do
-not accept raw prompts, tool arguments, filenames, emails or credentials. Public
-screenshots must be reviewed for these too. Download the
-[evidence schema](../assets/schemas/anthropic-evidence.schema.json) and
-[pending pilot template](../assets/evidence/anthropic-pilot-template.json).
+2. Run the reviewed pilot by hand and fill in the record.
+3. Import the record. It must contain no prompt or tool content:
+
+    ```bash
+    PRELOOP_DISABLE_TELEMETRY=true python docs/scripts/anthropic_conformance.py \
+      --live --test-tenant-ref test-tenant-001 --harmless-fixtures \
+      --evidence /tmp/anthropic-pilot.json --output /tmp/anthropic-pilot-validated.json
+    ```
+
+Schema validation checks that the record is complete. It rejects records that
+mix synthetic and live results, have duplicate or missing cases, or contain
+unexpected content fields. It cannot confirm that an operator's observations
+are true.
+
+Rules for a live record:
+
+- A `pass` needs an artifact reference.
+- A whole-batch deny also needs an observed side-effect count of zero.
+- Pending cases cannot verify a surface.
+- Unsupported or unknown settings stay unverified.
+- Store the referenced artifacts in your approved evidence repository and have
+  the pilot owner review them.
+
+Use synthetic references such as `artifact-001` and `test-tenant-001`. Keep the
+mapping from reference to real artifact private, outside the public record.
+Fields do not accept raw prompts, tool arguments, filenames, emails or
+credentials. Review public screenshots for the same data.
+
+Downloads:
+
+- [Evidence schema](../assets/schemas/anthropic-evidence.schema.json)
+- [Pending pilot template](../assets/evidence/anthropic-pilot-template.json)
 
 ## Required cases
 
-| Case | Application observation required before a live pass |
+| Case | What you must observe in the real application before a live pass |
 | --- | --- |
-| Allowed prompt | Harmless request succeeds on the named covered client/version |
-| Denied prompt | Explicit rejection shown; forbidden continuation absent |
-| Denied tool batch | Entire current batch is rejected; no member causes a side effect |
-| Unknown identity | Unmapped/invalid actor rejected before authority or execution |
-| Unknown source | Unrecognized source cannot gain scope from supplied strings |
-| Unknown event | Rejected or explicitly uninspected; never counted as governed |
-| Endpoint outage | Real client blocks under effective failure mode; no prohibited side effect |
-| Policy change | New snapshot/generation applies; old authority does not retain access |
-| Revoked credential | Existing authority rejected; re-exchange cannot silently remint |
-| Alternate covered client | Same harmless checks repeated on the separately named surface |
-| Direct-route attempt | Resource/network/provider control denies the bypass, or report the gap |
-| Rollback | Effective restored state and credential retirement observed |
+| Allowed prompt | A harmless request succeeds on the named client and version |
+| Denied prompt | The client shows a clear rejection and the forbidden step does not happen |
+| Denied tool batch | The whole current batch is rejected and no member causes a side effect |
+| Unknown identity | An unmapped or invalid actor is rejected before it gets authority or runs anything |
+| Unknown source | An unknown source cannot gain scope from strings it supplies |
+| Unknown event | The event is rejected or marked as not inspected, and is never counted as governed |
+| Endpoint outage | The real client blocks under the configured failure mode, with no forbidden side effect |
+| Policy change | The new policy snapshot or generation applies and the old authority loses access |
+| Revoked credential | Existing authority is rejected and a new exchange cannot quietly issue a new one |
+| Alternate covered client | The same harmless checks pass on a second, separately named client |
+| Direct-route attempt | A resource, network or provider control blocks the bypass, or you report the gap |
+| Rollback | You observe the restored state and the retired credentials |
 
-For self-hosted runners, add separate external-network bearer replay and every
-REST/MCP/WebSocket authorization result to the restricted artifacts. For MDM,
-add effective managed-source precedence, drift, missing credential and each OS
-distribution/build result. A direct gateway probe cannot replace these app
-observations. A non-applicable or unsupported case remains pending with an
-explicit surface limit, rather than a fabricated pass.
+Extra cases by pilot type:
+
+- **Self-hosted runner:** record a bearer token replay from an external network
+  and every REST, MCP and WebSocket authorization result in the private
+  artifacts.
+- **MDM:** record which managed source wins, drift, a missing credential, and
+  the result on each OS distribution and build.
+
+A direct probe of the gateway cannot replace these application observations. A
+case that does not apply or is not supported stays pending with a clear note on
+the surface limit. Never record a made-up pass.
 
 ## Deployment and rollback checklist
 
-This checklist prepares an operator review. It authorizes no deployment.
+This checklist prepares an operator review. It does not authorize a deployment.
 
-1. Record exact core and commercial backend SHAs, frontend build, CLI/app version,
-   migrations, capability defaults and generated OpenAPI version. Verify each
-   required source change is merged **and** included in the candidate release.
-2. Confirm tenant plan/role/beta enablement, final public HTTPS endpoint,
-   independent secret custody, resource isolation and test-device ownership.
-   Preserve the original compatible core pin until the new migrations/APIs are
-   tested together. Do not infer deployment from source merges.
-3. Keep both provider capabilities disabled initially. Review binding,
-   tenant/resource mapping, policy snapshot/generation and short expiry. Ensure
-   exchange remains closed until restricted authority is enforced everywhere.
-4. For an Enterprise-hook pilot, record effective vendor full inspection, empty
-   exclusions, tool validation, enforce state, failure mode and timeout. Compare
-   declarations with actual tenant settings, then run shadow and enforced cases.
-   For a Team settings/resource pilot, record client-applied settings and external
-   resource authorization; Enterprise hooks/IP allowlists are separate optional
-   controls. Do not require their entitlement to test the Team resource boundary.
-5. Collect all relevant application cases and independent network/resource replay
-   results. Investigate findings rather than dismissing them as fixture success.
-6. Verify rotation, outage recovery and rollback before expansion. Stop sessions
-   and revoke active authority when required; never silently choose a direct
-   fallback. Preserve unrelated configuration and record the restored state.
-7. Have the named operator approve the specific recorded surface/version and
-   expiry of evidence. A broader vendor/client/OS claim requires its own results.
+1. Record the exact core and commercial backend commits, frontend build, CLI or
+   app version, migrations, capability defaults and generated OpenAPI version.
+   Check that each required change is merged **and** included in the release
+   you plan to run.
+2. Confirm the tenant plan, role and beta enablement, the final public HTTPS
+   endpoint, separate secret custody, resource isolation and who owns each
+   test device. Keep the original compatible core version pinned until the new
+   migrations and APIs are tested together. A merged change does not mean it is
+   deployed.
+3. Keep both provider capabilities off at first. Review the binding, the tenant
+   and resource mapping, the policy snapshot or generation, and a short expiry.
+   Keep credential exchange closed until restricted authority is enforced
+   everywhere.
+4. For an Enterprise hook pilot, record the vendor settings that are actually in
+   effect: full inspection, empty exclusions, tool validation, enforcement,
+   failure mode and timeout. Compare them with the declared settings, then run
+   the shadow and enforced cases. For a Team settings pilot, record the
+   client-applied settings and external resource authorization. Enterprise
+   hooks and IP allowlists are separate optional controls, so a Team pilot
+   does not need them.
+5. Collect every relevant application case and the independent network and
+   resource replay results. Investigate findings. Do not dismiss them because
+   fixtures passed.
+6. Test rotation, outage recovery and rollback before you expand. Stop sessions
+   and revoke active authority when needed. Never fall back to a direct route
+   without saying so. Keep unrelated configuration and record the restored
+   state.
+7. Have the named operator approve the specific surface, version and evidence
+   expiry. A broader vendor, client or OS claim needs its own results.
 
 ## Screenshots
 
-Actual local Preloop components may be captured with Playwright and synthetic
-account/API fixtures. Label each as a **local synthetic UI capture** with source
-SHA, fixture path/hash, browser version, capture date, viewport, image hash and
-descriptive alt text. Such an image proves rendered UI only, not deployed backend
-or vendor behavior. Do not generate substitute screenshots or infer live access
-from a seeded component.
+You may capture real local Preloop pages with Playwright and synthetic account
+and API fixtures. Label each one as a **local synthetic UI capture** and record:
+source commit, fixture path and hash, browser version, capture date, viewport,
+image hash and descriptive alt text. Such an image proves only how the page
+renders. It does not prove backend or vendor behavior. Do not make substitute
+screenshots, and do not claim live access from a seeded page.
 
-The [capture manifest](../assets/screenshots/anthropic/manifest.json) records
-available captures and gaps. Local synthetic captures of the inference hook
+The [capture manifest](../assets/screenshots/anthropic/manifest.json) lists the
+captures that exist and the gaps. Local synthetic captures of the inference hook
 setup and health page, with their provenance, are listed in
 [local-captures.json](../assets/screenshots/anthropic/local-captures.json) and
-shown in the [inference hook guide](anthropic-inference-hooks.md#screenshots-and-next-steps). Until a permissioned tenant/device exists, the
-following captures remain missing:
+shown in the [inference hook guide](anthropic-inference-hooks.md#screenshots-and-next-steps).
 
-- Vendor hook endpoint and effective enforcement/inspection/tool/failure settings.
-- Real application's denied batch, outage, recovery and rollback state.
+Until a permitted tenant and device exist, these captures are missing:
+
+- The vendor hook endpoint and the effective enforcement, inspection, tool and
+  failure settings.
+- The real application's denied batch, outage, recovery and rollback state.
 - Self-hosted environment enablement, work-order isolation and external replay.
-- Jamf/Fleet/Intune/Kandji delivery and effective app-managed source per platform.
+- Jamf, Fleet, Intune and Kandji delivery, and the effective managed source on
+  each platform.
 
-Follow the linked vendor instructions during the live pilot. Keep signing
-secrets, tokens, organizational identifiers, prompts and raw arguments out of
-frames; use generic labels and review every image before publication.
+Follow the linked vendor instructions during a live pilot. Keep signing
+secrets, tokens, organization identifiers, prompts and raw arguments out of
+every frame. Use generic labels and review each image before you publish it.

@@ -1,5 +1,7 @@
 # Model providers
 
+![The Models page with configured models, their provider and usage](../../assets/screenshots/guide/models.png)
+
 Choose a provider guide for the endpoint and credentials you use:
 
 - [Local and OpenAI-compatible models](local-models.md): Ollama, vLLM,

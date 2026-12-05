@@ -173,7 +173,7 @@ effective policy is the defaults, then the account, then the repository
 | UI screenshot threshold | 40 changed frontend lines | account, repository |
 | Tracker writes | create follow-up: off (a proposal in the report); reopen: approval; close: always deny | account |
 | Recipients | the account owner, or a sponsoring lead; anyone can opt out | account |
-| Per-member updates (`per_member_updates`) | off (`false`); short updates require Enterprise Edition | account |
+| Per-member updates (`per_member_updates`) | off (`false`); short updates require Preloop Enterprise | account |
 
 The per-member updates switch requires the
 `delivery_report_member_updates` feature. When `delivery_report_recipients`
@@ -209,7 +209,7 @@ then their RBAC mapping:
 | `analyst`, `viewer` | `viewer` |
 
 When someone holds several mapped roles, the widest report role wins
-(`owner`, then `lead`, `member`, `viewer`). Choose **Use default** to clear
+(`owner`, then `lead`, `member`, `viewer`). Choose **Follow account role** to clear
 an override and return to that resolution. The sponsoring lead is selected
 from the account's active member list.
 

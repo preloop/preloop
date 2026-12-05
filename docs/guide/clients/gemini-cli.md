@@ -1,6 +1,6 @@
 # Gemini CLI Reference
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Complete guide to using Gemini CLI with Preloop's Safety Layer.
 

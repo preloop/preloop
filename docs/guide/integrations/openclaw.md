@@ -1,6 +1,6 @@
 # OpenClaw Integration
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 After this page you have a local OpenClaw installation whose MCP tool calls go through the Preloop firewall, whose model traffic goes through the Preloop gateway, whose **native** tool calls (shell, file writes) wait for your approval on phone/watch/web, and which you can message live from the console.
 
@@ -54,14 +54,14 @@ After enrollment, [subject-scoped governance](../concepts/subject-scoped-governa
 ```bash
 preloop agents restore openclaw    # restore the local config backup
 preloop agents offboard openclaw   # restore config + remove the managed enrollment
-                                   # (--remove-model / --remove-mcp-servers to also clean up imports)
+                                   # (--remove-model / --remove-mcp-servers take ask, yes or no)
 ```
 
 ---
 
 ## The Agent Control plugin
 
-The runtime plugin is `@preloop-ai/openclaw-plugin` (v0.1.1 on npm, Apache-2.0, vendored in the Preloop repo under `runtime-plugins/openclaw-preloop`). It owns the live side of the integration: the long-lived WebSocket to `/api/v1/agents/control/ws`, reconnect/backoff, presence/heartbeat, capability advertisement, operator-message delivery, and **native tool approvals**.
+The runtime plugin is `@preloop-ai/openclaw-plugin` (published on npm, Apache-2.0, vendored in the Preloop repo under `runtime-plugins/openclaw-preloop`). It owns the live side of the integration: the long-lived WebSocket to `/api/v1/agents/control/ws`, reconnect/backoff, presence/heartbeat, capability advertisement, operator-message delivery, and **native tool approvals**.
 
 Install it through OpenClaw's plugin manager:
 

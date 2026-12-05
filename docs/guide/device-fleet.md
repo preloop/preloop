@@ -1,6 +1,6 @@
 # Device fleet
 
-Editions: Cloud, Enterprise. The page appears when the account has the fleet
+Editions: Preloop Cloud, Preloop Enterprise. The page appears when the account has the fleet
 capability; the alert rules are served by the enterprise fleet service.
 
 Device fleet (**Settings > Device fleet**, `/console/settings/device-fleet`)
@@ -23,6 +23,8 @@ answers 403.
 - **Roster**: an uploaded CSV of expected devices, so a device that never
   reports appears as "Expected, never seen".
 - **Settings**: the alert rules below.
+
+![The Device fleet page with device counts and the device list](../assets/screenshots/guide/device-fleet.png)
 
 ## Alert rules
 

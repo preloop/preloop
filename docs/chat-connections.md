@@ -1,4 +1,10 @@
-# Chat connections
+# Connect Preloop to Slack, Mattermost, Discord or Teams
+
+Editions: Preloop, Preloop Cloud and Preloop Enterprise, except where a section says otherwise.
+
+A *chat connection* links a chat bot to your Preloop account.
+
+![Settings > Chat connections in the Preloop console, with the Add connection button](images/reference/console-chat.png)
 
 Ask Preloop about agents and spend, receive private approval notices, and send
 explicit notes or commands using your existing Preloop permissions. A team
@@ -9,7 +15,7 @@ For approval routing and member setup, see
 [Which to use](guide/approvals/slack.md#which-to-use). It covers shared Slack
 channel posts and private messages on each linked platform.
 
-## Before starting
+## Before you start: run the chat worker
 
 Run database migrations and the separate durable chat worker:
 
@@ -45,7 +51,7 @@ actor/account-bound drafts for 30 minutes and are never stored in the browser.
 The connection ID reserves its final callback before installation. Expired drafts
 must be restarted. Management permissions are checked again when finishing.
 
-Open **Settings → Chat connections → Add connection**, choose the service, and
+Open **Settings > Chat connections > Add connection**, choose the service, and
 enter its bot credentials. Preloop discovers identity and named workspaces for
 Slack, Mattermost and Discord. Teams requires an application ID and directory ID;
 it shows the directory ID without requesting Graph access. One workspace selects automatically;
@@ -54,27 +60,34 @@ choose a name when there are several. A custom connection name is optional under
 **Provider event received**, and **Your account linked**. Configuration alone does
 not mean a worker or provider callback has connected.
 
-## Slack setup
+## Set up Slack {#slack-setup}
 
-On Preloop Cloud, use [Add to Slack](guide/approvals/slack.md#connect-on-preloop-cloud).
+The [Slack guide](guide/approvals/slack.md) is the canonical page for Slack. It
+covers installation, linking members, testing an approval, channel threads and
+troubleshooting.
+
+On Preloop Cloud, use [Add to Slack](guide/approvals/slack.md#connect-on-preloop-cloud-with-add-to-slack).
 On a self-hosted instance, or to use your own Slack app, use the
 [app manifest](guide/approvals/slack.md#set-up-slack-with-an-app-manifest).
 Self-hosted instances offer **Add to Slack** when the operator configures a
 managed app. Each Preloop account can have one enabled
 Slack connection. To switch apps or workspaces, follow the
 [replacement steps](guide/approvals/slack.md#replace-a-slack-connection).
+Slack OAuth must complete in the browser that started setup. Its short-lived,
+secure, HttpOnly, SameSite=Lax proof cookie is never returned in the
+authorization URL.
 
-## Mattermost setup
+## Set up Mattermost {#mattermost-setup}
 
 1. Create a Mattermost bot account and copy its **bot access token secret**. A
    Token ID is not a credential. Do not use a human or system-admin token.
 2. Add the bot to the team whose members may use Preloop. In Mattermost, open
-   that team's menu → **Invite People → Invite Member**, find the bot in
+   that team's menu > **Invite People > Invite Member**, find the bot in
    **Add or Invite People**, and select **Invite Members**. Bot accounts can be
    invited using this flow; see [Mattermost's bot account instructions](https://docs.mattermost.com/developers/integrate/reference/bot-accounts/).
-   If invitations are restricted, ask an administrator to open **System Console →
-   User Management → Teams**, select the team, then **Members → Add Members**,
-   select the bot, and **Add → Save**. See the official
+   If invitations are restricted, ask an administrator to open **System Console >
+   User Management > Teams**, select the team, then **Members > Add Members**,
+   select the bot, and **Add > Save**. See the official
    [team membership administration guide](https://docs.mattermost.com/administration-guide/configure/user-management-configuration-settings).
 3. Enter the server's HTTPS origin (for example `https://chat.example.com`) and
    the token. Preloop verifies `/api/v4/users/me` and lists that bot's teams by
@@ -128,7 +141,7 @@ through the system trust store or `SSL_CERT_FILE`.
 
 Existing connections retain token verification and team checks. The legacy
 connection API remains available for advanced setups. To create `/preloop`
-manually in Mattermost **Integrations → Slash Commands**, use:
+manually in Mattermost **Integrations > Slash Commands**, use:
 
 - Trigger: `preloop`; method: **POST**.
 - Request URL: the exact connection callback displayed by Preloop.
@@ -140,13 +153,7 @@ Run `/preloop /link CODE` for linking and `/preloop /note SESSION_ID TEXT` for a
 note. Existing connections can continue operating as configured. The wizard does
 not create slash commands or grant `manage_slash_commands` permissions.
 
-## Slack setup
-
-Connect your workspace, link each member, test an approval, and start an agent
-conversation. The Slack guide covers Cloud, self-hosted installation, channel
-threads, and troubleshooting. [Slack: approvals and chat](guide/approvals/slack.md)
-
-## Discord setup
+## Set up Discord {#discord-setup}
 
 1. Create a bot application in the [Discord Developer Portal](https://discord.com/developers/applications)
    and copy its bot token. Enter that token in Preloop.
@@ -170,7 +177,13 @@ If Discord rejects it, check the displayed URL, TLS, and ingress routing, then r
 finishing the same setup. No public key, application ID, bot user ID, or raw server
 ID is required in the wizard. Discovery is bounded to 200 installed servers.
 
-## Commands and authorization
+Discord installation saves its callback target before it changes anything in
+Discord. If installation fails, retry **Finish** with the same server; the saved
+connection supports that retry. If installing the command fails, Preloop restores
+the previous callback when it still points to this attempt. An interrupted
+rollback keeps a durable callback target.
+
+## Use chat commands
 
 After linking, ordinary text goes to your active flow conversation, or to the
 read-only account assistant when none is active. The assistant labels its replies
@@ -202,10 +215,10 @@ actor-specific permissions through a shared Agents credential are promised.
 
 ## Start a flow from chat
 
-Edit a flow's **Trigger configuration → Chat trigger → Chat flow alias** to opt it in. The
-alias is unique within the account, 1–40 lowercase letters, digits or hyphens.
+Edit a flow's **Trigger configuration > Chat trigger > Chat flow alias** to opt it in. The
+alias is unique within the account, 1 to 40 lowercase letters, digits or hyphens.
 An empty alias disables chat starts; existing flows stay off until configured.
-The flow must also be enabled. In **Settings → Chat connections**, optionally
+The flow must also be enabled. In **Settings > Chat connections**, optionally
 choose a **Default chat flow**. Only enabled, opted-in flows appear there.
 
 Send `ask docs Where is the release checklist?` to the Slack, Mattermost or Teams bot.
@@ -246,19 +259,19 @@ every channel follow-up**. No new Slack event, scope or reinstall is required
 for this feature.
 
 Only bare `end` and `status` are lifecycle commands; sentences such as
-“end with an example” remain ordinary follow-ups. In an active conversation,
+"end with an example" remain ordinary follow-ups. In an active conversation,
 `help` is reserved only when bare; `note`, `message`, `approve` and `deny` require
 the complete command grammar and valid UUIDs. `ask ALIAS TEXT` is reserved when
-ALIAS names a visible chat flow. Sentences such as “help me understand” and
-“ask me later” are ordinary follow-ups. To switch to a default flow, end the
+ALIAS names a visible chat flow. Sentences such as "help me understand" and
+"ask me later" are ordinary follow-ups. To switch to a default flow, end the
 active conversation before using `ask TEXT`. A single-argument `link CODE`
 remains a private identity-linking command.
 `ask` while a conversation is active refuses to replace it: use `end` first,
 then `ask` again. `status` reports the flow, state, turns used/allowed and seconds
 until the idle container stops (or that its idle countdown has not started).
 The worker sends complete answers and state notices once each, without streaming
-edits. Messages sent while starting or working are refused with “Wait for its
-answer”; they are **not queued**. After idle shutdown the worker posts a stopped
+edits. Messages sent while starting or working are refused with "Wait for its
+answer"; they are **not queued**. After idle shutdown the worker posts a stopped
 notice; the next message resumes the same native conversation. Resuming can take
 a minute or more. Ended conversations and turn limits require a new `ask`;
 failures include the conversation's notice text. After ending, the next plain
@@ -335,9 +348,9 @@ provider user/channel IDs. The separate origin metadata is recorded by Preloop
 for attribution and durable correlation. The repository clone supplies the
 corpus; no retrieval or vector-search service is involved.
 
-## Cloud documentation support
+## Ask Preloop support (Preloop Cloud only)
 
-When the optional Cloud support service is configured, **Help → Ask Preloop
+When the optional Cloud support service is configured, **Help > Ask Preloop
 support** and the public Cloud home/pricing/signup launcher open a separate support
 conversation. It uses public, versioned documentation sources with citations and
 an independent Preloop support budget. **Inspect my setup** explicitly reads only
@@ -352,15 +365,7 @@ conversation, and supplying contact information never authorizes account inspect
 Self-hosted public sites do not load the Cloud widget by default. See your Cloud
 operator guide for service configuration, retention, budgets and delivery recovery.
 
-
-Discord installation persists its callback target before remote changes. If installation
-fails, retry **Finish** with the same workspace; the saved connection supports that
-retry. A command-installation failure restores the prior callback when it still
-points to this attempt. An interrupted rollback retains a durable callback target.
-Slack OAuth must complete in the browser that initiated setup; its short-lived
-secure HttpOnly SameSite=Lax proof is never returned in the authorization URL.
-
-## Teams setup
+## Set up Microsoft Teams {#teams-setup}
 
 This is the **own-bot, single-tenant** path. Each installation supplies its own
 Entra app registration and Azure Bot resource. **A Teams administrator must allow
@@ -377,7 +382,7 @@ that Microsoft will deliver activities. Real-tenant behaviour remains unverified
 | Create an Azure Bot resource, **Single Tenant**, using that app ID and tenant ID. Select the appropriate region and Free tier for Teams. | Azure subscription Contributor | An active Azure subscription and resource-creation permission are required. |
 | Choose **Microsoft Teams** in Preloop Chat connections and enter the three values. Under **Advanced manifest URLs**, set developer, privacy and terms pages; blanks use the installation's own origin. | Preloop user with `manage_policies` | Users without connection-management permission cannot save setup or download its package. |
 | Paste Preloop's callback URL into the Azure Bot messaging endpoint and enable its Microsoft Teams channel. Download the generated app package; select **Finish** in Preloop to activate the endpoint. | Azure Bot resource operator and Preloop connection manager | Draft callbacks accept no Teams activities. Without channel configuration, Teams cannot deliver messages. |
-| Upload the zip through Teams admin center → Teams apps → Manage apps → Upload new app. | Teams Administrator or Global Administrator | Users may submit apps for approval, but an administrator must approve them. Sideloading also depends on administrator-controlled custom-app and setup policies. |
+| Upload the zip through Teams admin center > Teams apps > Manage apps > Upload new app. | Teams Administrator or Global Administrator | Users may submit apps for approval, but an administrator must approve them. Sideloading also depends on administrator-controlled custom-app and setup policies. |
 | Allow the app for intended users through app permissions or app-centric management. Optionally pre-install it with an app setup policy. | Teams Administrator | Users cannot find or open a blocked app. Catalog availability and policy changes can each take **a few hours** to propagate. |
 | Open the app in Teams, select **Link my account** in Preloop, and send `link CODE` in its personal chat. | Each user | A token or Entra object ID alone does not link a Preloop identity. Proactive messages require the personal app installation. |
 | Rotate expiring secrets and re-upload changed manifests. | App registrant, connection manager and Teams Administrator | An expired secret stops token acquisition and delivery. |
@@ -388,7 +393,7 @@ implementation**. Use the Azure Bot path above for this release. Regional Bot
 Service resources do not prove that the whole Teams message path remains in that
 region; Microsoft warns that other services and channels can cross boundaries.
 
-### Behaviour and network access
+### Teams behavior and network access
 
 Personal chats support `link`, plain questions, `note`, `message`, `approve`,
 `deny`, `ask ALIAS TEXT` and `help`, with the same permissions and durable broker
@@ -421,13 +426,13 @@ message updates, streaming, government/sovereign clouds and proactive Graph
 installation are outside scope. Workflows notices below use a separate card path.
 HTTP 412/429 returns a delivery to pending, respects `Retry-After` (bounded to
 one hour), and stops after three attempts. A 403 records the fixed message
-“Teams refused delivery; the user must open the Preloop app in Teams”. Timeouts
+"Teams refused delivery; the user must open the Preloop app in Teams". Timeouts
 and 5xx during sending remain **uncertain**, requiring inspection before retry;
 no Connector idempotency facility was verified. Microsoft documents conversation
 limits of 7 sends/second, 60/30 seconds and 1,800/hour, plus 50 requests/second per
 app per tenant; actual throttling is unverified.
 
-### Secret rotation
+### Rotate the Teams client secret
 
 Before expiry, create a replacement Entra client secret and start a new Teams
 connection using the same app and tenant IDs. Download its new package, update
@@ -439,7 +444,7 @@ not offer an in-place secret editor. Token caching includes the secret digest,
 so a changed secret cannot reuse an old cached token. Keep the previous secret
 only for the overlap needed to verify the replacement.
 
-### First real tenant checklist
+### Verify the first real tenant
 
 Local tests use synthetic documented activities, a local RSA key and fake HTTP;
 **they do not prove any of the following**. The first installation must:
@@ -478,7 +483,7 @@ Sources: [Bot registration](https://learn.microsoft.com/en-us/azure/bot-service/
 [formatting](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/format-your-bot-messages),
 [regionalization](https://learn.microsoft.com/en-us/azure/bot-service/bot-builder-concept-regionalization?view=azure-bot-service-4.0).
 
-## Teams Workflows approval notices
+## Send approval notices to Teams Workflows
 
 For notices without a bot, a team member can create a Workflows webhook with
 **Send webhook alerts to a channel**, then select **Teams Workflows** as the

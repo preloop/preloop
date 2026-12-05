@@ -1,13 +1,13 @@
 # Single sign-on and SCIM provisioning
 
-Editions: Preloop Cloud, Preloop Enterprise. Preloop (OSS) stores the
+Editions: Preloop Cloud, Preloop Enterprise. Preloop (open source) stores the
 configuration tables but does not serve the sign-in or SCIM endpoints.
 
 Account administrators connect an OIDC or SAML identity provider, verify the
 email domains it may sign in, map provider groups to teams, and issue SCIM
 tokens so the provider can create and remove members.
 
-## Turn it on (self-hosted Enterprise)
+## Turn on SSO (Preloop Enterprise)
 
 Set the Helm values on the API (see `helm/preloop/values.yaml`):
 
@@ -24,8 +24,8 @@ id), `<origin>/api/v1/auth/sso/<id>/metadata` and, for SAML,
 
 ## Configure a connection in the console
 
-Open **Account settings > Single sign-on**. The tab needs account
-administration permission.
+Open **Settings > Account** (`/console/settings/account`) and select the
+**Single sign-on** tab. The tab needs account administration permission.
 
 1. Add an OIDC or SAML connection. Client secrets and signing keys are
    write-only: the form clears them after saving and never shows them again.
@@ -45,7 +45,7 @@ access is audited and notified.
 
 The login page asks for an email first only when single sign-on is actually
 configured: an enabled connection in an account with a verified domain
-(`sso_login` in `GET /features`). When discovery finds no provider for the
+(`sso_login` in `GET /api/v1/features`). When discovery finds no provider for the
 email, the password form opens with the email filled in. Password and passkey
 sign-in stay available for recovery.
 

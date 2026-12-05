@@ -428,3 +428,35 @@ async def test_gitlab_api_error_follows_on_error(
         "cause": "server_error",
     }
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_busy_merge_requests_leave_budget_for_other_checks(
+    gitlab_api: tuple[dict, list],
+) -> None:
+    """Truncate a busy MR scan and retain the items that finished enrichment."""
+    routes, calls = gitlab_api
+    rows = [
+        {"iid": number, "reviewers": [{"username": "reviewer"}], "user_notes_count": 1}
+        for number in range(1, 13)
+    ]
+    routes[("/merge_requests", 1)] = (200, rows, {"X-Next-Page": "2"})
+    for row in rows:
+        mr = f"/merge_requests/{row['iid']}"
+        routes[(mr, 1)] = (200, row, {})
+        routes[(f"{mr}/reviewers", 1)] = (200, [], {})
+        routes[(f"{mr}/discussions", 1)] = (200, [], {})
+    routes[("/issues", 1)] = (200, [{"iid": 50}], {})
+
+    budget = PrecheckBudget()
+    reader = await build_reader(TRACKER, budget)
+    result = await reader.list_open_pull_requests_with_state(REPO, include_drafts=True)
+    assert result.truncated and 0 < len(result.items) < len(rows)
+    assert [query["page"] for path, query, _ in calls if path == "/merge_requests"] == [
+        "1"
+    ]
+    issues = await reader.list_issues(
+        REPO, labels_all=[], milestone=None, unassigned=False
+    )
+    assert [issue.number for issue in issues.items] == [50]
+    assert budget.requests < budget.max_requests
