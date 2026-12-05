@@ -60,7 +60,6 @@ def _generate(service: OpenAIGatewayService) -> str | None:
         return service._generate_runtime_session_summary(
             summary_model=_model(),
             existing_summary=None,
-            usage=_usage(),
             request_payload={"messages": [{"role": "user", "content": "hello"}]},
             response_payload={"choices": []},
         )
@@ -172,7 +171,9 @@ def test_summary_cadence_survives_new_service_instances(result: Any) -> None:
                 return_value=_model(),
             ),
             patch.object(service, "_generate_runtime_session_summary", generate),
-            patch("preloop.services.openai_gateway.index_session_summary"),
+            patch(
+                "preloop.services.openai_gateway.crud_runtime_session.record_summary_outcome"
+            ),
         ):
             service._maybe_refresh_runtime_session_summary(
                 runtime_session=session,
@@ -412,3 +413,140 @@ def test_summary_wait_releases_db_and_preserves_primary_objects_and_identity() -
     finally:
         db.close()
         engine.dispose()
+
+
+def test_reasoning_model_gets_output_headroom_and_empty_reply_has_a_reason() -> None:
+    """An 80-token budget let reasoning models return empty content silently."""
+    from preloop.services import runtime_session_summary as summary_job
+
+    service = _service()
+    service.upstream_backend.completion.return_value = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="", reasoning_content="thinking"),
+                finish_reason="length",
+            )
+        ]
+    )
+    with pytest.raises(summary_job.SummaryUnavailableError) as raised:
+        _generate(service)
+    assert raised.value.reason == summary_job.REASON_OUTPUT_BUDGET_EXHAUSTED
+    sent = service.upstream_backend.completion.call_args.kwargs
+    assert sent["max_tokens"] == summary_job.SUMMARY_OUTPUT_TOKEN_BUDGET >= 1024
+    assert sent["messages"][0]["content"] == summary_job.SUMMARY_SYSTEM_PROMPT
+
+
+def test_empty_reply_without_length_stop_is_empty_output() -> None:
+    from preloop.services import runtime_session_summary as summary_job
+
+    with pytest.raises(summary_job.SummaryUnavailableError) as raised:
+        summary_job.summary_text_from_response(
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content=None), finish_reason="stop"
+                    )
+                ]
+            )
+        )
+    assert raised.value.reason == summary_job.REASON_EMPTY_OUTPUT
+
+
+def test_summary_context_is_capped_keeping_newest_interactions() -> None:
+    import json
+
+    from preloop.services import runtime_session_summary as summary_job
+
+    interactions = [{"messages": [{"text": f"{i}:" + "x" * 2_000}]} for i in range(20)]
+    text = summary_job.bounded_context_json(
+        {
+            "existing_summary": "Earlier work",
+            "latest_request": {"text": "y" * 500},
+            "latest_response": None,
+            "recent_interactions": interactions,
+        }
+    )
+    assert len(text) <= summary_job.SUMMARY_INPUT_CHAR_CAP
+    kept = json.loads(text)["recent_interactions"]
+    assert kept and kept[-1] == interactions[-1]
+    assert json.loads(text)["existing_summary"] == "Earlier work"
+
+
+def _refresh_with(service: OpenAIGatewayService, **patches: Any) -> MagicMock:
+    with (
+        patch.object(
+            service, "_runtime_session_summary_columns_available", return_value=True
+        ),
+        patch.object(
+            service, "_runtime_session_summary_state", return_value={"summary": None}
+        ),
+        patch(
+            "preloop.services.openai_gateway.crud_api_usage.count_successful_gateway_calls_for_session",
+            return_value=1,
+        ),
+        patch(
+            "preloop.services.openai_gateway.crud_ai_model.get_default_active_model",
+            return_value=patches.get("model", _model()),
+        ),
+        patch(
+            "preloop.services.openai_gateway.crud_runtime_session_activity.list_recent_model_gateway_call_payloads_for_session",
+            return_value=[],
+        ),
+        patch.object(
+            service,
+            "_generate_runtime_session_summary",
+            side_effect=patches.get("error"),
+        ),
+        patch(
+            "preloop.services.openai_gateway.crud_runtime_session.record_summary_outcome"
+        ) as record,
+    ):
+        service._maybe_refresh_runtime_session_summary(
+            runtime_session=SimpleNamespace(id=uuid4()),
+            usage=_usage(),
+            request_payload={},
+            response_payload={},
+            observed_at=datetime.now(timezone.utc),
+        )
+    return record
+
+
+@pytest.mark.parametrize(
+    ("patches", "reason"),
+    [
+        ({"model": None}, "no_default_model"),
+        ({"error": RuntimeError("down")}, "provider_error:RuntimeError"),
+    ],
+)
+def test_failed_attempt_records_its_reason(patches: Any, reason: str) -> None:
+    record = _refresh_with(_service(), **patches)
+    record.assert_called_once()
+    assert record.call_args.kwargs["summary"] is None
+    assert record.call_args.kwargs["failure_reason"] == reason
+
+
+def test_budget_exhausted_attempt_records_its_reason() -> None:
+    from preloop.services import runtime_session_summary as summary_job
+
+    record = _refresh_with(
+        _service(),
+        error=summary_job.SummaryUnavailableError(
+            summary_job.REASON_OUTPUT_BUDGET_EXHAUSTED
+        ),
+    )
+    assert record.call_args.kwargs["failure_reason"] == "output_budget_exhausted"
+
+
+def test_outcome_store_failure_never_breaks_the_call() -> None:
+    service = _service()
+    with patch(
+        "preloop.services.openai_gateway.crud_runtime_session.record_summary_outcome",
+        side_effect=RuntimeError("db down"),
+    ):
+        service._record_runtime_session_summary_outcome(
+            SimpleNamespace(id=uuid4()),
+            summary="x",
+            failure_reason=None,
+            observed_at=datetime.now(timezone.utc),
+        )
+    service.db.rollback.assert_called_once()

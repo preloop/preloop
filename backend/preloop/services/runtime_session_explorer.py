@@ -1353,6 +1353,7 @@ class RuntimeSessionExplorerService:
             first_prompt=row.get("first_prompt"),
             summary=row.get("summary"),
             summary_updated_at=row.get("summary_updated_at"),
+            summary_failure_reason=row.get("summary_failure_reason"),
             started_at=row["started_at"],
             last_activity_at=row["last_activity_at"],
             ended_at=row["ended_at"],

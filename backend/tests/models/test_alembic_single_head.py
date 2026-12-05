@@ -772,4 +772,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert credit_indexes.down_revision == classifier_verdict.revision
     flow_review = script.get_revision("20270123_flow_review")
     assert flow_review.down_revision == credit_indexes.revision
-    assert script.get_heads() == [flow_review.revision]
+    summary_failure = script.get_revision("20270124_session_summary_failure")
+    assert summary_failure.down_revision == flow_review.revision
+    assert script.get_heads() == [summary_failure.revision]

@@ -67892,6 +67892,11 @@ components:
             format: date-time
           - type: 'null'
           title: Summary Updated At
+        summary_failure_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary Failure Reason
         started_at:
           type: string
           format: date-time
