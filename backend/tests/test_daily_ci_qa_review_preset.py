@@ -466,4 +466,6 @@ class TestPresetPrecheckDecisions:
         assert [call["kind"] for call in reader.calls] == ["branch", "fixes"]
 
         reader.fixes = [other]
-        assert (await evaluate(reader)).action == "run"
+        outcome = await evaluate(reader)
+        assert outcome.action == "run"
+        assert outcome.document["checks"]["main_red"]["skip_if_own_fix_open"] is True

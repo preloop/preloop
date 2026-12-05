@@ -9,6 +9,7 @@ import pytest
 import pytest_asyncio
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
@@ -148,11 +149,20 @@ async def run(
 
     monkeypatch.setattr(ci_tool, "get_session_factory", lambda: counted)
     monkeypatch.setattr(ci_tool.branch_history, "get_session_factory", factory)
-    monkeypatch.setattr(
-        ci_tool,
-        "build_reader",
-        AsyncMock(return_value=FakeReader(branch=green_branch())),
-    )
+    reader = FakeReader(branch=green_branch())
+    read_state = reader.default_branch_check_state
+
+    async def read_without_session(*args: Any, **kwargs: Any) -> Any:
+        assert open_sessions["n"] == 0
+        return await read_state(*args, **kwargs)
+
+    monkeypatch.setattr(reader, "default_branch_check_state", read_without_session)
+
+    async def build_inside_session(*args: Any, **kwargs: Any) -> FakeReader:
+        assert open_sessions["n"] == 1
+        return reader
+
+    monkeypatch.setattr(ci_tool, "build_reader", build_inside_session)
     real_collect = ci_tool.collect
 
     async def collect_without_session(*args: Any, **kwargs: Any) -> Any:
@@ -183,6 +193,22 @@ async def run(
 async def _call(client: Client, arguments: dict[str, Any]) -> dict[str, Any]:
     result = await client.call_tool("ci_health_report", arguments)
     return result.structured_content
+
+
+@pytest.mark.asyncio
+async def test_report_records_unknown_when_reader_setup_fails(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tracker setup error leaves its head unknown and the report available."""
+    client, _, _, _, _ = run
+    monkeypatch.setattr(ci_tool, "build_reader", AsyncMock(side_effect=SQLAlchemyError))
+    report = await _call(client, {})
+    assert report["repositories"][0]["default_branch_head"] == {
+        "branch": None,
+        "head_sha": None,
+        "state": "unknown",
+    }
+    assert report["ledger"]["saved"] is True
 
 
 @pytest.mark.asyncio

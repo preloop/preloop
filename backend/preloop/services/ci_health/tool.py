@@ -18,12 +18,14 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
+from uuid import UUID
 
 from fastapi import HTTPException
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import FunctionTool
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import models
@@ -38,6 +40,7 @@ from preloop.services.flow_precheck_checks.default_branch_ci import branch_state
 from preloop.services.flow_precheck_reader import (
     PrecheckBudget,
     PrecheckError,
+    PrecheckTrackerReader,
     build_reader,
 )
 from preloop.services.flow_ci_feedback import (
@@ -171,26 +174,28 @@ class _BranchReadBudget(PrecheckBudget):
 
 
 async def _sample_default_branches(
-    repositories: list[tuple[models.Tracker, str]], budget: Budget, at: datetime
+    repositories: list[tuple[UUID, str, PrecheckTrackerReader | None]],
+    read_budget: _BranchReadBudget,
+    at: datetime,
 ) -> list[Observation]:
     """Collect states with the same required-check rules as the pre-check."""
-    read_budget = _BranchReadBudget(budget)
     observations = []
-    for tracker, repository in repositories:
+    for tracker_id, repository, reader in repositories:
+        unknown = Observation(tracker_id, repository, "", None, "unknown", at)
+        if reader is None:
+            observations.append(unknown)
+            continue
         try:
             async with asyncio.timeout(read_budget.remaining_seconds()):
-                reader = await build_reader(tracker, read_budget)
                 state = await reader.default_branch_check_state(
                     repository, branch="", required_only=True
                 )
         except (PrecheckError, BudgetExhaustedError, TimeoutError):
-            observations.append(
-                Observation(tracker.id, repository, "", None, "unknown", at)
-            )
+            observations.append(unknown)
         else:
             observations.append(
                 Observation(
-                    tracker.id,
+                    tracker_id,
                     repository,
                     state.branch,
                     state.head_sha,
@@ -281,7 +286,8 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
             max_requests=request.max_requests, floor=request.rate_limit_floor
         )
         targets: list[Target] = []
-        tracked_repositories: list[tuple[models.Tracker, str]] = []
+        branch_readers: list[tuple[UUID, str, PrecheckTrackerReader | None]] = []
+        read_budget = _BranchReadBudget(budget)
         unavailable: list[dict[str, str]] = []
         from preloop.api.common import get_tracker_client
 
@@ -306,7 +312,15 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
                 continue
             repository = project.slug or path
             targets.append(Target(adapter, repository))
-            tracked_repositories.append((project.organization.tracker, repository))
+            organization = project.organization
+            tracker_id = organization.tracker_id
+            # Reader construction resolves credentials, including lazy relationships.
+            try:
+                async with asyncio.timeout(read_budget.remaining_seconds()):
+                    reader = await build_reader(organization.tracker, read_budget)
+            except (PrecheckError, BudgetExhaustedError, TimeoutError, SQLAlchemyError):
+                reader = None
+            branch_readers.append((tracker_id, repository, reader))
         if not targets:
             raise ToolError(
                 "ci_health_no_repository: none of the repositories is a synced "
@@ -314,8 +328,8 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
                 + "; ".join(f"{u['repository']} ({u['reason']})" for u in unavailable)
             )
 
-        # Provider reads can take minutes; no database connection is held
-        # across them. Only scalar ids leave this session.
+        # Carry constructed clients and scalar IDs into the provider reads so
+        # repository and check requests run without this database session.
         account_id = bound.account_id
         flow_id = bound.flow.id
         execution_id = bound.execution.id
@@ -341,7 +355,7 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
         report_only_days=request.report_only_days,
         focus_urls=focus_urls,
     )
-    observations = await _sample_default_branches(tracked_repositories, budget, now)
+    observations = await _sample_default_branches(branch_readers, read_budget, now)
     await run_db_off_loop(lambda: branch_history.record_observations(observations))
 
     report, ledger = await collect(

@@ -723,7 +723,10 @@ async def evaluate_precheck(
             except PrecheckError as exc:
                 exc.check = exc.check or check.id
                 raise
-            results[check.id] = result.as_document(check.type)
+            entry = result.as_document(check.type)
+            if isinstance(check, DefaultBranchCiCheck):
+                entry["skip_if_own_fix_open"] = check.skip_if_own_fix_open
+            results[check.id] = entry
             if result.blocked_by:
                 blocked_by = result.blocked_by
                 break

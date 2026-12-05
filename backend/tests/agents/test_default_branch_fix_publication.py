@@ -4,10 +4,105 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 
 from preloop.agents import container
+from preloop.utils.pr_metadata import ci_health_branch_prefix
+
+
+@pytest.mark.parametrize(
+    ("check_id", "guard_enabled", "repair"),
+    [
+        ("repair_default", True, True),
+        ("main_red", None, True),
+        ("main_red", False, False),
+        ("observe_default", False, False),
+    ],
+)
+def test_default_branch_fix_clone_and_publication(
+    monkeypatch: pytest.MonkeyPatch,
+    check_id: str,
+    guard_enabled: bool | None,
+    repair: bool,
+) -> None:
+    """Use the evaluated guard to choose the branch and metadata for each repo."""
+    executor = container.ContainerAgentExecutor(
+        agent_type="codex", config={}, image="test-image", use_kubernetes=False
+    )
+    flow_id = UUID(int=1)
+    execution_id = UUID("12345678-0000-0000-0000-000000000000")
+    check = {
+        "type": "default_branch_ci",
+        "matched": True,
+        "items": [
+            {
+                "repository": "example-team/api",
+                "branch": "main",
+                "state": "failing",
+                "failing_checks": [{"name": "Tests"}],
+            }
+        ],
+    }
+    if guard_enabled is not None:
+        check["skip_if_own_fix_open"] = guard_enabled
+    repositories = [
+        {
+            "repository_url": f"https://github.com/example-team/{name}.git",
+            "clone_path": f"/workspace/{name}",
+            "source_branch": branch,
+            "tracker_id": "example-tracker",
+        }
+        for name, branch in [("api", "main"), ("web", "release")]
+    ]
+    context = {
+        "flow_id": str(flow_id),
+        "execution_id": str(execution_id),
+        "git_clone_config": {
+            "enabled": True,
+            "repositories": repositories,
+            "create_pull_request": True,
+            "default_branch_fix_label": "ci repair",
+        },
+        "git_credentials_map": {
+            "example-tracker": {"token": "synthetic", "type": "github"}
+        },
+        "trigger_event_data": {
+            "source": "schedule",
+            "payload": {"precheck": {"decision": "run", "checks": {check_id: check}}},
+        },
+    }
+    payload = Mock(wraps=container.build_write_pr_payload_shell)
+    monkeypatch.setattr(container, "build_write_pr_payload_shell", payload)
+    ordinary = ci_health_branch_prefix(str(flow_id)) + execution_id.hex[:8]
+    red = ci_health_branch_prefix(str(flow_id), red=True) + execution_id.hex[:8]
+    api_target = red if repair else ordinary
+
+    clone = executor._prepare_git_clone_command(context)
+    post = executor._prepare_git_post_execution_commands(context)
+
+    assert f"main..{api_target}" in post
+    assert f"release..{ordinary}" in post
+    assert (
+        f"cd /workspace/api\necho Setting up branches: source=main, target={api_target}"
+        in clone
+    )
+    assert (
+        f"cd /workspace/web\necho Setting up branches: source=release, target={ordinary}"
+        in clone
+    )
+    api, web = [call.kwargs for call in payload.call_args_list]
+    assert (api["head"], api["base"]) == (api_target, "main")
+    assert api["fix_title"] == ("Fix the default branch: Tests" if repair else "")
+    assert api["fix_label"] == ("ci repair" if repair else "")
+    assert (web["head"], web["base"], web["fix_title"], web["fix_label"]) == (
+        ordinary,
+        "release",
+        "",
+        "",
+    )
 
 
 @pytest.mark.parametrize("kind", ["github", "gitlab"])

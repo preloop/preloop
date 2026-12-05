@@ -5155,38 +5155,45 @@ fi
         ):
             return None
         checks = precheck.get("checks")
-        check = checks.get("main_red") if isinstance(checks, dict) else None
-        if (
-            not isinstance(check, dict)
-            or not check.get("matched")
-            or check.get("type") != "default_branch_ci"
-        ):
+        if not isinstance(checks, dict):
             return None
         path = (
             urlsplit(strip_url_credentials(repo_url))
             .path.rstrip("/")
             .removesuffix(".git")
         )
-        items = check.get("items")
-        for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict):
-                continue
-            repository = item.get("repository")
-            branch = _validated_git_ref(item.get("branch"))
+        for check_id, check in checks.items():
+            # Stored trigger documents from earlier runs only have the preset ID.
             if (
-                item.get("state") == "failing"
-                and branch
-                and isinstance(repository, str)
-                and path.casefold().endswith("/" + repository.casefold())
+                not isinstance(check, dict)
+                or not check.get("matched")
+                or check.get("type") != "default_branch_ci"
+                or check.get("skip_if_own_fix_open", check_id == "main_red") is not True
             ):
-                failures = item.get("failing_checks")
-                first = failures[0] if isinstance(failures, list) and failures else None
-                name = str(first.get("name") or "") if isinstance(first, dict) else ""
-                name = " ".join(name.split())[:55]
-                title = pr_metadata.DEFAULT_BRANCH_FIX_TITLE_PREFIX + name
-                return branch, (
-                    pr_metadata.bounded_text(title, title=True) if name else ""
-                ) or (pr_metadata.DEFAULT_BRANCH_FIX_TITLE_PREFIX + "required CI")
+                continue
+            items = check.get("items")
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                repository = item.get("repository")
+                branch = _validated_git_ref(item.get("branch"))
+                if (
+                    item.get("state") == "failing"
+                    and branch
+                    and isinstance(repository, str)
+                    and path.casefold().endswith("/" + repository.casefold())
+                ):
+                    failures = item.get("failing_checks")
+                    first = (
+                        failures[0] if isinstance(failures, list) and failures else None
+                    )
+                    name = (
+                        str(first.get("name") or "") if isinstance(first, dict) else ""
+                    )
+                    name = " ".join(name.split())[:55]
+                    prefix = pr_metadata.DEFAULT_BRANCH_FIX_TITLE_PREFIX
+                    title = pr_metadata.bounded_text(prefix + name, title=True)
+                    return branch, title if name and title else prefix + "required CI"
         return None
 
     def _ci_health_target(
