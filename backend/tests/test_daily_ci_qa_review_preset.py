@@ -67,6 +67,12 @@ KNOBS = {
     "value_threshold_runner_minutes_per_week": 60,
     "max_open_pull_requests": 2,
     "focus": "",
+    "job_duration_warn_minutes": 5,
+    "job_duration_fail_minutes": 10,
+    "red_branch_consecutive_runs": 2,
+    "flaky_min_occurrences": 2,
+    "queue_p95_budget_minutes": 10,
+    "max_new_issues_per_run": 3,
 }
 
 
@@ -90,13 +96,18 @@ def test_prompt_reads_every_knob(prompt: str) -> None:
 def test_each_run_is_capped_in_spend_and_time(preset: dict[str, Any]) -> None:
     """The budget and wall-clock caps are part of the preset, not the prompt."""
     assert 0 < preset["agent_config"]["limits"]["max_usd"] <= 25
+    assert 0 < preset["agent_config"]["limits"]["max_total_tokens"] <= 5_000_000
     assert 600 <= preset["timeout_seconds"] <= 7200
 
 
-def test_tools_are_the_collector_and_read_only_tracker_tools(
+def test_tools_are_the_collector_state_and_issue_tools(
     preset: dict[str, Any],
 ) -> None:
-    """CI is read by the collector; the platform opens the one pull request."""
+    """CI is read by the collector; breaches act through issue tools only.
+
+    The platform opens the one pull request, so no pull request write tool
+    is granted.
+    """
     from preloop.api.endpoints.tools import BUILTIN_TOOLS
 
     tools = {tool["name"] for tool in preset["allowed_mcp_tools"]}
@@ -104,11 +115,16 @@ def test_tools_are_the_collector_and_read_only_tracker_tools(
         "list_flow_executions",
         "ci_health_report",
         "get_flow_state",
+        "put_flow_state",
         "search_issues",
         "get_issue",
         "get_pull_request",
+        "create_issue",
+        "add_comment",
+        "update_issue",
     }
     assert tools <= {tool["name"] for tool in BUILTIN_TOOLS}
+    assert not tools & {"create_pull_request", "update_pull_request"}
     clone = preset["git_clone_config"]
     assert clone["create_pull_request"] is True
     assert clone["publication_mode"] == "legacy"
@@ -146,7 +162,9 @@ def test_agent_never_reads_ci_with_a_token(prompt: str) -> None:
     assert git_token_env_var(0) not in prompt
     assert "GITHUB_TOKEN" not in prompt
     assert "ci_health_report is the only CI reader" in prompt
-    assert prompt.index("Call ci_health_report first") < prompt.index("## 3. Assess")
+    assert prompt.index("Call ci_health_report first") < prompt.index(
+        "## 3. Check the budgets"
+    )
 
 
 def test_published_body_comes_from_the_result(prompt: str) -> None:
@@ -367,3 +385,47 @@ class TestGuidePrecheckDecisions:
         outcome = await evaluate(FakeReader(branch=green_branch()), hours_since_run=25)
         assert outcome.action == "run"
         assert outcome.document["forced"] is True
+
+
+# -- budgets and actions -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Every repository in the report is in scope",
+        "A breach is a finding whatever its estimated saving",
+        "the value thresholds below never hide a breach",
+        "job_duration_fail_minutes is a fail breach",
+        "red_branch_consecutive_runs or more consecutive completed runs",
+        "flaky_min_occurrences or more times in the window",
+        "queue p95 is above queue_p95_budget_minutes",
+        "Report-only does not stop step 6.",
+        "or with an explicit reason why not",
+        "Never file a second issue for a finding id that has one.",
+        "At most max_new_issues_per_run new issues per run",
+        "update_issue to reopen it (state only, nothing else)",
+        "more than 20 hours old",
+        'get_flow_state with key "ci_qa.findings"',
+        'put_flow_state with key "ci_qa.findings"',
+        "Pass no labels, no assignee",
+    ],
+)
+def test_prompt_acts_on_every_budget_breach(prompt: str, phrase: str) -> None:
+    """Each breach gets an action or a reason, without a savings bar."""
+    assert phrase in prompt
+
+
+def test_issues_never_cross_repositories(prompt: str) -> None:
+    """A public issue never carries another repository's internals."""
+    assert "An issue only carries data from the repository it is filed in" in prompt
+    assert "project = the finding's repository" in prompt
+    assert "customer or person names" in prompt
+
+
+def test_result_lists_budgets_breaches_and_ledger_changes(prompt: str) -> None:
+    """The run result shows what was checked and what was done per breach."""
+    for field in ("budgets (name and limit", "breaches (id", "ledger_changes"):
+        assert field in prompt, field
+    for action in ('"commented"', '"reopened"', '"issue_filed"', '"pull_request"'):
+        assert action in prompt, action
