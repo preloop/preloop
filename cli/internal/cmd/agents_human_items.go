@@ -12,14 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/preloop/preloop/cli/internal/api"
 	"github.com/preloop/preloop/cli/internal/askbridge"
 )
 
 // Human items ("Needs you") for Claude Code: the bridge MCP entry, the
 // ask-user header on the Preloop HTTP entry, and AskUserQuestion on the deny
 // list so the model uses the bridge's ask_user instead of the built-in tool.
-// The account flag human_items_enabled is not exposed to the CLI by any
-// account call yet, so onboarding gates on --human-items.
+// Onboarding installs them when the account has human items enabled, which
+// it reads from GET /account/approval-readiness (human_items.enabled).
+// --human-items asks for them explicitly; it never overrides the account.
 
 const (
 	askUserHeaderName  = "X-Preloop-Ask-User"
@@ -377,11 +379,51 @@ func containsAnyString(list []interface{}, want string) bool {
 	return false
 }
 
-// applyHumanItemsSetting installs the bridge when enabled and removes it
-// otherwise, so re-onboarding without the flag turns the feature off.
-func applyHumanItemsSetting(enabled bool, out io.Writer) error {
-	if enabled {
-		return installHumanItems(out)
+// humanItemsAccount is what the account says about human items.
+type humanItemsAccount struct {
+	// Known is false when the readiness call failed or the backend does not
+	// report human items; nothing is installed or removed then.
+	Known   bool
+	Enabled bool
+}
+
+// fetchHumanItemsAccount reads human_items.enabled from the account's
+// approval readiness. A failed call or an older backend is "not known".
+var fetchHumanItemsAccount = func(client *api.Client) humanItemsAccount {
+	if client == nil || !client.IsAuthenticated() {
+		return humanItemsAccount{}
 	}
-	return removeHumanItems()
+	var readiness struct {
+		HumanItems *struct {
+			Enabled bool `json:"enabled"`
+		} `json:"human_items"`
+	}
+	if err := client.Get(api.RESTPrefix+"/account/approval-readiness", &readiness); err != nil || readiness.HumanItems == nil {
+		return humanItemsAccount{}
+	}
+	return humanItemsAccount{Known: true, Enabled: readiness.HumanItems.Enabled}
+}
+
+// applyHumanItemsSetting installs the bridge when the account has human
+// items enabled and removes it when the account does not, so turning the
+// account setting off and onboarding again turns the feature off. requested
+// is --human-items: it cannot enable the feature for an account that lacks
+// it, and only makes the refusal explicit.
+func applyHumanItemsSetting(account humanItemsAccount, requested bool, out io.Writer) error {
+	switch {
+	case !account.Known:
+		if requested {
+			fmt.Fprintln(out, "  \"Needs you\" not changed: could not read whether this account has human items enabled "+ //nolint:errcheck
+				"(approval readiness was unavailable). Run onboarding again when Preloop is reachable.")
+		}
+		return nil
+	case account.Enabled:
+		return installHumanItems(out)
+	default:
+		if requested {
+			fmt.Fprintln(out, "  \"Needs you\" not enabled: this account does not have human items turned on, "+ //nolint:errcheck
+				"and --human-items cannot turn it on. Enable human items for the account, then run onboarding again.")
+		}
+		return removeHumanItems()
+	}
 }

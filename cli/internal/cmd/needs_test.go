@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -174,5 +176,90 @@ func TestAnswerPairsUsesDecisionEndpoint(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "✓ id-1 answered: ship") || !strings.Contains(out.String(), "✗ id-3") {
 		t.Fatalf("output: %s", out.String())
+	}
+}
+
+// repo_key_for in backend/preloop/services/human_items.py is the other side
+// of repoKey. The vectors below were computed with Python's hashlib exactly
+// as that function does (sha256 of the stripped top-level path, 32 hex).
+func TestRepoKeyMatchesBackendDerivation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		repo *repositoryIdentity
+		want string
+	}{
+		{"remote", &repositoryIdentity{Remote: "github.com/Acme/Widgets", Toplevel: "/srv/work/widgets"}, "github.com/Acme/Widgets"},
+		{"no remote", &repositoryIdentity{Toplevel: "/srv/work/widgets", NoRemote: true}, "local:a52ceca32beb2e58cbcfa6e4e99168de"},
+		{"no remote, padded path with a space", &repositoryIdentity{Toplevel: " /Users/a b/työ ", NoRemote: true}, "local:206710dc1448a819f6ea876e84134345"},
+		{"remote flagged no_remote falls back to the path", &repositoryIdentity{Remote: "x/y/z", Toplevel: "/srv/work/widgets", NoRemote: true}, "local:a52ceca32beb2e58cbcfa6e4e99168de"},
+		{"nothing observed", &repositoryIdentity{}, ""},
+		{"not a repository", nil, ""},
+	} {
+		if got := tc.repo.repoKey(); got != tc.want {
+			t.Errorf("%s: repoKey = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The backend source must still derive the key the way repoKey does; a
+// change there fails here instead of silently hiding items.
+func TestRepoKeyBackendSourceUnchanged(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "backend", "preloop", "services", "human_items.py"))
+	if err != nil {
+		t.Fatalf("read backend source: %v", err)
+	}
+	src := string(raw)
+	start := strings.Index(src, "def repo_key_for(")
+	if start < 0 {
+		t.Fatal("repo_key_for not found in the backend")
+	}
+	body := src[start:]
+	if end := strings.Index(body[1:], "\ndef "); end > 0 {
+		body = body[:end+1]
+	}
+	for _, want := range []string{
+		`remote = normalize_repo_key(read("remote"))`,
+		`if remote and not read("no_remote"):`,
+		`toplevel = (read("toplevel") or "").strip()`,
+		`hashlib.sha256(toplevel.encode("utf-8")).hexdigest()[:32]`,
+		`return f"local:{digest}"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("backend repo_key_for no longer contains %q; update repoKey to match", want)
+		}
+	}
+}
+
+func TestNeedsSendsLocalRepoKeyWithoutARemote(t *testing.T) {
+	isolateGit(t)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	t.Chdir(dir)
+
+	var query atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query.Store(r.URL.Query().Get("repo_key"))
+		fmt.Fprint(w, `{"items":[]}`) //nolint:errcheck
+	}))
+	t.Cleanup(srv.Close)
+	withNeedsBackend(t, srv.URL)
+
+	identity := resolveRepositoryIdentity(dir)
+	if identity == nil || !identity.NoRemote {
+		t.Fatalf("expected a work tree without a remote, got %+v", identity)
+	}
+	want := identity.repoKey()
+	if !strings.HasPrefix(want, "local:") || len(want) != len("local:")+32 {
+		t.Fatalf("local key shape: %q", want)
+	}
+	b, err := needsBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listItems(context.Background(), b, currentRepoKey()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := query.Load().(string); got != want {
+		t.Fatalf("repo_key sent = %q, want %q", got, want)
 	}
 }

@@ -78,16 +78,15 @@ var needsBackend = func() (*askbridge.HTTPBackend, error) {
 	return &askbridge.HTTPBackend{BaseURL: cred.BaseURL, Token: cred.Token}, nil
 }
 
-// currentRepoKey is the remote of the repository the command runs in.
+// currentRepoKey is the key of the repository the command runs in: its
+// remote, or the local key of a work tree that has none. It is the key the
+// backend derives from the repository the bridge and the hooks send.
 var currentRepoKey = func() string {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return ""
 	}
-	if repo := resolveRepositoryIdentity(cwd); repo != nil {
-		return repo.Remote
-	}
-	return ""
+	return resolveRepositoryIdentity(cwd).repoKey()
 }
 
 func listItems(ctx context.Context, b *askbridge.HTTPBackend, repoKey string) ([]askbridge.ItemState, error) {

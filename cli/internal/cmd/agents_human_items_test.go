@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/preloop/preloop/cli/internal/api"
 	"github.com/preloop/preloop/cli/internal/askbridge"
 )
 
@@ -90,7 +94,7 @@ func TestInstallAndRemoveHumanItems(t *testing.T) {
 	writeHIJSON(t, p.settings, `{"statusLine":{"type":"command","command":"my-status"},"permissions":{"deny":["Bash(rm:*)"]}}`)
 
 	var out bytes.Buffer
-	if err := applyHumanItemsSetting(true, &out); err != nil {
+	if err := applyHumanItemsSetting(humanItemsAccount{Known: true, Enabled: true}, false, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "enabled") {
@@ -117,7 +121,7 @@ func TestInstallAndRemoveHumanItems(t *testing.T) {
 		t.Fatal("statusLine overwritten")
 	}
 
-	if err := applyHumanItemsSetting(false, io.Discard); err != nil {
+	if err := applyHumanItemsSetting(humanItemsAccount{Known: true}, false, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	mcp = readHIDoc(t, p.mcp)
@@ -215,5 +219,89 @@ func TestRemoveHumanItemsSkipsMalformedFiles(t *testing.T) {
 	writeHIJSON(t, p.settings, `{not json`)
 	if err := removeHumanItems(); err != nil {
 		t.Fatalf("malformed config blocked removal: %v", err)
+	}
+}
+
+func readinessClient(t *testing.T, status int, body string) *api.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != api.RESTPrefix+"/account/approval-readiness" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(status)
+		fmt.Fprint(w, body) //nolint:errcheck
+	}))
+	t.Cleanup(srv.Close)
+	return api.NewClientWithToken(srv.URL, "test-token")
+}
+
+func TestFetchHumanItemsAccountReadsApprovalReadiness(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   humanItemsAccount
+	}{
+		{"enabled", 200, `{"enforced":true,"human_items":{"enabled":true,"terminal_answers":true,"auto_defaults":true}}`, humanItemsAccount{Known: true, Enabled: true}},
+		{"disabled", 200, `{"enforced":true,"human_items":{"enabled":false,"terminal_answers":true,"auto_defaults":true}}`, humanItemsAccount{Known: true}},
+		{"older backend without the field", 200, `{"enforced":true}`, humanItemsAccount{}},
+		{"call refused", 403, `{"detail":"forbidden"}`, humanItemsAccount{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fetchHumanItemsAccount(readinessClient(t, tc.status, tc.body)); got != tc.want {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+	if got := fetchHumanItemsAccount(nil); got != (humanItemsAccount{}) {
+		t.Fatalf("nil client: %+v", got)
+	}
+}
+
+func bridgeRegistered(t *testing.T, path string) bool {
+	t.Helper()
+	servers, _ := readHIDoc(t, path)["mcpServers"].(map[string]interface{})
+	_, ok := servers["preloop-ask"]
+	return ok
+}
+
+func TestHumanItemsGateFollowsTheAccount(t *testing.T) {
+	const withBridge = `{"mcpServers":{"preloop-ask":{"type":"stdio","command":"x","args":["mcp-bridge"]}}}`
+	for _, tc := range []struct {
+		name      string
+		account   humanItemsAccount
+		requested bool
+		start     string
+		installed bool
+		says      string
+	}{
+		{"account on, no flag: installed", humanItemsAccount{Known: true, Enabled: true}, false, `{}`, true, "enabled"},
+		{"account on, flag: installed", humanItemsAccount{Known: true, Enabled: true}, true, `{}`, true, "enabled"},
+		{"account off, flag: refused with a reason", humanItemsAccount{Known: true}, true, `{}`, false, "this account does not have human items turned on"},
+		{"account off, flag: an earlier install is removed", humanItemsAccount{Known: true}, true, withBridge, false, "--human-items cannot turn it on"},
+		{"account off, no flag: removed quietly", humanItemsAccount{Known: true}, false, withBridge, false, ""},
+		{"unknown, flag: nothing changes, says why", humanItemsAccount{}, true, withBridge, true, "could not read whether this account has human items enabled"},
+		{"unknown, no flag: nothing changes", humanItemsAccount{}, false, withBridge, true, ""},
+		{"unknown, flag, not installed: stays off", humanItemsAccount{}, true, `{}`, false, "not changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := withHumanItemsPaths(t, inProcessSelfTest)
+			writeHIJSON(t, p.mcp, tc.start)
+			writeHIJSON(t, p.settings, `{}`)
+			var out bytes.Buffer
+			if err := applyHumanItemsSetting(tc.account, tc.requested, &out); err != nil {
+				t.Fatal(err)
+			}
+			if got := bridgeRegistered(t, p.mcp); got != tc.installed {
+				t.Fatalf("bridge registered = %v, want %v", got, tc.installed)
+			}
+			if tc.says == "" && out.Len() != 0 {
+				t.Fatalf("unexpected output: %s", out.String())
+			}
+			if !strings.Contains(out.String(), tc.says) {
+				t.Fatalf("output %q lacks %q", out.String(), tc.says)
+			}
+		})
 	}
 }

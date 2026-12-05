@@ -1060,7 +1060,7 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.Bool("allow-model-fallback", false, "with --level spend, set up agents without model spend when their model login is unavailable")
 	flags.Bool("agent-control", false, "also enable prompts from the console (Claude Code requires Node.js 20+)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
-	flags.Bool("human-items", false, "with --approvals, Claude Code only: serve ask_user from the local bridge so a question shows in the terminal and in Preloop at once (\"Needs you\")")
+	flags.Bool("human-items", false, "with --approvals, Claude Code only: ask for the ask_user bridge (\"Needs you\": a question shows in the terminal and in Preloop at once). It is installed whenever the account has human items enabled; this flag reports why when it is not")
 	flags.String("model", "", "choose a model and use --level spend")
 	flags.Bool("explain", false, "print the full credential custody and plan text before the confirmation, and the detailed result after it")
 	flags.StringSlice("agents", nil, "agents to onboard, by id (for example claude-code,codex-cli,cursor); default: every onboardable agent found")
