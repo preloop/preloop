@@ -158,8 +158,17 @@ def test_list_organizations_returns_tracker_rows(
 def test_evidence_status_reports_missing_pack(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
-    """An execution that captured no evidence reports ``missing``, unsigned."""
+    """A finished execution that captured no evidence reports ``missing``.
+
+    A running one reports ``pending`` instead (#2816).
+    """
     execution = _execution(db_session, _flow(db_session, test_user.account_id))
+    running = client.get(f"/api/v1/flows/executions/{execution.id}/evidence-status")
+    assert running.json()["status"] == "pending"
+    crud.crud_flow_execution.update(
+        db_session, db_obj=execution, obj_in={"status": "FAILED"}
+    )
+    db_session.commit()
 
     response = client.get(f"/api/v1/flows/executions/{execution.id}/evidence-status")
 
