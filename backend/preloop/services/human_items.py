@@ -754,35 +754,48 @@ def pending_answers_text(
 
 def resolve_question_workflow(
     account_id: Any, approval_workflow: Optional[str]
-) -> tuple[Optional[str], Optional[str]]:
-    """The workflow a question routes to: the named one, else the default.
+) -> tuple[Optional[str], Optional[str], dict[str, Any]]:
+    """The workflow a question routes to, and the account's ``meta_data``.
+
+    One database session for both reads, as ``ask_user`` always used.
 
     Returns:
-        ``(workflow_id, None)``, or ``(None, error_text)`` with the exact
-        text ``ask_user`` has always returned.
+        ``(workflow_id, None, meta)``, or ``(None, error_text, meta)`` with
+        the exact text ``ask_user`` has always returned.
     """
-    from preloop.models.crud import crud_approval_workflow
+    from preloop.models.crud import crud_account, crud_approval_workflow
     from preloop.models.db.session import get_db_session
 
     db = next(get_db_session())
     try:
+        account = crud_account.get(db, id=account_id)
+        raw = getattr(account, "meta_data", None)
+        meta = dict(raw) if isinstance(raw, dict) else {}
         if approval_workflow:
             workflow = crud_approval_workflow.get_by_name(
                 db, account_id=account_id, name=approval_workflow
             )
             if not workflow:
-                return None, (
-                    f"Error: Approval workflow '{approval_workflow}' not found "
-                    "for your account"
+                return (
+                    None,
+                    (
+                        f"Error: Approval workflow '{approval_workflow}' not "
+                        "found for your account"
+                    ),
+                    meta,
                 )
-            return str(workflow.id), None
+            return str(workflow.id), None, meta
         default_workflow = crud_approval_workflow.get_default(db, account_id=account_id)
         if not default_workflow:
-            return None, (
-                "Error: No default approval workflow found for your account. "
-                "Please create an approval workflow first."
+            return (
+                None,
+                (
+                    "Error: No default approval workflow found for your account. "
+                    "Please create an approval workflow first."
+                ),
+                meta,
             )
-        return str(default_workflow.id), None
+        return str(default_workflow.id), None, meta
     finally:
         db.close()
 

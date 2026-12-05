@@ -1167,11 +1167,15 @@ async def _agent_permission_check(
         )
         if agent_session_id is not None:
             identity = replace(identity, runtime_session_id=agent_session_id)
-    denial = await run_db_off_loop(
-        lambda: _self_answer_denial(identity, payload.tool_name, payload.tool_input)
-    )
-    if denial is not None:
-        return denial
+    from preloop.services.human_items import self_answer_violation
+
+    # Pattern first, in memory: the account read only happens for a match.
+    if self_answer_violation(payload.tool_name, payload.tool_input):
+        denial = await run_db_off_loop(
+            lambda: _self_answer_denial(identity, payload.tool_name, payload.tool_input)
+        )
+        if denial is not None:
+            return denial
     started = time.monotonic()
 
     tool_input = dict(payload.tool_input or {})

@@ -781,28 +781,24 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         }
         item_given = sorted(k for k, v in item_values.items() if v is not None)
         item_spec = None
-        if item_given:
-            meta = human_items.account_meta(account_id)
-            if not human_items.human_items_enabled(meta):
-                return "Error: Unexpected argument(s) for ask_user: " + ", ".join(
-                    item_given
-                )
-        else:
-            meta = None
 
         # Resolve the workflow to route the question to a human (same rules as
-        # request_approval: named workflow, else the account default).
-        workflow_id, workflow_error = human_items.resolve_question_workflow(
+        # request_approval: named workflow, else the account default). The
+        # same session reads the account's human-items flag.
+        workflow_id, workflow_error, meta = human_items.resolve_question_workflow(
             account_id, approval_workflow
         )
+        flagged = human_items.human_items_enabled(meta)
+        if item_given and not flagged:
+            return "Error: Unexpected argument(s) for ask_user: " + ", ".join(
+                item_given
+            )
         if workflow_error:
             return workflow_error
 
         normalized_options = [str(o) for o in (options or []) if str(o).strip()]
 
-        if meta is None:
-            meta = human_items.account_meta(account_id)
-        if human_items.human_items_enabled(meta):
+        if flagged:
             try:
                 item_spec = human_items.validate_item_arguments(
                     options=normalized_options, meta_data=meta, **item_values

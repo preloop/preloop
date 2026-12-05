@@ -214,7 +214,7 @@ async def file_item(
             status_code=403,
             detail={"code": "tool_disabled", "message": "ask_user is disabled"},
         )
-    workflow_id, error = await run_db_off_loop(
+    workflow_id, error, _meta = await run_db_off_loop(
         lambda: human_items.resolve_question_workflow(
             identity.account_id, payload.approval_workflow
         )
