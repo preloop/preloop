@@ -19,7 +19,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from preloop.models import models, schemas
-from preloop.models.crud import crud_api_key, crud_api_usage, crud_flow_execution
+from preloop.models.crud import (
+    crud_api_key,
+    crud_api_usage,
+    crud_flow_execution,
+    flow_change_proposal,
+)
 from preloop.schemas.flow_change import FLOW_DEFINITION_TOOLS
 from preloop.services import flow_definition_tools as definitions
 from preloop.services.dynamic_mcp_server import UserContext
@@ -441,6 +446,8 @@ async def test_history_self_without_grant_and_foreign_execution_denied(
         result={
             "summary": "Build complete " + marker,
             "early_stop": True,
+            "issues_created": 0.5,
+            "pull_requests_created": 1_000_000_000,
             "private": "do not return this",
         },
     )
@@ -471,6 +478,8 @@ async def test_history_self_without_grant_and_foreign_execution_denied(
     assert page["aggregates"]["no_op_rate"] == 1
     assert page["aggregates"]["p90_duration_seconds"] == 30
     assert page["executions"][0]["execution_id"] == str(run.id)
+    assert page["executions"][0]["result"]["issues_created"] is None
+    assert page["executions"][0]["result"]["pull_requests_created"] is None
     assert marker not in json.dumps(page) and "do not return this" not in json.dumps(
         page
     )
@@ -496,7 +505,8 @@ def weekly_success_results(request: pytest.FixtureRequest) -> dict[str, Any]:
     return {
         "early_stop": request.param,
         "summary": "Skipped issue creation." if request.param else "Filed a QA issue.",
-        "actions_taken": 0 if request.param else 1,
+        "actions_taken": 0.0 if request.param else 1,
+        "issues_created": 0.0 if request.param else None,
         "issues_filed": [] if request.param else [{"internal": "private issue body"}],
         "pull_requests_created": [],
         "other_report_data": "private report contents",
@@ -589,9 +599,14 @@ async def test_weekly_review_uses_successful_run_results_to_propose_changes(
 
 
 async def test_weekly_failure_threshold_and_categories(
-    scope: Scenario, db_session: Session, weekly_review_thresholds: dict[str, Any]
+    scope: Scenario,
+    db_session: Session,
+    test_user: models.User,
+    weekly_review_thresholds: dict[str, Any],
 ) -> None:
-    """The failure rate excludes skipped and stopped runs and uses a strict limit."""
+    """Check the failure threshold, proposal baseline and follow-up metric."""
+    from preloop.api.endpoints.flow_reviews import Decision, decide_proposal
+
     now = datetime.now(UTC)
 
     def run(status: str, *, category: str | None = None) -> models.FlowExecution:
@@ -638,6 +653,52 @@ async def test_weekly_failure_threshold_and_categories(
         "get_flow_execution_summary", {**scope.target, "execution_id": str(latest.id)}
     )
     assert evidence["failure_category"] == "timeout"
+
+    proposal = await scope.call(
+        "propose_flow_change",
+        {
+            **scope.target,
+            "base_revision": scope.flow.config_revision,
+            "changes": {"prompt_template": "Run one QA check and report its result."},
+            "reason": "Two of the three failed runs timed out.",
+            "evidence": {"metric": "failure_rate", "execution_ids": [str(latest.id)]},
+            "expected_outcome": "Bring the failure rate below 20%.",
+            "evaluation_window_days": 14,
+        },
+    )
+    assert proposal["document"]["evidence"]["value"] == pytest.approx(3 / 11)
+    assert proposal["document"]["evidence"]["execution_ids"] == [str(latest.id)]
+
+    decide_proposal(
+        proposal["digest"],
+        Decision(decision="accept", note="Trial the shorter prompt."),
+        db_session,
+        test_user,
+    )
+    row = flow_change_proposal.get_proposal(
+        db_session,
+        account_id=test_user.account_id,
+        project_id=UUID(scope.project),
+        flow_id=scope.flow.id,
+        digest=proposal["digest"],
+    )
+    assert row is not None
+    row.decided_at = now - timedelta(days=15)
+    crud_flow_execution.create(
+        db_session,
+        schemas.FlowExecutionCreate(
+            flow_id=scope.flow.id,
+            status="SUCCEEDED",
+            start_time=now - timedelta(days=2),
+            end_time=now - timedelta(days=2) + timedelta(minutes=1),
+        ),
+    )
+    feedback = await scope.call("list_flow_change_decisions", {})
+    measurement = feedback["proposals"][0]["measurement"]
+    assert measurement["complete"] is True
+    assert measurement["metric"] == "failure_rate"
+    assert measurement["before"] == pytest.approx(3 / 11)
+    assert (measurement["after"], measurement["runs"]) == (0, 1)
 
 
 async def test_untrusted_target_cannot_grant_privileges_or_self_edit(

@@ -409,10 +409,13 @@ the prompt required counts against the no-action threshold. Missing result
 or delivery evidence is reported as unknown. Failure findings include the
 top recorded categories and examples.
 
-Edit the schedule payload to adjust the review thresholds. Rates range
-from 0 to 1. The minimum applies to completed runs for the failure check
-and recent, assessable successful runs where output was due for the
-no-action check.
+Edit the schedule payload to adjust the review thresholds. The failure
+threshold accepts 0 through 1. The no-action threshold accepts values
+above 0 through 1. The minimum applies to completed runs for the failure
+check and to successes with an explicit `early_stop` marker for the
+history tool's early-stop signal. To assess usefulness, the reviewer uses
+the newest assessable successes where output was due and can use evidence
+from run results without that marker.
 
 | Schedule input | Default | Finding |
 | --- | --- | --- |

@@ -92,9 +92,9 @@ def _reported_count(field: Any) -> Any:
             (
                 and_(
                     func.jsonb_typeof(field) == "number",
-                    field.astext.op("~")(r"^[0-9]{1,9}$"),
+                    field.astext.op("~")(r"^[0-9]{1,9}([.]0+)?$"),
                 ),
-                cast(field.astext, Integer),
+                cast(func.split_part(field.astext, ".", 1), Integer),
             )
         ),
     )
