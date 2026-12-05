@@ -73,7 +73,7 @@
     app-footer:defined,
     public-pricing-view:defined {
       opacity: 1;
-      transition: opacity 0.2s ease-in;
+      transition: opacity 0.2s ease-out;
     }
 
     /* Loading indicator — injected by JS so it never shows in static snapshots */
@@ -107,9 +107,28 @@
       animation: blink 1s step-end infinite;
     }
 
+    /* The console is already drawing under the overlay while it fades, so
+       the prompt goes at once: fading it left a dimmed ">" and cursor over
+       the middle of the page (#2823). Only the backdrop fades. */
     #app-loading.fade-out {
       opacity: 0;
+      pointer-events: none;
       transition: opacity 0.2s ease-out;
+    }
+
+    #app-loading.fade-out::before,
+    #app-loading.fade-out::after {
+      content: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #app-loading::after {
+        animation: none;
+      }
+
+      #app-loading.fade-out {
+        transition: none;
+      }
     }
 
     @keyframes blink {
