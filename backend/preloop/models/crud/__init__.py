@@ -88,6 +88,16 @@ from .enterprise_sso import (
     CRUDSsoReplayGuard,
 )
 from .api_usage import CRUDApiUsage
+from .agent_control_attachment import (
+    CRUDAgentControlAttachment,
+    crud_agent_control_attachment,
+)
+from .approval_scope_grant import (
+    CRUDApprovalScopeGrant,
+    crud_approval_scope_grant,
+    find_scope_grant_async,
+    UNSCOPABLE_TOOLS,
+)
 from .approval_bypass import (
     CRUDApprovalBypass,
     crud_approval_bypass,
@@ -545,6 +555,12 @@ __all__ = [
     "CRUDApprovalEvent",
     "crud_approval_event",
     "CRUDApprovalBypass",
+    "CRUDAgentControlAttachment",
+    "crud_agent_control_attachment",
+    "CRUDApprovalScopeGrant",
+    "crud_approval_scope_grant",
+    "find_scope_grant_async",
+    "UNSCOPABLE_TOOLS",
     "crud_approval_bypass",
     "get_active_bypass_async",
     "record_bypass_use_async",

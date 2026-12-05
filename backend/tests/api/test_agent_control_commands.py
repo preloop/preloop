@@ -43,7 +43,7 @@ def _nats(mock_get_nats_client):
 
 
 @patch("preloop.api.endpoints.agent_control.get_nats_client")
-def test_existing_terminal_session_command_routes_as_note(
+def test_existing_terminal_session_command_is_a_queued_prompt(
     mock_get_nats_client, client, db_session, test_user
 ):
     _nats(mock_get_nats_client)
@@ -57,12 +57,15 @@ def test_existing_terminal_session_command_routes_as_note(
     )
 
     assert response.status_code == 202, response.text
-    assert response.json()["note_id"]
-    note = crud_agent_control_command.get_note(
-        db_session, account_id=test_user.account_id, note_id=response.json()["note_id"]
+    body = response.json()
+    # A line typed into Talk is always a prompt: never reported as a note.
+    assert body["note_id"] is None
+    assert body["delivery"] == "queued"
+    # The terminal's own hooks read it at the next turn boundary.
+    queued = crud_agent_control_command.get_note(
+        db_session, account_id=test_user.account_id, note_id=body["command_id"]
     )
-    assert note.kind == "note"
-    assert note.runtime_session_id == terminal.id
+    assert queued.runtime_session_id == terminal.id
 
 
 @patch("preloop.api.endpoints.agent_control.get_nats_client")

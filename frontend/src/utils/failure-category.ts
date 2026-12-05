@@ -84,7 +84,7 @@ export const FAILURE_CATEGORY_META: Record<string, FailureCategoryMeta> = {
   model_transient: {
     label: 'model transient',
     tooltip:
-      'The provider dropped the stream or throttled the call; the same run usually works on a retry.',
+      'A model call returned a server error, the stream dropped, or the provider throttled the call. The same run usually works on a retry.',
   },
   model_auth: {
     label: 'model auth',
@@ -190,7 +190,7 @@ export const FAILURE_CATEGORY_META: Record<string, FailureCategoryMeta> = {
   model_stream_idle: {
     label: 'model stream idle',
     tooltip:
-      'The run reached its time limit while the model stream was sending nothing. Lower the model stream idle timeout on the flow or use another model; a longer limit rarely helps.',
+      'The run reached its time limit and the logs showed a silent model stream or a recorded call exceeded the stream idle bound. See the execution message for the details and what to change.',
   },
   approval_denied: {
     label: 'approval denied',

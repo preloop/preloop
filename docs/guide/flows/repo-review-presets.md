@@ -247,8 +247,8 @@ plan with nothing drifted and nothing `not_checkable`.
 
 ## Baseline from a previous run
 
-Drift needs a baseline, and until now the only way to deliver one was to
-attach the previous `result.json` as a file: `previous_result_path`
+Drift needs a baseline. One way to deliver it is to attach the previous
+`result.json` as a file: `previous_result_path`
 pointing at a [`workspace_files` seed](../../webhook-triggers.md#seed-files-into-workspace-workspace_files), or a
 hygiene-checked URL. Both need a human holding the previous result, and
 the seed transport is capped at 96 KiB base64 per file, below a full

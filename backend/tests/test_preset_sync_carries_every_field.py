@@ -22,9 +22,14 @@ list, and the specific fields that were lost.
 import importlib.util
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
+from preloop.models import models
+from preloop.models.crud import crud_ai_model, crud_flow
 from preloop.models.models.flow import Flow
 from preloop.models.schemas.flow import FlowCreate
 
@@ -280,3 +285,65 @@ def test_scheduled_repository_preset_follows_the_repository_default(
     clone_config = sync.preset_row_fields(preset)["git_clone_config"]
     assert clone_config["enabled"] is True
     assert clone_config["source_branch"] is None
+
+
+def test_daily_ci_precheck_only_reaches_new_clones(
+    sync: ModuleType,
+    db_session: Session,
+    client: TestClient,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sync an old catalog row and clone it before and after the sync."""
+    from preloop.api.endpoints import flows
+    from preloop.services.flow_presets_service import sync_preset_to_derived_flows
+
+    definition = next(
+        preset
+        for preset in sync.FLOW_PRESETS
+        if preset["name"] == "Daily CI and QA review"
+    )
+    old_schedule = {"type": "daily", "at": "06:00", "timezone": "UTC"}
+    row = crud_flow.create(
+        db_session,
+        flow_in=sync.build_preset_flow_create(
+            {
+                **definition,
+                "precheck": None,
+                "schedule_config": old_schedule,
+            }
+        ),
+        account_id=None,
+    )
+    model = crud_ai_model.create_with_account(
+        db_session,
+        obj_in={
+            "name": "Example model",
+            "provider_name": "openai",
+            "model_identifier": "example",
+        },
+        account_id=test_user.account_id,
+    )
+    monkeypatch.setattr(flows, "_resolve_clone_model_binding", lambda *a: model.id)
+    url = f"/api/v1/flows/presets/{row.id}/clone"
+    before = client.post(url)
+    assert before.status_code == 200, before.text
+
+    monkeypatch.setattr(sync, "FLOW_PRESETS", [definition])
+    assert sync.sync_global_presets(db_session) == 1
+    assert sync_preset_to_derived_flows(db_session, row.id).skipped == 1
+    after = client.post(url)
+    assert after.status_code == 200, after.text
+
+    original = crud_flow.get(db_session, id=before.json()["id"])
+    assert original.precheck is None
+    assert original.schedule_config["type"] == "daily"
+    clone = after.json()
+    assert clone["precheck"]["max_skip_hours"] == 24
+    assert clone["trigger_event_source"] == "schedule"
+    assert clone["schedule_config"]["type"] == "interval"
+    assert clone["schedule_config"]["every"] == 1
+    assert clone["is_enabled"] is False
+    activate = client.put(f"/api/v1/flows/{clone['id']}", json={"is_enabled": True})
+    assert activate.status_code == 422, activate.text
+    assert "no repository" in activate.json()["detail"]

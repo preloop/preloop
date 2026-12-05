@@ -59,7 +59,7 @@ func TestToolsOnlyWritesMCPAndBackup(t *testing.T) {
 				return agentAuthStateUnknown, ""
 			}
 			t.Cleanup(func() { resolveManagedGatewayUpstreamWithHints, detectAgentAuthState = upstream, auth })
-			real := newRealOnboardRun(t, f, []AgentConfig{a}, testSelection("tools"), "", true)
+			real := newRealOnboardRun(t, f, []AgentConfig{a}, toolsOnlySelection(), "", true)
 			before := snapshotOnboardingHome(t, f.home.home)
 			if err := real.run.execute(); err != nil {
 				t.Fatal(err)
@@ -119,7 +119,7 @@ func TestIndependentConsoleControlAfterTools(t *testing.T) {
 	f.rig.agentKey = "agt_SYNTHETICCONSOLE"
 	agent := f.home.agent
 	agent.RuntimeState = string(agentRuntimeStatePresent)
-	run := newRealOnboardRun(t, f, []AgentConfig{agent}, testSelection("tools"), "", true)
+	run := newRealOnboardRun(t, f, []AgentConfig{agent}, toolsOnlySelection(), "", true)
 	if err := run.run.execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestUndoToolsKeepsLaterSettings(t *testing.T) {
 		f := fixture(t)
 		a := f.home.agent
 		a.RuntimeState = string(agentRuntimeStatePresent)
-		run := newRealOnboardRun(t, f, []AgentConfig{a}, testSelection("tools"), "", true)
+		run := newRealOnboardRun(t, f, []AgentConfig{a}, toolsOnlySelection(), "", true)
 		if err := run.run.execute(); err != nil {
 			t.Fatal(err)
 		}
@@ -323,6 +323,29 @@ func TestAllRefreshesExplicitControlForKnownAgent(t *testing.T) {
 		}
 		if len(run.candidates) != tc.want {
 			t.Errorf("%v: got %d candidates", tc.args, len(run.candidates))
+		}
+	}
+}
+
+// protects=a person onboarding Codex with approvals learns to trust the
+// hooks in Codex; fails_when=the receipt omits the "Action needed" line
+// (headless Codex skips an untrusted hook and Preloop refuses its prompts).
+func TestReceiptTellsCodexUserToTrustHooks(t *testing.T) {
+	approvals := true
+	for _, tc := range []struct {
+		agent AgentConfig
+		want  bool
+	}{
+		{AgentConfig{Name: "Codex CLI"}, true},
+		{AgentConfig{Name: "Claude Code"}, false},
+	} {
+		var out bytes.Buffer
+		sel := testSelection("native")
+		sel.Approvals = &approvals
+		r := &onboardRun{output: &out, sel: sel, baseURL: "http://localhost:8000"}
+		r.shortReceipt([]agentOnboardingOutcome{{Agent: tc.agent, Status: agentOnboardingStatusOnboarded}}, nil)
+		if got := strings.Contains(out.String(), "Action needed: open codex, run /hooks"); got != tc.want {
+			t.Errorf("%s: trust note shown=%v want %v\n%s", tc.agent.Name, got, tc.want, out.String())
 		}
 	}
 }

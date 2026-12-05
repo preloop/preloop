@@ -361,3 +361,33 @@ func TestMatchingUnpublishedBuildIsCompatible(t *testing.T) {
 		t.Fatal("unpublished version must match the instance")
 	}
 }
+
+func TestDevBuildOfAnAcceptedReleaseIsCompatible(t *testing.T) {
+	info := VersionInfo{MinClientVersion: "0.14.0", MaxClientVersion: "0.15.0"}
+	for _, candidate := range []string{"v0.15.0-678-g5c9e8bc3", "0.15.0-1-gabc1234", "v0.14.0-3-g0123abc"} {
+		if !info.Accepts(candidate) {
+			t.Errorf("dev build %s of an accepted release was refused", candidate)
+		}
+	}
+	for _, candidate := range []string{"v0.16.0-2-g5c9e8bc3", "v0.13.9-40-gabcdef0", "0.16.0", "0.15.1-rc.1"} {
+		if info.Accepts(candidate) {
+			t.Errorf("%s accepted outside 0.14.0..0.15.0", candidate)
+		}
+	}
+}
+
+// A dev build past a pre-release tag (v1.1.0-rc.11-148-g<sha>) counts as
+// that pre-release, so an instance pinned to rc.11 accepts its own dev CLI.
+func TestDevBuildOfAnAcceptedPrereleaseIsCompatible(t *testing.T) {
+	info := VersionInfo{MinClientVersion: "1.1.0-rc.11", MaxClientVersion: "1.1.0-rc.11"}
+	for _, candidate := range []string{"v1.1.0-rc.11-148-g2d259ebc", "1.1.0-rc.11-1-gabc1234", "v1.1.0-rc.11-148-g2d259ebc-dirty"} {
+		if !info.Accepts(candidate) {
+			t.Errorf("dev build %s of the accepted pre-release was refused", candidate)
+		}
+	}
+	for _, candidate := range []string{"v1.1.0-rc.12-3-gabc1234", "v1.1.0-rc.10-9-gabc1234", "v1.1.0-1-gabc1234"} {
+		if info.Accepts(candidate) {
+			t.Errorf("%s accepted outside 1.1.0-rc.11", candidate)
+		}
+	}
+}

@@ -13,7 +13,7 @@ Claude Code: Approval readiness could not be checked. Review Tools & governance 
 
 Preloop setup on this machine
 
-  1  Claude Code   model routing, MCP, approval hooks
+  1  Claude Code   model routing, MCP, Agent Control, approval hooks
                    model: example/model-large (subscription login)
 
   ! Preloop will hold and rotate the Claude Code subscription login. Offboard
@@ -25,7 +25,7 @@ Preloop setup on this machine
   ! Claude Code: Approval readiness could not be checked. Review Tools &
     governance in https://preloop.example.com/console/agents.
 
-  Options: Agent Control off, approval hooks on, runner off
+  Options: approval hooks on, runner off
   e edit   ? explain   n cancel
 Set up 1 agent? [Y/n/e]:
 

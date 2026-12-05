@@ -43,6 +43,9 @@ export function executionDurationText(
   },
   now: Date = new Date()
 ): string {
+  // A skip ran nothing. A folded skip's start and end are its first and
+  // latest tick, which is a window, not how long anything took (#2541).
+  if ((exec.status || '').toUpperCase() === 'SKIPPED') return '';
   if (exec.end_time) {
     return formatDurationBetween(exec.start_time, exec.end_time);
   }

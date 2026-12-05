@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Flow pre-check in the console (#2541): a **Pre-check** section on schedule
+  flows edits `applies_to`, `run_if`, `on_error`, `max_skip_hours`,
+  `skip_unchanged` and up to eight checks, and **Evaluate now** shows the
+  decision and matched items of the unsaved draft. `SKIPPED` executions render
+  neutral with their fold count and summary, the executions list hides them
+  behind a default-on, remembered **Hide skipped** switch and offers
+  **Skipped** as a status, and the execution page shows a **Pre-check** panel
+  (decision, reason, deciding rule, matched items) for runs that had one.
+  `GET /api/v1/flows/executions` gains `exclude_status` and the
+  `precheck_*` fold fields on each row.
 - Flow pre-check, part 2 (#2541): `applies_to: [event]` evaluates the
   pre-check on tracker and webhook events (continuations of an earlier run
   never do), and `skip_unchanged: true` skips with reason `unchanged` when the
@@ -16,10 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `preloop flow precheck <flow>` (exit 0 run, 3 skip, 1 error) and
   `preloop flow trigger --no-precheck`; `flow trigger` and `--wait` treat a
   `SKIPPED` execution as finished successfully and print the reason.
-- The daily CI and QA preset (#2544) reads the failing checks and failed runs
-  from `trigger_event.payload.precheck` when a pre-check is set, and a red
-  default branch now preempts every other candidate. The guide documents an
-  hourly schedule with a pre-check for GitHub repositories.
+- Flow pre-checks (#2541) can read merge requests, branch CI, failed
+  pipelines and issues on GitLab.com and self-managed GitLab.
+- New daily CI and QA preset clones (#2544) check GitHub and GitLab hourly,
+  skip quiet hours and force a review after 24 hours without a run. The
+  prompt reads failing checks and failed runs from the pre-check and gives
+  a red default branch first priority. Existing clones keep their schedule
+  and pre-check settings.
 
 - Flows can inspect their own run history and propose evidence-backed changes
   to flows in an operator-selected scope. Review diffs and apply or reject

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 import re
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from nats.aio.client import Client
 
@@ -19,6 +20,7 @@ from preloop.models.crud import (
     crud_account,
     crud_ai_model,
     crud_api_key,
+    crud_api_usage,
     crud_flow,
     crud_flow_execution,
     crud_flow_execution_log,
@@ -73,6 +75,7 @@ from preloop.services.flow_failure_category import (
     FAILURE_CATEGORY_RESULT_SCHEMA_INVALID,
     FAILURE_CATEGORY_RESULT_SELECTION_FAILED,
     FAILURE_CATEGORY_MODEL_STREAM_IDLE,
+    FAILURE_CATEGORY_MODEL_TRANSIENT,
     FAILURE_CATEGORY_TIMEOUT,
     FAILURE_CATEGORY_UNKNOWN,
     FAILURE_CATEGORY_EXECUTION_ERROR,
@@ -80,8 +83,10 @@ from preloop.services.flow_failure_category import (
     derive_failure_category,
 )
 from preloop.services.stream_stall import (
+    STREAM_IDLE_TIMEOUT_CONFIG_KEY,
     STREAM_STALL_RESULT_KEY,
     detect_stream_stall,
+    resolve_stream_idle_timeout_seconds,
 )
 from preloop.services.no_progress_guard import (
     NO_COMMITS_MARKER,
@@ -734,7 +739,9 @@ class TimeoutBudget:
             return "this flow's timeout budget"
         return "the default timeout budget"
 
-    def timeout_message(self, elapsed_seconds: Optional[int] = None) -> str:
+    def timeout_message(
+        self, elapsed_seconds: Optional[int] = None, *, advice: Optional[str] = None
+    ) -> str:
         """Operator-facing failure message naming the budget that expired.
 
         The budget is named by ``label()``, the same words the stream stall
@@ -743,6 +750,7 @@ class TimeoutBudget:
         Args:
             elapsed_seconds: Real seconds spent since launch, when known. The
                 message reports them, and names the budget when they differ.
+            advice: Operator guidance when the cause is known.
         """
         label = self.label()
         head = f"Execution timed out after {self.seconds} seconds"
@@ -751,24 +759,21 @@ class TimeoutBudget:
                 f"Execution timed out after {int(elapsed_seconds)} seconds "
                 f"(budget {self.seconds} seconds from launch)"
             )
+        context = f"{head} ({label})."
         if self.consumed_seconds:
-            return (
+            context = (
                 f"{head}, {label} "
                 f"after {self.consumed_seconds} seconds already spent before "
                 "it was parked for a human decision (waiting for the human "
-                "did not count). Raise timeout_seconds on the flow if the "
-                "work genuinely needs longer."
+                "did not count)."
             )
-        if self.source == "flow":
-            return (
-                f"{head} ({label}). "
-                "Raise timeout_seconds on the flow if the work genuinely "
-                "needs longer."
+        if advice is None:
+            advice = (
+                "Raise timeout_seconds on the flow if the work genuinely needs longer."
+                if self.consumed_seconds or self.source == "flow"
+                else "Set timeout_seconds on the flow to give it a budget of its own."
             )
-        return (
-            f"{head} ({label}). "
-            "Set timeout_seconds on the flow to give it a budget of its own."
-        )
+        return f"{context} {advice}"
 
 
 def _make_json_serializable(obj: Any) -> Any:
@@ -9197,6 +9202,68 @@ class FlowExecutionOrchestrator:
         timeout_result["result"] = result
         self.execution_logger.log_milestone("agent_stream_stalled", evidence)
 
+    def _explain_model_call_timeout(
+        self, timeout_result: dict[str, Any], budget: TimeoutBudget, elapsed: int
+    ) -> None:
+        """Use a recorded model call to explain an expired agent deadline.
+
+        Args:
+            timeout_result: The monitor's timeout result, updated in place.
+            budget: The budget that expired.
+            elapsed: Wall-clock seconds since launch.
+        """
+        context = self._execution_context
+        if context is None:
+            context = {"agent_config": self.flow.agent_config}
+        idle_seconds = resolve_stream_idle_timeout_seconds(
+            context.get("agent_config"),
+            context.get("flow_timeout_seconds", budget.seconds),
+        )
+        try:
+            evidence = crud_api_usage.find_model_call_timeout_evidence(
+                self.db,
+                execution_id=self.execution_log.id,
+                account_id=self.flow.account_id,
+                idle_seconds=idle_seconds,
+            )
+        except SQLAlchemyError:
+            self.db.rollback()
+            logger.warning(
+                "Could not read model call evidence for an execution timeout"
+            )
+            return
+        self._end_read_transaction()
+        if evidence is None:
+            return
+
+        duration, status_code = evidence
+        call = (
+            f"A model call took {duration:g} seconds and returned HTTP {status_code}."
+        )
+        if timeout_result.get("failure_category") == FAILURE_CATEGORY_MODEL_STREAM_IDLE:
+            timeout_result["error_message"] += f" {call}"
+            return
+
+        setting = f"agent_config.{STREAM_IDLE_TIMEOUT_CONFIG_KEY}"
+        if duration > idle_seconds:
+            category = FAILURE_CATEGORY_MODEL_STREAM_IDLE
+            advice = (
+                f"The stream idle bound was {idle_seconds} seconds. "
+                f"Lower {setting} to give up on a silent stream sooner, "
+                "or try a different model or provider."
+            )
+        else:
+            category = FAILURE_CATEGORY_MODEL_TRANSIENT
+            advice = (
+                "Check the provider or try a different model. "
+                f"The stream idle bound was {idle_seconds} seconds and can be set "
+                f"with {setting}."
+            )
+        timeout_result["error_message"] = budget.timeout_message(
+            elapsed, advice=f"{call} {advice}"
+        )
+        timeout_result["failure_category"] = category
+
     def _chain_consumed_seconds(self) -> int:
         """Agent wall clock already spent by the park chain this run continues."""
         from preloop.services.approval_park import consumed_seconds_from_details
@@ -10342,6 +10409,7 @@ class FlowExecutionOrchestrator:
                     f" while pulling agent image: {agent_executor.pull_wait_reason}"
                 )
             self._name_stream_stall(timeout_result, timeout_budget)
+            self._explain_model_call_timeout(timeout_result, timeout_budget, elapsed)
             return timeout_result
 
         except Exception as e:

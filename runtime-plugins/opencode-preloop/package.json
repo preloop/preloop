@@ -1,6 +1,6 @@
 {
   "name": "@preloop-ai/opencode-plugin",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Approve or deny your OpenCode agent's tool calls from your phone, watch, Slack or the web, and steer a running session from anywhere.",
   "license": "Apache-2.0",
   "type": "module",
@@ -11,7 +11,8 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node ../prepare-sidecar.mjs && tsc -p tsconfig.json",
+    "prepare": "npm run build",
     "verify": "node dist/cli.js verify",
     "test": "npm run build && node --test"
   },

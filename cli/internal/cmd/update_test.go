@@ -524,7 +524,7 @@ func TestUpdateRefreshesRecordedIntegrationsAtTheirLevels(t *testing.T) {
 	var calls []string
 	refreshInstalledAgent = func(agent AgentConfig, opts managedEnrollmentOptions) error {
 		calls = append(calls, agent.Name)
-		if !opts.NoModelRouting || !opts.SkipLiveValidate || !opts.SkipConfirmation || !opts.NoSidecar {
+		if !opts.NoModelRouting || !opts.SkipLiveValidate || !opts.SkipConfirmation || opts.NoSidecar {
 			t.Fatalf("unexpected refresh options for %s", agent.Name)
 		}
 		switch agent.Name {

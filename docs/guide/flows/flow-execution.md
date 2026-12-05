@@ -150,6 +150,22 @@ changes, new log lines and new runs appear without a page refresh.
 
 ---
 
+### SKIPPED
+
+**Meaning:** The flow's pre-check ran before the execution was dispatched and
+found nothing to do. No agent started, nothing was billed, and no webhook,
+comment or alert was sent.
+
+**What you see:** a neutral **Skipped** chip, and on the execution page a
+**Pre-check** panel with the reason, the rule that decided and each check's
+result. Consecutive skips with the same reason fold into one execution with a
+count. The executions list hides skips by default (**Hide skipped**). See
+[Pre-check](flow-triggers.md#pre-check-skip-a-tick-when-there-is-nothing-to-do).
+
+**Final State:** Yes
+
+---
+
 ### STOPPED
 
 **Meaning:** Stopped by a user
@@ -253,6 +269,9 @@ records one of these categories:
 |---|---|
 | `default_limit_reached` | The instance default ceiling stopped the run. There are no built-in default ceilings: a flow runs without a token, turn or cost ceiling unless it sets `agent_config.limits` or the operator sets `PRELOOP_DEFAULT_MAX_TOTAL_TOKENS`, `PRELOOP_DEFAULT_MAX_TURNS` or `PRELOOP_DEFAULT_MAX_USD`. |
 | `budget_exceeded` | A flow or account budget stopped the run. The category is kept even when the agent then fails on a call refused because the execution was closed. |
+| `model_stream_idle` | The run reached its time limit and the agent log reported a silent model stream, or a completed model call lasted longer than the effective stream idle bound. For a recorded call, the execution message gives its duration and HTTP status. Lower `agent_config.stream_idle_timeout_seconds` for a supported harness to retry silent streams sooner, or try a different model or provider. |
+| `model_transient` | A provider error interrupted the run, or the run reached its time limit after a recorded model call returned a 5xx. For a timed-out run, the execution message shows the call duration, HTTP status and idle bound. Check the provider or try a different model. |
+| `timeout` | The run reached its time limit without recorded model-call or log evidence of a provider stall. Review `timeout_seconds` when the work needs a longer budget. |
 | `repeated_upstream_failure` | The last model calls failed the same way (same request, error class and status). The gateway refuses the next call with HTTP 424 before contacting the provider, instead of retrying until the timeout. |
 | `gateway_bypassed` | A private-runner Codex or Claude Code run produced model output without a gateway request. A flow can opt out with `agent_config.allow_unmetered_host_model: true` (never in read-only review). |
 | `approval_denied`, `approval_timeout` | A command matched a `require_approval` rule, the run parked on an approval request, and the request was refused or expired. On approval the run resumes with that command allowed once. |
