@@ -1,6 +1,8 @@
 """Capture the documentation and landing screenshots from a local stack.
 
-Dark theme, framing per image (see WIDE and NARROW), PNG, no annotations.
+Each image keeps the theme it was published in (dark for the console pages and
+quickstart dialogs, light for settings and the sensitive-data panel), with a
+framing per image (WIDE, NARROW, SETTINGS, PANEL). PNG, no annotations.
 Run it against the local screenshot stack described in README.md, never
 against staging or production. File names are stable: every capture
 overwrites the file the docs or the landing page already reference.
@@ -638,13 +640,31 @@ async def cap_sensitive_data(page, args, api):
             )
         await page.wait_for_timeout(800)
         await blur_focus(page)
-        data = await panel.screenshot(type="png")
-        img = Image.open(io.BytesIO(data))
+        # Stop above "Generated YAML": the guide prints the example policy
+        # right above the image, and the panel's own YAML repeats the
+        # hand-written rules next to the console-* ones it adds.
+        box = await panel.bounding_box()
+        yaml = panel.locator("section:has(#sd-yaml)").first
+        top = (await yaml.bounding_box())["y"] if await yaml.count() else None
+        bottom = top - 8 if top else box["y"] + box["height"]
+        data = await page.screenshot(
+            type="png",
+            full_page=True,
+            clip={
+                "x": box["x"],
+                "y": box["y"],
+                "width": box["width"],
+                "height": bottom - box["y"],
+            },
+        )
+        img = Image.open(io.BytesIO(data)).convert("RGB")
         height = round(img.height * PANEL_WIDTH / img.width)
         target = DOCS_SHOTS / "sensitive-data" / (name + ".png")
-        img.resize((PANEL_WIDTH, height), Image.LANCZOS).save(
-            target, "PNG", optimize=True
-        )
+        # A 256-colour palette keeps the flat light UI sharp at a fraction
+        # of the bytes of a truecolour PNG.
+        img.resize((PANEL_WIDTH, height), Image.LANCZOS).quantize(
+            256, method=Image.Quantize.MEDIANCUT
+        ).save(target, "PNG", optimize=True)
         print("saved", target.relative_to(REPO))
 
 
