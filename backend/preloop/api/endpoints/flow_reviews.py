@@ -39,9 +39,15 @@ Db = Annotated[Session, Depends(get_db_session)]
 
 
 def human_session(user: models.User = Depends(get_current_active_user)) -> models.User:
-    """Require the verified interactive login path for operator decisions."""
+    """Require a signed-in console session for operator decisions.
+
+    API keys, paired channel actions and CLI login tokens (JWTs carrying a
+    ``sid`` claim for a ``cli_session`` row) are rejected: only a person in
+    the console may set the review grant or decide a proposal.
+    """
     if (
         not vars(user).get("_auth_session_digest")
+        or vars(user).get("_auth_cli_session")
         or vars(user).get("_auth_api_key")
         or vars(user).get("_auth_bound_channel_action")
     ):

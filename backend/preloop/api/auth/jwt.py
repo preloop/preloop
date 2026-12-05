@@ -980,6 +980,7 @@ def get_current_user(
             enforce_enrollment_session(context, request)
             user._auth_session_digest = session_digest(token, token_data)
             user._auth_bound_channel_action = channel_action
+            user._auth_cli_session = token_data.sid is not None
             user._auth_context = context
             if channel_action:
                 request.state.paired_channel_action = True
@@ -1215,6 +1216,7 @@ def get_user_from_token_if_valid_sync(
             user.__dict__.pop("_auth_api_key", None)
             user._auth_session_digest = session_digest(token, token_data)
             user._auth_token_data = token_data
+            user._auth_cli_session = token_data.sid is not None
             return user
 
     except SQLAlchemyPoolTimeout:
