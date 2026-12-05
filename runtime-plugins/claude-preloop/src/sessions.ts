@@ -299,13 +299,15 @@ class OwnedSession {
     }
   }
 
-  private endLiveTurn(failed: boolean): void {
+  private endLiveTurn(failed: boolean, finalText?: string): void {
     if (!this.liveTurnOpen) return;
     this.liveTurnOpen = false;
     this.emitLive({
       kind: "turn_completed",
       turn_id: `turn-${this.liveTurn}`,
       status: failed ? "failed" : "completed",
+      // The contract's turn_completed carries the reply for push and recaps.
+      ...(finalText ? { final_text: finalText } : {}),
     });
   }
 
@@ -362,7 +364,7 @@ class OwnedSession {
           if (!answered.length) continue;
           const reply = message.result ?? this.turnText.join("\n").trim();
           this.turnText = [];
-          this.endLiveTurn(resultIsError(message));
+          this.endLiveTurn(resultIsError(message), reply);
           for (const waiter of answered) {
             this.removeWaiter(waiter);
             if (waiter.settled) continue;
