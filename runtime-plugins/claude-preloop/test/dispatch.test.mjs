@@ -479,3 +479,20 @@ test("a handed-over session is reachable and resumes in its previous directory",
   assert.equal(opened[0].cwd, "/previous-workspace");
   sidecar.stop();
 });
+
+test("interrupt resolves the agent's own session id before the Preloop id", async () => {
+  const { sidecar, state } = makeSidecar();
+  await sidecar.dispatch({ type: "command", name: "send_message", payload: { text: "start work" } });
+  const result = await sidecar.dispatch({
+    type: "command",
+    name: "send_message",
+    payload: {
+      interrupt: true,
+      target_session_id: "11111111-2222-4333-8444-555555555555",
+      session_source_id: "session-1",
+    },
+  });
+  assert.equal(result, "interrupted");
+  assert.equal(state.interrupts, 1);
+  sidecar.stop();
+});

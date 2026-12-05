@@ -738,7 +738,8 @@ export class PreloopCodexSidecar {
         await this.appServer!.interrupt(liveThread);
         return "interrupted";
       }
-      await this.sessions.interrupt(targetSessionId ?? resumeSessionId,
+      // session_source_id (the Codex thread id) before the Preloop UUID.
+      await this.sessions.interrupt(resumeSessionId ?? targetSessionId,
         typeof targetCommandId === "string" ? targetCommandId : undefined);
       return "interrupted";
     }

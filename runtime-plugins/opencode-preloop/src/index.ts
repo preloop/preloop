@@ -184,6 +184,9 @@ export type OperatorCommand = {
     target_session_id?: string;
     session_reference?: string;
     runtime_session_id?: string;
+    /** OpenCode's own session id (`ses_…`); the target is Preloop's UUID. */
+    session_source_id?: string;
+    start_new_session?: boolean;
     metadata?: Record<string, unknown>;
     attachments?: PromptAttachment[];
     /** `set_model`: "<providerID>/<modelID>". */
@@ -198,6 +201,8 @@ export type OperatorCommand = {
  * match `EVICTION_CLOSE_CODE` on the server and in the Python client.
  */
 const EVICTION_CLOSE_CODE = 4000;
+
+const OPENCODE_SESSION_ID = /^ses_[A-Za-z0-9_-]+$/;
 
 /** Reconnect backoff bounds and heartbeat cadence (mirror the Python client). */
 const RECONNECT_BASE_DELAY_MS = 2_000;
@@ -1317,18 +1322,21 @@ export class PreloopOpenCodePlugin {
   private async resolveOrCreateSession(
     payload: NonNullable<OperatorCommand["payload"]>,
   ): Promise<string> {
-    try {
-      return this.resolveSessionId(payload);
-    } catch (error) {
-      const create = this.client?.session?.create;
-      if (!this.sidecarMode || !create) throw error;
-      const created = (await create({ body: {} })) as
-        | { id?: string; data?: { id?: string } }
-        | undefined;
-      const id = created?.data?.id ?? created?.id;
-      if (!id) throw new Error("OpenCode did not return a session id");
-      return id;
+    const create = this.client?.session?.create;
+    const canCreate = this.sidecarMode && Boolean(create);
+    if (!(canCreate && payload.start_new_session === true)) {
+      try {
+        return this.resolveSessionId(payload);
+      } catch (error) {
+        if (!canCreate) throw error;
+      }
     }
+    const created = (await create!({ body: {} })) as
+      | { id?: string; data?: { id?: string } }
+      | undefined;
+    const id = created?.data?.id ?? created?.id;
+    if (!id) throw new Error("OpenCode did not return a session id");
+    return id;
   }
 
   /** Map stop/interrupt commands onto OpenCode's `session.abort` API. */
@@ -1396,14 +1404,19 @@ export class PreloopOpenCodePlugin {
   }
 
   resolveSessionId(payload: NonNullable<OperatorCommand["payload"]>): string {
+    // Only OpenCode session ids (`ses_…`) address a session. The server's
+    // target is Preloop's UUID, and onboarding writes session_reference as
+    // the config file path, so neither may reach /session/<id>.
     const configured = this.controlConfig?.session_reference;
     for (const candidate of [
+      payload.session_source_id,
+      payload.metadata?.["session_source_id"],
       payload.target_session_id,
       payload.session_reference,
       payload.runtime_session_id,
       configured,
     ]) {
-      if (typeof candidate === "string" && candidate.trim() !== "") {
+      if (typeof candidate === "string" && OPENCODE_SESSION_ID.test(candidate.trim())) {
         return candidate.trim();
       }
     }

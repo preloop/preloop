@@ -566,7 +566,9 @@ export class PreloopClaudeSidecar {
     }
 
     if (payload.interrupt) {
-      await this.sessions.interrupt(targetSessionId ?? resumeSessionId);
+      // The server sends the Preloop session UUID as the target and the
+      // agent's own id as session_source_id; the sidecar owns the latter.
+      await this.sessions.interrupt(resumeSessionId ?? targetSessionId);
       return "interrupted";
     }
 

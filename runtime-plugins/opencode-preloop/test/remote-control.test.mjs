@@ -435,3 +435,27 @@ test("question.asked reports waiting_input with reason question; bridging can be
   ]);
   assert.equal(replies.length, 0);
 });
+
+test("session routing: own session id first, never a config path or Preloop UUID", async () => {
+  const preloopId = "11111111-2222-4333-8444-555555555555";
+  const plugin = new PreloopOpenCodePlugin(undefined, async () => ({ ok: true, json: async () => ({}) }));
+  plugin.configure({ ...baseConfig, session_reference: "/home/example/.config/opencode/opencode.json" });
+  assert.equal(plugin.resolveSessionId({ target_session_id: preloopId, session_source_id: "ses_own" }), "ses_own");
+  assert.equal(plugin.resolveSessionId({ target_session_id: preloopId, metadata: { session_source_id: "ses_meta" } }), "ses_meta");
+  assert.throws(() => plugin.resolveSessionId({ target_session_id: preloopId }), /no target session/);
+  assert.throws(() => plugin.resolveSessionId({}), /no target session/);
+});
+
+test("sidecar: start_new_session creates a session even when a target is configured", async () => {
+  const { client, calls } = catalogClient();
+  let created = 0;
+  client.session.create = async () => ({ data: { id: `ses_new${++created}` } });
+  const { plugin } = makePlugin(client, undefined, { session_reference: "/home/example/.config/opencode/opencode.json" });
+  plugin.setSidecarMode(true);
+  await plugin.dispatch({ type: "command", name: "send_message", payload: { text: "hi", start_new_session: true, session_source_id: "ses_old" } });
+  assert.equal(created, 1);
+  assert.equal(calls[0].path.id, "ses_new1");
+  await plugin.dispatch({ type: "command", name: "send_message", payload: { text: "again" } });
+  assert.equal(created, 2);
+  assert.equal(calls[1].path.id, "ses_new2");
+});
