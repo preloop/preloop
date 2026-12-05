@@ -643,7 +643,6 @@ class TestEventTrigger:
         assert [row.status for row in rows] == ["FAILED"]
         assert rows[0].failure_category == "precheck_failed"
 
-
     async def test_a_halted_account_reads_no_tracker_on_an_event(
         self, db_session, account, project, reader, downstream
     ) -> None:
