@@ -325,3 +325,18 @@ func TestPermissionResponseNullableAndUnknownFields(t *testing.T) {
 		}
 	}
 }
+
+// Headless Codex skips an untrusted hook without a word, so onboarding must
+// tell the user to trust the Preloop hooks in Codex.
+func TestCodexInstallTellsUserToTrustHooks(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	agent := AgentConfig{Name: "Codex CLI", ConfigPath: filepath.Join(home, ".codex", "config.toml")}
+	var out bytes.Buffer
+	if err := installApprovalHooks(agent, "http://127.0.0.1:1", "agt_synthetic", &out); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out.Bytes(), []byte("run /hooks and trust the Preloop hooks")) {
+		t.Fatalf("missing trust instruction in:\n%s", out.String())
+	}
+}

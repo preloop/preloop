@@ -45,6 +45,13 @@ import { LauncherBridge, OwnershipMode, availableModes } from "./mode.js";
 import type { ControlOption } from "./mode.js";
 import { FetchLike, PromptAttachment, prepareAttachments } from "./attachments.js";
 import {
+  HOOK_INACTIVE_ERROR,
+  HookListProbe,
+  appServerHookListProbe,
+  checkPreloopHook,
+  defaultCodexHome,
+} from "./hook-trust.js";
+import {
   WorkspaceError,
   resolveWorkingDirectory,
   WorkspaceManager,
@@ -181,6 +188,10 @@ export class PreloopCodexSidecar {
   private defaultOverride: SessionOverride = {};
   /** Downloads prompt attachments. Replaced in tests. */
   attachmentFetch?: FetchLike;
+  /** Runs Codex `hooks/list`. Replaced in tests. */
+  hookListProbe?: HookListProbe;
+  /** Directories whose Preloop approval hook was seen active, with time. */
+  private readonly activeHookDirs = new Map<string, number>();
 
   /**
    * Path of the durable employee ledger, when this command needs one.
@@ -766,8 +777,10 @@ export class PreloopCodexSidecar {
         throw new Error("send_message requires non-empty text");
       }
       const config = this.verify();
+      const liveCwd = this.appServer!.threadCwd?.(liveThread) ?? config.workspace_root ?? os.homedir();
+      await this.requireApprovalHook(liveCwd);
       const prepared = await prepareAttachments(payload.attachments, text,
-        this.appServer!.threadCwd?.(liveThread) ?? config.workspace_root ?? os.homedir(),
+        liveCwd,
         config.bearer_token, config.control_ws_url, this.attachmentFetch);
       const turnOptions = {
         ...(override.model ? { model: override.model } : {}),
@@ -819,6 +832,7 @@ export class PreloopCodexSidecar {
       );
     }
     const config = this.verify();
+    await this.requireApprovalHook(cwd ?? config.workspace_root ?? os.homedir());
     const prepared = await prepareAttachments(payload.attachments, text,
       cwd ?? config.workspace_root ?? os.homedir(), config.bearer_token,
       config.control_ws_url, this.attachmentFetch);
@@ -855,6 +869,26 @@ export class PreloopCodexSidecar {
         this.workspaces?.release(cwd);
       }
     }
+  }
+
+  /**
+   * Refuse a turn when the Preloop approval hook is installed but Codex
+   * would skip it (see hook-trust.ts). An active result is reused for a
+   * minute per directory so a conversation does not start a probe per line.
+   */
+  private async requireApprovalHook(cwd: string): Promise<void> {
+    const seen = this.activeHookDirs.get(cwd);
+    if (seen !== undefined && Date.now() - seen < 60_000) return;
+    const config = this.verify();
+    const codexHome = config.codex_home ?? defaultCodexHome();
+    this.hookListProbe ??= appServerHookListProbe(config.codex_path ?? "codex", config.codex_home);
+    const result = await checkPreloopHook(cwd, codexHome, this.hookListProbe);
+    if (result.state === "inactive") {
+      this.activeHookDirs.delete(cwd);
+      this.log(`refusing remote turn in ${cwd}: ${result.reason ?? "approval hook inactive"}`);
+      throw new Error(`${HOOK_INACTIVE_ERROR} (${result.reason ?? "inactive"})`);
+    }
+    if (result.state === "active") this.activeHookDirs.set(cwd, Date.now());
   }
 
   private overrideFor(...ids: (string | undefined)[]): SessionOverride {

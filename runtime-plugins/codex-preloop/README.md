@@ -78,6 +78,14 @@ driver can replace the SDK without changing the WebSocket protocol.
   anything. Auth and model routing are inherited from `~/.codex/config.toml`
   and `~/.codex/auth.json` written by enrollment. This package does not
   read or write either file.
+- **No remote turn without an active hook.** Codex runs a hook only after
+  you trust it (`/hooks` in Codex). Headless Codex (`codex exec` and the
+  app-server) runs with approval policy `never` and skips an untrusted hook
+  without a warning. So before each remote turn the sidecar asks Codex
+  (`hooks/list`) whether the Preloop `PreToolUse` hook is trusted and
+  enabled for the turn's directory. If the hook is in `hooks.json` but not
+  active, the prompt is refused with `codex_approval_hook_inactive`. The
+  sidecar never computes or writes a trust hash.
 - **Remote-control capabilities.** The `capabilities` presence frame carries
   `capability_ids` (only what this sidecar implements), `models`, `modes` and
   `current_model`; `session_mode` frames repeat the last three.

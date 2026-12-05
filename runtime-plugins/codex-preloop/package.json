@@ -14,7 +14,7 @@
     "build": "node ../prepare-sidecar.mjs && tsc -p tsconfig.json",
     "prepare": "npm run build",
     "verify": "node dist/index.js verify",
-    "test": "npm run build && node --test"
+    "test": "npm run build && node --import ./test/hermetic-env.mjs --test"
   },
   "keywords": [
     "preloop",
