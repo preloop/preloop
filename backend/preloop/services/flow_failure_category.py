@@ -401,7 +401,8 @@ _HOSTED_TARIFF_RE = re.compile(
     re.IGNORECASE,
 )
 # "Execution budget exceeded: execution token ceiling reached: 2100000 tokens
-# used of 2000000 allowed." Preloop's own refusal when a run crosses the
+# used of 2000000 allowed (limit agent_config.limits.max_total_tokens=2000000)"
+# (rows written before that suffix end at "allowed"). Preloop's own refusal when a run crosses the
 # per-execution ceiling (agent_config.limits). Matched structurally, before
 # the provider rules: the agent may also log an upstream 429/5xx it produced
 # while retrying the same refused request, and the money rule is the cause.

@@ -130,6 +130,36 @@ def test_evaluate_allows_under_and_refuses_at_the_ceiling():
     assert "3 turns used of 3 allowed" in turns.message
 
 
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        (
+            ExecutionUsage(120, 0.5, 2),
+            "limit agent_config.limits.max_total_tokens=100",
+        ),
+        (ExecutionUsage(99, 1.25, 2), "limit agent_config.limits.max_usd=1"),
+        (ExecutionUsage(99, 0.5, 4), "limit agent_config.limits.max_turns=3"),
+    ],
+)
+def test_flow_ceiling_message_names_the_limit_its_value_and_the_usage(usage, expected):
+    """The stop message says which knob fired, its value and what was used."""
+    limits = ExecutionLimits(max_total_tokens=100, max_usd=1.0, max_turns=3)
+    violation = evaluate_execution_limits(limits, usage)
+    assert violation is not None
+    assert expected in violation.message
+    assert str(violation.observed) in violation.message or "$1.25" in (
+        violation.message
+    )
+    # Still classified structurally as the flow's own ceiling.
+    assert (
+        derive_failure_category(
+            status="FAILED",
+            error_message=f"Execution budget exceeded: {violation.message}",
+        )
+        == FAILURE_CATEGORY_BUDGET_EXCEEDED
+    )
+
+
 def test_unpriced_usd_is_not_an_exceeded_usd_ceiling():
     """A cost nobody can compute cannot be shown to have crossed a limit."""
     limits = ExecutionLimits(max_usd=5.0)
@@ -915,3 +945,22 @@ def test_fail_if_active_moves_a_running_execution_exactly_once(
     assert crud_flow_execution.fail_if_active(db_session, **kwargs) is False
     db_session.refresh(execution)
     assert execution.status == "FAILED"
+
+
+def test_token_stop_message_shows_the_cached_split():
+    """Cached input counts toward the token ceiling and the message says so."""
+    limits = ExecutionLimits(max_total_tokens=1000)
+    usage = ExecutionUsage(
+        total_tokens=1200, cost_usd=None, turns=3, cache_read_tokens=900
+    )
+    violation = evaluate_execution_limits(limits, usage)
+    assert violation is not None
+    assert "1200 tokens used of 1000 allowed" in violation.message
+    assert "900 cached input, 300 uncached" in violation.message
+
+
+def test_token_stop_message_without_cache_reads_has_no_split():
+    limits = ExecutionLimits(max_total_tokens=1000)
+    violation = evaluate_execution_limits(limits, ExecutionUsage(total_tokens=1000))
+    assert violation is not None
+    assert "cached" not in violation.message
