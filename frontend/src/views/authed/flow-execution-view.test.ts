@@ -2514,6 +2514,51 @@ describe('FlowExecutionView', () => {
       });
     }
 
+    for (const [category, seconds, label] of [
+      ['model_stream_idle', 638, 'Model stream idle'],
+      ['model_transient', 42, 'Model transient'],
+    ] as const) {
+      it(`shows ${label} timeout advice alongside a failed gateway request`, async () => {
+        const element = await load('exec-failed');
+        await waitUntil(() => (element as any).gatewayEvents.length > 0);
+        const message =
+          "Execution timed out after 1800 seconds (this flow's timeout budget). " +
+          `A model call took ${seconds} seconds and returned HTTP 502. ` +
+          'Check agent_config.stream_idle_timeout_seconds.';
+        (element as any).execution = {
+          ...(element as any).execution,
+          failure_category: category,
+          error_message: message,
+        };
+        (element as any).gatewayEvents = [
+          {
+            ...(element as any).gatewayEvents[0],
+            payload: { status_code: 502, error_detail: 'Bad Gateway' },
+          },
+          {
+            ...(element as any).gatewayEvents[0],
+            payload: { status_code: 499, error_detail: 'Cancelled' },
+          },
+        ];
+        await element.updateComplete;
+
+        const root = element.shadowRoot!;
+        expect(
+          root.querySelector('[data-testid="error-line"]')!.textContent!.trim()
+        ).to.equal(message);
+        expect(
+          root
+            .querySelector(`[data-failure-category="${category}"]`)!
+            .textContent!.trim()
+        ).to.equal(label);
+        expect(
+          root
+            .querySelector('[data-testid="strip-failure-category"] sl-tooltip')
+            ?.getAttribute('content')
+        ).not.to.contain('4xx');
+      });
+    }
+
     it('preserves the execution failure when a request was also cancelled', async () => {
       const element = await load('exec-failed');
       await waitUntil(() => (element as any).gatewayEvents.length > 0);

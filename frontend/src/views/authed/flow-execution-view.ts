@@ -2527,22 +2527,19 @@ export class FlowExecutionView extends LitElement {
     return failed[0] || null;
   }
 
-  /** True when the model calls on this page came back 4xx. */
+  /** True when a model request got a 4xx response other than cancellation. */
   private hasClientErrorGatewayEvent(): boolean {
     return this.gatewayEvents.some((event) => {
       const status = event.payload.status_code;
-      return typeof status === 'number' && status >= 400 && status < 500;
+      return (
+        typeof status === 'number' &&
+        status >= 400 &&
+        status < 500 &&
+        status !== 499
+      );
     });
   }
 
-  /**
-   * The one danger line under the strip.
-   *
-   * The gateway's own message leads when a model call failed, because it is
-   * the sentence the provider wrote ("Insufficient Balance (HTTP 402 from
-   * deepseek)"). Otherwise the execution's first error line does, with its
-   * logfmt `error.error` field lifted to the front.
-   */
   /**
    * The one line a parked run owes the reader: who it is waiting for, since
    * when, and when the window closes.
@@ -2629,13 +2626,21 @@ export class FlowExecutionView extends LitElement {
     if (automaticStopReason(execution)) {
       return '';
     }
+    const category = execution.failure_category || '';
+    const message = execution.error_message;
+    // The controller's timeout diagnosis includes the call and what to change.
     if (
-      execution.error_message &&
-      ['verification_failed', 'verification_blocked', 'model_config'].includes(
-        execution.failure_category || ''
-      )
+      message &&
+      ([
+        'verification_failed',
+        'verification_blocked',
+        'model_config',
+        'model_stream_idle',
+      ].includes(category) ||
+        (category === 'model_transient' &&
+          message.startsWith('Execution timed out after ')))
     ) {
-      return liftLogfmtErrorField(firstErrorLine(execution.error_message));
+      return liftLogfmtErrorField(firstErrorLine(message));
     }
     const failed = this.firstFailedGatewayEvent();
     if (failed) {
@@ -2656,7 +2661,7 @@ export class FlowExecutionView extends LitElement {
         return parenthetical ? `${message} (${parenthetical})` : message;
       }
     }
-    return liftLogfmtErrorField(firstErrorLine(execution.error_message));
+    return liftLogfmtErrorField(firstErrorLine(message));
   }
 
   private hasGatewayUsageEvents(): boolean {
