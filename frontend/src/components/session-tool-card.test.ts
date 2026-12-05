@@ -246,3 +246,42 @@ describe('session-tool-card native policy decision (#2561)', () => {
     expect(summary).not.to.contain('Policy decision');
   });
 });
+
+describe('session-tool-card stored edit diffs', () => {
+  it('renders an Edit call as a diff without expanding', async () => {
+    const el = await renderCard(
+      call({
+        name: 'Edit',
+        argumentsText: JSON.stringify({
+          file_path: 'src/app.ts',
+          old_string: 'const a = 1;',
+          new_string: 'const a = 2;',
+        }),
+      })
+    );
+    const diff = el.shadowRoot!.querySelector(
+      '[data-testid="tool-edit-diff"]'
+    ) as HTMLElement & { updateComplete: Promise<unknown> };
+    expect(diff).to.exist;
+    await diff.updateComplete;
+    const file = diff.shadowRoot!.querySelector('[data-testid="diff-file"]')!;
+    expect(file.textContent).to.contain('src/app.ts');
+    expect(file.querySelectorAll('[data-kind="del"]')).to.have.length(1);
+    expect(file.querySelectorAll('[data-kind="add"]')).to.have.length(1);
+  });
+
+  it('shows no diff for other tools or redacted edits', async () => {
+    const plain = await renderCard(call());
+    expect(plain.shadowRoot!.querySelector('[data-testid="tool-edit-diff"]')).to
+      .not.exist;
+    const redacted = await renderCard(
+      call({
+        name: 'Edit',
+        redacted: true,
+        argumentsText: JSON.stringify({ old_string: 'a', new_string: 'b' }),
+      })
+    );
+    expect(redacted.shadowRoot!.querySelector('[data-testid="tool-edit-diff"]'))
+      .to.not.exist;
+  });
+});

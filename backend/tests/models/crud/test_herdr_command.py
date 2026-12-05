@@ -469,9 +469,9 @@ async def test_blocked_pane_returns_actionable_refusal(
                 message="Example", target_session_id=data["session"].id
             ),
         )
-    assert (
-        error.value.status_code == 409 and error.value.detail["code"] == "agent_blocked"
-    )
+    assert error.value.status_code == 409
+    assert error.value.detail["code"] == "control_unsupported"
+    assert error.value.detail["reason_code"] == "agent_blocked"
     assert db_session.query(models.AgentControlCommand).count() == 0
 
 
@@ -504,10 +504,6 @@ def test_control_schema_and_operator_note_share_refusals(
         current_user=test_user,
         db=db_session,
     )
-    assert control.mode == "note"
-    if guard in {"closed", "disabled"}:
-        assert guard in control.reason.lower()
-        assert control.delivery_preview.state == "unavailable"
     kwargs = {
         "request": Request({"type": "http", "headers": []}),
         "payload": OperatorNoteCreate(
@@ -517,9 +513,16 @@ def test_control_schema_and_operator_note_share_refusals(
         "db": db_session,
     }
     if guard == "working":
+        # A busy herdr turn still takes a prompt (queued), not a note.
+        assert control.mode == "command"
+        assert control.reason_code == "turn_in_progress"
         note = operator_notes.create_operator_note(**kwargs)
         assert note.state == "pending"
     else:
+        assert control.mode == "note"
+        if guard in {"closed", "disabled"}:
+            assert guard in control.reason.lower()
+            assert control.delivery_preview.state == "unavailable"
         assert control.reason_code in {"agent_blocked", "herdr_unavailable"}
         with pytest.raises(HTTPException) as error:
             operator_notes.create_operator_note(**kwargs)

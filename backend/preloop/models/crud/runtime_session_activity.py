@@ -1047,6 +1047,13 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             }
             db.add(original)
 
+        if runtime_session_id is None:
+            # A prompt meant to start a new session that the runtime refused
+            # never got a session; the command row carries the error instead.
+            if commit:
+                db.commit()
+            return original
+
         if not message:
             activity_timestamp = timestamp or datetime.now(timezone.utc)
             self._touch_runtime_session_and_agent(

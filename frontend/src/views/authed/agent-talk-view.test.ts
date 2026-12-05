@@ -1440,4 +1440,102 @@ describe('agent-talk-view live reply', () => {
     await waitUntil(() => liveReply(el) === null);
     el.remove();
   });
+
+  it('resumes from the last seq on a gap instead of refetching', async () => {
+    fetchStub
+      .withArgs(sinon.match(/sess-1\/progress\?after_seq=2$/))
+      .callsFake(async () =>
+        jsonResponse({
+          events: [
+            { kind: 'assistant_delta', item_id: 'm1', delta: ' there', seq: 3 },
+          ],
+          latest_seq: 4,
+        })
+      );
+    const el = await mount();
+    const before = transcriptReads();
+    el.receiveSessionProgress(progress({ kind: 'turn_started', seq: 1 }));
+    el.receiveSessionProgress(
+      progress({ kind: 'assistant_delta', item_id: 'm1', delta: 'Hi', seq: 2 })
+    );
+    // seq 3 was lost; 4 arrives first and triggers the resume.
+    el.receiveSessionProgress(
+      progress({ kind: 'assistant_delta', item_id: 'm1', delta: '!', seq: 4 })
+    );
+    await waitUntil(() => liveReply(el) === 'Hi there');
+    // 4 is now known through latest_seq; a replayed copy is ignored.
+    el.receiveSessionProgress(
+      progress({ kind: 'assistant_delta', item_id: 'm1', delta: '!', seq: 4 })
+    );
+    el.receiveSessionProgress(
+      progress({ kind: 'assistant_delta', item_id: 'm1', delta: '?', seq: 5 })
+    );
+    await waitUntil(() => liveReply(el) === 'Hi there?');
+    expect(transcriptReads()).to.equal(before);
+    el.remove();
+  });
+
+  it('reloads the thread when the resume window has passed', async () => {
+    fetchStub
+      .withArgs(sinon.match(/\/progress\?after_seq=/))
+      .callsFake(async () =>
+        jsonResponse({ events: [], latest_seq: 900, reset: true })
+      );
+    const el = await mount();
+    const before = transcriptReads();
+    el.receiveSessionProgress(
+      progress({ kind: 'assistant_delta', item_id: 'm1', delta: 'A', seq: 1 })
+    );
+    el.receiveSessionProgress(
+      progress({ kind: 'assistant_delta', item_id: 'm1', delta: 'Z', seq: 50 })
+    );
+    await waitUntil(() => transcriptReads() > before, 'thread not reloaded', {
+      timeout: 4000,
+    });
+    el.remove();
+  });
+
+  it('renders a file_edit event as a collapsible diff', async () => {
+    const el = await mount();
+    el.receiveSessionProgress(progress({ kind: 'turn_started', seq: 1 }));
+    el.receiveSessionProgress(
+      progress({
+        kind: 'file_edit',
+        path: 'src/app.ts',
+        diff: '@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 2;\n keep();\n',
+        seq: 2,
+      })
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector(
+        '[data-testid="talk-live-edits"] talk-diff-view'
+      )
+    );
+    const diff = el.shadowRoot!.querySelector('talk-diff-view')!;
+    await (diff as unknown as { updateComplete: Promise<unknown> })
+      .updateComplete;
+    const file = diff.shadowRoot!.querySelector('[data-testid="diff-file"]')!;
+    expect(file.textContent).to.contain('src/app.ts');
+    expect(file.querySelectorAll('[data-kind="add"]')).to.have.length(1);
+    expect(file.querySelectorAll('[data-kind="del"]')).to.have.length(1);
+    // A new turn starts with no edits on screen.
+    el.receiveSessionProgress(progress({ kind: 'turn_started', seq: 3 }));
+    await waitUntil(
+      () => !el.shadowRoot!.querySelector('[data-testid="talk-live-edits"]')
+    );
+    el.remove();
+  });
+
+  it('passes a running turn to the composer so Stop is enabled', async () => {
+    const el = await mount();
+    const composer = () =>
+      el.shadowRoot!.querySelector('talk-composer') as unknown as {
+        turnRunning: boolean;
+      };
+    el.receiveSessionProgress(progress({ kind: 'turn_started', seq: 1 }));
+    await waitUntil(() => composer().turnRunning === true);
+    el.receiveSessionProgress(progress({ kind: 'turn_completed', seq: 2 }));
+    await waitUntil(() => composer().turnRunning === false);
+    el.remove();
+  });
 });

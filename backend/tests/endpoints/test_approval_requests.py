@@ -367,6 +367,7 @@ class TestApproveRequest:
                         channel=approval_requests.AUTHENTICATED_DECISION_CHANNEL,
                         # No input_schema on this request, so no form answer.
                         structured_answer=None,
+                        scope="once",
                     )
 
     @pytest.mark.asyncio

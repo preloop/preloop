@@ -1,5 +1,7 @@
-import { html, TemplateResult } from 'lit';
+import { html, nothing, TemplateResult } from 'lit';
+
 import { approvalStatusVariant } from './approvals';
+import { precheckSkipLine, type PrecheckListRow } from './flow-precheck';
 
 /**
  * How an execution presents itself in the console: its status chip, its cost,
@@ -579,4 +581,28 @@ export function executionEffortSent(
         `${e.effort} · ${e.model} (${e.count} request${e.count === 1 ? '' : 's'})`
     )
     .join(', ');
+}
+
+/**
+ * The folded skip under a SKIPPED row's chip (#2541): "Skipped 22 times since
+ * 08:00: nothing to do", then the pre-check's summary. Meta ink on the row's
+ * own surface: a skip is a state, not an outcome, so nothing about it is
+ * coloured. Nothing for a row that ran.
+ */
+export function renderPrecheckSkipLine(
+  row: PrecheckListRow
+): TemplateResult | typeof nothing {
+  const line = precheckSkipLine(row);
+  if (!line) return nothing;
+  const summary = (row.precheck_summary || '').trim();
+  return html`<div class="precheck-skip-line" data-precheck-skip>
+    <span>${line}</span>
+    ${
+      summary
+        ? html`<span class="precheck-skip-summary" title=${summary}
+            >${summary}</span
+          >`
+        : nothing
+    }
+  </div>`;
 }

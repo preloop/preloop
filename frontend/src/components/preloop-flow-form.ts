@@ -83,6 +83,8 @@ import './schedule-config-editor';
 import { defaultScheduleConfig } from './schedule-config-editor';
 import './preloop-flow-preset-picker';
 import { BLANK_PRESET_ID, presetSlug } from './preloop-flow-preset-picker';
+import './flow-precheck-editor';
+import { precheckDraftError, type FlowPrecheck } from '../utils/flow-precheck';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
@@ -701,6 +703,10 @@ export class PreloopFlowForm extends LitElement {
 
   @property({ type: Object })
   flow: any = {};
+
+  /** The Pre-check section was edited, so the save carries `precheck`. */
+  @state()
+  private precheckTouched = false;
 
   @state()
   private triggerType: 'webhook' | 'tracker' | 'schedule' = 'webhook';
@@ -2151,6 +2157,17 @@ export class PreloopFlowForm extends LitElement {
       return;
     }
 
+    if (this.precheckTouched && this.flow.precheck) {
+      const precheckError = precheckDraftError(this.flow.precheck);
+      if (precheckError) {
+        await this.failField(
+          '[data-precheck] flow-precheck-editor',
+          precheckError
+        );
+        return;
+      }
+    }
+
     if (this.delegationToolEnabled) {
       const callableFlowsError = validateCallableFlows(
         this.callableFlows,
@@ -2246,6 +2263,11 @@ export class PreloopFlowForm extends LitElement {
         // that would otherwise resend an entry the account no longer has and
         // be refused for a field the operator never touched. A new flow is
         // always sent one, because there is nothing behind it to preserve.
+        // Sent only once the Pre-check section was edited, so a flow
+        // without one saves exactly as before. Removing it sends null.
+        ...(this.precheckTouched
+          ? { precheck: this.flow.precheck ?? null }
+          : {}),
         ...(this.delegationToolEnabled &&
         (!this.flow.id || this.hasCallableFlowEdits())
           ? { callable_flows: serialiseCallableFlows(this.callableFlows) }
@@ -4085,6 +4107,41 @@ export class PreloopFlowForm extends LitElement {
    * what keeps the field inside the form's existing dirty tracking and out of
    * the payload when nothing about it changed.
    */
+  /**
+   * The Pre-check section (#2541), under the trigger it gates. Collapsed
+   * and stating "Off" for a flow without one; open when one is stored, so
+   * an operator sees the gate before wondering why a tick did not run.
+   *
+   * Offered on schedule flows, which is where a pre-check earns its keep
+   * (the spec's console section). A pre-check already stored on another
+   * trigger (`applies_to: [event]`, saved through the API or CLI) is still
+   * shown, so it can be read and removed here.
+   */
+  private renderPrecheckSection() {
+    const precheck = this.flow.precheck as FlowPrecheck | null | undefined;
+    if (this.triggerType !== 'schedule' && !precheck) return nothing;
+    const count = precheck?.checks?.length || 0;
+    const summary = precheck
+      ? `Pre-check: ${count} ${count === 1 ? 'check' : 'checks'}, run when ${precheck.run_if === 'all' ? 'every check' : 'any check'} matches`
+      : 'Pre-check: off';
+    return html`<sl-details
+      data-precheck
+      summary=${summary}
+      .open=${Boolean(this.flow.id && precheck)}
+    >
+      <flow-precheck-editor
+        flow-id=${this.flow.id || ''}
+        .value=${precheck ?? null}
+        @precheck-change=${(
+          event: CustomEvent<{ value: FlowPrecheck | null }>
+        ) => {
+          this.precheckTouched = true;
+          this.flow = { ...this.flow, precheck: event.detail.value };
+        }}
+      ></flow-precheck-editor>
+    </sl-details>`;
+  }
+
   private hasCallableFlowEdits(): boolean {
     if (!this.presetSnapshot) return false;
     return (
@@ -5561,6 +5618,7 @@ export class PreloopFlowForm extends LitElement {
                     ${this.flow.trigger_event_source ? this.renderEventFilters() : nothing}
                   `
           }
+          ${this.renderPrecheckSection()}
         </sl-card>
 
         <sl-card>

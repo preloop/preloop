@@ -39,6 +39,8 @@ const UNVERIFIED_ALLOWANCE = {
   'components/execution-report-panel.ts': 1,
   'components/fleet-map.ts': 1,
   'components/flow-governance-card.ts': 1,
+  // precheckDecisionVariant: neutral, or danger for a failed pre-check.
+  'components/flow-precheck-decision.ts': 1,
   'components/inventory-card.ts': 3,
   'components/issue-detail-view.ts': 2,
   'components/mcp-server-card.ts': 1,

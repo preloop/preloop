@@ -30,6 +30,10 @@ class NotificationPreferencesBase(BaseModel):
         True,
         description="Push when the agent needs the operator (approvals, ask_user)",
     )
+    notify_talk_turn_finished: bool = Field(
+        True,
+        description="Push when a turn sent from a remote Talk client finishes",
+    )
 
 
 class NotificationPreferencesUpdate(NotificationPreferencesBase):
@@ -52,6 +56,10 @@ class NotificationPreferencesUpdate(NotificationPreferencesBase):
     notify_when_needed: Optional[bool] = Field(
         None,
         description="Push when the agent needs the operator (approvals, ask_user)",
+    )
+    notify_talk_turn_finished: Optional[bool] = Field(
+        None,
+        description="Push when a turn sent from a remote Talk client finishes",
     )
 
 

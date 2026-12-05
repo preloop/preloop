@@ -496,6 +496,8 @@ func claudeSimpleValueTruthy(value interface{}) bool {
 		return typed
 	case float64:
 		return typed != 0
+	case int64:
+		return typed != 0
 	}
 	return false
 }

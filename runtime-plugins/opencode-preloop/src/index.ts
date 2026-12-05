@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 
 import WebSocket from "ws";
 
@@ -13,6 +15,13 @@ import {
   type ControlConfig,
 } from "./config.js";
 
+import {
+  materializeAttachments,
+  type PromptAttachment,
+  type PromptPart,
+} from "./attachments.js";
+import { DirectoryPolicy, resolveWorkingDirectory } from "./directory.js";
+import { registerWindowLock } from "./lock.js";
 import { refreshModels } from "./models.js";
 import {
   isPreloopMCPTool,
@@ -79,21 +88,45 @@ export type PermissionResponse = "once" | "always" | "reject";
  * Minimal structural view of the OpenCode SDK client handed to plugins. The
  * real client is generated; only the members used here are declared.
  */
+/** Body accepted by OpenCode's prompt endpoints. */
+export type PromptBody = {
+  parts: PromptPart[];
+  /** Model override for this turn (`set_model`). */
+  model?: { providerID: string; modelID: string };
+  /** OpenCode agent for this turn (`set_mode`), e.g. "build" or "plan". */
+  agent?: string;
+};
+
 export type OpenCodeClient = {
   permission?: {
     reply: (input: {
-      path: { id: string };
+      /** `sessionID` is required by the HTTP endpoint the sidecar uses. */
+      path: { id: string; sessionID?: string };
       body: { response: PermissionResponse };
+      /** OpenCode instance directory of the session (sidecar). */
+      query?: { directory?: string };
     }) => Promise<unknown>;
   };
+  /** Provider/model catalog (`GET /config/providers`) and config. */
+  config?: {
+    providers?: () => Promise<unknown>;
+    get?: () => Promise<unknown>;
+  };
+  /** Agent list (`GET /agent`): OpenCode's modes such as build and plan. */
+  app?: {
+    agents?: () => Promise<unknown>;
+  };
   session?: {
+    /** Create a session (`POST /session`); used for start_new_session. */
+    create?: (input: { body?: { title?: string }; query?: { directory?: string }; }) => Promise<unknown>;
     /**
      * Async prompt surface: enqueues the user message and resolves as soon
      * as OpenCode accepts it. Present on recent SDK builds.
      */
     chat?: (input: {
       path: { id: string };
-      body: { parts: Array<{ type: "text"; text: string }> };
+      body: PromptBody;
+      query?: { directory?: string };
     }) => Promise<unknown>;
     /**
      * Blocking prompt surface (https://opencode.ai/docs/sdk/): resolves with
@@ -101,10 +134,11 @@ export type OpenCodeClient = {
      */
     prompt?: (input: {
       path: { id: string };
-      body: { parts: Array<{ type: "text"; text: string }> };
+      body: PromptBody;
+      query?: { directory?: string };
     }) => Promise<unknown>;
     /** Abort a running session (https://opencode.ai/docs/sdk/). */
-    abort?: (input: { path: { id: string } }) => Promise<unknown>;
+    abort?: (input: { path: { id: string }; query?: { directory?: string }; }) => Promise<unknown>;
   };
 };
 
@@ -120,12 +154,44 @@ type FetchLike = (
   ok: boolean;
   status: number;
   json: () => Promise<unknown>;
+  arrayBuffer?: () => Promise<ArrayBuffer>;
 }>;
 
 export type PermissionDecision = {
   decision: "allow" | "deny";
   reason?: string;
   request_id?: string;
+  /**
+   * Approval scope chosen by the operator. `session` and `always` map to
+   * OpenCode's "always" reply, which allows the same permission for the
+   * rest of the session; `always` is additionally enforced server-side.
+   */
+  scope?: "once" | "session" | "always";
+};
+
+export type CatalogEntry = { id: string; label: string };
+
+type QueuedPrompt = {
+  commandId: string;
+  run: () => Promise<unknown>;
+  resolve: (value: unknown) => void;
+  reject: (error: unknown) => void;
+};
+
+/** The members of an OpenCode message part read for session_progress. */
+type OpenCodePart = {
+  id?: string;
+  type?: string;
+  text?: string;
+  sessionID?: string;
+  messageID?: string;
+  callID?: string;
+  tool?: string;
+  state?: {
+    status?: string;
+    input?: Record<string, unknown>;
+    metadata?: { exit?: unknown };
+  };
 };
 
 export type OperatorCommand = {
@@ -139,7 +205,17 @@ export type OperatorCommand = {
     target_session_id?: string;
     session_reference?: string;
     runtime_session_id?: string;
+    /** OpenCode's own session id (`ses_…`); the target is Preloop's UUID. */
+    session_source_id?: string;
+    start_new_session?: boolean;
+    /** Directory for the turn; the sidecar runs the session there. */
+    working_directory?: string;
     metadata?: Record<string, unknown>;
+    attachments?: PromptAttachment[];
+    /** `set_model`: "<providerID>/<modelID>". */
+    model?: string;
+    /** `set_mode`: OpenCode agent name. */
+    mode?: string;
   };
 };
 
@@ -148,6 +224,8 @@ export type OperatorCommand = {
  * match `EVICTION_CLOSE_CODE` on the server and in the Python client.
  */
 const EVICTION_CLOSE_CODE = 4000;
+
+const OPENCODE_SESSION_ID = /^ses_[A-Za-z0-9_-]+$/;
 
 /** Reconnect backoff bounds and heartbeat cadence (mirror the Python client). */
 const RECONNECT_BASE_DELAY_MS = 2_000;
@@ -200,6 +278,77 @@ export class PreloopOpenCodePlugin {
 
   private logger?: (message: string) => void;
 
+  /**
+   * Sidecar mode: the plugin drives a headless `opencode serve` and may
+   * create sessions. In-window it only steers existing sessions.
+   */
+  private sidecarMode = false;
+
+  /** Models (`provider/model`) and modes (agents) offered by OpenCode. */
+  private models: CatalogEntry[] = [];
+  private modes: CatalogEntry[] = [];
+  private defaultModel: string | null = null;
+  /** Per-session overrides applied to the next turn (set_model/set_mode). */
+  private sessionModel = new Map<string, string>();
+  private sessionMode = new Map<string, string>();
+  private lastModel: string | null = null;
+  private lastMode: string | null = null;
+
+  /** Sessions with a running turn, from OpenCode events or a blocking prompt. */
+  private busySessions = new Set<string>();
+  /** True once OpenCode events reach the plugin (busy tracking is live). */
+  private observingEvents = false;
+  /** FIFO of operator prompts waiting for the running turn, per session. */
+  private promptQueues = new Map<string, QueuedPrompt[]>();
+  /** Resolvers waiting for a session's next idle, with its final text. */
+  private idleWaiters = new Map<string, Array<(text: string) => void>>();
+  private assistantMessages = new Set<string>();
+  private lastAssistantText = new Map<string, string>();
+  /** OpenCode session id -> instance directory the sidecar addresses it in. */
+  private sessionDirectories = new Map<string, string>();
+  /**
+   * Sidecar hook: resolves once the events of a directory's OpenCode
+   * instance are streamed into handleOpenCodeEvent. OpenCode publishes a
+   * session's events only on its own directory's /event stream.
+   */
+  watchDirectory?: (directory: string) => Promise<void>;
+  /**
+   * Command whose turn a session is running. The server files a Talk
+   * turn's progress under the command's session, not the `ses_` id.
+   */
+  private turnCommands = new Map<string, string>();
+  /** Running turn id per session, for session_progress turn_id. */
+  private turnIds = new Map<string, string>();
+  /** Characters of each text part already sent as assistant_delta. */
+  private partTextSent = new Map<string, number>();
+  /** Tool calls already reported with tool_start. */
+  private toolsStarted = new Set<string>();
+  private progressSeq = new Map<string, number>();
+
+  /**
+   * Whether this instance bridges `permission.asked` itself. The sidecar
+   * turns it off: the plugin loaded inside its `opencode serve` child does
+   * the bridging (sharing the tool-gate decision cache), so the sidecar
+   * only reports `waiting_input`.
+   */
+  bridgePermissions = true;
+
+  /**
+   * Sidecar supervision hooks (update drain / required-version check).
+   * `intercept` consumes non-command frames; `gate` throws to refuse a
+   * command; `onActivity` reports in-flight commands plus running turns.
+   */
+  hooks: {
+    intercept?: (command: OperatorCommand & { payload?: Record<string, unknown> }) => boolean;
+    gate?: (command: OperatorCommand) => void;
+    onActivity?: (active: number) => void;
+  } = {};
+  private inFlightCommands = 0;
+
+  private reportActivity(): void {
+    this.hooks.onActivity?.(this.inFlightCommands + this.busySessions.size);
+  }
+
   constructor(
     private readonly configPath?: string,
     private readonly fetchImpl?: FetchLike,
@@ -222,6 +371,15 @@ export class PreloopOpenCodePlugin {
 
   setOpenCodeClient(client: OpenCodeClient): void {
     this.client = client;
+  }
+
+  setSidecarMode(enabled: boolean): void {
+    this.sidecarMode = enabled;
+  }
+
+  /** True while the plugin wants a connection (not stopped or evicted). */
+  isActive(): boolean {
+    return !this.stopped;
   }
 
   private log(message: string): void {
@@ -286,6 +444,9 @@ export class PreloopOpenCodePlugin {
       this.reconnectAttempts = 0;
       socket.send(JSON.stringify(this.presenceMessage(config)));
       this.startHeartbeat(config);
+      void this.refreshCatalog().then((changed) => {
+        if (changed && this.socket === socket) this.publishSessionMode();
+      });
       // Best-effort model-list refresh: fetch the current gateway models
       // and patch the local OpenCode config so the model picker reflects
       // console edits without a full restart.  This is the only refresh
@@ -348,6 +509,53 @@ export class PreloopOpenCodePlugin {
     };
   }
 
+  /** Whether new sessions can be created (sidecar with session.create). */
+  private canStartSessions(config: ControlConfig): boolean {
+    return (
+      this.sidecarMode &&
+      this.remoteControlEnabled(config) &&
+      typeof this.client?.session?.create === "function"
+    );
+  }
+
+  /**
+   * Capability ids from the shared vocabulary, limited to what this plugin
+   * really performs with the current client and config.
+   */
+  capabilityIds(config: ControlConfig): string[] {
+    const steering = this.steeringCapabilities(config);
+    const ids: string[] = [];
+    if (steering.text) {
+      ids.push(
+        "send_text_prompt",
+        "target_existing_session",
+        "queue_prompt",
+        "attachments_image",
+        "attachments_file",
+      );
+      if (this.canStartSessions(config)) ids.push("start_new_session");
+      if (this.models.length > 0) ids.push("set_model");
+      if (this.modes.length > 0) ids.push("set_mode");
+    }
+    if (steering.interrupt) ids.push("interrupt");
+    if (this.toolApprovalEnabled(config)) {
+      ids.push("approval_scope_session", "approval_scope_always");
+    }
+    return ids;
+  }
+
+  currentModel(sessionId?: string): string | null {
+    return (
+      (sessionId ? this.sessionModel.get(sessionId) : undefined) ??
+      this.lastModel ??
+      this.defaultModel
+    );
+  }
+
+  private currentSessionMode(): string {
+    return this.sidecarMode ? "remote" : "local";
+  }
+
   presenceMessage(config: ControlConfig): Record<string, unknown> {
     const steering = this.steeringCapabilities(config);
     return {
@@ -359,19 +567,203 @@ export class PreloopOpenCodePlugin {
         protocol: PROTOCOL,
         runtime: this.runtime,
         capabilities: {
-          // OpenCode sessions are addressed by their native session id; the
-          // plugin steers existing sessions rather than creating new ones.
-          new_session: false,
+          // OpenCode sessions are addressed by their native session id. The
+          // in-window plugin steers existing sessions; the sidecar can also
+          // create new ones.
+          new_session: this.canStartSessions(config),
+          // Each command reports the OpenCode session it runs in
+          // (`command_session`), so the server files it on that session.
+          command_session: true,
           existing_session: true,
           text: steering.text,
           voice: false,
           interrupt: steering.interrupt,
           tool_approval: this.toolApprovalEnabled(config),
         },
+        capability_ids: this.capabilityIds(config),
+        models: this.models,
+        modes: this.modes,
+        current_model: this.currentModel(),
+        current_mode: this.lastMode,
+        session_mode: this.currentSessionMode(),
         runtime_principal_id: config.runtime_principal_id,
         runtime_principal_name: config.runtime_principal_name,
       },
     };
+  }
+
+  /** Repeat models/modes/current_model on a `session_mode` presence frame. */
+  publishSessionMode(): void {
+    const socket = this.socket;
+    if (!socket) return;
+    this.sendStatus(socket, {
+      type: "presence",
+      name: "session_mode",
+      message_id: randomUUID(),
+      payload: {
+        session_mode: this.currentSessionMode(),
+        models: this.models,
+        modes: this.modes,
+        current_model: this.currentModel(),
+        current_mode: this.lastMode,
+      },
+    });
+  }
+
+  /**
+   * Load OpenCode's provider/model list and agents through the client.
+   * Returns true when the catalog changed. Failures keep the old catalog.
+   */
+  async refreshCatalog(): Promise<boolean> {
+    const before = JSON.stringify([
+      this.models,
+      this.modes,
+      this.defaultModel,
+    ]);
+    const unwrap = (value: unknown): unknown =>
+      value && typeof value === "object" && "data" in value
+        ? (value as { data: unknown }).data
+        : value;
+    try {
+      const providers = this.client?.config?.providers;
+      if (providers) {
+        const data = unwrap(await providers()) as
+          | {
+              providers?: Array<{
+                id?: string;
+                name?: string;
+                models?: Record<string, { id?: string; name?: string }>;
+              }>;
+              default?: Record<string, string>;
+            }
+          | undefined;
+        const models: CatalogEntry[] = [];
+        for (const provider of data?.providers ?? []) {
+          if (!provider?.id) continue;
+          for (const [key, model] of Object.entries(provider.models ?? {})) {
+            const modelId = model?.id ?? key;
+            models.push({
+              id: `${provider.id}/${modelId}`,
+              label: `${provider.name ?? provider.id}: ${model?.name ?? modelId}`,
+            });
+          }
+        }
+        this.models = models;
+        const defaults = data?.default ?? {};
+        const firstDefault = Object.entries(defaults)[0];
+        if (firstDefault) {
+          this.defaultModel = `${firstDefault[0]}/${firstDefault[1]}`;
+        }
+      }
+      const getConfig = this.client?.config?.get;
+      if (getConfig) {
+        const config = unwrap(await getConfig()) as
+          | { model?: string }
+          | undefined;
+        if (typeof config?.model === "string" && config.model.includes("/")) {
+          this.defaultModel = config.model;
+        }
+      }
+      const agents = this.client?.app?.agents;
+      if (agents) {
+        const list = unwrap(await agents()) as
+          | Array<{ name?: string; mode?: string; hidden?: boolean; description?: string }>
+          | undefined;
+        this.modes = (Array.isArray(list) ? list : [])
+          .filter(
+            (agent) =>
+              typeof agent?.name === "string" &&
+              agent.mode !== "subagent" &&
+              agent.hidden !== true,
+          )
+          .map((agent) => ({
+            id: agent.name!,
+            label: agent.name!.charAt(0).toUpperCase() + agent.name!.slice(1),
+          }));
+      }
+    } catch (error) {
+      this.log(
+        `OpenCode catalog refresh failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    return (
+      JSON.stringify([this.models, this.modes, this.defaultModel]) !== before
+    );
+  }
+
+  /** `{ query: { directory } }` for a session the sidecar placed. */
+  private directoryQuery(sessionId?: string): { query?: { directory: string } } {
+    const directory = sessionId ? this.sessionDirectories.get(sessionId) : undefined;
+    return directory ? { query: { directory } } : {};
+  }
+
+  /** Validate a turn's working directory (sidecar only) and watch it. */
+  private async turnDirectory(
+    payload: NonNullable<OperatorCommand["payload"]>,
+  ): Promise<string | undefined> {
+    if (!this.sidecarMode || !payload.working_directory) return undefined;
+    const config = (this.controlConfig ?? {}) as ControlConfig & DirectoryPolicy;
+    const directory = await resolveWorkingDirectory(
+      {
+        workspace_root: config.workspace_root ?? this.workingDirectory,
+        runner_config_path: config.runner_config_path,
+      },
+      payload.working_directory,
+    );
+    if (directory) await this.watchDirectory?.(directory);
+    return directory;
+  }
+
+  /** Tell the server which OpenCode session a command runs in. */
+  private reportCommandSession(commandId: string, sessionId: string): void {
+    const socket = this.socket;
+    if (!socket || !commandId) return;
+    const directory = this.sessionDirectories.get(sessionId) ?? this.workingDirectory;
+    this.sendStatus(socket, {
+      type: "event",
+      name: "command_session",
+      message_id: randomUUID(),
+      payload: {
+        command_id: commandId,
+        native_session_id: sessionId,
+        ...(directory ? { working_directory: directory } : {}),
+      },
+    });
+  }
+
+  /** Emit one `session_progress` event for a session. */
+  emitProgress(
+    sessionId: string,
+    kind: string,
+    fields: Record<string, unknown> = {},
+  ): void {
+    const socket = this.socket;
+    if (!socket) return;
+    const commandId = this.turnCommands.get(sessionId);
+    if (commandId && !("command_id" in fields) && kind !== "prompt_queued" && kind !== "prompt_dequeued") {
+      fields = { ...fields, command_id: commandId };
+    }
+    const seq = (this.progressSeq.get(sessionId) ?? 0) + 1;
+    this.progressSeq.set(sessionId, seq);
+    this.sendStatus(socket, {
+      type: "event",
+      name: "session_progress",
+      message_id: randomUUID(),
+      payload: {
+        kind,
+        ...fields,
+        session_source_id: sessionId,
+        runtime: this.runtime,
+        seq,
+      },
+    });
+  }
+
+  /** Test seam: attach a socket without opening a WebSocket. */
+  attachSocketForTest(socket: unknown): void {
+    this.socket = socket as WebSocket;
   }
 
   /**
@@ -397,6 +789,9 @@ export class PreloopOpenCodePlugin {
           }`,
         },
       });
+      return;
+    }
+    if (command.type !== "command" && this.hooks.intercept?.(command)) {
       return;
     }
     const outcome = this.handleCommand(command);
@@ -603,7 +998,7 @@ export class PreloopOpenCodePlugin {
     }
     return {
       duplicate: false,
-      result: Promise.resolve(this.dispatch(command)).catch((error) => {
+      result: Promise.resolve(this.dispatch(command, messageId)).catch((error) => {
         // Release the reservation so reconnect replays of the same
         // message_id re-execute instead of being dropped as duplicates.
         this.seenCommandIds.delete(messageId);
@@ -612,7 +1007,10 @@ export class PreloopOpenCodePlugin {
     };
   }
 
-  async dispatch(command: OperatorCommand): Promise<unknown> {
+  async dispatch(
+    command: OperatorCommand,
+    commandId: string = command.message_id ?? randomUUID(),
+  ): Promise<unknown> {
     if (command.type !== "command") {
       return undefined;
     }
@@ -621,7 +1019,9 @@ export class PreloopOpenCodePlugin {
       command.name === "stop" ||
       command.name === "interrupt" ||
       payload.interrupt === true;
-    if (!isStop && command.name !== "send_message") {
+    const isSetting =
+      command.name === "set_model" || command.name === "set_mode";
+    if (!isStop && !isSetting && command.name !== "send_message") {
       return undefined;
     }
     if (!this.remoteControlEnabled()) {
@@ -632,11 +1032,145 @@ export class PreloopOpenCodePlugin {
     if (isStop) {
       return this.abortSession(payload);
     }
+    this.hooks.gate?.(command);
+    this.inFlightCommands += 1;
+    this.reportActivity();
+    try {
+      return await this.dispatchSteering(command, commandId);
+    } finally {
+      this.inFlightCommands -= 1;
+      this.reportActivity();
+    }
+  }
+
+  private async dispatchSteering(
+    command: OperatorCommand,
+    commandId: string,
+  ): Promise<unknown> {
+    const payload = command.payload ?? {};
+    if (command.name === "set_model") {
+      return this.setModel(payload);
+    }
+    if (command.name === "set_mode") {
+      return this.setMode(payload);
+    }
     const text = payload.text ?? payload.message ?? "";
-    if (!text.trim()) {
+    const attachments = Array.isArray(payload.attachments)
+      ? payload.attachments
+      : [];
+    if (!text.trim() && attachments.length === 0) {
       throw new Error("send_message requires non-empty text");
     }
-    return this.sendOperatorTurn(text, payload);
+    return this.sendOperatorTurn(text, payload, commandId);
+  }
+
+  /**
+   * `set_model`: remember `<provider>/<model>` for the session; it is sent
+   * with the next prompt, so a running turn keeps its model.
+   */
+  private setModel(
+    payload: NonNullable<OperatorCommand["payload"]>,
+  ): Record<string, unknown> {
+    const model = typeof payload.model === "string" ? payload.model.trim() : "";
+    const slash = model.indexOf("/");
+    if (slash <= 0 || slash === model.length - 1) {
+      throw new Error('set_model requires a model id like "provider/model"');
+    }
+    if (this.models.length > 0 && !this.models.some((m) => m.id === model)) {
+      throw new Error(`unknown model ${model}`);
+    }
+    const sessionId = this.resolveSessionId(payload);
+    this.sessionModel.set(sessionId, model);
+    this.lastModel = model;
+    this.emitProgress(sessionId, "model_changed", { model });
+    this.publishSessionMode();
+    return { model, runtime_session_id: sessionId };
+  }
+
+  /** `set_mode`: switch the OpenCode agent (e.g. build, plan) for next turns. */
+  private setMode(
+    payload: NonNullable<OperatorCommand["payload"]>,
+  ): Record<string, unknown> {
+    const mode = typeof payload.mode === "string" ? payload.mode.trim() : "";
+    if (!mode) {
+      throw new Error("set_mode requires a mode");
+    }
+    if (this.modes.length > 0 && !this.modes.some((m) => m.id === mode)) {
+      throw new Error(`unknown mode ${mode}`);
+    }
+    const sessionId = this.resolveSessionId(payload);
+    this.sessionMode.set(sessionId, mode);
+    this.lastMode = mode;
+    this.emitProgress(sessionId, "mode_changed", { mode });
+    this.publishSessionMode();
+    return { mode, runtime_session_id: sessionId };
+  }
+
+  private promptBody(sessionId: string, parts: PromptPart[]): PromptBody {
+    const body: PromptBody = { parts };
+    const model = this.sessionModel.get(sessionId);
+    if (model) {
+      const slash = model.indexOf("/");
+      body.model = {
+        providerID: model.slice(0, slash),
+        modelID: model.slice(slash + 1),
+      };
+    }
+    const mode = this.sessionMode.get(sessionId);
+    if (mode) body.agent = mode;
+    return body;
+  }
+
+  private async buildPromptParts(
+    text: string,
+    attachments: PromptAttachment[],
+    directory?: string,
+  ): Promise<PromptPart[]> {
+    if (attachments.length === 0) {
+      return [{ type: "text", text }];
+    }
+    const config = this.controlConfig ?? this.loadConfig();
+    const { parts, notes } = await materializeAttachments(attachments, {
+      fetchImpl: this.fetchImpl ?? (fetch as unknown as FetchLike),
+      bearerToken: config.bearer_token ?? "",
+      workspace: directory ?? this.workingDirectory ?? process.cwd(),
+      baseUrl: this.permissionCheckUrl(config),
+    });
+    const fullText = [text.trim(), ...notes].filter(Boolean).join("\n\n");
+    return [
+      ...(fullText ? [{ type: "text" as const, text: fullText }] : []),
+      ...parts,
+    ];
+  }
+
+  isSessionBusy(sessionId: string): boolean {
+    return this.busySessions.has(sessionId);
+  }
+
+  /** Number of operator prompts waiting for a session. */
+  queuedPrompts(sessionId: string): number {
+    return this.promptQueues.get(sessionId)?.length ?? 0;
+  }
+
+  private waitForIdle(sessionId: string): Promise<string> {
+    return new Promise((resolve) => {
+      const waiters = this.idleWaiters.get(sessionId) ?? [];
+      waiters.push(resolve);
+      this.idleWaiters.set(sessionId, waiters);
+    });
+  }
+
+  /** Start the next queued prompt once the session is idle. */
+  private drainQueue(sessionId: string): void {
+    if (this.busySessions.has(sessionId)) return;
+    const queue = this.promptQueues.get(sessionId);
+    const next = queue?.shift();
+    if (!next) return;
+    if (queue && queue.length === 0) this.promptQueues.delete(sessionId);
+    this.emitProgress(sessionId, "prompt_dequeued", {
+      command_id: next.commandId,
+    });
+    next.run().then(next.resolve, next.reject);
   }
 
   /**
@@ -650,27 +1184,348 @@ export class PreloopOpenCodePlugin {
   private async sendOperatorTurn(
     text: string,
     payload: NonNullable<OperatorCommand["payload"]>,
+    commandId: string,
   ): Promise<unknown> {
-    const sessionId = this.resolveSessionId(payload);
-    const chat = this.client?.session?.chat;
-    if (chat) {
-      return chat({
-        path: { id: sessionId },
-        body: { parts: [{ type: "text", text }] },
-      });
-    }
-    const prompt = this.client?.session?.prompt;
-    if (prompt) {
-      return this.withTurnTimeout(
-        prompt({
-          path: { id: sessionId },
-          body: { parts: [{ type: "text", text }] },
-        }),
+    const session = this.client?.session;
+    if (!session?.chat && !session?.prompt) {
+      throw new Error(
+        "OpenCode SDK client.session.chat / client.session.prompt is not available",
       );
     }
-    throw new Error(
-      "OpenCode SDK client.session.chat / client.session.prompt is not available",
+    const sessionId = await this.resolveOrCreateSession(payload);
+    this.reportCommandSession(commandId, sessionId);
+    const parts = await this.buildPromptParts(
+      text,
+      Array.isArray(payload.attachments) ? payload.attachments : [],
+      this.sessionDirectories.get(sessionId),
     );
+    const queue = this.promptQueues.get(sessionId) ?? [];
+    if (!this.busySessions.has(sessionId) && queue.length === 0) {
+      this.turnCommands.set(sessionId, commandId);
+      return this.runTurn(sessionId, parts);
+    }
+    // A turn is running: never reject and never downgrade the prompt to a
+    // note. Queue it FIFO and run it after the current turn; its
+    // command_result is sent when its own turn completes.
+    return new Promise((resolve, reject) => {
+      queue.push({
+        commandId,
+        run: async () => {
+          this.turnCommands.set(sessionId, commandId);
+          const accepted = this.runTurn(sessionId, parts);
+          if (!session.chat) return accepted;
+          const idle = this.waitForIdle(sessionId);
+          const result = await accepted;
+          const finalText = await idle;
+          return finalText ? { reply_text: finalText } : result;
+        },
+        resolve,
+        reject,
+      });
+      this.promptQueues.set(sessionId, queue);
+      this.emitProgress(sessionId, "prompt_queued", {
+        command_id: commandId,
+        position: queue.length,
+      });
+    });
+  }
+
+  /**
+   * Run one turn. Prefers the async `session.chat` surface (busy state is
+   * then tracked from OpenCode events); the blocking `session.prompt`
+   * fallback marks the session busy itself and is bounded by
+   * `turn_timeout_ms`.
+   */
+  private async runTurn(
+    sessionId: string,
+    parts: PromptPart[],
+  ): Promise<unknown> {
+    const body = this.promptBody(sessionId, parts);
+    const chat = this.client?.session?.chat;
+    if (chat) {
+      const result = await chat({ path: { id: sessionId }, body, ...this.directoryQuery(sessionId) });
+      if (this.observingEvents) {
+        // Cover the gap until OpenCode's busy event arrives.
+        this.busySessions.add(sessionId);
+        this.reportActivity();
+        this.lastAssistantText.delete(sessionId);
+      }
+      return result;
+    }
+    const prompt = this.client!.session!.prompt!;
+    this.busySessions.add(sessionId);
+    this.reportActivity();
+    this.lastAssistantText.delete(sessionId);
+    try {
+      const result = await this.withTurnTimeout(
+        prompt({ path: { id: sessionId }, body, ...this.directoryQuery(sessionId) }),
+      );
+      this.markIdle(sessionId, this.extractText(result));
+      return result;
+    } catch (error) {
+      this.markIdle(sessionId, "");
+      throw error;
+    }
+  }
+
+  private extractText(result: unknown): string {
+    const record = (
+      result && typeof result === "object" && "data" in result
+        ? (result as { data: unknown }).data
+        : result
+    ) as { parts?: Array<{ type?: string; text?: string }> } | undefined;
+    if (Array.isArray(record?.parts)) {
+      return record.parts
+        .filter((part) => part?.type === "text" && typeof part.text === "string")
+        .map((part) => part.text)
+        .join("");
+    }
+    return this.resultToText(result);
+  }
+
+  /** A turn finished: report it, wake waiters, start the next queued prompt. */
+  private markIdle(sessionId: string, finalText?: string): void {
+    const wasBusy = this.busySessions.delete(sessionId);
+    this.reportActivity();
+    const text = finalText ?? this.lastAssistantText.get(sessionId) ?? "";
+    this.lastAssistantText.delete(sessionId);
+    const turnId = this.turnIds.get(sessionId);
+    this.turnIds.delete(sessionId);
+    if (wasBusy) {
+      this.emitProgress(sessionId, "turn_completed", {
+        final_text: text,
+        status: "completed",
+        ...(turnId ? { turn_id: turnId } : {}),
+      });
+    }
+    this.turnCommands.delete(sessionId);
+    const waiters = this.idleWaiters.get(sessionId);
+    this.idleWaiters.delete(sessionId);
+    for (const waiter of waiters ?? []) waiter(text);
+    this.drainQueue(sessionId);
+  }
+
+  /** Send the part text not yet sent as assistant_delta. */
+  private sendTextDelta(sessionId: string, partId: string | undefined, text: string): void {
+    if (!partId) return;
+    const sent = this.partTextSent.get(partId) ?? 0;
+    if (text.length <= sent) return;
+    this.partTextSent.set(partId, text.length);
+    this.trimProgressState();
+    this.emitProgress(sessionId, "assistant_delta", {
+      turn_id: this.turnIds.get(sessionId), item_id: partId, delta: text.slice(sent),
+    });
+  }
+
+  /** tool_start once a tool runs, tool_end when it completes or fails. */
+  private reportToolPart(sessionId: string, part: OpenCodePart): void {
+    const callId = part.callID ?? part.id;
+    const status = part.state?.status;
+    if (!callId || !status) return;
+    const turnId = this.turnIds.get(sessionId);
+    const toolName = part.tool ?? "tool";
+    const input = part.state?.input ?? {};
+    const started = this.toolsStarted.has(callId);
+    if (!started && (status === "running" || status === "completed" || status === "error")) {
+      this.toolsStarted.add(callId);
+      this.trimProgressState();
+      const command = typeof input.command === "string"
+        ? input.command
+        : typeof input.filePath === "string" ? input.filePath : "";
+      this.emitProgress(sessionId, "tool_start", {
+        turn_id: turnId, call_id: callId, tool_name: toolName, command,
+      });
+    }
+    if (status === "completed" || status === "error") {
+      const exit = part.state?.metadata?.exit;
+      this.emitProgress(sessionId, "tool_end", {
+        turn_id: turnId, call_id: callId, tool_name: toolName,
+        exit_code: typeof exit === "number" ? exit : null,
+        status: status === "error" ? "failed" : "completed",
+      });
+    }
+  }
+
+  private trimProgressState(): void {
+    while (this.partTextSent.size > DEDUPE_MAX_ENTRIES) {
+      const oldest = this.partTextSent.keys().next().value;
+      if (oldest === undefined) break;
+      this.partTextSent.delete(oldest);
+    }
+    while (this.toolsStarted.size > DEDUPE_MAX_ENTRIES) {
+      const oldest = this.toolsStarted.values().next().value;
+      if (oldest === undefined) break;
+      this.toolsStarted.delete(oldest);
+    }
+  }
+
+  /**
+   * Feed one OpenCode bus event (plugin `event` hook or the sidecar's
+   * `/event` stream). Tracks busy/idle for prompt queueing, the last
+   * assistant text for `turn_completed`, and reports `waiting_input` when
+   * the agent blocks on a permission or a question.
+   */
+  async handleOpenCodeEvent(event: {
+    type: string;
+    properties?: unknown;
+  }): Promise<void> {
+    // Events reach the plugin, so busy/idle tracking is live from here on.
+    this.observingEvents = true;
+    const props = (event.properties ?? {}) as Record<string, unknown>;
+    switch (event.type) {
+      case "session.status": {
+        const sessionId = props.sessionID as string | undefined;
+        const status = (props.status as { type?: string } | undefined)?.type;
+        if (!sessionId) return;
+        if (status === "busy") {
+          if (!this.busySessions.has(sessionId)) {
+            this.lastAssistantText.delete(sessionId);
+          }
+          if (!this.turnIds.has(sessionId)) {
+            const turnId = randomUUID();
+            this.turnIds.set(sessionId, turnId);
+            this.emitProgress(sessionId, "turn_started", { turn_id: turnId });
+          }
+          this.busySessions.add(sessionId);
+          this.reportActivity();
+        } else if (status === "idle") {
+          this.markIdle(sessionId);
+        }
+        return;
+      }
+      case "session.idle": {
+        const sessionId = props.sessionID as string | undefined;
+        if (sessionId) this.markIdle(sessionId);
+        return;
+      }
+      case "message.updated": {
+        const info = props.info as
+          | { id?: string; role?: string }
+          | undefined;
+        if (info?.id && info.role === "assistant") {
+          this.assistantMessages.add(info.id);
+          while (this.assistantMessages.size > DEDUPE_MAX_ENTRIES) {
+            const oldest = this.assistantMessages.values().next().value;
+            if (oldest === undefined) break;
+            this.assistantMessages.delete(oldest);
+          }
+        }
+        return;
+      }
+      case "message.part.updated": {
+        const part = props.part as OpenCodePart | undefined;
+        if (
+          part?.type === "text" &&
+          typeof part.text === "string" &&
+          part.sessionID &&
+          part.messageID &&
+          this.assistantMessages.has(part.messageID)
+        ) {
+          this.lastAssistantText.set(part.sessionID, part.text);
+          this.sendTextDelta(part.sessionID, part.id, part.text);
+        } else if (part?.type === "tool" && part.sessionID) {
+          this.reportToolPart(part.sessionID, part);
+        }
+        return;
+      }
+      case "message.part.delta": {
+        // Token deltas (OpenCode 1.x); the final part.updated then only
+        // sends what these did not.
+        const sessionId = props.sessionID as string | undefined;
+        const partId = props.partID as string | undefined;
+        const messageId = props.messageID as string | undefined;
+        const delta = props.delta;
+        if (
+          sessionId && partId && messageId && props.field === "text" &&
+          typeof delta === "string" && delta &&
+          this.assistantMessages.has(messageId)
+        ) {
+          this.partTextSent.set(partId, (this.partTextSent.get(partId) ?? 0) + delta.length);
+          this.emitProgress(sessionId, "assistant_delta", {
+            turn_id: this.turnIds.get(sessionId), item_id: partId, delta,
+          });
+        }
+        return;
+      }
+      case "permission.asked":
+      case "permission.updated": {
+        const request = props as Partial<PermissionRequest>;
+        if (request.sessionID) {
+          this.emitProgress(request.sessionID, "waiting_input", {
+            reason: "permission",
+            text:
+              request.title ??
+              [request.permission, ...(request.patterns ?? [])]
+                .filter(Boolean)
+                .join(" "),
+          });
+        }
+        if (event.type === "permission.asked" && this.bridgePermissions) {
+          await this.handlePermissionAsked({
+            ...request,
+            id: request.id ?? "",
+          });
+        }
+        return;
+      }
+      case "permission.replied":
+        this.handlePermissionReplied({
+          type: "permission.replied",
+          properties: props as PermissionEvent["properties"],
+        });
+        return;
+      case "question.asked": {
+        const sessionId = props.sessionID as string | undefined;
+        const questions = props.questions as
+          | Array<{ question?: string }>
+          | undefined;
+        if (sessionId) {
+          this.emitProgress(sessionId, "waiting_input", {
+            reason: "question",
+            text: (questions ?? [])
+              .map((q) => q?.question)
+              .filter(Boolean)
+              .join("\n"),
+          });
+        }
+        return;
+      }
+      case "session.deleted": {
+        const sessionID = (props.info as { id?: string } | undefined)?.id;
+        if (sessionID) await this.endNoteSession(sessionID);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /**
+   * Resolve the target session; in sidecar mode a prompt without a target
+   * starts a new OpenCode session.
+   */
+  private async resolveOrCreateSession(
+    payload: NonNullable<OperatorCommand["payload"]>,
+  ): Promise<string> {
+    const create = this.client?.session?.create;
+    const canCreate = this.sidecarMode && Boolean(create);
+    const directory = await this.turnDirectory(payload);
+    if (!(canCreate && payload.start_new_session === true)) {
+      try {
+        const existing = this.resolveSessionId(payload);
+        if (directory) this.sessionDirectories.set(existing, directory);
+        return existing;
+      } catch (error) {
+        if (!canCreate) throw error;
+      }
+    }
+    const created = (await create!({ body: {}, ...(directory ? { query: { directory } } : {}) })) as
+      | { id?: string; data?: { id?: string } }
+      | undefined;
+    const id = created?.data?.id ?? created?.id;
+    if (!id) throw new Error("OpenCode did not return a session id");
+    if (directory) this.sessionDirectories.set(id, directory);
+    return id;
   }
 
   /** Map stop/interrupt commands onto OpenCode's `session.abort` API. */
@@ -682,7 +1537,7 @@ export class PreloopOpenCodePlugin {
     if (!abort) {
       throw new Error("OpenCode SDK client.session.abort is not available");
     }
-    await abort({ path: { id: sessionId } });
+    await abort({ path: { id: sessionId }, ...this.directoryQuery(sessionId) });
     return "interrupted";
   }
 
@@ -738,14 +1593,19 @@ export class PreloopOpenCodePlugin {
   }
 
   resolveSessionId(payload: NonNullable<OperatorCommand["payload"]>): string {
+    // Only OpenCode session ids (`ses_…`) address a session. The server's
+    // target is Preloop's UUID, and onboarding writes session_reference as
+    // the config file path, so neither may reach /session/<id>.
     const configured = this.controlConfig?.session_reference;
     for (const candidate of [
+      payload.session_source_id,
+      payload.metadata?.["session_source_id"],
       payload.target_session_id,
       payload.session_reference,
       payload.runtime_session_id,
       configured,
     ]) {
-      if (typeof candidate === "string" && candidate.trim() !== "") {
+      if (typeof candidate === "string" && OPENCODE_SESSION_ID.test(candidate.trim())) {
         return candidate.trim();
       }
     }
@@ -815,6 +1675,10 @@ export class PreloopOpenCodePlugin {
       let response: PermissionResponse;
       if (decision.decision === "deny") {
         response = "reject";
+      } else if (decision.scope === "session" || decision.scope === "always") {
+        // OpenCode's "always" allows this permission for the rest of the
+        // session; a server-side "always" rule covers later sessions.
+        response = "always";
       } else {
         response = "once";
       }
@@ -826,7 +1690,13 @@ export class PreloopOpenCodePlugin {
         );
         return { replied: false, skipped: "no-reply-channel", response };
       }
-      await reply({ path: { id: request.id }, body: { response } });
+      await reply({
+        path: request.sessionID
+          ? { id: request.id, sessionID: request.sessionID }
+          : { id: request.id },
+        body: { response },
+        ...this.directoryQuery(request.sessionID),
+      });
       return { replied: true, response, reason: decision.reason };
     } finally {
       // The round trip has settled (replied, rejected for lack of a reply
@@ -1264,10 +2134,18 @@ export const PreloopPlugin = async (ctx: {
   }
   instance.setWorkingDirectory(ctx.directory);
   instance.configure(loadControlConfig());
-  // The model-list refresh runs from the WebSocket `open` handler, which
-  // fires on this start as well as on every reconnect. Triggering it here
-  // too would only double the fetch and the read-modify-write.
-  await instance.start(ctx.client);
+  if (process.env.PRELOOP_OPENCODE_SIDECAR_CHILD === "1") {
+    // Loaded inside the sidecar's own `opencode serve`: gate tools and
+    // bridge approvals here, but leave the Agent Control socket to the
+    // sidecar process.
+  } else {
+    // Tell a running sidecar that a window owns the connection now.
+    registerWindowLock();
+    // The model-list refresh runs from the WebSocket `open` handler, which
+    // fires on this start as well as on every reconnect. Triggering it here
+    // too would only double the fetch and the read-modify-write.
+    await instance.start(ctx.client);
+  }
   return {
     "experimental.chat.system.transform": async (input, output) => {
       await instance.transformOperatorNotes(input, output);
@@ -1277,29 +2155,28 @@ export const PreloopPlugin = async (ctx: {
       await instance.handleToolExecuteBefore(input, output ?? {});
     },
     event: async ({ event }) => {
-      if (event.type === "session.deleted") {
-        const properties = event.properties as
-          { info?: { id?: string } } | undefined;
-        const sessionID = properties?.info?.id;
-        if (sessionID) await instance.endNoteSession(sessionID);
-      }
-      if (
-        event.type === "permission.asked" ||
-        event.type === "permission.replied"
-      ) {
-        const properties =
-          (event.properties as Partial<PermissionRequest> | undefined) ?? {};
-        if (event.type === "permission.asked") {
-          await instance.handlePermissionAsked({
-            ...properties,
-            id: properties.id ?? "",
-          });
-        } else {
-          instance.handlePermissionReplied({ type: event.type, properties });
-        }
-      }
+      await instance.handleOpenCodeEvent(event);
     },
   };
 };
 
 export default PreloopPlugin;
+
+/**
+ * Direct invocation (`node dist/index.js run --config <opencode.json>`)
+ * starts the headless sidecar. npm installs bins as symlinks, so compare
+ * the realpath of argv[1] with this module's URL.
+ */
+function invokedAsCli(): boolean {
+  const argv1 = process.argv[1];
+  if (!argv1) return false;
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(argv1)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (invokedAsCli()) {
+  void import("./sidecar.js").then((module) => module.main(process.argv.slice(2)));
+}

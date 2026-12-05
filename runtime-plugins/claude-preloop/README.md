@@ -48,6 +48,29 @@ Control WebSocket and drives Claude Code through the
   a second. Talk shows the reply as it is written and reads the stored reply
   when the turn ends. Older plugin versions send no deltas, and Talk falls
   back to refreshing on activity.
+- **Remote-control parity.** The `capabilities` presence frame lists
+  `capability_ids` (text and voice prompts, new and existing sessions,
+  interrupt, takeover/release, `queue_prompt`, `set_model`, `set_mode`,
+  `attachments_image`, `attachments_file`) plus `models` (`default`, `opus`,
+  `sonnet`, `haiku`), `modes` (`default`, `acceptEdits`, `plan`) and
+  `current_model`. `bypassPermissions` is never offered remotely.
+- **Model and mode switching.** `set_model` / `set_mode` apply to the target
+  session through the Agent SDK (`setModel` / `setPermissionMode`); if a turn
+  is running the change waits for it to end. A session that is not open yet
+  gets the setting when it is started or resumed. The sidecar emits
+  `model_changed` / `mode_changed` progress.
+- **Prompts during a turn are queued, never rejected.** They stream into the
+  live query in order; the sidecar emits `prompt_queued {command_id,
+  position}` and, when the prompt reaches the head, `prompt_dequeued`. Each
+  prompt's `command_result` is sent when its own turn completes.
+- **Attachments.** Up to 5 files of at most 10 MB each, downloaded with the
+  agent bearer token and only from the Preloop server's own origin. PNG,
+  JPEG, GIF and WebP images go to the model as image input; other files are
+  written to `<workspace>/.preloop/attachments/<id>-<name>` and their paths
+  are appended to the prompt.
+- **Waiting for input.** When Claude calls `AskUserQuestion` or
+  `ExitPlanMode` the sidecar emits `waiting_input` with reason `question` or
+  `plan_approval` and the question or plan text.
 - **Approvals stay on the hook path.** Tool approvals are handled by the
   PreToolUse hook installed by `preloop agents onboard "Claude Code"
   --approvals`. The sidecar advertises `tool_approval` but never reimplements
@@ -60,6 +83,10 @@ Control WebSocket and drives Claude Code through the
 - A live interactive TUI session cannot be steered mid-turn. You get
   observe + approve; steering requires the session to be owned or resumed by
   the sidecar once idle.
+- Permission waits happen inside the PreToolUse hook, outside the sidecar, so
+  the sidecar does not emit `waiting_input` with reason `permission`, and it
+  does not advertise `approval_scope_*` (approval scope is handled by the hook
+  and the server).
 - `interrupt` on an observed TUI session fails with a clear error rather
   than sending signals to a terminal someone is typing into.
 

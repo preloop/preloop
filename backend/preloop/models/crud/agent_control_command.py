@@ -15,6 +15,30 @@ from preloop.models import models
 
 from .base import CRUDBase
 
+#: Envelope key set while the agent holds a forwarded prompt behind a turn.
+#: Server-only bookkeeping; stripped from what is sent to the agent.
+HELD_BY_AGENT_KEY = "_held_by_agent"
+#: Envelope key on a note row that is really a Talk prompt for a terminal
+#: session, delivered by the session's hooks. It is listed, followed and
+#: cancelled like a queued command.
+HOOK_PROMPT_KEY = "_talk_prompt"
+
+
+def is_hook_prompt(record: Any) -> bool:
+    """Whether a note row carries a Talk prompt for the session's hooks."""
+    envelope = getattr(record, "envelope", None)
+    return (
+        getattr(record, "kind", None) == "note"
+        and isinstance(envelope, dict)
+        and envelope.get(HOOK_PROMPT_KEY) is True
+    )
+
+
+def is_prompt_record(record: Any) -> bool:
+    """A command row, or a note row carrying a hook-delivered Talk prompt."""
+    return getattr(record, "kind", None) == "command" or is_hook_prompt(record)
+
+
 AgentControlCommand = models.AgentControlCommand
 
 # Server-owned terminal payload stored on the persisted envelope after a
@@ -378,6 +402,192 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             .limit(max(1, limit))
             .all()
         )
+
+    def list_queued_prompts(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        managed_agent_id: Union[uuid.UUID, str],
+        runtime_session_id: Optional[Union[uuid.UUID, str]] = None,
+        now: Optional[datetime] = None,
+        limit: int = 100,
+    ) -> List[AgentControlCommand]:
+        """List prompts still waiting to be sent, oldest first.
+
+        Args:
+            db: Database session.
+            account_id: Owning or consuming account.
+            managed_agent_id: Agent the prompts address.
+            runtime_session_id: Restrict to one session when set.
+            now: Unexpired-at reference; defaults to the current time.
+            limit: Maximum rows returned.
+
+        Returns:
+            Pending ``send_message`` commands in send order.
+        """
+        now = now or datetime.now(timezone.utc)
+        query = db.query(AgentControlCommand).filter(
+            or_(
+                AgentControlCommand.account_id == account_id,
+                AgentControlCommand.consuming_account_id == account_id,
+            ),
+            AgentControlCommand.managed_agent_id == managed_agent_id,
+            or_(
+                (AgentControlCommand.kind == "command")
+                & (AgentControlCommand.envelope["name"].astext == "send_message"),
+                (AgentControlCommand.kind == "note")
+                & (AgentControlCommand.envelope[HOOK_PROMPT_KEY].astext == "true"),
+            ),
+            or_(
+                AgentControlCommand.status == "pending",
+                # Forwarded mid-turn: the agent holds it until the turn ends.
+                (AgentControlCommand.status.in_(("delivered", "acked")))
+                & (AgentControlCommand.envelope[HELD_BY_AGENT_KEY].astext == "true"),
+            ),
+            (AgentControlCommand.expires_at.is_(None))
+            | (AgentControlCommand.expires_at > now),
+        )
+        if runtime_session_id is not None:
+            query = query.filter(
+                AgentControlCommand.runtime_session_id == runtime_session_id
+            )
+        return (
+            query.order_by(AgentControlCommand.created_at, AgentControlCommand.id)
+            .limit(max(1, limit))
+            .all()
+        )
+
+    def mark_held_by_agent(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        managed_agent_id: Union[uuid.UUID, str],
+        command_id: str,
+        held: bool,
+    ) -> bool:
+        """Record whether the agent is holding a forwarded prompt behind a turn.
+
+        A prompt sent while a turn runs is delivered to the agent at once and
+        queued there, so its status is no longer ``pending``; this marker keeps
+        it in the queue until the agent dequeues or starts it.
+
+        Args:
+            db: Database session.
+            account_id: Owning or consuming account.
+            managed_agent_id: Agent the prompt addresses.
+            command_id: The prompt's command id.
+            held: True when the agent queued it, False once it left the queue.
+
+        Returns:
+            True when a prompt row was updated.
+        """
+        record = (
+            db.query(AgentControlCommand)
+            .filter(
+                or_(
+                    AgentControlCommand.account_id == account_id,
+                    AgentControlCommand.consuming_account_id == account_id,
+                ),
+                AgentControlCommand.managed_agent_id == managed_agent_id,
+                AgentControlCommand.command_id == command_id,
+                AgentControlCommand.kind == "command",
+            )
+            .first()
+        )
+        if record is None or not isinstance(record.envelope, dict):
+            return False
+        if bool(record.envelope.get(HELD_BY_AGENT_KEY)) == held:
+            return False
+        envelope = dict(record.envelope)
+        if held:
+            envelope[HELD_BY_AGENT_KEY] = True
+        else:
+            envelope.pop(HELD_BY_AGENT_KEY, None)
+        record.envelope = envelope
+        flag_modified(record, "envelope")
+        db.add(record)
+        db.flush()
+        return True
+
+    def queue_position(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        managed_agent_id: Union[uuid.UUID, str],
+        command_id: str,
+    ) -> Optional[int]:
+        """Return the 1-based place of a queued prompt in its session's queue.
+
+        Args:
+            db: Database session.
+            account_id: Owning account of the agent.
+            managed_agent_id: Agent the prompt addresses.
+            command_id: The queued prompt's command id.
+
+        Returns:
+            The position, or None when the prompt is no longer queued.
+        """
+        record = self.get_by_command_id(
+            db,
+            account_id=account_id,
+            managed_agent_id=managed_agent_id,
+            command_id=command_id,
+        )
+        if record is None:
+            return None
+        queued = self.list_queued_prompts(
+            db,
+            account_id=account_id,
+            managed_agent_id=managed_agent_id,
+            runtime_session_id=record.runtime_session_id,
+        )
+        for index, row in enumerate(queued, start=1):
+            if row.command_id == command_id:
+                return index
+        return None
+
+    def cancel_queued_prompt(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        managed_agent_id: Union[uuid.UUID, str],
+        command_id: str,
+        cancelled_by_user_id: Optional[Union[uuid.UUID, str]] = None,
+        commit: bool = True,
+    ) -> Optional[AgentControlCommand]:
+        """Withdraw a queued prompt that has not been sent yet.
+
+        Args:
+            db: Database session.
+            account_id: Owning or consuming account.
+            managed_agent_id: Agent the prompt addresses.
+            command_id: The queued prompt's command id.
+            cancelled_by_user_id: Operator who cancelled it.
+            commit: Commit the change.
+
+        Returns:
+            The row (status ``cancelled`` when it was still pending), or
+            None when no such prompt exists.
+        """
+        record = self.get_for_consumer(
+            db,
+            account_id=account_id,
+            managed_agent_id=managed_agent_id,
+            command_id=command_id,
+        )
+        if record is None or not is_prompt_record(record):
+            return None
+        if record.status == "pending":
+            record.status = "cancelled"
+            record.cancelled_at = datetime.now(timezone.utc)
+            record.cancelled_by_user_id = cancelled_by_user_id
+            if commit:
+                db.commit()
+        return record
 
     def mark_delivered_many(
         self,

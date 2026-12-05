@@ -13,19 +13,12 @@ is_enabled: false
 trigger_event_source: schedule
 trigger_event_types:
   - schedule
-# Daily at 06:00. Set the timezone to the team's working zone (for example
-# Europe/Madrid); the schedule is evaluated in that zone, DST included. Busy
-# repositories can run more often (an interval schedule): a run with no new
-# CI result stops early, and a pre-check can skip it before it starts. For
-# GitHub repositories, docs/guide/flows/daily-ci-qa-review.md has an hourly
-# schedule with a pre-check that runs only when the default branch is red or
-# a CI run failed, and still reviews once a day.
-#
+# Check hourly and force a review after 24 hours without a run.
 # The payload is the preset's knobs; each one is read by the prompt below.
 schedule_config:
-  type: daily
-  at: "06:00"
-  timezone: UTC
+  type: interval
+  every: 1
+  unit: hours
   payload:
     # Repositories to review, as synced paths ("owner/name",
     # "group/sub/name"). Empty: the flow's own repositories. Repositories
@@ -50,6 +43,21 @@ schedule_config:
     max_open_pull_requests: 2
     # Free-text hint, for example "flaky e2e" or "shard balance".
     focus: ""
+precheck:
+  version: 1
+  applies_to: [schedule]
+  run_if: any
+  max_skip_hours: 24
+  skip_unchanged: true
+  checks:
+    - id: main_red
+      type: default_branch_ci
+      state: failing
+      required_only: true
+    - id: new_failures
+      type: failed_ci_runs
+      since: last_run
+      scope: default_branch_and_pull_requests
 agent_type: codex
 agent_config:
   sandbox_type: exec

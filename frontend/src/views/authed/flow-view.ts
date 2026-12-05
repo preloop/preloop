@@ -52,6 +52,7 @@ import {
 import { executionDurationText } from '../../utils/execution';
 import {
   executionStatusLabel,
+  renderPrecheckSkipLine,
   executionStatusVariant,
 } from '../../utils/execution-presentation';
 import { flowTriggerSummary } from '../../utils/flow-trigger';
@@ -179,6 +180,7 @@ const TERMINAL_EXECUTION_STATUSES = new Set([
   'ABORTED',
   'TIMEOUT',
   'TIMED_OUT',
+  'SKIPPED',
 ]);
 
 @customElement('flow-view')
@@ -1399,6 +1401,7 @@ export class FlowView extends LitElement {
                                    the pull request or issue it came from. -->
                                 <td class="subject-cell">
                                   ${renderExecutionSubject(exec)}
+                                  ${renderPrecheckSkipLine(exec)}
                                 </td>
                                 ${
                                   this.liveConversation(exec)

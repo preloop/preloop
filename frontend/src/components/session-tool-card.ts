@@ -16,6 +16,8 @@ import {
 } from '../utils/session-live';
 import { getApprovalRepository } from '../utils/approval-identity';
 import './repository-chip';
+import './talk-diff-view';
+import { editDiffFromTool } from '../utils/talk-control';
 import type { ToolRow } from '../utils/session-turns';
 
 /** How a native hook's recorded decision reads in a tool header. */
@@ -495,6 +497,7 @@ ${text}</pre>`
             </button>`
           : nothing
       }
+      ${this.renderEditDiff(row.name, row.argumentsText, row.redacted)}
       ${
         this.expanded
           ? html`<div class="body">
@@ -646,6 +649,7 @@ ${text}</pre>`
               : nothing
           }
         </div>
+        ${this.renderEditDiff(call.name, call.argumentsText, call.redacted)}
         ${
           this.expanded && expandable
             ? html`<div class="body">
@@ -660,6 +664,23 @@ ${text}</pre>`
         }
       </div>
     `;
+  }
+
+  /** An Edit/Write/apply_patch call shows its change as a diff, as native UIs do. */
+  private renderEditDiff(
+    name: string | null | undefined,
+    argumentsText: string | null | undefined,
+    redacted: boolean
+  ) {
+    if (redacted) return nothing;
+    const edit = editDiffFromTool(name, argumentsText);
+    return edit
+      ? html`<talk-diff-view
+          data-testid="tool-edit-diff"
+          .diff=${edit.diff}
+          .path=${edit.path}
+        ></talk-diff-view>`
+      : nothing;
   }
 }
 

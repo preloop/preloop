@@ -23100,6 +23100,20 @@ paths:
               type: string
           - type: 'null'
           title: Status
+      - name: exclude_status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          description: Statuses to leave out, repeated or comma-separated. The console's
+            Hide skipped toggle sends SKIPPED.
+          title: Exclude Status
+        description: Statuses to leave out, repeated or comma-separated. The console's
+          Hide skipped toggle sends SKIPPED.
       - name: search
         in: query
         required: false
@@ -27706,7 +27720,7 @@ paths:
       tags:
       - Agent Control
       summary: Send Managed Agent Command
-      description: Backward-compatible route for sending text commands to an agent.
+      description: Send a text command, or a ``set_model``/``set_mode`` session setting.
       operationId: send_managed_agent_command_api_v1_agents__agent_id__control_commands_post
       security:
       - bearerAuth: []
@@ -27722,7 +27736,10 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AgentControlSendMessageRequest'
+              anyOf:
+              - $ref: '#/components/schemas/AgentControlSessionSettingRequest'
+              - $ref: '#/components/schemas/AgentControlSendMessageRequest'
+              title: Request
       responses:
         '202':
           description: Successful Response
@@ -28094,6 +28111,405 @@ paths:
                 additionalProperties: true
                 title: Response Get Agent Desktop Install Api V1 Agents  Agent Id  Desktop
                   Install  Request Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/control/attachments:
+    post:
+      tags:
+      - Agent Control
+      summary: Upload Agent Control Attachment
+      description: "Upload one image or file to attach to the next prompt.\n\nImages\
+        \ need the ``attachments_image`` capability; any other file needs\n``attachments_file``.\
+        \ Files over 10 MB are refused. Unused uploads expire\nafter 24 hours.\n\n\
+        Raises:\n    HTTPException: 404 unknown agent, 409 missing capability, 413\
+        \ too\n        large, 415 image bytes that do not match their type."
+      operationId: upload_agent_control_attachment_api_v1_agents__agent_id__control_attachments_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Agent Id
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_upload_agent_control_attachment_api_v1_agents__agent_id__control_attachments_post'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentControlAttachmentOut'
+        '409':
+          description: capability_unsupported
+        '413':
+          description: attachment_too_large
+        '415':
+          description: attachment_content_mismatch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/control/attachments/{attachment_id}/content:
+    get:
+      tags:
+      - Agent Control
+      summary: Download Agent Control Attachment
+      description: 'Serve attachment bytes to the plugin of the agent it was uploaded
+        for.
+
+
+        Authenticated with the agent''s runtime bearer, the same credential as
+
+        the control WebSocket; a user token is not accepted.'
+      operationId: download_agent_control_attachment_api_v1_agents__agent_id__control_attachments__attachment_id__content_get
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      - name: attachment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Attachment Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/octet-stream: {}
+        '401':
+          description: Missing or invalid runtime bearer
+        '404':
+          description: Unknown, expired, or another agent's attachment
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/approval-grants:
+    get:
+      tags:
+      - Agent Control
+      summary: List Approval Scope Grants
+      description: Active "allow for this session" and "always allow" grants of an
+        agent.
+      operationId: list_approval_scope_grants_api_v1_agents__agent_id__approval_grants_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Agent Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApprovalScopeGrantOut'
+                title: Response List Approval Scope Grants Api V1 Agents  Agent Id  Approval
+                  Grants Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/approval-grants/{grant_id}:
+    delete:
+      tags:
+      - Agent Control
+      summary: Revoke Approval Scope Grant
+      description: Revoke one grant; the agent's next call of that tool asks again.
+      operationId: revoke_approval_scope_grant_api_v1_agents__agent_id__approval_grants__grant_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Agent Id
+      - name: grant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Grant Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalScopeGrantOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/control/queue:
+    get:
+      tags:
+      - Agent Control
+      summary: List Queued Prompts
+      description: "List prompts queued for an agent, optionally for one session.\n\
+        \nArgs:\n    agent_id: Managed agent id.\n    runtime_session_id: Restrict\
+        \ to one session when set.\n    current_user: Authenticated caller.\n    db:\
+        \ Database session.\n\nReturns:\n    The queued prompts, oldest first."
+      operationId: list_queued_prompts_api_v1_agents__agent_id__control_queue_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Agent Id
+      - name: runtime_session_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runtime Session Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueuedPromptList'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/control/queue/{command_id}:
+    delete:
+      tags:
+      - Agent Control
+      summary: Cancel Queued Prompt
+      description: "Cancel a queued prompt that has not been sent yet.\n\nArgs:\n\
+        \    agent_id: Managed agent id.\n    command_id: The queued prompt's command\
+        \ id.\n    current_user: Authenticated caller.\n    db: Database session.\n\
+        \nRaises:\n    HTTPException: 404 when no such prompt exists, 409 when it\
+        \ was\n        already sent."
+      operationId: cancel_queued_prompt_api_v1_agents__agent_id__control_queue__command_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Agent Id
+      - name: command_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Command Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent-sessions:
+    get:
+      tags:
+      - Agent Control
+      summary: List Agent Sessions
+      description: "List live and recent sessions of every controllable agent.\n\n\
+        The sessions-first home of the web console and mobile apps. Live\nsessions\
+        \ come first, then the rest by last activity. A sync handler:\nFastAPI runs\
+        \ it in the threadpool, off the event loop.\n\nArgs:\n    session_status:\
+        \ ``live``, ``recent`` or ``all``.\n    limit: Page size.\n    cursor: ``next_cursor``\
+        \ from the previous page.\n    current_user: Caller.\n    db: Database session.\n\
+        \nReturns:\n    One page of sessions."
+      operationId: list_agent_sessions_api_v1_agent_sessions_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          enum:
+          - live
+          - recent
+          - all
+          type: string
+          default: all
+          title: Status
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentSessionListResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runtime-sessions/{runtime_session_id}/progress:
+    get:
+      tags:
+      - Agent Control
+      summary: Get Session Progress
+      description: "Return the ``session_progress`` events a client missed.\n\nA client\
+        \ keeps the last ``seq`` it saw per session and calls this after\nreconnecting\
+        \ or on a gap. ``reset`` means the events are gone; reload the\nthread from\
+        \ the activity stream.\n\nArgs:\n    runtime_session_id: Session to read.\n\
+        \    after_seq: Last ``seq`` the client saw.\n    current_user: Caller.\n\
+        \    db: Database session.\n\nReturns:\n    The missed events, the latest\
+        \ ``seq`` and the reset flag.\n\nRaises:\n    HTTPException: 404 when the\
+        \ session is not in the caller's account."
+      operationId: get_session_progress_api_v1_runtime_sessions__runtime_session_id__progress_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runtime_session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Runtime Session Id
+      - name: after_seq
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: After Seq
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionProgressReplayResponse'
         '422':
           description: Validation Error
           content:
@@ -35160,6 +35576,38 @@ components:
       - approval_state
       title: AgentApprovalUpdate
       description: Replace the decision for one agent type.
+    AgentControlAttachmentOut:
+      properties:
+        attachment_id:
+          type: string
+          format: uuid
+          title: Attachment Id
+        filename:
+          type: string
+          title: Filename
+        content_type:
+          type: string
+          title: Content Type
+        kind:
+          type: string
+          title: Kind
+        size:
+          type: integer
+          title: Size
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+      type: object
+      required:
+      - attachment_id
+      - filename
+      - content_type
+      - kind
+      - size
+      - expires_at
+      title: AgentControlAttachmentOut
+      description: An uploaded attachment, ready to be named on a prompt.
     AgentControlCommandResponse:
       properties:
         command_id:
@@ -35239,6 +35687,23 @@ components:
           title: Command Ttl Seconds
         command_envelope:
           $ref: '#/components/schemas/AgentControlEnvelope'
+        delivery:
+          type: string
+          enum:
+          - immediate
+          - queued
+          title: Delivery
+          default: immediate
+        queue_position:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Queue Position
+        control_offline_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Control Offline Reason
       type: object
       required:
       - command_id
@@ -35454,6 +35919,18 @@ components:
           type: boolean
           title: Interrupt
           default: false
+        attachment_ids:
+          items:
+            type: string
+          type: array
+          maxItems: 5
+          title: Attachment Ids
+        runtime_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runtime Session Id
       type: object
       required:
       - message
@@ -35488,6 +35965,45 @@ components:
       type: object
       title: AgentControlSessionActionRequest
       description: Takeover or release a Claude Code (or other) session.
+    AgentControlSessionSettingRequest:
+      properties:
+        type:
+          type: string
+          enum:
+          - set_model
+          - set_mode
+          title: Type
+        runtime_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runtime Session Id
+        model:
+          anyOf:
+          - type: string
+            maxLength: 200
+            minLength: 1
+          - type: 'null'
+          title: Model
+        mode:
+          anyOf:
+          - type: string
+            maxLength: 100
+            minLength: 1
+          - type: 'null'
+          title: Mode
+        metadata:
+          additionalProperties: true
+          type: object
+          title: Metadata
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      title: AgentControlSessionSettingRequest
+      description: Change the model or mode of a session; applied before the next
+        turn.
     AgentControlVoiceTranscriptRequest:
       properties:
         transcript:
@@ -36098,6 +36614,90 @@ components:
         and receipt time without content. Producer integration is separate from
 
         this backend contract.'
+    AgentSessionItem:
+      properties:
+        runtime_session_id:
+          type: string
+          format: uuid
+          title: Runtime Session Id
+        managed_agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Managed Agent Id
+        agent_kind:
+          type: string
+          title: Agent Kind
+        agent_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Name
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Title
+        status:
+          type: string
+          enum:
+          - running
+          - waiting_input
+          - idle
+          - ended
+          title: Status
+        live:
+          type: boolean
+          title: Live
+        last_activity_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Activity At
+        latest_seq:
+          type: integer
+          title: Latest Seq
+          default: 0
+        queued_prompts:
+          type: integer
+          title: Queued Prompts
+          default: 0
+        control_online:
+          type: boolean
+          title: Control Online
+          default: false
+        control_offline_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Control Offline Reason
+      type: object
+      required:
+      - runtime_session_id
+      - agent_kind
+      - status
+      - live
+      title: AgentSessionItem
+      description: One live or recent session of a controllable agent.
+    AgentSessionListResponse:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/AgentSessionItem'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: AgentSessionListResponse
+      description: A page of agent sessions, live first, then by last activity.
     AgentSessionStartRequest:
       properties:
         session_id:
@@ -37307,6 +37907,17 @@ components:
           description: 'For questions carrying an input_schema: the filled form, as
             JSON. Validated against that schema server-side; x-autofill fields (author,
             date) are stamped by the platform and anything sent for them is ignored.'
+        scope:
+          type: string
+          enum:
+          - once
+          - session
+          - always
+          title: Scope
+          description: 'On /approve: also approve later calls of this tool by this
+            agent, for the rest of this session (''session'') or until revoked (''always'').
+            Default ''once'' approves this call only.'
+          default: once
       type: object
       title: ApprovalDecision
       description: Schema for an approval decision or a question answer.
@@ -37737,6 +38348,11 @@ components:
           - type: string
           - type: 'null'
           title: Auto Approved Reason
+        approval_scope:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Approval Scope
         auto_approval_bypass_id:
           anyOf:
           - type: string
@@ -37951,6 +38567,53 @@ components:
       - auto_approved_by_bypass
       title: ApprovalRequestStats
       description: Account-wide counts behind the approvals page's stat strip.
+    ApprovalScopeGrantOut:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        managed_agent_id:
+          type: string
+          format: uuid
+          title: Managed Agent Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runtime Session Id
+        tool_name:
+          type: string
+          title: Tool Name
+        scope:
+          type: string
+          title: Scope
+        created_by_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Created By User Id
+        source_approval_request_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Source Approval Request Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      type: object
+      required:
+      - id
+      - managed_agent_id
+      - tool_name
+      - scope
+      - created_at
+      title: ApprovalScopeGrantOut
+      description: A remembered approval decision.
     ApprovalSessionSummary:
       properties:
         id:
@@ -39981,6 +40644,47 @@ components:
           $ref: '#/components/schemas/ExecutionRunnerSummary'
           description: Where this execution ran. List rows carry kind and name; detail
             adds id and pool.
+        precheck_decision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Decision
+          description: 'The flow pre-check''s decision for this row: run, skip or
+            fail. Null when no pre-check was evaluated.'
+        precheck_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Reason
+          description: 'Why a SKIPPED row skipped: nothing_to_do, unchanged or held.'
+        precheck_skip_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Precheck Skip Count
+          description: How many consecutive skips with the same reason this SKIPPED
+            row folds. Null on every other row.
+        precheck_first_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck First Skipped At
+          description: First skip folded into this SKIPPED row.
+        precheck_last_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck Last Skipped At
+          description: Latest skip folded into this SKIPPED row.
+        precheck_summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Summary
+          description: The pre-check's one-line summary of a SKIPPED row. Null on
+            rows that ran.
         matrix:
           anyOf:
           - additionalProperties: true
@@ -40300,6 +41004,16 @@ components:
       required:
       - audio
       title: Body_transcribe_audio_api_v1_audio_transcriptions_post
+    Body_upload_agent_control_attachment_api_v1_agents__agent_id__control_attachments_post:
+      properties:
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          title: File
+      type: object
+      required:
+      - file
+      title: Body_upload_agent_control_attachment_api_v1_agents__agent_id__control_attachments_post
     Body_upload_avatar_api_v1_users_me_avatar_put:
       properties:
         file:
@@ -45183,6 +45897,7 @@ components:
           - delivered_now
           - next_step
           - resumes_session
+          - queued
           - unavailable
           title: State
         description:
@@ -48137,6 +48852,47 @@ components:
           $ref: '#/components/schemas/ExecutionRunnerSummary'
           description: Where this execution ran. List rows carry kind and name; detail
             adds id and pool.
+        precheck_decision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Decision
+          description: 'The flow pre-check''s decision for this row: run, skip or
+            fail. Null when no pre-check was evaluated.'
+        precheck_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Reason
+          description: 'Why a SKIPPED row skipped: nothing_to_do, unchanged or held.'
+        precheck_skip_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Precheck Skip Count
+          description: How many consecutive skips with the same reason this SKIPPED
+            row folds. Null on every other row.
+        precheck_first_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck First Skipped At
+          description: First skip folded into this SKIPPED row.
+        precheck_last_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck Last Skipped At
+          description: Latest skip folded into this SKIPPED row.
+        precheck_summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Summary
+          description: The pre-check's one-line summary of a SKIPPED row. Null on
+            rows that ran.
         label:
           anyOf:
           - type: string
@@ -49667,6 +50423,16 @@ components:
           maxItems: 20
           title: Branches
           description: Only these branches; empty means all.
+        scope:
+          type: string
+          enum:
+          - all
+          - default_branch_and_pull_requests
+          title: Scope
+          description: With default_branch_and_pull_requests, include runs on the
+            default branch and runs triggered by pull or merge requests. Omit branches
+            when using this scope.
+          default: all
         workflows:
           items:
             type: string
@@ -51393,6 +52159,47 @@ components:
           $ref: '#/components/schemas/ExecutionRunnerSummary'
           description: Where this execution ran. List rows carry kind and name; detail
             adds id and pool.
+        precheck_decision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Decision
+          description: 'The flow pre-check''s decision for this row: run, skip or
+            fail. Null when no pre-check was evaluated.'
+        precheck_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Reason
+          description: 'Why a SKIPPED row skipped: nothing_to_do, unchanged or held.'
+        precheck_skip_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Precheck Skip Count
+          description: How many consecutive skips with the same reason this SKIPPED
+            row folds. Null on every other row.
+        precheck_first_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck First Skipped At
+          description: First skip folded into this SKIPPED row.
+        precheck_last_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck Last Skipped At
+          description: Latest skip folded into this SKIPPED row.
+        precheck_summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Summary
+          description: The pre-check's one-line summary of a SKIPPED row. Null on
+            rows that ran.
       type: object
       required:
       - id
@@ -58852,6 +59659,35 @@ components:
             type: string
           type: array
           title: Control Capabilities
+        control_offline_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Control Offline Reason
+        control_models:
+          items:
+            additionalProperties:
+              type: string
+            type: object
+          type: array
+          title: Control Models
+        control_modes:
+          items:
+            additionalProperties:
+              type: string
+            type: object
+          type: array
+          title: Control Modes
+        control_current_model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Control Current Model
+        control_current_mode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Control Current Mode
         control_state:
           type: string
           title: Control State
@@ -59663,6 +60499,11 @@ components:
           title: Notify When Needed
           description: Push when the agent needs the operator (approvals, ask_user)
           default: true
+        notify_talk_turn_finished:
+          type: boolean
+          title: Notify Talk Turn Finished
+          description: Push when a turn sent from a remote Talk client finishes
+          default: true
         id:
           type: string
           format: uuid
@@ -59728,6 +60569,12 @@ components:
           - type: 'null'
           title: Notify When Needed
           description: Push when the agent needs the operator (approvals, ask_user)
+        notify_talk_turn_finished:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify Talk Turn Finished
+          description: Push when a turn sent from a remote Talk client finishes
       type: object
       title: NotificationPreferencesUpdate
       description: Schema for updating notification preferences.
@@ -63570,6 +64417,46 @@ components:
       - expires_in_seconds
       title: QRCodeResponse
       description: Schema for QR code registration response.
+    QueuedPrompt:
+      properties:
+        command_id:
+          type: string
+          title: Command Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runtime Session Id
+        text:
+          type: string
+          title: Text
+        created_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Created At
+        position:
+          type: integer
+          title: Position
+      type: object
+      required:
+      - command_id
+      - text
+      - position
+      title: QueuedPrompt
+      description: One prompt waiting to run.
+    QueuedPromptList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/QueuedPrompt'
+          type: array
+          title: Items
+      type: object
+      title: QueuedPromptList
+      description: Prompts waiting to run, in the order they will run.
     RateLimitByModel:
       properties:
         model_alias:
@@ -69559,6 +70446,32 @@ components:
       required:
       - full_name
       title: SessionOptionRepository
+    SessionProgressReplayResponse:
+      properties:
+        runtime_session_id:
+          type: string
+          format: uuid
+          title: Runtime Session Id
+        events:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Events
+        latest_seq:
+          type: integer
+          title: Latest Seq
+        reset:
+          type: boolean
+          title: Reset
+      type: object
+      required:
+      - runtime_session_id
+      - events
+      - latest_seq
+      - reset
+      title: SessionProgressReplayResponse
+      description: '``session_progress`` events after a client''s last seen ``seq``.'
     SessionSavedSearchCreate:
       properties:
         name:
