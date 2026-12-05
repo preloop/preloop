@@ -25146,6 +25146,80 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/flows/{flow_id}/apply-preset:
+    post:
+      tags:
+      - Flows
+      summary: Apply Preset To Flow
+      description: "Apply a preset's content to an existing flow.\n\nCopies the preset's\
+        \ prompt, description, icon, harness, agent settings,\nMCP server and tool\
+        \ allowlists and result schema onto the flow. The\nflow's identity, triggers,\
+        \ schedule, webhook credentials, model binding,\nrepository config, callable\
+        \ flows, custom commands, review grant and\nenabled state are kept. ``agent_config``\
+        \ is merged, preset keys winning.\n\nThe change goes through the same validation\
+        \ as ``PUT /flows/{id}``, so it\ncannot grant anything a normal edit by the\
+        \ caller could not, bumps the\nflow revision and is recorded in the audit\
+        \ log as ``preset_applied``.\nWith ``dry_run`` the update is validated and\
+        \ the diff returned, and\nnothing is saved. ``If-Match`` makes the apply conditional.\n\
+        \nRaises:\n    HTTPException: 404 if the flow or preset is not visible, 412\
+        \ on a\n        stale ``If-Match``, 4xx when the result fails flow validation."
+      operationId: apply_preset_to_flow_api_v1_flows__flow_id__apply_preset_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      - name: If-Match
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Optional precondition: the flow''s ETag (its revision in quotes,
+            for example "7") or *. A stale value is refused with 412 and nothing is
+            changed. Without the header the request is unconditional.'
+          title: If-Match
+        description: 'Optional precondition: the flow''s ETag (its revision in quotes,
+          for example "7") or *. A stale value is refused with 412 and nothing is
+          changed. Without the header the request is unconditional.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplyPresetRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyPresetResponse'
+        '400':
+          description: The If-Match header is malformed.
+        '412':
+          description: 'If-Match named another revision; nothing was changed. The
+            body names current_revision and the ETag header carries it: re-read the
+            flow and reconsider the change.'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/{flow_id}/apply-preset-update:
     post:
       tags:
@@ -36824,6 +36898,62 @@ components:
       - requests_by_endpoint
       title: ApiUsageStatistics
       description: Model for API usage statistics.
+    AppliedFieldChange:
+      properties:
+        before:
+          title: Before
+        after:
+          title: After
+      type: object
+      title: AppliedFieldChange
+      description: 'One field the preset changes: the stored value and the new one.'
+    ApplyPresetRequest:
+      properties:
+        preset_id:
+          type: string
+          format: uuid
+          title: Preset Id
+        dry_run:
+          type: boolean
+          title: Dry Run
+          description: Validate and return the diff without saving anything.
+          default: false
+      type: object
+      required:
+      - preset_id
+      title: ApplyPresetRequest
+      description: Body for POST /flows/{flow_id}/apply-preset.
+    ApplyPresetResponse:
+      properties:
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        preset_id:
+          type: string
+          format: uuid
+          title: Preset Id
+        dry_run:
+          type: boolean
+          title: Dry Run
+        changed_fields:
+          additionalProperties:
+            $ref: '#/components/schemas/AppliedFieldChange'
+          type: object
+          title: Changed Fields
+        flow:
+          anyOf:
+          - $ref: '#/components/schemas/FlowResponse'
+          - type: 'null'
+          description: The saved flow. Null for a dry run.
+      type: object
+      required:
+      - flow_id
+      - preset_id
+      - dry_run
+      - changed_fields
+      title: ApplyPresetResponse
+      description: Result of applying a preset to an existing flow.
     ApprovalAgentSummary:
       properties:
         id:
@@ -40019,6 +40149,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -40054,6 +40185,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -40065,6 +40197,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -40147,6 +40280,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -40163,6 +40297,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -40173,6 +40308,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -40207,6 +40343,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -60882,7 +61019,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -60899,7 +61035,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -74510,7 +74645,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

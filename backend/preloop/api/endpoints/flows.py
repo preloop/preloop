@@ -14,6 +14,7 @@ from fastapi import (
     Request,
     Response,
 )
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
@@ -57,6 +58,9 @@ from preloop.models.db.session import get_db_session as get_db
 from preloop.models.models.user import User
 from preloop.models.schemas.flow import (
     FLOW_LIMIT_FIELDS,
+    AppliedFieldChange,
+    ApplyPresetRequest,
+    ApplyPresetResponse,
     HarnessOptionsResponse,
     apply_flow_limit_fields,
     flow_schedule_state,
@@ -5289,6 +5293,151 @@ def delete_flow(
 
     logger.info(f"Successfully deleted flow {flow_id}")
     return response
+
+
+#: Preset fields copied onto an existing flow by ``POST /flows/{id}/apply-preset``.
+#: Everything else is kept: identity (id, name, owner), triggers, schedule,
+#: webhook credentials, the model binding, repository config, callable flows,
+#: custom commands, the review grant and the enabled state.
+PRESET_CONTENT_FIELDS = (
+    "description",
+    "icon",
+    "prompt_template",
+    "agent_type",
+    "agent_config",
+    "allowed_mcp_servers",
+    "allowed_mcp_tools",
+    "result_schema",
+    "validate_result",
+)
+
+
+def _preset_content_update(flow: Any, preset: Any) -> schemas.FlowUpdate:
+    """Build the update that applies a preset's content fields to ``flow``.
+
+    Unset (None) preset fields are skipped, so a preset never clears a value.
+    ``agent_config`` is merged: the preset's keys win, the flow's other keys
+    (run limits, model routing) are kept.
+    """
+    values: Dict[str, Any] = {}
+    for field in PRESET_CONTENT_FIELDS:
+        value = getattr(preset, field, None)
+        if value is None:
+            continue
+        if field == "agent_config":
+            stored = flow.agent_config if isinstance(flow.agent_config, dict) else {}
+            value = {**stored, **(value if isinstance(value, dict) else {})}
+        values[field] = value
+    return schemas.FlowUpdate.model_validate(values)
+
+
+@router.post(
+    "/flows/{flow_id}/apply-preset",
+    response_model=ApplyPresetResponse,
+    responses=CONDITIONAL_RESPONSES,
+)
+@require_permission("edit_flows")
+def apply_preset_to_flow(
+    *,
+    db: Session = Depends(get_db),
+    flow_id: uuid.UUID,
+    body: ApplyPresetRequest,
+    current_user: User = Depends(get_current_active_user),
+    if_match: Optional[str] = Header(
+        default=None, alias="If-Match", description=IF_MATCH_DESCRIPTION
+    ),
+    response: Response = None,  # type: ignore[assignment]
+) -> ApplyPresetResponse:
+    """Apply a preset's content to an existing flow.
+
+    Copies the preset's prompt, description, icon, harness, agent settings,
+    MCP server and tool allowlists and result schema onto the flow. The
+    flow's identity, triggers, schedule, webhook credentials, model binding,
+    repository config, callable flows, custom commands, review grant and
+    enabled state are kept. ``agent_config`` is merged, preset keys winning.
+
+    The change goes through the same validation as ``PUT /flows/{id}``, so it
+    cannot grant anything a normal edit by the caller could not, bumps the
+    flow revision and is recorded in the audit log as ``preset_applied``.
+    With ``dry_run`` the update is validated and the diff returned, and
+    nothing is saved. ``If-Match`` makes the apply conditional.
+
+    Raises:
+        HTTPException: 404 if the flow or preset is not visible, 412 on a
+            stale ``If-Match``, 4xx when the result fails flow validation.
+    """
+    ensure_permission_in_oss(db, current_user, "edit_flows")
+    condition = if_match_condition(if_match)
+    flow = crud_flow.get(
+        db=db,
+        id=flow_id,
+        account_id=current_user.account_id,
+        for_update=not body.dry_run,
+    )
+    if not flow:
+        raise HTTPException(status_code=404, detail="Flow not found")
+    require_flow_revision(condition, flow)
+
+    preset = crud_flow.get(db=db, id=body.preset_id)
+    if (
+        not preset
+        or not preset.is_preset
+        or (
+            preset.account_id is not None
+            and str(preset.account_id) != str(current_user.account_id)
+        )
+    ):
+        raise HTTPException(status_code=404, detail="Preset not found")
+
+    flow_in = _preset_content_update(flow, preset)
+    _reject_unsupported_persistent_preset(flow_in.agent_config, preset)
+    prepare_flow_update(db=db, flow=flow, flow_in=flow_in, current_user=current_user)
+
+    changed: Dict[str, AppliedFieldChange] = {}
+    for field in PRESET_CONTENT_FIELDS:
+        if field not in flow_in.model_fields_set:
+            continue
+        before = jsonable_encoder(getattr(flow, field))
+        after = jsonable_encoder(getattr(flow_in, field))
+        if before != after:
+            changed[field] = AppliedFieldChange(before=before, after=after)
+
+    result = ApplyPresetResponse(
+        flow_id=flow.id,
+        preset_id=preset.id,
+        dry_run=body.dry_run,
+        changed_fields=changed,
+    )
+    if body.dry_run:
+        set_flow_etag(response, getattr(flow, "config_revision", None))
+        return result
+
+    from preloop.services.flow_result_schema import ResultSchemaError
+
+    try:
+        flow = crud_flow.update(
+            db=db, db_obj=flow, flow_in=flow_in, account_id=current_user.account_id
+        )
+    except ResultSchemaError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="flow",
+        action="preset_applied",
+        new_value={
+            "id": str(flow.id),
+            "name": flow.name,
+            "preset_id": str(preset.id),
+            "changed_fields": sorted(changed),
+        },
+    )
+    set_flow_etag(response, getattr(flow, "config_revision", None))
+    result.flow = schemas.FlowResponse.model_validate(
+        _with_config_warnings(db, flow, account_id=current_user.account_id)
+    )
+    return result
 
 
 @router.post(
