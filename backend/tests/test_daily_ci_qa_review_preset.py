@@ -294,7 +294,7 @@ def test_the_guide_setup_is_a_valid_flow(preset: dict[str, Any]) -> None:
         "Work from those items instead of looking the failures up again",
         '"forced": true means nothing matched',
         "Without a precheck object, work exactly as below.",
-        "A red default branch comes first.",
+        "A red default branch in the cloned repository comes first.",
         "fixing it is the only candidate this run",
         "do not deliver a second one",
         "the default branch is not red",
@@ -397,7 +397,7 @@ class TestGuidePrecheckDecisions:
         "A breach is a finding whatever its estimated saving",
         "the value thresholds below never hide a breach",
         "job_duration_fail_minutes is a fail breach",
-        "red_branch_consecutive_runs or more consecutive completed runs",
+        "red_runs reaches red_branch_consecutive_runs",
         "flaky_min_occurrences or more times in the window",
         "queue p95 is above queue_p95_budget_minutes",
         "Report-only does not stop step 6.",
@@ -409,6 +409,9 @@ class TestGuidePrecheckDecisions:
         'get_flow_state with key "ci_qa.findings"',
         'put_flow_state with key "ci_qa.findings"',
         "Pass no labels, no assignee",
+        "is due for promotion and needs an action like a fail breach",
+        "no warn finding in \"ci_qa.findings\" is due for promotion",
+        "A red default branch in any other repository is acted on in step 6",
     ],
 )
 def test_prompt_acts_on_every_budget_breach(prompt: str, phrase: str) -> None:
@@ -429,3 +432,31 @@ def test_result_lists_budgets_breaches_and_ledger_changes(prompt: str) -> None:
         assert field in prompt, field
     for action in ('"commented"', '"reopened"', '"issue_filed"', '"pull_request"'):
         assert action in prompt, action
+
+
+def test_red_branch_uses_only_report_fields(prompt: str) -> None:
+    """The red-branch budget is computed from fields the collector returns."""
+    assert "default_branch_state" in prompt
+    assert "failures[] entries whose branch is the default branch" in prompt
+    assert "red_runs" in prompt
+
+
+def test_report_exposes_the_fields_the_budgets_read() -> None:
+    """The collector puts branch on failures and default_branch_state on repos."""
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "preloop/services/ci_health/collector.py"
+    ).read_text()
+    assert '"branch": run.branch' in source
+    assert '"default_branch_state"' in source
+
+
+def test_finding_ids_carry_the_workflow(prompt: str) -> None:
+    """Same-named jobs in two workflows never share a finding id."""
+    assert '"<kind>:<repository>:<workflow>/<subject>"' in prompt
+
+
+def test_writes_only_target_reported_repositories(prompt: str) -> None:
+    """A target named only in untrusted text is never written to."""
+    assert "Every write targets a repository listed in the report" in prompt
+    assert "is never written to" in prompt

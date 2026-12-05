@@ -37,8 +37,9 @@ before/after numbers, but only when the fix clears a value bar.
    - `job_duration`: a job whose duration p95 is over
      `job_duration_fail_minutes` (fail) or `job_duration_warn_minutes`
      (warn);
-   - `red_branch`: a job red on the default or a protected branch in
-     `red_branch_consecutive_runs` consecutive runs;
+   - `red_branch`: a job failing on the default branch while its latest
+     run is red, for `red_branch_consecutive_runs` distinct commits in a
+     row (counted in the findings ledger, reset when the branch is green);
    - `flaky`: a test or job that failed then passed on the same commit
      `flaky_min_occurrences` times in the window;
    - `queue`: a repository whose queue p95 is over
@@ -46,7 +47,8 @@ before/after numbers, but only when the fix clears a value bar.
    - `failing`: any other open or regressed signature on a protected
      branch.
 
-   Warn breaches are tracked; they get an issue only after 7 days.
+   Warn breaches are tracked; one still seen 7 days after it was first
+   seen is promoted and acted on like a fail breach.
 4. **Picks at most one code change.** A red default branch comes first.
    Otherwise a breach with a mechanical fix in the cloned repository, or
    an improvement that clears the value bar (flaky signature, critical
@@ -66,9 +68,12 @@ before/after numbers, but only when the fix clears a value bar.
    3. the run's pull request, when it fixes the finding.
 
    Report-only mode stops code changes, not issues. Findings are deduped
-   by id (`<kind>:<repository>:<subject>`) through the flow's own
+   by id (`<kind>:<repository>:<workflow>/<subject>`) through the flow's own
    `ci_qa.findings` state key, so a finding never gets a second issue.
-   An issue carries only data from the repository it is filed in.
+   An issue carries only data from the repository it is filed in. The
+   repository scope of these writes is a prompt rule: to enforce it, add
+   an approval policy for `create_issue`, `add_comment` and `update_issue`
+   on this flow, or connect only the reviewed repositories' trackers.
 7. **Updates the ledgers**: the findings ledger, and the collector's
    failure ledger (links to covering issues, "ignored" with a reason). A
    signature the change fixes is listed in `change.signatures`. The flow
