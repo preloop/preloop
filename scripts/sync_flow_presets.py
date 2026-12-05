@@ -60,8 +60,8 @@ logger.info(f"Found {len(FLOW_PRESETS)} preset definitions")
 
 
 # Fields the sync owns rather than the preset author. The catalog is global
-# (no account), is never armed (a preset is cloned before it runs), and its
-# trigger source is bound when a clone is instantiated, not here.
+# (no account) and is never armed (a preset is cloned before it runs).
+# Tracker-specific trigger sources are bound to an account after cloning.
 PRESET_FORCED_FIELDS = {
     "is_preset": True,
     "is_enabled": False,
@@ -114,6 +114,8 @@ def build_preset_flow_create(preset_def: dict) -> schemas.FlowCreate:
             ", ".join(unknown),
         )
     preset_data.update(PRESET_FORCED_FIELDS)
+    if preset_def.get("trigger_event_source") == "schedule":
+        preset_data["trigger_event_source"] = "schedule"
     return schemas.FlowCreate(**preset_data)
 
 

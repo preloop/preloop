@@ -209,10 +209,12 @@ repositories of the flow's own projects, reads Preloop facts through
 `max_skip_hours`, `skip_unchanged`'s comparison with that run's status and
 decision digest, `active_pull_request_urls` for ownership), and runs the
 built-in checks (`services/flow_precheck_checks/`) against a read-only
-tracker reader (`services/flow_precheck_reader.py`: GET and GraphQL queries
-only, a shared request and wall-clock budget, a rate-limit floor, a 60 s TTL
-cache and ETag reuse). The credential is resolved like a clone credential
-and never leaves the reader.
+tracker reader. GitHub uses GET and GraphQL queries
+(`services/flow_precheck_reader.py`). GitLab uses bounded, conditional GETs
+through the saved tracker client (`services/flow_precheck_gitlab.py`). Both
+use a shared request and wall-clock budget, a rate-limit floor, a 60 s TTL
+cache and ETag reuse. The credential is resolved like a clone credential
+and stays in the server-side reader.
 
 The outcome is one of: run (the decision document goes to
 `trigger_event_details.payload.precheck` and `_start_flow_execution` runs
