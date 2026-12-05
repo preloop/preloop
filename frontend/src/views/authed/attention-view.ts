@@ -15,6 +15,7 @@ import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
+import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
@@ -29,6 +30,7 @@ import {
   approveRequest,
   declineRequest,
   dismissAttentionItem,
+  getApprovalRequest,
   getFeatures,
   getUserProfile,
   hasPermission,
@@ -50,6 +52,8 @@ import type {
 import {
   ATTENTION_KIND_META,
   ATTENTION_KIND_ORDER,
+  answeredItemId,
+  answerProvenance,
   attentionKindChipLabel,
   deriveAttentionItems,
   errorHeadline,
@@ -60,6 +64,8 @@ import {
   type AttentionKind,
   type AttentionPriceOverride,
   type DismissedAttentionItem,
+  type NeedsYouAnsweredRow,
+  type NeedsYouLane,
 } from '../../utils/attention';
 import type { SpendOutlierFinding } from '../../spend-outliers-api';
 import { REMOVE_AGENT_CONSEQUENCE } from '../../utils/agent-display';
@@ -113,6 +119,7 @@ export class AttentionView extends AuthedElement {
   @state() private loading = true;
   @state() private approvals: AttentionApproval[] = [];
   @state() private approvalsReady = false;
+  @state() private answeredItems: AttentionApproval[] = [];
   private resolvedApprovalIds = new Set<string>();
   @state() private agents: ManagedAgentSummary[] = [];
   @state() private sessions: RuntimeSessionSummary[] = [];
@@ -165,6 +172,61 @@ export class AttentionView extends AuthedElement {
       unsafeCSS(consoleStyles),
       unsafeCSS(executionSubjectCss),
       css`
+        /* "Needs you": lanes inside one card, same rows as every section. */
+        .needs-you-lane + .needs-you-lane {
+          border-top: 1px solid var(--console-hairline);
+          margin-top: var(--sl-spacing-small);
+          padding-top: var(--sl-spacing-small);
+        }
+        .lane-title {
+          align-items: center;
+          color: var(--console-meta-color);
+          display: flex;
+          font-size: var(--sl-font-size-small);
+          font-weight: var(--sl-font-weight-semibold);
+          gap: var(--sl-spacing-x-small);
+        }
+        .lane-more {
+          margin: var(--sl-spacing-2x-small) 0 0;
+        }
+        .human-context {
+          display: block;
+        }
+        /* The agent's words: quiet and set apart, never styled as an ask. */
+        .agent-brief {
+          border-left: 2px solid var(--console-hairline);
+          color: var(--console-meta-color);
+          display: flex;
+          flex-direction: column;
+          font-size: var(--sl-font-size-small);
+          margin-top: var(--sl-spacing-2x-small);
+          padding-left: var(--sl-spacing-small);
+        }
+        .agent-brief-label {
+          font-size: var(--sl-font-size-x-small);
+          text-transform: uppercase;
+        }
+        .human-options,
+        .human-answer {
+          align-items: center;
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-x-small);
+          margin-top: var(--sl-spacing-x-small);
+        }
+        .human-answer {
+          align-items: flex-end;
+          flex-wrap: nowrap;
+        }
+        .human-answer-input {
+          flex: 1 1 16rem;
+          max-width: 28rem;
+        }
+        .recorded-answer {
+          font-size: var(--sl-font-size-small);
+          margin-top: var(--sl-spacing-x-small);
+        }
+
         :host {
           display: block;
         }
@@ -777,9 +839,20 @@ export class AttentionView extends AuthedElement {
     ]);
 
     if (generation !== this.refreshGeneration || !this.isConnected) return;
-    this.approvals = ((inputs.approvals || []) as AttentionApproval[]).filter(
+    // A row answered elsewhere keeps showing the recorded answer until the
+    // page is left, instead of vanishing under the person reading it.
+    const fresh = ((inputs.approvals || []) as AttentionApproval[]).filter(
       (approval) => !this.resolvedApprovalIds.has(approval.id)
     );
+    const freshIds = new Set(fresh.map((approval) => approval.id));
+    this.approvals = [
+      ...fresh,
+      ...this.approvals.filter(
+        (approval) =>
+          this.recordedAnswers.has(approval.id) && !freshIds.has(approval.id)
+      ),
+    ];
+    this.answeredItems = inputs.answeredItems || [];
     this.agents = inputs.agents || [];
     this.sessions = inputs.sessions || [];
     this.executions = (inputs.executions || []) as AttentionFlowExecution[];
@@ -839,6 +912,7 @@ export class AttentionView extends AuthedElement {
       dismissals: this.dismissals,
       extensionItems: this.extensionItems,
       deliveryReports: this.deliveryReports,
+      answeredItems: this.answeredItems,
     });
   }
 
@@ -1089,6 +1163,391 @@ export class AttentionView extends AuthedElement {
     } finally {
       this.busyItemId = null;
     }
+  }
+
+  /** Recorded answers of rows answered elsewhere while their form was open. */
+  @state() private recordedAnswers = new Map<
+    string,
+    { answer: string; provenance: string }
+  >();
+  /** Typed but not yet sent answers, by approval id. */
+  private humanDrafts = new Map<string, string>();
+
+  /**
+   * Answer a human item through the same decision calls the detail page uses.
+   * When somebody answered first (Slack, the CLI, a default), the server says
+   * the request is already resolved; the row then shows that answer instead
+   * of an error.
+   */
+  private async answerHumanItem(
+    item: AttentionItem,
+    approved: boolean,
+    options: {
+      selected_option?: string;
+      answer_text?: string;
+      comment?: string;
+    }
+  ): Promise<void> {
+    const approval = item.approval;
+    if (!approval || !this.permissionsReady) return;
+    this.busyItemId = item.id;
+    try {
+      if (approved) {
+        await approveRequest(approval.id, options);
+      } else {
+        await declineRequest(approval.id, options);
+      }
+      this.resolvedApprovalIds.add(approval.id);
+      this.humanDrafts.delete(approval.id);
+      this.approvals = this.approvals.filter(
+        (request) => request.id !== approval.id
+      );
+      showToast(approved ? 'Answer sent.' : 'Skipped.', 'success');
+      void this.fetchAll();
+    } catch (error: any) {
+      const recorded = await this.recordedAnswerOf(approval.id);
+      if (recorded) {
+        this.humanDrafts.delete(approval.id);
+        this.recordedAnswers = new Map(this.recordedAnswers).set(
+          approval.id,
+          recorded
+        );
+      } else {
+        showToast(error?.message || 'Failed to send the answer', 'danger');
+      }
+    } finally {
+      this.busyItemId = null;
+    }
+  }
+
+  /** The answer somebody else recorded, or null while the item is open. */
+  private async recordedAnswerOf(
+    approvalId: string
+  ): Promise<{ answer: string; provenance: string } | null> {
+    try {
+      const row = (await getApprovalRequest(approvalId)) as AttentionApproval;
+      if (!row || !row.status || row.status === 'pending') return null;
+      return {
+        answer:
+          row.approver_comment ||
+          (row.status === 'declined' ? 'Dismissed' : 'Answered'),
+        provenance: answerProvenance(row),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private sendHumanDraft(item: AttentionItem): void {
+    const id = item.approval?.id;
+    const text = id ? (this.humanDrafts.get(id) || '').trim() : '';
+    if (!text) return;
+    void this.answerHumanItem(item, true, { answer_text: text });
+  }
+
+  private renderHumanFreeText(item: AttentionItem, label: string) {
+    const id = item.approval!.id;
+    const busy = this.busyItemId === item.id || !this.permissionsReady;
+    return html`
+      <form
+        class="human-answer"
+        @submit=${(event: Event) => {
+          event.preventDefault();
+          this.sendHumanDraft(item);
+        }}
+      >
+        <sl-input
+          class="human-answer-input"
+          size="small"
+          label=${label}
+          .value=${this.humanDrafts.get(id) || ''}
+          ?disabled=${busy}
+          @sl-input=${(event: Event) =>
+            this.humanDrafts.set(id, (event.target as HTMLInputElement).value)}
+        ></sl-input>
+        <sl-button
+          class="human-send"
+          size="small"
+          type="submit"
+          ?loading=${this.busyItemId === item.id}
+          ?disabled=${busy}
+          >Send</sl-button
+        >
+      </form>
+    `;
+  }
+
+  private renderHumanControls(item: AttentionItem) {
+    const human = item.approval!.humanItem!;
+    const busy = this.busyItemId === item.id || !this.permissionsReady;
+    if (human.kind === 'act') {
+      return html`<div class="human-options">
+        <sl-button
+          class="human-done"
+          size="small"
+          variant="primary"
+          ?disabled=${busy}
+          @click=${() =>
+            this.answerHumanItem(item, true, { selected_option: 'Done' })}
+          >Done</sl-button
+        >
+        <sl-button
+          class="human-skip"
+          size="small"
+          ?disabled=${busy}
+          @click=${() =>
+            this.answerHumanItem(item, false, { comment: 'Skipped' })}
+          >Skip</sl-button
+        >
+      </div>`;
+    }
+    if (human.kind === 'provide') {
+      return this.renderHumanFreeText(item, 'Value');
+    }
+    return html`
+      ${
+        human.options.length > 0
+          ? html`<div class="human-options">
+              ${human.options.map(
+                (option) => html`
+                  <sl-button
+                    class="human-option"
+                    size="small"
+                    ?disabled=${busy}
+                    @click=${() =>
+                      this.answerHumanItem(item, true, {
+                        selected_option: option,
+                      })}
+                  >
+                    ${option}
+                  </sl-button>
+                  ${
+                    option === human.defaultOption
+                      ? html`<sl-badge
+                          class="chip suggested-chip"
+                          pill
+                          variant="neutral"
+                          >suggested${
+                            human.dueAt
+                              ? html` · applies
+                                ${formatLocalDateTime(human.dueAt)}`
+                              : nothing
+                          }</sl-badge
+                        >`
+                      : nothing
+                  }
+                `
+              )}
+            </div>`
+          : nothing
+      }
+      ${
+        human.allowFreeText
+          ? this.renderHumanFreeText(
+              item,
+              human.options.length > 0 ? 'Or type an answer' : 'Answer'
+            )
+          : nothing
+      }
+    `;
+  }
+
+  /** Blocks, repository and source: why this question matters, and where. */
+  private renderHumanContext(context: {
+    blocks: string | null;
+    repoKey: string | null;
+    source?: string | null;
+  }) {
+    const parts = [
+      context.blocks ? `Blocks: ${context.blocks}` : '',
+      context.repoKey ? `Repo: ${context.repoKey}` : '',
+      context.source ? `From: ${context.source}` : '',
+    ].filter(Boolean);
+    return parts.length > 0
+      ? html`<span class="row-detail human-context">${parts.join(' · ')}</span>`
+      : nothing;
+  }
+
+  /**
+   * The asking agent's own plan for the answer. Shown beside the question so a
+   * person can see what their answer will set off, and labelled as the
+   * agent's words: it is never an instruction from a person.
+   */
+  private renderAgentBrief(brief: string | null) {
+    if (!brief) return nothing;
+    return html`<div class="agent-brief">
+      <span class="agent-brief-label">Agent's plan (written by the agent)</span>
+      <span class="agent-brief-text">${brief}</span>
+    </div>`;
+  }
+
+  private renderDueChip(dueAt: string | null) {
+    if (!dueAt) return nothing;
+    return html`<sl-badge
+      class="chip due-chip"
+      pill
+      variant="neutral"
+      title=${formatLocalDateTime(dueAt)}
+    >
+      <sl-icon name="calendar"></sl-icon>
+      due ${formatLocalDateTime(dueAt)}
+    </sl-badge>`;
+  }
+
+  private renderHumanRow(item: AttentionItem) {
+    const approval = item.approval!;
+    const human = approval.humanItem!;
+    const recorded = this.recordedAnswers.get(approval.id);
+    return html`
+      <div
+        class="attention-row human-item ${
+          this.highlightedId === item.id ? 'highlighted' : ''
+        }"
+        data-item-id=${item.id}
+        data-human-kind=${human.kind}
+      >
+        <div class="row-head">
+          <span class="row-spacer"></span>
+          <span class="severity-dot ${item.severity}" aria-hidden="true"></span>
+          <div class="row-body">
+            <a class="row-title" href=${item.href}>${item.title}</a>
+            <span
+              class="row-detail"
+              title=${item.at ? formatLocalDateTime(item.at) : nothing}
+              >${item.detail}${this.renderExpiry(item)}${this.renderDueChip(
+                human.dueAt
+              )}</span
+            >
+            ${this.renderHumanContext(human)}
+            ${this.renderAgentBrief(human.brief)}
+            ${
+              recorded
+                ? html`<div class="recorded-answer" role="status">
+                    Answered elsewhere:
+                    <strong>${recorded.answer}</strong> · ${recorded.provenance}
+                  </div>`
+                : this.renderHumanControls(item)
+            }
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private async dismissAnsweredRow(row: NeedsYouAnsweredRow): Promise<void> {
+    const itemId = answeredItemId(row.id);
+    this.busyItemId = itemId;
+    try {
+      const dismissal = await dismissAttentionItem(itemId, {
+        fingerprint: row.fingerprint,
+        reason: 'expected',
+      });
+      this.dismissals = [
+        ...this.dismissals.filter((entry) => entry.item_id !== itemId),
+        dismissal,
+      ];
+    } catch (error: any) {
+      showToast(error?.message || 'Failed to dismiss the answer', 'danger');
+    } finally {
+      this.busyItemId = null;
+    }
+  }
+
+  private renderAnsweredRow(row: NeedsYouAnsweredRow) {
+    return html`
+      <div
+        class="attention-row human-answered"
+        data-item-id=${answeredItemId(row.id)}
+      >
+        <div class="row-head">
+          <span class="row-spacer"></span>
+          <span class="severity-dot low" aria-hidden="true"></span>
+          <div class="row-body">
+            <a class="row-title" href=${`/console/approval/${row.id}`}
+              >${row.question}</a
+            >
+            <span class="row-detail answered-answer"
+              ><strong>${row.answer || 'Answered'}</strong> ·
+              <span class="answer-provenance">${row.provenance}</span></span
+            >
+            ${this.renderHumanContext(row)} ${this.renderAgentBrief(row.brief)}
+          </div>
+          <div class="row-actions">
+            ${
+              row.stale && this.canWriteDismissals
+                ? html`<sl-button
+                    class="answered-dismiss"
+                    size="small"
+                    ?disabled=${this.busyItemId === answeredItemId(row.id)}
+                    @click=${() => this.dismissAnsweredRow(row)}
+                    >Dismiss</sl-button
+                  >`
+                : nothing
+            }
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderLane<T>(
+    lane: NeedsYouLane<T>,
+    renderRow: (row: T) => unknown,
+    key: (row: T) => string
+  ) {
+    return html`
+      <div class="needs-you-lane" data-lane=${lane.key}>
+        <div class="lane-title">
+          ${lane.title}
+          <span class="lane-count">${lane.total}</span>
+        </div>
+        <div class="list">${repeat(lane.rows, key, renderRow)}</div>
+        ${
+          lane.more > 0
+            ? html`<p class="row-detail lane-more">+${lane.more} more</p>`
+            : nothing
+        }
+      </div>
+    `;
+  }
+
+  /**
+   * "Needs you": everything a person has to answer, in four lanes. Approvals
+   * without a kind are the same rows as before, now in "Waiting now".
+   */
+  private renderNeedsYou() {
+    const { open, answered, count } = this.derived.needsYou;
+    if (open.length === 0 && !answered) return nothing;
+    return html`
+      <sl-card class="content-card needs-you" id=${this.sectionId('approval')}>
+        <div slot="header" class="card-header-with-action">
+          <div class="section-title">
+            <sl-icon name=${ATTENTION_KIND_META.approval.icon}></sl-icon>
+            Needs you
+            <sl-badge variant="neutral" pill>${count}</sl-badge>
+          </div>
+        </div>
+        ${open.map((lane) =>
+          this.renderLane(
+            lane,
+            (item) =>
+              item.approval?.humanItem
+                ? this.renderHumanRow(item)
+                : this.renderRow(item, lane.total),
+            (item) => item.id
+          )
+        )}
+        ${
+          answered
+            ? this.renderLane(
+                answered,
+                (row) => this.renderAnsweredRow(row),
+                (row) => row.id
+              )
+            : nothing
+        }
+      </sl-card>
+    `;
   }
 
   /**
@@ -2090,7 +2549,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
           }
           ${
             this.loading
-              ? html`${this.approvalsReady ? this.renderSection('approval', grouped.get('approval') || []) : nothing}
+              ? html`${this.approvalsReady ? this.renderNeedsYou() : nothing}
                   <div class="loading-container" role="status">
                     <sl-spinner style="font-size: 2rem;"></sl-spinner>
                     <span>Loading other attention items…</span>
@@ -2105,11 +2564,14 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                       : nothing
                   }
                   <div class="sections">
+                    ${this.renderNeedsYou()}
                     ${
                       items.length === 0
                         ? this.renderAllClear(dismissed.length)
                         : ATTENTION_KIND_ORDER.filter(
                             (kind) =>
+                              // Approvals are drawn in "Needs you" above.
+                              kind !== 'approval' &&
                               (kind !== 'mcp' || this.mcpFindingsEnabled) &&
                               (kind !== 'extension' ||
                                 (grouped.get(kind)?.length || 0) > 0)

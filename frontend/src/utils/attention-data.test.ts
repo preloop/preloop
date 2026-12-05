@@ -323,8 +323,21 @@ describe('loadAttentionInputs', () => {
     ).to.be.false;
   });
 
+  it('fetches answered requests for the Needs you lane unless told not to', async () => {
+    await loadAttentionInputs();
+    expect(
+      requestedUrls().some(
+        (url) =>
+          url.startsWith('/api/v1/approval-requests') &&
+          url.includes('status=approved')
+      )
+    ).to.be.true;
+  });
+
   it('does not fetch an input the caller passed', async () => {
     const inputs = await loadAttentionInputs({
+      // The Overview strip does not draw the answered lane.
+      includeAnsweredItems: false,
       prefetched: {
         approvals: [{ id: 'shared-approval', status: 'pending' } as any],
         agents: [{ id: 'shared-agent' } as any],

@@ -7,6 +7,8 @@ import {
 import {
   ATTENTION_KIND_META,
   ATTENTION_KIND_ORDER,
+  answeredItemId,
+  answerProvenance,
   attentionKindChipLabel,
   deriveAttentionItems,
   errorHeadline,
@@ -1861,5 +1863,283 @@ describe('errorHeadline', () => {
     );
     expect(errorHeadline('')).to.equal('');
     expect(errorHeadline(null)).to.equal('');
+  });
+});
+
+describe('Needs you lanes', () => {
+  function item(
+    id: string,
+    overrides: Record<string, unknown> = {},
+    args: Record<string, unknown> = {}
+  ): any {
+    return {
+      id,
+      tool_name: 'ask_user',
+      is_question: true,
+      status: 'pending',
+      requested_at: minutesAgo(10),
+      item_kind: 'decide',
+      urgency: 'today',
+      effective_urgency: 'today',
+      repo_key: 'github.com/example/app',
+      tool_args: { question: `Question ${id}?`, ...args },
+      ...overrides,
+    };
+  }
+
+  function needsYou(inputs: AttentionInputs) {
+    return deriveAttentionItems({ now: NOW, ...inputs }).needsYou;
+  }
+
+  function laneIds(section: ReturnType<typeof needsYou>, key: string) {
+    const lane = section.open.find((entry) => entry.key === key);
+    return lane ? lane.rows.map((row) => row.approval!.id) : [];
+  }
+
+  it('is empty, with no lanes, when nothing is open', () => {
+    const section = needsYou({});
+    expect(section.open).to.eql([]);
+    expect(section.answered).to.equal(null);
+    expect(section.count).to.equal(0);
+  });
+
+  it('assigns each kind to its lane and never draws an empty lane', () => {
+    const section = needsYou({
+      approvals: [
+        {
+          id: 'legacy-approval',
+          tool_name: 'shell.run',
+          status: 'pending',
+          requested_at: minutesAgo(1),
+        },
+        item('urgent', { effective_urgency: 'now', urgency: 'now' }),
+        item('decide-1'),
+        item('act-1', { item_kind: 'act' }),
+        item('provide-1', { item_kind: 'provide' }),
+      ],
+    });
+    expect(section.open.map((lane) => lane.key)).to.eql([
+      'waiting',
+      'decisions',
+      'todo',
+    ]);
+    expect(section.open.map((lane) => lane.title)).to.eql([
+      'Waiting now',
+      'Decisions',
+      'To do',
+    ]);
+    expect(laneIds(section, 'waiting')).to.have.members([
+      'legacy-approval',
+      'urgent',
+    ]);
+    expect(laneIds(section, 'decisions')).to.eql(['decide-1']);
+    expect(laneIds(section, 'todo')).to.eql(['act-1', 'provide-1']);
+    expect(section.count).to.equal(5);
+
+    const onlyDecisions = needsYou({ approvals: [item('decide-1')] });
+    expect(onlyDecisions.open.map((lane) => lane.key)).to.eql(['decisions']);
+  });
+
+  it('declared "now" alone does not make an item waiting', () => {
+    const section = needsYou({
+      approvals: [
+        item('declared', { urgency: 'now', effective_urgency: 'today' }),
+      ],
+    });
+    expect(laneIds(section, 'decisions')).to.eql(['declared']);
+  });
+
+  it('leaves a row without item_kind exactly as before', () => {
+    const legacy = {
+      id: 'q-1',
+      tool_name: 'ask_user',
+      summary: 'Which region?',
+      is_question: true,
+      status: 'pending',
+      requested_at: minutesAgo(5),
+      managed_agent_name: 'Hermes',
+    };
+    const [row] = derive({ approvals: [legacy] });
+    expect(row.title).to.equal('Question: Which region?');
+    expect(row.severity).to.equal('critical');
+    expect(row.approval!.humanItem).to.equal(undefined);
+    expect(row.approval).to.not.have.property('humanItem');
+  });
+
+  it('draws a human item amber unless somebody is waiting on it', () => {
+    const items = derive({
+      approvals: [item('later'), item('urgent', { effective_urgency: 'now' })],
+    });
+    const byId = new Map(items.map((entry) => [entry.approval!.id, entry]));
+    expect(byId.get('later')!.severity).to.equal('warning');
+    expect(byId.get('urgent')!.severity).to.equal('critical');
+    expect(byId.get('later')!.title).to.equal('Question later?');
+  });
+
+  it('reads blocks, source, default and the agent brief from tool_args', () => {
+    const [row] = derive({
+      approvals: [
+        item(
+          'd',
+          { due_at: daysFromNow(1) },
+          {
+            options: ['Postgres', 'SQLite', 7],
+            blocks: 'the schema migration',
+            source: 'docs/plan.md',
+            default_option: 'Postgres',
+            continuation: { mode: 'resume', brief: 'Write the migration.' },
+          }
+        ),
+      ],
+    });
+    const human = row.approval!.humanItem!;
+    expect(human.kind).to.equal('decide');
+    expect(human.options).to.eql(['Postgres', 'SQLite']);
+    expect(human.blocks).to.equal('the schema migration');
+    expect(human.source).to.equal('docs/plan.md');
+    expect(human.defaultOption).to.equal('Postgres');
+    expect(human.continuationMode).to.equal('resume');
+    expect(human.brief).to.equal('Write the migration.');
+    expect(human.repoKey).to.equal('github.com/example/app');
+  });
+
+  it('sorts decisions by due date, then by what they block', () => {
+    const section = needsYou({
+      approvals: [
+        item('undated'),
+        item('later', { due_at: daysFromNow(3) }),
+        item('soon-unblocking', { due_at: daysFromNow(1) }),
+        item(
+          'soon-blocking',
+          { due_at: daysFromNow(1) },
+          { blocks: 'the release' }
+        ),
+      ],
+    });
+    expect(laneIds(section, 'decisions')).to.eql([
+      'soon-blocking',
+      'soon-unblocking',
+      'later',
+      'undated',
+    ]);
+  });
+
+  it('draws five rows per lane and counts the rest', () => {
+    const approvals = Array.from({ length: 8 }, (_, index) =>
+      item(`d-${index}`, { due_at: daysFromNow(index + 1) })
+    );
+    const [lane] = needsYou({ approvals }).open;
+    expect(lane.rows).to.have.length(5);
+    expect(lane.total).to.equal(8);
+    expect(lane.more).to.equal(3);
+    expect(lane.rows.map((row) => row.approval!.id)).to.eql([
+      'd-0',
+      'd-1',
+      'd-2',
+      'd-3',
+      'd-4',
+    ]);
+  });
+
+  it('counts the same items the Overview strip counts', () => {
+    const result = deriveAttentionItems({
+      now: NOW,
+      approvals: [
+        item('a'),
+        item('b', { item_kind: 'act' }),
+        { id: 'c', status: 'pending', requested_at: minutesAgo(1) },
+      ],
+    });
+    const approvalCount = result.items.filter(
+      (entry) => entry.kind === 'approval'
+    ).length;
+    expect(result.needsYou.count).to.equal(approvalCount);
+  });
+
+  describe('answered, not picked up', () => {
+    function answered(
+      id: string,
+      overrides: Record<string, unknown> = {},
+      mode = 'resume'
+    ): any {
+      return item(
+        id,
+        {
+          status: 'approved',
+          resolved_at: minutesAgo(30),
+          approver_comment: 'Postgres',
+          answered_via: 'console',
+          picked_up_at: null,
+          ...overrides,
+        },
+        { continuation: { mode, brief: 'Write the migration.' } }
+      );
+    }
+
+    it('lists answered items nobody collected, with answer and brief', () => {
+      const section = needsYou({ answeredItems: [answered('x')] });
+      expect(section.answered!.title).to.equal('Answered, not picked up');
+      const [row] = section.answered!.rows;
+      expect(row.answer).to.equal('Postgres');
+      expect(row.brief).to.equal('Write the migration.');
+      expect(row.stale).to.equal(false);
+      // Nobody has anything left to do: not counted.
+      expect(section.count).to.equal(0);
+    });
+
+    it('leaves out picked up, waiting, pending and legacy rows', () => {
+      const section = needsYou({
+        answeredItems: [
+          answered('picked', { picked_up_at: minutesAgo(1) }),
+          answered('waiter', {}, 'waiting'),
+          answered('open', { status: 'pending' }),
+          answered('legacy', { item_kind: null }),
+          item('no-continuation', { status: 'approved' }),
+        ],
+      });
+      expect(section.answered).to.equal(null);
+    });
+
+    it('names where the answer came from', () => {
+      expect(
+        answerProvenance(answered('t', { answered_via: 'terminal' }))
+      ).to.equal('answered in terminal, unverified');
+      expect(
+        answerProvenance(
+          answered('d', {
+            answered_via: 'default',
+            defaulted_at: '2026-09-01T09:00:00Z',
+          })
+        )
+      ).to.equal('default applied 2026-09-01');
+      expect(
+        answerProvenance(answered('p', { answered_by: 'Jane Doe' }))
+      ).to.equal('Jane Doe');
+      expect(
+        answerProvenance(answered('s', { answered_via: 'slack' }))
+      ).to.equal('answered in slack');
+    });
+
+    it('marks stale deliveries and hides a dismissed one until it changes', () => {
+      const stale = answered('s', { delivery_stale: true });
+      const section = needsYou({ answeredItems: [stale] });
+      expect(section.answered!.rows[0].stale).to.equal(true);
+
+      const dismissal = {
+        item_id: answeredItemId('s'),
+        fingerprint: section.answered!.rows[0].fingerprint,
+        reason: 'expected',
+        snooze_until: null,
+        created_at: NOW.toISOString(),
+      } as any;
+      expect(
+        needsYou({ answeredItems: [stale], dismissals: [dismissal] }).answered
+      ).to.equal(null);
+      const reanswered = { ...stale, resolved_at: minutesAgo(1) };
+      expect(
+        needsYou({ answeredItems: [reanswered], dismissals: [dismissal] })
+          .answered
+      ).to.not.equal(null);
+    });
   });
 });
