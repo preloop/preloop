@@ -680,6 +680,36 @@ class FlowExecutionListResponse(ExecutionModelProjection):
             "detail adds id and pool."
         ),
     )
+    precheck_decision: Optional[str] = Field(
+        None,
+        description=(
+            "The flow pre-check's decision for this row: run, skip or fail. "
+            "Null when no pre-check was evaluated."
+        ),
+    )
+    precheck_reason: Optional[str] = Field(
+        None,
+        description="Why a SKIPPED row skipped: nothing_to_do, unchanged or held.",
+    )
+    precheck_skip_count: Optional[int] = Field(
+        None,
+        description=(
+            "How many consecutive skips with the same reason this SKIPPED row "
+            "folds. Null on every other row."
+        ),
+    )
+    precheck_first_skipped_at: Optional[datetime] = Field(
+        None, description="First skip folded into this SKIPPED row."
+    )
+    precheck_last_skipped_at: Optional[datetime] = Field(
+        None, description="Latest skip folded into this SKIPPED row."
+    )
+    precheck_summary: Optional[str] = Field(
+        None,
+        description=(
+            "The pre-check's one-line summary of a SKIPPED row. Null on rows that ran."
+        ),
+    )
 
     model_config = ConfigDict(from_attributes=True)
 

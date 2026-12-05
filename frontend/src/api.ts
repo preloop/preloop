@@ -4,6 +4,7 @@ import {
   invalidateOverviewLoads,
 } from './utils/overview-bootstrap';
 import { REST_API_PREFIX } from './api-path';
+import type { FlowPrecheck, PrecheckEvaluation } from './utils/flow-precheck';
 import { LitElement } from 'lit';
 import { ownerConsentRequest } from './utils/owner-consent-request';
 import { withSafeIcon } from './utils/icon-name';
@@ -5965,6 +5966,8 @@ export async function getFlowExecutionsPage(options?: {
   skip?: number;
   flowId?: string;
   status?: string | string[];
+  /** Statuses to leave out server-side ("Hide skipped" sends SKIPPED). */
+  excludeStatus?: string[];
   search?: string;
   startedAfter?: string;
   signal?: AbortSignal;
@@ -5986,6 +5989,9 @@ export async function getFlowExecutionsPage(options?: {
     for (const status of statuses) {
       params.append('status', status);
     }
+  }
+  for (const status of options?.excludeStatus || []) {
+    params.append('exclude_status', status);
   }
   if (options?.search) {
     params.set('search', options.search);
@@ -6375,6 +6381,38 @@ export async function triggerFlowExecution(
         ? body.detail
         : 'Failed to trigger flow execution'
     );
+  }
+  return response.json();
+}
+
+/**
+ * Dry run of a flow's pre-check (#2541): the decision it would make now.
+ *
+ * Nothing is recorded and no agent starts. Pass a draft to evaluate the
+ * form's unsaved pre-check against the flow's saved projects.
+ */
+export async function evaluateFlowPrecheck(
+  flowId: string,
+  precheck?: FlowPrecheck | null
+): Promise<PrecheckEvaluation> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/flows/${flowId}/precheck/evaluate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(precheck ? { precheck } : {}),
+    }
+  );
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail = body?.detail;
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : Array.isArray(detail) && detail[0]?.msg
+          ? String(detail[0].msg)
+          : 'Could not evaluate the pre-check';
+    throw new Error(message);
   }
   return response.json();
 }

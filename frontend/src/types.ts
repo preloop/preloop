@@ -165,6 +165,8 @@ export interface Flow {
   trigger_project_ids?: string[];
   trigger_config?: Record<string, unknown> | null;
   schedule_config?: Record<string, unknown> | null;
+  /** Flow pre-check (#2541); null means none. */
+  precheck?: import('./utils/flow-precheck').FlowPrecheck | null;
   schedule_state?: FlowScheduleState | null;
   webhook_config?: FlowWebhookConfig;
   webhook_secret_set?: boolean;

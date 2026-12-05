@@ -38,6 +38,7 @@ import type {
   GitCloneConfig,
 } from '../../types';
 import {
+  formatLocalDateTime,
   formatLocalTime,
   formatRelativeTime,
   formatUTCDateTime,
@@ -94,6 +95,8 @@ import '../../components/view-header.ts';
 import '../../components/execution-records-card';
 import '../../components/execution-report-panel';
 import '../../components/execution-platform-review';
+import '../../components/flow-precheck-decision';
+import type { PrecheckDocument } from '../../utils/flow-precheck';
 import '../../components/execution-refinalize';
 import { hasPermission } from '../../permissions';
 import type { PlatformReviewRecord } from '../../utils/platform-review';
@@ -205,6 +208,11 @@ interface FlowExecution {
    * with platform_review on. Null without the opt-in or on older servers.
    */
   platform_review?: PlatformReviewRecord | null;
+  /**
+   * The flow pre-check's decision document (#2541): what a run was started
+   * with, or why it was skipped or failed. Null when no pre-check ran.
+   */
+  precheck?: PrecheckDocument | null;
   refinalization?: { at: string; user_name: string } | null;
   mcp_usage_logs?: any[];
   tool_calls_count?: number;
@@ -926,6 +934,14 @@ export class FlowExecutionView extends LitElement {
         display: flex;
         flex-direction: column;
         gap: 24px;
+      }
+      .precheck-panel {
+        margin: var(--sl-spacing-medium) 0;
+      }
+      .precheck-panel-lead {
+        margin: 0 0 var(--sl-spacing-x-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
       }
       .section-title {
         display: flex;
@@ -3737,6 +3753,46 @@ export class FlowExecutionView extends LitElement {
     `;
   }
 
+  /**
+   * The pre-check that decided this run (#2541): the decision, why, the rule
+   * that decided and the matched items the agent was given. Nothing for a
+   * run without a pre-check, which is almost every run.
+   */
+  private renderPrecheckPanel(execution: FlowExecution) {
+    const document = execution.precheck;
+    if (!document || typeof document !== 'object') return nothing;
+    const skipped = (execution.status || '').toUpperCase() === 'SKIPPED';
+    const count = Number(document.skip_count) || 0;
+    const first = document.first_skipped_at;
+    const last = document.last_skipped_at;
+    return html`<section class="precheck-panel" data-precheck-panel>
+      <h2 class="section-title">Pre-check</h2>
+      ${
+        skipped
+          ? html`<p class="precheck-panel-lead">
+              No agent started.
+              ${
+                count > 1 && first && last
+                  ? html`Skipped ${count.toLocaleString()} times in a row, from
+                      <span title=${formatLocalDateTime(first)}
+                        >${formatRelativeTime(first)}</span
+                      >
+                      to
+                      <span title=${formatLocalDateTime(last)}
+                        >${formatRelativeTime(last)}</span
+                      >.`
+                  : nothing
+              }
+            </p>`
+          : nothing
+      }
+      <flow-precheck-decision
+        .document=${document}
+        .summary=${skipped ? execution.model_output_summary || '' : ''}
+      ></flow-precheck-decision>
+    </section>`;
+  }
+
   private renderOutputPanel(execution: FlowExecution) {
     const stopReason = automaticStopReason(execution);
     const hasAnything =
@@ -4913,6 +4969,7 @@ ${execution.resolved_input_prompt}</pre>
                 ></execution-refinalize>`
               : nothing
           }
+          ${this.renderPrecheckPanel(execution)}
           <sl-tab-group
             no-scroll-controls
             class="execution-tabs"

@@ -647,7 +647,7 @@ describe('FlowExecutionsView', () => {
     expect(localStorage.getItem(FLOW_EXECUTION_FILTERS_KEY)).to.equal(null);
     const executions = requested.find((url) => url.includes('/executions'));
     expect(executions).to.contain('started_after=');
-    expect(executions).to.not.contain('status=');
+    expect(executions).to.not.match(/[?&]status=/);
     const status = el.shadowRoot?.querySelector(
       'sl-select.status-filter'
     ) as HTMLElement & { value: string };
@@ -689,7 +689,7 @@ describe('FlowExecutionsView', () => {
     expect(localStorage.getItem(FLOW_EXECUTION_FILTERS_KEY)).to.equal(null);
     expect(window.location.search).to.equal('');
     const executions = requested.find((url) => url.includes('/executions'));
-    expect(executions).to.not.contain('status=');
+    expect(executions).to.not.match(/[?&]status=/);
     expect(executions).to.not.contain('flow_id=');
     expect(executions).to.contain('started_after=');
     expect(el.shadowRoot?.querySelector('.reset-filters')).to.equal(null);
