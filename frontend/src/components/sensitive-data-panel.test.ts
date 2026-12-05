@@ -144,9 +144,11 @@ sensitive_data:
     // Clicking a disabled box does nothing; the YAML keeps one rule.
     email.click();
     await el.updateComplete;
-    expect(generated(el)).to.deep.equal(parse(HAND_WRITTEN).sensitive_data && {
-      sensitive_data: parse(HAND_WRITTEN).sensitive_data,
-    });
+    expect(generated(el)).to.deep.equal(
+      parse(HAND_WRITTEN).sensitive_data && {
+        sensitive_data: parse(HAND_WRITTEN).sensitive_data,
+      }
+    );
   });
 
   it('keeps a duplicate that was already stored, without adding another', async () => {

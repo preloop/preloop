@@ -800,7 +800,9 @@ describe('AgentsView', () => {
         root.querySelectorAll<HTMLElement>('*:not(details *)')
       )
         .filter((node) => node.children.length === 0)
-        .map((node) => `${node.textContent} ${node.getAttribute('title') ?? ''}`)
+        .map(
+          (node) => `${node.textContent} ${node.getAttribute('title') ?? ''}`
+        )
         .join(' ');
       expect(visible).to.not.contain('custom_0a1b2c3d4e5f');
       expect(root.textContent).to.contain('Claude Code');

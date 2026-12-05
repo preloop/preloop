@@ -330,7 +330,12 @@ describe('sensitive-data-policy', () => {
 describe('hand-written rule coverage', () => {
   const block = {
     rules: [
-      { id: 'mask-mail', on: ['tool.result'], types: ['email'], action: 'redact' },
+      {
+        id: 'mask-mail',
+        on: ['tool.result'],
+        types: ['email'],
+        action: 'redact',
+      },
       { id: 'off', enabled: false, types: ['iban'], action: 'deny' },
     ],
   };

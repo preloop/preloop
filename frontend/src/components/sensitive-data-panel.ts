@@ -674,8 +674,9 @@ export class SensitiveDataPanel extends LitElement {
                     ? `${ACTION_LABELS[handWritten.action as TypeAction]}, set`
                     : 'Set'
                 }
-                by the rule <code>${handWritten.ruleId || 'without an id'}</code>
-                in the policy YAML. Edit that rule there.</span
+                by the rule
+                <code>${handWritten.ruleId || 'without an id'}</code> in the
+                policy YAML. Edit that rule there.</span
               >`
             : html`<span></span>`
       }

@@ -1068,12 +1068,13 @@ describe('ConsoleShell', () => {
     )) as ConsoleShell;
     const header = () =>
       el.shadowRoot?.querySelector('console-header') as
-        | (HTMLElement & { updateComplete: Promise<unknown> })
-        | null;
+        (HTMLElement & { updateComplete: Promise<unknown> }) | null;
     await waitUntil(
       () =>
         el.shadowRoot
-          ?.querySelector('details.nav-section summary sl-badge.nav-section-badge')
+          ?.querySelector(
+            'details.nav-section summary sl-badge.nav-section-badge'
+          )
           ?.textContent?.trim() === '1',
       'Audit badge did not show the pending approval'
     );
