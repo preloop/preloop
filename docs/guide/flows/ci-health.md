@@ -169,6 +169,17 @@ are read first. They are listed in `precheck_focus`. The pre-check decides
 *whether* a run is worth starting, using a few cheap requests. The collector
 does the heavier reading inside the run.
 
+## Triggered by a CI failure
+
+When the run was triggered by a failing CI event (GitHub `workflow_run`,
+`check_run` or `check_suite`, GitLab `pipeline` or `job`), the collector
+reads that event from the run's trigger payload. The failing run's URL is
+read first (it joins `precheck_focus`), and its branch counts as protected
+when the call names no `protected_branches`. The report's `trigger_focus`
+carries the event type, name, URL, branch and head SHA. Scheduled, manual
+and passing-run triggers leave `trigger_focus` null and the report reads
+as before.
+
 ## In the console
 
 The flow page shows a **CI health** card for any flow with a ledger:

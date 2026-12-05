@@ -13,7 +13,11 @@ schedule_config:
   expr: "0 7 * * 1"
   timezone: UTC
 agent_type: codex
-agent_config: {}
+# The flow tools below are MCP tools; /workspace/result.json is written with
+# the Codex shell, which the exec sandbox keeps (read-only would remove it).
+agent_config:
+  sandbox_type: exec
+  enable_auto_lint: false
 allowed_mcp_servers: [preloop-mcp]
 allowed_mcp_tools:
   - name: inspect_flows

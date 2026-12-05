@@ -268,3 +268,84 @@ async def test_hidden_without_a_github_or_gitlab_tracker(run: Any) -> None:
     actor.mcp_tools_cache = None
     with pytest.raises(ToolError, match="not available"):
         await _call(client, {})
+
+
+def test_trigger_focus_reads_a_failing_ci_event() -> None:
+    """An event-triggered run focuses on the failing run that triggered it."""
+    details = {
+        "type": "workflow_run",
+        "payload": {
+            "workflow_run": {
+                "name": "CI",
+                "status": "completed",
+                "conclusion": "failure",
+                "head_branch": "feature/x",
+                "head_sha": "abc123",
+                "html_url": "https://github.com/example-org/app/actions/runs/102",
+            },
+            "repository": {"full_name": "example-org/app"},
+        },
+    }
+    assert ci_tool.trigger_focus(details) == {
+        "event_type": "workflow_run",
+        "name": "CI",
+        "url": "https://github.com/example-org/app/actions/runs/102",
+        "branch": "feature/x",
+        "head_sha": "abc123",
+    }
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        None,
+        {},
+        {"type": "schedule", "payload": {"ci_window_hours": 24}},
+        # A passing run is no failure to focus on.
+        {
+            "type": "workflow_run",
+            "payload": {
+                "workflow_run": {"status": "completed", "conclusion": "success"}
+            },
+        },
+    ],
+)
+def test_trigger_focus_absent_for_schedules_and_passing_runs(details: Any) -> None:
+    assert ci_tool.trigger_focus(details) is None
+
+
+@pytest.mark.asyncio
+async def test_event_triggered_run_focuses_the_failing_run(
+    run: Any, db_session: Session
+) -> None:
+    client, flow, _, _, _ = run
+    execution = (
+        db_session.query(models.FlowExecution)
+        .filter_by(flow_id=flow.id, status="RUNNING")
+        .one()
+    )
+    execution.trigger_event_details = {
+        "type": "workflow_run",
+        "payload": {
+            "workflow_run": {
+                "name": "CI",
+                "status": "completed",
+                "conclusion": "failure",
+                "head_branch": "feature/x",
+                "html_url": "https://github.com/example-org/app/actions/runs/102",
+            }
+        },
+    }
+    db_session.flush()
+    report = await _call(client, {"max_failed_logs": 1})
+    assert report["trigger_focus"]["branch"] == "feature/x"
+    assert report["precheck_focus"] == [
+        "https://github.com/example-org/app/actions/runs/102"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_scheduled_run_has_no_trigger_focus(run: Any) -> None:
+    client, _, _, _, _ = run
+    report = await _call(client, {"max_failed_logs": 1})
+    assert report["trigger_focus"] is None
