@@ -137,8 +137,26 @@ def rows(
     limit: int = 20,
     exclude: UUID | None = None,
 ) -> list[dict[str, Any]]:
-    """Page by start and ID, projecting only bounded, non-secret run fields."""
+    """Page by start and ID, projecting only bounded, non-secret run fields.
+
+    ``model_requests`` is the number of model gateway requests the run made
+    (one per model turn, the same count ``max_turns`` is enforced on).
+    """
+    from preloop.models.crud.api_usage import exclude_customer_overhead_condition
+
     run = models.FlowExecution
+    usage = models.ApiUsage
+    model_requests = (
+        select(func.count(usage.id))
+        .where(
+            usage.flow_execution_id == run.id,
+            usage.action_type == "model_gateway",
+            exclude_customer_overhead_condition(),
+        )
+        .correlate(run)
+        .scalar_subquery()
+        .label("model_requests")
+    )
     query = _scoped(
         select(
             run.id.label("execution_id"),
@@ -150,6 +168,7 @@ def rows(
             run.total_tokens.label("tokens"),
             run.estimated_cost,
             run.tool_calls_count,
+            model_requests,
             case(
                 (
                     and_(

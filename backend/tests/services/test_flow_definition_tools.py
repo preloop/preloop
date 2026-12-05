@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from preloop.models import models
-from preloop.models.crud import crud_api_key
+from preloop.models.crud import crud_api_key, crud_api_usage
 from preloop.schemas.flow_change import FLOW_DEFINITION_TOOLS
 from preloop.services import flow_definition_tools as definitions
 from preloop.services.dynamic_mcp_server import UserContext
@@ -417,7 +417,7 @@ async def test_timeout_and_iteration_diffs(scope: Scenario) -> None:
 
 
 async def test_history_self_without_grant_and_foreign_execution_denied(
-    scope: Scenario, db_session: Session
+    scope: Scenario, db_session: Session, test_user: models.User
 ) -> None:
     """Self history needs no review grant and cannot resolve another flow's ID."""
     caller = db_session.get(models.Flow, scope.actor.flow_id)
@@ -444,8 +444,27 @@ async def test_history_self_without_grant_and_foreign_execution_denied(
     )
     db_session.add(run)
     db_session.flush()
+    for _ in range(2):
+        crud_api_usage.log_gateway_request(
+            db_session,
+            endpoint="/openai/v1/responses",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            user_id=str(test_user.id),
+            account_id=str(caller.account_id),
+            flow_id=str(caller.id),
+            flow_execution_id=str(run.id),
+            model_alias="openai/gpt-5",
+            provider_name="openai",
+            prompt_tokens=5,
+            completion_tokens=1,
+            total_tokens=6,
+        )
+    db_session.flush()
     scope.actor.allowed_flow_tools = []
     page = await scope.call("list_flow_executions", {})
+    assert page["executions"][0]["model_requests"] == 2
     assert page["aggregates"]["runs"] == 1
     assert page["aggregates"]["no_op_rate"] == 1
     assert page["aggregates"]["p90_duration_seconds"] == 30
