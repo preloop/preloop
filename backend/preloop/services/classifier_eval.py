@@ -26,6 +26,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from preloop.services.classifier_detector.chunking import CHUNK_OVERLAP_CHARS
 from preloop.services.classifier_detector.client import (
+    EMPTY_REPLY_HINT,
+    UNAVAILABLE_EMPTY_REPLY,
     ClassifierClient,
     ClassifierUnavailableError,
 )
@@ -417,9 +419,9 @@ def replay_projection(
     message and a tool result (dataset items ``2n`` and ``2n+1``, cycling).
     Agents resend the whole conversation every turn. Without a verdict cache
     every turn classifies every segment so far; with one, only the segments
-    added on that turn. The verdict cache lands in Phase B, so these figures
-    are a projection from sizes (about four characters per token), not a
-    measurement.
+    added on that turn. The eval classifies each item once and cannot observe
+    the verdict cache, so these figures are a projection from sizes (about
+    four characters per token), not a measurement.
 
     Args:
         items: Predictions (only ``chars`` is used).
@@ -704,8 +706,8 @@ def render_markdown(report: Dict[str, Any]) -> str:
         f"{replay['with_cache']['input_tokens_estimate']} | "
         f"{replay['with_cache']['last_turn_calls']} |",
         "",
-        "The verdict cache ships in Phase B; these rows are computed from item "
-        "sizes, not measured.",
+        "These rows are projected from item sizes, not measured: the eval "
+        "classifies each item once, so it does not exercise the verdict cache.",
     ]
     if report["unavailable_reasons"]:
         lines += ["", "## Unavailable", ""]
@@ -713,6 +715,8 @@ def render_markdown(report: Dict[str, Any]) -> str:
             f"- {reason}: {count}"
             for reason, count in report["unavailable_reasons"].items()
         )
+        if UNAVAILABLE_EMPTY_REPLY in report["unavailable_reasons"]:
+            lines += ["", f"`{UNAVAILABLE_EMPTY_REPLY}`: {EMPTY_REPLY_HINT}"]
     return "\n".join(lines) + "\n"
 
 

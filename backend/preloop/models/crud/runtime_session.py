@@ -1514,6 +1514,9 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                     usage_join=usage_links.c.session_id == self.model.id,
                     usage_model=session_usage,
                     summary_columns_available=self._summary_columns_available(db),
+                    summary_failure_reason_available=(
+                        self._summary_failure_reason_available(db)
+                    ),
                     parent_session_id_available=self._parent_session_id_available(db),
                 )
                 .order_by(
@@ -2027,6 +2030,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         usage_join: Any,
         usage_model: Any,
         summary_columns_available: bool,
+        summary_failure_reason_available: bool = False,
         parent_session_id_available: bool,
     ) -> Any:
         """Build the runtime session aggregate query."""
@@ -2048,6 +2052,11 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         title_request_count_column = (
             literal_column("runtime_session.title_request_count")
             if summary_columns_available
+            else literal(None)
+        )
+        summary_failure_reason_column = (
+            literal_column("runtime_session.summary_failure_reason")
+            if summary_failure_reason_available
             else literal(None)
         )
         parent_session_id_column = (
@@ -2074,6 +2083,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 summary_updated_at_column.label("summary_updated_at"),
                 title_column.label("title"),
                 title_request_count_column.label("title_request_count"),
+                summary_failure_reason_column.label("summary_failure_reason"),
                 self.model.started_at,
                 self.model.last_activity_at,
                 self.model.ended_at,
@@ -2135,6 +2145,11 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                         title_request_count_column,
                     ]
                     if summary_columns_available
+                    else []
+                ),
+                *(
+                    [summary_failure_reason_column]
+                    if summary_failure_reason_available
                     else []
                 ),
                 self.model.started_at,
@@ -2226,6 +2241,77 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 commit=commit,
             )
         except Exception:  # noqa: BLE001 - a title is never lost over search
+            logger.warning(
+                "Session summary indexing failed for session %s", runtime_session_id
+            )
+        return db_obj
+
+    def record_summary_outcome(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        runtime_session_id: str,
+        summary: Optional[str],
+        failure_reason: Optional[str],
+        observed_at: datetime,
+        max_chars: int = 1_000,
+    ) -> Optional[RuntimeSession]:
+        """Store a generated summary, or the reason the attempt produced none.
+
+        A successful attempt masks execution credentials in the text, moves
+        ``summary_updated_at`` only when the text changed, clears any earlier
+        failure reason and reindexes the session search chunk. A failed
+        attempt keeps the last good summary and records only the reason.
+
+        Args:
+            db: Database session.
+            account_id: Owning account id.
+            runtime_session_id: Runtime session to update.
+            summary: Generated summary text, or ``None`` for a failed attempt.
+            failure_reason: Short machine-readable reason for a failed attempt.
+            observed_at: Time of the gateway call that triggered the attempt.
+            max_chars: Stored summary length, applied after masking so a
+                credential crossing the cap cannot survive as a prefix.
+
+        Returns:
+            The updated runtime session, or ``None`` when it was not found.
+        """
+        db_obj = self.get_account_session(
+            db, account_id=account_id, runtime_session_id=runtime_session_id
+        )
+        if db_obj is None:
+            return None
+        if summary is None:
+            db_obj.summary_failure_reason = (failure_reason or "unknown")[:64]
+            db.add(db_obj)
+            db.commit()
+            return db_obj
+        from preloop.models.crud.execution_credentials import for_session
+
+        summary = for_session(db, db_obj.id).mask(summary)[:max_chars]
+        if summary != db_obj.summary or db_obj.summary_updated_at is None:
+            db_obj.summary = summary
+            db_obj.summary_updated_at = observed_at
+        db_obj.summary_failure_reason = None
+        db.add(db_obj)
+        db.commit()
+        db.refresh(db_obj)
+
+        from preloop.services import session_search_index
+
+        try:
+            session_search_index.index_session_summary(
+                db,
+                account_id=db_obj.account_id,
+                runtime_session_id=db_obj.id,
+                title=db_obj.title,
+                summary=db_obj.summary,
+                occurred_at=db_obj.summary_updated_at or observed_at,
+                meta_data={"session_source_type": db_obj.session_source_type},
+                commit=True,
+            )
+        except Exception:  # noqa: BLE001 - a summary is never lost over search
             logger.warning(
                 "Session summary indexing failed for session %s", runtime_session_id
             )
@@ -2470,6 +2556,12 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             if summary_columns_available
             else literal(None)
         )
+        summary_failure_reason_available = self._summary_failure_reason_available(db)
+        summary_failure_reason_column = (
+            literal_column("runtime_session.summary_failure_reason")
+            if summary_failure_reason_available
+            else literal(None)
+        )
         parent_session_id_column = (
             self.model.parent_session_id
             if parent_session_id_available
@@ -2492,6 +2584,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 summary_updated_at_column.label("summary_updated_at"),
                 title_column.label("title"),
                 title_request_count_column.label("title_request_count"),
+                summary_failure_reason_column.label("summary_failure_reason"),
                 self.model.started_at,
                 self.model.last_activity_at,
                 self.model.ended_at,
@@ -2556,6 +2649,11 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                         title_request_count_column,
                     ]
                     if summary_columns_available
+                    else []
+                ),
+                *(
+                    [summary_failure_reason_column]
+                    if summary_failure_reason_available
                     else []
                 ),
                 self.model.started_at,
@@ -2663,6 +2761,10 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 item[key] = (item.get(key) or 0) + value
             item["estimated_cost"] += float(row.estimated_cost or 0)
             item["total_requests"] = None
+
+    def _summary_failure_reason_available(self, db: Session) -> bool:
+        """Return whether the summary failure reason column exists."""
+        return "summary_failure_reason" in self._runtime_session_columns(db)
 
     @staticmethod
     def _runtime_session_columns(db: Session) -> frozenset[str]:
@@ -2825,6 +2927,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             "runtime_principal_name": row.runtime_principal_name,
             "summary": row.summary,
             "summary_updated_at": row.summary_updated_at,
+            "summary_failure_reason": getattr(row, "summary_failure_reason", None),
             "title": row.title,
             "title_request_count": (
                 int(row.title_request_count)

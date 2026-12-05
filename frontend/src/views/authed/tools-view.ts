@@ -2768,8 +2768,7 @@ export class ToolsView extends LitElement {
                   @sl-after-hide=${() => (this.oauthAlert = null)}
                 >
                   <sl-icon slot="icon" name="check2-circle"></sl-icon>
-                  <strong>OAuth Connected!</strong> The MCP server has been
-                  successfully authenticated via OAuth.
+                  <strong>Server connected.</strong>
                 </sl-alert>`
               : ''
           }
@@ -2799,8 +2798,7 @@ export class ToolsView extends LitElement {
                   @sl-after-hide=${() => (this.oauthAlert = null)}
                 >
                   <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
-                  <strong>OAuth failed.</strong> Could not authenticate with the
-                  external MCP server. Try again.
+                  <strong>Sign-in failed.</strong> Try again.
                 </sl-alert>`
               : ''
           }
@@ -2871,7 +2869,7 @@ export class ToolsView extends LitElement {
                     showToast(
                       e.detail.hasTools
                         ? e.detail.message ||
-                            'No suggestions. You can describe a rule at any time.'
+                            'No suggested rules for this server.'
                         : 'This server has not listed any tools yet. Scan it first.',
                       'primary'
                     );

@@ -65542,8 +65542,7 @@ components:
         otherwise_line:
           type: string
           title: Otherwise Line
-          default: 'Everything else: allowed. Calls no rule above covers run without
-            approval.'
+          default: Everything else runs without approval.
         workflow:
           anyOf:
           - type: string
@@ -67919,6 +67918,11 @@ components:
             format: date-time
           - type: 'null'
           title: Summary Updated At
+        summary_failure_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary Failure Reason
         started_at:
           type: string
           format: date-time

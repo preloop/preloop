@@ -41,17 +41,47 @@ logger = logging.getLogger(__name__)
 _RUNNER_PASSTHROUGH_PARAMETERS = ("chat_template_kwargs", "seed", "top_k", "min_p")
 
 
+def _without_thinking(kwargs: Any) -> Dict[str, Any]:
+    """``chat_template_kwargs`` with thinking switched off.
+
+    llama.cpp, vLLM and SGLang pass these to the model's chat template;
+    Qwen-style templates read ``enable_thinking``, templates that do not know
+    it ignore it. An operator's other keys are kept; ``enable_thinking`` is
+    always false for a classifier call, because a thinking model spends the
+    small reply budget on ``reasoning_content`` and returns empty content.
+    """
+    merged: Dict[str, Any] = dict(kwargs) if isinstance(kwargs, dict) else {}
+    merged["enable_thinking"] = False
+    return merged
+
+
+def _message_field(message: Any, name: str) -> Any:
+    value = getattr(message, name, None)
+    if value is None and isinstance(message, dict):
+        value = message.get(name)
+    return value
+
+
 def _reply_from_response(response: Any) -> TransportReply:
-    """Content and usage from an OpenAI-shaped completion response."""
+    """Content and usage from an OpenAI-shaped completion response.
+
+    Only whether ``reasoning_content`` was present is kept (to explain an
+    empty reply), never its text.
+    """
     try:
-        content = response.choices[0].message.content
+        message = response.choices[0].message
     except (AttributeError, IndexError, KeyError, TypeError):
-        content = None
+        message = None
+    content = _message_field(message, "content") if message is not None else None
+    reasoning = (
+        _message_field(message, "reasoning_content") if message is not None else None
+    )
     usage = getattr(response, "usage", None)
     return TransportReply(
         content=content if isinstance(content, str) else None,
         prompt_tokens=getattr(usage, "prompt_tokens", None),
         completion_tokens=getattr(usage, "completion_tokens", None),
+        reasoning=isinstance(reasoning, str) and bool(reasoning.strip()),
     )
 
 
@@ -88,6 +118,10 @@ def _runner_transport(model: Any) -> ClassifierTransport:
         if call.cache_prompt:
             # llama.cpp keeps the KV cache of the identical system prefix.
             body["cache_prompt"] = True
+        if call.disable_thinking:
+            body["chat_template_kwargs"] = _without_thinking(
+                body.get("chat_template_kwargs")
+            )
         try:
             response = runner_completion(
                 snapshot, body, stream=False, total_seconds=max(call.timeout_s, 0.1)
@@ -100,7 +134,8 @@ def _runner_transport(model: Any) -> ClassifierTransport:
 
 
 #: litellm routes whose upstream is an OpenAI-compatible server (llama.cpp,
-#: vLLM, LM Studio) that accepts ``cache_prompt`` in the body.
+#: vLLM, LM Studio) that accepts ``cache_prompt`` and ``chat_template_kwargs``
+#: in the body.
 _EXTRA_BODY_PREFIXES = ("openai/", "hosted_vllm/", "lm_studio/", "llamafile/")
 
 
@@ -143,9 +178,22 @@ def _endpoint_transport(db: Session, model: Any) -> ClassifierTransport:
         if call.response_format is not None:
             kwargs["response_format"] = call.response_format
         kwargs.pop("tools", None)
-        if call.cache_prompt and _accepts_extra_body(litellm_model):
+        if _accepts_extra_body(litellm_model) and (
+            call.cache_prompt or call.disable_thinking
+        ):
             extra_body = dict(kwargs.get("extra_body") or {})
-            extra_body["cache_prompt"] = True
+            if call.cache_prompt:
+                extra_body["cache_prompt"] = True
+            if call.disable_thinking:
+                # Operator kwargs may sit at the top level or in extra_body.
+                operator: Dict[str, Any] = {}
+                for source in (
+                    kwargs.pop("chat_template_kwargs", None),
+                    extra_body.get("chat_template_kwargs"),
+                ):
+                    if isinstance(source, dict):
+                        operator.update(source)
+                extra_body["chat_template_kwargs"] = _without_thinking(operator)
             kwargs["extra_body"] = extra_body
         try:
             response = litellm.completion(**kwargs)

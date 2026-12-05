@@ -471,6 +471,30 @@ describe('MCPServerForm', () => {
     });
   });
 
+  it('says saving opens sign-in only for an OAuth server that is not connected', async () => {
+    const base = {
+      id: 'srv-1',
+      name: 'crm',
+      url: 'https://crm.example.com/mcp',
+      auth_type: 'oauth',
+      auth_config: {},
+    };
+    const note = (el: MCPServerForm) =>
+      el.shadowRoot!.querySelector('[data-testid="oauth-sign-in-note"]');
+    const disconnected = await createForm({
+      ...base,
+      connection_state: 'disconnected',
+    });
+    expect(note(disconnected)!.textContent).to.contain(
+      "Saving opens the provider's sign-in page."
+    );
+    const connected = await createForm({
+      ...base,
+      connection_state: 'connected',
+    });
+    expect(note(connected)).to.equal(null);
+  });
+
   it('saves an edited OAuth client configuration before opening consent', async () => {
     const server = {
       id: 'synthetic-oauth',

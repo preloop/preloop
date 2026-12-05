@@ -53,6 +53,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Runtime session summaries were blank for accounts whose default model is a
+  reasoning model: the summary call allowed 80 output tokens, the hidden
+  reasoning pass used all of them and the empty reply was dropped without a
+  trace. The call now allows 1,024 output tokens, caps its input at 12,000
+  characters (newest interactions kept), uses a prompt about the task rather
+  than cost, and stores why an attempt produced nothing in the new
+  `runtime_session.summary_failure_reason` column (`output_budget_exhausted`,
+  `empty_output`, `no_default_model`, `provider_error:<class>`), returned as
+  `summary_failure_reason` on runtime session responses. Gateway summaries are
+  now written through the CRUD layer, which also masks execution credentials
+  in them.
+
 - Extensions no longer says enforcement is Off while runtime denial is on.
   Extensions and Compliance share one wording for extension blocking.
 - A call refused because of an extension decision points to that extension's

@@ -116,6 +116,11 @@ class RuntimeSession(Base):
     terminal_location: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     summary_updated_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    # Why the latest summary attempt produced no text (for example
+    # ``output_budget_exhausted``); cleared when a summary is stored.
+    summary_failure_reason: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True
+    )
     title_request_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     started_at: Mapped[datetime] = mapped_column(nullable=False)
     last_activity_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)

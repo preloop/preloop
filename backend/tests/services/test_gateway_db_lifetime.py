@@ -558,15 +558,6 @@ def test_summary_credential_failure_closes_child_worker(local_gateway: Any) -> N
         seen.append(gateway.db)
         raise RuntimeError("synthetic credential failure")
 
-    usage = SimpleNamespace(
-        model_alias="synthetic",
-        provider_name="openai",
-        status_code=200,
-        prompt_tokens=1,
-        completion_tokens=2,
-        total_tokens=3,
-        estimated_cost=0,
-    )
     with (
         patch.object(OpenAIGatewayService, "_build_completion_kwargs", fail),
         pytest.raises(RuntimeError, match="synthetic credential failure"),
@@ -574,7 +565,6 @@ def test_summary_credential_failure_closes_child_worker(local_gateway: Any) -> N
         service._generate_runtime_session_summary(
             summary_model=_model(),
             existing_summary=None,
-            usage=usage,
             request_payload={},
             response_payload={},
         )

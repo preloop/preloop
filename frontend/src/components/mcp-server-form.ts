@@ -255,10 +255,7 @@ export class MCPServerForm extends LitElement {
         required
         placeholder="e.g., http://localhost:8001"
       ></sl-input>
-      <div class="help-text">
-        The base URL of your MCP server. Servers that use the Streamable HTTP
-        transport are supported.
-      </div>
+      <div class="help-text">Streamable HTTP servers only.</div>
 
       ${
         this.server?.warnings?.length
@@ -304,14 +301,14 @@ export class MCPServerForm extends LitElement {
         <sl-option value="oauth">OAuth 2.0</sl-option>
       </sl-select>
       ${
-        this._catalogEntry?.bearer_auth_note
-          ? html`<p class="help-text">
+        this._catalogEntry?.bearer_auth_note && this.authType === 'bearer'
+          ? html`<p class="help-text" data-testid="bearer-auth-note">
               ${this._catalogEntry.bearer_auth_note}
               <a
                 href=${this._catalogEntry.docs_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                >Authentication documentation</a
+                >Docs</a
               >
             </p>`
           : ''
@@ -325,42 +322,53 @@ export class MCPServerForm extends LitElement {
                 type="password"
                 .value=${this.bearerToken}
                 @sl-input=${(e: any) => (this.bearerToken = e.target.value)}
-                placeholder="Enter your bearer token"
                 password-toggle
               ></sl-input>
-              <div class="help-text">
-                Enter the bearer token required to authenticate with this MCP
-                server
-              </div>
             `
           : ''
       }
       ${
         this.authType === 'oauth'
           ? html`
-              <div class="help-text">
-                OAuth credentials will be obtained automatically via the MCP
-                standard discovery flow. After saving, click "Connect OAuth
-                Account" to authorize.
-              </div>
+              ${
+                // A catalog server already says this above the Advanced section.
+                // Saving a connected server does not start a sign-in.
+                (this._catalogEntry && !this.server) ||
+                this.server?.connection_state === 'connected'
+                  ? ''
+                  : html`<div
+                      class="help-text"
+                      data-testid="oauth-sign-in-note"
+                    >
+                      ${
+                        this.server
+                          ? "Saving opens the provider's sign-in page."
+                          : "Add opens the provider's sign-in page."
+                      }
+                    </div>`
+              }
               <sl-input
                 label="Client ID (optional)"
                 .value=${this.oauthClientId}
                 @sl-input=${(e: any) => (this.oauthClientId = e.target.value)}
-                help-text="Leave empty to use public client registration when supported."
+                help-text="Leave empty to register automatically, if the server supports it."
               ></sl-input>
               <sl-input
                 label="Client secret (optional)"
                 type="password"
                 .value=${this.oauthClientSecret}
                 @sl-input=${(e: any) => (this.oauthClientSecret = e.target.value)}
-                help-text="Leave empty to keep a saved secret. Public clients do not need one."
+                help-text=${
+                  this.server
+                    ? 'Leave empty to keep the saved one.'
+                    : 'Not needed for public clients.'
+                }
               ></sl-input>
               <sl-input
                 label="Authorization server issuer (optional)"
                 .value=${this.oauthIssuer}
                 @sl-input=${(e: any) => (this.oauthIssuer = e.target.value)}
-                help-text="Required when the MCP server advertises several authorization servers."
+                help-text="Only needed when the server lists several."
               ></sl-input>
               <sl-input
                 label="Scopes (optional)"
@@ -414,7 +422,7 @@ export class MCPServerForm extends LitElement {
     }
     if (entry.auth_type === 'oauth' && this.authType === 'oauth') {
       return html`<p class="catalog-connect" data-testid="catalog-connect">
-        After you click Add, you sign in to ${entry.name} on its own page.
+        Add opens ${entry.name}'s sign-in page.
       </p>`;
     }
     return '';
@@ -445,7 +453,7 @@ export class MCPServerForm extends LitElement {
             ? html`<p class="catalog-note">
                 ${entry.description}
                 <a href=${entry.docs_url} target="_blank" rel="noopener"
-                  >${entry.name}'s setup page</a
+                  >Docs</a
                 >
               </p>`
             : ''
@@ -466,31 +474,24 @@ export class MCPServerForm extends LitElement {
 
   /** What the prefix does to tool names, live, with an example. */
   private _prefixPreview() {
-    const typed = this.toolPrefix.trim();
-    const prefix = normalizeToolPrefix(typed);
+    const prefix = normalizeToolPrefix(this.toolPrefix);
     const example =
       this._catalogEntry?.starter_rules[0]?.tool ||
       this.server?.tools?.[0]?.name ||
       'search';
     if (!prefix) {
-      return html`Agents see the server's own tool names, such as
-        <code>${example}</code>. Set a prefix only when another server has tools
-        with the same names. ${this._catalogEntry?.prefix_note || ''}`;
+      return (
+        this._catalogEntry?.prefix_note ||
+        'Only needed when another server has the same tool names.'
+      );
     }
-    return html`Agents will see <code>${prefix}_${example}</code>.
-      ${
-        typed !== prefix
-          ? html`The underscore between the prefix and the tool name is added
-            for you.`
-          : ''
-      }
+    return html`Agents see <code>${prefix}_${example}</code>.
       ${
         example.startsWith(`${prefix}_`)
-          ? html`This server's tool names already start with
-              <code>${prefix}_</code>; you may not need a prefix.`
+          ? html`The tool names already start with <code>${prefix}_</code>.`
           : ''
       }
-      Changing it later renames the tools agents see.`;
+      ${this.server ? 'Changing it renames the tools agents see.' : ''}`;
   }
 
   /**

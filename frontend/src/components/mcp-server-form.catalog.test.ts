@@ -10,7 +10,7 @@ const CURATED = {
   server_label: 'Example',
   has_tools: true,
   origin: 'catalog',
-  origin_line: 'Curated for Example',
+  origin_line: 'From the Preloop catalog',
   rules: [
     {
       id: 'r1',
@@ -35,7 +35,7 @@ const CURATED = {
   ],
   checks: [],
   reads_line: null,
-  otherwise_line: 'Everything else: allowed.',
+  otherwise_line: 'Everything else runs without approval.',
   workflow: 'Default Approval Workflow',
   message: null,
 };
@@ -183,11 +183,20 @@ describe('MCPServerForm catalog', () => {
     expect(advanced.open).to.be.false;
     expect(advanced.querySelector('sl-input[name="url"]')).to.exist;
     expect(advanced.textContent).to.contain('Bearer token (agent API key)');
-    expect(advanced.textContent).to.contain('January 11, 2027');
+    expect(root.querySelector('[data-testid="bearer-auth-note"]')).to.equal(
+      null
+    );
     expect(
       root.querySelector('[data-testid="catalog-connect"]')!.textContent
-    ).to.contain('sign in to Stripe');
+    ).to.contain("Stripe's sign-in page");
     expect(root.textContent).to.not.contain('Disconnected');
+
+    // The key cut-off date shows once a bearer token is chosen.
+    (el as any).authType = 'bearer';
+    await el.updateComplete;
+    expect(
+      root.querySelector('[data-testid="bearer-auth-note"]')!.textContent
+    ).to.contain('January 11, 2027');
   });
 
   it('offers the suggested rules after the OAuth sign-in', async () => {
@@ -226,7 +235,7 @@ describe('MCPServerForm catalog', () => {
     const root = block(el).shadowRoot!;
     expect(el.shadowRoot!.textContent).to.contain('was added');
     expect(root.textContent).to.contain('Suggested rules for Example');
-    expect(root.textContent).to.contain('Curated for Example');
+    expect(root.textContent).to.contain('From the Preloop catalog');
 
     (
       root.querySelector('[data-testid="suggestions-save"]') as HTMLElement
@@ -281,7 +290,6 @@ describe('MCPServerForm catalog', () => {
       .textContent!.replace(/\s+/g, ' ');
     expect(preview).to.contain('stripe_stripe_api_write');
     expect(preview).to.not.contain('stripe__');
-    expect(preview).to.contain('added for you');
     expect(preview).to.contain('already start with');
 
     await el.handleSave();

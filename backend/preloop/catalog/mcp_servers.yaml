@@ -44,9 +44,9 @@ servers:
     url: https://mcp.stripe.com
     transport: http-streaming
     auth_type: oauth
-    bearer_auth_note: Use a Stripe agent API key. Stripe MCP stops accepting full-access secret keys and non-agent restricted keys on January 11, 2027.
+    bearer_auth_note: Use a Stripe agent API key. Secret keys and other restricted keys stop working on January 11, 2027.
     suggested_prefix: null
-    prefix_note: Stripe tool names already start with stripe_, so no prefix is needed.
+    prefix_note: Not needed. Stripe tool names already start with stripe_.
     docs_url: https://docs.stripe.com/mcp
     match:
       hosts: [mcp.stripe.com]

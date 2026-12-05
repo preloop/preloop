@@ -31,6 +31,7 @@ def _make_summary_row(**overrides):
         "title": "My session",
         "summary": None,
         "summary_updated_at": None,
+        "summary_failure_reason": None,
         "started_at": now,
         "last_activity_at": now,
         "ended_at": None,
@@ -1238,3 +1239,15 @@ def test_native_child_resume_identity() -> None:
         }
     )
     assert claude.resume_command is None
+
+
+def test_summary_failure_reason_reaches_the_response() -> None:
+    reason = "output_budget_exhausted"
+    failed = RuntimeSessionExplorerService._summary_row_to_schema(
+        _make_summary_row(summary="Earlier work", summary_failure_reason=reason)
+    )
+    assert failed.summary == "Earlier work"
+    assert failed.summary_failure_reason == reason
+    assert failed.model_dump(mode="json")["summary_failure_reason"] == reason
+    ok = RuntimeSessionExplorerService._summary_row_to_schema(_make_summary_row())
+    assert ok.summary_failure_reason is None

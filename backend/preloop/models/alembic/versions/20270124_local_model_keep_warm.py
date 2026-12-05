@@ -5,7 +5,7 @@ that bounds pings to one per model, and the last success and failure. No
 prompt or reply text.
 
 Revision ID: 20270124_local_model_keep_warm
-Revises: 20270123_flow_review
+Revises: 20270124_session_summary_failure
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270124_local_model_keep_warm"
-down_revision = "20270123_flow_review"
+down_revision = "20270124_session_summary_failure"
 branch_labels = None
 depends_on = None
 
