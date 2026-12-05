@@ -45,6 +45,7 @@ class Flow(Base):
     trigger_organization_id = Column(String, nullable=True)
     # Project IDs that can trigger this flow (empty = all projects in org)
     trigger_project_ids = Column(ARRAY(String), nullable=True, default=None)
+    review_grant = Column(JSONB, nullable=True)
     trigger_config = Column(JSON, nullable=True)  # Changed from JSONB
     # Webhook-specific configuration
     # Structure: {
@@ -317,6 +318,8 @@ NON_CONFIGURATION_COLUMNS = frozenset(
         "created_at",
         "updated_at",
         "config_revision",
+        # Operator authority is rechecked independently on each review call.
+        "review_grant",
         # Preset sync bookkeeping: the "an update is available" notice, the
         # hashes it compares and the customization markers derived from them.
         # The content they describe (prompt, tools) is configuration.

@@ -369,3 +369,31 @@ class TestValidateToolAccess:
             MCPConfigService.validate_tool_access("server1", "tool2", allowed_tools)
             is False
         )
+
+
+def test_hosted_self_history_keeps_authority_on_the_server() -> None:
+    """Attach the builtins to ordinary clients, preserving restricted isolation."""
+    from preloop.services.mcp_config_service import (
+        SELF_HISTORY_TOOLS,
+        attach_self_history,
+    )
+
+    original = [{"name": "get_flow_state"}]
+    context = {"allowed_mcp_tools": original, "account_api_token": "example-token"}
+    attach_self_history(context)
+    attach_self_history(context)
+    assert original == [{"name": "get_flow_state"}]
+    assert context["allowed_mcp_servers"] == ["preloop-mcp"]
+    assert [t["name"] for t in context["allowed_mcp_tools"]] == [
+        "get_flow_state",
+        *SELF_HISTORY_TOOLS,
+    ]
+    for isolated in (
+        {},
+        {
+            "account_api_token": "example-token",
+            "git_clone_config": {"publication_mode": "read_only"},
+        },
+    ):
+        attach_self_history(isolated)
+        assert "allowed_mcp_servers" not in isolated

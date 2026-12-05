@@ -1249,6 +1249,15 @@ BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
     "run_flow": _annotations(
         "Run flow", read_only=False, open_world=True, destructive=True
     ),
+    "list_flow_executions": _annotations(
+        "List flow runs", read_only=True, open_world=False
+    ),
+    "get_flow_execution_summary": _annotations(
+        "Read run summary", read_only=True, open_world=False
+    ),
+    "list_flow_change_decisions": _annotations(
+        "Read proposal decisions", read_only=True, open_world=False
+    ),
     "inspect_flows": _annotations(
         "Inspect project flows", read_only=True, open_world=False
     ),

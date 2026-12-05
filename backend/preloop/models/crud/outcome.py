@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud.execution_outcome import _project
+from preloop.models.crud.execution_outcome import recorded_project
 
 #: Most definitions one account may hold.
 MAX_DEFINITIONS_PER_ACCOUNT = 50
@@ -326,7 +326,7 @@ class CRUDOutcomeEvent:
 def execution_project_id(db: Session, *, execution_id: Any) -> Optional[str]:
     """The project an execution belongs to (``execution_outcome`` rule)."""
     run = models.FlowExecution
-    value = db.scalar(select(_project()).where(run.id == execution_id))
+    value = db.scalar(select(recorded_project()).where(run.id == execution_id))
     return str(value) if value else None
 
 
@@ -374,7 +374,7 @@ def backfill_tool_call_rows(
     if project_id is not None:
         run = models.FlowExecution
         statement = statement.join(run, run.id == a.flow_execution_id).where(
-            _project() == str(project_id)
+            recorded_project() == str(project_id)
         )
     return db.execute(statement).all()
 

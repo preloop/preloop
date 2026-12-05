@@ -369,24 +369,39 @@ Completed runs' jobs and log findings are cached in process. See
 
 ## Current flow definitions and change proposals
 
-Grant `inspect_flows` to a flow to let its executions list and inspect current
-definitions in its project. The `request` argument takes a project UUID and an
-optional flow UUID. Listing returns up to 50 visible flows and a `next_after`
-cursor. The caller and target must each select exactly that one trigger project.
-The server checks account membership, the caller's launch revision, tracker
-scope, flow visibility and the tool policy. A change to the calling definition
-requires a new execution to establish scope.
+Every ordinary flow execution can call `list_flow_executions` with an empty
+`request` to see its own earlier runs. A page contains up to 25 summaries.
+The default window is 14 days, with a maximum of 90. Use `next_before` as
+the next request's `before`. Each page uses the calling run's start time as
+the window end. The aggregate covers the whole window. The success rate
+uses finished runs and the no-op rate uses finished runs with a recorded
+`early_stop` boolean. Missing observations return null. Cost is in USD as
+recorded. A delivery without a matching publisher acknowledgement remains
+unconfirmed. The summary includes bounded result text and excludes logs,
+workspace contents and raw results.
 
-`propose_flow_change` takes the flow ID and exact revision from inspection.
-It accepts a wall-clock timeout, USD or iteration ceiling, and the count of an
-existing interval schedule. The schedule keeps its unit, timezone and payload.
-Each proposal records before and after values, reason, a caller-reported metric
-and sample size, expected outcome, evaluation window in days, access changes,
-target and proposer. The server validates the combined configuration under a
-revision lock. Submitting the same review from the same execution returns the
-same SHA-256 digest.
+To review another flow, grant the history and inspection tools and choose
+**May review flows** under the reviewing flow's **Governance** section.
+The default scope covers flows with exactly the same single trigger project.
+An operator can select a project, specific flows or the account. All reads
+check account, resource visibility and the applicable tracker scope.
+Restricted CI reviews retain their isolated execution policy.
 
-`get_flow_change_proposal` takes the project ID, flow ID and digest. It returns
-the original document and the current revision so a reviewer can identify a
-stale base. Submission and review leave the flow definition at its existing
-revision. Human approval and application are separate follow-up work.
+The disabled **Weekly flow review** preset runs on Mondays at 07:00 UTC.
+Choose a model, configure its scope and enable the flow to begin. It uses
+flow state to reconcile previous decisions before proposing up to three
+changes. A proposal names the target and its exact configuration revision.
+The server verifies cited execution IDs and computes the named metric.
+With only execution IDs, it records runs per day for the follow-up.
+Prompts, model bindings, schedules, trigger subscriptions, existing tool
+grants, run limits and public preset links are reviewable. The proposer
+cannot change its own authority.
+
+Open **Flows → Review proposals** to read the diff and evidence. Accepting
+applies a new revision in the same transaction as the decision and audit
+record. A changed base marks the proposal stale. Rejection records the note.
+Historical proposals with unverified evidence remain readable as stale.
+The proposer reads its decisions with `list_flow_change_decisions`. After
+the evaluation window closes, the tool computes the same metric over an
+equal window starting at application. The comparison describes an observed
+change and carries the sample size.
