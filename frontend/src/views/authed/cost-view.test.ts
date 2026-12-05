@@ -366,10 +366,11 @@ describe('CostView', () => {
 
   it('renders accessible cost metrics and tables after load', async () => {
     const element = (await fixture(html`<cost-view></cost-view>`)) as CostView;
-    // `loading` is a private reactive state field; the cast keeps tsc happy
-    // without widening the component's public API.
+    // The agent breakdown renders separately from the headline summary.
     await waitUntil(
-      () => (element as unknown as { loading: boolean }).loading === false
+      () =>
+        element.shadowRoot?.querySelector('table[aria-label="Spend by agent"]'),
+      'Spend by agent table did not render'
     );
 
     const metrics = element.shadowRoot?.querySelector(

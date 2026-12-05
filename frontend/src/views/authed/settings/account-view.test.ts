@@ -294,7 +294,12 @@ describe('AccountView', () => {
         .getCalls()
         .some((c) => String(c.args[0]).includes('/auth/users/me'))
     );
-    await new Promise((r) => setTimeout(r, 0));
+    if (!profileFails) {
+      await waitUntil(
+        () => el['permissions'] !== undefined,
+        'profile permissions did not load'
+      );
+    }
     await el.updateComplete;
     const button = el.shadowRoot!.querySelector(
       '[data-testid="save-account-name"]'

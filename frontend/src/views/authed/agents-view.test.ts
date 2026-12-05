@@ -468,6 +468,25 @@ describe('AgentsView', () => {
     expect(cards[1].textContent).to.contain('Last seen');
   });
 
+  it('cancels the pending search when leaving the Agents view', async () => {
+    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    await waitForAgents(el);
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    try {
+      el['handleSearchChange'](
+        new CustomEvent('search-change', { detail: { value: 'example' } })
+      );
+      el.remove();
+      fetchStub.resetHistory();
+      clock.tick(400);
+      expect(fetchStub.callCount).to.equal(0);
+    } finally {
+      clock.restore();
+    }
+  });
+
   it('does not mount or fetch deployment-only catalogs until the dialog opens', async () => {
     const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
     await waitForAgents(el);
