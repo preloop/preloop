@@ -1,6 +1,6 @@
-# Plugin attention sources
+# Add attention items from a plugin
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
 
 An enabled plugin can implement `Plugin.get_attention_sources()` and return
 `AttentionSource(id, permission, provider)` objects. The async provider receives

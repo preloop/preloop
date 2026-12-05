@@ -1,4 +1,6 @@
-# Request notifications
+# Push notification payload for questions and approvals
+
+This page is for authors of mobile clients and push proxies. It describes the fields in push notifications for approval requests and questions (requests created by the `ask_user` tool).
 
 APNs custom fields are at the root and mirrored in `data` for FCM. FCM
 encodes arrays and objects as JSON strings and scalar values as strings.

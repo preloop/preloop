@@ -1,6 +1,8 @@
 # Fleet Map
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
+
+![The Fleet map with a person, their device and agent, and a provider box with two models](../assets/screenshots/guide/fleet-map.png)
 
 The Fleet Map connects people, devices, agents, flows, work, models and providers.
 Open it from Device fleet, or with the **Fleet map** button in the Overview page

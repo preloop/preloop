@@ -1,11 +1,13 @@
-# Session embedding worker
+# Run the session embedding worker
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-Keyword indexing of session content is separate from vectors. Turning
+The embedding worker turns session search chunks into vectors (embeddings)
+for semantic search. For how search uses them, see
+[Operate session search](session-search.md). Keyword indexing of session content is separate from vectors. Turning
 embedding off does not stop the corpus from taking writes.
 
-## Kill switch vs keyword indexing
+## Turn embedding off without stopping keyword indexing
 
 `SESSION_EMBEDDING_ENABLED` (default true) is the deployment kill switch for
 vectors only. `SESSION_SEARCH_INDEX_ENABLED` gates keyword chunks. Accounts
@@ -40,7 +42,7 @@ account names its source in the result so it reads as a summary match.
 
 The setting is read and written at `GET` and `PUT
 /api/v1/runtime-sessions/settings/embedding`, and in the console under
-Sessions, Semantic search settings. Reading it takes `view_runtime_sessions`
+**Sessions** > **Semantic search settings**. Reading it takes `view_runtime_sessions`
 (a viewer sees the card with its controls disabled); changing it (turning
 embedding on, the scope, the cap) takes `manage_budgets`, because each is a
 spending decision. An unknown scope is a 422. The read also carries the
@@ -48,7 +50,7 @@ deployment default cap, whether the kill switch is on, and corpus progress
 (`corpus.model_vectors`, `corpus.pending` within the current scope,
 `corpus.embedded_through`).
 
-## Daily cap
+## Set the daily cap
 
 `SESSION_EMBEDDING_DAILY_CAP_USD` (default 2.0) is the per-account money
 ceiling for purpose-tagged `session_embedding` usage. An account may set its
@@ -57,7 +59,7 @@ error: chunks stay pending for the next day's run. An OpenAI-compatible model
 missing from the price catalogue is refused before the provider call
 (`unpriced_model`) so an unmetered name cannot bypass the cap.
 
-## Shared API key
+## Share a deployment API key
 
 `SESSION_EMBEDDING_API_KEY` is a deployment credential. It is attached as a
 Bearer token only when the account's `base_url` is listed in
@@ -80,7 +82,7 @@ calls `request_embedding` after the host transaction commits. Other
 `commit=False` writers still wait for a later committing write or a
 sweeper.
 
-## Other knobs
+## Other settings
 
 | Variable | Default | Role |
 | --- | --- | --- |

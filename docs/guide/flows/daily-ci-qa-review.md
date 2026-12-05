@@ -1,6 +1,6 @@
 # Daily CI and QA review preset
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 The **Daily CI and QA review** preset
 (`backend/presets/023-daily-ci-qa-review.yaml`) reviews your repositories'
@@ -110,8 +110,9 @@ The same data is `GET /api/v1/flows/{flow_id}/ci-health?days=7`.
 For a busy repository, an interval schedule (every 2 hours, say) gives
 faster feedback. A tick with no new CI result costs a handful of provider
 requests and one short model turn, because the collector caches completed
-runs and the run stops early. With the flow pre-check stage (#2541), a tick
-with nothing new does not start a run at all.
+runs and the run stops early. With a flow
+[pre-check](flow-triggers.md#pre-check-skip-a-tick-when-there-is-nothing-to-do)
+(#2541), a tick with nothing new does not start a run at all.
 
 The recommended setup for GitHub repositories checks every hour and runs
 only when the default branch is red or a CI run failed since the last run,

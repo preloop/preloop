@@ -35,6 +35,7 @@ import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
   approvalStatusLabel,
   approvalStatusVariant,
+  callerStoppedWaiting,
   formatNextWaitingLabel,
   isExpiringSoon,
   awaitsMyDecision,
@@ -1620,11 +1621,14 @@ export class ApprovalView extends AuthedElement {
           : approvalStatusLabel(request.status);
     const autoApproved =
       request.status === 'approved' && !!request.auto_approved_reason;
+    // A caller that stopped waiting has no countdown on any surface (#2818).
+    const stopped = callerStoppedWaiting(request);
     const countdown =
-      isPending && !this.reconciliationRequired
+      isPending && !this.reconciliationRequired && !stopped
         ? this.formatCountdown(request)
         : null;
-    const expiringSoon = isPending && isExpiringSoon(request, this.nowMs);
+    const expiringSoon =
+      isPending && !stopped && isExpiringSoon(request, this.nowMs);
 
     const toolArgs = this.formatToolArgs(
       withoutApprovalMetadata(request.tool_args)

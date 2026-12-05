@@ -1,6 +1,6 @@
 # Continuous fuzzing
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
 Fuzzing generates and mutates inputs to find crashes, hangs, and violated
 properties. The native Go fuzzer uses coverage feedback to keep mutations that

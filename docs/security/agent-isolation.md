@@ -1,11 +1,15 @@
 # Agent pod isolation
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
-An agent pod runs code a model wrote, on a repository the model can edit,
-with a credential the platform minted for it. It is the least trusted thing
-in the deployment. This page states what such a pod can reach, what the
-chart's NetworkPolicy changes, and what is still open afterwards.
+An *agent pod* is the Kubernetes pod that runs one flow execution. It runs
+code a model wrote, on a repository the model can edit, with a credential
+Preloop created for it. It is the least trusted thing in the deployment.
+
+This page explains what such a pod can reach, what the Helm chart's
+NetworkPolicy changes, how to add a sandbox runtime, and what risks remain.
+For the chart values, see the `agentExecution` section of
+`helm/preloop/values.yaml`.
 
 ## What runs, and where
 
@@ -211,7 +215,8 @@ rotate or revoke credentials, and it does not modify external-provider state.
 (`backend/preloop/services/flow_runtime_token.py`) mints one API key per
 execution, named `Flow Execution <execution id>`:
 
-- scopes `mcp:read` and `mcp:write`;
+- scopes `mcp:read` and `mcp:write` (only `mcp:read` for a read-only review
+  execution);
 - an expiry that follows the flow's timeout budget (the clamped budget plus
   a grace and the confirmation round, never less than two hours);
 - `context_data` binding it to the flow, the execution, the runtime
@@ -378,6 +383,11 @@ primary user's is the remaining backend change.
 
 ## Related
 
-- `docs/operations/database-credentials.md`: rotating the database
-  credentials the old topology exposed.
-- `docs/architecture/security.md`: platform-wide model.
+- [Database credentials](../operations/database-credentials.md): rotate the
+  database credentials that the old topology exposed.
+- [Security architecture](../architecture/security.md): the platform-wide
+  model.
+- [Personal runners](personal-runners.md): the threat model when flows run on
+  a developer's own machine instead of in a pod.
+- [Credentials at rest](credentials-at-rest.md): how stored credentials are
+  encrypted.

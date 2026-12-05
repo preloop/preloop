@@ -61,6 +61,7 @@ import {
   executionModelCss,
   executionStatusLabel,
   executionStatusVariant,
+  toolCallStatusVariant,
   isExecutionRequestFailureStatus,
   parkWaitingSummary,
   type ExecutionPark,
@@ -3538,10 +3539,6 @@ export class FlowExecutionView extends LitElement {
 
     if (item.kind === 'tool' && item.tool) {
       const tool = item.tool;
-      const failed =
-        tool.status === 'error' ||
-        tool.status === 'failed' ||
-        tool.status === 'refused';
       return html`
         <div class="timeline-row timeline-tool">
           ${this.renderTimelineTime(row.timestamp)}
@@ -3574,7 +3571,7 @@ export class FlowExecutionView extends LitElement {
                     ? html`<sl-badge
                         class="chip"
                         pill
-                        variant=${failed ? 'danger' : 'success'}
+                        variant=${toolCallStatusVariant(tool.status)}
                         >${executionStatusLabel(tool.status)}</sl-badge
                       >`
                     : ''
@@ -4999,6 +4996,7 @@ ${execution.resolved_input_prompt}</pre>
           <execution-records-card
             class="records-after-tabs"
             execution-id=${execution.id}
+            run-status=${execution.status || ''}
           ></execution-records-card>
         </div>
       </div>

@@ -1,6 +1,6 @@
 # Runtime Sessions
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 A **runtime session** is Preloop's durable identity for one stretch of work by a managed runtime: a flow execution today, or an enrolled OpenClaw/Hermes desktop session going forward.
 
@@ -22,6 +22,8 @@ One enrolled installation can accumulate many sessions over time while keeping o
 ---
 
 ## Where Sessions Appear
+
+![The Sessions page with the session list and an open session timeline](../../assets/screenshots/guide/sessions.png)
 
 In the console you can inspect sessions from:
 
@@ -114,13 +116,6 @@ Flow execution detail also includes a **Gateway Events** tab for execution-scope
 
 ---
 
-## Related
-
-- [What Preloop includes](../functionality.md)
-- [AI Model Gateway](model-gateway.md)
-- [Agent Control Runtime Adapters](../integrations/agent-control-runtime-adapters.md)
-- [Quick Start: CLI onboarding](../quickstart-cli.md)
-
 ## Following live work and decisions
 
 Talk, Conversation and Requests share a live activity line and inline approval
@@ -154,3 +149,10 @@ from `frontend` run
 `PRELOOP_DISABLE_TELEMETRY=true node scripts/capture-live-session.mjs skip http://127.0.0.1:5189`.
 To compare two revisions, pass the base revision's server instead of `skip`.
 The script intercepts all API reads and uses a fixed clock and generic fixtures.
+
+## Related
+
+- [What Preloop includes](../functionality.md)
+- [AI Model Gateway](model-gateway.md)
+- [Agent Control Runtime Adapters](../integrations/agent-control-runtime-adapters.md)
+- [Quick Start: CLI onboarding](../quickstart-cli.md)

@@ -1,6 +1,6 @@
 # Creating Flows
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab MR, a Jira ticket, or any HTTP webhook) with approval workflows enforced on every prelooped tool call.
 
@@ -19,15 +19,17 @@ Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab M
 
 - **Flow** - The automated workflow definition
 - **Trigger** - Event that starts the flow (webhook or tracker event)
-- **AI Agent** - The agent type executing the flow (Codex CLI, Gemini CLI, or OpenCode)
+- **AI Agent** - The agent runtime (harness) that executes the flow, for example Codex CLI, Gemini CLI or OpenCode
 - **AI Model** - The LLM powering the agent (for example GPT-5.4 or Claude Sonnet 4.7)
 - **Prompt Template** - Instructions for the agent (supports variable interpolation)
-- **Tools** - MCP tools the agent can use (respects approval workflows)
+- **Tools** - MCP (Model Context Protocol) tools the agent can use (respects approval workflows)
 - **Execution** - Single run of a flow (triggered by an event)
 
 ---
 
 ## Creating Your First Flow
+
+![The Flows page with five flows, their triggers and recent runs](../../assets/screenshots/guide/flows.png)
 
 ### Step 1: Navigate to Flows
 
@@ -138,9 +140,9 @@ Flows can be triggered by:
 
 **Configuration:**
 
-1. Select **Trigger type:** Webhook
-2. Save the flow, then click **Rotate webhook secret**
-3. Copy the new URL shown once and use it to trigger the flow
+1. Set **Trigger type** to **Webhook**
+2. Save the flow, then on the flow details page click **Rotate webhook secret**
+3. Copy the new URL (it is shown only once) and use it to trigger the flow
 
 **Webhook URL format:**
 
@@ -177,11 +179,10 @@ Amount: ${{trigger_event.payload.amount}}
 
 **Configuration:**
 
-
 1. **Trigger type:** Tracker event
 
 2. **Tracker**: choose from your configured trackers
-   - If no trackers exist, add one under **Trackers > Add tracker**
+   - If no trackers exist, add one under **Trackers > Add tracker** (see [Trackers and code hosts](../integrations/index.md#trackers-and-code-hosts))
 
 3. **Organization**: the GitHub org, GitLab group, or Jira project
 
@@ -197,11 +198,15 @@ Amount: ${{trigger_event.payload.amount}}
 **GitHub Event Types:**
 
 - `issue_opened` - New issue created
-- `issue_updated` - Issue edited (title, description, labels, etc.)
+- `issue_updated` - Issue title or description edited
+- `issue_labeled`, `issue_unlabeled` - Label added to or removed from an issue
+- `issue_assigned`, `issue_unassigned` - Issue assignee changed
 - `issue_closed` - Issue closed
 - `issue_reopened` - Issue reopened
 - `pull_request_opened` - New PR created
-- `pull_request_updated` - PR edited or commits pushed
+- `pull_request_updated` - PR edited or new commits pushed
+- `pull_request_review_requested` - Reviewer requested on a PR
+- `pull_request_ready_for_review` - Draft PR marked ready for review
 - `pull_request_closed` - PR closed without merge
 - `pull_request_merged` - PR merged
 - `pull_request_reopened` - PR reopened
@@ -209,6 +214,7 @@ Amount: ${{trigger_event.payload.amount}}
 - `comment_updated` - Comment edited
 - `push` - Code pushed to repository
 - `release` - New release published
+- `workflow_run`, `check_run`, `check_suite` - GitHub Actions and check events
 
 **GitLab Event Types:**
 
@@ -225,17 +231,18 @@ Amount: ${{trigger_event.payload.amount}}
 - `issue_opened` - New issue created
 - `issue_updated` - Issue field changed
 - `issue_deleted` - Issue deleted
+- `issue_labeled`, `issue_unlabeled` - Labels added or removed in an edit
+- `issue_status_changed` - Issue moved to another status
 - `comment_created`, `comment_updated`, `comment_deleted`
 
 **Event Filters (Optional)**
-
 
 Narrow when the flow triggers with filters:
 
 - **Author/Creator** - Username who created the issue/PR
 - **Assignee** - Who it's assigned to
 - **Reviewer** - Requested reviewer (PR/MR only)
-- **Labels** - Must have ALL specified labels
+- **Labels** - At least one of the specified labels (use `labels_all` to require every label)
 - **Milestone** - Milestone name (GitHub/GitLab only)
 - **Priority** - Jira priority (Highest, High, Medium, Low, Lowest)
 - **Issue Type** - Jira issue type (Task, Bug, Story, Epic, etc.)
@@ -243,11 +250,12 @@ Narrow when the flow triggers with filters:
 - **Draft** - Filter draft PR/MRs
 - **Merged** - Only trigger if PR/MR is merged
 - **Mergeable State** - GitHub: clean, unstable, dirty, blocked
+- **Target branch** - Branch a PR/MR merges into (`target_branch`, set through the API)
 
-**Filter Logic:**
+**Filter logic:**
 
 - All filters are AND (all must match)
-- Labels are OR (any label matches)
+- Within `labels`, any one label is enough (OR)
 - Empty filters match everything
 
 **Example: Only Critical Bugs**
@@ -255,8 +263,8 @@ Narrow when the flow triggers with filters:
 ```yaml
 Event: issue_opened
 Filters:
-  labels: [bug, critical]
-  assignee: sre-team
+  labels: [bug, critical]   # bug OR critical
+  assignee: jane-doe
 ```
 
 **Example: Only Merged to Main**
@@ -264,12 +272,13 @@ Filters:
 ```yaml
 Event: pull_request_merged
 Filters:
-  merged: true
-  target_branch: main  # In trigger_config
+  target_branch: main  # in trigger_config
 ```
 
 **Access Trigger Event Data in Prompt:**
 
+This GitLab example reads the issue fields. GitHub and Jira payloads use other
+paths:
 
 ```
 Issue Title: {{trigger_event.payload.object_attributes.title}}
@@ -278,7 +287,7 @@ Author: {{trigger_event.payload.user.username}}
 Labels: {{trigger_event.payload.labels}}
 ```
 
-See [Flow Triggers](flow-triggers.md) for complete event payload reference.
+See [Flow Triggers](flow-triggers.md) for the payload of each event type.
 
 ---
 
@@ -286,9 +295,9 @@ See [Flow Triggers](flow-triggers.md) for complete event payload reference.
 
 Flows need an AI agent to execute the automation tasks.
 
-#### Select Agent Type
+#### Select the agent runtime
 
-**Available agents:**
+Pick the agent in **Agent runtime**. Hosted options:
 
 1. **Codex CLI** (default)
    - Fast, non-interactive agentic coding (`codex exec`)
@@ -302,8 +311,12 @@ Flows need an AI agent to execute the automation tasks.
    - Lightweight multi-provider agentic coding CLI
    - Best for: Quick code tasks, scripting, automation
 
-**Agent CLIs on your own machines.** A flow can also run Copilot CLI,
-Cursor CLI, Claude Code or Devin CLI on a private runner that reports the
+4. **Pi** and **DeepSeek Harness**
+   - Additional hosted harnesses; see [Pi and DeepSeek Harness adapters](../../architecture/flows.md#pi-and-deepseek-harness-adapters)
+
+**Agent CLIs on your own machines.** The same list offers **Cursor on my
+runner** and the Copilot CLI, Claude Code and Devin CLI private runner host
+profiles. A flow can run these agents on a private runner that reports the
 harness as signed in. Turn on **Route by harness**, pick the model, and
 choose what happens when no runner is eligible (`harness_fallback`:
 `queue`, `fallback_server` or `fail`). Those runs use the runner user's own
@@ -403,7 +416,6 @@ The prompt tells the agent what to do. It supports template variables from the t
 
 **Template Variables:**
 
-
 Access trigger event data using `{{trigger_event.*}}` syntax:
 
 ```
@@ -414,7 +426,6 @@ Access trigger event data using `{{trigger_event.*}}` syntax:
 ```
 
 **Example Prompts:**
-
 
 **Auto-triage GitHub Issues:**
 ```
@@ -476,7 +487,7 @@ Your task:
 
 ### Tool Selection
 
-Select which MCP tools the agent can use during execution.
+Select which MCP tools the agent can use during execution. Use **Search allowed tools** to filter the list. See [Built-in tools](../tools/builtin.md) and [External MCP servers](../tools/external-mcp.md).
 
 **Tool Categories:**
 
@@ -523,27 +534,31 @@ Automatically clone repositories before the agent starts.
 
 **Configuration:**
 
+Open **Advanced Git workspace** in the flow form.
 
-**1. Enable Git Workspace Cloning**
-- Toggle **Enable Git Workspace Cloning** to ON
+**1. Enable git workspace cloning**
+- Check **Enable git workspace cloning**
 
 With the toggle off, the agent runs without a checkout: the trigger repository
 is not cloned. A flow created through the API that turns cloning off but still
 lists `repositories` keeps cloning those entries, and the run log says so;
 remove the list or turn cloning on to make the intent explicit.
 
-**2. Git User Info**
+**2. Git author**
 ```yaml
-Git User Name: Preloop
-Git User Email: git@preloop.ai
+Git author name: Preloop
+Git author email: git@preloop.ai
 ```
-Used for git commits made by the agent.
+Used for git commits made by the agent. These are the defaults.
 
 **3. Branch Configuration**
 ```yaml
-Source Branch:       # optional; blank follows the trigger's branch
-Target Branch:       # Branch to create for commits (auto-generated if empty)
+Source branch (optional):   # blank follows the trigger's branch
 ```
+
+The branch the agent creates for its commits is auto-generated. To name it,
+set `git_clone_config.target_branch` through the API; the form has no field
+for it.
 
 **Source branch** is optional, and blank is usually right. Blank means "use
 the branch from the trigger payload": for a pull or merge request, its source
@@ -560,14 +575,14 @@ every review starts from the pinned branch instead of the change under review;
 the form warns when a reviewer flow pins a branch.
 
 **4. Pull Request / Merge Request**
-- Toggle **Create Pull Request** to ON
-- **PR/MR Title:** (optional, defaults to flow name)
-- **PR/MR Description:** (optional)
+- Check **Create a pull or merge request on commit**
+- The title and description are optional and set through the API
+  (`git_clone_config.pull_request_title` and `pull_request_description`)
 
 **5. Repositories**
 
 In both **Create flow** and **Edit flow**, expand **Advanced Git workspace**,
-enable workspace cloning, then select **Add repository** for each checkout.
+enable workspace cloning, then select **Add** under **Repositories** for each checkout.
 You can edit or remove entries independently. Saving and reopening the flow keeps
 the full list. Saving with cloning disabled clears the explicit repository list
 so the executors do not clone it. Re-enabling before saving keeps the entries in
@@ -585,16 +600,16 @@ bindings.
 
 **Per Repository:**
 - **Tracker:** Select a GitHub, GitLab, or Bitbucket tracker
-- **Project:** (optional) Select a repository project from that tracker
-- **Repository URL:** (optional - leave empty to use trigger project)
-- **Clone Path:** Where to clone (e.g., `/workspace`)
-- **Branch:** (optional) Pin this repository to a branch. Blank uses the flow
+- **Project (optional):** Select a repository project from that tracker
+- **Repository URL (optional):** Leave empty to use the selected project or the trigger project
+- **Clone path:** Where to clone (for example `/workspace`). Absolute, or relative to `/workspace/`
+- **Branch (optional):** Pin this repository to a branch. Blank uses the flow
   source branch, or the trigger's branch when that is blank too
 
 **Example 1: Single Repo (from trigger)**
 ```yaml
 Repository 1:
-  Tracker: GitHub Production
+  Tracker: GitHub
   Repository URL: [empty - auto-detect from trigger]
   Clone Path: /workspace
   Branch: [empty - use default]
@@ -603,13 +618,13 @@ Repository 1:
 **Example 2: Multi-Repo**
 ```yaml
 Repository 1:
-  Tracker: GitHub Production
+  Tracker: GitHub
   Repository URL: https://github.com/acme/backend
   Clone Path: /workspace/backend
   Branch: main
 
 Repository 2:
-  Tracker: GitHub Production
+  Tracker: GitHub
   Repository URL: https://github.com/acme/frontend
   Clone Path: /workspace/frontend
   Branch: main
@@ -631,7 +646,7 @@ Use repository cloning and PR creation when the flow needs to inspect or modify 
 
 Custom initialization commands run inside the container before the agent starts (for example, `pip install -r requirements.txt` or a setup script). They execute sequentially, and any failure stops the execution.
 
-Commands run with full container privileges, so they are restricted: they are configured by administrators, and in the flow detail view they render read-only. There is no custom-commands editor in the create form.
+Commands run with full container privileges, so they are restricted: administrators configure them, and the flow details page shows them read-only. The create form has no custom-commands editor.
 
 ---
 
@@ -720,7 +735,7 @@ can reload the latest version.
 Start a run by hand before real events trigger it. The run is a real one and spends like any other:
 
 1. Click **Run now**
-2. If the prompt has `{{trigger_event.*}}` variables, the dialog **Values for the trigger event** opens
+2. If the prompt has `{{trigger_event.*}}` variables, the **Values for the trigger event** dialog opens
 3. Fill in values for each variable:
    ```
    trigger_event.payload.recipient: test@example.com
@@ -741,7 +756,7 @@ Each time a flow triggers, an **execution** is created.
 **View Executions:**
 1. Go to flow details page
 2. Scroll to **Recent executions**
-3. Or: on **Flows**, click **View all** next to **In flight** for all executions
+3. Or go to `/console/flows/executions` for the runs of all flows (see [View executions](flow-execution.md#view-executions))
 
 **Execution States:**
 - `PENDING` - Queued, not started yet
@@ -751,6 +766,9 @@ Each time a flow triggers, an **execution** is created.
 - `SUCCEEDED` - Completed successfully
 - `FAILED` - Execution failed (see logs for details)
 - `STOPPED` - Stopped by a user
+- `SKIPPED` - A [pre-check](flow-triggers.md#pre-check-skip-a-tick-when-there-is-nothing-to-do) found nothing to do, so the agent never started
+
+See [Execution States](flow-execution.md#execution-states) for details.
 
 ### Viewing Execution Details
 

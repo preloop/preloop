@@ -1,6 +1,6 @@
 # GitLab self-hosted tracker
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 A GitLab tracker synchronizes group projects and issues, registers webhooks,
 reviews merge requests and lets an implementation flow push a branch and open

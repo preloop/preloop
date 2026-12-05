@@ -5,6 +5,8 @@ access to the account in one database transaction. The console's remove and
 deactivate actions, bulk removal and `PATCH /api/v1/users/{id}` with
 `"is_active": false` all use the same operation.
 
+![Settings > Users, where each member row has an actions menu](../assets/screenshots/guide/users.png)
+
 ## What is revoked
 
 - The membership is marked inactive.
@@ -51,4 +53,9 @@ written.
 ## Permissions
 
 Removing a member and listing their machine credentials require the
-`manage_users` permission and work only within the caller's account.
+`manage_users` permission and work only within the caller's account. In
+Preloop (open source) there are no roles, so any member of the account can
+remove another. See [Roles and permissions](users/roles.md).
+
+In the console, remove or deactivate members from **Settings > Users**
+(`/console/settings/users`).

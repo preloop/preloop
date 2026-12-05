@@ -1,6 +1,6 @@
 # Usage hooks: live conversation tracking in Cost analytics
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 `preloop usage hook` ships conversation lifecycle and usage events to
 `POST /api/v1/usage/ingest` so chats appear in the Cost analytics
@@ -10,7 +10,7 @@ and OpenAI Codex CLI session rollouts.
 
 By default the command auto-detects the payload:
 
-- a Cursor hook object (`hook_event_name`) is handled as before
+- a Cursor hook object (`hook_event_name`)
 - newline-delimited generic events (`schema: preloop.usage.event.v1`)
   are the contract third-party harnesses should target
 - Codex CLI session JSONL (`type` plus `payload`, typically starting
@@ -92,7 +92,7 @@ exits 0.
 | `conversation_id` | yes | Harness conversation / thread id. |
 | `parent_conversation_id` | no | Parent thread for subagent rollup. Flag `--parent-conversation-id` and env `PRELOOP_PARENT_CONVERSATION_ID` are fallbacks, in that order. Never guessed. |
 | `id` or `external_id` | no | Dedupe key with `source`. If omitted: `{event_type}:{conversation_id}:{timestamp}:{n}`, where `n` is the 0-based index in that invocation. Same-type events in one batch therefore stay unique even when timestamp is omitted. |
-| `timestamp` | no | RFC3339. If omitted, the shipper's receive time. Omitting it on a batch of same-type events no longer collapses keys. |
+| `timestamp` | no | RFC3339. If omitted, the shipper's receive time. Omitting it on a batch of same-type events does not collapse keys. |
 | `event_type` | no | `session_start`, `session_end`, `subagent_start`, `subagent_stop`, `response`, `compaction`, or `usage`. Default: `usage` when any token/cost field is present, otherwise `response`. Unknown types are skipped. |
 | `model` | for `usage` | Source-reported model name. |
 | `input_tokens` | no | Non-negative int. Alias: `prompt_tokens`. Null or omitted means not reported, never 0. An explicit `0` is passed through. |
@@ -130,7 +130,7 @@ only signal. Wired into them, this command stores every conversation as
 a runtime session and ships a per-generation token and cost estimate.
 
 Hook payload fields referenced below come from Cursor's hooks reference
-(https://cursor.com/docs/agent/hooks, checked 2026-09-05).
+(https://cursor.com/docs/agent/hooks).
 
 For headless cursor-agent runs, the [`preloop cursor` launcher](cursor-cli.md)
 captures print-mode output and ships estimated usage without any hook
@@ -181,7 +181,7 @@ last generation, running totals, pending context tokens, title). Files
 untouched for 30 days are pruned at the next `sessionStart`. Reads are
 bounded to the delta since the last offset (8 MiB per hook process).
 
-Transcript format, checked 2026-09-05 against 169 local files under
+Transcript format, as stored under
 `~/.cursor/projects/<workspace>/agent-transcripts/<conversation_id>/`
 (subagents under `subagents/<subagent_id>.jsonl`): JSONL, one
 `{"role": "user" | "assistant", "message": {"content": [...]}}` object per
@@ -329,19 +329,19 @@ Codex CLI does not expose Cursor-style live hooks. This adapter reads a
 session rollout file (JSONL) and maps a small subset of lines onto the
 same ingest API. It is a one-shot import. There is no follow/watch mode.
 
-### What was verified
+### Sources
 
-Checked 2026-09-02 against:
+The adapter follows:
 
 - openai/codex `codex-rs/protocol/src/protocol.rs` on GitHub `main`
   (`SessionMeta`, `TokenUsage`, `TokenCountEvent`, `ThreadSource`,
   `SubAgentSource`)
 - OpenAI docs: `CODEX_HOME` defaults to `~/.codex`
   (https://developers.openai.com/codex/environment-variables)
-- 26 local rollout files from Codex CLI 0.144.4 and 0.151.0 under
+- rollout files written by Codex CLI 0.144.4 and 0.151.0 under
   `~/.codex/sessions`
 
-Verified layout and fields:
+Layout and fields:
 
 - Root: `$CODEX_HOME/sessions`, default `~/.codex/sessions`
 - Sharding: `YYYY/MM/DD/rollout-<timestamp>-<uuid>.jsonl`
@@ -359,8 +359,7 @@ Verified layout and fields:
   `payload.info.total_token_usage` (session cumulative), each with
   `input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`,
   `output_tokens`, `reasoning_output_tokens`, `total_tokens`
-- Local files contained no billed USD / cost fields on those usage
-  objects
+- Rollout usage objects carry no billed USD or cost fields
 - `response_item` and `world_state` lines contain prompts, tool output,
   and workspace text. They are never shipped
 
@@ -371,16 +370,14 @@ Verified layout and fields:
   embed an inherited parent `session_meta`; later headers with a
   different id are ignored. Inherited parent `token_count` lines, if
   present, may still be attributed to the child. `subagent_history_start_ordinal`
-  exists in protocol.rs but was not present on the local 0.144.4 child
-  rollout we inspected
+  exists in protocol.rs but is not written by Codex CLI 0.144.4 child
+  rollouts
 - `last_token_usage` is the per-request figure to ingest. Cumulative
   `total_token_usage` is used only to skip a `token_count` whose totals
   did not advance, matching openai/codex#14489 (rate-limit snapshots
-  re-emitting the previous last usage). That skip was not reproduced in
-  the local 26 files
+  re-emitting the previous last usage)
 - `event_msg` type `context_compacted` maps to `compaction` if present.
-  It was not observed in the local files (protocol.rs defines
-  `ContextCompacted`)
+  (protocol.rs defines `ContextCompacted`)
 - `task_complete` / `turn_complete` / `turn_aborted` map to `response`.
   There is no reliable `session_end` marker; we do not invent one
 - Watch/follow of a growing rollout is out of scope

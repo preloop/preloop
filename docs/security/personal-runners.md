@@ -1,49 +1,62 @@
 # Personal runners: threat model and controls
 
-A personal runner is the `preloop` CLI running as a service on a developer's own
-machine. In 0.17.0 it can run flow jobs on the harnesses installed there (for
-example GitHub Copilot CLI on the developer's own seat) and, after explicit
-opt-in on the host, accept remote sessions started from the Preloop console.
-That makes the laptop reachable from Preloop. This page states what that means,
-which controls apply, and what wave 1 does not prevent.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop. Runner sharing and the runner compliance view are Preloop Enterprise features.
+
+A *personal runner* is the `preloop` CLI running as a background service on a
+developer's own machine. It can run flow jobs on the *harnesses* (coding agent
+CLIs such as GitHub Copilot CLI) installed there, using the developer's own
+seat. After the host user opts in, it can also accept remote sessions started
+from the Preloop console. That makes the laptop reachable from Preloop.
+
+This page explains what that means, which controls apply, and what the first
+release of this feature (wave 1, Preloop 0.17.0) does not prevent. For setup
+steps, see [Run flows on your machine](../guide/runners/your-machine.md).
 
 The controls are numbered T1 to T12. Pull requests that implement them cite
-these ids and ship a test per id.
+these IDs and ship a test for each one.
 
 ## Scope of wave 1 (0.17.0)
 
 - Harness inventory published by the runner (#1480).
 - Flows routed to a runner by harness and model (#1481).
-- Remote sessions for `copilot_cli` only, started from the web console (#1482
-  runner protocol, #1483 HTTP API and console).
+- Remote sessions started from the web console (#1482 runner protocol, #1483
+  HTTP API and console). Wave 1 shipped them for `copilot_cli`. The current CLI
+  also has session adapters for `claude_code`, `cursor_cli` and `devin_cli`.
+  Each harness needs its own opt-in (T1) and its own Preloop approval hook
+  (T7).
 - Workspaces: authorized directories on the host, or temporary checkouts of a
   tracker repository with a short-lived clone credential (#1484).
 - Install prompt after `preloop login` and the account runner policy (#1479,
-  EE #182).
+  Enterprise #182).
 
-Runner sharing to teams and users is an enterprise plugin (EE #183, #186)
+Runner sharing to teams and users is a Preloop Enterprise plugin (Enterprise #183, #186)
 on the extension points described under T2.
 
-Deferred to 0.18.0: system versus user service split (#1488), MDM enrollment and device credential (#1344 track), more
-session harnesses (#1489, #1490).
+Planned for later releases at the time of wave 1: a split between system and
+user services (#1488), MDM enrollment and a device credential (#1344 track),
+and more session harnesses (#1489, #1490).
 
 ## Workstation correlation
 
-Persistent runners report the same account-salted HMAC-SHA256 workstation
-fingerprint as `preloop agents discover --report`. This self-reported correlation
-key can link a runner to discovery evidence on the same machine and account.
-It is not verified device identity or attestation. Different account salts
-produce different fingerprints. Ephemeral runners omit this key.
+Persistent runners report the same workstation fingerprint as
+`preloop agents discover --report`: an HMAC-SHA256 hash salted per account.
+This key is self-reported. It can link a runner to discovery evidence on the
+same machine and account, but it is not a verified device identity. Different
+account salts give different fingerprints. Ephemeral runners do not send it.
 
-Both commands use the platform machine ID, falling back to a random ID saved
-in the CLI configuration directory. To use an administrative reference instead,
-pass the same `--device-ref` to `preloop runner fg` and
-`preloop agents discover --report`. The runner saves that reference locally in
-`runner.json` for service restarts, and `agents discover --report` saves it as
-`device-ref`, which onboarding and a later runner also use; only its salted
-hash is reported. Pass a new
-reference to replace it. The runner refreshes the account salt every five minutes
-and sends the refreshed fingerprint on subsequent heartbeats.
+Both commands hash the platform machine ID. If there is none, they use a random
+ID saved in the CLI configuration directory. To use your own device reference
+instead, pass the same `--device-ref` to `preloop runner fg` and
+`preloop agents discover --report`. Only the salted hash is reported.
+
+- The runner saves the reference in `runner.json` so it survives service
+  restarts.
+- `agents discover --report` saves it as `device-ref`. Onboarding and later
+  runners use it too.
+- Pass a new reference to replace it.
+
+The runner refreshes the account salt every five minutes and sends the new
+fingerprint with later heartbeats.
 
 Runner API responses expose the fingerprint only to the registrant and
 same-account users with `manage_agents`. Older clients can still register without
@@ -79,11 +92,14 @@ also be disabled entirely in `~/.preloop/runner.json`
 reported for compliance but are ignored by routing and sessions.
 `preloop runner sessions disable <harness>` revokes at once. Both changes are
 audited as `runner.sessions_enabled` and `runner.sessions_disabled` with the
-host user as actor. Runner rejects with `harness_not_enabled_for_sessions`.
-Implemented by #1482 (command and runner check) and #1480 (inventory field).
+host user as actor. A host-wide switch in the same file, `{"sessions": {"enabled": false}}`, refuses
+every remote session whatever the per-harness setting says. The runner rejects
+a session for a harness that is not enabled with
+`harness_not_enabled_for_sessions`. Implemented by #1482 (command and runner
+check) and #1480 (inventory field).
 
-Consent text printed by `preloop runner sessions enable copilot_cli`, which then
-asks `Enable? [y/N]` (default no):
+`preloop runner sessions enable <harness>` prints a consent text and then asks
+`Enable? [y/N]` (default no). For `copilot_cli` the text is:
 
 ```text
 Allow remote Copilot CLI sessions on this machine?
@@ -105,7 +121,7 @@ action `runner:session_start` (`ACTION_RUNNER_SESSION_START`). The admin path is
 disclosed to the host user in the T1 consent text and in the T3 notice, which
 names the actor. Implemented by #1483.
 
-Sharing (EE #186) widens this only through the authorizer, and only with an
+Sharing (Enterprise #186) widens this only through the authorizer, and only with an
 explicit allow that names the granting rule; an authorizer with no opinion
 never opens a runner. The session routes pass `operation` (`options`,
 `start`, `list`, `turn`, `stop`, `heartbeat`), `harness`, `workspace_kind`
@@ -184,7 +200,10 @@ for the host user; otherwise the runner refuses (`copilot_approval_hook_missing`
 in the existing host-exec code). Every tool call is evaluated by Preloop
 policies and can require a console approval. The default deny-tool list from
 the host-exec profile applies, deny always wins over allow, and
-`--allow-all-tools` is never used without the hook. Implemented by #1482.
+`--allow-all-tools` is never used without the hook. The other session
+harnesses follow the same rule with their own hook and error code
+(`claude_approval_hook_missing`, `cursor_approval_hook_missing`,
+`devin_approval_hook_missing`). Implemented by #1482.
 
 ### T8. Copilot specifics
 
@@ -204,11 +223,19 @@ Implemented by #1482.
 
 ### T9. Limits
 
-Defaults: at most 2 concurrent remote sessions per runner
-(`max_concurrent_reached`), idle timeout 30 minutes (`idle_timeout`), a maximum
-session duration (`max_duration`), one turn in flight per session (409
-`turn_in_progress`), event payloads bounded to 64 KB and redacted by the
-existing redaction. Implemented by #1482 and #1483.
+Defaults:
+
+- at most 2 remote sessions at once per runner (`max_concurrent_reached`);
+- idle timeout of 30 minutes (`idle_timeout`);
+- maximum session length of 8 hours (`max_duration`);
+- one turn in flight per session (409 `turn_in_progress`);
+- event payloads capped at 64 KB and passed through the existing redaction.
+
+The host user can change the first three in the `sessions` object of
+`~/.preloop/runner.json` (`max_concurrent`, `idle_timeout_seconds`,
+`max_duration_seconds`). Values out of range fall back to the default. The
+server may lower the idle timeout for one session but never raise it.
+Implemented by #1482 and #1483.
 
 ### T10. Kill switch and stop
 
@@ -237,23 +264,28 @@ the harness for sessions on the host (T1); remove an authorized directory;
 (`preloop runner rotate-token`) or delete the runner in the console; account
 kill switch. The account runner policy (`runner_policy`: `optional`,
 `required` or `forbidden`) decides whether the CLI asks, informs or stays
-silent after login. Implemented by #1479 (login prompt and field) and EE #182
+silent after login. Implemented by #1479 (login prompt and field) and Enterprise #182
 (policy and compliance view).
 
-Consent text shown after `preloop login` when the policy is `optional` (#1479):
+Text shown after `preloop login` when the policy is `optional` (#1479). It
+includes the instance name and two documentation links:
 
 ```text
-Install a Preloop runner on this machine?
-
-The runner starts at login, runs your Preloop flows locally and reports which
-coding agents are installed here (names, versions, signed-in state; never your
-credentials). Remote sessions stay off until you enable them per agent.
-
-Install and start the runner now? [Y/n]
+A background service is installed and starts when you log in.
+It connects outbound only, to <your Preloop instance>.
+It can run flow executions on this machine.
+It reports installed agent harnesses (names, versions, and whether each one is signed in). It never reads or forwards harness credentials.
+Remote sessions stay off until you enable them for a harness.
+Remove it with: preloop runner disable
+What the runner is allowed to do: https://docs.preloop.ai/security/personal-runners/
+Guide and FAQ: https://docs.preloop.ai/guide/runners/your-machine/
+Install a Preloop runner on this machine? Only needed to run Preloop flows here. [y/N]
 ```
 
-When the policy is `required`, the same text is printed without the question,
-followed by the account message. When it is `forbidden`, one line says so.
+The default answer is no. When the policy is `required`, the account message
+(or a default line saying the organization requires a runner) is printed,
+followed by the same text without the question, and the runner is installed.
+When the policy is `forbidden`, one line says so and nothing is installed.
 
 ## What leaves the machine
 
@@ -299,7 +331,7 @@ file excerpts and are visible in the session events.
 
 - A user can uninstall or stop the runner, or use a harness on a machine that
   never enrolled. Wave 1 detects this, it does not prevent it: the compliance
-  view (EE #182) shows members as `stale` or `never_connected` and lists
+  view (Enterprise #182) shows members as `stale` or `never_connected` and lists
   ungoverned harnesses. Prevention belongs to the MDM track (#1181 managed-agent
   deployment recipes, #1186 managed-config bundles).
 - An account admin can start a session on a member's runner without asking

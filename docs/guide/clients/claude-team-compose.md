@@ -1,6 +1,6 @@
 # Claude Team in Docker Compose
 
-Editions: OSS, Cloud, Enterprise.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
 
 This guide sets up Claude Code agents that run in Docker Compose for a team on a Claude Team (or Enterprise) plan, with Preloop governing every tool call. The setup has these properties:
 
@@ -78,6 +78,8 @@ Claude Code (native)
   ok    overlay  revision 25d597859a34 delivered to /etc/claude-code/managed-settings.d/50-preloop-extensions.json and effective
   off   routing  model calls use the agent's own login or key
 ```
+
+![The Agents page, where each onboarded role appears as its own Claude Code agent](../../assets/screenshots/guide/agents.png)
 
 | Check | `ok` means | Fails when |
 |-------|-----------|------------|

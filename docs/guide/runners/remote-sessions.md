@@ -1,6 +1,6 @@
 # Remote sessions on a personal runner
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 A personal runner can host a coding agent session that you (or your account
 owner or an account admin) start from Preloop. The session runs on the runner's
@@ -562,8 +562,9 @@ actor, runner, host, harness, model and workspace: `runner_session.start_request
 `.stop_requested` and `.ended` (with the end reason). The threat model and
 controls (T1 to T12) are tracked in #1485.
 
-## Deferred to 0.18.0
+## Not supported yet
 
-GitLab checkouts (#1489), a per-project checkout cache with TTL and size cap
-and write-scoped tokens for pushing from a session (#1478). Flows keep using
+Not yet available in remote sessions: GitLab checkouts (#1489), a per-project
+checkout cache with a TTL and size cap, and write-scoped tokens for pushing
+from a session (#1478). Flows keep using
 the existing host-exec publication for pushes.

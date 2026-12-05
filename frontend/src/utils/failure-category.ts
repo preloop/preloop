@@ -104,7 +104,7 @@ export const FAILURE_CATEGORY_META: Record<string, FailureCategoryMeta> = {
   default_limit_reached: {
     label: 'default limit reached',
     tooltip:
-      'The run reached a default token, USD or turn ceiling the flow did not set. Set agent_config.limits on the flow to raise it.',
+      'The run reached a default token, USD or turn ceiling the flow did not set. Raise it under Advanced limits when you edit the flow.',
   },
   repeated_upstream_failure: {
     label: 'repeated upstream failure',

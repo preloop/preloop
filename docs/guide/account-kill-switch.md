@@ -1,16 +1,24 @@
 # Account kill switch
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
+
+![The Emergency page with the reason box and the Block new agent requests button](../assets/screenshots/guide/emergency.png)
 
 Use **Settings > Emergency** (`/console/settings/emergency`) to halt an
-account. The controls used to sit on the account page; they now have their own
-page, visible only to a reader who may use them. Owners,
-admins and roles granted `manage_kill_switch` can activate or recover scopes.
-Every authenticated account member can see the persistent console banner and
-read `GET /api/v1/account/kill-switch/status`.
+account. The page is shown only to members who may use it.
 
-Activation accepts `POST /api/v1/account/kill-switch/activate` with a `reason`
-and optional `scopes`. Omit scopes for a full halt:
+- In open-source Preloop there is no access control between members of one
+  account, so every member can activate or recover scopes.
+- With role-based access control (Preloop Cloud and Preloop Enterprise), the
+  account owner, admins and roles granted `manage_kill_switch` can activate or
+  recover scopes.
+
+Every signed-in account member sees the console banner while a halt is active
+and can read `GET /api/v1/account/kill-switch/status`.
+
+To activate by API, call `POST /api/v1/account/kill-switch/activate` with an
+optional `reason` (recorded for audit, up to 500 characters) and optional
+`scopes`. Omit `scopes` for a full halt. The scopes are:
 
 - `gateway` rejects new OpenAI, Anthropic and Gemini gateway requests with HTTP
   403, `preloop_account_halted`, and the `kill_switch` error class. Rejections

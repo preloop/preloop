@@ -1,8 +1,8 @@
 # Quick Start: Onboard Local Agents with the CLI
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-Run the installer on the machine where your agents run. After sign-in, choose how much to set up.
+Run the installer on the machine where your agents run. After you sign in, choose how much to set up. Each choice is an onboarding *level*:
 
 1. **Full onboarding** (default) connects tools, imports eligible existing remote MCP servers, routes supported models for budgets, and enables supported live console control. Fresh approval gates start off. Use the review editor to enable them. Cursor gets usage hooks. The optional runner question defaults to No.
 2. **Tools and approval hooks** (`--level native`) connects MCP tools and checks built-in actions such as shell commands and file edits.
@@ -35,7 +35,7 @@ The installer:
 
 1. Downloads the `preloop` binary into `/usr/local/bin` if it is writable, otherwise `~/.local/bin` (set `INSTALL_DIR` to choose another directory).
 2. Runs `preloop agents discover --brief --no-onboard-prompt` so you can see your detected agents, one line each, **before** signing up.
-3. Asks one question: sign in (default), sign up, use a self-hosted URL, or not now. Picking sign-up routes the browser to `/register` instead of `/login`.
+3. Asks one question: sign in (default), sign up, use a self-hosted URL, or not now. To point at your own server later, run `preloop login --url https://preloop.example.com`. Picking sign-up routes the browser to `/register` instead of `/login`.
 4. After authentication, runs `preloop agents onboard`. Choose a level and enter the numbers of the agents you want. An empty selection ends setup. Review your choices, then press Enter to set them up, `e` to edit or `n` to cancel.
 
 <figure>
@@ -90,6 +90,8 @@ are configured. MCP-only and tools-plus-hooks setup keep the existing model logi
 
 The **Agents** page lists every onboarded agent. The toolbar switches between the list, cards and canvas layouts; the canvas shows each agent connected to its tools and AI models, and you can pan and zoom it to inspect each runtime.
 
+![The Agents page listing onboarded agents with their status, requests and spend](../assets/screenshots/guide/agents-list.png)
+
 <figure>
   <img src="../../assets/animations/quickstart/dark/agents-onboarding.webp" alt="Preloop onboarding all detected agents and refreshing the agents canvas" style="width: 100%; border-radius: 8px;">
   <figcaption>Onboarding all detected agents refreshes the live agents canvas.</figcaption>
@@ -102,6 +104,7 @@ Each agent shows its **onboarding state**:
 | `Fully onboarded` | The managed MCP entry and model gateway are configured. Only calls routed through that MCP entry reach Preloop. Agent Control still requires a loaded runtime plugin. |
 | `MCP only` | The managed MCP entry is configured; no managed model gateway is configured. |
 | `Gateway only` | The model gateway is configured; no managed MCP entry is configured. |
+| `Waiting for local configuration` | Manual setup is pending: apply the printed change, then run `preloop agents onboard --resume <name>`. |
 | `Incomplete` | Detected but not fully managed yet. Run `preloop agents onboard <name>` to connect it. |
 
 An agent can also carry an **unverified** note ("Live check throttled, unverified" or "Upstream refused, unverified"): enrollment succeeded, but the direct gateway route/accounting probe was throttled or refused upstream. Retry it with `preloop agents validate <name> --live`. The probe does not launch the application; even a successful probe leaves application behavior unverified.
@@ -134,7 +137,7 @@ preloop policy apply <file>    # Apply a policy
 preloop approvals pending      # List approvals waiting on you
 ```
 
-To undo setup, run the offboard command in the receipt. Run `preloop runner setup` if you also want to execute flows on this machine.
+To undo setup, run the offboard command printed in the receipt (`preloop agents offboard <name>`). Run `preloop runner setup` if you also want to run flows on this machine. For the meaning of each level and every flag, see [Onboarding levels](cli.md#onboarding-levels).
 
 ---
 

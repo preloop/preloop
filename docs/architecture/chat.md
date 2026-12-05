@@ -99,6 +99,8 @@ Core SupportConversation/Message/Outbox/Quota models and CRUD provide generic
 ordered support persistence. Ownership generations fence both staged browser
 answers and outbox delivery. Cloud-only retrieval, independent gateway funding,
 scoped diagnostics and the private Mattermost operator bridge are supplied by
-an EE plugin. The Lit widget/operator view are lazy capability-gated OSS code;
-public landing content remains in the existing light DOM. See chat-connections.md
-and the EE Cloud support operator guide for configuration and recovery policies.
+a Preloop Enterprise plugin. The Lit widget and operator view are lazily loaded,
+capability-gated open source code; public landing content stays in the light DOM.
+See [Chat connections](../chat-connections.md) for configuration. Recovery
+policies for the hosted support bridge are in the Preloop Cloud operator guide
+(not part of this repository).

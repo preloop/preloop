@@ -52,7 +52,7 @@ assets. If monitoring is interrupted, resume without editing files or tagging:
 
 Do not manually publish a GitHub release to work around a failed tag workflow.
 Fix a release failure without moving an already published tag; use a new patch
-version when released source must change. Enterprise Edition has a separate
+version when released source must change. Preloop Enterprise has a separate
 private release process that pins the published OSS release.
 
 ## Recovery

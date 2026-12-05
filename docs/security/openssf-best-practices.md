@@ -1,6 +1,6 @@
 # OpenSSF Best Practices badge
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
 This page is a maintainer checklist for the [OpenSSF Best Practices badge](https://www.bestpractices.dev/)
 and for the Scorecard check that reports
@@ -9,9 +9,9 @@ It is not a completed questionnaire and it does not claim the badge.
 
 The authority for answers is the
 [passing criteria](https://www.bestpractices.dev/en/criteria/0).
-A dated evidence review from 2026-09-10 is in
-[OpenSSF Best Practices Badge: Readiness Guide](../OPENSSF_BEST_PRACTICES.md).
-Where the two disagree, prefer this page and the live repository.
+This page includes the findings of an evidence review dated 2026-09-10
+(see [Notes from the 2026-09-10 review](#notes-from-the-2026-09-10-review)).
+Where this page and the live repository disagree, trust the live repository.
 
 ## How Scorecard detects the badge
 
@@ -160,6 +160,24 @@ tree already has [CODE_OF_CONDUCT.md](https://github.com/preloop/preloop/blob/ma
 and [docs/architecture/governance.md](../architecture/governance.md). A
 Developer Certificate of Origin or other contributor assertion (`dco`) was
 not found.
+
+## Notes from the 2026-09-10 review
+
+- **Dependency advisories.** The September 2026 dependency review found four
+  actionable npm advisories in nanoid and Hono. Confirm their fixes have
+  landed, then scan the release you are assessing. `GO-2026-5932` concerns
+  `golang.org/x/crypto/openpgp`. The CLI no longer needs that module (scrypt
+  now lives in `cli/internal/scrypt`). One clean scan does not prove that no
+  vulnerabilities exist, so keep a fresh scan of the assessed release.
+- **Branch rules.** On 2026-09-10 the active `main-pr` ruleset required one
+  approving review but had no required CI-status rule. That enforces review,
+  not passing tests before a merge. Recheck the rules and recent runs before
+  claiming more.
+- **Signing is separate evidence.** [Release signing and provenance](../release-verification.md)
+  helps users verify downloads and supports Scorecard's Signed-Releases check.
+  [Windows Authenticode](../windows-code-signing.md) is a separate setup task.
+  Neither is required to start the passing questionnaire, and neither branch
+  protection nor a higher Scorecard score earns the badge on its own.
 
 ## What this page does not do
 

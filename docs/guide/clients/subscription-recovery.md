@@ -7,7 +7,7 @@ run:
 preloop agents reconnect "Claude Code"
 ```
 
-This command exists in CLI v1.0.2. It opens Claude sign-in and updates the
+This command needs CLI v1.0.2 or later. It opens Claude sign-in and updates the
 credential shared by the model families while preserving agent identity and
 policies. If you already have a fresh local login, add `--from-local`.
 Make one normal Claude request afterwards. If a previous onboarding attempt

@@ -44,7 +44,7 @@ returns a conflict until the other run ends.
 
 ## Find the runtime id and parent
 
-PR #1256 already provides two id handoffs. In `claude -p` mode the hook prints
+The hook hands the ids back in two ways. In `claude -p` mode the hook prints
 `preloop runtime_session_id=<id>` once on stderr. It also writes
 `~/.preloop/sessions/<external_session_id>.json`, keyed by the harness session id.
 Some harness versions suppress successful hook stderr from the captured worker

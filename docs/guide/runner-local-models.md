@@ -131,7 +131,7 @@ RUNNER_MODEL_TOTAL_SECONDS=7200
 FLOW_EXECUTION_MAX_WAIT_SECONDS=10800
 ```
 
-In the OSS Helm chart, use:
+In the open-source Helm chart, use:
 
 ```yaml
 runnerModels:

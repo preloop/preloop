@@ -1,6 +1,8 @@
-# PgBouncer (CNPG Pooler)
+# Deploy PgBouncer with the Helm chart (CNPG Pooler)
 
-The chart can deploy PgBouncer in front of its CloudNativePG cluster through
+Editions: Preloop (open source), Preloop Enterprise. Helm installs only.
+
+PgBouncer is a PostgreSQL connection pooler. The chart can deploy PgBouncer in front of its CloudNativePG (CNPG) cluster through
 the CNPG `Pooler` resource. It is off by default.
 
 ```yaml
@@ -45,7 +47,7 @@ pool must cover the app's steady total from the `database.pool` budget in
 `default_pool_size` (or lower app pool sizes) before routing in session
 mode.
 
-## Why the application is not routed through it yet
+## Why the application does not use it yet
 
 PgBouncer in **transaction** mode hands a server connection to a client only
 for the length of one transaction. Preloop currently depends on
@@ -78,3 +80,8 @@ role, as above.
 Transaction mode is the target once the items above route through a direct
 connection; until then, deploy the Pooler only for evaluation or for other
 clients.
+
+## Related
+
+- [Reference sizing for Helm on AKS](sizing-aks.md)
+- [Diagnose schema migrations during a Helm upgrade](schema-migrations.md)
