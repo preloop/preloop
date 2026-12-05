@@ -1,9 +1,14 @@
-# Schema migrations during an upgrade
+# Diagnose schema migrations during a Helm upgrade
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Enterprise. This page covers self-hosted Helm installs; Preloop Cloud runs migrations for you.
+
+For the overall upgrade steps, see [Upgrade Preloop](upgrade.md). Docker
+Compose installs run migrations through the `migrate` service instead of this
+Job.
 
 `helm upgrade` runs schema migrations from a `pre-upgrade` hook Job
-(`preloop-migration-job`). That Job starts **before** the new pods roll out and
+(`<release>-migration-job`, so `preloop-migration-job` for a release named
+`preloop`; the commands below assume that name). That Job starts **before** the new pods roll out and
 **while the previous API pods, sync workers and connected private runners keep
 serving**. A migration is therefore a concurrent writer competing for locks with
 live traffic, not a maintenance window.
@@ -91,7 +96,7 @@ for interrupted builds. A current snapshot cannot identify a historical
 blocker once its transaction has ended. Do not increase deployment timeouts
 to hide a repeatedly canceled build.
 
-## Data backfills run after the deploy
+## How data backfills run after the deploy
 
 Helm waits on the `pre-upgrade` hook for its default five minutes. When that
 runs out the release fails, but the Job keeps running and replacement pods pick
@@ -141,10 +146,10 @@ is caught in review.
 A short lock timeout only helps if the lock eventually becomes free. A session
 that is "idle in transaction" still holds an AccessShareLock on every table it
 read, for as long as it idles, so a single long-lived reader can block a
-migration indefinitely. Two paths used to do this and no longer do: the runner
-control websocket ends its transaction before waiting for the next heartbeat,
-the tracker polling worker ends its transaction before calling a tracker
-API, and the hosted-agent monitor on the flow-execution worker ends its
+migration indefinitely. Three paths used to do this and no longer do. The runner
+control websocket ends its transaction before waiting for the next heartbeat.
+The tracker polling worker ends its transaction before calling a tracker
+API. The hosted-agent monitor on the flow-execution worker ends its
 transaction after each group of per-poll reads (stop and park requests,
 tool-activity counts), so the agent status call, the NATS publishes and the
 poll sleeps run with no transaction open.
@@ -192,7 +197,7 @@ JOIN pg_stat_activity blocking ON blocking.pid = blocking_pid
 WHERE cardinality(pg_blocking_pids(blocked.pid)) > 0;
 ```
 
-## When to drain the API first
+## Decide when to drain the API first
 
 The defaults are meant to make draining unnecessary. Drain anyway when:
 
@@ -218,7 +223,7 @@ kubectl scale deploy/preloop-api --replicas=<n>
 kubectl scale deploy/preloop-preloop-sync-worker-default --replicas=<n>
 ```
 
-## Reading a failed hook
+## Read a failed migration hook
 
 ```bash
 kubectl logs job/preloop-migration-job

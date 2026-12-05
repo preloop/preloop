@@ -1,5 +1,7 @@
 # Review and status posted by Preloop
 
+Editions: Preloop (open source). Contributor documentation for this repository.
+
 Design note and threat model for `git_clone_config.platform_review`: after a
 read-only review run finishes and its result passed the flow's result schema,
 the control plane posts one pull request review and one commit status on the

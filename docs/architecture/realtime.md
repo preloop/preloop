@@ -1,28 +1,34 @@
 # Real-Time Communication
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
 
-Preloop uses a single WebSocket per client with pub/sub routing. This chapter covers MessageRouter, topics, and the unified realtime architecture.
+Preloop pushes live updates to the browser over one WebSocket per client. The
+client subscribes to named topics, and the server sends each message only to
+connections subscribed to its topic. This page covers that topic routing and how
+account events reach it.
 
-Preloop uses WebSocket connections for real-time updates:
+## How topic routing works
 
-## Unified WebSocket Architecture
+`WebSocketManager` (`backend/preloop/services/websocket_manager.py`) owns the
+open connections:
 
-Single WebSocket connection per client with pub/sub message routing:
+- Each connection belongs to one account. Broadcasts are filtered by account.
+- A client subscribes or unsubscribes per topic. Only topics listed in
+  `ACCOUNT_REALTIME_TOPICS` (`backend/preloop/services/account_realtime.py`) are
+  accepted; unknown topics are refused.
+- A connection with no subscriptions receives every topic for its account.
+- A socket attached to one session uses a `SessionStreamFilter`, which also
+  hides approval messages the viewer may not see.
 
-**MessageRouter** (`backend/preloop/services/message_router.py`):
-- Routes messages to topic-based subscribers
-- Supports wildcard subscriptions (`'*'` topic)
-- Optional per-subscriber filter functions
-- Topics: `flow_executions`, `approvals`, `system`
+Topics include `flow_executions`, `approvals`, `activity`, `runtime_sessions`,
+`managed_agents`, `agent_control`, `gateway_activity`, `budget_health`, `audit`,
+`runners`, `activity_metrics`, `presence`, `code_activity` and
+`session_progress`. The constant in `account_realtime.py` is the full list.
 
-**Benefits:**
-- Single WebSocket reduces connection overhead
-- Scalable pub/sub pattern
-- Easy to add new message types/topics
-- Clear separation of concerns
+One socket per client keeps connection overhead low, and a new message type only
+needs a new topic.
 
-> **Enterprise Features**: Preloop Cloud and Preloop Enterprise add RBAC and approval workflows with quorum, escalations and AI gates. Contact sales@preloop.ai for more information.
+> **Preloop Cloud and Preloop Enterprise** add role-based access control (RBAC) and approval workflows with quorum, escalations and AI gates. Contact sales@preloop.ai for more information.
 
 ## Execution log persistence
 
@@ -151,3 +157,9 @@ The general `/ws/unified` remains useful for the console: authenticate, send
 acknowledgement, then trigger. That stream is account-wide and has no small-frame
 guarantee. Client-side filtering cannot prevent an oversized frame from reaching
 the parser; bounded automation clients should use the flow lifecycle endpoint.
+
+## Related pages
+
+- [Frontend](frontend.md): how console views consume these topics.
+- [Flows](flows.md): the executions behind `flow_executions` events.
+- [Tool configuration and approvals](approvals.md): the source of `approvals` events.

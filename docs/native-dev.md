@@ -1,10 +1,10 @@
-# Native development (no Docker)
+# Run Preloop natively for development (no Docker)
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source). This is contributor documentation for this repository.
 
 Use this when the stack runs **on the machine** (a Linux VM, a spare host, or
 Cursor Cloud) instead of `docker compose up`. Compose remains the default for
-laptops that have Docker.
+laptops that have Docker; see the [README](https://github.com/preloop/preloop#readme).
 
 `Dockerfile.dev` at the repo root installs the same system packages. Cursor
 Cloud builds it via `.cursor/environment.json`. Humans can build it and mount
@@ -30,7 +30,7 @@ must bind-mount the repo as above.
 On Ubuntu 24.04 those are what `Dockerfile.dev` installs. On another distro,
 install the same services and keep the ports below.
 
-## One-time app install
+## Install the app (one time)
 
 From the repo root:
 
@@ -53,7 +53,7 @@ Each process in its own terminal (or tmux session):
 | PostgreSQL + pgvector | `./scripts/native-dev-deps.sh` | 5432 | User `postgres` / password `postgres`, DB `preloop`. The script also starts NATS. |
 | NATS (JetStream) | (started by `native-dev-deps.sh`) | 4222 (mon 8222) | The API **fails startup** without NATS. |
 | Backend API (`role=all`) | `source .venv/bin/activate && ./start.sh --init-test-data` | 8000 | `start.sh` loads `.env`, runs `scripts/init_db.py --force`, then `python -m preloop.server`. Omit `--init-test-data` after the first boot. |
-| Frontend (Vite) | `cd frontend && npm run dev -- --host 0.0.0.0` | 5173 | Proxies `/api`, `/mcp`, `/openai`, `/anthropic` to `:8000`. Open the app here. |
+| Frontend (Vite) | `cd frontend && npm run dev -- --host 0.0.0.0` | 5173 | Proxies `/api`, `/mcp`, `/admin`, `/docs`, `/openai` and `/anthropic` to `:8000`. Open the app here. |
 
 `scripts/init_db.py` also refreshes the global flow preset catalog on upgrades,
 without propagating template changes to account flows. If you apply migrations
@@ -78,7 +78,7 @@ gateway smoke tests. Post-deploy data backfills need both processes; if you
 skip them, run `python -m preloop.models.backfills` to complete pending backfills
 and enable readers such as the stored agent-usage totals.
 
-## `.env`
+## Configure `.env`
 
 `start.sh` only exports variables that are not already set. A missing file
 is recreated by `native-dev-install.sh` with:
