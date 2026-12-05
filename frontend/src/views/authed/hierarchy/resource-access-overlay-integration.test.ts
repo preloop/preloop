@@ -1,4 +1,4 @@
-import { expect, waitUntil } from '@open-wc/testing';
+import { expect, oneEvent, waitUntil } from '@open-wc/testing';
 import { sendKeys, sendMouse, setViewport } from '@web/test-runner-commands';
 import type { LitElement } from 'lit';
 import {
@@ -14,9 +14,28 @@ import {
   resourceSummary,
   directoryRoutes,
 } from '../../../test-helpers/access-policy';
+import { loadShoelaceTokens } from '../../../utils/test-shoelace-theme';
 import type { ResourceAccessPanel } from './resource-access-panel';
 const control = (panel: ResourceAccessPanel, name: string) =>
   panel.shadowRoot!.querySelector<HTMLElement>(`[data-testid="${name}"]`)!;
+
+async function waitForPanel(view: LitElement): Promise<ResourceAccessPanel> {
+  await view.updateComplete;
+  await customElements.whenDefined('resource-access-panel');
+  const findPanel = (): ResourceAccessPanel | null =>
+    view.shadowRoot!.querySelector<ResourceAccessPanel>(
+      'resource-access-panel'
+    );
+  await waitUntil(findPanel, 'resource access panel did not mount');
+  const panel = findPanel()!;
+  await waitUntil(
+    () =>
+      !!control(panel, 'access-control') && !!control(panel, 'tags-control'),
+    'resource access and tags controls did not load'
+  );
+  return panel;
+}
+
 /** The element a pointer at the centre of `element` would land on. */
 function deepHit(element: HTMLElement): Element | null {
   const box = element.getBoundingClientRect();
@@ -31,8 +50,7 @@ function deepHit(element: HTMLElement): Element | null {
 }
 async function pointerClick(element: HTMLElement) {
   element.scrollIntoView({ block: 'center', inline: 'nearest' });
-  // A person clicks what is painted: wait for an opening dialog to finish
-  // animating in over the page before aiming at its button.
+  // Wait for the browser to paint the control above the page.
   await waitUntil(
     () => {
       const hit = deepHit(element);
@@ -54,6 +72,7 @@ describe('resource editors above actual page controls', function () {
   this.timeout(10000);
   let api: MockApi;
   let view: LitElement;
+  before(() => loadShoelaceTokens());
   beforeEach(() => signInForTest());
   afterEach(async () => {
     view?.remove();
@@ -88,17 +107,7 @@ describe('resource editors above actual page controls', function () {
         });
         view = resourceAccessView(kind);
         document.body.append(view);
-        await waitUntil(
-          () => !!view.shadowRoot!.querySelector('resource-access-panel')
-        );
-        const panel = view.shadowRoot!.querySelector<ResourceAccessPanel>(
-          'resource-access-panel'
-        )!;
-        await waitUntil(
-          () =>
-            !!control(panel, 'access-control') &&
-            !!control(panel, 'tags-control')
-        );
+        const panel = await waitForPanel(view);
         for (const name of ['access', 'tags']) {
           const trigger = control(panel, `${name}-control`);
           trigger.focus();
@@ -164,23 +173,16 @@ describe('resource editors above actual page controls', function () {
       });
       view = resourceAccessView('managed_agent');
       document.body.append(view);
-      await waitUntil(
-        () => !!view.shadowRoot!.querySelector('resource-access-panel')
-      );
-      const panel = view.shadowRoot!.querySelector<ResourceAccessPanel>(
-        'resource-access-panel'
-      )!;
-      await waitUntil(
-        () =>
-          !!control(panel, 'access-control') && !!control(panel, 'tags-control')
-      );
+      const panel = await waitForPanel(view);
       for (const name of ['access', 'tags']) {
         const trigger = control(panel, `${name}-control`);
+        // The Cancel button can move between hit-testing and dispatching
+        // the pointer event while the opening animation is running.
+        const shown = oneEvent(panel, 'sl-after-show');
         trigger.focus();
         await sendKeys({ press: 'Enter' });
-        await waitUntil(
-          () => !!panel.shadowRoot!.querySelector('sl-dialog[open]')
-        );
+        await shown;
+        expect(panel.shadowRoot!.querySelector('sl-dialog[open]')).to.exist;
         expect(panel.shadowRoot!.querySelector('.desktop-overlay')).to.equal(
           null
         );

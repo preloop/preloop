@@ -418,6 +418,7 @@ export class AgentsView extends LitElement {
 
   private unsubscribeRealtime?: () => void;
   private refreshTimer: number | null = null;
+  private searchTimer?: number;
 
   static styles = [
     tableScrollStyles,
@@ -1450,6 +1451,8 @@ export class AgentsView extends LitElement {
       window.clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
     }
+    window.clearTimeout(this.searchTimer);
+    this.searchTimer = undefined;
     for (const timer of this.nodeAnimationTimers.values()) {
       window.clearTimeout(timer);
     }
@@ -2431,10 +2434,9 @@ export class AgentsView extends LitElement {
     this.restoreListPosition = null;
     this.syncListFilters();
 
-    // Add debounce for search query filtering
-    if ((this as any)._searchTimeout)
-      clearTimeout((this as any)._searchTimeout);
-    (this as any)._searchTimeout = setTimeout(() => {
+    window.clearTimeout(this.searchTimer);
+    this.searchTimer = window.setTimeout(() => {
+      this.searchTimer = undefined;
       void this.loadAgents();
     }, 400);
   }

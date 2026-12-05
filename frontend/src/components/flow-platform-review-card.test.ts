@@ -1,4 +1,10 @@
-import { expect, fixture, fixtureCleanup, html } from '@open-wc/testing';
+import {
+  expect,
+  fixture,
+  fixtureCleanup,
+  html,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon, { SinonSandbox, SinonStub } from 'sinon';
 import './flow-platform-review-card';
 import type { FlowPlatformReviewCard } from './flow-platform-review-card';
@@ -79,15 +85,27 @@ describe('flow-platform-review-card', () => {
         .editable=${editable}
       ></flow-platform-review-card>`
     );
-    for (let i = 0; i < 50 && (element as any).loadingTrackers; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    await waitUntil(
+      () => !element['loadingTrackers'],
+      'trackers did not finish loading'
+    );
     await element.updateComplete;
     return element;
   };
 
   const q = (element: Element, selector: string): any =>
     element.shadowRoot!.querySelector(selector);
+
+  const saveAndWait = async (
+    element: FlowPlatformReviewCard,
+    outcome: 'saved' | 'error' = 'saved'
+  ): Promise<void> => {
+    q(element, '[data-action="save"]').click();
+    await waitUntil(
+      () => q(element, `[data-${outcome}]`),
+      `save did not render the ${outcome} state`
+    );
+  };
 
   const chooseMode = async (
     element: FlowPlatformReviewCard,
@@ -138,9 +156,7 @@ describe('flow-platform-review-card', () => {
     element.addEventListener('flow-updated', (e: Event) => {
       saved = (e as CustomEvent).detail.flow;
     });
-    q(element, '[data-action="save"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await element.updateComplete;
+    await saveAndWait(element);
 
     expect(putBodies).to.have.length(1);
     expect(Object.keys(putBodies[0])).to.deep.equal(['git_clone_config']);
@@ -203,17 +219,13 @@ describe('flow-platform-review-card', () => {
     statusOn.dispatchEvent(new Event('sl-change'));
     await element.updateComplete;
 
-    q(element, '[data-action="save"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    await element.updateComplete;
+    await saveAndWait(element, 'error');
     expect(ifMatch).to.deep.equal(['"4"']);
     expect(q(element, '[data-error]').textContent).to.contain('Save again');
     // The draft survived the refresh to the latest flow.
     expect(q(element, '[data-field="mode"]').value).to.equal('automatic');
 
-    q(element, '[data-action="save"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    await element.updateComplete;
+    await saveAndWait(element);
     expect(ifMatch).to.deep.equal(['"4"', '"5"']);
     // The retry is built on the latest config, so the other change is kept.
     expect(putBodies[1].git_clone_config.repositories).to.have.length(2);
@@ -243,9 +255,7 @@ describe('flow-platform-review-card', () => {
     statusOn.checked = true;
     statusOn.dispatchEvent(new Event('sl-change'));
     await element.updateComplete;
-    q(element, '[data-action="save"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await element.updateComplete;
+    await saveAndWait(element);
     expect(putBodies[0].git_clone_config.platform_review).to.deep.equal({
       enabled: true,
       mode: 'manual',
@@ -275,8 +285,7 @@ describe('flow-platform-review-card', () => {
     fail.value = 'error';
     fail.dispatchEvent(new Event('sl-change'));
     await element.updateComplete;
-    q(element, '[data-action="save"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await saveAndWait(element);
     expect(putBodies[0].git_clone_config.platform_review.mode).to.equal(
       'manual'
     );
@@ -299,8 +308,7 @@ describe('flow-platform-review-card', () => {
     // The server echoes mode: automatic; that is the same as no mode.
     expect(q(element, '[data-action="save"]').disabled).to.equal(true);
     await chooseMode(element, 'off');
-    q(element, '[data-action="save"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await saveAndWait(element);
     expect(putBodies[0].git_clone_config.platform_review.enabled).to.equal(
       false
     );
@@ -329,9 +337,7 @@ describe('flow-platform-review-card', () => {
     context.value = 'srv/refuse';
     context.dispatchEvent(new Event('sl-input'));
     await element.updateComplete;
-    q(element, '[data-action="save"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await element.updateComplete;
+    await saveAndWait(element, 'error');
     expect(q(element, '[data-error]').textContent).to.contain(
       'platform_review is refused'
     );
@@ -514,9 +520,7 @@ describe('flow-platform-review-card', () => {
     expect(q(element, '[data-field="evidence"]').helpText).to.contain(
       'masked credentials'
     );
-    q(element, '[data-action="save"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await element.updateComplete;
+    await saveAndWait(element);
     expect(putBodies[0].git_clone_config.platform_review.evidence).to.equal(
       'captured'
     );
@@ -548,9 +552,7 @@ describe('flow-platform-review-card', () => {
     select.value = 'captured';
     select.dispatchEvent(new Event('sl-change'));
     await element.updateComplete;
-    q(element, '[data-action="save"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await element.updateComplete;
+    await saveAndWait(element);
     const saved = putBodies[0].git_clone_config.platform_review;
     expect(saved.project_ids).to.deep.equal(['p2']);
     expect(saved.evidence).to.equal('captured');
@@ -565,9 +567,7 @@ describe('flow-platform-review-card', () => {
       },
     });
     await chooseMode(element, 'off');
-    q(element, '[data-action="save"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await element.updateComplete;
+    await saveAndWait(element);
     const saved = putBodies[0].git_clone_config.platform_review;
     expect(saved.enabled).to.equal(false);
     expect(saved).to.not.have.property('project_ids');
@@ -608,9 +608,7 @@ describe('flow-platform-review-card', () => {
     });
     const ON = { enabled: true };
     const save = async (element: FlowPlatformReviewCard): Promise<any> => {
-      q(element, '[data-action="save"]').click();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      await element.updateComplete;
+      await saveAndWait(element);
       return putBodies[putBodies.length - 1].git_clone_config.platform_review;
     };
     const chooseScope = async (

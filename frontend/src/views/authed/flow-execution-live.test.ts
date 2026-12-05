@@ -63,9 +63,19 @@ describe('execution live metadata', () => {
         .executionId=${'live-one'}
       ></flow-execution-view>`
     );
+    // The initial load sets isLoading before it subscribes. Wait for the
+    // subscription and its one-time recovery before measuring live events.
     await waitUntil(
-      () => !!(view as any).execution && !(view as any).isLoading
+      () =>
+        view['wsConnected'] &&
+        !view['isLoadingLogs'] &&
+        view['realtimeRecoveryTimer'] === undefined &&
+        !view['realtimeRecovery'] &&
+        view['metadataRefreshTimer'] === undefined &&
+        !view['metadataRefreshRunning'],
+      'initial execution recovery did not finish'
     );
+    detailReads = 0;
   });
 
   afterEach(() => {
@@ -82,15 +92,6 @@ describe('execution live metadata', () => {
   });
 
   it('refreshes a private assignment and the terminal reason without reloading logs', async () => {
-    // Startup recovery deliberately reloads retained logs after subscribing.
-    // Measure status-only refreshes after that independent recovery finishes.
-    await waitUntil(
-      () =>
-        (view as any).realtimeRecoveryTimer === undefined &&
-        !(view as any).realtimeRecovery &&
-        (view as any).metadataRefreshTimer === undefined &&
-        !(view as any).metadataRefreshRunning
-    );
     snapshot = {
       ...snapshot,
       status: 'RUNNING',
@@ -121,8 +122,10 @@ describe('execution live metadata', () => {
       view.shadowRoot!.querySelector('[data-testid="error-line"]')?.textContent
     ).to.contain('5400');
     await waitUntil(
-      () => (view as any).execution.end_time === snapshot.end_time
+      () => view['execution']?.failure_category === snapshot.failure_category,
+      'the terminal metadata refresh did not finish'
     );
+    expect(logReads()).to.equal(initialLogReads);
     expect(
       view.shadowRoot!.querySelector('[data-testid="strip-duration"]')
         ?.textContent
@@ -142,7 +145,7 @@ describe('execution live metadata', () => {
         release = resolve;
       });
     status('RUNNING');
-    await waitUntil(() => detailReads === 2);
+    await waitUntil(() => detailReads === 1);
     for (let i = 0; i < 20; i++) status('RUNNING');
     status('FAILED', {
       error_message: 'Timed out',
@@ -164,22 +167,10 @@ describe('execution live metadata', () => {
     await settle();
     expect((view as any).execution.status).to.equal('FAILED');
     expect((view as any).execution.error_message).to.equal('Timed out');
-    expect(detailReads).to.equal(3);
+    expect(detailReads).to.equal(2);
   });
 
   it('keeps terminal event diagnostics when the refresh fails without retrying in a loop', async () => {
-    // Startup recovery owns an independent metadata refresh. Let it finish
-    // before measuring whether the failing terminal refresh retries itself.
-    await waitUntil(
-      () =>
-        (view as any).wsConnected &&
-        !(view as any).isLoadingLogs &&
-        (view as any).realtimeRecoveryTimer === undefined &&
-        !(view as any).realtimeRecovery &&
-        (view as any).metadataRefreshTimer === undefined &&
-        !(view as any).metadataRefreshRunning
-    );
-    const initialReads = detailReads;
     pendingRead = async () => {
       throw new Error('Unavailable');
     };
@@ -187,10 +178,10 @@ describe('execution live metadata', () => {
       error_message: 'Timed out',
       end_time: '2026-01-01T00:02:00Z',
     });
-    await waitUntil(() => detailReads === initialReads + 1);
+    await waitUntil(() => detailReads === 1);
     await settle();
     expect((view as any).execution.error_message).to.equal('Timed out');
-    expect(detailReads).to.equal(initialReads + 1);
+    expect(detailReads).to.equal(1);
   });
 
   it('preserves diagnostics added by a later event with the same status', async () => {
@@ -200,7 +191,7 @@ describe('execution live metadata', () => {
         release = resolve;
       });
     status('FAILED');
-    await waitUntil(() => detailReads === 2);
+    await waitUntil(() => detailReads === 1);
     status('FAILED', {
       error_message: 'Timed out',
       end_time: '2026-01-01T00:02:00Z',
@@ -215,7 +206,7 @@ describe('execution live metadata', () => {
     release({ ...snapshot, error_message: null, end_time: null });
     await settle();
     expect((view as any).execution.error_message).to.equal('Timed out');
-    expect(detailReads).to.equal(3);
+    expect(detailReads).to.equal(2);
   });
 
   it('ignores a detail response after unmount', async () => {
@@ -225,7 +216,7 @@ describe('execution live metadata', () => {
         release = resolve;
       });
     status('RUNNING');
-    await waitUntil(() => detailReads === 2);
+    await waitUntil(() => detailReads === 1);
     view.remove();
     release({ ...snapshot, status: 'FAILED', error_message: 'stale' });
     await settle();
@@ -239,7 +230,7 @@ describe('execution live metadata', () => {
         release = resolve;
       });
     status('RUNNING');
-    await waitUntil(() => detailReads === 2);
+    await waitUntil(() => detailReads === 1);
     pendingRead = undefined;
     snapshot = { ...snapshot, id: 'live-two', status: 'SUCCEEDED' };
     view.executionId = 'live-two';

@@ -1,7 +1,7 @@
 import { fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import type { LitElement } from 'lit';
-import { invalidateApiCaches } from '../../api';
+import { getFeatures, getUserProfile, invalidateApiCaches } from '../../api';
 import { signInForTest } from '../../test-helpers/capability-api';
 import '../../components/budget-policy-editor';
 import '../../components/team-budgets-panel';
@@ -49,11 +49,11 @@ describe('Edit controls permission states', () => {
       it(`${tag}: ${state} gates ${label}`, async () => {
         signInForTest();
         invalidateApiCaches();
-        let profileSettled = false;
+        let profileRequested = false;
         sinon.stub(window, 'fetch').callsFake(async (input) => {
           const url = String(input);
           const profile = url.includes('/auth/users/me');
-          if (profile) profileSettled = true;
+          if (profile) profileRequested = true;
           const body = profile
             ? {
                 permissions:
@@ -94,8 +94,14 @@ describe('Edit controls permission states', () => {
         }
         const element = await fixture<LitElement>(document.createElement(tag));
         const view = element as any;
-        await waitUntil(() => profileSettled);
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await waitUntil(() => profileRequested);
+        // Join the profile read the permission controller started. The mock
+        // records the fetch before the response body has been read.
+        await getUserProfile().catch(() => undefined);
+        if (tag === 'user-management-view') {
+          // The feature response enables the separate assign_roles check.
+          await getFeatures();
+        }
         Object.assign(view, {
           readOnly: state === 'explicit readonly',
           loading: false,
