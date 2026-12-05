@@ -151,7 +151,7 @@ skipped inputs.
 Declared intent is attached or discovered, in order of precedence:
 
 1. Payload `intent_docs`: workspace-relative paths (deliverable inline
-   via the standard [`workspace_files` seed](../../webhook-triggers.md))
+   via the standard [`workspace_files` seed](../../webhook-triggers.md#seed-files-into-workspace-workspace_files))
    or hygiene-checked URLs.
 2. Repository conventions: `ARCHITECTURE.md`, `docs/architecture*`,
    `README.md` (head), `MISSION.md`, `STRATEGY.md`, `VISION.md`,
@@ -249,7 +249,7 @@ plan with nothing drifted and nothing `not_checkable`.
 
 Drift needs a baseline, and until now the only way to deliver one was to
 attach the previous `result.json` as a file: `previous_result_path`
-pointing at a [`workspace_files` seed](../../webhook-triggers.md), or a
+pointing at a [`workspace_files` seed](../../webhook-triggers.md#seed-files-into-workspace-workspace_files), or a
 hygiene-checked URL. Both need a human holding the previous result, and
 the seed transport is capped at 96 KiB base64 per file, below a full
 review envelope.
