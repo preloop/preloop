@@ -1,6 +1,10 @@
 # Tool Configuration and Approval Workflow
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
+
+For setup and usage, see [Timeout decisions](../guide/approvals/timeout-decisions.md), [AI approvals](../guide/approvals/ai-approvals.md) and [Approval notifications](../guide/approvals/notifications.md).
+
+![The Tools page, where each tool's approval workflow is configured](../images/reference/console-tools.png)
 
 Tool configuration records which tools are enabled and whether they need a human in the loop. This chapter covers approval workflows, the permission-check path for native tools, and `ask_user`.
 
@@ -15,7 +19,7 @@ its exact session rollout using bounded reads, never transcript content or a
 shared model configuration. MCP approvals retain authenticated runtime session
 links and show an unknown turn model when no authoritative model is reported.
 
-## Native approval readiness
+## Check native approval readiness
 
 The Tools native-mode control and agent page read `/account/approval-readiness`
 before a run. This read follows the native workflow resolver's agent pin,
@@ -38,11 +42,11 @@ reporter names through `/fleet/identities`; last-reported onboarded counts stay
 labelled as observations. A failed or missing identity read says current enrollment
 is unknown. Decommissioned agents retain their report history.
 
-## Tool Configuration and Approval Workflow
+## How tool configuration and approvals fit together
 
 Preloop includes comprehensive infrastructure for managing tool configurations and implementing human-in-the-loop approval workflows for sensitive tool operations.
 
-### Tool Configuration Management
+### Tool configuration models
 
 **Database Models:**
 - **`ToolConfiguration`**: Defines which tools are enabled for an account, their configuration parameters, and approval requirements
@@ -51,11 +55,12 @@ Preloop includes comprehensive infrastructure for managing tool configurations a
   - Stores tool-specific configuration in JSONB format
 
 - **`ApprovalWorkflow`**: Defines rules for when and how tool executions require approval
-  - Configurable approval modes: manual, auto-approve, auto-reject
+  - `approval_type` selects the delivery mechanism (`manual`, `slack`, `mattermost`, `webhook`)
+  - `timeout_decision` sets what happens when the request expires (`decline` by default, or `approve`)
   - Optional webhook integration for external approval systems
-  - Supports workflow-specific settings (e.g., timeout duration, required approvers)
+  - Supports workflow-specific settings (for example `timeout_seconds`, `approver_user_ids`, `approver_team_ids`, `approvals_required`)
 
-### Approval Workflow Architecture
+### Approval request lifecycle
 
 ```mermaid
 graph TD
@@ -113,8 +118,9 @@ graph TD
 **Approval links.** Emitted links point at the console SPA route `/console/approval/<id>` (token-free for in-session agent notices; email/webhook links append `?token=` so a signed-out recipient can still be answered through the public token endpoints). A bare `/approval/<id>` is served by a backend shim that redirects to the console page, keeping previously emitted links working. Every lifecycle transition is persisted as an `ApprovalEvent` (creation, per-channel notification fan-outs with recipients, opens, votes with actor and channel, escalations, AI/bypass resolutions, expiry) and rendered as a workflow-history timeline on the console approval page and the public token page.
 
 **API Endpoints:**
-- `GET /api/v1/tool-configurations` - List all tool configurations for account
+- `GET /api/v1/tools` - List tools for the account, with their configuration and rules
 - `POST /api/v1/tool-configurations` - Create new tool configuration
+- `GET /api/v1/tool-configurations/{id}` - Read one tool configuration
 - `PUT /api/v1/tool-configurations/{id}` - Update tool configuration
 - `DELETE /api/v1/tool-configurations/{id}` - Delete tool configuration
 - `GET /api/v1/approval-workflows` - List approval workflows
@@ -125,7 +131,7 @@ graph TD
 - `POST /approval/{id}/decide` - Public endpoint for approval responses (token-based)
 - `POST /approval/{id}/approve` and `/decline` - Token-based decision with the path naming the decision; the generic webhook payload carries these as `decision.approve_url` and `decision.decline_url`
 - `POST /api/v1/approvals/{id}/expire` - Runtime-bearer endpoint the CLI hook calls when its own deadline passes (reason `hook_deadline`). Only the agent or key that raised the approval may expire it. A pending request becomes `expired` and is broadcast, so no surface keeps offering Approve or Deny; a decision that landed first is returned with `decided_by` and wins. The hook's deadline is always below the host hook timeout (capped for Claude Code's 600 s default), and its deny reason names the timeout, never a transport failure.
-- `POST /api/v1/agents/permission-check` - Lets an onboarded agent raise an approval for one of its **native/built-in** tool calls (not just MCP tools), authenticated with the agent's managed-runtime credential. It uses `ApprovalService.create_and_notify` and polls the request until decided, returning `{"decision":"allow"|"deny","reason","request_id","timed_out","decided_by"}` (deny is the safe default). The response also includes `approval_outcome` for a resolved approval. `decided_by` carries the approver’s display label or `AI review` for the CLI. Automatic policy approvals retain the `policy` label. The request may carry `approval_request_id`, an id the hook proposes for the approval this call creates (ignored when taken), so the hook can name the approval while the call is still held. `timed_out: true` marks an expired approval. It remains a deny in CLI and runtime adapters, including with fail-open enabled; it must not become a local prompt that could bypass a required central approval. Transport failures and timeouts fail closed by default. Explicit fail-open applies only to transport/timeouts and HTTP 5xx availability failures; HTTP 4xx, malformed replies, and invalid configuration always block. A local `preloop agents pause` (time-limited, max 24h, stored in `~/.preloop/approvals-pause.json`) makes the CLI hook skip this endpoint and return no decision until it expires or `preloop agents resume` runs; it is not audited server-side yet. The request's non-sensitive originating adapter travels as a `_preloop_source` marker inside `tool_args` so approver surfaces can distinguish e.g. a Cursor-originated `Write` from a Claude Code one without a schema migration. A client `deny` is honoured before native access rules so a Preloop allow cannot widen the host agent's policy. Rules then run before the hook's `client_decision` allow is honoured, and a matching rule wins (a blocked tool is denied without creating an approval). Only scoped rules whose stored `source` is `agent` or absent are honoured, so per-agent MCP rules named like native tools do not fire.
+- `POST /api/v1/agents/permission-check` - Lets an onboarded agent raise an approval for one of its **native/built-in** tool calls (not just MCP tools), authenticated with the agent's managed-runtime credential. It uses `ApprovalService.create_and_notify` and polls the request until decided, returning `{"decision":"allow"|"deny","reason","request_id","timed_out","decided_by"}` (deny is the safe default). The response also includes `approval_outcome` for a resolved approval. `decided_by` carries the approver's display label or `AI review` for the CLI. Automatic policy approvals retain the `policy` label. The request may carry `approval_request_id`, an id the hook proposes for the approval this call creates (ignored when taken), so the hook can name the approval while the call is still held. `timed_out: true` marks an expired approval. It remains a deny in CLI and runtime adapters, including with fail-open enabled; it must not become a local prompt that could bypass a required central approval. Transport failures and timeouts fail closed by default. Explicit fail-open applies only to transport/timeouts and HTTP 5xx availability failures; HTTP 4xx, malformed replies, and invalid configuration always block. A local `preloop agents pause` (time-limited, max 24h, stored in `~/.preloop/approvals-pause.json`) makes the CLI hook skip this endpoint and return no decision until it expires or `preloop agents resume` runs; it is not audited server-side yet. The request's non-sensitive originating adapter travels as a `_preloop_source` marker inside `tool_args` so approver surfaces can distinguish e.g. a Cursor-originated `Write` from a Claude Code one without a schema migration. A client `deny` is honoured before native access rules so a Preloop allow cannot widen the host agent's policy. Rules then run before the hook's `client_decision` allow is honoured, and a matching rule wins (a blocked tool is denied without creating an approval). Only scoped rules whose stored `source` is `agent` or absent are honoured, so per-agent MCP rules named like native tools do not fire.
 
 **Approval outcomes for agents.** A completed MCP call that required approval
 appends a separately labelled text block and includes the same decision in

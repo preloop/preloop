@@ -1,6 +1,11 @@
 # OpenSSF Best Practices Badge: Readiness Guide
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
+
+!!! note "Superseded"
+    This dated review has been merged into
+    [OpenSSF Best Practices badge](security/openssf-best-practices.md). Use
+    that page. This copy is kept only as a historical record.
 
 The [OpenSSF Best Practices badge](https://www.bestpractices.dev/) is a
 maintainer self-assessment against published criteria. It is separate from

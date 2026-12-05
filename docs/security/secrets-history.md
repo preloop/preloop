@@ -1,6 +1,6 @@
 # Disposition of historical secret-scan findings
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
 The gitleaks history scan (`.github/workflows/secret-scan.yml`) walks the
 full history of `main` on every push and PR. It reports clean because every

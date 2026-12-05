@@ -1,20 +1,17 @@
-# Windows
+# Run Preloop on Windows
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
-
-This page used to be titled "Windows (WSL2)". The path and section anchors are
-unchanged, so existing links keep working.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 **The Preloop CLI runs natively on Windows.** Every release publishes Windows
 CLI binaries for `amd64` and `arm64`, installable with a PowerShell one-liner
 (see [Windows CLI install](../windows-cli.md)). Release binaries pass a
 required Microsoft Defender scan before publication.
 
-To run the full OSS server stack on a Windows machine, use Docker Desktop with
+To run the full open-source server stack on a Windows machine, use Docker Desktop with
 the WSL2 backend, described below. WSL2 also remains fully supported for the
 CLI if you prefer a Linux environment.
 
-## Run the OSS stack
+## Run the server stack under WSL2
 
 Preloop's release Docker Compose file has no bind mounts into the host, no
 `network_mode: host`, and does not mount the Docker socket, so it runs
@@ -32,7 +29,7 @@ unmodified under Docker Desktop.
     curl -fsSL https://preloop.ai/install/oss | sh
     ```
 
-From here, follow [Install the OSS Stack](installation.md); nothing else differs.
+From here, follow [Install the open-source stack](installation.md). Nothing else differs.
 
 !!! warning "Keep the install directory on the WSL filesystem"
     Install to a WSL path such as `~/.preloop-oss` (the default). Do **not** set
@@ -52,13 +49,21 @@ From here, follow [Install the OSS Stack](installation.md); nothing else differs
 irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
+For a self-hosted instance, download the installer from your console URL
+instead so you get the version your instance accepts:
+
+```powershell
+$env:PRELOOP_URL = 'http://localhost:3000'   # your console URL
+irm "$env:PRELOOP_URL/install/cli.ps1" | iex
+```
+
 The installer verifies the binary against the release checksums and adds it to
 your user `PATH`. See [Windows CLI install](../windows-cli.md) for pinning a
 version, building from source, and Defender guidance.
 
 ### Inside WSL {#inside-wsl-recommended}
 
-Use the standard installer, it is an ordinary Linux install:
+Use the standard installer. It is an ordinary Linux install (use your console URL in place of `https://preloop.ai` for a self-hosted instance):
 
 ```bash
 curl -fsSL https://preloop.ai/install/cli | sh
@@ -139,8 +144,8 @@ CLI installed inside WSL behaves exactly as on Linux.
     there, on a volume only your user account can read. Inside WSL the `0600`
     mode is enforced.
 
-## Reporting Windows issues
+## Report a Windows issue
 
-We want the bug reports. Please include your
+Please include your
 Windows version, whether you are on WSL or the native binary, and the output of
 `preloop version` in a [GitHub issue](https://github.com/preloop/preloop/issues).

@@ -1,4 +1,6 @@
-# Plugin startup and worker health
+# Check plugin startup and worker health
+
+Editions: Preloop (open source) core, used by Preloop Enterprise plugins. Contributor and operator documentation.
 
 `preloop-sync worker` (including `--tasks` and `--exclude-tasks`), scheduler
 and monitor discover plugins before starting their service loops. Installed
@@ -25,10 +27,12 @@ or absent extensions do not add a status connection. Process records contain plu
 and loaded booleans, task counters, task filters and timestamps. They contain no
 configuration, exception text, task arguments or credentials.
 
+## Read plugin health
+
 `GET /api/v1/health/plugins` reads that bucket and requires
 `Authorization: Bearer <operator token>`, matching `PLUGIN_STATUS_OPERATOR_TOKEN`
 on the API (a secret-typed setting that also loads from native `.env` files).
-Both compose API services pass the variable from `.env`. For Helm, use `extraEnv`
+The `api` service in `docker-compose.yml` passes the variable from `.env`. For Helm, use `extraEnv`
 with `name: PLUGIN_STATUS_OPERATOR_TOKEN` and a `valueFrom.secretKeyRef` pointing
 to the operator-managed secret. Keep this credential distinct from account keys.
 This credential authorizes only this read-only surface; ordinary
@@ -46,6 +50,8 @@ successful completion releases it for the next fire. These records survive
 process restarts in JetStream storage. Fresh installations wait for their first
 scheduled fire, with five minutes allowed for task delivery/completion. Existing
 installations begin accumulating evidence when this version first starts.
+
+## Upgrade notes
 
 Policy loading now resolves `cel_validation_service` through the registry.
 The former working-directory-dependent import dates to commit `27967afc45`

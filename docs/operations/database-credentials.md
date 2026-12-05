@@ -1,6 +1,6 @@
 # Database credentials: where they live and how to rotate them
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 The chart used to render `DATABASE_URL` as a literal environment value in
 every pod spec, built from `database.cnpg.auth.password`, whose default
@@ -36,7 +36,7 @@ move, so restart the deployments yourself:
 kubectl -n <namespace> rollout restart deployment -l app.kubernetes.io/instance=<release>
 ```
 
-## Rotating the CNPG superuser
+## Rotate the CNPG superuser password
 
 Deployments that are still on the default password should treat it as
 compromised: anything with network access to the database could have used
@@ -65,7 +65,7 @@ still builds its URL from `database.cnpg.auth.password`, set that value to
 the new password in the same change, or the API pods will fail to connect
 after the next upgrade rewrites the credentials Secret.
 
-## Better: stop using the superuser for the application
+## Give the application its own database role
 
 The chart bootstraps CNPG with `bootstrap.initdb.owner: postgres` and
 supplies the owner credentials itself (`<release>-db-user`), so the
@@ -112,7 +112,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT ALL ON TABLES TO <user>;
 ```
 
-## Then: turn the superuser password off
+## Turn off the superuser password
 
 Once nothing connects as `postgres` over the network:
 
@@ -127,7 +127,7 @@ through `kubectl cnpg psql <cluster>` (or `kubectl exec` into the instance
 pod), which authenticates as a local peer rather than over TCP. The chart
 stops rendering the superuser Secret in that mode.
 
-## Checking the result
+## Check the result
 
 ```bash
 # No credential should be visible in a pod spec.

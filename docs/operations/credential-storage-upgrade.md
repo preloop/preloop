@@ -11,7 +11,7 @@ Existing tokens retain their scopes, expiry, revocation state, ownership and
 machine restrictions. This migration covers these three fields; it is not a
 complete inventory or audit of every stored secret.
 
-## Preparation
+## Prepare for the upgrade
 
 Rehearse with a disposable copy and take a restorable backup. Protect old backups
 and WAL: they can retain plaintext after the live schema is upgraded. Apply your
@@ -32,7 +32,7 @@ maps stay in place. Use the new release's migration code with the deployment's
 database and encryption configuration. Do not put secrets on the command line
 or enable SQL parameter logging.
 
-## Backfill
+## Backfill encrypted credentials
 
 From `backend/preloop/models` in the new release's environment:
 
@@ -68,7 +68,7 @@ head` runs the backfill and the (now empty) `20261111_credential_columns`
 revision in order. Empty fresh installs need no credential backfill, but still
 require the normal production security settings.
 
-## Column removal
+## Remove the old columns
 
 `20261111_credential_columns` no longer drops the columns. Dropping them in the
 same release broke every API key and model lookup on pods of the previous

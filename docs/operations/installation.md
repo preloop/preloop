@@ -1,17 +1,17 @@
-# Install the Open-Source Stack
+# Install the open-source stack
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 After this page you have the full Preloop control plane (API, console, MCP firewall, and model gateway) running on your own machine or server under the Apache 2.0 license, with the first user created and public signup closed.
 
 !!! tip "Prefer not to run anything?"
     [Preloop Cloud](https://preloop.ai) is the hosted service with the same
-    core features, see the [Quick Start](../guide/quickstart.md). Both paths use the
+    core features. See the [Quick Start](../guide/quickstart.md). Both paths use the
     same CLI and console.
 
 ## Prerequisites
 
-- Docker with the Compose v2 plugin (the installer checks and tells you exactly what is wrong, see [Troubleshooting](../guide/troubleshooting.md#installer))
+- Docker with the Compose v2 plugin (the installer checks it and tells you what is wrong; see [Troubleshooting](../guide/troubleshooting.md#installer))
 - macOS, Linux, or Windows: on Windows the server stack runs under Docker Desktop with the [WSL2 backend](windows-wsl2.md), so run this installer from inside your WSL shell (the CLI itself also runs natively on Windows)
 
 ## 1. Install and start the stack
@@ -65,7 +65,7 @@ curl -fsSL https://preloop.ai/install/oss | \
 | `PRELOOP_ADMIN_USERNAME` / `PRELOOP_ADMIN_EMAIL` / `PRELOOP_ADMIN_PASSWORD` | Unattended first-user creation (email is validated up front; the run fails fast on a malformed address) |
 | `PRELOOP_SKIP_ADMIN=1` | Skip first-user creation, leave signups open |
 | `PRELOOP_BOOTSTRAP_TOKEN` | Provide your own first-user setup token instead of the generated one (kept across re-runs) |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `PRELOOP_SKIP_SMTP=1` | Mail settings; see [Email (SMTP)](#email-smtp) |
+| `SMTP_HOST`, `SMTP_PORT` (default `587`), `SMTP_SECURITY`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_FROM_NAME` (default `Preloop`), `PRELOOP_SKIP_SMTP=1` | Mail settings; see [Email (SMTP)](#email-smtp) |
 | `PRELOOP_DISABLE_TELEMETRY=true` | Disable the daily version check-in; saved in the install's `.env`. Set on every test/CI install |
 | `DISABLE_VERSION_CHECK=true` | Compatibility alias for the same opt-out; also saved in `.env` |
 | `INSTALL_DIR` | Override `~/.preloop-oss` |
@@ -115,7 +115,7 @@ The installer defaults to the version your instance accepts. An explicit
     every release). In PowerShell, set `$env:PRELOOP_URL = 'http://localhost:3000'`
     to your console URL, then run `irm "$env:PRELOOP_URL/install/cli.ps1" | iex`. See
     [Windows CLI install](../windows-cli.md). Do not use the shell installer
-    under Git Bash, it silently installs to a directory that is not on the
+    under Git Bash: it silently installs to a directory that is not on the
     Windows `PATH`. See [Windows](windows-wsl2.md) for WSL, manual download,
     and current limits.
 
@@ -129,7 +129,7 @@ SMTP server in `.env`. Without `SMTP_HOST` no email is sent.
 | `SMTP_HOST`, `SMTP_PORT` | The mail server. |
 | `SMTP_SECURITY` | `starttls` (default): connect in plain text and upgrade with STARTTLS, usually port 587. `ssl`: implicit TLS from the first byte, usually port 465. `none`: no encryption, for an internal relay only, usually port 25. |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | Optional. Leave both empty for a relay that accepts mail without authentication; Preloop then sends without `AUTH`. Preloop never sends them when `SMTP_SECURITY=none` and reports an error instead. |
-| `SMTP_FROM`, `SMTP_FROM_NAME` | The sender address and name. |
+| `SMTP_FROM`, `SMTP_FROM_NAME` | The sender address and display name (default `Preloop`). |
 
 If the mail server reports `STARTTLS extension not supported by server`, set
 `SMTP_SECURITY` to `ssl` or, for an internal relay without credentials,
@@ -143,7 +143,7 @@ The console says the email was not sent and why in one sentence (for
 example, that `SMTP_HOST` is empty or that the server rejected the
 credentials); fix the setting, then use **Resend invitation** on the pending invitation.
 
-## Managing the stack
+## Manage the stack
 
 ```bash
 cd ~/.preloop-oss
@@ -154,7 +154,21 @@ docker compose down     # stop
 docker compose up -d    # start again
 ```
 
-Re-running the installer upgrades in place and preserves your configuration, see [Upgrading Preloop](upgrade.md) for the full semantics (pre-upgrade database dumps land in `~/.preloop-oss/backups/`).
+The installer starts the stack with extra Compose files next to
+`docker-compose.yaml`: `docker-compose.auth.yaml` (always) and
+`docker-compose.tls.yaml` (when it set up the nginx + certbot proxy). Plain
+`docker compose` commands read only `docker-compose.yaml` and the `.env`
+file, so they do not manage the TLS proxy. To include every file, set
+`COMPOSE_FILE` in your shell first:
+
+```bash
+# With the installer's TLS proxy:
+export COMPOSE_FILE=docker-compose.yaml:docker-compose.auth.yaml:docker-compose.tls.yaml
+# Without it:
+export COMPOSE_FILE=docker-compose.yaml:docker-compose.auth.yaml
+```
+
+Re-running the installer upgrades in place and keeps your configuration. See [Upgrade Preloop](upgrade.md) for details, including the pre-upgrade database dumps in `~/.preloop-oss/backups/`.
 
 ## Next steps
 
@@ -162,12 +176,14 @@ Re-running the installer upgrades in place and preserves your configuration, see
 - [Expose Preloop with TLS](tls.md): manual reverse-proxy setup if you did not use the installer's TLS overlay
 - [Onboard local agents with the CLI](../guide/quickstart-cli.md)
 - [Troubleshooting](../guide/troubleshooting.md): docker preflight messages, registration reopen semantics, install.log
-- For Kubernetes, use the [Helm chart](https://github.com/preloop/preloop/tree/main/helm/preloop) (`helm install preloop ./helm/preloop` from a repo checkout)
+- For Kubernetes, see [Deploy on Kubernetes with Helm](kubernetes-helm.md). Before going live, work through [Harden a production install](production-hardening.md) and [Back up and restore](backup-and-restore.md)
+- [Run PgBouncer in front of PostgreSQL](pgbouncer.md) and [tune request rate limits](rate-limiting.md) for larger installs
+- [Turn on authenticator (MFA) sign-in](mfa.md)
 - On Azure Kubernetes Service, size the install with [Reference sizing for Helm on AKS](sizing-aks.md)
 
 !!! info "Editions"
     **Preloop** (open source, this page) is free forever. **Preloop Cloud** is
     the hosted service at preloop.ai. Users, invites and teams are included in
-    **Preloop (OSS)**, without access controls between users. **Preloop
+    open-source **Preloop**, without access controls between users. **Preloop
     Enterprise** adds roles, RBAC/ABAC, team budgets and advanced FinOps workflows for self-hosted
     deployments, contact [sales@preloop.ai](mailto:sales@preloop.ai).

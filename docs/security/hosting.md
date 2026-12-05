@@ -1,6 +1,6 @@
 # Hosting and subprocessors
 
-Editions: Cloud. This page describes where Preloop Cloud (preloop.ai) runs
+Editions: Preloop Cloud. This page describes where Preloop Cloud (preloop.ai) runs
 and which third parties process data for it. It does not apply to
 self-hosted Preloop: a self-hosted install sends nothing to us except the
 optional daily version check described in

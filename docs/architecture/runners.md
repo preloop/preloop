@@ -103,7 +103,7 @@ Who may use a runner is the owner-or-admin rule in
 `account_hooks.may_start_runner_session` / `may_use_runner_for_flows`. The
 session routes pass `operation`, `harness`, `workspace_kind` and
 `workspace_id` to the authorizer, which may widen the rule only with an
-explicit allow naming a rule (EE runner sharing, grants in
+explicit allow naming a rule (runner sharing in Preloop Enterprise, grants in
 `runner_share_grant`, owner consent policy in `runner_sharing_policy`). Each
 heartbeat calls `runner_sessions.reauthorize_live_sessions`, which re-checks
 non-owner sessions and queues a kill for those no longer allowed before the

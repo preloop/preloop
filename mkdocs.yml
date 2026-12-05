@@ -189,7 +189,7 @@ nav:
       - Delegated grants: guide/grant-introspection.md
       - Sensitive data: guide/sensitive-data.md
       - Account kill switch: guide/account-kill-switch.md
-      - Weekly report settings: weekly-report-v3.md
+      - Configure the weekly report: weekly-report-v3.md
       - Operator notes: guide/operator-notes.md
       - Operator note verification: guide/operator-notes-smoke.md
       - Spawning workers: guide/spawning-workers.md
@@ -238,7 +238,7 @@ nav:
   - Flows:
       - Creating flows: guide/flows/creating-flows.md
       - Flow triggers: guide/flows/flow-triggers.md
-      - Webhook triggers: webhook-triggers.md
+      - Trigger a flow from a webhook: webhook-triggers.md
       - Flow execution: guide/flows/flow-execution.md
       - Persistent execution: guide/flows/persistent-execution.md
       - Flow state: guide/flows/flow-state.md
@@ -272,7 +272,6 @@ nav:
           - Transcript evaluation: guide/flows/transcript-evaluation.md
           - "Scanner binaries: decision note": guide/flows/scanner-binaries-decision.md
           - Scanner agent image: guide/flows/scanner-image.md
-          - "Portfolio review: PRD": prd/portfolio-review-flow.md
       - Trigger from CI: guide/flows/ci-trigger.md
       - GitHub Actions: guide/flows/github-actions.md
       - Restricted CI setup: guide/flows/restricted-ci.md
@@ -291,7 +290,7 @@ nav:
           - Bitbucket and Jira quickstart: guide/bitbucket-jira-quickstart.md
           - Jira repository binding: guide/flows/jira-repository-binding.md
       - Chat and notifications:
-          - Chat connections (Slack, Mattermost, Discord): chat-connections.md
+          - Chat connections (Slack, Mattermost, Discord, Teams): chat-connections.md
           - "Slack: approvals and chat": guide/approvals/slack.md
       - Agent runtimes:
           - OpenClaw: guide/integrations/openclaw.md
@@ -323,30 +322,36 @@ nav:
       - Deleting your account: guide/users/deleting-your-account.md
 
   - Self-hosting and operations:
-      - Anthropic Enterprise hooks: operations/anthropic-inference-hooks.md
-      - Claude self-hosted runner identity: operations/anthropic-self-hosted-runner.md
-      - Managed Claude endpoint rollout: operations/anthropic-managed-rollout.md
-      - Anthropic acceptance and evidence: operations/anthropic-acceptance.md
-      - Install the OSS stack: operations/installation.md
-      - Windows: operations/windows-wsl2.md
-      - TLS reverse proxy: operations/tls.md
-      - Upgrading Preloop: operations/upgrade.md
-      - Upgrade acceptance: operations/upgrade-acceptance.md
-      - Schema migrations: operations/schema-migrations.md
-      - Database credentials: operations/database-credentials.md
-      - Credential storage upgrade: operations/credential-storage-upgrade.md
-      - PgBouncer: operations/pgbouncer.md
-      - Request rate limiting: operations/rate-limiting.md
+      - Install the open-source stack: operations/installation.md
+      - Run Preloop on Windows: operations/windows-wsl2.md
+      - Deploy on Kubernetes with Helm: operations/kubernetes-helm.md
+      - Expose Preloop with TLS: operations/tls.md
+      - Harden a production install: operations/production-hardening.md
+      - Upgrade Preloop: operations/upgrade.md
+      - Back up and restore: operations/backup-and-restore.md
+      - Diagnose schema migrations (Helm): operations/schema-migrations.md
+      - Rotate database credentials: operations/database-credentials.md
+      - Upgrade credential storage: operations/credential-storage-upgrade.md
+      - Deploy PgBouncer (Helm): operations/pgbouncer.md
+      - Configure request rate limiting: operations/rate-limiting.md
+      - Monitor Preloop health: operations/monitoring-and-health.md
+      - Configure data retention: operations/data-retention.md
       - API traffic and account health: operations/api-traffic-and-account-health.md
       - Durable audit delivery: operations/audit-outbox.md
       - Gateway memory: operations/gateway-memory.md
       - Gateway activity storage: operations/gateway-activity-storage.md
-      - Reference sizing on AKS: operations/sizing-aks.md
-      - Session embedding worker: operations/session-embedding.md
-      - Session search: operations/session-search.md
+      - Size a Helm install on AKS: operations/sizing-aks.md
+      - Rehearse an upgrade locally: operations/upgrade-acceptance.md
+      - Operate session search: operations/session-search.md
+      - Run the session embedding worker: operations/session-embedding.md
       - OTLP export: guide/observability-otlp.md
       - OTLP attribute stability: guide/otlp-attribute-stability.md
       - Browser error reporting: operations/browser-error-reporting.md
+      - "Anthropic (Preloop Enterprise)":
+          - Anthropic Enterprise hooks: operations/anthropic-inference-hooks.md
+          - Claude self-hosted runner identity: operations/anthropic-self-hosted-runner.md
+          - Managed Claude endpoint rollout: operations/anthropic-managed-rollout.md
+          - Anthropic acceptance and evidence: operations/anthropic-acceptance.md
 
   - Security and compliance:
       - Security and privacy: security/security-privacy.md
@@ -359,22 +364,28 @@ nav:
       - Credentials at rest: security/credentials-at-rest.md
       - CRA Article 14 runbooks: security/article-14-runbooks.md
       - Historical secret-scan findings: security/secrets-history.md
-      - Code signing policy: code-signing-policy.md
-      - Windows code signing: windows-code-signing.md
-      - Continuous fuzzing: fuzzing.md
       - OpenSSF Best Practices badge: security/openssf-best-practices.md
-      - OpenSSF badge readiness (2026-09-10): OPENSSF_BEST_PRACTICES.md
-      - Release verification: release-verification.md
-      - Release SBOM and audit gate: release-sbom-audit.md
-      - Compatibility policy: compatibility.md
+      - Releases and supply chain:
+          - Verify a release: release-verification.md
+          - Release SBOM and audit gate: release-sbom-audit.md
+          - Code signing policy: code-signing-policy.md
+          - Windows code signing: windows-code-signing.md
+          - Continuous fuzzing: fuzzing.md
+          - Compatibility policy: compatibility.md
 
   - Reference:
       - CLI: guide/cli.md
       - API: guide/api.md
       - Troubleshooting: guide/troubleshooting.md
       - Use cases: guide/use-cases.md
-      - Windows CLI install: windows-cli.md
+      - Install the CLI on Windows: windows-cli.md
+      - Push notification payload: question-notification-payload.md
+
+  - Contributing:
       - Native development: native-dev.md
+      - Cut a release: releasing.md
+      - Plugin health: plugin-health.md
+      - Plugin attention sources: plugin-attention.md
 
   - Architecture (for contributors):
       - System overview: architecture/overview.md
@@ -382,16 +393,15 @@ nav:
       - Durable callback receipts: architecture/callback-receipts.md
       - Review and status posted by Preloop: architecture/platform-posted-review.md
       - Shared review flows for restricted CI: architecture/shared-ci-review-flows.md
-      - Technical decisions: architecture/decisions.md
-      - 'ADR 0001: API versioning': architecture/decisions/0001-api-versioning.md
+      - Technical decisions and ADRs:
+          - Technical decisions: architecture/decisions.md
+          - 'ADR 0001: API versioning': architecture/decisions/0001-api-versioning.md
       - Agent Control: architecture/agent-control.md
       - Managed bundles: architecture/managed-bundles.md
       - Tool configuration and approvals: architecture/approvals.md
       - Cost analytics and budgeting: architecture/cost.md
       - Flows: architecture/flows.md
       - Frontend: architecture/frontend.md
-      - Plugin health: plugin-health.md
-      - Plugin attention sources: plugin-attention.md
       - Model gateway: architecture/gateway.md
       - Subject-scoped governance: architecture/governance.md
       - Real-time communication: architecture/realtime.md
