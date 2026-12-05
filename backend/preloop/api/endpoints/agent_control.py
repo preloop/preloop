@@ -329,6 +329,19 @@ class AgentControlConnectionManager:
             "queued_count": queued_count,
             "desktop": desktop,
             "desktop_display": desktop_display,
+            # What the plugin reported on its capabilities frame; account
+            # enrichment builds control_capabilities and the pickers from it.
+            **{
+                key: presence[key]
+                for key in (
+                    "capability_ids",
+                    "models",
+                    "modes",
+                    "current_model",
+                    "current_mode",
+                )
+                if key in presence
+            },
         }
 
     def record_presence(
@@ -538,6 +551,7 @@ def _prompt_delivery(
     dispatched: Any,
     session: Any = None,
     account_id: Any = None,
+    interrupt: bool = False,
 ) -> dict[str, Any]:
     """Say whether a routed prompt runs now or waits in the queue.
 
@@ -547,6 +561,8 @@ def _prompt_delivery(
         dispatched: Result of dispatching the prompt.
         session: Target session, when the prompt addressed one.
         account_id: Caller's account, which receives the queue event.
+        interrupt: The prompt interrupts the running turn, so it is never
+            queued behind it.
 
     Returns:
         ``delivery``, ``queue_position`` and ``control_offline_reason``
@@ -557,6 +573,8 @@ def _prompt_delivery(
         publish_queue_event,
     )
 
+    if interrupt:
+        return {"delivery": "immediate"}
     envelope = getattr(dispatched, "envelope", None)
     payload = getattr(envelope, "payload", None) or {}
     # A Herdr pane is only targeted while idle; its runner types it now.
@@ -576,6 +594,15 @@ def _prompt_delivery(
         )
     if not queued:
         return {"delivery": "immediate"}
+    # Sent to the agent at once, which holds it until the running turn ends.
+    if crud_agent_control_command.mark_held_by_agent(
+        db,
+        account_id=str(agent.account_id),
+        managed_agent_id=str(agent.id),
+        command_id=str(dispatched.command_id),
+        held=True,
+    ):
+        db.commit()
     position = crud_agent_control_command.queue_position(
         db,
         account_id=str(agent.account_id),
@@ -1784,6 +1811,59 @@ def _allow_session_progress_delta(
     return True
 
 
+def _held_prompt_change(payload: dict[str, Any]) -> Optional[tuple[str, bool]]:
+    """How a plugin event changes a forwarded prompt's place in the queue.
+
+    Args:
+        payload: Inbound ``session_progress`` payload.
+
+    Returns:
+        ``(command_id, held)``: held is True for ``prompt_queued`` (the agent
+        put it behind a running turn, even if the server expected it to run
+        at once), False for ``prompt_dequeued`` or a command turn's
+        ``turn_started``. None for any other event.
+    """
+    kind = payload.get("kind")
+    if kind == "prompt_queued":
+        held = True
+    elif kind in {"prompt_dequeued", "turn_started"}:
+        held = False
+    else:
+        return None
+    command_id = payload.get("command_id")
+    if isinstance(command_id, str) and 0 < len(command_id) <= 200:
+        return command_id, held
+    return None
+
+
+def _set_held_prompt(
+    db: Session,
+    *,
+    connection: AgentControlConnectionContext,
+    command_id: str,
+    held: bool,
+) -> None:
+    """Keep a forwarded prompt in the queue while the agent holds it."""
+    if crud_agent_control_command.mark_held_by_agent(
+        db,
+        account_id=connection.account_id,
+        managed_agent_id=connection.managed_agent_id,
+        command_id=command_id,
+        held=held,
+    ):
+        db.commit()
+
+
+def _release_held_prompt(
+    db: Session,
+    *,
+    connection: AgentControlConnectionContext,
+    command_id: str,
+) -> None:
+    """Drop a prompt from the queue once the agent dequeued or started it."""
+    _set_held_prompt(db, connection=connection, command_id=command_id, held=False)
+
+
 async def _emit_session_progress(
     database: Any,
     connection: AgentControlConnectionContext,
@@ -1794,6 +1874,19 @@ async def _emit_session_progress(
     if not isinstance(source_id, str) or not 0 < len(source_id) <= 200:
         return
     raw = inbound.payload
+    change = _held_prompt_change(raw)
+    if change is not None:
+        try:
+            await database.run(
+                partial(
+                    _set_held_prompt,
+                    connection=connection,
+                    command_id=change[0],
+                    held=change[1],
+                )
+            )
+        except _DB_DELIVERY_ERRORS:
+            logger.warning("Could not update a held prompt")
     if raw.get("kind") in _QUEUE_KINDS:
         # Queue events name the queued command, which is not running yet, so
         # it must not scope the event like a running command turn does.
@@ -2958,6 +3051,7 @@ async def _route_managed_agent_prompt(
             dispatched=dispatched,
             session=target_session,
             account_id=current_user.account_id,
+            interrupt=request.interrupt,
         ),
     )
 

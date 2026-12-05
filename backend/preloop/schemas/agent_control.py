@@ -54,8 +54,20 @@ class AgentControlSendMessageRequest(BaseModel):
     #: Uploaded attachment ids sent with this prompt.
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
 
+    #: Alias of ``target_session_id`` used by the remote control contract.
+    runtime_session_id: Optional[UUID] = None
+
     @model_validator(mode="after")
     def validate_session_target(self) -> "AgentControlSendMessageRequest":
+        if self.runtime_session_id is not None:
+            if (
+                self.target_session_id is not None
+                and self.target_session_id != self.runtime_session_id
+            ):
+                raise ValueError(
+                    "runtime_session_id and target_session_id name different sessions"
+                )
+            self.target_session_id = self.runtime_session_id
         if self.start_new_session and self.target_session_id is not None:
             raise ValueError(
                 "Use either start_new_session or target_session_id, not both"

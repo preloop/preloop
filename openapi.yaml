@@ -35909,6 +35909,12 @@ components:
           type: array
           maxItems: 5
           title: Attachment Ids
+        runtime_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runtime Session Id
       type: object
       required:
       - message

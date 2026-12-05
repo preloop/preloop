@@ -203,3 +203,25 @@ def test_presence_keeps_reported_current_mode_across_heartbeats() -> None:
     )
     manager.record_presence("agent-1", {"session_mode": "remote"})
     assert manager._presence["agent-1"]["current_mode"] == "plan"
+
+
+def test_snapshot_exposes_reported_ids_models_and_modes() -> None:
+    from preloop.api.endpoints.agent_control import AgentControlConnectionManager
+
+    manager = AgentControlConnectionManager()
+    manager.record_presence(
+        "agent-1",
+        {
+            "capability_ids": ["send_text_prompt", "set_model", "set_mode"],
+            "models": [{"id": "model-a", "label": "Model A"}],
+            "modes": [{"id": "plan", "label": "Plan"}],
+            "current_model": "model-a",
+            "current_mode": "plan",
+        },
+    )
+    snapshot = manager.snapshot("agent-1")
+    assert snapshot["capability_ids"] == ["send_text_prompt", "set_model", "set_mode"]
+    assert snapshot["models"] == [{"id": "model-a", "label": "Model A"}]
+    assert snapshot["modes"] == [{"id": "plan", "label": "Plan"}]
+    assert snapshot["current_model"] == "model-a"
+    assert snapshot["current_mode"] == "plan"

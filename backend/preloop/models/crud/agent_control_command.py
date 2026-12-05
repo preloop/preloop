@@ -15,6 +15,10 @@ from preloop.models import models
 
 from .base import CRUDBase
 
+#: Envelope key set while the agent holds a forwarded prompt behind a turn.
+#: Server-only bookkeeping; stripped from what is sent to the agent.
+HELD_BY_AGENT_KEY = "_held_by_agent"
+
 AgentControlCommand = models.AgentControlCommand
 
 # Server-owned terminal payload stored on the persisted envelope after a
@@ -410,7 +414,12 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             ),
             AgentControlCommand.managed_agent_id == managed_agent_id,
             AgentControlCommand.kind == "command",
-            AgentControlCommand.status == "pending",
+            or_(
+                AgentControlCommand.status == "pending",
+                # Forwarded mid-turn: the agent holds it until the turn ends.
+                (AgentControlCommand.status.in_(("delivered", "acked")))
+                & (AgentControlCommand.envelope[HELD_BY_AGENT_KEY].astext == "true"),
+            ),
             AgentControlCommand.envelope["name"].astext == "send_message",
             (AgentControlCommand.expires_at.is_(None))
             | (AgentControlCommand.expires_at > now),
@@ -424,6 +433,59 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             .limit(max(1, limit))
             .all()
         )
+
+    def mark_held_by_agent(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        managed_agent_id: Union[uuid.UUID, str],
+        command_id: str,
+        held: bool,
+    ) -> bool:
+        """Record whether the agent is holding a forwarded prompt behind a turn.
+
+        A prompt sent while a turn runs is delivered to the agent at once and
+        queued there, so its status is no longer ``pending``; this marker keeps
+        it in the queue until the agent dequeues or starts it.
+
+        Args:
+            db: Database session.
+            account_id: Owning or consuming account.
+            managed_agent_id: Agent the prompt addresses.
+            command_id: The prompt's command id.
+            held: True when the agent queued it, False once it left the queue.
+
+        Returns:
+            True when a prompt row was updated.
+        """
+        record = (
+            db.query(AgentControlCommand)
+            .filter(
+                or_(
+                    AgentControlCommand.account_id == account_id,
+                    AgentControlCommand.consuming_account_id == account_id,
+                ),
+                AgentControlCommand.managed_agent_id == managed_agent_id,
+                AgentControlCommand.command_id == command_id,
+                AgentControlCommand.kind == "command",
+            )
+            .first()
+        )
+        if record is None or not isinstance(record.envelope, dict):
+            return False
+        if bool(record.envelope.get(HELD_BY_AGENT_KEY)) == held:
+            return False
+        envelope = dict(record.envelope)
+        if held:
+            envelope[HELD_BY_AGENT_KEY] = True
+        else:
+            envelope.pop(HELD_BY_AGENT_KEY, None)
+        record.envelope = envelope
+        flag_modified(record, "envelope")
+        db.add(record)
+        db.flush()
+        return True
 
     def queue_position(
         self,
@@ -450,7 +512,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             managed_agent_id=managed_agent_id,
             command_id=command_id,
         )
-        if record is None or record.status != "pending":
+        if record is None:
             return None
         queued = self.list_queued_prompts(
             db,

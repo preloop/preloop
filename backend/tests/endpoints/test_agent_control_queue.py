@@ -167,3 +167,123 @@ def test_attachments_ride_on_the_prompt_payload(
     assert response.status_code == 202, response.text
     assert resolve.call_args.args[3] == ["att-1"]
     assert send.call_args.kwargs["envelope"].payload["attachments"] == [attachment]
+
+
+def test_prompt_forwarded_mid_turn_is_listed_until_the_agent_starts_it(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    from preloop.api.endpoints.agent_control import _release_held_prompt
+
+    agent, session = native_session(client, db_session, test_user)
+    session.turn_state = "working"
+    db_session.commit()
+    with (
+        patch(_SEND, new_callable=AsyncMock, return_value=True) as send,
+        patch("preloop.services.session_progress_log.publish"),
+    ):
+        response = _prompt(client, agent, session)
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["delivery"] == "queued"
+    send.assert_called_once()
+    assert body["queue_position"] == 1
+
+    listed = client.get(f"/api/v1/agents/{agent.id}/control/queue").json()["items"]
+    assert [item["command_id"] for item in listed] == [body["command_id"]]
+    # Never sent to the agent: server-only bookkeeping.
+    sent = send.call_args.kwargs["envelope"].model_dump()
+    assert "_held_by_agent" not in sent
+    assert "_held_by_agent" not in (sent.get("payload") or {})
+
+    record = crud_agent_control_command.get_by_command_id(
+        db_session, account_id=test_user.account_id, command_id=body["command_id"]
+    )
+    assert record.envelope["_held_by_agent"] is True
+    # The agent acknowledges receipt; it still holds the prompt behind the turn.
+    record.status = "acked"
+    db_session.commit()
+    assert (
+        len(client.get(f"/api/v1/agents/{agent.id}/control/queue").json()["items"]) == 1
+    )
+
+    connection = SimpleNamespace(
+        account_id=test_user.account_id, managed_agent_id=agent.id
+    )
+    _release_held_prompt(
+        db_session, connection=connection, command_id=body["command_id"]
+    )
+    assert client.get(f"/api/v1/agents/{agent.id}/control/queue").json()["items"] == []
+
+
+def test_interrupt_is_never_reported_as_queued(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    agent, session = native_session(client, db_session, test_user)
+    session.turn_state = "working"
+    db_session.commit()
+    with (
+        patch(_SEND, new_callable=AsyncMock, return_value=True),
+        patch("preloop.services.session_progress_log.publish") as progress,
+    ):
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={
+                "message": "Stop",
+                "target_session_id": str(session.id),
+                "interrupt": True,
+            },
+        )
+    assert response.status_code == 202, response.text
+    assert response.json()["delivery"] == "immediate"
+    assert response.json()["queue_position"] is None
+    kinds = [call.args[2].get("kind") for call in progress.call_args_list]
+    assert "prompt_queued" not in kinds
+
+
+def test_runtime_session_id_targets_that_session(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    agent, session = native_session(client, db_session, test_user)
+    with patch(_SEND, new_callable=AsyncMock, return_value=True):
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={"message": "Example", "runtime_session_id": str(session.id)},
+        )
+    assert response.status_code == 202, response.text
+    assert response.json()["target_session_id"] == str(session.id)
+
+
+def test_conflicting_session_ids_are_refused(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    from uuid import uuid4
+
+    agent, session = native_session(client, db_session, test_user)
+    response = client.post(
+        f"/api/v1/agents/{agent.id}/control/prompts",
+        json={
+            "message": "Example",
+            "runtime_session_id": str(session.id),
+            "target_session_id": str(uuid4()),
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_plugin_queue_events_drive_the_held_marker() -> None:
+    from preloop.api.endpoints.agent_control import _held_prompt_change
+
+    assert _held_prompt_change({"kind": "prompt_queued", "command_id": "c1"}) == (
+        "c1",
+        True,
+    )
+    assert _held_prompt_change({"kind": "prompt_dequeued", "command_id": "c1"}) == (
+        "c1",
+        False,
+    )
+    assert _held_prompt_change({"kind": "turn_started", "command_id": "c1"}) == (
+        "c1",
+        False,
+    )
+    assert _held_prompt_change({"kind": "turn_started"}) is None
+    assert _held_prompt_change({"kind": "assistant_delta", "command_id": "c1"}) is None
