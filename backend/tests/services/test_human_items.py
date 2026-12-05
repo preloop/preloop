@@ -227,19 +227,72 @@ def test_token_is_stored_only_as_hash() -> None:
     "repository,expected",
     [
         (None, None),
-        (SimpleNamespace(remote="GitHub.com/Example/Repo", no_remote=False), None),
-        (SimpleNamespace(remote="", no_remote=True, toplevel="/w/r"), "local:"),
-        (SimpleNamespace(remote="", no_remote=True, toplevel=None), None),
+        # The CLI's normalizeGitRemote output is used verbatim: path case kept.
+        (
+            {"remote": "github.com/Example/Repo", "source": "hook_cwd"},
+            "github.com/Example/Repo",
+        ),
+        (
+            SimpleNamespace(remote=" github.com/Example/Repo ", no_remote=False),
+            "github.com/Example/Repo",
+        ),
+        ({"remote": "", "no_remote": True, "toplevel": "/w/r"}, "local:"),
+        ({"remote": "", "no_remote": True}, None),
     ],
 )
-def test_repo_key(repository: Any, expected: str | None) -> None:
+def test_repo_key_is_derived_in_one_place(
+    repository: Any, expected: str | None
+) -> None:
     key = hi.repo_key_for(repository)
-    if repository is not None and repository.remote:
-        assert key == "github.com/example/repo"
-    elif expected is None:
+    if expected is None:
         assert key is None
+    elif expected == "local:":
+        assert key is not None and key.startswith("local:") and "/w/r" not in key
     else:
-        assert key is not None and key.startswith(expected) and "/w/r" not in key
+        assert key == expected
+
+
+def test_query_repo_key_matches_the_identity_key() -> None:
+    """GET ?repo_key= (the CLI sends repo.Remote) equals what POST stored."""
+    identity = {"remote": "gitlab.example.com/Group/App", "source": "hook_cwd"}
+    assert hi.normalize_repo_key("gitlab.example.com/Group/App") == hi.repo_key_for(
+        identity
+    )
+    assert hi.normalize_repo_key("  ") is None
+
+
+@pytest.mark.parametrize(
+    "meta,expected",
+    [
+        ({}, (False, True, True)),
+        (
+            {
+                "human_items_enabled": True,
+                "human_items_terminal_answers": False,
+                "human_items_auto_defaults": False,
+            },
+            (True, False, False),
+        ),
+    ],
+)
+def test_readiness_settings(meta: dict[str, Any], expected: tuple[bool, ...]) -> None:
+    settings = hi.human_items_settings(meta)
+    assert (
+        settings.enabled,
+        settings.terminal_answers,
+        settings.auto_defaults,
+    ) == expected
+
+
+def test_readiness_response_carries_human_items() -> None:
+    from preloop.schemas.approval_readiness import ApprovalReadiness
+
+    body = ApprovalReadiness().model_dump()
+    assert body["human_items"] == {
+        "enabled": False,
+        "terminal_answers": True,
+        "auto_defaults": True,
+    }
 
 
 @pytest.mark.parametrize(

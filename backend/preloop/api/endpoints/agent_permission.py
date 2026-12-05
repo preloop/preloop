@@ -1583,6 +1583,14 @@ class AgentSessionStartRequest(BaseModel):
             "beforeSubmitPrompt) records the time of a prompt, never its text."
         ),
     )
+    repository: Optional[AgentPermissionRepository] = Field(
+        None,
+        description=(
+            "Repository identity the hook observed from its cwd. With human "
+            "items enabled, answers to this user's questions from this "
+            "repository come back in human_item_answers."
+        ),
+    )
 
 
 class AgentSessionStartResponse(BaseModel):
@@ -1593,6 +1601,14 @@ class AgentSessionStartResponse(BaseModel):
     started_at: str
     created: bool
     alias: Optional[str] = None
+    human_item_answers: Optional[str] = Field(
+        None,
+        description=(
+            "Answers to the user's human items from this repository that no "
+            "session picked up yet, as text for the session's context. Only "
+            "present when there are some (human items accounts)."
+        ),
+    )
 
 
 def _register_session_start(
@@ -1643,6 +1659,7 @@ def _register_session_start(
 @router.post(
     "/agents/session-start",
     response_model=AgentSessionStartResponse,
+    response_model_exclude_unset=True,
     tags=["Agent Permissions"],
 )
 async def agent_session_start(
@@ -1680,13 +1697,44 @@ async def agent_session_start(
                 "runtime principal to key the session on."
             ),
         )
-    return AgentSessionStartResponse(
+    response = AgentSessionStartResponse(
         runtime_session_id=result.runtime_session_id,
         parent_session_id=result.parent_session_id,
         started_at=result.started_at.isoformat(),
         created=result.created,
         alias=result.alias,
     )
+    answers = await run_db_off_loop(
+        lambda: _session_start_item_answers(identity, payload.repository)
+    )
+    if answers:
+        response.human_item_answers = answers
+    return response
+
+
+def _session_start_item_answers(
+    identity: PermissionIdentity, repository: Optional[AgentPermissionRepository]
+) -> Optional[str]:
+    """Pending human-item answers for a starting session; never raises."""
+    from preloop.services import human_items
+
+    if identity.user_id is None:
+        return None
+    try:
+        if not human_items.human_items_enabled(
+            human_items.account_meta(identity.account_id)
+        ):
+            return None
+        with get_session_factory()() as db:
+            return human_items.pending_answers_text(
+                db,
+                account_id=identity.account_id,
+                user_id=identity.user_id,
+                repo_key=human_items.repo_key_for(repository),
+            )
+    except Exception as exc:  # noqa: BLE001 - session start must not fail
+        logger.warning("Session-start item answers unavailable: %s", type(exc).__name__)
+        return None
 
 
 class AgentSessionEventRequest(BaseModel):

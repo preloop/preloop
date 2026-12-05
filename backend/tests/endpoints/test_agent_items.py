@@ -707,3 +707,88 @@ async def test_a_later_answer_replaces_a_default_as_a_correction(
     text = _pending_text(world, "github.com/example/app", _utcnow())
     assert text is not None and "Correction to an earlier answer" in text
     assert "us" in text
+
+
+# ---------------------------------------------------------------------------
+# Contract with the CLI (bridge, preloop needs, preloop answer, canary)
+# ---------------------------------------------------------------------------
+
+
+async def test_list_filter_uses_the_cli_repo_key_verbatim(
+    api: httpx.AsyncClient,
+) -> None:
+    filed = await _file(api, repository={"remote": "github.com/Example/App"})
+    hit = await api.get(
+        BASE, params={"repo_key": "github.com/Example/App"}, headers=AUTH
+    )
+    miss = await api.get(
+        BASE, params={"repo_key": "github.com/example/other"}, headers=AUTH
+    )
+    assert [i["id"] for i in hit.json()["items"]] == [filed["id"]]
+    assert hit.json()["items"][0]["repo_key"] == "github.com/Example/App"
+    assert miss.json()["items"] == []
+
+
+async def test_item_id_is_the_approval_request_id_and_decide_answers_it(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    """preloop answer posts /approval-requests/{id}/decide with an option."""
+    filed = await _file(api)
+    row = world.row(filed["id"])
+    assert str(row.id) == filed["id"]
+    assert row.tool_args["options"] == ["eu", "us"]
+    async with _Service() as service:
+        await service.approve_request(
+            row.id, "us", user_id=world.approver_id, channel="cli"
+        )
+    decided = world.row(filed["id"])
+    assert (decided.status, decided.approver_comment, decided.answered_via) == (
+        "approved",
+        "us",
+        "cli",
+    )
+
+
+async def test_items_stay_in_the_pending_approval_list(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    """The canary finds the question via GET /approval-requests?status=pending."""
+    from preloop.models.crud import crud_approval_request
+
+    filed = await _file(api, continuation={"mode": "resume", "brief": "b"})
+    with Session(world.engine) as db:
+        rows = crud_approval_request.get_multi_by_account(
+            db, account_id=str(world.account_id), status="pending"
+        )
+    assert filed["id"] in {str(r.id) for r in rows}
+
+
+async def test_session_start_returns_pending_answers_for_the_repository(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    from preloop.api.endpoints.agent_permission import (
+        AgentPermissionRepository,
+        _session_start_item_answers,
+    )
+
+    filed = await _file(api, continuation={"mode": "resume", "brief": "b"})
+    await _console_answer(world, filed["id"], "eu")
+    here = AgentPermissionRepository(remote="github.com/example/app")
+    elsewhere = AgentPermissionRepository(remote="github.com/example/other")
+    text = _session_start_item_answers(world.identity(), here)
+    assert text is not None and filed["id"] in text
+    assert _session_start_item_answers(world.identity(), elsewhere) is None
+    world.set_meta({})
+    assert _session_start_item_answers(world.identity(), here) is None
+
+
+async def test_session_start_request_reads_the_repository() -> None:
+    from preloop.api.endpoints.agent_permission import AgentSessionStartRequest
+
+    payload = AgentSessionStartRequest.model_validate(
+        {
+            "session_id": "s",
+            "repository": {"remote": "github.com/example/app", "source": "hook_cwd"},
+        }
+    )
+    assert hi.repo_key_for(payload.repository) == "github.com/example/app"

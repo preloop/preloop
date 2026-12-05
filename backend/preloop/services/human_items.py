@@ -380,23 +380,53 @@ def token_matches(stored_hash: Optional[str], presented: Optional[str]) -> bool:
     return hmac.compare_digest(stored_hash, hash_item_token(presented))
 
 
-def repo_key_for(repository: Any) -> Optional[str]:
-    """Stable key for the repository the CLI observed.
+def normalize_repo_key(value: Optional[str]) -> Optional[str]:
+    """A ``repo_key`` as the CLI sends it, or None when empty.
 
-    The normalized ``host/owner/repo`` remote when there is one; otherwise a
-    hash of the work-tree root, so two checkouts without a remote on the same
-    host do not share answers and the path itself is not stored.
+    The CLI already normalises the remote (``normalizeGitRemote``: host
+    lowercased, credentials and ``.git`` stripped, path case kept), so only
+    whitespace is trimmed here; changing case would stop keys matching.
+    """
+    text = (value or "").strip()
+    return text[:512] or None
+
+
+def repo_key_for(repository: Any) -> Optional[str]:
+    """The one ``repo_key`` derivation every route uses.
+
+    Accepts the CLI's repository identity (``remote``, ``toplevel``,
+    ``no_remote``, ...) as a model or a dict. With a remote the key is that
+    normalised remote, exactly what ``GET /agents/items?repo_key=`` sends.
+    Without one it is a hash of the work-tree root, so two checkouts without
+    a remote do not share answers and the path itself is not stored.
     """
     if repository is None:
         return None
-    remote = (getattr(repository, "remote", None) or "").strip().lower()
-    if remote and not getattr(repository, "no_remote", False):
-        return remote[:512]
-    toplevel = (getattr(repository, "toplevel", None) or "").strip()
+
+    def read(name: str) -> Any:
+        if isinstance(repository, dict):
+            return repository.get(name)
+        return getattr(repository, name, None)
+
+    remote = normalize_repo_key(read("remote"))
+    if remote and not read("no_remote"):
+        return remote
+    toplevel = (read("toplevel") or "").strip()
     if toplevel:
         digest = hashlib.sha256(toplevel.encode("utf-8")).hexdigest()[:32]
         return f"local:{digest}"
     return None
+
+
+def human_items_settings(meta_data: Any) -> Any:
+    """The switches the CLI reads from ``/account/approval-readiness``."""
+    from preloop.schemas.approval_readiness import HumanItemsSettings
+
+    return HumanItemsSettings(
+        enabled=human_items_enabled(meta_data),
+        terminal_answers=terminal_answers_enabled(meta_data),
+        auto_defaults=auto_defaults_enabled(meta_data),
+    )
 
 
 # ---------------------------------------------------------------------------

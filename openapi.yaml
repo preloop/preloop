@@ -36482,6 +36482,13 @@ components:
           title: Hook Event Name
           description: The hook that sent this call. UserPromptSubmit (Cursor beforeSubmitPrompt)
             records the time of a prompt, never its text.
+        repository:
+          anyOf:
+          - $ref: '#/components/schemas/AgentPermissionRepository'
+          - type: 'null'
+          description: Repository identity the hook observed from its cwd. With human
+            items enabled, answers to this user's questions from this repository come
+            back in human_item_answers.
       type: object
       required:
       - session_id
@@ -36516,6 +36523,14 @@ components:
           - type: string
           - type: 'null'
           title: Alias
+        human_item_answers:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Human Item Answers
+          description: Answers to the user's human items from this repository that
+            no session picked up yet, as text for the session's context. Only present
+            when there are some (human items accounts).
       type: object
       required:
       - runtime_session_id
@@ -37877,6 +37892,10 @@ components:
           type: boolean
           title: External
           default: false
+        human_items:
+          $ref: '#/components/schemas/HumanItemsSettings'
+          description: The account's human items switches, read by the CLI at onboarding
+            to decide whether to install the ask_user bridge.
       type: object
       title: ApprovalReadiness
       description: Configured human route, independent of enforcement or notification
@@ -56276,6 +56295,23 @@ components:
       - answer
       title: HumanItemTerminalAnswer
       description: Body of ``POST /agents/items/{id}/terminal-answer``.
+    HumanItemsSettings:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+          default: false
+        terminal_answers:
+          type: boolean
+          title: Terminal Answers
+          default: true
+        auto_defaults:
+          type: boolean
+          title: Auto Defaults
+          default: true
+      type: object
+      title: HumanItemsSettings
+      description: Human items ("Needs you") switches from ``Account.meta_data``.
     HumanProposalReview:
       properties:
         digest:

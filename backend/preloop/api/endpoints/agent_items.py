@@ -309,7 +309,7 @@ async def list_items(
                 account_id=identity.account_id,
                 user_id=identity.user_id,
                 status=status_filter,
-                repo_key=repo_key,
+                repo_key=human_items.normalize_repo_key(repo_key),
             )
             return HumanItemList(items=[_state(db, row, now=now) for row in rows])
 
