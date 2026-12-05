@@ -1,4 +1,5 @@
 import { html, TemplateResult } from 'lit';
+import { approvalStatusVariant } from './approvals';
 
 /**
  * How an execution presents itself in the console: its status chip, its cost,
@@ -111,6 +112,32 @@ export function executionStatusVariant(
     default:
       return 'neutral';
   }
+}
+
+/** Tool-call statuses that mean the call is held for a person's decision. */
+const TOOL_CALL_PENDING_STATUSES = new Set([
+  'pending_approval',
+  'parked_for_human',
+]);
+
+/** Tool-call statuses that mean the call did not run. */
+const TOOL_CALL_FAILED_STATUSES = new Set(['error', 'failed', 'refused']);
+
+/**
+ * Chip variant for a tool call on a run's timeline. A call held for approval
+ * takes the approval pending treatment (neutral), so it reads the same as
+ * the Pending chip on Approvals and in a session; green is for a call that
+ * ran (#2814).
+ */
+export function toolCallStatusVariant(
+  status: string | null | undefined
+): 'success' | 'danger' | 'warning' | 'neutral' | 'primary' {
+  const normalized = (status || '').toLowerCase();
+  if (TOOL_CALL_FAILED_STATUSES.has(normalized)) return 'danger';
+  if (TOOL_CALL_PENDING_STATUSES.has(normalized)) {
+    return approvalStatusVariant('pending');
+  }
+  return 'success';
 }
 
 /** The park projection the execution detail response carries. */
