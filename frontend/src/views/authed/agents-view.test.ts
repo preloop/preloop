@@ -779,6 +779,34 @@ describe('AgentsView', () => {
     expect(cardLink?.getAttribute('href')).to.equal('/console/agents/agent-1');
   });
 
+  // #2821: a card names the agent and its kind; the source id is internal.
+  for (const mode of ['canvas', 'cards']) {
+    it(`does not print the raw source id on ${mode} cards`, async () => {
+      agentItems = [
+        {
+          ...makeAgent('agent-1', 'Release helper', 'claude_code'),
+          session_source_id: 'custom_0a1b2c3d4e5f',
+        },
+      ];
+      localStorage.setItem('preloop.agents.view_mode', mode);
+      const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+      await waitForAgents(el);
+      await waitUntil(
+        () => (el.shadowRoot?.textContent || '').includes('Release helper'),
+        'agent card rendered'
+      );
+      const root = el.shadowRoot!;
+      const visible = Array.from(
+        root.querySelectorAll<HTMLElement>('*:not(details *)')
+      )
+        .filter((node) => node.children.length === 0)
+        .map((node) => `${node.textContent} ${node.getAttribute('title') ?? ''}`)
+        .join(' ');
+      expect(visible).to.not.contain('custom_0a1b2c3d4e5f');
+      expect(root.textContent).to.contain('Claude Code');
+    });
+  }
+
   it('pays the page box with .console-page only on the full-bleed canvas', async () => {
     // List and cards are ordinary shell pages: the shell centres the column
     // and pays the side inset, so paying it here too moved the header 2rem
