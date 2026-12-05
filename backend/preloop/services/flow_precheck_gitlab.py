@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import hmac
-import secrets
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote, urlencode
+from uuid import uuid4
 
 from requests import Timeout
 from requests.utils import parse_header_links
@@ -40,6 +39,7 @@ from preloop.services.flow_precheck_reader import (
     _parse_time,
     cache_ttl_seconds,
 )
+from preloop.services.secret_service import LOCAL_ENCRYPTED_BACKEND
 from preloop.sync.exceptions import (
     TrackerAuthenticationError,
     TrackerConnectionError,
@@ -55,7 +55,6 @@ _MAX_JOB_PAGES = 3
 _MAX_MERGE_REQUEST_DETAILS = 12
 _MAX_DISCUSSION_PAGES = 2
 _MAX_LABEL_EVENT_PAGES = 2
-_CACHE_KEY_SECRET = secrets.token_bytes(32)
 
 _STATUS = {
     "success": "success",
@@ -122,16 +121,14 @@ def _project_path(repository: str) -> str:
 class GitLabPrecheckReader:
     """Answer the four built-in checks through the tracker's GET client."""
 
-    def __init__(self, client: GitLabTracker, budget: PrecheckBudget) -> None:
+    def __init__(
+        self, client: GitLabTracker, budget: PrecheckBudget, *, credential_scope: str
+    ) -> None:
         """Bind the saved tracker and the evaluation's shared request budget."""
         self._client = client
         self._budget = budget
         self._cache_ttl = cache_ttl_seconds()
-        # A process-local key scopes credential fingerprints to this cache.
-        credential_digest = hmac.new(
-            _CACHE_KEY_SECRET, client.api_key.encode(), "sha256"
-        ).hexdigest()
-        self._scope = f"gitlab:{client.tracker_id}:{client.url}:{credential_digest}"
+        self._scope = f"gitlab:{client.tracker_id}:{client.url}:{credential_scope}"
 
     @classmethod
     def from_tracker(
@@ -146,7 +143,17 @@ class GitLabPrecheckReader:
         if not details.get("url"):
             details["url"] = getattr(tracker, "url", None)
         client = GitLabTracker(tracker_id, token, details, authenticate=False)
-        return cls(client, budget)
+        secret = (
+            tracker.credentials_secret if tracker.auth_type == "api_token" else None
+        )
+        # A locally stored secret's rotation version identifies its cache.
+        # Other credentials share reads only within this reader's evaluation.
+        credential_scope = (
+            f"{secret.id}:{secret.version}"
+            if secret is not None and secret.backend_type == LOCAL_ENCRYPTED_BACKEND
+            else uuid4().hex
+        )
+        return cls(client, budget, credential_scope=credential_scope)
 
     async def _get(
         self, path: str, *, fresh: bool = False, **params: Any
