@@ -20,8 +20,7 @@ const SUGGESTIONS = {
   server_label: 'billing',
   has_tools: true,
   origin: 'model',
-  origin_line:
-    "Suggested by Example Model from this server's tools; checked against example calls",
+  origin_line: 'Suggested by Example Model',
   rules: [REFUND],
   checks: [
     {
@@ -33,8 +32,7 @@ const SUGGESTIONS = {
     { label: 'a read', tool: 'list_invoices', matches: [], expected: 'allow' },
   ],
   reads_line: 'Reads run without approval: list_invoices',
-  otherwise_line:
-    'Everything else: allowed. Calls no rule above covers run without approval.',
+  otherwise_line: 'Everything else runs without approval.',
   workflow: 'Default Approval Workflow',
   message: null,
 };
@@ -42,8 +40,7 @@ const SUGGESTIONS = {
 const REVISED = {
   ...SUGGESTIONS,
   origin: 'revision',
-  origin_line:
-    'Revised by Example Model from your words; checked against example calls',
+  origin_line: 'Revised by Example Model',
   rules: [
     {
       ...REFUND,
@@ -139,11 +136,11 @@ describe('ServerRuleSuggestions', () => {
       root.querySelector('[data-testid="suggestions-covers"]')!
     );
     expect(covers).to.contain('Reads run without approval');
-    expect(covers).to.contain('Everything else: allowed');
+    expect(covers).to.contain('Everything else runs without approval');
     const details = root.querySelector(
       '[data-testid="suggestions-yaml"]'
     ) as any;
-    expect(details.getAttribute('summary')).to.equal('Exact rules and YAML');
+    expect(details.getAttribute('summary')).to.equal('YAML');
     expect(details.open).to.not.equal(true);
   });
 
@@ -176,7 +173,7 @@ describe('ServerRuleSuggestions', () => {
     const root = el.shadowRoot!;
     const area = root.querySelector('sl-textarea') as any;
     expect(area.getAttribute('placeholder')).to.contain(
-      'only refunds over 50 dollars need approval'
+      'Only refunds over $50 need approval'
     );
     area.value = 'refunds over 10 dollars need approval';
     area.dispatchEvent(new Event('sl-input'));
@@ -231,7 +228,7 @@ describe('ServerRuleSuggestions', () => {
 
   it('explains why a catalog starter is unavailable for the connection', async () => {
     const message =
-      'Unavailable from the catalog for this connection: Any live-mode write needs approval.';
+      "Not offered: Any live-mode write needs approval. This server's tools do not support them.";
     answers = [{ ...SUGGESTIONS, origin: 'catalog', message }];
     const el = await mount();
     expect(text(el.shadowRoot!)).to.contain(message);
@@ -285,7 +282,7 @@ describe('ServerRuleSuggestions', () => {
         ...SUGGESTIONS,
         origin: 'none',
         rules: [],
-        message: 'No suggestions. You can describe a rule at any time.',
+        message: 'No suggested rules for this server.',
       },
     ];
     const el = await fixture<ServerRuleSuggestions>(
@@ -296,7 +293,7 @@ describe('ServerRuleSuggestions', () => {
     const loaded = await oneEvent(el, 'suggestions-loaded');
     await el.updateComplete;
     expect(loaded.detail.offered).to.equal(false);
-    expect(loaded.detail.message).to.contain('No suggestions');
+    expect(loaded.detail.message).to.contain('No suggested rules');
     expect(
       el.shadowRoot!.querySelector('[data-testid="rule-suggestions"]')
     ).to.equal(null);

@@ -137,13 +137,12 @@ After an MCP server is added and its tools are known, the add dialog shows
 server's **Suggest rules** action):
 
 - A catalog server, recognised by its host or its tool names, offers its
-  curated starter rules ("Curated for Stripe"), ticked as the catalog says.
+  curated starter rules ("From the Preloop catalog"), ticked as the catalog says.
   The dialog names any starter rule that the discovered tools cannot support.
 - Any other server gets rules the account's AI model proposes from the
-  server's tools ("Suggested by <model> from this server's tools; checked
-  against example calls"). They are not ticked. Without a model, or when
+  server's tools ("Suggested by <model>"). They are not ticked. Without a model, or when
   the model fails or takes longer than a few seconds, the server is added
-  with "No suggestions. You can describe a rule at any time."
+  with "No suggested rules for this server."
 - Every suggested rule is checked before it is shown: the tool and every
   argument the condition reads exist on that server; the condition parses
   and evaluates without a type error against arguments shaped like the
@@ -153,13 +152,13 @@ server's **Suggest rules** action):
   what the model said, that no example exercises, or that only allows what
   already runs, is dropped, never shown as YAML to fix.
 - Each rule is a sentence with a checkbox, followed by what is not covered
-  ("Reads run without approval", "Everything else: allowed") and the example
+  ("Reads run without approval", "Everything else runs without approval") and the example
   calls with their outcome under the ticked rules.
 - "Change these in your own words" uses the catalog's examples to check
   revisions to catalog starter rules, just like **Describe a rule**. When
   a check fails, the dialog explains the failure and keeps the text and
-  draft. One **Add rules** action saves the ticked rules. The exact rules
-  and YAML stay folded away.
+  draft. One **Add rules** action saves the ticked rules. The YAML stays
+  folded away.
 - When a catalog amount can be omitted to act on the full amount, a generated
   rule that requires approval above a threshold covers that call too. For
   example, a rule for Stripe refunds over $50 also covers refunds with no amount.
