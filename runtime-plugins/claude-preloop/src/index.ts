@@ -592,7 +592,14 @@ export class PreloopClaudeSidecar {
     // The cwd comes only from a validated workspace: a raw `cwd` in the
     // payload or metadata is ignored, so a message cannot point a session
     // at a directory the host owner did not authorize.
-    let cwd = await resolveWorkingDirectory(this.verify(), payload.working_directory);
+    // An owned session already runs in its directory and cannot move, and
+    // the server repeats that directory on every follow-up; validate it only
+    // when a session is being started.
+    const continuesOwned = payload.start_new_session !== true && Boolean(nativeTarget) &&
+      this.sessions.ownedSessionIds().includes(nativeTarget!);
+    let cwd = continuesOwned
+      ? undefined
+      : await resolveWorkingDirectory(this.verify(), payload.working_directory);
     if (workspace && typeof workspace === "object") {
       const spec = workspace as WorkspaceSpec;
       if ((spec as FlowWorkspaceSpec).mode === FLOW_WORKSPACE_MODE) {
