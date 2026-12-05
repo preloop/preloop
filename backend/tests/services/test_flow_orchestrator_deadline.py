@@ -31,6 +31,7 @@ from preloop.models.crud import (
     crud_api_usage,
     crud_flow,
     crud_flow_execution,
+    crud_runtime_session,
     crud_user,
 )
 from preloop.models.schemas.flow import FlowCreate, FlowUpdate
@@ -314,6 +315,7 @@ async def test_slow_status_calls_spend_the_budget(db_session, flow, clock):
         "duration",
         "status_code",
         "idle_override",
+        "session_only",
         "succeeds",
         "expected_category",
         "expected_advice",
@@ -323,6 +325,7 @@ async def test_slow_status_calls_spend_the_budget(db_session, flow, clock):
             638.0,
             502,
             None,
+            False,
             False,
             "model_stream_idle",
             "A model call took 638 seconds and returned HTTP 502. "
@@ -334,6 +337,7 @@ async def test_slow_status_calls_spend_the_budget(db_session, flow, clock):
             42.0,
             502,
             None,
+            True,
             False,
             "model_transient",
             "A model call took 42 seconds and returned HTTP 502. "
@@ -346,6 +350,7 @@ async def test_slow_status_calls_spend_the_budget(db_session, flow, clock):
             200,
             180,
             False,
+            False,
             "model_stream_idle",
             "A model call took 181 seconds and returned HTTP 200. "
             "The stream idle bound was 180 seconds. "
@@ -357,12 +362,19 @@ async def test_slow_status_calls_spend_the_budget(db_session, flow, clock):
             200,
             None,
             False,
+            False,
             "timeout",
             "Raise timeout_seconds on the flow if the work genuinely needs longer.",
         ),
-        (638.0, 502, None, True, None, None),
+        (638.0, 502, None, False, True, None, None),
     ],
-    ids=["stall-and-502", "502-only", "duration-only", "plain-timeout", "success"],
+    ids=[
+        "stall-and-502",
+        "502-via-session",
+        "duration-only",
+        "timeout-with-client-cancellation",
+        "success",
+    ],
 )
 async def test_deadline_uses_its_own_model_calls_for_failure_advice(
     db_session: Session,
@@ -374,6 +386,7 @@ async def test_deadline_uses_its_own_model_calls_for_failure_advice(
     duration: float,
     status_code: int,
     idle_override: int | None,
+    session_only: bool,
     succeeds: bool,
     expected_category: str | None,
     expected_advice: str | None,
@@ -408,13 +421,26 @@ async def test_deadline_uses_its_own_model_calls_for_failure_advice(
     async def start(context: dict[str, object]) -> str:
         reference = await original_start(context)
         execution = orchestrator.execution_log
+        session = (
+            crud_runtime_session.upsert_by_source(
+                db_session,
+                account_id=flow.account_id,
+                session_source_type="flow_execution",
+                session_source_id=str(execution.id),
+                session_reference=reference,
+                last_activity_at=clock.now,
+            )
+            if session_only
+            else None
+        )
         ordinary = [5.0, 6.0, 8.0, 13.0, 17.0, 7.0, 11.0] * 4
         slower = [42.0, 55.0, 64.0, 80.0, 97.0, 112.0, 129.0, 150.0]
         calls: list[tuple[float, int, bool]] = [
             (seconds, 200, False) for seconds in ordinary + slower
         ]
         calls.extend([(duration, status_code, False), (92.0, 200, True)])
-        calls.append((64.0, 200 if succeeds else 499, False))
+        cancelled_duration = 701.0 if expected_category == "timeout" else 64.0
+        calls.append((cancelled_duration, 200 if succeeds else 499, False))
         assert len(calls) == 39
         for seconds, status, is_retry in calls:
             crud_api_usage.log_gateway_request(
@@ -424,7 +450,8 @@ async def test_deadline_uses_its_own_model_calls_for_failure_advice(
                 duration=seconds,
                 status_code=status,
                 is_retry=is_retry,
-                flow_execution_id=str(execution.id),
+                flow_execution_id=None if session else str(execution.id),
+                runtime_session_id=str(session.id) if session else None,
                 account_id=str(flow.account_id),
             )
         db_session.commit()
@@ -459,6 +486,7 @@ async def test_deadline_uses_its_own_model_calls_for_failure_advice(
         usage_lookup.assert_called_once_with(
             db_session,
             execution_id=orchestrator.execution_log.id,
+            account_id=flow.account_id,
             idle_seconds=agent_config.get("stream_idle_timeout_seconds", 600),
         )
     client.app.dependency_overrides[get_current_active_user] = lambda: user

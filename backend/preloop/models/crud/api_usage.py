@@ -3370,31 +3370,55 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         return models_by_execution
 
     def find_model_call_timeout_evidence(
-        self, db: Session, *, execution_id: uuid.UUID, idle_seconds: int
+        self,
+        db: Session,
+        *,
+        execution_id: uuid.UUID,
+        account_id: uuid.UUID | None,
+        idle_seconds: int,
     ) -> tuple[float, int] | None:
         """Find the longest model call that can explain an execution timeout.
 
         Args:
             db: Database session.
-            execution_id: Owning execution, matched by its indexed foreign key.
+            execution_id: Owning execution, matched directly or by session source.
+            account_id: Owning account, part of the unique session source key.
             idle_seconds: Effective stream idle bound for the execution.
 
         Returns:
             Duration in seconds and HTTP status of the longest qualifying call,
-            or None when no call exceeded the idle bound or returned a 5xx.
+            or None when no non-cancelled call exceeded the bound or returned a 5xx.
         """
-        row = db.execute(
-            select(ApiUsage.duration, ApiUsage.status_code)
+        candidates = select(ApiUsage.duration, ApiUsage.status_code).where(
+            gateway_action_condition(),
+            exclude_customer_overhead_condition(),
+            # Stopping the agent can itself produce a client cancellation.
+            ApiUsage.status_code != 499,
+            or_(
+                ApiUsage.duration > idle_seconds,
+                ApiUsage.status_code.between(500, 599),
+            ),
+        )
+        # Keep each branch keyed by an indexed API usage foreign key. Explicit
+        # execution attribution takes precedence over the session source.
+        direct = candidates.where(ApiUsage.flow_execution_id == execution_id)
+        session_id = (
+            select(RuntimeSession.id)
             .where(
-                ApiUsage.flow_execution_id == execution_id,
-                gateway_action_condition(),
-                exclude_customer_overhead_condition(),
-                or_(
-                    ApiUsage.duration > idle_seconds,
-                    ApiUsage.status_code.between(500, 599),
-                ),
+                RuntimeSession.account_id == account_id,
+                RuntimeSession.session_source_type == "flow_execution",
+                RuntimeSession.session_source_id == str(execution_id),
             )
-            .order_by(ApiUsage.duration.desc(), ApiUsage.status_code.desc())
+            .scalar_subquery()
+        )
+        via_session = candidates.where(
+            ApiUsage.flow_execution_id.is_(None),
+            ApiUsage.runtime_session_id == session_id,
+        )
+        attributed = union_all(direct, via_session).subquery()
+        row = db.execute(
+            select(attributed.c.duration, attributed.c.status_code)
+            .order_by(attributed.c.duration.desc(), attributed.c.status_code.desc())
             .limit(1)
         ).first()
         return (row.duration, row.status_code) if row is not None else None

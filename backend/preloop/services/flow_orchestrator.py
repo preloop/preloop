@@ -9221,7 +9221,10 @@ class FlowExecutionOrchestrator:
         )
         try:
             evidence = crud_api_usage.find_model_call_timeout_evidence(
-                self.db, execution_id=self.execution_log.id, idle_seconds=idle_seconds
+                self.db,
+                execution_id=self.execution_log.id,
+                account_id=self.flow.account_id,
+                idle_seconds=idle_seconds,
             )
         except SQLAlchemyError:
             self.db.rollback()
