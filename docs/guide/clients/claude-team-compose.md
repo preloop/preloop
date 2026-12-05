@@ -1,6 +1,6 @@
 # Claude Team in Docker Compose
 
-Editions: OSS, Cloud, Enterprise.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
 
 This guide sets up Claude Code agents that run in Docker Compose for a team on a Claude Team (or Enterprise) plan, with Preloop governing every tool call. The setup has these properties:
 

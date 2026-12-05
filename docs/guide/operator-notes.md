@@ -1,6 +1,6 @@
 # Operator notes
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 An operator note is a short instruction from an identified human to a running
 agent. You type it in the console, the CLI or the API; the agent receives it at

@@ -1,5 +1,9 @@
 # Sampled ticket readiness
 
+Ticket readiness records when a Jira issue's linked pull request first met
+your project's merge gates (builds, approvals, open tasks). It feeds the issue
+cost export on the **Spend** page.
+
 Enable `TICKET_READINESS_ENABLED=true` to opt in to ticket readiness observation
 and the console's project policy settings. Existing issue-cost intervals and
 filters keep their meanings. Select a project on the **Issues** tab of **Spend** to configure
@@ -12,7 +16,8 @@ Generic project settings updates cannot activate a policy revision.
 
 The initial adapter supports Jira Cloud issues with exactly one unambiguously
 attributed Bitbucket Cloud pull request and an account-owned project repository
-binding. Other adapters and provider-enforced restriction coverage remain
+binding (see [Jira project repository binding](flows/jira-repository-binding.md)
+and the [Bitbucket and Jira quickstart](bitbucket-jira-quickstart.md)). Other adapters and provider-enforced restriction coverage remain
 unsupported. Multiple linked PRs produce `ambiguous_pr`, per-PR observations,
 and a null ticket duration. The adapter performs read-only PR, participant,
 task and commit-status reads. It follows every evidence page, considers only

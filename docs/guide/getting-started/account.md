@@ -1,6 +1,6 @@
 # Creating Your Account
 
-Editions: OSS, Cloud. Signup and plans on this page describe Preloop Cloud; self-hosted differences are called out.
+Editions: Preloop (open source), Preloop Cloud. Signup and plans on this page describe Preloop Cloud. Differences for self-hosted Preloop are called out.
 
 Sign up, verify your email, and log in to the console.
 
@@ -15,14 +15,14 @@ Sign up, verify your email, and log in to the console.
 2. Fill in **Username**, **Email** and **Password** (8 to 72 characters).
 3. Click **Create account**.
 
-!!! cloud "Cloud and Enterprise"
+!!! cloud "Preloop Cloud and Preloop Enterprise"
     The signup page can also offer **Sign up with GitHub**, **GitLab** or **Google**, when the operator has configured those providers.
 
 ---
 
 ## Verify your email
 
-Preloop sends a message with the subject **"Verify your Preloop account"** from `hello@preloop.ai` (self-hosted: the address in `SMTP_FROM`). Click **Verify your email** in the message.
+Preloop sends a message with the subject **"Verify your Preloop account"** from `hello@preloop.ai` (self-hosted: the address in `SMTP_FROM`, which defaults to `hello@preloop.ai`). Click **Verify your email** in the message.
 
 If the message does not arrive, check your spam folder. When sign-in requires verification, the login page offers **Send a new verification email**. If you are already signed in, **Settings > Profile** shows your email verification status and offers **Resend verification email**. After opening the link in your email, click **Check verification status** to refresh it.
 
@@ -30,9 +30,9 @@ If the message does not arrive, check your spam folder. When sign-in requires ve
 
 ## First login
 
-Go to **[https://preloop.ai/login](https://preloop.ai/login)**, enter your email and password, and click **Sign in**. The console opens on **Overview**.
+Go to **[https://preloop.ai/login](https://preloop.ai/login)**, enter your username (or your email address) and password, and click **Sign in**. The console opens on **Overview**.
 
-The account name can be changed later under **Settings > Account**.
+You can change the **Account name** later under **Settings > Account**.
 
 ---
 
@@ -46,12 +46,12 @@ Seven roles exist: **Owner**, **Admin**, **Editor**, **Executor**, **Tracker Man
 
 ## Plans and trial
 
-!!! cloud "Cloud"
+!!! cloud "Preloop Cloud"
     - Plans, prices and limits are listed on the [pricing page](https://preloop.ai/pricing). A plan is priced as a whole bracket, not per seat.
     - Paid plans start with a trial through checkout (14 days by default).
     - When a trial ends without a subscription, the account moves to the Free plan. Its data is kept.
     - Change plan under **Settings > Plan** in the console.
-    - For Enterprise, contact [sales@preloop.ai](mailto:sales@preloop.ai).
+    - For Preloop Enterprise, contact [sales@preloop.ai](mailto:sales@preloop.ai).
 
 ## Next Steps
 

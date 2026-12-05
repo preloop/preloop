@@ -1,6 +1,6 @@
 # Context window and output ceiling
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 A coding harness that does not know how much context its model accepts uses
 its own conservative default. On a model with a large window that shows up as

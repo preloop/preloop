@@ -1,6 +1,6 @@
 # Claude Desktop
 
-Editions: OSS, Cloud, Enterprise. Everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Everything on this page ships in open-source Preloop.
 
 After this page you can route Claude Desktop model traffic (Chat, Cowork and Code tabs) through the Preloop model gateway, either directly or behind a Claude apps gateway, and you know what Preloop sees and does not see on each route.
 

@@ -1,6 +1,6 @@
 # Copilot coverage
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 What Preloop governs and meters on each GitHub Copilot surface. The
 longer guides stay the setup steps. This page is the matrix. It describes
@@ -45,7 +45,7 @@ ticket, and it is not a transcript.
 | Surface | MCP governed | Models metered | Hook sessions | Spend visible | Dollars per ticket | Publication and feedback | Status today |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | VS Code Copilot Chat, GitHub-hosted models | Yes, for MCP servers Preloop writes | Not possible: no proxy for GitHub-hosted models | Not wired: VS Code hooks are GitHub preview; Preloop writes no such file | Premium-request import | No. Per user and day only | Not this surface: a person drives the chat | MCP shipped. Metering not possible; hooks not wired |
-| VS Code Copilot Chat, BYOK (custom endpoint) | Same MCP path as the row above | Gateway rows for the Custom Endpoint Chat Completions shape (`tools`, `stream: true`) and the Responses shape, attributed to the agent credential. Chat Completions and an Agent built-in tool roundtrip verified; other protocols remain unverified ([guide](clients/vscode-copilot.md)) | Not wired: VS Code hooks are GitHub preview; Preloop writes no such file | Gateway for calls that reach Preloop. Import stays GitHub-reported ([#788](https://github.com/preloop/preloop/issues/788)) | No. Gateway rows are per request, not per ticket | Not this surface | Manual BYOK verified on 2026-10-16. New-harness MCP authentication remains unverified ([guide](clients/vscode-copilot.md#interactive-verification-2026-10-16)) |
+| VS Code Copilot Chat, BYOK (custom endpoint) | Same MCP path as the row above | Gateway rows for the Custom Endpoint Chat Completions shape (`tools`, `stream: true`) and the Responses shape, attributed to the agent credential. Chat Completions and an Agent built-in tool roundtrip verified; other protocols remain unverified ([guide](clients/vscode-copilot.md)) | Not wired: VS Code hooks are GitHub preview; Preloop writes no such file | Gateway for calls that reach Preloop. Import stays GitHub-reported ([#788](https://github.com/preloop/preloop/issues/788)) | No. Gateway rows are per request, not per ticket | Not this surface | Manual BYOK verified interactively. New-harness MCP authentication remains unverified ([guide](clients/vscode-copilot.md)) |
 | Copilot CLI, GitHub-hosted, interactive on a laptop | Yes, after onboard. Native tools need `--approvals` | Not possible: no proxy for GitHub-hosted models | Yes, lifecycle only | Premium-request import | No. Per user and day only | Not this surface: a person drives the session | Shipped |
 | Copilot CLI, GitHub-hosted, flow on a private-runner host profile | Yes, from two separate sources: the runner user's own MCP file, and the flow's `preloop-flow` server, which the runner supplies per job with a short-lived, execution-scoped token | Not possible: no proxy for GitHub-hosted models | Yes. The runner installs usage hooks before the run | Execution: not gateway metered, plus a premium-request count. Dollars: import | No. The count is not tokens and not a price, and the import is per user and day. Unknown stays unknown | Opt-in managed publication for one GitHub, GitLab or Bitbucket Cloud repository (profile `allow_publish`, runner capabilities `host_publication` and `host_continuation`), and feedback continuation that resumes the same Copilot session on the originating runner. Other publication and native resume are rejected before the run | Shipped ([#956](https://github.com/preloop/preloop/issues/956)), with the flow MCP server. Publication and continuation: [#1069](https://github.com/preloop/preloop/issues/1069); publication retry from retained work is planned |
 | Copilot CLI BYOK through the gateway (`preloop copilot`) | Same CLI MCP and approval hooks | Yes: tokens, cost, and session replay | Yes, when the CLI hooks are installed | Gateway. Not the premium-request import | Yes for a gateway flow: gateway rows carry the session and the execution. The local launcher attributes to the session, not to a ticket | Not this launcher. Publication belongs to the flow's harness; the local launcher pushes nothing | Shipped |
@@ -74,9 +74,8 @@ are not routed to Preloop approvals.
 on GitHub. No tokens, no gateway cost, no session replay.
 
 Preloop does not install a hook into VS Code Chat. GitHub's hooks page
-lists Copilot CLI and the Copilot cloud agent, not VS Code Chat
-(read 2026-09-27). The customization cheat sheet marks VS Code hooks as
-preview (read 2026-09-27). That preview is not a file Preloop writes.
+lists Copilot CLI and the Copilot cloud agent, not VS Code Chat.
+The customization cheat sheet marks VS Code hooks as preview. That preview is not a file Preloop writes.
 `isCopilotVSCodeHookEventName` in `cli/internal/cmd/usage_hook_copilot.go`
 accepts the PascalCase payload if something pipes it in. Nothing in
 onboarding writes a VS Code hook config, so sessions stay unrecorded.
@@ -100,7 +99,7 @@ with `toolCalling: true` and the full gateway URLs. The gateway regression
 test `backend/tests/endpoints/test_openai_gateway_issue_787.py` replays
 Chat Completions (`tools`, `stream: true`) and the Responses shape with
 an agent credential and a fake upstream, and checks that the usage row
-stores tokens and cost for that agent. The 2026-10-16 interactive test
+stores tokens and cost for that agent. An interactive test
 verified a production Chat Completions route, an Agent built-in file-tool
 roundtrip and gateway usage attribution. Persistent Ask mode, local-stack
 coverage, other protocols and Business/Enterprise policy behavior remain
@@ -109,7 +108,7 @@ and an actual MCP tool call remain unverified. The guide records these limits
 and provides separate MCP-only and MCP-plus-model setup paths
 ([#787](https://github.com/preloop/preloop/issues/787)).
 
-Plan pages rechecked 2026-10-16 are cited on that page. They say BYOK works
+GitHub's plan pages are cited on that page. They say BYOK works
 with no Copilot plan, and that Business and Enterprise need an admin
 policy. They do not name Copilot Free, Pro, and Pro+ as separate rows.
 
@@ -326,8 +325,8 @@ Copilot CLI and does not route the model through the gateway. Metering
 tokens, cost, and session replay is not possible: no proxy for
 GitHub-hosted models.
 
-The cloud agent does have a hook surface (`.github/hooks/*.json`,
-GitHub hooks page, read 2026-09-27). Preloop does not install those
+The cloud agent does have a hook surface (`.github/hooks/*.json`, per
+GitHub's hooks page). Preloop does not install those
 hooks. There is no open issue for writing them. An `http` hook back to
 Preloop would also need the Preloop host on the firewall allow list,
 and files a hook writes inside the sandbox are discarded when the job
@@ -336,7 +335,7 @@ ends ([cloud agent guide](copilot-cloud-agent.md)).
 Spend is not a gateway row. The premium-request import may show
 GitHub's billed `netAmount` for that user and day. It is not a session.
 Usage-metrics reports do not include Copilot Chat on GitHub.com or
-GitHub Mobile (GitHub usage-metrics concepts, read 2026-09-27). They do
+GitHub Mobile (GitHub usage-metrics concepts). They do
 include IDE, Copilot CLI, and agent-app telemetry. They are not a bill.
 
 Because both are per user and day, no cloud agent job is matched to a
@@ -381,13 +380,11 @@ zero. A completion has nothing to publish and nothing to continue.
    Chat BYOK is a separate manual path:
    [VS Code Copilot Chat](clients/vscode-copilot.md). Onboarding leaves
    `chatLanguageModels.json` alone. The gateway request shape is covered
-   by a regression test. The guide also records the 2026-10-16 interactive
+   by a regression test. The guide also records the interactive
    Chat Completions/Agent result and remaining MCP authentication, protocol,
    plan and local-stack limits ([#787](https://github.com/preloop/preloop/issues/787)).
 
 ## External references
-
-Read 2026-09-27:
 
 - [About hooks](https://docs.github.com/en/copilot/concepts/agents/hooks):
   hooks are listed for the Copilot cloud agent and Copilot CLI.
@@ -399,8 +396,7 @@ Read 2026-09-27:
   Copilot Chat on GitHub.com or GitHub Mobile. They are not a bill.
   Data for a day is available within two full UTC days.
 
-Reused from [#788](https://github.com/preloop/preloop/issues/788),
-read 2026-09-26. The import routes and what is stored are in
+Also cited in [#788](https://github.com/preloop/preloop/issues/788). The import routes and what is stored are in
 [Copilot usage import](copilot-usage-import.md). This page does not
 add claims beyond that guide and the concepts page above.
 

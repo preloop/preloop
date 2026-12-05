@@ -1,6 +1,6 @@
 # OpenClaw Policy Examples
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Example policies for using Preloop as a safety layer with [OpenClaw](https://github.com/openclaw/openclaw).
 

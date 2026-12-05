@@ -1,6 +1,6 @@
 # Your machine as a Preloop runner
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 This page is for a developer who signed in with `preloop login` and was asked
 whether to install a runner. It explains what that runner is, what it reports,

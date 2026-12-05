@@ -1,6 +1,6 @@
 # Multi-Channel Notifications
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Approval workflows can post to a Slack channel, send a webhook, or notify individual approvers. See [Which to use](slack.md#which-to-use) for shared Slack posts and private bot messages.
 
@@ -154,7 +154,7 @@ Send approval events to your own service. Configure the `webhook` key on the wor
         url: "https://my-service.example.com/approvals"
 ```
 
-A workflow has one webhook destination: when several of `webhook`, `slack` and `mattermost` are set, `webhook` wins, then `slack`. Custom request headers are not sent; authenticate deliveries by their signature instead.
+A workflow has one webhook destination: when several of `webhook`, `slack`, `mattermost` and `teams` are set, `webhook` wins, then `slack`, then `mattermost`. The URL key is `url`; `webhook_url` is accepted as a synonym. Custom request headers are not sent; authenticate deliveries by their signature instead.
 
 Every delivery is signed with HMAC-SHA256. Check the `X-Preloop-Signature` header (`t=<timestamp>,v1=<hex>`, computed over `"<timestamp>.<raw body>"`) as described in [Verifying the signature](../webhooks.md#verifying-the-signature). The workflow's signing secret is returned once, in `webhook_secret`, when you create the workflow through the API; later reads show only `webhook_secret_hint`. For a workflow created from policy YAML, or if you lost the secret, rotate it with `POST /api/v1/approval-workflows/{id}/webhook-secret/rotate`, which returns the new secret once.
 

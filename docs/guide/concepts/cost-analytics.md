@@ -1,6 +1,6 @@
 # Cost Analytics & Budgets
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Preloop turns model gateway telemetry into explainable spend. The console **Cost** view helps operators answer how much was spent, who or what spent it, and whether budgets are healthy.
 
@@ -39,9 +39,9 @@ Because prices change and overrides can be added after the fact, Preloop can rec
 
 ---
 
-## OSS vs Cloud and Enterprise
+## Preloop compared with Preloop Cloud and Preloop Enterprise
 
-| Question | OSS | Cloud and Enterprise (billing and RBAC plugins) |
+| Question | Preloop | Preloop Cloud and Preloop Enterprise (billing and RBAC plugins) |
 |----------|-----|-------------------------------------------------|
 | How much was spent? | Cost overview, trends, grouped breakdowns | Same, plus provider billing reconciliation |
 | Who spent it? | Attribution by model, agent, session, API key | Same, plus per-user and per-team budgets |

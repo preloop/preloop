@@ -1,6 +1,6 @@
 # Passkeys and passkey-only sign-in
 
-Editions: all (Preloop, Preloop Cloud, Preloop Enterprise).
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
 
 A passkey signs you in with your device's screen lock, fingerprint or
 security key instead of a password. Preloop asks the device to verify you

@@ -1,6 +1,6 @@
 # Gateway overhead
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 How much latency the model gateway adds, measured on a self-hosted open-source
 install. This is a **latency ping** (tiny streaming prompt, N=30), not a
@@ -115,7 +115,7 @@ The published script on GitHub `main` reads **`DIRECT_BASE_URL`**,
 only variables you set, the script skips the paired upstream and you only
 get gateway numbers.
 
-### 1. Install OSS
+### 1. Install open-source Preloop
 
 ```bash
 curl -fsSL https://preloop.ai/install/oss | PRELOOP_SKIP_SMTP=1 PRELOOP_VERSION=0.15.0 sh
@@ -146,7 +146,7 @@ account that owns the model.
 ### 3. Create a Preloop API key
 
 **Settings > API Keys** → create a key on **the same user** that owns the
-model. That value is `PRELOOP_API_KEY`. OSS console keys are a 40-character
+model. That value is `PRELOOP_API_KEY`. Preloop console keys are a 40-character
 token shown once. They are not `plk_`-prefixed.
 
 ### 4. Run the script
@@ -205,4 +205,4 @@ documented under [TLS reverse proxy](../../operations/tls.md).
 
 - [AI Model Gateway](model-gateway.md)
 - [TLS reverse proxy](../../operations/tls.md)
-- [Install the OSS stack](../../operations/installation.md)
+- [Install open-source Preloop](../../operations/installation.md)

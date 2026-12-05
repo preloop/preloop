@@ -1,6 +1,6 @@
 # Approval timeout decisions
 
-Open **Tools → Workflows**, edit a workflow, and set **If nobody answers in
+On the **Tools** page, open the **Workflows** menu, choose **Edit** on a workflow, and set **If nobody answers in
 time**. **Decline** is the default. An unanswered request expires and the tool
 call stops. **Approve** gives approvers until the deadline to respond. If the
 request is still unanswered, Preloop records an automatic approval and releases
@@ -68,7 +68,7 @@ approval_workflows:
 
 ## Destructive shell preset
 
-Under **Tools → Native tools**, open **Destructive shell commands need
+On the **Tools** page, open the **Native tools** tab, choose **Destructive shell commands need
 approval**, pick a workflow, and choose **Add rules**. The preset covers native
 shell calls in Claude Code, Codex CLI, and Cursor. Expand a rule to see the
 commands it was checked against. The rules cover discarding Git work,

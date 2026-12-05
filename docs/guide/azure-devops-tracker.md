@@ -99,7 +99,8 @@ policies and scope rules attach to repositories.
 ## Service hooks
 
 Preloop receives events through seven **Web Hooks** service hook
-subscriptions on the Azure DevOps project:
+subscriptions on the Azure DevOps project, for six event types
+(`git.pullrequest.updated` needs two subscriptions):
 
 - `git.pullrequest.created` (Pull request created)
 - `git.pullrequest.updated` (Pull request updated): separate source-push and lifecycle subscriptions
@@ -279,6 +280,11 @@ Title/description edits, votes, reviewer changes and unrelated labels do not
 request reviews. You can also use **Run reviewer** in the tracker's **Pull
 requests** tab to select a reviewer flow explicitly.
 
+Preloop keeps the latest 256 comment requests per flow and PR. Idle records
+expire after 90 days without activity; pending work and live leases are kept.
+Polling an open PR refreshes its label state, so a label that still needs
+manual removal does not expire and start another review.
+
 ## Azure Boards work items
 
 Work items are the tracker's issues, at the level of Jira and GitHub issues:
@@ -401,8 +407,3 @@ Only PAT authentication is implemented. See the
 [application identity investigation](azure-devops-application-identity.md)
 for the requirements and remaining verification for Entra service principals
 and managed identities.
-
-Explicit-request bookkeeping retains the latest 256 comment signals per flow/PR.
-Idle rows expire after 90 days without observation; pending work and live leases
-are retained. Polling an open PR refreshes its label state so a label that still
-needs manual removal does not expire and start another review.

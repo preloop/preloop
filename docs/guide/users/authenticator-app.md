@@ -5,7 +5,8 @@ hosted installations, including installations with a single user.
 
 ## Set up an authenticator app
 
-1. Open **Settings → Security → Authenticator app**.
+1. Open **Settings > Security** (`/console/settings/security`) and find
+   **Authenticator app**.
 2. Select **Set up authenticator app**. Scan the QR code in an authenticator app,
    or enter the displayed secret manually. The QR code is generated in your
    browser; it is not sent to an external QR service.

@@ -1,8 +1,8 @@
 # Durable implementation feedback
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-The Automated Issue Implementation preset can keep a PR moving through review
+The [Automated Issue Implementation](automated-issue-implementation.md) preset can keep a PR moving through review
 and CI without leaving an agent container waiting. Each repair gets a new
 FlowExecution, its own execution budgets and fresh credentials. The implementation
 thread keeps the PR branch and, when recovery files are available, the exact native
@@ -11,7 +11,7 @@ Reviewers remain separate flows and conversations. Merging remains a human actio
 
 ## Enable a subscription
 
-New copies of preset 011 enable `agent_config.feedback`. Existing saved flows
+New copies of the Automated Issue Implementation preset enable `agent_config.feedback`. Existing saved flows
 keep their configuration until the operator opts in or deliberately applies a
 preset update. The issue's `agent-ready` label is an intake condition; feedback
 is routed by the recorded account, flow, tracker, numeric provider repository
@@ -53,7 +53,8 @@ for native conversation resume. An existing publication without that state
 requires explicit permission to start a fresh conversation. Turning on the option does not merge a PR.
 
 For an existing PR, open the finished execution that published it and choose
-**Set up PR follow-up**. Failed, timed-out and cancelled executions can also be
+**Manage PR follow-up**, then **Enable follow-up for this PR** in the dialog.
+Failed, timed-out and cancelled executions can also be
 selected when they produced a PR before reporting stopped. If the execution has
 no recorded publication, enter the existing PR URL and its source branch.
 The server reads that exact PR through the execution's original tracker and

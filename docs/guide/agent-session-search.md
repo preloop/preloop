@@ -1,6 +1,6 @@
 # search_sessions: the corpus as a tool
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 `search_sessions` is the built-in tool an agent uses to look up what past
 sessions did before repeating the work. It is the same ranked search the

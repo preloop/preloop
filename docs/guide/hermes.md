@@ -1,6 +1,6 @@
 # Hermes: onboarding, rollback, and systemd recovery
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Hermes is a supported managed agent. This page is the operational playbook
 for connecting it to Preloop, undoing that connection, and recovering when
@@ -46,7 +46,7 @@ rewrite):
 preloop agents install-plugin Hermes
 ```
 
-That command now restarts the Hermes gateway the same way onboarding does.
+That command restarts the Hermes gateway the same way onboarding does.
 
 ## What onboarding writes and restarts
 
@@ -92,8 +92,7 @@ the Preloop config directory:
 ~/.preloop/agents/backups/<runtime-principal-id>/<timestamp>-config.yaml
 ```
 
-(`PRELOOP_CONFIG_DIR` relocates that tree.) Offboard restores from that
-path. To restore the backup without archiving the managed agent:
+Offboard restores from that path. To restore the backup without archiving the managed agent:
 
 ```bash
 preloop agents restore Hermes --yes
@@ -123,12 +122,12 @@ still make a live process ignore a file you just edited:
    plugin searches `$HERMES_HOME/config.yaml` and `config.yml`, then
    `~/.hermes/config.yaml` and `config.yml`. A systemd user unit often
    has a different `HERMES_HOME` (or a `.yml` sibling) than your
-   interactive shell. Until recently the plugin did not prefer the file
-   that actually contains `preloop.control`, so a gateway started by
-   systemd could fail closed with `missing preloop.control config block`
-   while `preloop agents validate Hermes` against the onboarded file
-   looked fine. That matches "intermittent, then consistent" as systemd
-   respawns win over a shell-started Hermes.
+   interactive shell. A gateway started by systemd can then read a
+   file without `preloop.control` and fail closed with
+   `missing preloop.control config block`, while
+   `preloop agents validate Hermes` against the onboarded file passes.
+   The failure looks intermittent at first, then constant, as systemd
+   respawns replace a shell-started Hermes.
 2. **Successful settings are cached for the life of the process.** After
    a control block loads, later tool calls reuse it. Stripping or
    rewriting the file does not unload that process. Restart the gateway
@@ -181,7 +180,7 @@ preloop agents validate Hermes
 preloop-hermes-plugin verify
 ```
 
-If tools still gate, the fail-closed message now names the file that was
+If tools still gate, the fail-closed message names the file that was
 read and whether `HERMES_HOME` / `HOME` were set, for example:
 
 ```text
@@ -194,8 +193,7 @@ onboarding wrote, restart the Hermes gateway and any systemd user units
 
 Compare that path with the file onboarding reported. If they differ,
 restart the gateway and the systemd units so the live process uses the
-same discovery environment you just validated. The gate still fails
-closed; only the message changed.
+same discovery environment you just validated.
 
 ## Model routing versus tool routing
 

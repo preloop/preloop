@@ -51,4 +51,9 @@ written.
 ## Permissions
 
 Removing a member and listing their machine credentials require the
-`manage_users` permission and work only within the caller's account.
+`manage_users` permission and work only within the caller's account. In
+Preloop (open source) there are no roles, so any member of the account can
+remove another. See [Roles and permissions](users/roles.md).
+
+In the console, remove or deactivate members from **Settings > Users**
+(`/console/settings/users`).

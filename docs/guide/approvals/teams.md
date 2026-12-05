@@ -1,6 +1,6 @@
 # Teams In Approval Workflows
 
-Editions: Preloop (OSS) for team membership; Preloop Cloud and Preloop Enterprise for team approval routing.
+Editions: Preloop (open source) for team membership; Preloop Cloud and Preloop Enterprise for team approval routing.
 
 Teams in Preloop are reusable groups of users. They matter in three places:
 
@@ -8,7 +8,7 @@ Teams in Preloop are reusable groups of users. They matter in three places:
 - **inherited RBAC roles** for users
 - **approval workflow routing** when a workflow should notify a group instead of a single person
 
-Preloop (OSS) includes teams and membership management. Team role inheritance, team-based approval routing, multi-approver quorum and escalations require Preloop Cloud or Preloop Enterprise. In Preloop (OSS), a basic workflow has one approver and **Approvals Required** stays at 1.
+Preloop (open source) includes teams and membership management. Team role inheritance, team-based approval routing, multi-approver quorum and escalations require Preloop Cloud or Preloop Enterprise. In open-source Preloop, a basic workflow has one approver and **Approvals Required** stays at 1.
 
 
 ## How The Data Model Fits Together

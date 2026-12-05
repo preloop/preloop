@@ -1,6 +1,6 @@
 # Self-hosted runner quickstart (Windows)
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Installed the runner from the `preloop login` prompt on your own laptop? Start with
 [Your machine as a Preloop runner](your-machine.md), which covers what it
