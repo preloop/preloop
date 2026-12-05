@@ -123,11 +123,15 @@ const TOOL_CALL_PENDING_STATUSES = new Set([
 /** Tool-call statuses that mean the call did not run. */
 const TOOL_CALL_FAILED_STATUSES = new Set(['error', 'failed', 'refused']);
 
+/** Tool-call statuses that mean the call ran and finished well. */
+const TOOL_CALL_SUCCESS_STATUSES = new Set(['success', 'succeeded', 'completed']);
+
 /**
  * Chip variant for a tool call on a run's timeline. A call held for approval
  * takes the approval pending treatment (neutral), so it reads the same as
- * the Pending chip on Approvals and in a session; green is for a call that
- * ran (#2814).
+ * the Pending chip on Approvals and in a session. Green is only for a call
+ * that ran; a call that is in flight, only detected in the agent's output,
+ * or in a status this console does not know is neutral (#2814).
  */
 export function toolCallStatusVariant(
   status: string | null | undefined
@@ -137,7 +141,7 @@ export function toolCallStatusVariant(
   if (TOOL_CALL_PENDING_STATUSES.has(normalized)) {
     return approvalStatusVariant('pending');
   }
-  return 'success';
+  return TOOL_CALL_SUCCESS_STATUSES.has(normalized) ? 'success' : 'neutral';
 }
 
 /** The park projection the execution detail response carries. */

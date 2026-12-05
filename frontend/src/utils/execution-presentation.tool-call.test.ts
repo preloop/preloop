@@ -17,4 +17,11 @@ describe('toolCallStatusVariant (#2814)', () => {
     expect(toolCallStatusVariant('error')).to.equal('danger');
     expect(toolCallStatusVariant('refused')).to.equal('danger');
   });
+
+  it('keeps a call that is in flight or only detected neutral', () => {
+    expect(toolCallStatusVariant('pending')).to.equal('neutral');
+    expect(toolCallStatusVariant('detected')).to.equal('neutral');
+    expect(toolCallStatusVariant('something_new')).to.equal('neutral');
+    expect(toolCallStatusVariant(undefined)).to.equal('neutral');
+  });
 });
