@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 
@@ -38,8 +39,11 @@ BASE = "b" * 40
 
 def orchestrator() -> FlowExecutionOrchestrator:
     """A restricted-CI read-only native review with isolated persistence."""
-    orch = FlowExecutionOrchestrator(MagicMock(), "flow", {}, MagicMock())
+    db = MagicMock()
+    db.execute.return_value.first.return_value = None
+    orch = FlowExecutionOrchestrator(db, "flow", {}, MagicMock())
     orch.flow = SimpleNamespace(
+        account_id=uuid4(),
         result_schema=SCHEMA,
         validate_result=True,
         git_clone_config={"publication_mode": "read_only"},

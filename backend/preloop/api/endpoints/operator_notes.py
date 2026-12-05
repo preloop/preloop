@@ -240,7 +240,13 @@ def _create_note(
             decision = resolve_session_control_mode(
                 db, account_id=account_id, session=session
             )
-            if decision.mode == "command" and decision.agent is not None:
+            # An explicit note keeps its meaning: a queued prompt is a Talk
+            # follow-up, so a note on a busy session stays a note.
+            if (
+                decision.mode == "command"
+                and not decision.queued
+                and decision.agent is not None
+            ):
                 return _resume_note_target(
                     db,
                     current_user=current_user,

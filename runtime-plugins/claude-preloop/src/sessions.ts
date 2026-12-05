@@ -20,10 +20,18 @@ export type SdkUserMessage = {
   uuid: string;
   priority: "next";
   type: "user";
-  message: { role: "user"; content: string };
+  message: { role: "user"; content: string | SdkContentBlock[] };
   parent_tool_use_id: null;
   session_id: string;
 };
+
+/** A user content block: text, or a base64 image the model can see. */
+export type SdkContentBlock =
+  | { type: "text"; text: string }
+  | {
+      type: "image";
+      source: { type: "base64"; media_type: string; data: string };
+    };
 
 export type SdkMessage = {
   user_message_uuid?: string;
@@ -49,6 +57,7 @@ export type SdkMessage = {
       text?: string;
       id?: string;
       name?: string;
+      input?: unknown;
     }>;
   };
 };
@@ -68,7 +77,37 @@ export type TurnOutcome = {
 
 export type SdkQueryHandle = AsyncIterable<SdkMessage> & {
   interrupt: () => Promise<void>;
+  /** Switch the model for the following turns (Agent SDK control request). */
+  setModel?: (model?: string) => Promise<void>;
+  /** Switch the permission mode (Agent SDK control request). */
+  setPermissionMode?: (mode: string) => Promise<unknown>;
 };
+
+/** Model aliases the Claude Agent SDK accepts for `model` / `setModel`. */
+export const CLAUDE_MODELS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: "default", label: "Default (account setting)" },
+  { id: "opus", label: "Opus" },
+  { id: "sonnet", label: "Sonnet" },
+  { id: "haiku", label: "Haiku" },
+];
+
+/**
+ * Permission modes an operator may pick remotely. `bypassPermissions` is
+ * left out on purpose: a remote switch must not turn approvals off.
+ */
+export const CLAUDE_MODES: ReadonlyArray<{ id: string; label: string }> = [
+  { id: "default", label: "Ask before edits" },
+  { id: "acceptEdits", label: "Accept edits" },
+  { id: "plan", label: "Plan" },
+];
+
+/** Tools that block the turn on an answer from the user. */
+const WAITING_TOOLS: Record<string, "question" | "plan_approval"> = {
+  AskUserQuestion: "question",
+  ExitPlanMode: "plan_approval",
+};
+
+export type SessionSettings = { model?: string; mode?: string };
 
 export type QueryFactory = (params: {
   prompt: AsyncIterable<SdkUserMessage>;
@@ -152,6 +191,16 @@ export type LiveProgress =
       item_id: string;
       delta: string;
       command_id?: string;
+    }
+  | { kind: "prompt_queued"; command_id?: string; position: number }
+  | { kind: "prompt_dequeued"; command_id?: string }
+  | { kind: "model_changed"; model: string; command_id?: string }
+  | { kind: "mode_changed"; mode: string; command_id?: string }
+  | {
+      kind: "waiting_input";
+      reason: "question" | "plan_approval" | "permission";
+      text: string;
+      command_id?: string;
     };
 
 export type LiveProgressListener = (
@@ -168,6 +217,8 @@ type TurnWaiter = {
   resolve: (outcome: TurnOutcome) => void;
   reject: (error: Error) => void;
   settled: boolean;
+  /** Sent while another turn ran; reported as dequeued when it reaches the head. */
+  queued?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -192,6 +243,8 @@ class OwnedSession {
   private liveTurnOpen = false;
   private liveMessage = 0;
   private liveCommandId?: string;
+  /** Model / mode to apply once the running turn ends. */
+  private pendingSettings: SessionSettings = {};
 
   constructor(
     readonly key: string,
@@ -202,11 +255,11 @@ class OwnedSession {
     private stopOnTimeout = false,
   ) {}
 
-  private emitLive(event: LiveProgress): void {
+  private emitLive(event: LiveProgress, raw = false): void {
     if (!this.onLive || !this.sessionId) return;
     // The server routes a command turn by its command (the session the
     // operator opened); the native id alone may name another session.
-    const commandId = this.liveCommandId;
+    const commandId = raw ? undefined : this.liveCommandId;
     try {
       this.onLive(
         this.sessionId,
@@ -246,13 +299,15 @@ class OwnedSession {
     }
   }
 
-  private endLiveTurn(failed: boolean): void {
+  private endLiveTurn(failed: boolean, finalText?: string): void {
     if (!this.liveTurnOpen) return;
     this.liveTurnOpen = false;
     this.emitLive({
       kind: "turn_completed",
       turn_id: `turn-${this.liveTurn}`,
       status: failed ? "failed" : "completed",
+      // The contract's turn_completed carries the reply for push and recaps.
+      ...(finalText ? { final_text: finalText } : {}),
     });
   }
 
@@ -282,6 +337,14 @@ class OwnedSession {
                 summary: block.text.slice(0, 1000),
               });
             } else if (block.type === "tool_use" && block.id && block.name) {
+              const reason = WAITING_TOOLS[block.name];
+              if (reason) {
+                this.emitLive({
+                  kind: "waiting_input",
+                  reason,
+                  text: waitingText(block.input).slice(0, 2000),
+                });
+              }
               this.progress({
                 kind: "tool",
                 summary: `Tool: ${block.name.slice(0, 100)}`,
@@ -301,9 +364,9 @@ class OwnedSession {
           if (!answered.length) continue;
           const reply = message.result ?? this.turnText.join("\n").trim();
           this.turnText = [];
-          this.endLiveTurn(resultIsError(message));
+          this.endLiveTurn(resultIsError(message), reply);
           for (const waiter of answered) {
-            this.turnWaiters.splice(this.turnWaiters.indexOf(waiter), 1);
+            this.removeWaiter(waiter);
             if (waiter.settled) continue;
             waiter.settled = true;
             clearTimeout(waiter.timer);
@@ -313,6 +376,11 @@ class OwnedSession {
               const usage = readTurnUsage(message);
               waiter.resolve(usage ? { text: reply, usage } : { text: reply });
             }
+          }
+          if (!this.turnWaiters.length) {
+            await this.applyPendingSettings().catch(() => {
+              // A failed deferred switch keeps the current settings.
+            });
           }
         }
       }
@@ -334,6 +402,46 @@ class OwnedSession {
           waiter.reject(error);
         }
       }
+    }
+  }
+
+  /** Drop a waiter; a queued prompt that reaches the head is dequeued. */
+  private removeWaiter(waiter: TurnWaiter): void {
+    const index = this.turnWaiters.indexOf(waiter);
+    if (index < 0) return;
+    this.turnWaiters.splice(index, 1);
+    const head = this.turnWaiters[0];
+    if (index === 0 && head?.queued) {
+      head.queued = false;
+      this.emitLive({ kind: "prompt_dequeued", command_id: head.commandId }, true);
+    }
+  }
+
+  /**
+   * Change the model or permission mode. Applied now when idle, otherwise
+   * after the running turn so that turn keeps the settings it started with.
+   */
+  async updateSettings(settings: SessionSettings): Promise<"applied" | "deferred"> {
+    this.pendingSettings = { ...this.pendingSettings, ...settings };
+    if (this.turnWaiters.length && this.handle) return "deferred";
+    await this.applyPendingSettings();
+    return "applied";
+  }
+
+  private async applyPendingSettings(): Promise<void> {
+    const { model, mode } = this.pendingSettings;
+    this.pendingSettings = {};
+    const handle = this.handle;
+    if (!handle) return;
+    if (model !== undefined) {
+      if (!handle.setModel) throw new Error("this Claude Agent SDK cannot switch models");
+      await handle.setModel(model === "default" ? undefined : model);
+      this.emitLive({ kind: "model_changed", model }, true);
+    }
+    if (mode !== undefined) {
+      if (!handle.setPermissionMode) throw new Error("this Claude Agent SDK cannot switch modes");
+      await handle.setPermissionMode(mode);
+      this.emitLive({ kind: "mode_changed", mode }, true);
     }
   }
 
@@ -363,7 +471,7 @@ class OwnedSession {
 
   /** Queue an operator turn and resolve with the assistant reply. */
   send(
-    text: string,
+    text: string | SdkContentBlock[],
     timeoutMs: number,
     onProgress?: (event: TurnProgress) => void,
     commandId?: string,
@@ -386,7 +494,7 @@ class OwnedSession {
         waiter.timer = setTimeout(() => {
           if (!waiter.settled) {
             waiter.settled = true;
-            this.turnWaiters.splice(this.turnWaiters.indexOf(waiter), 1);
+            this.removeWaiter(waiter);
             reject(new Error(`Claude Code turn timed out after ${timeoutMs}ms`));
             if (this.stopOnTimeout) {
               this.terminate();
@@ -397,6 +505,14 @@ class OwnedSession {
             }
           }
         }, timeoutMs);
+      }
+      if (this.turnWaiters.length) {
+        // A turn is running: the SDK streams this prompt in after it.
+        waiter.queued = true;
+        this.emitLive(
+          { kind: "prompt_queued", command_id: commandId, position: this.turnWaiters.length },
+          true,
+        );
       }
       this.turnWaiters.push(waiter);
     });
@@ -421,6 +537,25 @@ class OwnedSession {
   close(): void {
     this.input.close();
   }
+}
+
+/** Short text of an AskUserQuestion / ExitPlanMode input for the operator. */
+function waitingText(input: unknown): string {
+  if (!input || typeof input !== "object") return "";
+  const value = input as Record<string, unknown>;
+  if (typeof value.plan === "string") return value.plan;
+  if (Array.isArray(value.questions)) {
+    return value.questions
+      .map((item) =>
+        item && typeof item === "object" && typeof (item as { question?: unknown }).question === "string"
+          ? (item as { question: string }).question
+          : "",
+      )
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (typeof value.question === "string") return value.question;
+  return "";
 }
 
 export type SessionManagerOptions = {
@@ -483,6 +618,8 @@ export type SendMessageParams = {
   /** Envelope id of the command this turn answers. */
   commandId?: string;
   text: string;
+  /** Image blocks sent with the text (attachments). */
+  images?: SdkContentBlock[];
   targetSessionId?: string;
   /** Native Claude session id for SDK `resume` when the envelope has it. */
   resumeSessionId?: string;
@@ -533,6 +670,14 @@ export class SessionManager {
   private sessions = new Map<string, OwnedSession>();
   private opening = new Map<string, Promise<OwnedSession>>();
   private registrar: SessionRegistrar;
+  /** Settings for idle (not yet resumed) sessions, by native id. */
+  private settings = new Map<string, SessionSettings>();
+  /** Settings for the next new session when no session is targeted. */
+  private nextSettings: SessionSettings = {};
+  /** Model last selected remotely; reported as current_model. */
+  currentModel: string | null = null;
+  /** Permission mode last selected remotely; reported as current_mode. */
+  currentMode: string | null = null;
 
   private readonly log: (line: string) => void;
   private readonly resolveExecutable: () => Promise<ClaudeExecutable>;
@@ -599,6 +744,7 @@ export class SessionManager {
     executable?: ClaudeExecutable,
     abortController?: AbortController,
     executionId?: string,
+    mode?: string,
   ): Record<string, unknown> {
     const options: Record<string, unknown> = {
       cwd: cwd ?? this.config.workspace_root ?? os.homedir(),
@@ -614,10 +760,13 @@ export class SessionManager {
     if (this.config.permission_mode) {
       options.permissionMode = this.config.permission_mode;
     }
+    if (mode) {
+      options.permissionMode = mode;
+    }
     if (resumeSessionId) {
       options.resume = resumeSessionId;
     }
-    if (model) {
+    if (model && model !== "default") {
       options.model = model;
     }
     if (executable?.path) {
@@ -642,6 +791,7 @@ export class SessionManager {
     model?: string,
     executionId?: string,
     onSessionStarted?: (id: string, cwd?: string) => void,
+    mode?: string,
   ): Promise<OwnedSession> {
     const session = new OwnedSession(
       resumeSessionId ?? randomUUID(),
@@ -661,6 +811,7 @@ export class SessionManager {
         executable,
         session.abort,
         executionId,
+        mode,
       ),
     });
     void session.run(handle).finally(() => {
@@ -675,7 +826,17 @@ export class SessionManager {
     if (params.spawnWorktree) {
       cwd = await createGitWorktree(cwd ?? this.config.workspace_root ?? process.cwd());
     }
-    return this.open(resume, cwd, params.model, flowExecutionId(params.metadata), params.onSessionStarted);
+    const saved = (resume && this.settings.get(resume)) || this.nextSettings;
+    if (!resume) this.nextSettings = {};
+    else this.settings.delete(resume);
+    return this.open(
+      resume,
+      cwd,
+      params.model ?? saved.model,
+      flowExecutionId(params.metadata),
+      params.onSessionStarted,
+      saved.mode,
+    );
   }
 
   /** Deliver an operator message; returns the assistant reply text. */
@@ -722,9 +883,12 @@ export class SessionManager {
     this.log(
       `${action} session=${label()} model=${modelLabel} execution_id=${executionLabel} binary=${binary} timeout_ms=${timeoutMs}`,
     );
+    const content: string | SdkContentBlock[] = params.images?.length
+      ? [{ type: "text", text: params.text }, ...params.images]
+      : params.text;
     try {
       const reply = await session.send(
-        params.text,
+        content,
         timeoutMs,
         params.onProgress,
         params.commandId,
@@ -752,6 +916,40 @@ export class SessionManager {
       }
       throw error;
     }
+  }
+
+  /**
+   * Set the model and/or permission mode of a session. A live session gets
+   * it now, or after its running turn; an idle one when it is resumed; with
+   * no target, the next new session.
+   */
+  async updateSettings(
+    targetSessionId: string | undefined,
+    settings: SessionSettings,
+  ): Promise<{ sessionId?: string; status: "applied" | "deferred" | "stored" }> {
+    if (settings.model !== undefined) this.currentModel = settings.model;
+    if (settings.mode !== undefined) this.currentMode = settings.mode;
+    const session = targetSessionId
+      ? this.findBySessionId(targetSessionId)
+      : this.mostRecentSession();
+    if (session) {
+      const status = await session.updateSettings(settings);
+      return { sessionId: session.sessionId, status };
+    }
+    if (targetSessionId) {
+      this.settings.set(targetSessionId, {
+        ...this.settings.get(targetSessionId),
+        ...settings,
+      });
+    } else {
+      this.nextSettings = { ...this.nextSettings, ...settings };
+    }
+    return { sessionId: targetSessionId, status: "stored" };
+  }
+
+  /** Working directory of a live owned session. */
+  sessionCwd(sessionId: string): string | undefined {
+    return this.findBySessionId(sessionId)?.cwd;
   }
 
   /** Close owned SDK sessions so a local `claude --resume` can take the TTY. */

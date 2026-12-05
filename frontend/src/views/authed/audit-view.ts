@@ -1350,7 +1350,11 @@ export class AuditView extends AuthedElement {
       case 'upstream_error':
         return { variant: 'danger', label: 'Upstream error' };
       case 'pending_approval':
-        return { variant: 'warning', label: 'Approval pending' };
+        // The shared pending treatment (neutral), as on Approvals (#2814).
+        return {
+          variant: approvalStatusVariant('pending'),
+          label: 'Approval pending',
+        };
       case 'budget_denied':
         return { variant: 'danger', label: 'Budget denied' };
       case 'success':

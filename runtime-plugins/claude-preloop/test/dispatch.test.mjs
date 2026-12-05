@@ -1,4 +1,5 @@
 // Sidecar command dispatch: routing, voice-as-text, interrupt, target keys.
+import os from "node:os";
 // dispatch() lazily builds its SessionManager from the configured config and
 // injected query factory, so no websocket is needed here.
 import assert from "node:assert/strict";
@@ -477,5 +478,44 @@ test("a handed-over session is reachable and resumes in its previous directory",
     payload: {text: "follow up", session_source_id: "session-1"}});
   assert.equal(opened[0].resume, "session-1");
   assert.equal(opened[0].cwd, "/previous-workspace");
+  sidecar.stop();
+});
+
+test("interrupt resolves the agent's own session id before the Preloop id", async () => {
+  const { sidecar, state } = makeSidecar();
+  await sidecar.dispatch({ type: "command", name: "send_message", payload: { text: "start work" } });
+  const result = await sidecar.dispatch({
+    type: "command",
+    name: "send_message",
+    payload: {
+      interrupt: true,
+      target_session_id: "11111111-2222-4333-8444-555555555555",
+      session_source_id: "session-1",
+    },
+  });
+  assert.equal(result, "interrupted");
+  assert.equal(state.interrupts, 1);
+  sidecar.stop();
+});
+
+test("a follow-up to an owned session is not refused over the session's own directory", async () => {
+  const { sidecar, state } = makeSidecar();
+  await sidecar.dispatch({ type: "command", name: "send_message", payload: { text: "start" } });
+  const result = await sidecar.dispatch({
+    type: "command",
+    name: "send_message",
+    payload: { text: "follow up", target_session_id: "session-1", working_directory: os.homedir() },
+  });
+  assert.equal(result, "ok: follow up");
+  assert.deepEqual(state.texts, ["start", "follow up"]);
+  sidecar.stop();
+});
+
+test("a new session still refuses the home directory", async () => {
+  const { sidecar } = makeSidecar();
+  await assert.rejects(
+    sidecar.dispatch({ type: "command", name: "send_message", payload: { text: "x", working_directory: os.homedir() } }),
+    /home directory/,
+  );
   sidecar.stop();
 });

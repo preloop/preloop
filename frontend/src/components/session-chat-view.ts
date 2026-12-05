@@ -112,6 +112,8 @@ const GESTURE_EVENTS = [
 export interface PendingTalkMessage {
   id: string;
   text: string;
+  /** Uploaded attachment ids this turn sends, kept so Retry resends them. */
+  attachmentIds?: string[];
   at: string;
   /**
    * `sending` until the server answers. A command turn is then `sent`. A
@@ -157,8 +159,16 @@ export class SessionChatView extends LitElement {
     now: Date.now(),
   };
   private renderApproval(request: ApprovalRequest) {
-    return renderSessionApproval(this, this.approvalState, request);
+    return renderSessionApproval(
+      this,
+      this.approvalState,
+      request,
+      this.approvalScopes
+    );
   }
+  /** Approval scopes beyond `once` the agent supports (session, always). */
+  @property({ attribute: false }) approvalScopes: Array<'session' | 'always'> =
+    [];
   @property({ attribute: false }) recordingSync: RecordingSync | undefined;
   @property({ type: Boolean }) recordingEnabled = false;
   @property({ attribute: false }) recordingActivityId: string | null = null;

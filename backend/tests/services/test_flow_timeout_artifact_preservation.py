@@ -31,6 +31,7 @@ def expired_monitor() -> FlowExecutionOrchestrator:
     orchestrator._stream_logs_to_nats = AsyncMock()
     orchestrator._cleanup_monitoring = AsyncMock()
     orchestrator._name_stream_stall = MagicMock()
+    orchestrator._explain_model_call_timeout = MagicMock()
     orchestrator._capture_evidence_archive = AsyncMock()
     orchestrator._capture_workspace_snapshot = AsyncMock()
     orchestrator._evidence_bytes_for_result_extract = AsyncMock(return_value=None)

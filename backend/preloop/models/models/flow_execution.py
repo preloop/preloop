@@ -518,6 +518,17 @@ class FlowExecution(Base):
     # Parked execution this run continued after approval or child completion.
     park_resume_of: Mapped[Optional[str]] = query_expression()
 
+    # Flow pre-check facts for list rows (#2541), projected out of
+    # trigger_event_details.payload.precheck so the list never loads the
+    # decision document. The summary is the skip's model_output_summary and
+    # is projected for SKIPPED rows only. None on queries that do not ask.
+    precheck_decision: Mapped[Optional[str]] = query_expression()
+    precheck_reason: Mapped[Optional[str]] = query_expression()
+    precheck_skip_count: Mapped[Optional[int]] = query_expression()
+    precheck_first_skipped_at: Mapped[Optional[str]] = query_expression()
+    precheck_last_skipped_at: Mapped[Optional[str]] = query_expression()
+    precheck_summary: Mapped[Optional[str]] = query_expression()
+
     # Relationships
     flow = relationship(
         "Flow", back_populates="executions"

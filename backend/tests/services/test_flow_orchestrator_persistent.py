@@ -9,6 +9,7 @@ import pytest
 
 from preloop.agents.agent_control import AgentControlExecutor
 from preloop.agents.base import AgentStatus
+from preloop.models.crud import crud_api_usage
 from preloop.models.crud.agent_control_command import COMMAND_RESULT_ENVELOPE_KEY
 from preloop.services.flow_orchestrator import (
     FlowExecutionOrchestrator,
@@ -18,6 +19,11 @@ from preloop.services.flow_orchestrator import (
 
 def _patch_monitor_side_channels(monkeypatch: pytest.MonkeyPatch) -> None:
     # These unit fixtures model ordinary persistent runs without real DB rows.
+    monkeypatch.setattr(
+        crud_api_usage,
+        "find_model_call_timeout_evidence",
+        MagicMock(return_value=None),
+    )
     monkeypatch.setattr(
         "preloop.services.issue_triage_controller.is_triage_execution",
         lambda *args, **kwargs: False,

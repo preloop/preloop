@@ -1019,6 +1019,43 @@ def test_evidence_status_stays_missing_when_nothing_was_uploaded(
     assert download.status_code == 404
 
 
+@pytest.mark.parametrize("live_status", ["RUNNING", "WAITING_FOR_HUMAN"])
+def test_evidence_status_is_pending_while_the_run_is_live(
+    db_session, scope, test_user, live_status
+) -> None:
+    """#2816: a live run without a pack is not yet missing, it is pending."""
+    from preloop.models.crud import crud_flow_execution
+
+    client = _evidence_api_client(db_session, test_user)
+    execution = db_session.get(models.FlowExecution, scope["execution_id"])
+    crud_flow_execution.update(
+        db_session, db_obj=execution, obj_in={"status": live_status}
+    )
+    db_session.commit()
+    status = client.get(f"/flows/executions/{execution.id}/evidence-status")
+    assert status.status_code == 200
+    assert status.json()["status"] == "pending"
+
+
+@pytest.mark.parametrize(
+    "ended_status", ["SKIPPED", "TIMEOUT", "ABORTED", "CANCELED", "TIMED_OUT"]
+)
+def test_evidence_status_is_missing_for_every_ended_run(
+    db_session, scope, test_user, ended_status
+) -> None:
+    """Any terminal status ends pending: a run with no pack is then missing."""
+    from preloop.models.crud import crud_flow_execution
+
+    client = _evidence_api_client(db_session, test_user)
+    execution = db_session.get(models.FlowExecution, scope["execution_id"])
+    crud_flow_execution.update(
+        db_session, db_obj=execution, obj_in={"status": ended_status}
+    )
+    db_session.commit()
+    status = client.get(f"/flows/executions/{execution.id}/evidence-status")
+    assert status.json()["status"] == "missing"
+
+
 def test_cra_ci_fetch_evidence_accepts_pack_after_unbound_failure(
     db_session, scope, test_user, tmp_path
 ) -> None:

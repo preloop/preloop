@@ -315,4 +315,90 @@ describe('inline session decisions', () => {
       fetchStub.getCalls().filter((call) => call.args[1]?.method === 'POST')
     ).to.have.length(0);
   });
+  it('offers scoped approvals only when the agent supports them', async () => {
+    const plain = await mount();
+    expect(plain.shadowRoot!.querySelector('[data-testid="approve-session"]'))
+      .to.not.exist;
+    expect(plain.shadowRoot!.textContent).to.include('Approve');
+
+    fetchStub.resolves(json(request({ status: 'approved' })));
+    const scoped = await fixture<SessionApprovalCard>(
+      html`<session-approval-card
+        .request=${request({ managed_agent_id: 'agent-example' })}
+        .canDecide=${true}
+        .approvalScopes=${['session', 'always']}
+      ></session-approval-card>`
+    );
+    const labels = [
+      ...scoped.shadowRoot!.querySelectorAll<HTMLElement>('.actions sl-button'),
+    ].map((button) => button.textContent!.trim());
+    expect(labels).to.deep.equal([
+      'Allow once',
+      'Allow for this session',
+      'Always allow',
+      'Deny',
+    ]);
+    scoped
+      .shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="approve-session"]'
+      )!
+      .click();
+    await waitUntil(() => fetchStub.callCount === 1);
+    const [url, init] = fetchStub.firstCall.args;
+    expect(String(url)).to.match(
+      /approval-requests\/approval-example\/approve$/
+    );
+    expect(JSON.parse(String(init.body)).scope).to.equal('session');
+  });
+
+  it('shows only the scopes the agent reports', async () => {
+    const el = await fixture<SessionApprovalCard>(
+      html`<session-approval-card
+        .request=${request({ managed_agent_id: 'agent-example' })}
+        .canDecide=${true}
+        .approvalScopes=${['always']}
+      ></session-approval-card>`
+    );
+    expect(el.shadowRoot!.querySelector('[data-testid="approve-session"]')).to
+      .not.exist;
+    expect(el.shadowRoot!.querySelector('[data-testid="approve-always"]')).to
+      .exist;
+  });
+
+  it('draws Pending as the neutral tinted chip and styles its links (#2819)', async () => {
+    const element = await mount(
+      request({ external_url: 'https://approvals.example.com/r/1' })
+    );
+    const badge = element.shadowRoot!.querySelector('header sl-badge')!;
+    expect(badge.getAttribute('variant')).to.equal('neutral');
+    expect(badge.hasAttribute('pill')).to.equal(true);
+    expect(badge.classList.contains('chip')).to.equal(true);
+    expect(badge.classList.contains('solid')).to.equal(false);
+    const links = [...element.shadowRoot!.querySelectorAll('a')];
+    expect(links.length).to.equal(2);
+    for (const link of links) {
+      // The console link rule: link colour, no underline until hover.
+      expect(getComputedStyle(link).textDecorationLine).to.equal('none');
+    }
+  });
+
+  it('offers no scope where the server would refuse one', async () => {
+    for (const unscopable of [
+      request({ managed_agent_id: 'agent-example', tool_name: 'ask_user' }),
+      request({ managed_agent_id: 'agent-example', is_question: true }),
+      request({ managed_agent_id: null }),
+    ]) {
+      const el = await fixture<SessionApprovalCard>(
+        html`<session-approval-card
+          .request=${unscopable}
+          .canDecide=${true}
+          .approvalScopes=${['session', 'always']}
+        ></session-approval-card>`
+      );
+      expect(el.shadowRoot!.querySelector('[data-testid="approve-session"]')).to
+        .not.exist;
+      expect(el.shadowRoot!.querySelector('[data-testid="approve-always"]')).to
+        .not.exist;
+    }
+  });
 });

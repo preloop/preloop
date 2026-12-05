@@ -24,17 +24,11 @@ import {
 } from '../utils/evidence-report';
 import { markdownBodyCss } from '../utils/markdown';
 import {
+  EVIDENCE_STATUS_LABEL,
   downloadBlob,
   formatBytes,
   truncateMiddle,
 } from '../utils/records-format';
-
-const STATUS_LABEL: Record<string, string> = {
-  available: 'Present',
-  missing: 'Missing',
-  expired: 'Expired',
-  failed: 'Failed',
-};
 
 type SortKey = 'severity' | 'lens' | 'id' | 'title';
 
@@ -260,7 +254,7 @@ export class ExecutionReportPanel extends LitElement {
   private renderUnavailable() {
     const evidence = this.evidence;
     const label = evidence
-      ? STATUS_LABEL[evidence.status] || evidence.status
+      ? EVIDENCE_STATUS_LABEL[evidence.status] || evidence.status
       : 'Unknown';
     return html`
       <p data-testid="report-unavailable">

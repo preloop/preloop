@@ -225,3 +225,27 @@ def build_rule_context(
         context["detector_summary"] = detector_summary
 
     return context
+
+
+def asked_by_argument_rule(context: Optional[Dict[str, Any]]) -> bool:
+    """Whether the rule that raised an approval looked at the call's arguments.
+
+    A remembered ``session``/``always`` decision covers a whole tool, so it
+    must neither be created from nor applied to a request whose rule decided
+    on the arguments (for example, only destructive shell commands).
+
+    Args:
+        context: The request's ``rule_context``.
+
+    Returns:
+        True when the rule referenced arguments.
+    """
+    if not isinstance(context, dict):
+        return False
+    if context.get("referenced_args"):
+        return True
+    expression = str(context.get("expression") or "").strip().lower()
+    return (
+        expression not in {"", "true"}
+        and re.search(r"\bargs\b", expression) is not None
+    )

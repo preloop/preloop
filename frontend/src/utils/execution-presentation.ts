@@ -1,4 +1,7 @@
-import { html, TemplateResult } from 'lit';
+import { html, nothing, TemplateResult } from 'lit';
+
+import { approvalStatusVariant } from './approvals';
+import { precheckSkipLine, type PrecheckListRow } from './flow-precheck';
 
 /**
  * How an execution presents itself in the console: its status chip, its cost,
@@ -111,6 +114,40 @@ export function executionStatusVariant(
     default:
       return 'neutral';
   }
+}
+
+/** Tool-call statuses that mean the call is held for a person's decision. */
+const TOOL_CALL_PENDING_STATUSES = new Set([
+  'pending_approval',
+  'parked_for_human',
+]);
+
+/** Tool-call statuses that mean the call did not run. */
+const TOOL_CALL_FAILED_STATUSES = new Set(['error', 'failed', 'refused']);
+
+/** Tool-call statuses that mean the call ran and finished well. */
+const TOOL_CALL_SUCCESS_STATUSES = new Set([
+  'success',
+  'succeeded',
+  'completed',
+]);
+
+/**
+ * Chip variant for a tool call on a run's timeline. A call held for approval
+ * takes the approval pending treatment (neutral), so it reads the same as
+ * the Pending chip on Approvals and in a session. Green is only for a call
+ * that ran; a call that is in flight, only detected in the agent's output,
+ * or in a status this console does not know is neutral (#2814).
+ */
+export function toolCallStatusVariant(
+  status: string | null | undefined
+): 'success' | 'danger' | 'warning' | 'neutral' | 'primary' {
+  const normalized = (status || '').toLowerCase();
+  if (TOOL_CALL_FAILED_STATUSES.has(normalized)) return 'danger';
+  if (TOOL_CALL_PENDING_STATUSES.has(normalized)) {
+    return approvalStatusVariant('pending');
+  }
+  return TOOL_CALL_SUCCESS_STATUSES.has(normalized) ? 'success' : 'neutral';
 }
 
 /** The park projection the execution detail response carries. */
@@ -544,4 +581,28 @@ export function executionEffortSent(
         `${e.effort} · ${e.model} (${e.count} request${e.count === 1 ? '' : 's'})`
     )
     .join(', ');
+}
+
+/**
+ * The folded skip under a SKIPPED row's chip (#2541): "Skipped 22 times since
+ * 08:00: nothing to do", then the pre-check's summary. Meta ink on the row's
+ * own surface: a skip is a state, not an outcome, so nothing about it is
+ * coloured. Nothing for a row that ran.
+ */
+export function renderPrecheckSkipLine(
+  row: PrecheckListRow
+): TemplateResult | typeof nothing {
+  const line = precheckSkipLine(row);
+  if (!line) return nothing;
+  const summary = (row.precheck_summary || '').trim();
+  return html`<div class="precheck-skip-line" data-precheck-skip>
+    <span>${line}</span>
+    ${
+      summary
+        ? html`<span class="precheck-skip-summary" title=${summary}
+            >${summary}</span
+          >`
+        : nothing
+    }
+  </div>`;
 }

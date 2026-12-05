@@ -715,3 +715,20 @@ sl-menu-item.danger-item::part(prefix) {
 .row-menu sl-menu {
     text-align: left;
 }
+
+/* A SKIPPED row's fold count and summary (#2541): meta ink, one line each,
+   the full summary in the title. No tint: a skip is a state. */
+.precheck-skip-line {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: var(--console-text-meta);
+  color: var(--console-meta-color);
+  line-height: 1.3;
+}
+.precheck-skip-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -31,6 +31,15 @@ import {
   verifyConfig,
 } from "./config.js";
 import {
+  FetchLike,
+  PromptAttachment,
+  prepareAttachments,
+  withAttachmentPaths,
+} from "./attachments.js";
+import os from "node:os";
+import {
+  CLAUDE_MODELS,
+  CLAUDE_MODES,
   QueryFactory,
   SessionManager,
   TurnUsage,
@@ -92,8 +101,27 @@ export type OperatorCommand = {
     session_reference?: string;
     runtime_session_id?: string;
     spawn_worktree?: boolean;
+    model?: string;
+    mode?: string;
+    attachments?: PromptAttachment[];
   };
 };
+
+/** Remote-control features this sidecar really implements. */
+export const CAPABILITY_IDS = [
+  "send_text_prompt",
+  "send_voice_transcript",
+  "target_existing_session",
+  "start_new_session",
+  "interrupt",
+  "request_takeover",
+  "release",
+  "queue_prompt",
+  "set_model",
+  "set_mode",
+  "attachments_image",
+  "attachments_file",
+] as const;
 
 /** Headers the Agent Control WS already accepts (Authorization: Bearer). */
 export function controlAuthHeaders(token: string): { Authorization: string } {
@@ -137,6 +165,8 @@ export class PreloopClaudeSidecar {
   private workspaces?: WorkspaceManager;
   /** Git runner for the flow-workspace dirty check. Tests replace it. */
   flowWorkspaceGit?: GitRunner;
+  /** HTTP client for attachment downloads. Tests replace it. */
+  attachmentFetch?: FetchLike;
   private readonly workspaceByMessage = new Map<string, string>();
   private observer?: TranscriptObserver;
   private launcher = new LauncherBridge();
@@ -281,13 +311,29 @@ export class PreloopClaudeSidecar {
         type: "presence",
         name: "capabilities",
         message_id: randomUUID(),
-        payload: {
+        payload: this.capabilitiesPayload(config),
+      });
+      this.startHeartbeat(config);
+      void knownCheckouts(config, this.observer?.recentDirectories()).then(checkouts => {
+        if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+        this.sendEnvelope({ type: "presence", name: "checkout_inventory", payload: { checkouts, version: pluginVersion, plugin_path: pluginPath } });
+      });
+      this.replayCommandOutcomes(socket);
+    });
+    this.wireSocket(socket);
+  }
+
+  /** The `capabilities` presence payload. Exposed for tests. */
+  capabilitiesPayload(config: ControlConfig = this.verify()): Record<string, unknown> {
+    return {
           status: "online",
           protocol: PROTOCOL,
           runtime: this.runtime,
           version: pluginVersion,
           plugin_path: pluginPath,
           default_directory: config.workspace_root,
+          capability_ids: [...CAPABILITY_IDS],
+          ...this.modelPresence(),
           capabilities: {
             start_directory: true,
             command_session: true,
@@ -310,16 +356,20 @@ export class PreloopClaudeSidecar {
           queued_count: 0,
           runtime_principal_id: config.runtime_principal_id,
           runtime_principal_name: config.runtime_principal_name,
-        },
-      });
-      this.startHeartbeat(config);
-      void knownCheckouts(config, this.observer?.recentDirectories()).then(checkouts => {
-        if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
-        this.sendEnvelope({ type: "presence", name: "checkout_inventory", payload: { checkouts, version: pluginVersion, plugin_path: pluginPath } });
-      });
-      this.replayCommandOutcomes(socket);
-    });
+    };
+  }
 
+  /** models / modes / current_model for presence frames. */
+  private modelPresence(): Record<string, unknown> {
+    return {
+      models: CLAUDE_MODELS.map((item) => ({ ...item })),
+      modes: CLAUDE_MODES.map((item) => ({ ...item })),
+      current_model: this.sessions?.currentModel ?? null,
+      current_mode: this.sessions?.currentMode ?? null,
+    };
+  }
+
+  private wireSocket(socket: WebSocket): void {
     socket.on("message", (data) => {
       void this.handleFrame(socket, websocketDataToString(data));
     });
@@ -509,12 +559,17 @@ export class PreloopClaudeSidecar {
     if (command.name === "release") {
       return this.releaseToLocal(targetSessionId ?? resumeSessionId);
     }
+    if (command.name === "set_model" || command.name === "set_mode") {
+      return this.changeSettings(command.name, targetSessionId ?? resumeSessionId, payload);
+    }
     if (command.name !== "send_message") {
       return undefined;
     }
 
     if (payload.interrupt) {
-      await this.sessions.interrupt(targetSessionId ?? resumeSessionId);
+      // The server sends the Preloop session UUID as the target and the
+      // agent's own id as session_source_id; the sidecar owns the latter.
+      await this.sessions.interrupt(resumeSessionId ?? targetSessionId);
       return "interrupted";
     }
 
@@ -524,8 +579,9 @@ export class PreloopClaudeSidecar {
       await this.takeOver(nativeTarget);
     }
 
-    const text = payload.text ?? payload.message ?? "";
-    if (!text.trim()) {
+    let text = payload.text ?? payload.message ?? "";
+    const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+    if (!text.trim() && !attachments.length) {
       throw new Error("send_message requires non-empty text");
     }
     const spawnWorktree = Boolean(
@@ -537,7 +593,14 @@ export class PreloopClaudeSidecar {
     // The cwd comes only from a validated workspace: a raw `cwd` in the
     // payload or metadata is ignored, so a message cannot point a session
     // at a directory the host owner did not authorize.
-    let cwd = await resolveWorkingDirectory(this.verify(), payload.working_directory);
+    // An owned session already runs in its directory and cannot move, and
+    // the server repeats that directory on every follow-up; validate it only
+    // when a session is being started.
+    const continuesOwned = payload.start_new_session !== true && Boolean(nativeTarget) &&
+      this.sessions.ownedSessionIds().includes(nativeTarget!);
+    let cwd = continuesOwned
+      ? undefined
+      : await resolveWorkingDirectory(this.verify(), payload.working_directory);
     if (workspace && typeof workspace === "object") {
       const spec = workspace as WorkspaceSpec;
       if ((spec as FlowWorkspaceSpec).mode === FLOW_WORKSPACE_MODE) {
@@ -560,9 +623,26 @@ export class PreloopClaudeSidecar {
     if (preparedCheckout && cwd) {
       this.workspaces?.hold(cwd);
     }
+    let images: Awaited<ReturnType<typeof prepareAttachments>>["images"] = [];
+    if (attachments.length) {
+      const config = this.verify();
+      const prepared = await prepareAttachments(attachments, {
+        controlWsUrl: config.control_ws_url!,
+        bearerToken: config.bearer_token!,
+        workspace:
+          cwd ??
+          (nativeTarget && this.sessions.sessionCwd(nativeTarget)) ??
+          config.workspace_root ??
+          os.homedir(),
+        fetch: this.attachmentFetch,
+      });
+      images = prepared.images;
+      text = withAttachmentPaths(text, prepared.files);
+    }
     try {
       const turn = await this.sessions.completeTurn({
         text,
+        images,
         commandId: messageId,
         onSessionStarted: (id, directory) => {
           if (!messageId) return;
@@ -595,6 +675,34 @@ export class PreloopClaudeSidecar {
         this.workspaces?.release(cwd);
       }
     }
+  }
+
+  private async changeSettings(
+    name: "set_model" | "set_mode",
+    sessionId: string | undefined,
+    payload: NonNullable<OperatorCommand["payload"]>,
+  ): Promise<string> {
+    const field = name === "set_model" ? "model" : "mode";
+    const value = payload[field];
+    const allowed = (name === "set_model" ? CLAUDE_MODELS : CLAUDE_MODES).map((item) => item.id);
+    if (typeof value !== "string" || !value.trim()) {
+      throw new Error(`${name} requires a ${field}`);
+    }
+    // Full model ids (claude-...) are accepted too; modes must be listed.
+    if (!allowed.includes(value) && !(field === "model" && /^claude-[a-z0-9.-]+$/i.test(value))) {
+      throw new Error(`unsupported ${field}: ${value}`);
+    }
+    const outcome = await this.sessions!.updateSettings(sessionId, { [field]: value });
+    if (outcome.status === "stored" && outcome.sessionId) {
+      this.progress.push(
+        outcome.sessionId,
+        field === "model"
+          ? { kind: "model_changed", model: value }
+          : { kind: "mode_changed", mode: value },
+      );
+    }
+    this.publishPresence();
+    return `${field}:${value}:${outcome.status}`;
   }
 
   /**
@@ -670,6 +778,7 @@ export class PreloopClaudeSidecar {
         session_id: this.launcher.lastSessionId,
         owned_session_ids: this.sessions?.ownedSessionIds() ?? [],
         reachable_session_ids: this.reachableSessionIds(),
+        ...this.modelPresence(),
       },
     });
   }

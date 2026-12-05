@@ -328,7 +328,11 @@ def test_controllable_agents_list_and_detail_expose_capabilities(
     assert item["supports_voice"] is True
     assert item["supports_interrupt"] is False
     assert "send_text_prompt" in item["control_capabilities"]
-    assert "request_takeover" in item["control_capabilities"]
+    assert "queue_prompt" in item["control_capabilities"]
+    assert "approval_scope_always" in item["control_capabilities"]
+    # Without reported capability ids only the minimal set is advertised.
+    assert "request_takeover" not in item["control_capabilities"]
+    assert item["control_offline_reason"] == "never_connected"
     assert item["supported_input_modes"] == ["text", "voice_transcript"]
 
     detail_response = client.get(f"/api/v1/agents/{managed_agent.id}")
@@ -337,6 +341,19 @@ def test_controllable_agents_list_and_detail_expose_capabilities(
     assert detail_agent["control_enabled"] is True
     assert detail_agent["control_online"] is False
     assert detail_agent["control_state"] == "plugin_configured"
+    assert detail_agent["control_offline_reason"] == "never_connected"
+
+    # The account agents list carries the same control fields.
+    all_agents = client.get("/api/v1/agents")
+    assert all_agents.status_code == 200
+    listed = next(
+        agent
+        for agent in all_agents.json()["items"]
+        if agent["id"] == str(managed_agent.id)
+    )
+    assert listed["control_enabled"] is True
+    assert listed["control_online"] is False
+    assert listed["control_offline_reason"] == "never_connected"
 
 
 def test_control_capabilities_require_explicit_plugin_config(

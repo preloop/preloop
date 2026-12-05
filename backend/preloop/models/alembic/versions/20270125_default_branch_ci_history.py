@@ -1,7 +1,7 @@
 """Track default-branch CI transitions.
 
 Revision ID: 20270125_default_branch_ci
-Revises: 20270124_local_model_keep_warm
+Revises: 20270125_control_attachment
 """
 
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270125_default_branch_ci"
-down_revision = "20270124_local_model_keep_warm"
+down_revision = "20270125_control_attachment"
 branch_labels = None
 depends_on = None
 

@@ -531,6 +531,8 @@ func installAgentControlSidecarService(spec agentControlSidecarSpec, out io.Writ
 	if err != nil {
 		return err
 	}
+	// Enabling again lifts a previous `sidecar disable`.
+	_ = os.Remove(spec.disabledMarkerPath())
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
 		if _, _, err := prepareSidecar(context.Background(), spec, runtimePins[spec.PackageName], true); err != nil {
 			return err
@@ -560,9 +562,9 @@ var agentControlSidecarServiceInstaller = installAgentControlSidecarService
 // otherwise the foreground run command.
 func codexSidecarManualHint(spec agentControlSidecarSpec) string {
 	if agentControlSidecarServiceFile(spec) == "" {
-		return "Run `preloop codex sidecar run` to start the sidecar."
+		return "Run `preloop " + spec.Command + " sidecar run` to start the sidecar."
 	}
-	return "Run `preloop codex sidecar enable` to keep the sidecar up."
+	return "Run `preloop " + spec.Command + " sidecar enable` to keep the sidecar up."
 }
 
 // resolveCodexSidecarInvocation reports whether the sidecar binary can run.
@@ -570,6 +572,14 @@ func codexSidecarManualHint(spec agentControlSidecarSpec) string {
 var resolveCodexSidecarInvocation = func(spec agentControlSidecarSpec) error {
 	_, err := resolveAgentControlSidecarInvocation(spec)
 	return err
+}
+
+// codexSidecarRunning reports whether the service manager has a live
+// sidecar process. It is a variable so tests never ask the real launchd or
+// systemd.
+var codexSidecarRunning = func(spec agentControlSidecarSpec) bool {
+	_, pid := sidecarServiceState(spec)
+	return pid > 0
 }
 
 // codexPluginInstallFailed reports whether onboarding tried and failed to
@@ -594,44 +604,63 @@ func maybeEnableCodexSidecarOnOnboard(
 	pluginResult map[string]interface{},
 	out io.Writer,
 ) {
-	if runtimeSessionSourceTypeForAgent(agent.Name) != "codex" || !supportsAgentControlChannel(agent) {
+	if !supportsAgentControlChannel(agent) {
 		return
 	}
-	if _, err := os.Stat(codexControlConfigPath()); err != nil {
+	var spec agentControlSidecarSpec
+	switch runtimeSessionSourceTypeForAgent(agent.Name) {
+	case "codex":
+		spec = codexAgentControlSidecarSpec()
+	case "opencode":
+		// Headless OpenCode, so control works with no window open.
+		spec = openCodeAgentControlSidecarSpec()
+	default:
 		return
 	}
-	spec := codexAgentControlSidecarSpec()
+	if !spec.controlConfigured() {
+		return
+	}
 	hint := codexSidecarManualHint(spec)
 	if opts.NoSidecar {
-		fmt.Fprintf(out, "  Codex Agent Control sidecar not started (--no-sidecar). %s\n", hint) //nolint:errcheck
+		fmt.Fprintf(out, "  %s Agent Control sidecar not started (--no-sidecar). %s\n", spec.DisplayName, hint) //nolint:errcheck
 		return
 	}
 	path := agentControlSidecarServiceFile(spec)
 	if path == "" {
-		fmt.Fprintf(out, "  Codex Agent Control sidecar service is not supported on %s. %s\n", runtime.GOOS, hint) //nolint:errcheck
+		fmt.Fprintf(out, "  %s Agent Control sidecar service is not supported on %s. %s\n", spec.DisplayName, runtime.GOOS, hint) //nolint:errcheck
 		return
 	}
-	if _, err := os.Stat(path); err == nil {
-		fmt.Fprintf(out, "  Codex Agent Control sidecar service already installed (%s)\n", path) //nolint:errcheck
+	_, statErr := os.Stat(path)
+	existed := statErr == nil
+	if existed && codexSidecarRunning(spec) {
+		// A healthy service is left alone: reinstalling would restart it
+		// in the middle of a turn. preloop update drains it instead.
+		fmt.Fprintf(out, "  %s Agent Control sidecar service already running (%s)\n", spec.DisplayName, path) //nolint:errcheck
 		return
 	}
 	if codexPluginInstallFailed(pluginResult) {
-		fmt.Fprintf(out, "  Codex Agent Control sidecar service not installed: the Codex plugin did not install. Fix the plugin, then: %s\n", hint) //nolint:errcheck
+		fmt.Fprintf(out, "  %s Agent Control sidecar service not installed: the %s plugin did not install. Fix the plugin, then: %s\n", spec.DisplayName, spec.DisplayName, hint) //nolint:errcheck
 		return
 	}
 	if err := resolveCodexSidecarInvocation(spec); err != nil {
-		fmt.Fprintf(out, "  Codex Agent Control sidecar service not installed: %v. %s\n", err, hint) //nolint:errcheck
+		fmt.Fprintf(out, "  %s Agent Control sidecar service not installed: %v. %s\n", spec.DisplayName, err, hint) //nolint:errcheck
 		return
 	}
 	if err := agentControlSidecarServiceInstaller(spec, out); err != nil {
-		fmt.Fprintf(out, "  Warning: Codex Agent Control sidecar service not started: %v. %s\n", err, hint) //nolint:errcheck
+		fmt.Fprintf(out, "  Warning: %s Agent Control sidecar service not started: %v. %s\n", spec.DisplayName, err, hint) //nolint:errcheck
 		return
 	}
-	fmt.Fprintln(out, "  Codex Agent Control sidecar service enabled (remove with `preloop codex sidecar disable`; skip with --no-sidecar)") //nolint:errcheck
+	if existed {
+		// Reinstalled rather than skipped: the old unit may have a stale
+		// job or point at a removed binary.
+		fmt.Fprintf(out, "  %s Agent Control sidecar service refreshed (%s)\n", spec.DisplayName, path) //nolint:errcheck
+		return
+	}
+	fmt.Fprintf(out, "  %s Agent Control sidecar service enabled (remove with `preloop %s sidecar disable`; skip with --no-sidecar)\n", spec.DisplayName, spec.Command) //nolint:errcheck
 }
 
 func runAgentControlSidecarDisable(spec agentControlSidecarSpec, _ *cobra.Command, _ []string) error {
-	return removeAgentControlSidecarService(spec)
+	return disableAgentControlSidecarService(spec)
 }
 
 func removeAgentControlSidecarService(spec agentControlSidecarSpec) error {
@@ -805,7 +834,11 @@ func writeAgentControlSidecarLaunchd(spec agentControlSidecarSpec, bin string, o
 		return err
 	}
 	fmt.Fprintf(out, "Installed %s\n", path)
-	if err := runSidecarServiceManager("launchctl", "load", path); err != nil {
+	// A label left loaded by an earlier install (crashed, or pointing at a
+	// removed binary) makes "launchctl load" a silent no-op, so replace the
+	// job instead of loading on top of it.
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+	if err := rebootstrapLaunchdJob(domain, "ai.preloop."+spec.ServiceSlug, path); err != nil {
 		return fmt.Errorf("%w: %v", errAgentControlSidecarServiceStart, err)
 	}
 	return nil
@@ -831,8 +864,13 @@ func writeAgentControlSidecarSystemd(spec agentControlSidecarSpec, bin string, o
 	if err := runSidecarServiceManager("systemctl", "--user", "daemon-reload"); err != nil {
 		return fmt.Errorf("%w: %v", errAgentControlSidecarServiceStart, err)
 	}
-	if err := runSidecarServiceManager("systemctl", "--user", "enable", "--now", spec.systemdUnit()); err != nil {
-		return fmt.Errorf("%w: %v", errAgentControlSidecarServiceStart, err)
+	// A unit that hit its restart limit stays failed until reset, and
+	// "enable --now" leaves an already running old process in place.
+	_ = runSidecarServiceManager("systemctl", "--user", "reset-failed", spec.systemdUnit())
+	for _, verb := range []string{"enable", "restart"} {
+		if err := runSidecarServiceManager("systemctl", "--user", verb, spec.systemdUnit()); err != nil {
+			return fmt.Errorf("%w: %v", errAgentControlSidecarServiceStart, err)
+		}
 	}
 	return nil
 }

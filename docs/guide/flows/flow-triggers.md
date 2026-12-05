@@ -322,7 +322,10 @@ prompt that uses it should say "work only on the items in
 
 Consecutive skips with the same reason fold into one `SKIPPED` execution
 whose `precheck.skip_count` grows, so an idle 5-minute schedule shows one row
-a day, not 288. A skip sends no webhook, comment, commit status or alert,
+a day, not 288. `GET /api/v1/flows/executions` carries the fold on each row
+(`precheck_skip_count`, `precheck_reason`, `precheck_first_skipped_at`,
+`precheck_last_skipped_at`, `precheck_summary`) and takes
+`exclude_status=SKIPPED` to leave skips out of the page and its total. A skip sends no webhook, comment, commit status or alert,
 does not move `last_successful_scheduled_at`, and neither extends nor resets
 a failure streak. `GET /api/v1/flows/summary?include_stats=true&stats_since=...`
 reports `skipped_count` and `last_skipped_at` beside the window's `runs`,
@@ -343,6 +346,43 @@ It exits 0 when the flow would run, 3 when it would be skipped and 1 when the
 pre-check failed. `preloop flow trigger` prints the reason and exits 0 when
 the pre-check skipped the run, and `--wait` treats a `SKIPPED` execution as
 finished successfully.
+
+#### In the console
+
+On a schedule flow, **Edit** shows a **Pre-check** section under the trigger.
+It is collapsed and reads "Pre-check: off" until you choose **Add a
+pre-check**; a flow that never opens it saves exactly as before. The section
+holds the kinds of run it applies to, **Run when** (`run_if`), what happens
+when the tracker cannot be read (`on_error`, **Fail the run** by default),
+**Run anyway after** (`max_skip_hours`), **Skip when the matched items are the
+same as the last successful run** (`skip_unchanged`), and up to eight checks
+with the fields of each type. Keys the form does not show (for example a pull
+request check's `exclude.claim_labels`) are kept as saved. **Evaluate now**
+sends the unsaved draft to the dry-run endpoint and shows the decision, the
+rule that decided and each check's matched items; nothing is recorded. A new
+flow has to be saved once before it can be evaluated. A pre-check stored on a
+flow with another trigger (for example `applies_to: [event]`) is shown in the
+same section, so it can be read and removed.
+
+![The Pre-check section of a schedule flow, with the result of Evaluate now](../../assets/screenshots/flows/precheck-form.png)
+
+The executions list hides skipped runs by default. Turn off **Hide skipped**
+in the filter bar to see them, or choose **Skipped** under **Status**; the
+choice is remembered like the other filters. A skipped row keeps the neutral
+chip and says under its subject how many ticks it folds and why ("Skipped 9
+times since 03:41: nothing to do"), followed by the pre-check's summary. A
+flow's own page always shows its skips.
+
+![Skipped rows in the executions list, folded with their count](../../assets/screenshots/flows/precheck-list-shown.png)
+
+An execution that had a pre-check shows a **Pre-check** panel above the tabs:
+the decision, the reason, the rule that decided and the matched items the run
+was given. A skipped execution says that no agent started and how many skips
+it folds. Runs without a pre-check show no panel.
+
+![The Pre-check panel of a run, with the matched pull requests](../../assets/screenshots/flows/precheck-execution-run.png)
+
+![The Pre-check panel of a skipped execution](../../assets/screenshots/flows/precheck-execution-skipped.png)
 
 Limits per evaluation: 20 seconds (`PRELOOP_PRECHECK_TIMEOUT_SECONDS`) and
 30 tracker requests (`PRELOOP_PRECHECK_MAX_REQUESTS`). Reads are cached for

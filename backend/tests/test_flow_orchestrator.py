@@ -17,6 +17,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.config import settings
@@ -52,6 +53,7 @@ from preloop.models.schemas.flow import FlowCreate
 from preloop.models.crud import (
     crud_account,
     crud_api_key,
+    crud_api_usage,
     crud_flow,
     crud_runtime_session,
     crud_user,
@@ -4122,8 +4124,10 @@ class TestPerFlowTimeoutBudget:
     """Item 3: each flow may own its wall-clock budget."""
 
     def _orchestrator(self, mock_nats_client, event_data, timeout_seconds):
+        db = MagicMock()
+        db.execute.return_value.first.return_value = None
         orchestrator = FlowExecutionOrchestrator(
-            db=MagicMock(),
+            db=db,
             flow_id=uuid4(),
             trigger_event_data=event_data,
             nats_client=mock_nats_client,
@@ -4312,6 +4316,27 @@ class TestPerFlowTimeoutBudget:
         assert "this flow's timeout budget" in result["error_message"]
         assert not _milestones(orchestrator, "agent_stream_stalled")
         assert orchestrator._terminal_failure_category("FAILED", result) == "timeout"
+
+    @pytest.mark.asyncio
+    async def test_timeout_keeps_budget_advice_if_usage_read_fails(
+        self, mock_nats_client: AsyncMock, event_data: dict
+    ) -> None:
+        """A usage lookup failure must not mask the expired deadline."""
+        executor = _confirmation_executor(monitor_status=AgentStatus.RUNNING)
+        orchestrator = self._orchestrator(mock_nats_client, event_data, 900)
+        with patch.object(
+            crud_api_usage,
+            "find_model_call_timeout_evidence",
+            side_effect=SQLAlchemyError,
+        ):
+            result = await self._time_out(orchestrator, executor, [])
+
+        assert orchestrator._terminal_failure_category("FAILED", result) == "timeout"
+        assert result["error_message"] == (
+            "Execution timed out after 900 seconds (this flow's timeout budget). "
+            "Raise timeout_seconds on the flow if the work genuinely needs longer."
+        )
+        orchestrator.db.rollback.assert_called_once()
 
     def test_budget_labels_match_the_timeout_messages(self):
         for budget in (

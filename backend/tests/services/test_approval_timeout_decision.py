@@ -92,7 +92,9 @@ def test_stopped_caller_keeps_execution_warning_and_suppresses_timeout_notice() 
     request.rule_context["caller_stopped_at"] = "2026-12-02T03:12:00Z"
     assert request.timeout_approval_notice is None
     assert request.execution_notice == (
-        "The agent stopped waiting. Approving will not run this call."
+        "The agent stopped waiting, so this call will not run. Approving or "
+        "denying only records your decision; if the agent tries the call "
+        "again, it asks for a new approval."
     )
 
 

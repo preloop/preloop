@@ -129,6 +129,8 @@ from .anthropic_import import AnthropicImportConnection, AnthropicUserMapping
 from .tool_configuration import ToolConfiguration, ApprovalWorkflow
 from .mcp_server import MCPServer
 from .mcp_tool import MCPTool
+from .agent_control_attachment import AgentControlAttachment
+from .approval_scope_grant import ApprovalScope, ApprovalScopeGrant
 from .approval_bypass import (
     ApprovalBypass,
     ApprovalBypassMode,
@@ -413,6 +415,9 @@ __all__ = [
     "MCPServer",
     "MCPTool",
     "ApprovalBypass",
+    "AgentControlAttachment",
+    "ApprovalScope",
+    "ApprovalScopeGrant",
     "ApprovalBypassMode",
     "DEFAULT_BYPASS_DURATION",
     "MAX_BYPASS_DURATION",
