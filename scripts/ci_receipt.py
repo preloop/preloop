@@ -32,6 +32,7 @@ JOB_PATHS = {
             "fuzz",
             "browser_fixture",
             "totp",
+            "flow_review",
             "release_validation",
             "upgrade",
             "claude",

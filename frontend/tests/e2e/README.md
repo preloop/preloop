@@ -100,3 +100,29 @@ The backend requires the clone-local `.venv` (or `PRELOOP_E2E_PYTHON`); Go and
 Chromium must be installed. `PRELOOP_EXTENSION_API_PORT` and
 `PRELOOP_EXTENSION_FRONTEND_PORT` override the default loopback ports. No real
 agent credentials, provider calls or external services are used.
+
+### Flow change proposal review
+
+`.github/workflows/flow-review-e2e.yml` runs `tests/flow-review` when the review
+endpoints, flow definition tools, runtime tokens or the proposals view change.
+The config starts the real application and a Vite server. After startup the spec
+seeds a synthetic account through CRUD: a reviewing flow, a target flow with one
+recorded run, a running execution and the runtime token that
+`create_flow_runtime_token` issues for it. The spec then calls
+`propose_flow_change` over the streamable HTTP MCP endpoint with that token,
+signs in with a password, reviews the diff and evidence at
+`/console/flows/proposals`, accepts it, and confirms the applied revision through
+the console and `list_flow_change_decisions`. No agent or model provider runs.
+
+Create and migrate a local database whose name contains `flow_review`, start
+NATS, then run from `frontend/`:
+
+```sh
+PRELOOP_DISABLE_TELEMETRY=true \
+DATABASE_URL=postgresql+psycopg://postgres@127.0.0.1:5432/flow_review_test \
+NATS_URL=nats://127.0.0.1:4222 SECRET_KEY=synthetic-flow-review-key \
+npx playwright test --config playwright.flow-review.config.ts
+```
+
+`PRELOOP_FLOW_REVIEW_API_PORT` and `PRELOOP_FLOW_REVIEW_FRONTEND_PORT` override
+the default loopback ports.

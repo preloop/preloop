@@ -200,6 +200,21 @@
       "frontend/src/views/authed/settings/security-view.ts",
       "cli/internal/cmd/auth*.go"
     ],
+    "flow_review": [
+      ".github/workflows/flow-review-e2e.yml",
+      "backend/preloop/api/endpoints/flow_reviews.py",
+      "backend/preloop/services/flow_definition_tools.py",
+      "backend/preloop/services/flow_review_scope.py",
+      "backend/preloop/services/flow_runtime_token.py",
+      "backend/preloop/schemas/flow_change.py",
+      "backend/preloop/models/crud/flow_change_proposal.py",
+      "backend/tests/e2e_support/flow_review_server.py",
+      "scripts/init_db.py",
+      "frontend/playwright.flow-review.config.ts",
+      "frontend/tests/flow-review/**",
+      "frontend/vite.config.ts",
+      "frontend/src/views/authed/flow-proposals-view.ts"
+    ],
     "release_validation": [
       ".github/workflows/release*.yml",
       ".github/workflows/publish-*-image.yml",
