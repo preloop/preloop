@@ -95,6 +95,8 @@ logger = logging.getLogger(__name__)
 
 #: Key under which the ceilings live inside ``agent_config``.
 LIMITS_KEY = "limits"
+#: Dotted path an operator edits to change a ceiling; named in stop messages.
+LIMITS_KEY_PATH = f"agent_config.{LIMITS_KEY}"
 #: Ceiling names, matching the issue's vocabulary and the schema.
 MAX_TOTAL_TOKENS_KEY = "max_total_tokens"
 MAX_USD_KEY = "max_usd"
@@ -523,17 +525,22 @@ def _violation(
 ) -> LimitViolation:
     """Build one violation, naming the knob when a default fired.
 
-    A flow's own ceiling reads as before. An instance default names its
-    environment variable and the flow key that overrides it.
+    A flow's own ceiling names the ``agent_config.limits`` key and its value
+    next to the measured usage, so the reader knows which knob fired. An
+    instance default names its environment variable and the flow key that
+    overrides it.
     """
     source = limits.source_of(kind)
     if source == LIMIT_SOURCE_FLOW:
-        message = f"execution {noun} ceiling reached: {used}"
+        message = (
+            f"execution {noun} ceiling reached: {used} "
+            f"(limit {LIMITS_KEY_PATH}.{kind}={_format_limit(limit)})"
+        )
     else:
         # The only non-flow source: there is no built-in default any more.
         env_name = DEFAULT_LIMIT_ENV_VARS[kind]
         origin = f"instance default {env_name}={_format_limit(limit)}"
-        change = f"set agent_config.limits.{kind} on the flow to override it"
+        change = f"set {LIMITS_KEY_PATH}.{kind} on the flow to override it"
         message = (
             f"default execution {noun} ceiling reached: {used} ({origin}; {change})"
         )
