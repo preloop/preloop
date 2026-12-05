@@ -84,7 +84,7 @@ export type { WorkspaceSpec } from "./workspace.js";
 
 /** Sidecar-originated session_progress kinds, beside the daemon's. */
 type ProgressEvent =
-  | AppServerEvent
+  | (AppServerEvent & { command_id?: string })
   | { kind: "prompt_queued"; command_id?: string; position: number }
   | { kind: "prompt_dequeued"; command_id?: string }
   | { kind: "model_changed"; model: string }
@@ -863,7 +863,10 @@ export class PreloopCodexSidecar {
           const id = sessionId ?? resumeSessionId ?? targetSessionId;
           if (id) this.sendSessionProgress(id, { kind: "prompt_dequeued", command_id: command.message_id });
         },
-        onProgress: (threadId, event) => this.sendSessionProgress(threadId, event),
+        // The server files a command turn's progress under the command's
+        // session (the one the operator opened), not under the thread id.
+        onProgress: (threadId, event) => this.sendSessionProgress(threadId,
+          command.message_id ? { ...event, command_id: command.message_id } : event),
       });
     } finally {
       if (preparedCheckout && cwd) {

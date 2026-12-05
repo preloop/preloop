@@ -78,6 +78,8 @@ test("a headless Talk turn emits ordered session_progress for the thread", async
   assert.deepEqual(events.map((e) => e.kind),
     ["turn_started", "tool_start", "tool_end", "assistant_delta", "usage", "turn_completed"]);
   assert.ok(events.every((e) => e.session_source_id === "thread-h1" && e.runtime === "codex"));
+  // The server scopes a Talk turn's progress by its command.
+  assert.ok(events.every((e) => e.command_id === "cmd-1"));
   assert.deepEqual(events.map((e) => e.seq), [1, 2, 3, 4, 5, 6]);
   assert.equal(new Set(events.map((e) => e.turn_id)).size, 1);
   assert.equal(events[1].command, "ls");

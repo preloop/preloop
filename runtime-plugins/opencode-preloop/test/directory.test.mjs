@@ -170,6 +170,8 @@ test("a remote turn runs in its working directory and streams that directory's p
     const events2 = progress(t.control.frames).filter((p) => p.session_source_id === "ses_dir");
     assert.deepEqual(events2.map((p) => p.kind),
       ["turn_started", "tool_start", "tool_end", "assistant_delta", "assistant_delta", "turn_completed"]);
+    // The server files a Talk turn's progress under the command's session.
+    assert.ok(events2.every((p) => p.command_id === "cmd-1"));
     const turnId = events2[0].turn_id;
     assert.ok(turnId);
     assert.ok(events2.every((p) => p.turn_id === turnId));

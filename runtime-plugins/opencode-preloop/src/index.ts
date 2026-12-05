@@ -312,6 +312,11 @@ export class PreloopOpenCodePlugin {
    * session's events only on its own directory's /event stream.
    */
   watchDirectory?: (directory: string) => Promise<void>;
+  /**
+   * Command whose turn a session is running. The server files a Talk
+   * turn's progress under the command's session, not the `ses_` id.
+   */
+  private turnCommands = new Map<string, string>();
   /** Running turn id per session, for session_progress turn_id. */
   private turnIds = new Map<string, string>();
   /** Characters of each text part already sent as assistant_delta. */
@@ -716,6 +721,10 @@ export class PreloopOpenCodePlugin {
   ): void {
     const socket = this.socket;
     if (!socket) return;
+    const commandId = this.turnCommands.get(sessionId);
+    if (commandId && !("command_id" in fields) && kind !== "prompt_queued" && kind !== "prompt_dequeued") {
+      fields = { ...fields, command_id: commandId };
+    }
     const seq = (this.progressSeq.get(sessionId) ?? 0) + 1;
     this.progressSeq.set(sessionId, seq);
     this.sendStatus(socket, {
@@ -1171,6 +1180,7 @@ export class PreloopOpenCodePlugin {
     );
     const queue = this.promptQueues.get(sessionId) ?? [];
     if (!this.busySessions.has(sessionId) && queue.length === 0) {
+      this.turnCommands.set(sessionId, commandId);
       return this.runTurn(sessionId, parts);
     }
     // A turn is running: never reject and never downgrade the prompt to a
@@ -1180,6 +1190,7 @@ export class PreloopOpenCodePlugin {
       queue.push({
         commandId,
         run: async () => {
+          this.turnCommands.set(sessionId, commandId);
           const accepted = this.runTurn(sessionId, parts);
           if (!session.chat) return accepted;
           const idle = this.waitForIdle(sessionId);
@@ -1266,6 +1277,7 @@ export class PreloopOpenCodePlugin {
         ...(turnId ? { turn_id: turnId } : {}),
       });
     }
+    this.turnCommands.delete(sessionId);
     const waiters = this.idleWaiters.get(sessionId);
     this.idleWaiters.delete(sessionId);
     for (const waiter of waiters ?? []) waiter(text);
