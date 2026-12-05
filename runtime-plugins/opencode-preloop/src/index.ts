@@ -571,6 +571,9 @@ export class PreloopOpenCodePlugin {
           // in-window plugin steers existing sessions; the sidecar can also
           // create new ones.
           new_session: this.canStartSessions(config),
+          // Each command reports the OpenCode session it runs in
+          // (`command_session`), so the server files it on that session.
+          command_session: true,
           existing_session: true,
           text: steering.text,
           voice: false,
@@ -711,6 +714,23 @@ export class PreloopOpenCodePlugin {
     );
     if (directory) await this.watchDirectory?.(directory);
     return directory;
+  }
+
+  /** Tell the server which OpenCode session a command runs in. */
+  private reportCommandSession(commandId: string, sessionId: string): void {
+    const socket = this.socket;
+    if (!socket || !commandId) return;
+    const directory = this.sessionDirectories.get(sessionId) ?? this.workingDirectory;
+    this.sendStatus(socket, {
+      type: "event",
+      name: "command_session",
+      message_id: randomUUID(),
+      payload: {
+        command_id: commandId,
+        native_session_id: sessionId,
+        ...(directory ? { working_directory: directory } : {}),
+      },
+    });
   }
 
   /** Emit one `session_progress` event for a session. */
@@ -1173,6 +1193,7 @@ export class PreloopOpenCodePlugin {
       );
     }
     const sessionId = await this.resolveOrCreateSession(payload);
+    this.reportCommandSession(commandId, sessionId);
     const parts = await this.buildPromptParts(
       text,
       Array.isArray(payload.attachments) ? payload.attachments : [],

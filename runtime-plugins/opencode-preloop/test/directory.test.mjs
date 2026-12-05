@@ -145,6 +145,9 @@ test("a remote turn runs in its working directory and streams that directory's p
     assert.ok(events >= 0, "the project's event stream is opened");
     assert.ok(events < create, "the stream is open before the session is created");
     assert.equal(t.opencode.requests[create].directory, t.project);
+    // The command is bound to the session it runs in before its turn streams.
+    const bound = t.control.frames.find((f) => f.name === "command_session");
+    assert.deepEqual(bound?.payload, { command_id: "cmd-1", native_session_id: "ses_dir", working_directory: t.project });
     const prompt = t.opencode.requests.find((r) => r.path === "/session/ses_dir/prompt_async");
     assert.equal(prompt.directory, t.project);
 
