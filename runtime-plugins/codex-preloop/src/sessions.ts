@@ -13,6 +13,8 @@ import { employeeClientOptionsFor } from "./employee.js";
 
 import type { ControlConfig } from "./config.js";
 import { resolveSandboxMode } from "./config.js";
+import type { AppServerEvent } from "./app-server-client.js";
+import { SdkThreadEvent, sdkProgressEvents } from "./sdk-progress.js";
 
 /** Default execution deadline for a flow without a supplied limit. */
 export const DEFAULT_TURN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -45,6 +47,8 @@ export type CodexInput =
 export type CodexRunOptions = {
   signal?: AbortSignal;
   onSessionStarted?: (id: string) => Promise<void>;
+  /** Progress of the streamed turn, keyed by the Codex thread id. */
+  onProgress?: (threadId: string, event: AppServerEvent) => void;
 };
 
 /** One Codex thread. `id` may be null until the first turn starts. */
@@ -97,6 +101,8 @@ export type SendMessageParams = {
   onQueued?: (position: number, sessionId: string | undefined) => void;
   /** A prompt reported by `onQueued` is starting its own turn now. */
   onDequeued?: (sessionId: string | undefined) => void;
+  /** session_progress events of the turn (headless SDK turns). */
+  onProgress?: (threadId: string, event: AppServerEvent) => void;
 };
 
 /** Talk has no implicit deadline. Flows keep their budget and any host cap. */
@@ -242,7 +248,8 @@ function toSdkThreadOptions(
   return sdkOptions;
 }
 
-function wrapThread(thread: SdkThread): CodexThread {
+/** Adapt an SDK thread; exported for tests. */
+export function wrapThread(thread: SdkThread): CodexThread {
   return {
     get id() {
       return thread.id;
@@ -252,11 +259,26 @@ function wrapThread(thread: SdkThread): CodexThread {
       const { events } = await thread.runStreamed(input, { signal: options.signal });
       let finalResponse = "";
       let usage: CodexUsage | null = null;
-      for await (const event of events) {
-        if (event.type === "thread.started" && event.thread_id) await options.onSessionStarted(event.thread_id);
-        else if (event.type === "item.completed" && event.item?.type === "agent_message") finalResponse = event.item.text ?? "";
-        else if (event.type === "turn.completed") usage = event.usage ?? null;
-        else if (event.type === "turn.failed") throw new Error(event.error?.message ?? "Codex turn failed");
+      // exec has no turn id; one per run keeps a turn's events together.
+      const turnId = randomUUID();
+      const progress = (event: SdkThreadEvent) => {
+        const id = thread.id;
+        if (!id || !options.onProgress) return;
+        for (const mapped of sdkProgressEvents(event, turnId)) options.onProgress(id, mapped);
+      };
+      try {
+        for await (const event of events) {
+          if (event.type === "thread.started" && event.thread_id) await options.onSessionStarted(event.thread_id);
+          progress(event as SdkThreadEvent);
+          if (event.type === "item.completed" && event.item?.type === "agent_message") finalResponse = event.item.text ?? "";
+          else if (event.type === "turn.completed") usage = event.usage ?? null;
+          else if (event.type === "turn.failed") throw new Error(event.error?.message ?? "Codex turn failed");
+        }
+      } catch (error) {
+        if (options.signal?.aborted && thread.id && options.onProgress) {
+          options.onProgress(thread.id, { kind: "turn_completed", turn_id: turnId, status: "interrupted", duration_ms: null });
+        }
+        throw error;
       }
       return { finalResponse, usage };
     },
@@ -404,7 +426,7 @@ export class SessionManager {
         if (position > 0) params.onDequeued?.(owned.thread.id ?? undefined);
         this.applyOverrides(owned, params);
         params.onDelivery?.("sent");
-        return await this.runTurn(owned, input, timeoutMs, params.onSessionStarted);
+        return await this.runTurn(owned, input, timeoutMs, params.onSessionStarted, params.onProgress);
       } finally {
         owned.depth -= 1;
       }
@@ -440,6 +462,7 @@ export class SessionManager {
     text: CodexInput,
     timeoutMs: number,
     onSessionStarted?: (id: string, cwd?: string) => void,
+    onProgress?: (threadId: string, event: AppServerEvent) => void,
   ): Promise<TurnOutcome> {
     if (session.thread.id) onSessionStarted?.(session.thread.id, session.cwd);
     const controller = new AbortController();
@@ -461,7 +484,7 @@ export class SessionManager {
             );
           }, timeoutMs);
         }
-        const running = session.thread.run(text, { signal: controller.signal, onSessionStarted: async id => {
+        const running = session.thread.run(text, { signal: controller.signal, onProgress, onSessionStarted: async id => {
           this.remember(session);
           onSessionStarted?.(id, session.cwd);
           await session.registrar.register(id, session.cwd);

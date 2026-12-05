@@ -863,6 +863,7 @@ export class PreloopCodexSidecar {
           const id = sessionId ?? resumeSessionId ?? targetSessionId;
           if (id) this.sendSessionProgress(id, { kind: "prompt_dequeued", command_id: command.message_id });
         },
+        onProgress: (threadId, event) => this.sendSessionProgress(threadId, event),
       });
     } finally {
       if (preparedCheckout && cwd) {
