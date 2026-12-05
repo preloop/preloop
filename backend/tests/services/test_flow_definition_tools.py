@@ -730,6 +730,60 @@ async def test_apply_cron_model_and_public_preset(
     }
 
 
+async def test_account_grant_exclusions_and_disabled_flows(
+    scope: Scenario, db_session: Session, test_user: models.User
+) -> None:
+    """Broad scopes skip excluded and disabled flows unless explicitly included."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from preloop.api.auth.jwt import create_access_token
+    from preloop.api.endpoints.flow_reviews import router
+    from preloop.models.db.session import get_db_session
+
+    caller = db_session.get(models.Flow, scope.actor.flow_id)
+    other = models.Flow(
+        name="Canary",
+        account_id=test_user.account_id,
+        trigger_project_ids=[scope.project],
+        prompt_template="Report",
+        agent_config={},
+    )
+    db_session.add(other)
+    db_session.flush()
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    headers = {
+        "Authorization": "Bearer " + create_access_token({"sub": str(test_user.id)})
+    }
+    path = f"/api/v1/flows/{caller.id}/review-grant"
+    with TestClient(app, headers=headers) as client:
+        mixed = {
+            "mode": "flows",
+            "flow_ids": [str(scope.flow.id)],
+            "exclude_flow_ids": [str(other.id)],
+        }
+        assert client.put(path, json=mixed).status_code == 422
+        unknown = {"mode": "account", "exclude_flow_ids": [str(uuid4())]}
+        assert client.put(path, json=unknown).status_code == 404
+        grant = {"mode": "account", "exclude_flow_ids": [str(other.id)]}
+        assert client.put(path, json=grant).status_code == 200
+    with pytest.raises(ToolError, match="unavailable"):
+        await scope.call("inspect_flows", {"flow_id": str(other.id)})
+    assert await scope.call("inspect_flows", {"flow_id": str(scope.flow.id)})
+
+    scope.flow.is_enabled = False
+    db_session.flush()
+    with pytest.raises(ToolError, match="unavailable"):
+        await scope.call("inspect_flows", {"flow_id": str(scope.flow.id)})
+    caller.review_grant = {**caller.review_grant, "include_disabled": True}
+    db_session.flush()
+    assert await scope.call("inspect_flows", {"flow_id": str(scope.flow.id)})
+    caller.review_grant = {"mode": "flows", "flow_ids": [str(scope.flow.id)]}
+    db_session.flush()
+    assert await scope.call("inspect_flows", {"flow_id": str(scope.flow.id)})
+
+
 async def test_review_http_grant_queue_and_decision(
     scope: Scenario, db_session: Session, test_user: models.User
 ) -> None:
@@ -761,6 +815,8 @@ async def test_review_http_grant_queue_and_decision(
         assert client.put(grant_path, json=grant).json() == {
             **grant,
             "project_id": None,
+            "exclude_flow_ids": [],
+            "include_disabled": False,
         }
         assert caller.config_revision == revision
 

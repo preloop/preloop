@@ -60,6 +60,8 @@ def visible_targets(
 ) -> tuple[list[models.Flow], UUID | None, UUID | None]:
     """Advance over hidden records within a fixed query budget."""
     project, ids = review_scope(db, caller, project_id)
+    grant = ReviewGrant.model_validate(caller.review_grant or {})
+    broad = grant.mode != "flows"
     if only_ids is not None:
         ids = list(only_ids if ids is None else only_ids.intersection(ids))
     visible: list[models.Flow] = []
@@ -74,6 +76,8 @@ def visible_targets(
             after=after,
             limit=limit + 1,
             lock=lock,
+            exclude_ids=grant.exclude_flow_ids if broad else None,
+            enabled_only=broad and not grant.include_disabled,
         )
         page = filter_viewable(db, user, VISIBLE_FLOW, rows)
         if project is None:

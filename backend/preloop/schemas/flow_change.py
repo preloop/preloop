@@ -41,12 +41,18 @@ class ReviewGrant(ClosedModel):
     mode: Literal["project", "flows", "account"] = "project"
     flow_ids: list[UUID] = Field(default_factory=list, max_length=100)
     project_id: UUID | None = None
+    # Broad scopes skip these flows, for example canary or reviewer flows.
+    exclude_flow_ids: list[UUID] = Field(default_factory=list, max_length=100)
+    # Disabled flows do not run, so broad scopes skip them unless opted in.
+    include_disabled: bool = False
 
     @model_validator(mode="after")
     def consistent(self) -> "ReviewGrant":
         """Require one unambiguous scope."""
         if (self.mode == "flows") != bool(self.flow_ids):
             raise ValueError("Selected flows require a nonempty flow list")
+        if self.mode == "flows" and (self.exclude_flow_ids or self.include_disabled):
+            raise ValueError("Exclusions apply only to project or account scope")
         if self.project_id and self.mode != "project":
             raise ValueError("Project applies only to project scope")
         return self
