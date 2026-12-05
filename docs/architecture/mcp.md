@@ -1,6 +1,6 @@
 # MCP Tool Integration
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
 
 Preloop exposes one MCP endpoint to AI clients and evaluates policy before any
 tool call reaches the underlying tool. The first half of this page is for
@@ -184,7 +184,7 @@ default-off. Scope follows `search_sessions`: `own` (default) is the artifacts
 of sessions the calling agent identity (`runtime_principal_id`) ran, across
 runs (for a flow execution, whose principal is the execution id: every
 execution of the same flow); `account` needs the `artifact_search.account_scope` grant in the
-governance store (read in core by `account_scope_granted`, written by EE) and
+governance store (read in core by `account_scope_granted`, written by the Preloop Enterprise plugins) and
 is refused as `account_scope_not_granted` without it. `get_artifact` answers an
 id outside the caller's scope with `artifact_not_found`. Results use the shared
 MCP mapping (`preloop/services/artifact_shapes.py`): `ResourceLink` blocks for

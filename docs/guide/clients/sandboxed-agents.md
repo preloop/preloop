@@ -1,6 +1,6 @@
 # Sandboxed and containerised agents
 
-Editions: OSS, Cloud, Enterprise.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
 
 `preloop agents onboard` normally writes the agent's configuration for you. In a container or sandbox that is often impossible: the settings file is bind-mounted read-only from the host, owned by another user, or sits on a read-only root filesystem. This guide covers onboarding and offboarding in that situation.
 

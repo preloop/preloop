@@ -1,13 +1,15 @@
 # Event-driven employees
 
-An employee is an enrolled managed agent targeted by a persistent Flow. Each
-accepted event has a durable Flow execution and an independent bounded runtime
+An employee is an enrolled managed agent that a persistent flow targets: the
+flow runs on that long-running agent instead of in a new container (see
+[Persistent flow execution](flows/persistent-execution.md)). Events from
+Discord, a code tracker or GlitchTip start the work. Each accepted event has a durable Flow execution and an independent bounded runtime
 conversation. Codex uses the existing SDK sidecar; Nanobot provides the governed
 DeepSeek-compatible harness. Configure an account-owned model with the Preloop
 model gateway enabled. Employee tasks refuse to use a broad runtime credential
 or an ungoverned provider connection.
 
-## Configure an employee Flow
+## Configure an employee flow
 
 Enroll and start the selected runtime using its Agent Control integration.
 Create a Flow with `agent_type: "codex"` (the persistent path selects the enrolled
@@ -57,9 +59,10 @@ verification, supplying account/source/connection identity independently of
 message text. Chat assistant connections handle linked human commands separately;
 the Discord bridge below supplies employee channel and membership events. The returned execution ID and `PENDING` status acknowledge durable
 intake; they do not claim that the task completed. Read execution status, failure,
-model usage, approvals and history through the existing Flow APIs/console.
+model usage, approvals and history through the flow APIs and console (see
+[Flow execution](flows/flow-execution.md)).
 
-## Discord Gateway bridge
+## Connect Discord with the Gateway bridge
 
 Enable Server Members for joins and Message Content for explicitly selected
 channels in the Discord application's privileged intents. Grant the bot access
@@ -83,7 +86,7 @@ restarts resume from that point. Discord can expire a Gateway session; reconnect
 with a fresh session cannot recover events outside Discord's available replay
 window. Observe provider availability and execution status in operations.
 
-## GlitchTip
+## Connect GlitchTip
 
 Configure a GlitchTip/Sentry-compatible signed webhook to
 `https://preloop.example.com/api/v1/employee-events/FLOW_UUID`. Set its signing
@@ -130,7 +133,7 @@ To roll back, disable the Flow, stop the bridge/runtime, then rotate the ingress
 secret. Preserve execution records and the runtime replay ledger for audit and
 idempotency. No database migration is required for employee execution itself.
 
-## Local acceptance fixtures
+## Run the local acceptance tests (contributors)
 
 All examples use synthetic identities and mocks; no external messages/model calls
 are made. Set `PRELOOP_DISABLE_TELEMETRY=true` for every scripted run.
@@ -154,7 +157,7 @@ acknowledgement and reconnect. Nanobot's runtime plugin tests exercise the actua
 supported Nanobot SDK seam with a synthetic provider. These fixtures verify local
 contracts; they do not certify a live provider's credentials or bot connectivity.
 
-## Updating employee runtimes
+## Update employee runtimes
 
 Install the matching Preloop CLI and Codex sidecar together. For a development
 CLI use the sanctioned `cd cli && make install-local`; deploy the sidecar built

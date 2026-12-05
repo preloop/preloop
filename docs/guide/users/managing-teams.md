@@ -1,11 +1,11 @@
-# Managing Teams
+# Manage teams
 
-Editions: Preloop (OSS), Preloop Cloud, Preloop Enterprise.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
 
-Create teams and assign members in Preloop (OSS), where any user of the account can manage them. Preloop Cloud and Preloop Enterprise also support inherited team roles, permission checks and team-based approval routing.
+Create teams and assign members in Preloop (open source), where any user of the account can manage them. Preloop Cloud and Preloop Enterprise also support inherited team roles, permission checks and team-based approval routing.
 
 !!! info "Editions"
-    Basic team creation, editing, deletion and membership are included in Preloop (OSS). Team role inheritance, team budgets and advanced approval routing require Preloop Cloud or Preloop Enterprise.
+    Basic team creation, editing, deletion and membership are included in Preloop (open source). Team role inheritance, team budgets and advanced approval routing require Preloop Cloud or Preloop Enterprise.
 
 ---
 
@@ -22,22 +22,24 @@ Teams are intentionally lightweight: a name, a description, members, and roles. 
 
 ## Creating a Team
 
-1. Go to **Settings > Teams**
-2. Click **Create team**
-3. Enter a **Name** and optional **Description**
-4. Click **Create**
+1. Go to **Settings > Teams** (`/console/settings/teams`).
+2. Click **Create team**.
+3. Enter a **Team name** and an optional **Description**.
+4. Click **Create team** in the dialog.
 
-Pick names that match real approval or permission boundaries (`SRE`, `Finance`, `Security`), they stay meaningful when reused across approval workflows.
+![Settings > Teams with two teams and their team roles](../../assets/screenshots/guide/teams.png)
 
-You can edit the name and description later, or delete the team, from the same page.
+Pick names that match real approval or permission boundaries (`SRE`, `Finance`, `Security`). They stay meaningful when reused across approval workflows.
+
+To change the name or description later, open the team's action menu and choose **Edit team**. The same menu has **Delete team**.
 
 ---
 
 ## Managing Members
 
-1. **Settings > Teams** > find the team
-2. Open the **Team Members** modal
-3. Add users from the account's user list, or remove existing members
+1. Go to **Settings > Teams** and open the team's action menu.
+2. Choose **Members** to open the **Team members** dialog.
+3. Add users from the account's user list, or remove a member with **Remove from team**.
 
 Removing a member takes away the team's role permissions and stops team-routed approval notifications for them; their individual roles are untouched.
 
@@ -45,9 +47,11 @@ Removing a member takes away the team's role permissions and stops team-routed a
 
 ## Assigning Team Roles
 
-1. **Settings > Teams** > find the team
-2. Open the **Manage Team Roles** modal
-3. Assign one or more roles (e.g. Editor)
+Team roles need Preloop Cloud or Preloop Enterprise. In open-source Preloop, **Manage roles** shows an upgrade prompt.
+
+1. Go to **Settings > Teams** and open the team's action menu.
+2. Choose **Manage roles** to open the **Manage team roles** dialog.
+3. Assign one or more roles (for example, Editor).
 
 All current and future members get the assigned roles' permissions, as a **union** with their individual roles. See [Roles & Permissions](roles.md) for what each role grants.
 

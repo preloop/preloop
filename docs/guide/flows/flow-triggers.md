@@ -1,8 +1,9 @@
 # Flow Triggers
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-Complete reference for all flow trigger types and their event payloads.
+Reference for flow trigger types and their event payloads. To build a flow
+step by step, start with [Creating Flows](creating-flows.md).
 
 ---
 
@@ -18,7 +19,11 @@ Flows can be triggered by:
 
 A tracker-triggered flow can subscribe to multiple event types at once (`trigger_event_types` is an array), for example, both `issue_opened` and `issue_updated`.
 
-This guide provides complete event payload structures for each trigger type.
+Bitbucket and Azure DevOps trackers also trigger flows; see
+[Bitbucket](../bitbucket-tracker.md) and [Azure DevOps](../azure-devops-tracker.md).
+For webhook security and delivery details, see [Webhook triggers](../../webhook-triggers.md).
+
+The payloads below are abridged examples of what each event carries.
 
 ---
 
@@ -28,9 +33,9 @@ This guide provides complete event payload structures for each trigger type.
 
 **Setup:**
 
-1. Create flow with Trigger Type: Webhook
+1. Create a flow with **Trigger type** set to **Webhook**
 2. Save the flow
-3. Click **Rotate webhook secret** and copy the new URL shown once
+3. On the flow details page, click **Rotate webhook secret** and copy the new URL (it is shown only once)
 4. Use the URL to trigger the flow from external services
 
 **Webhook URL Format:**
@@ -461,11 +466,13 @@ Labels: {{trigger_event.payload.issue.labels}}
 
 #### issue_updated
 
-Triggered when issue is edited (title, body, labels changed, etc.).
+Triggered when an issue's title or body is edited (GitHub action `edited`).
 
-**Action values:** `edited`, `labeled`, `unlabeled`, `assigned`, `unassigned`, `milestoned`, `demilestoned`
+Other issue changes have their own event types: `issue_labeled` and
+`issue_unlabeled` (a label added or removed), and `issue_assigned` and
+`issue_unassigned`. GitHub sends one delivery per label.
 
-**Payload:** Same structure as `issue_opened`, but `action` field indicates what changed.
+**Payload:** Same structure as `issue_opened`, with `action: "edited"`.
 
 **Additional fields when edited:**
 
@@ -572,9 +579,13 @@ Reviewers: {{trigger_event.payload.pull_request.requested_reviewers}}
 
 #### pull_request_updated
 
-Triggered when PR is edited or new commits are pushed.
+Triggered when a PR is edited (title, description or base branch) or new commits are pushed.
 
-**Action values:** `edited`, `synchronize` (new commits), `labeled`, `unlabeled`, `assigned`, `unassigned`, `review_requested`, `review_request_removed`
+**Action values:** `edited`, `synchronize` (new commits)
+
+Related PR event types: `pull_request_review_requested` (action
+`review_requested`) and `pull_request_ready_for_review` (action
+`ready_for_review`).
 
 #### pull_request_merged
 
@@ -595,21 +606,13 @@ Triggered when PR is merged.
 }
 ```
 
-**Filter to only merged PRs:**
-
-```yaml
-Event: pull_request_closed
-Filters:
-  merged: true
-```
+To act only on merged PRs, subscribe to `pull_request_merged`.
 
 #### pull_request_closed
 
-Triggered when PR is closed (merged or without merge).
-
-Use `pull_request.merged` field to distinguish:
-- `merged: true` - PR was merged
-- `merged: false` - PR was closed without merging
+Triggered when a PR is closed without being merged. A merged PR raises
+`pull_request_merged` instead, so subscribe to both event types to see every
+closed PR.
 
 ---
 
@@ -721,7 +724,7 @@ Triggered when commits are pushed to a repository.
 Branch: {{trigger_event.payload.ref}}  # "refs/heads/main"
 ```
 
-To get just "main", you'll need agent to parse it.
+Templates cannot strip the `refs/heads/` prefix. Ask the agent to do it in the prompt.
 
 **Access in prompt:**
 
@@ -1201,7 +1204,6 @@ When configuring tracker triggers, you can add filters to narrow when flows trig
 
 **Available Filters:**
 
-
 | Filter | Applies To | Description |
 |--------|-----------|-------------|
 | Author/Creator | All | Username who created the issue/PR/MR |
@@ -1216,11 +1218,13 @@ When configuring tracker triggers, you can add filters to narrow when flows trig
 | Draft | PR/MR | Draft status |
 | Merged | PR/MR | Merge status |
 | Mergeable State | GitHub PR | Mergeable state |
+| Target branch (`target_branch`) | PR/MR | Branch the PR/MR merges into |
 
 ### Filter Logic
 
 - **All filters are AND:** All conditions must match
-- **Labels are OR:** Any label in the list matches
+- **Labels are OR:** Any label in the `labels` list matches. Use `labels_all` to require every label
+- **Lists are OR:** For any filter, a list of values matches when one of them matches
 - **Empty filters match everything**
 
 ### Example Filter Combinations
@@ -1230,15 +1234,13 @@ When configuring tracker triggers, you can add filters to narrow when flows trig
 Event: issue_opened
 Filters:
   labels: [bug, critical]
-  assignee: alice,bob,charlie
+  assignee: [jane-doe, john-doe]
 ```
 
 **Only merged PRs to main branch:**
 ```yaml
-Event: pull_request_closed
+Event: pull_request_merged
 Filters:
-  merged: true
-  # Plus in trigger_config:
   target_branch: main
 ```
 
@@ -1247,7 +1249,7 @@ Filters:
 Event: merge_request_opened
 Filters:
   draft: false
-  author: backend-dev-1,backend-dev-2,backend-dev-3
+  author: [backend-dev-1, backend-dev-2, backend-dev-3]
   labels: [backend]
 ```
 
@@ -1301,13 +1303,13 @@ If state is "closed", post a thank you comment.
 
 ## Testing Triggers
 
-### Test Run with Custom Data
+### Run now with custom data
 
-When using Test Run on flows with template variables:
+**Run now** starts a real run (it spends like any other). On a flow whose prompt uses template variables:
 
-1. Click **Test Run** button
-2. Fill in values for each `{{trigger_event.*}}` variable
-3. Click **Run Test**
+1. On the flow details page, click **Run now**
+2. In the **Values for the trigger event** dialog, fill in a value for each `{{trigger_event.*}}` variable
+3. Click **Run now**
 
 Example:
 ```
@@ -1337,6 +1339,6 @@ Trigger real events in your tracker (GitHub, GitLab, Jira):
 - Open a test PR
 - Add a comment
 
-Watch the flow execution in Preloop.
+Watch the run in Preloop; see [Flow Execution](flow-execution.md).
 
 ---

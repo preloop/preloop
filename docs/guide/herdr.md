@@ -1,4 +1,4 @@
-# herdr terminal workspaces
+# Observe and prompt herdr terminal panes
 
 [herdr](https://herdr.dev) is a supported terminal workspace manager. Preloop can
 show where an agent session lives and whether its pane is working, idle, blocked

@@ -1,6 +1,6 @@
 # Browser error reporting
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 The console can report browser errors to Sentry. It is off by default: the
 repository contains no DSN, and a build without one never initialises Sentry.

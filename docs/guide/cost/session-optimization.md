@@ -1,10 +1,10 @@
 # Session Optimization
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 After this page you can take a runtime session that burned more tokens than it should have, get concrete recommendations for it, apply one with a single click, and verify the saving with a measured replay, all on the open-source stack, using your own model keys.
 
-Session optimization ships in OSS. The `session_optimization` feature is always advertised by `GET /api/v1/features`, and the **Optimize** tab is visible in every console.
+Session optimization ships in open-source Preloop. The `session_optimization` feature is always advertised by `GET /api/v1/features`, and the **Optimize** tab is visible in every console.
 
 ---
 
@@ -75,12 +75,12 @@ The split is simple:
 |----------|------------------------|--------------|
 | Deterministic | Nobody, no model call | Always, every edition |
 | LLM-assisted on **your own model** (BYOK) | You, through your own gateway budget | Always, every edition |
-| LLM-assisted on a **hosted built-in model** | The operator (Preloop Cloud) | Metered on Cloud |
+| LLM-assisted on a **hosted built-in model** | The operator (Preloop Cloud) | Metered on Preloop Cloud |
 
-Self-hosted OSS has no hosted-model metering gate. The
+Self-hosted open-source Preloop has no hosted-model metering gate. The
 `run_session_optimizations` role permission still applies.
 
-!!! cloud "Cloud"
+!!! cloud "Preloop Cloud"
     On Preloop Cloud, hosted-model analysis is compute the operator pays for, so it can be metered: the server exposes an authorizer hook (`optimization_gating`) that a billing plugin can register; a denial comes back as HTTP 402 at request time. The UI is never hidden and BYOK analysis is never touched by that hook.
 
 ---
@@ -118,4 +118,4 @@ On a fresh install with no AI model configured you will get a `"generated_by": "
 - [Cost Analytics & Budgets](../concepts/cost-analytics.md): where the numbers come from
 - [Runtime Sessions](../concepts/runtime-sessions.md): the unit optimization operates on
 - [AI Model Gateway](../concepts/model-gateway.md): how traffic gets recorded in the first place
-- [Enterprise Billing & FinOps](../integrations/enterprise-billing.md): what Cloud/Enterprise add on top
+- [Enterprise Billing & FinOps](../integrations/enterprise-billing.md): what Preloop Cloud and Preloop Enterprise add on top

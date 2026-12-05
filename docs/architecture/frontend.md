@@ -1,10 +1,8 @@
 # Frontend Architecture
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
 
 The Preloop Console lives in `frontend`. This chapter covers the Lit/Vite/TypeScript stack, directory layout, and the tracker, tools, and cost views.
-
-The frontend is in the `frontend` directory.
 
 ```mermaid
 graph TD
@@ -34,7 +32,7 @@ graph TD
     style WebApp fill:#aef,stroke:#333,stroke-width:2px
 ```
 
-## Technology Stack
+## Technology stack
 
 *   **Framework:** [Lit](https://lit.dev/) - A simple library for building fast, lightweight web components. It provides reactive state, scoped styles, and a declarative templating system.
 *   **Build Tool:** [Vite](https://vitejs.dev/) - A modern frontend build tool that provides an extremely fast development experience with features like Hot Module Replacement (HMR) and optimized production builds.
@@ -44,12 +42,14 @@ graph TD
 Shoelace's theme stylesheets, autoloader, lazily loaded components and icon set are served from the console's own origin under `/vendor/shoelace/`, copied from the installed package by `vite-plugin-shoelace-vendor.ts` (a dev-server middleware plus a copy into `dist/` at build time). Nothing is fetched from a CDN, so air-gapped and egress-restricted installs render fully and the themed components always match the version in `package.json`.
 
 Every module that renders a console custom element imports it. `scripts/check-custom-element-imports.mjs` (run by `npm test`) fails when a Lit template renders an element from `src/components` without importing its module: otherwise the page works only when an earlier route happened to register the element, and a deep link renders it as an unknown tag.
-*   **Testing:** [Web Test Runner](https://modern-web.dev/docs/test-runner/overview/) - A tool for testing web applications in a real browser, ensuring that components behave as expected in a live environment.
+*   **Testing:** [Web Test Runner](https://modern-web.dev/docs/test-runner/overview/) - A tool for testing web applications in a real browser, ensuring that components behave as expected in a live environment. The fleet map also has a Vitest browser suite (`npm run test:fleet-map`).
 
 ## Structure
 
 The `Preloop Console` application is structured around a component-based architecture.
 
+*   **`src/views/`**: Route-level views; signed-in console pages are under `src/views/authed/`.
+*   **`src/router/`**: Client-side routing (see [Route loading and refreshes](#route-loading-and-refreshes)).
 *   **`src/components/`**: This directory contains all the custom Lit components that make up the application. Each component is typically defined in its own file (e.g., `tracker-list.ts`) and may have a corresponding test file (e.g., `tracker-list.test.ts`).
 *   **`src/table/`**: The console's list system: the headless `ListTable` model (`@tanstack/table-core`), the `<data-table>` wrapper, and the shared toolbar, pagination and empty/error primitives. See `frontend/src/table/README.md`.
 *   **`src/api.ts`**: A dedicated module for handling communication with the Preloop REST API. It encapsulates fetch logic, authentication, and data transformation.
@@ -188,7 +188,7 @@ phone panes. Toolbar actions use a separate slot from the live result count.
 
 ### Console surfaces (`src/styles/console-surfaces.css`, `console-styles.css`)
 
-Every console background comes from one surface ladder declared per theme at document level: `--console-page`, `--console-surface`, `--console-surface-raised`, and `--console-hairline`. Declaring them on the document matters because Shoelace's dark theme is a class on `<html>` that shadow-scoped CSS cannot select, while custom properties inherit into every shadow root. In dark mode the ladder gets lighter with elevation (cards carry no border or shadow; the lightness step is the elevation); in light mode cards keep a hairline and the smallest shadow. Two rules follow from it and are enforced across the views: a depth limit of two (page, then surface: nothing inside a card gets a filled box of its own; rows separate by hairline), and states are tints, not paint (status chips are a 16% tint of their tone with dark ink; solid fills survive only on section count badges and the danger pill of a failed run). The design rationale lives in the private `DESIGN.md` (D27). Link text and meta text are tested for WCAG AA contrast on all three rungs in both themes (`console-surfaces.test.ts`).
+Every console background comes from one surface ladder declared per theme at document level: `--console-page`, `--console-surface`, `--console-surface-raised`, and `--console-hairline`. Declaring them on the document matters because Shoelace's dark theme is a class on `<html>` that shadow-scoped CSS cannot select, while custom properties inherit into every shadow root. In dark mode the ladder gets lighter with elevation (cards carry no border or shadow; the lightness step is the elevation); in light mode cards keep a hairline and the smallest shadow. Two rules follow from it and are enforced across the views: a depth limit of two (page, then surface: nothing inside a card gets a filled box of its own; rows separate by hairline), and states are tints, not paint (status chips are a 16% tint of their tone with dark ink; solid fills survive only on section count badges and the danger pill of a failed run). Link text and meta text are tested for WCAG AA contrast on all three rungs in both themes (`console-surfaces.test.ts`).
 
 ### Tools Page (`src/views/authed/tools-view.ts`)
 
@@ -205,7 +205,7 @@ The Tools page is MCP and Native tabs, a summary strip of filterable counts, and
 *   **Key components:**
     *   `tool-list-item.ts`: Individual tool row with expand/collapse, enable/disable toggle, rule summary badges, and drag-and-drop rule reordering.
     *   `tool-rule-editor.ts`: Dialog for creating/editing access rules with action selection (deny/require approval/allow), condition builder (simple or CEL), and approval workflow configuration (human or AI-driven).
-    *   `approval-policy-dialog.ts`: Dialog for creating/editing approval workflows.
+    *   `approval-workflow-dialog.ts`: Dialog for creating/editing approval workflows.
 *   **Access rule UI semantics:** Actions use semantic icons and colors, Deny (red, `x-octagon-fill`), Require Approval (blue/primary, `shield-lock-fill`), Allow (green, `check-circle-fill`).
 
 ### Cost Analytics Area (`src/views/authed/cost-*`)
@@ -218,7 +218,7 @@ Core open-source subviews:
 *   **Breakdown:** Groupable tables and charts by model, provider, managed agent, runtime session, flow, API key, and user, backed by `/api/v1/cost/*` and `GET /api/v1/tools/stats` (per-tool call counts, schema-injection token estimates, and spend attribution).
 *   **Budgets:** OSS surfaces account/flow gateway limits and burn-rate health; budget policies support notification recipients (`notification_user_ids`, `notification_team_ids`). Enterprise billing plugin owns scoped budget policy CRUD, enforcement, and notification workflows.
 
-Enterprise feature-flagged subviews (via `plugins/billing/`):
+Preloop Enterprise feature-flagged subviews (supplied by the Enterprise billing plugin, not part of this repository):
 
 *   **Pricing:** Per-account model price overrides for input/output/cache tokens, fixed request costs, currency, effective date, and provider-specific metadata.
 *   **Session Value:** LLM-generated summaries that explain what happened in a session, whether the outcome appears worth the spend, and which expensive attempts failed or retried.

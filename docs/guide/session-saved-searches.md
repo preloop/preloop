@@ -1,6 +1,6 @@
 # Saved session searches
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 A saved session search is a named question about what the agents did: the
 query text, the ranking mode, the filters and the snippet preferences, stored

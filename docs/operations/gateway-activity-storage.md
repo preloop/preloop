@@ -1,6 +1,6 @@
 # Gateway activity storage
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Every model call that goes through the Preloop gateway inside a runtime
 session is stored as one row in the `runtime_session_activity` table. The
@@ -113,7 +113,7 @@ cost and timing on those rows are complete.
 The live view of a running session is not affected: live events still carry
 the full call.
 
-## Compacting rows written by older releases
+## Compact rows written by older releases
 
 Rows written before this change keep their full history until they are
 compacted. A maintenance pass does this in the background:

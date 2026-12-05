@@ -1,6 +1,6 @@
 # Accounts, subaccounts and CLI profiles
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Multi-account, subaccounts, sharing and access rules are served by an
 extension plugin. The open-source server does not have these endpoints. The
@@ -71,6 +71,8 @@ falls back to another account's tokens.
   that account, stores both tokens under the profile and makes it current.
 - `preloop accounts current` prints the profile and account in use;
   `preloop auth status` shows them too.
+- `preloop accounts health <account-id>` shows one account's recent failures
+  and anomalies. It is meant for platform operators.
 - `preloop subaccounts list|create|rename|detach|delete` (`account_hierarchy`).
 - `preloop share list|add|rm` (`account_hierarchy`). `share add` adds a share
   and leaves existing shares alone; `share rm <share-id>` stops one.
@@ -95,12 +97,12 @@ login its own session, so it can be revoked on its own.
 
 ## Sign out everywhere
 
-In **Settings → Security**, choose **Sign out everywhere** to end your
+In **Settings > Security**, choose **Sign out everywhere** to end your
 browser and CLI login sessions across all your account memberships. The CLI
 equivalent is `preloop auth logout --all`. Existing access and refresh tokens
 stop working, and you can sign in again with your normal sign-in method.
 
-To sign another member out of the current account, open **Settings → Users**,
+To sign another member out of the current account, open **Settings > Users**,
 use their row's action menu and choose **Sign out everywhere**. The confirmation
 names the member and explains the scope. With role-based access control, this
 requires `manage_users`, the same permission used to deactivate a membership.

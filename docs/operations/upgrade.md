@@ -1,19 +1,19 @@
-# Upgrading Preloop
+# Upgrade Preloop
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Preloop upgrades in place: the installer and the Helm chart both take care of
 database backups and schema migrations for you. This page covers the
-Docker-Compose (OSS) stack, Kubernetes/Helm deployments, and the CLI, plus how
+Docker Compose stack from the install script, Kubernetes/Helm deployments, and the CLI, plus how
 to roll back if something goes wrong.
 
 !!! tip "What's new?"
     See the [release notes on GitHub](https://github.com/preloop/preloop/releases)
     before upgrading for the changes in each version.
 
-## Docker Compose (OSS install script)
+## Upgrade a Docker Compose install
 
-Re-run the same command you installed with, it upgrades in place:
+Re-run the same command you installed with. It upgrades in place:
 
 ```bash
 curl -fsSL https://preloop.ai/install/oss | sh
@@ -29,10 +29,12 @@ The installer detects the existing install in `~/.preloop-oss` and:
   `~/.preloop-oss/backups/` before anything changes.
 - **pulls the new images** and restarts the stack.
 - **applies schema migrations automatically**: the `migrate` service runs
-  `alembic upgrade head` before the API starts.
+  `scripts/init_db.py`, which runs `alembic upgrade head` before the API
+  starts. It stops with an error if the database was already migrated by a
+  newer Preloop version than the image (see [Roll back](#roll-back-an-upgrade)).
 - **removes containers for services a new version dropped.**
 
-### Pinning a version
+### Pin a version
 
 To upgrade (or stay) on a specific release, set `PRELOOP_VERSION`:
 
@@ -41,9 +43,11 @@ curl -fsSL https://preloop.ai/install/oss | PRELOOP_VERSION=0.16.0 sh
 ```
 
 You can also edit `PRELOOP_VERSION` in `~/.preloop-oss/.env` and run
-`docker compose up -d` again from `~/.preloop-oss`.
+`docker compose up -d` again from `~/.preloop-oss` (set `COMPOSE_FILE` first if
+the installer set up TLS; see [Manage the stack](installation.md#manage-the-stack)).
+This path skips the installer's automatic database backup.
 
-## Kubernetes (Helm)
+## Upgrade a Kubernetes (Helm) install
 
 Preloop's chart lives at
 [`helm/preloop`](https://github.com/preloop/preloop/tree/main/helm/preloop) in
@@ -59,14 +63,21 @@ helm upgrade preloop ./helm/preloop \
 
 Database migrations run automatically: the chart ships a `pre-upgrade` Job
 (`migration-job`) that executes `python -m preloop.models.migrate` against the
-configured database before each `helm upgrade`. It commits each revision and
+configured database before each `helm upgrade` (it is a `pre-upgrade` hook
+only, so it does not run on the first `helm install`). It commits each revision and
 retries transient lock contention; explicit concurrent-index statements have
 separate finite waits while blocking DDL retains its short lock timeout. No
 manual migration step is needed. See [schema migration diagnostics](schema-migrations.md).
 
-## CLI
+## Upgrade the CLI
 
-Re-run the installer from your console URL to install a compatible release.
+Run `preloop update` to download the release your instance supplies and
+replace the binary in place. `preloop update --check` prints the latest
+version without installing. Use `--version <version>` for an exact release
+and `--yes` for non-interactive runs.
+
+You can also re-run the installer from your console URL to install a
+compatible release.
 
 ```bash
 export PRELOOP_URL=http://localhost:3000  # Set this to your console URL
@@ -77,33 +88,44 @@ The CLI checks for updates at most once per day and prints a notice when a
 newer version is available. Check your installed version with
 `preloop version`.
 
-## Rolling back
+## Roll back an upgrade
 
-If an upgrade misbehaves:
+Images alone cannot be rolled back. If an upgrade applied new migrations, the
+older image's `migrate` service refuses to start ("The database was migrated
+by a newer Preloop version than this image"). Restore the database dump taken
+before the upgrade, then start the older version:
 
-1. **Pin the previous version** and re-run the installer:
-
-    ```bash
-    PRELOOP_VERSION=<previous-version> curl -fsSL https://preloop.ai/install/oss | sh
-    ```
-
-2. **Restore the database dump** taken before the upgrade if the newer
-   version's migrations are incompatible with the older code. Dumps live in
-   `~/.preloop-oss/backups/`; restore the latest one into the `postgres`
-   service, e.g.:
+1. **Stop the application services** and keep PostgreSQL running:
 
     ```bash
     cd ~/.preloop-oss
-    docker compose exec -T postgres psql -U postgres -d preloop < backups/<dump-file>
+    docker compose stop api gateway scheduler chat-worker worker flow-worker console
+    ```
+
+2. **Replace the database with the dump.** Dumps are named
+   `preloop-<previous-version>-<timestamp>.sql`:
+
+    ```bash
+    docker compose exec -T postgres psql -U postgres -d postgres \
+      -c 'DROP DATABASE preloop WITH (FORCE)' -c 'CREATE DATABASE preloop'
+    docker compose exec -T postgres psql -U postgres -d preloop \
+      < backups/preloop-<previous-version>-<timestamp>.sql
+    ```
+
+3. **Pin the previous version** and re-run the installer. Put the variable
+   before `sh`, not before `curl`:
+
+    ```bash
+    curl -fsSL https://preloop.ai/install/oss | PRELOOP_VERSION=<previous-version> sh
     ```
 
 For Helm deployments, `helm rollback` returns the workloads to the previous
 release; restore a database backup if you need to undo migrations.
 
-## Disabling telemetry (internal/test installs)
+## Turn off the version check-in (test and internal installs) {#disabling-telemetry-internaltest-installs}
 
 Self-hosted instances send an anonymous daily version check to preloop.ai
-(instance id, version, edition) that also powers the update notice above. Set
+(instance id, version, edition). The same check-in powers the update notice above. Set
 `PRELOOP_DISABLE_TELEMETRY=true` on the server (add it to
 `~/.preloop-oss/.env`, then `docker compose up -d`), and in the shell where you
 run the CLI, to disable it entirely: opted-out installs never phone home and
@@ -111,14 +133,17 @@ never appear in instance tracking or adoption metrics. Update notices are
 suppressed too, since they ride on the check-in response. This is the standing
 rule for internal, CI, or throwaway test installs.
 
-## Rehearse before upgrading
+## Rehearse an upgrade first
 
 Use the [local upgrade acceptance harness](upgrade-acceptance.md) to test the
-latest published 0.17.x release against a candidate commit or published RC. It
+published 1.0.2 release (`--baseline v1.0.2`) or the latest published 0.17.x
+release (the default) against a candidate commit or published RC. It
 creates disposable Compose and kind/Helm stacks with synthetic data, preserves
 keys and database volumes across migration, and verifies logins and credentials.
 
 ## See also
 
-- [Install the OSS stack](installation.md)
+- [Install the open-source stack](installation.md)
+- [Schema migration diagnostics](schema-migrations.md)
+- [Upgrade acceptance harness](upgrade-acceptance.md)
 - [Release notes / changelog](https://github.com/preloop/preloop/releases)

@@ -1,6 +1,6 @@
-# Windows CLI install
+# Install the CLI on Windows
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud and Preloop Enterprise.
 
 The Preloop CLI runs natively on Windows. Every release publishes `amd64` and
 `arm64` binaries, and release binaries pass a required Microsoft Defender scan
@@ -8,7 +8,7 @@ before publication. Running the CLI inside WSL is also supported; see
 [Windows](operations/windows-wsl2.md) for WSL, the OSS server stack under
 Docker Desktop, and the current limits of the native binary.
 
-## Recommended install (PowerShell)
+## Install with PowerShell (recommended)
 
 Set `PRELOOP_URL` to the URL you use to open your console. For Preloop Cloud,
 use `https://preloop.ai`. For a self-hosted instance, use its own URL.
@@ -62,7 +62,7 @@ binary and its download provenance, so a local build passing a scan does not
 establish that the distributed release will pass. Keep Windows protection
 enabled when testing either build.
 
-## Bash installer / Git Bash
+## Install with Bash or Git Bash
 
 Set the same console URL in your Bash shell.
 
@@ -86,7 +86,7 @@ Defender detection record before classifying the alert.
 ### If Defender flags the CLI
 
 1. Leave the file quarantined and keep Defender protection enabled.
-2. Open **Windows Security → Virus & threat protection → Protection history**
+2. Open **Windows Security > Virus & threat protection > Protection history**
    and record the detection name, affected path, action, and time.
 3. Record the CLI release version, Windows version, and Defender security
    intelligence version. Include the SHA256 if it was captured before quarantine
@@ -124,7 +124,7 @@ Get-FileHash .\preloop-windows-amd64.exe -Algorithm SHA256
 # Compare to SHA256SUMS from the same GitHub release
 ```
 
-### Report a false positive
+### Report a false positive to Microsoft
 
 Maintainers can submit the original release artifact and detection details to
 [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission)
@@ -134,7 +134,7 @@ checks and evidence requirements. A clean scan is evidence for the exact tested
 artifact, engine, signatures, settings, and observation period; it cannot
 guarantee no future alerts or identical results on other Windows versions.
 
-## Updating
+## Update the CLI
 
 ```powershell
 preloop update

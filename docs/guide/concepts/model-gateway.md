@@ -1,6 +1,6 @@
 # AI Model Gateway
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 The Preloop **Model Gateway** centralizes model traffic from managed runtimes. Instead of handing provider API keys to every local agent container, Preloop keeps credentials in its secret store and issues short-lived gateway tokens to enrolled runtimes.
 
@@ -226,8 +226,8 @@ Rotating a credential (`POST /api/v1/ai-models/{model_id}/credentials/rotate`) r
 
 A managed agent's credential is offered exactly the models that belong to it, on `GET /openai/v1/models`, `GET /anthropic/v1/models` and in the enumeration of a `model_not_authorized` error:
 
-1. **Explicit allowlist first.** When the agent (or its API key, flow or gateway subject) has `allowed_models` set — the checked models under **Models & spend** on the agent page — that list is what the agent sees and may call.
-2. **Otherwise its configured models.** With no allowlist, an agent that has configured models — the models `preloop agents onboard` bound for it plus any sibling the gateway registered when the agent picked a model in its own picker — sees those and nothing else. Account-wide BYOK and Preloop-hosted models are not offered to it just because they exist in the account.
+1. **Explicit allowlist first.** When the agent (or its API key, flow or gateway subject) has `allowed_models` set (the checked models under **Models & spend** on the agent page), that list is what the agent sees and may call.
+2. **Otherwise its configured models.** With no allowlist, an agent that has configured models (the models `preloop agents onboard` bound for it, plus any sibling the gateway registered when the agent picked a model in its own picker) sees those and nothing else. Account-wide BYOK and Preloop-hosted models are not offered to it just because they exist in the account.
 3. **Agents with no configured models** (custom runtimes enrolled through a runtime session token, MCP-only enrollments), plain API keys and console user tokens keep seeing every BYOK, API-key and hosted model in the account.
 
 Subscription OAuth models (Claude Code, Codex) are additionally bound to one managed agent and never appear for any other credential, whatever the allowlist says. A request for a model that exists in the account but is outside the agent's set returns `400` `model_not_authorized`; the message says whether the model belongs to another agent's subscription or is simply not configured for this agent, and lists the models the credential can use.
@@ -242,7 +242,7 @@ Before dispatching upstream, Preloop evaluates:
 
 Soft limits can annotate responses; hard limits deny the call before it reaches the provider.
 
-OSS includes account, flow, API-key and managed-agent budgets with soft and hard limits, plus spend summaries and budget-health alerts.
+Open-source Preloop includes account, flow, API-key and managed-agent budgets with soft and hard limits, plus spend summaries and budget-health alerts.
 
 !!! cloud "Cloud and Enterprise"
     Per-user and per-team budgets, soft and hard limit notifications, and negotiated price overrides come from the RBAC and billing plugins. See [Enterprise Billing & FinOps](../integrations/enterprise-billing.md).
@@ -312,7 +312,7 @@ If model rewriting is unsupported for a particular runtime build, MCP governance
 
 ## Latency
 
-Measured hop vs calling the model directly (self-hosted OSS, latency ping,
+Measured hop vs calling the model directly (self-hosted open-source Preloop, latency ping,
 not a soak): [Gateway overhead](gateway-overhead.md). HTTP to the gateway
 port is the Preloop process. Public HTTPS adds the reverse proxy and TLS.
 
