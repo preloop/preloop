@@ -333,12 +333,17 @@ prompt_template: |
      hours old; the comment states the new numbers and links. Otherwise
      take no action, reason "tracked, unchanged". If it is closed and the
      breach recurred after it was closed: update_issue to reopen it (state
-     only, nothing else) and add_comment with the new evidence.
+     only, nothing else) and add_comment with the new evidence. An issue
+     closed as a duplicate is never reopened: link the issue it duplicates
+     instead.
   2. New issue. Group first: all job_duration findings of one repository
      and workflow (for example every unit-test shard of one pipeline) are
      one issue listing each job with its p50, p95 and runs; failing and
      red_branch findings of one repository that share a signature are one
-     issue. A group counts as one issue against the cap and its id is the
+     issue. GitLab reports pipeline sources (push, merge_request_event,
+     schedule) as workflows: they are one pipeline, so group across them
+     and use "pipeline" as the workflow in the id. A group counts as one
+     issue against the cap and its id is the
      group's ("<kind>:<repository>:<workflow>"); each member finding keeps
      the group's issue link. create_issue once per group or finding, with
      project = the finding's repository (an internal repository's finding

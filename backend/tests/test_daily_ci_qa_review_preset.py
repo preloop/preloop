@@ -486,6 +486,8 @@ def test_duration_breach_needs_a_slow_typical_run(prompt: str, phrase: str) -> N
         "cost = minutes over budget times runs in the window",
         "never in another repository's",
         "finding count before and after grouping",
+        "group across them and use \"pipeline\" as the workflow in the id",
+        "An issue closed as a duplicate is never reopened",
     ],
 )
 def test_issues_are_grouped_and_ranked_by_cost(prompt: str, phrase: str) -> None:
