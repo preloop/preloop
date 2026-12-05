@@ -23,14 +23,19 @@ from tests.endpoints.test_agent_control_persistence import _setup_controllable_a
 
 
 def native_session(
-    client: TestClient, db: Session, user: models.User
+    client: TestClient,
+    db: Session,
+    user: models.User,
+    kind: str = "claude_code",
+    talk_capabilities: dict[str, bool] | None = None,
+    external_session_id: str = "example-native",
 ) -> tuple[Any, Any]:
     """Create an enrolled host and one native sidecar conversation."""
     agent, _ = _setup_controllable_agent(
         client, db, user, session_source_id="example-host"
     )
-    agent.agent_kind = "claude_code"
-    agent.session_source_type = "claude_code"
+    agent.agent_kind = kind
+    agent.session_source_type = kind
     agent.control_last_heartbeat_at = datetime.now(UTC)
     agent.control_reachable_session_ids = []
     agent.control_connection_id = uuid4()
@@ -50,7 +55,12 @@ def native_session(
     enrollment.validation_result = {
         **enrollment.validation_result,
         "talk_connection_id": str(agent.control_connection_id),
-        "talk_capabilities": {
+        # The user-facing list never names command_session; the features
+        # map does, as the real plugins send it.
+        "control_capability_ids": ["send_text_prompt", "start_new_session"],
+        "talk_capabilities": talk_capabilities
+        if talk_capabilities is not None
+        else {
             "start_directory": True,
             "command_session": True,
             "followup_prompts": True,
@@ -60,10 +70,10 @@ def native_session(
     result = register_session_start(
         db,
         account_id=user.account_id,
-        principal_type="claude_code",
+        principal_type=kind,
         principal_id=agent.session_source_id,
         principal_name="Example agent",
-        external_session_id="example-native",
+        external_session_id=external_session_id,
         cwd="/tmp/example project",
         control_owned=True,
     )
@@ -112,6 +122,40 @@ def test_idle_input_resumes_exact_native_session(
     payload = send.call_args.kwargs["envelope"].payload
     assert payload["session_source_id"] == "example-native"
     assert payload["working_directory"] == "/tmp/example project"
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_opencode_existing_session_is_addressed_by_its_ses_id(
+    client: TestClient, db_session: Session, test_user: models.User, interrupt: bool
+) -> None:
+    """OpenCode addresses a session only by its bare ``ses_`` id."""
+    agent, session = native_session(
+        client,
+        db_session,
+        test_user,
+        "opencode",
+        external_session_id="ses_example123",
+    )
+    assert session.session_source_id.endswith(":ses_example123")
+    # The OpenCode plugin does not report a reachable-session list.
+    agent.control_reachable_session_ids = None
+    db_session.commit()
+    with patch(
+        "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
+        new_callable=AsyncMock,
+        return_value=True,
+    ) as send:
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/commands",
+            json={
+                "message": "Interrupt" if interrupt else "Continue the example",
+                "interrupt": interrupt,
+                "target_session_id": str(session.id),
+            },
+        )
+    assert response.status_code in {201, 202}, response.text
+    payload = send.call_args.kwargs["envelope"].payload
+    assert payload["session_source_id"] == "ses_example123"
 
 
 @pytest.mark.parametrize("state,owned", [("working", True), ("your_turn", False)])
@@ -200,17 +244,19 @@ def test_resume_cancels_only_pending_notes(
     assert [note.status for note in notes] == ["cancelled", "delivered"]
 
 
+@pytest.mark.parametrize("kind", ["claude_code", "codex", "opencode"])
 def test_new_command_binds_hook_session_among_other_live_sessions(
     client: TestClient,
     db_session: Session,
     test_user: models.User,
+    kind: str,
 ) -> None:
     """The hook, command, progress and result share one native conversation."""
     from types import SimpleNamespace
     from preloop.api.endpoints import agent_control
     from preloop.schemas.agent_control import AgentControlInboundEnvelope
 
-    agent, unrelated = native_session(client, db_session, test_user)
+    agent, unrelated = native_session(client, db_session, test_user, kind)
     with patch.object(
         agent_control.agent_control_manager,
         "send_to_agent",
@@ -236,7 +282,7 @@ def test_new_command_binds_hook_session_among_other_live_sessions(
     hook = register_session_start(
         db_session,
         account_id=test_user.account_id,
-        principal_type="claude_code",
+        principal_type=kind,
         principal_id=agent.session_source_id,
         principal_name="Example agent",
         external_session_id="second-native",
@@ -253,7 +299,7 @@ def test_new_command_binds_hook_session_among_other_live_sessions(
     context = SimpleNamespace(
         account_id=test_user.account_id,
         managed_agent_id=agent.id,
-        managed_agent_session_source_type="claude_code",
+        managed_agent_session_source_type=kind,
         managed_agent_session_source_id=agent.session_source_id,
     )
     inbound = AgentControlInboundEnvelope(
@@ -280,6 +326,35 @@ def test_new_command_binds_hook_session_among_other_live_sessions(
     )
     assert bound.start_directory == "/tmp/second-example"
     assert bound.control_owned is True
+
+
+def test_old_opencode_plugin_new_command_keeps_a_tracking_session(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """A plugin that never reports command_session still gets a session row."""
+    from preloop.api.endpoints import agent_control
+
+    agent, _ = native_session(
+        client,
+        db_session,
+        test_user,
+        "opencode",
+        talk_capabilities={"start_directory": True},
+    )
+    with patch.object(
+        agent_control.agent_control_manager,
+        "send_to_agent",
+        new_callable=AsyncMock,
+        return_value=True,
+    ):
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={"message": "An example", "start_new_session": True},
+        )
+    assert response.status_code == 202, response.text
+    assert response.json()["target_session_id"] is not None
 
 
 def test_polling_a_queued_expired_command_is_terminal(

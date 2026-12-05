@@ -2088,7 +2088,7 @@ def _bind_command_session(
         return
     account_id = command.consuming_account_id or connection.account_id
     source_type = connection.managed_agent_session_source_type
-    if source_type not in {"claude_code", "codex"}:
+    if source_type not in {"claude_code", "codex", "opencode"}:
         return
     source_id = session_source_id_for(
         connection.managed_agent_session_source_id, native

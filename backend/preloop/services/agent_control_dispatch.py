@@ -468,6 +468,13 @@ def create_command_history_session(
     if agent.session_source_type in {"claude_code", "codex"} and not shared:
         # The harness start hook creates the canonical conversation row.
         return None
+    if agent.session_source_type == "opencode" and not shared:
+        from preloop.services.talk_capabilities import sidecar_features
+
+        # A plugin with the command_session feature reports the ses_ id it ran
+        # the command in; the server binds the command to that session.
+        if sidecar_features(db, agent)["capabilities"].get("command_session"):
+            return None
 
     now = datetime.now(UTC)
     command_session_id = f"{agent.session_source_id}-{uuid.uuid4()}"
@@ -751,10 +758,12 @@ async def dispatch_operator_message(
         name="send_message",
         payload=payload,
     )
-    if start_new_session and managed_agent.session_source_type in {
-        "claude_code",
-        "codex",
-    }:
+    if start_new_session and (
+        managed_agent.session_source_type in {"claude_code", "codex"}
+        or history_session_id is None
+    ):
+        # A new conversation never runs in the agent's current session; the
+        # plugin's command_session report binds it once the harness made one.
         envelope = envelope.model_copy(
             update={"runtime_session_id": history_session_id}
         )
@@ -982,6 +991,11 @@ def native_session_id(session: Any) -> Optional[str]:
             source,
             getattr(session, "runtime_principal_id", None),
         )
+    if session.session_source_type == "opencode":
+        # Stored as ``<principal>:ses_…``; OpenCode addresses only ``ses_…``.
+        _, separator, native = source.rpartition(":")
+        if separator and native.startswith("ses_"):
+            return native
     return source or None
 
 
