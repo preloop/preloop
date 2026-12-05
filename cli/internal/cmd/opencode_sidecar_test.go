@@ -34,7 +34,14 @@ func TestOpenCodeOnboardEnablesSidecarService(t *testing.T) {
 		t.Fatalf("installed an OpenCode sidecar without remote control: %s", out.String())
 	}
 
-	writeOpenCodeControlForTest(t, `{"preloop": {"control": {"url": "https://preloop.example.com"}}}`)
+	// --approvals only: the plugin refuses to run as a sidecar, so no service.
+	writeOpenCodeControlForTest(t, `{"preloop": {"control": {"bearer_token": "synthetic", "control_ws_url": "wss://preloop.example.com/ws", "remote_control_enabled": false}}}`)
+	maybeEnableCodexSidecarOnOnboard(agent, managedEnrollmentOptions{}, nil, &out)
+	if *calls != 0 {
+		t.Fatalf("installed an OpenCode sidecar for an approvals-only block: %s", out.String())
+	}
+
+	writeOpenCodeControlForTest(t, `{"preloop": {"control": {"bearer_token": "synthetic", "control_ws_url": "wss://preloop.example.com/ws"}}}`)
 	maybeEnableCodexSidecarOnOnboard(agent, managedEnrollmentOptions{}, nil, &out)
 	if *calls != 1 || !strings.Contains(out.String(), "OpenCode Agent Control sidecar service enabled (remove with `preloop opencode sidecar disable`") {
 		t.Fatalf("OpenCode sidecar not enabled: %d %q", *calls, out.String())

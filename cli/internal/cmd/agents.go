@@ -1059,9 +1059,9 @@ func init() {
 func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 	flags.Bool("all", false, "onboard all runnable agents; with --agent-control also refresh previously connected agents with outdated console control")
-	flags.String("level", "full", "setup level: full (default), native (MCP and built-in approval hooks), or tools (MCP only); spend keeps the explicit model-and-hooks setup")
+	flags.String("level", "full", "setup level: full (default), native (MCP and built-in approval hooks), or tools (MCP and remote control); every level except native enables remote control, --no-agent-control opts out; spend keeps the explicit model-and-hooks setup")
 	flags.Bool("allow-model-fallback", false, "with --level spend, set up agents without model spend when their model login is unavailable")
-	flags.Bool("agent-control", false, "also enable prompts from the console (Claude Code requires Node.js 20+)")
+	flags.Bool("agent-control", false, "enable prompts from the console (on by default except at --level native; needs Node.js 20+ and npm for the plugin; --no-agent-control opts out)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
 	flags.String("model", "", "choose a model and use --level spend")
 	flags.Bool("explain", false, "print the full credential custody and plan text before the confirmation, and the detailed result after it")

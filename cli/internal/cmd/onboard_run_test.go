@@ -895,7 +895,7 @@ func TestInteractiveOnboardingCanChooseTools(t *testing.T) {
 		t.Fatal("tools must install tool governance with remote control")
 	}
 	output := fake.out.String()
-	if !strings.Contains(output, "MCP tools only.") ||
+	if !strings.Contains(output, "MCP tools and remote control.") ||
 		!strings.Contains(output, "Full onboarding.") {
 		t.Fatal("the goal choice is missing")
 	}

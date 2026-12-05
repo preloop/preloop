@@ -6,7 +6,7 @@ Run the installer on the machine where your agents run. After sign-in, choose ho
 
 1. **Full onboarding** (default) connects tools, imports eligible existing remote MCP servers, routes supported models for budgets, and enables supported live console control. Fresh approval gates start off. Use the review editor to enable them. Cursor gets usage hooks. The optional runner question defaults to No.
 2. **Tools and approval hooks** (`--level native`) connects MCP tools and checks built-in actions such as shell commands and file edits.
-3. **MCP tools only** (`--level tools`) adds the Preloop MCP server. Configure its tools and rules in **Console → Tools**.
+3. **MCP tools only** (`--level tools`) adds the Preloop MCP server and turns on remote control (prompts from the console; needs Node.js 20+ and npm, opt out with `--no-agent-control`). Configure its tools and rules in **Console → Tools**.
 
 Every level reports the agents and extensions found on the machine by default.
 The review shows the counts before setup. Skip with `--no-report-extensions`,

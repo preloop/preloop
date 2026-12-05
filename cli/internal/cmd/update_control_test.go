@@ -143,3 +143,65 @@ func TestAgentControlStatusLine(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateRefreshHonoursDisabledSidecar(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("launchd/systemd only")
+	}
+	t.Setenv("HOME", t.TempDir())
+	stubSidecarInstallerCalls(t)
+	orig := runSidecarServiceManager
+	t.Cleanup(func() { runSidecarServiceManager = orig })
+	runSidecarServiceManager = func(string, ...string) error { return nil }
+	for _, tc := range []struct {
+		agent string
+		spec  agentControlSidecarSpec
+	}{
+		{"Codex CLI", codexAgentControlSidecarSpec()},
+		{"OpenCode", openCodeAgentControlSidecarSpec()},
+	} {
+		entry := installedAgentIntegration{agent: AgentConfig{Name: tc.agent}, state: localEnrollmentState{ControlEnabled: true, Level: "tools"}}
+		if agentIntegrationRefreshOptions(entry, nil, nil, io.Discard).NoSidecar {
+			t.Fatalf("%s: refresh skipped an enabled sidecar", tc.agent)
+		}
+		if err := agentControlSidecarServiceInstaller(tc.spec, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if err := disableAgentControlSidecarService(tc.spec); err != nil {
+			t.Fatal(err)
+		}
+		if !agentIntegrationRefreshOptions(entry, nil, nil, io.Discard).NoSidecar {
+			t.Fatalf("%s: refresh would re-enable a sidecar the user disabled", tc.agent)
+		}
+	}
+}
+
+func TestOpenCodeApprovalsOnlyBlockIsNotRemoteControl(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	spec := openCodeAgentControlSidecarSpec()
+	write := func(control map[string]interface{}) {
+		t.Helper()
+		doc := map[string]interface{}{"preloop": map[string]interface{}{"control": control}}
+		if err := writeOpenCodeUserConfig(doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := map[string]interface{}{"bearer_token": "synthetic", "control_ws_url": "wss://preloop.example.com/ws"}
+	write(map[string]interface{}{"bearer_token": "synthetic", "control_ws_url": "wss://preloop.example.com/ws", "remote_control_enabled": false, "native_tool_approvals": true})
+	if spec.controlConfigured() {
+		t.Fatal("approvals-only block treated as remote control")
+	}
+	write(map[string]interface{}{"bearer_token": "synthetic", "control_ws_url": "wss://preloop.example.com/ws", "enabled": false})
+	if spec.controlConfigured() {
+		t.Fatal("disabled block treated as remote control")
+	}
+	write(map[string]interface{}{"remote_control_enabled": true})
+	if spec.controlConfigured() {
+		t.Fatal("block without transport treated as remote control")
+	}
+	write(full)
+	if !spec.controlConfigured() {
+		t.Fatal("complete control block not recognised")
+	}
+}

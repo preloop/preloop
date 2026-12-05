@@ -104,7 +104,7 @@ preloop agents onboard --all -y          # all runnable agents, no prompts
 preloop agents onboard <agent> --name "Work laptop"     # display name in Preloop
 preloop agents onboard <agent> --level native           # tools and approvals, no model login needed
 preloop agents onboard <agent> --import-mcp             # add existing remote MCP servers to the account
-preloop agents onboard <agent> --level tools            # MCP access only
+preloop agents onboard <agent> --level tools            # MCP access and remote control
 preloop agents onboard --no-report-extensions           # do not report installed extensions
 preloop agents onboard --runner          # also install the runner service
 preloop agents onboard <agent> --dry-run # preview account + config changes
@@ -160,7 +160,7 @@ preloop agents onboard --unattended \
 | --- | --- |
 | **Full onboarding** (`full`, default) | Connects MCP, imports eligible remote MCP servers and routes supported models for costs, budgets and model rules. Enables console control for supported agents. Fresh native approval gates start off. An interactive re-enrollment keeps installed gates. Cursor gets usage hooks. |
 | **Tools and approval hooks** (`native`) | Adds MCP and hooks for built-in tools such as shell commands and file edits. With no matching rule, a client denial stands, recognized reads and client-allowed calls proceed, and other calls ask for approval. |
-| **MCP tools only** (`tools`) | Adds the Preloop MCP entry with an undo backup. The servers, rules, approvals and audit in your console apply to calls through that entry. |
+| **MCP tools only** (`tools`) | Adds the Preloop MCP entry with an undo backup and turns on remote control. The servers, rules, approvals and audit in your console apply to calls through that entry. `--no-agent-control` leaves remote control off. |
 
 At a terminal, choose a level and name the agents to configure. A run started
 with an agent name or `--agents` reviews that selection directly. Otherwise,
@@ -182,13 +182,13 @@ tool-scoped API key. See [Connect your MCP client](getting-started/connect-mcp-c
 | Script option | Effect |
 | --- | --- |
 | `--level full` | Restore the full setup defaults. Use `--approvals` with this level to enable built-in approval gates. |
-| `--level tools`, `--no-model-routing` | MCP entry only |
+| `--level tools`, `--no-model-routing` | MCP entry and remote control, no model routing |
 | `--level native`, `--governance-only`, `--approvals` | MCP entry and built-in tool checks |
 | `--level spend`, `--model <alias>` | Explicit model-and-hooks setup for compatibility. Console control can be added separately. Pass `--approvals=false` to remove native approval gates explicitly. |
 | `--agents <id,id>`, or one positional agent | Limit the selection. `--all` selects runnable agents. With explicit `--agent-control` it also refreshes outdated console control for previously connected agents whose executable could not be verified. |
 | `--name <text>` | Choose the display name for a single agent |
 | `--import-mcp` | Import supported existing remote MCP servers. Full onboarding does this by default; use `--import-mcp=false` to skip. |
-| `--agent-control` | Enable sending prompts to supported agents from the console. Also available later with `preloop agents control enable "<agent>"`. Claude Code needs Node.js 20 or newer. Every level except `native` enables control by default. Use `--no-agent-control` to skip. |
+| `--agent-control` | Enable sending prompts to supported agents from the console. Also available later with `preloop agents control enable "<agent>"`. The Agent Control plugin needs Node.js 20 or newer and npm. Every level except `native` (`full`, `tools` and `spend`) enables control by default, also under `--yes`. Use `--no-agent-control` to skip. |
 | `--report-extensions` or `PRELOOP_DISCOVERY_REPORT=1` | Send a device and extension inventory for console review. Full onboarding sends this by default. Disable with `--no-report-extensions` or `PRELOOP_DISCOVERY_REPORT=0`. `--no-extension-content` omits redacted extension text. |
 | `--runner` | Install the flow runner. A runner can also be added later with `preloop runner setup`. Organization runner requirements still apply. |
 | `--verbose`, `--explain` | Print detailed planning and results |

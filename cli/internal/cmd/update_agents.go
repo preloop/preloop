@@ -177,8 +177,10 @@ func agentIntegrationRefreshOptions(
 		LiveValidate: !noRouting, DeferLiveValidate: !noRouting, SkipLiveValidate: noRouting,
 		Level: level, NoModelRouting: noRouting,
 		NoAgentControl: !entry.state.ControlEnabled,
-		Approvals:      nativeApprovalGatesInstalled(entry.agent),
-		NoUsageHooks:   !usageHooks, StoreTranscript: transcript,
+		// `sidecar disable` is sticky: only an explicit enable clears it.
+		NoSidecar:    sidecarDisabledByUser(entry.agent),
+		Approvals:    nativeApprovalGatesInstalled(entry.agent),
+		NoUsageHooks: !usageHooks, StoreTranscript: transcript,
 	}
 }
 

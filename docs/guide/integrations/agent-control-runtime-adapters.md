@@ -87,7 +87,9 @@ For Codex CLI and OpenCode, `preloop agents onboard` also installs and starts th
 Remote control
   Codex CLI: remote control online
   OpenCode: remote control offline (sidecar stopped; run preloop opencode sidecar status)
-``` Pass `--no-sidecar` to skip it and run `preloop codex sidecar enable` later. If the Codex plugin did not install or the service does not start, onboarding prints that command instead; on platforms without launchd or systemd it prints `preloop codex sidecar run`.
+```
+
+Pass `--no-sidecar` to onboarding to skip the Codex and OpenCode sidecar service and run `preloop codex sidecar enable` or `preloop opencode sidecar enable` later. If the plugin did not install or the service does not start, onboarding prints that command instead; on platforms without launchd or systemd it prints `preloop codex sidecar run` (or `preloop opencode sidecar run`). `preloop update` never reinstalls a sidecar you turned off with `sidecar disable`; only `sidecar enable` or `preloop agents control enable` clears that.
 
 ---
 

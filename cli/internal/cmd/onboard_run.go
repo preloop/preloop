@@ -735,7 +735,7 @@ func (r *onboardRun) chooseGoal() error {
 	fmt.Fprintln(r.output, "What do you want to set up?")
 	fmt.Fprintln(r.output, "  1. Full onboarding. Connect tools, route supported models for budgets and enable console control.")
 	fmt.Fprintln(r.output, "  2. Tools and approval hooks. Check MCP and built-in tools such as shell and file edits.")
-	fmt.Fprintln(r.output, "  3. MCP tools only. Apply console rules and audit to tools called through Preloop.")
+	fmt.Fprintln(r.output, "  3. MCP tools and remote control. Apply console rules and audit to tools called through Preloop, and take prompts from the console.")
 	current := map[string]string{"full": "default 1", "native": "default 2", "tools": "default 3", "spend": "Enter keeps spend"}[r.sel.level()]
 	for {
 		answer, err := promptForTextInput(r.input, r.output, fmt.Sprintf("Choose [1/2/3, %s]: ", current))

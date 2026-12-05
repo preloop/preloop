@@ -22,11 +22,35 @@ func (spec agentControlSidecarSpec) disabledMarkerPath() string {
 // is the preloop.control block, not the file.
 func (spec agentControlSidecarSpec) controlConfigured() bool {
 	if spec.Command == "opencode" {
-		_, ok := readOpenCodePreloopControl()
-		return ok
+		control, ok := readOpenCodePreloopControl()
+		return ok && openCodeRemoteControlOn(control)
 	}
 	_, err := os.Stat(spec.ConfigPath())
 	return err == nil
+}
+
+// openCodeRemoteControlOn reports whether a preloop.control block can run
+// the sidecar: it carries the transport and does not turn remote control
+// off. An --approvals-only block has remote_control_enabled false, and the
+// plugin exits on startup for it, so a service would only restart-loop.
+func openCodeRemoteControlOn(control map[string]interface{}) bool {
+	if control["remote_control_enabled"] == false || control["enabled"] == false {
+		return false
+	}
+	return strings.TrimSpace(lookupString(control, "bearer_token")) != "" &&
+		strings.TrimSpace(lookupString(control, "control_ws_url")) != ""
+}
+
+// sidecarDisabledByUser reports whether the user ran `sidecar disable` for
+// the agent's sidecar; the update refresh must not reinstall it then.
+func sidecarDisabledByUser(agent AgentConfig) bool {
+	for _, spec := range sidecarSpecs() {
+		if spec.Command == agentControlSidecarCommand(agent) {
+			_, err := os.Stat(spec.disabledMarkerPath())
+			return err == nil
+		}
+	}
+	return false
 }
 
 // disableAgentControlSidecarService removes the service and remembers that
