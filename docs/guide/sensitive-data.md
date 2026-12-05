@@ -104,9 +104,10 @@ keep the order you write. Rules from `sensitive_data.rules` that use no
 classifier (types, patterns, keyword lists) run before the first `model_io`
 rule that uses a classifier, except `require_approval` holds. After the
 `model_io` rules come the `sensitive_data` rules that use a classifier, then
-those holds, each in the order you write. A keyword deny therefore decides
-before any classifier call, and an approval hold never preempts a classifier
-deny (approving the hold would let the content through).
+every `sensitive_data` `require_approval` rule (with or without a classifier),
+each group in the order you write. A keyword deny therefore decides before any
+classifier call, and a `sensitive_data` approval hold never preempts a
+classifier deny (approving the hold would let the content through).
 
 ## Actions and upstream behavior
 
