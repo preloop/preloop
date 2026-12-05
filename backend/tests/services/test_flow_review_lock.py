@@ -72,7 +72,12 @@ def test_same_digest_submission_overlaps_acceptance(db_engine: Engine) -> None:
     from uuid import uuid4
     from sqlalchemy import select
     from preloop.api.endpoints.flow_reviews import Decision, decide_proposal
-    from preloop.models.crud import crud_user, flow_change_proposal
+    from preloop.models.crud import (
+        crud_role,
+        crud_user,
+        crud_user_role,
+        flow_change_proposal,
+    )
     from preloop.schemas.flow_change import ProposeFlowChange
     from preloop.services.flow_definition_tools import _propose
 
@@ -90,6 +95,11 @@ def test_same_digest_submission_overlaps_acceptance(db_engine: Engine) -> None:
                 "is_active": True,
             },
             commit=False,
+        )
+        owner = crud_role.get_by_name(db, name="owner")
+        assert owner is not None
+        crud_user_role.create(
+            db, obj_in={"user_id": user.id, "role_id": owner.id}, commit=False
         )
         target = models.Flow(
             account_id=account.id,

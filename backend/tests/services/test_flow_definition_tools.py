@@ -738,7 +738,7 @@ async def test_review_http_grant_queue_and_decision(
     from fastapi.testclient import TestClient
     from preloop.api.auth.jwt import create_access_token
     from preloop.api.endpoints.flow_reviews import router
-    from preloop.models.crud import crud_account, crud_user
+    from preloop.models.crud import crud_account, crud_role, crud_user, crud_user_role
     from preloop.models.db.session import get_db_session
 
     app = FastAPI()
@@ -841,6 +841,13 @@ async def test_review_http_grant_queue_and_decision(
                 "is_active": True,
                 "email_verified": True,
             },
+        )
+        # Give the visitor permission to review flows in their own account so
+        # these requests exercise tenant isolation even when RBAC is installed.
+        owner = crud_role.get_by_name(db_session, name="owner")
+        assert owner is not None
+        crud_user_role.create(
+            db_session, obj_in={"user_id": visitor.id, "role_id": owner.id}
         )
         foreign = {
             "Authorization": "Bearer " + create_access_token({"sub": str(visitor.id)})
