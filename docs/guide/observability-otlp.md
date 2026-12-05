@@ -1,6 +1,6 @@
 # OTLP export
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 For what tool/model record stores retain under redaction and reference-only
 policies, see [Sensitive-data handling](sensitive-data.md#what-is-stored).
@@ -82,7 +82,7 @@ export OTLP_DEPLOYMENT_ENVIRONMENT="production"
 ```
 
 Docker Compose (`docker-compose.yml` for development and the
-`docker-compose.release.yaml` stack the OSS installer downloads) forwards the
+`docker-compose.release.yaml` stack the open-source installer downloads) forwards the
 `OTLP_*` variables above (except `OTLP_SERVICE_NAMESPACE` and
 `OTLP_SAMPLER_RATIO`) from `.env` to the `api` and `gateway` services. Export
 stays off while `OTLP_ENABLED` is false or `OTLP_ENDPOINT` is empty. Add the

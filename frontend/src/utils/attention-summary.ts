@@ -111,3 +111,40 @@ export function formatAttentionSummary(
   const detail = parts.length ? `: ${parts.join(', ')}` : '';
   return `${summary.total} ${noun} ${verb}${detail}`;
 }
+
+/**
+ * The published summary with its approval count replaced by the live one.
+ *
+ * The summary is a snapshot taken when the Overview or the Attention page
+ * last derived the items; approvals arrive and resolve between snapshots.
+ * The header keeps the live list of approvals awaiting the caller (the same
+ * list behind the sidebar's Approvals badge), so the bell counts approvals
+ * from that list and only the other kinds from the snapshot. Otherwise the
+ * bell and the badge disagree about the same approval (#2822).
+ *
+ * @param summary The last published summary, or null when none was.
+ * @param liveApprovals Unexpired pending approvals awaiting the caller.
+ * @returns The adjusted summary, or null when there was none to adjust.
+ */
+export function withLiveApprovalCount(
+  summary: AttentionSummary | null,
+  liveApprovals: number
+): AttentionSummary | null {
+  if (!summary) return null;
+  const others = summary.counts.filter((entry) => entry.kind !== 'approval');
+  const approvals: AttentionSummary['counts'] =
+    liveApprovals > 0 ? [{ kind: 'approval', count: liveApprovals }] : [];
+  // Approvals are never low severity: one waiting approval makes the slice
+  // the loud items, so low-only counts drop out of it.
+  if (summary.lowOnly) {
+    if (liveApprovals === 0) return summary;
+    return { total: liveApprovals, counts: approvals, lowOnly: false };
+  }
+  const counts = ATTENTION_KIND_ORDER.flatMap((kind) =>
+    kind === 'approval'
+      ? approvals
+      : others.filter((entry) => entry.kind === kind)
+  );
+  const total = counts.reduce((sum, entry) => sum + entry.count, 0);
+  return { total, counts, lowOnly: false };
+}

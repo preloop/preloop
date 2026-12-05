@@ -1,6 +1,6 @@
 # Quick Start Part 2: Agentic Flows in 5 Minutes
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page is in open-source Preloop.
 
 Build an event-driven workflow that uses your protected tools with an AI agent.
 
@@ -74,7 +74,7 @@ When triggered (manually or via webhook), the flow will:
      Contract ID: {{trigger_event.payload.contract_id}}
 
      Use the pay tool to send the payment. The tool is configured with
-     an approval workflow - small amounts are auto-approved, larger amounts
+     an approval workflow. Small amounts are auto-approved. Larger amounts
      require human approval.
 
      After payment completes, report the status. Do not retry if declined.
@@ -143,8 +143,8 @@ The approver receives an email with a subject such as "Tool Approval Required: p
 Your flow has a unique webhook URL. You can trigger it from external services!
 
 1. Go back to your flow details page
-2. Open the **Webhook** section
-3. Click **Rotate webhook secret** and copy the URL shown once (looks like: `https://preloop.ai/api/v1/webhooks/flows/{flow_id}/{webhook_secret}`)
+2. Find the **Webhook** card
+3. Click **Rotate webhook secret** and copy the URL. It is shown only once (looks like: `https://preloop.ai/api/v1/webhooks/flows/{flow_id}/{webhook_secret}`)
 
 **Test with curl:**
 
@@ -205,8 +205,8 @@ Make approval smarter with conditional logic:
 
 - Approve only if `environment == "production"`
 - Different approvers for different amounts
-- Team-based approval with quorum (require 2 of 5 approvers), Cloud and Enterprise
-- Escalation chains, Cloud and Enterprise
+- Team-based approval with quorum (require 2 of 5 approvers), in Preloop Cloud and Preloop Enterprise
+- Escalation chains, in Preloop Cloud and Preloop Enterprise
 
 [Conditional Approval (CEL) →](approvals/cel-expressions.md) | [Team-Based Approvals →](approvals/teams.md)
 

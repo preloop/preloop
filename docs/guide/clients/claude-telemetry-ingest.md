@@ -1,6 +1,6 @@
 # Claude client telemetry ingest (OTLP)
 
-Editions: OSS, Cloud, Enterprise.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
 
 Claude Code, Claude Desktop and Cowork export OpenTelemetry metrics and log
 events (and, when enabled, traces) over OTLP/HTTP. Preloop can receive those

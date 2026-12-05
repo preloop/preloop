@@ -1,8 +1,8 @@
 # CLI Reference
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, every command on this page ships in open-source Preloop.
 
-After this page you can install the `preloop` CLI, authenticate it against Cloud or your own instance, onboard and offboard local agents, manage policies and approvals from the terminal, and read the onboarding summary table and exit codes correctly in scripts.
+After this page you can install the `preloop` CLI, authenticate it against Preloop Cloud or your own instance, onboard and offboard local agents, manage policies and approvals from the terminal, and read the onboarding summary table and exit codes correctly in scripts.
 
 ## Install
 
@@ -24,13 +24,15 @@ Pre-built binaries are also on [GitHub Releases](https://github.com/preloop/prel
 ## Global flags and configuration
 
 ```text
+--account   account slug for this command (overrides PRELOOP_ACCOUNT and the profile's current account)
 --config    config file (default $HOME/.preloop/config.yaml)
+--profile   config profile to use (overrides PRELOOP_PROFILE and the file's current profile)
 --token     access token (overrides PRELOOP_TOKEN and config file)
 --url       API base URL (overrides PRELOOP_URL and config file)
 -v, --verbose
 ```
 
-Resolution order, token: `--token` > `PRELOOP_TOKEN` > config file. URL: `--url` > `PRELOOP_URL` > config file. Point the CLI at a self-hosted instance with `preloop login --url https://preloop.example.com` once; the URL is stored in `~/.preloop/config.yaml`.
+Resolution order, token: `--token` > `PRELOOP_TOKEN` > config file. URL: `--url` > `PRELOOP_URL` > config file. Profiles and accounts are explained in [Accounts and profiles](accounts-and-profiles.md). Point the CLI at a self-hosted instance with `preloop login --url https://preloop.example.com` once; the URL is stored in `~/.preloop/config.yaml`.
 
 ## Authentication
 
@@ -39,9 +41,13 @@ preloop login                # OAuth via browser (also: preloop auth login)
 preloop login --headless     # copy/paste OAuth for SSH / no-GUI hosts
 preloop login --token <tok>  # skip OAuth, save a token directly
 preloop login --no-runner    # sign in, do not offer a runner install
-preloop signup               # same flow, lands on the sign-up page
+preloop login --force        # sign in again even when a valid login exists
+preloop signup               # same flow, lands on the sign-up page (also: preloop auth signup)
 preloop auth status          # active token + API URL
 preloop auth token           # print the current access token
+preloop auth sessions list   # your CLI logins
+preloop auth sessions revoke <session-id>   # revoke one CLI login
+preloop auth gateway-credential --client claude-desktop  # per-user API key for a model gateway client
 preloop auth logout
 ```
 
@@ -57,9 +63,19 @@ preloop runner fg --labels local     # foreground: register, heartbeat, lease jo
 preloop runner enable                # install launchd / systemd / scheduled task
 preloop runner start|stop|restart|status
 preloop runner disable               # remove the service
+preloop runner rotate-token          # issue a new runner token and restart the service
+preloop runner inventory [--refresh] [--json]  # harnesses this runner reports
 preloop runner models                # discover local OpenAI-compatible servers
 preloop runner models --register     # approve models for the account gateway
+preloop runner sessions status       # which harnesses accept remote sessions
+preloop runner sessions enable <harness> [-y]   # allow remote sessions for one harness
+preloop runner sessions disable <harness>
+preloop runner dirs list [--json]    # directories remote sessions may open
+preloop runner dirs add <path> [--mode read_only|write] [--harness id,...] [--label name]
+preloop runner dirs remove <id|path>
 ```
+
+`runner fg` also takes `--name`, `--concurrency`, `--once` (with `--wait-for-job`), `--ephemeral`, `--flow-execution-consent` and `--device-ref`. `runner setup --yes` installs without asking; pair it with `--flow-execution-consent`. Remote sessions and directories are covered in [Remote sessions](runners/remote-sessions.md).
 
 `preloop runner setup` asks on a terminal when the account policy is `optional`, installs without a question when it is `required`, and prints one line when it is `forbidden`. On Windows it registers a per-user logon task; no elevation is needed, and an error names the device policy when task creation is blocked. The installed service registers as the hostname with labels `personal`, `os:<os>` and `arch:<arch>`. Remove it with `preloop runner disable`.
 
@@ -123,6 +139,11 @@ preloop agents status <agent> --json     # allowlisted status, no credentials
 preloop agents pause [agent]             # pause CLI approval hooks on this machine
 preloop agents resume [agent]            # end that pause
 preloop agents list                      # managed agents in the account
+preloop agents refresh [agent]           # refresh managed model config from the account catalog
+preloop agents sync-credentials [agent]  # reconcile a local Claude Code or Codex CLI login with Preloop's copy
+preloop agents merge <survivor> <duplicate> [-y]   # merge a duplicate agent record into another
+preloop agents remove <agent-id-or-name> [--force] [-y]  # permanently delete an agent record
+preloop agents enforcement sync          # apply the account's extension enforcement on this device
 preloop agents validate <agent>          # config validation
 preloop agents validate <agent> --live   # + a direct gateway route/accounting probe
 preloop agents prune-keys                # list unused MCP keys left by earlier refreshes
@@ -345,7 +366,7 @@ An MDM or other privileged installer can enroll selected local apps without a pe
 
 This path configures MCP access only. It does not read or import upstream provider credentials, execute application binaries, or transfer subscription OAuth. Local acknowledgment records that the config was written. Application login and runtime validation stay unknown. A symlinked app config is refused by name; attended onboarding is the path that follows the link and keeps the target. Account tokens, `--token`, profiles, config-file overrides, and attended flags such as `--all`, `--dry-run`, and `--model` are rejected. Live Jamf and Intune acceptance is not verified yet.
 
-`discover --json` emits only allowlisted summaries (`name`, `app_id`, `mcp_server_count`, `auth_state`, `runtime_state`). `agents status <agent> --json` reuses that agent allowlist and adds enrollment health: local apply state, remote lifecycle, validation booleans, and model credential status. It does not emit MCP env, headers, auth, config paths, tokens, or raw local or remote config. `--inventory` writes an offline `preloop.inventory.v1` envelope of known-app presence and aggregate MCP counts, with no credentials, prompts, or network calls.
+`discover --json` emits only allowlisted summaries (`name`, `app_id`, `mcp_server_count`, `auth_state`, `runtime_state`). `agents status <agent> --json` reuses that agent allowlist and adds enrollment health: local apply state, remote lifecycle, validation booleans, and model credential status. It does not emit MCP env, headers, auth, config paths, tokens, or raw local or remote config. `--inventory` writes an offline `preloop.inventory.v4` envelope of known-app presence and aggregate MCP counts, with no credentials, prompts, or network calls.
 
 `agents extensions` lists plugins, skills, hooks, and commands for Claude Code and Codex CLI. It is read-only: no login, no network, and no writes. Identifiers are printed in clear, including names an inventory report would hash. `--agent` repeats `claude-code` or `codex-cli`; any other app id is a usage error. `--kind` is repeatable. `--all-users` follows the same elevation rule as `discover --inventory --all-users`. `--json` prints `preloop.extensions.v1`. A partial scan prints `Scan incomplete: <reason>` and exits 2. The check matches each policy entry on the identifier an inventory report would store, so a name that contains a home-path segment is matched as its `hash:` id while the printed row stays in clear.
 
@@ -370,7 +391,7 @@ on Linux, or local Windows `ProfileList` entries. It does not onboard agents
 or prompt for onboarding. Reporting requires a Preloop login or token with
 `report_discovery` permission in the elevated process.
 
-All-user output uses `preloop.inventory.v2`, adding `profiles` with keyed
+All-user output uses the same `preloop.inventory.v4` schema, adding `profiles` with keyed
 `profile_ref`, `completeness` and optional `error_code`; app and probe entries
 carry the matching `profile_ref`. Profile names and paths stay local. Offline
 references use a fresh random salt for each run, so they are not stable across
@@ -474,7 +495,10 @@ preloop policy export [-o file]
 preloop policy apply-stored [--apply] [--since T] [--until T] [--store NAME] [--json]   # apply current sensitive-data rules to stored rows; dry run without --apply
 preloop policy generate "<prompt>" [-o file] [-f prompt-file] \
   [--from-audit-logs --start-date 2026-01-01 --end-date 2026-02-01] [--no-context]
+preloop policy classifier eval --classifier <name> --dataset items.jsonl [--policy draft.yaml] [--out prefix]
 ```
+
+`policy classifier eval` runs a labelled JSONL dataset through a classifier on your own instance and writes `<out>.json` and `<out>.md` reports. See [Local classifier](policies/local-classifier.md).
 
 ## Tools and approvals
 
@@ -497,6 +521,7 @@ preloop sessions list [--active] [--agent <id|name>] [--kind <kind>] [--since 2h
 preloop sessions attach <session-id|short-id> [--execution <id>] [--read-only] [--since 10m] [--json]
 preloop agents attach <agent-id|name> [--no-wait] [--read-only] [--since 10m] [--json]
 preloop sessions search "<query>" [--from 2026-09-01] [--to 2026-09-15] [--limit 20] [--json]
+preloop sessions focus <id>            # focus the matching herdr pane on this device
 ```
 
 `sessions list` prints your account's runtime sessions, most recently active
@@ -592,23 +617,99 @@ Imports spend the model gateway never metered, such as Cursor's bundled Composer
 
 Without `--agent-id` the account's onboarded Cursor agent is used, so run `preloop agents onboard cursor` first or pass an id explicitly. See [Importing usage from Cursor](cost/importing-cursor-usage.md).
 
+`preloop usage hook` ships usage events from a harness hook (stdin or `--file`; `--from auto|cursor|generic|codex|copilot`). See [Usage hooks](usage-hooks.md).
+
+## Accounts
+
+```bash
+preloop accounts list               # accounts you belong to
+preloop accounts current            # current profile and account
+preloop accounts switch <slug>      # switch the current account of this profile
+preloop accounts health <account-id> [--since 24h] [--json]   # platform operators only
+```
+
+See [Accounts and profiles](accounts-and-profiles.md).
+
+## Flows
+
+```bash
+preloop flow show <flow-id-or-name> [--json]
+preloop flow trigger <flow-id-or-name> [--payload '{...}' | --payload -] [--wait] [--timeout 1h] \
+  [--runner <id|name|label>] [--no-precheck] [--stop-on-interrupt]
+preloop flow precheck <flow-id-or-name> [--json]   # evaluate the pre-check without starting a run
+preloop flow executions list [flow-id-or-name] [--status S] [--limit 25] [--json]
+preloop flow executions show <execution-id> [--json]
+preloop flow retry <execution-id>                  # run a finished execution again
+preloop flow webhook-secret rotate <flow-id-or-name> [--json]
+preloop flow review-posting show|enable|disable|set-states|set-projects <flow-id-or-name>
+preloop flow review-posting status|publish|refinalize <execution-id>
+```
+
+When stdin is not a terminal (CI), `flow trigger` waits by default, streams the execution logs and exits non-zero on `FAILED`, `STOPPED` or `TIMEOUT`. A run skipped by the pre-check exits 0. See [Flow triggers](flows/flow-triggers.md) and [Pull request review](flows/pull-request-review.md) for review posting.
+
+## MCP servers and models
+
+```bash
+preloop mcp-servers list
+preloop mcp-servers add --name <name> --server-url <url> [--bearer-token <tok>] [--tool-prefix <prefix>]
+preloop mcp-servers update <server-name-or-id> [--status active|disabled] [--tool-prefix <prefix>]
+preloop mcp-servers scan <server-name-or-id>    # rediscover tools, report name collisions
+preloop mcp-servers tools <server-name-or-id>   # discovered tools, shadowed ones marked
+
+preloop models list
+preloop models show <model-id>
+preloop models smoke <model-alias> [--prompt "..."] [--max-tokens 32] [--json]
+preloop models sync [--provider openai] [--dry-run]
+preloop models routing <model-id> [--only a,b] [--ignore c] [--zdr] [--deny-data-collection] [--clear]
+preloop models flow-use <model-id> [on|off]     # let flows you own use your subscription model
+preloop models codex-ws <model-id> on|off|inherit
+preloop models check-hosted-alias <alias>       # administrators
+```
+
+See [External MCP servers](tools/external-mcp.md) and [OpenRouter](providers/openrouter.md).
+
+## Audit, evidence and compliance exports
+
+```bash
+preloop audit keys [--json]                      # public signing keys
+preloop audit verify [--start-seq N] [--end-seq N] [--json]   # walk the hash chain locally
+preloop evidence verify <archive> [--public-key <key|file>] [--offline] [--json]
+preloop evidence verify --execution <id>
+preloop export asset-register [--format csv|json] [-o file]
+preloop export incident-candidates --from 2026-01-01 --to 2026-02-01 [--format csv|json] [-o file]
+```
+
+See [Evidence storage](flows/evidence-storage.md) and [DORA agent slice](dora-agent-slice.md).
+
+## Agent launchers and local integrations
+
+```bash
+preloop claude [-- claude-args...]       # Claude Code under Agent Control
+preloop claude sidecar enable|disable|status
+preloop codex sidecar enable [--app-server-daemon] | disable | status
+preloop copilot [copilot-args...]        # Copilot CLI through the model gateway
+preloop cursor [cursor-agent-args...]    # interactive, no usage capture
+preloop cursor run "<prompt>"            # headless, ships estimated usage
+preloop spawn --alias <name> -- <command> [args...]   # start a worker under the current session
+preloop herdr enable|disable [--observe] [--prompt]
+preloop herdr status [--json]
+```
+
+See [Codex CLI](codex-cli.md), [Cursor CLI](cursor-cli.md), [Spawning workers](spawning-workers.md) and [herdr](herdr.md).
+
 ## Version and updates
 
 ```bash
 preloop version           # version, commit, build date
 preloop version --check   # check for updates
+preloop update            # install the latest release
+preloop update --check    # print the latest version and exit
+preloop update --version 1.2.3 | --pre | -y
 ```
 
 The CLI checks for updates at most once per day. With `PRELOOP_DISABLE_TELEMETRY=true` the check-in is disabled entirely: update notices are suppressed too, since they ride on the check-in response.
 
-## Related
-
-- [Quick Start: onboard local agents](quickstart-cli.md)
-- [Install the OSS stack](../operations/installation.md)
-- [Importing usage from Cursor](cost/importing-cursor-usage.md)
-- [Troubleshooting](troubleshooting.md)
-
-### Named workers
+## Named workers
 
 `preloop sessions list --alias <name>` filters spawn-time aliases. The table
 shows ALIAS and PARENT (short ids; `--wide` shows full ids).
@@ -636,7 +737,7 @@ List requires exactly one target. `--wait` polls the single-note route every
 timestamps and channel; JSON includes the author and note text under the same
 read permission as the API. See [operator notes](operator-notes.md#delivery-receipts).
 
-### Managed hook bundle registration
+## Managed hook bundle registration
 
 `preloop agents managed-config claude-code --output ./bundle --platform linux
 --cli-path /opt/preloop/bin/preloop` exports an offline managed hook overlay with a
@@ -646,3 +747,10 @@ manifest metadata with the selected account. Registration requires
 It does not install the bundle or enroll workstations. See
 [managed hook exports](clients/claude-code.md#export-a-managed-hook-overlay) for
 hash bytes, retry behavior and evidence eligibility.
+
+## Related
+
+- [Quick Start: onboard local agents](quickstart-cli.md)
+- [Install Preloop](../operations/installation.md)
+- [Importing usage from Cursor](cost/importing-cursor-usage.md)
+- [Troubleshooting](troubleshooting.md)

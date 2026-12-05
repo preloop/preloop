@@ -6,7 +6,9 @@ hide:
 
 # API reference
 
-Editions: OSS, Cloud, Enterprise. The reference below is the OpenAPI schema served by preloop.ai; a self-hosted server serves its own at `/api/v1/openapi.json`. Endpoints that need a Cloud or Enterprise plugin return 402 or 404 on OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. The reference below is the OpenAPI schema that Preloop Cloud serves at preloop.ai. A self-hosted server serves its own schema at `/api/v1/openapi.json`, so it lists only the endpoints installed on that server. Endpoints that come from a Preloop Cloud or Preloop Enterprise plugin are not present on open-source Preloop.
+
+To call the API, send an access token as `Authorization: Bearer <token>`. `preloop auth token` prints the CLI's current token; for scripts, create an API key instead (see [Accounts and profiles](accounts-and-profiles.md) and the [CLI reference](cli.md)).
 
 For the projects API, see [refreshing a GitHub App repository](github-repository-transfer.md#refresh-one-repository).
 

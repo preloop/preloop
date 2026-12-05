@@ -1,12 +1,14 @@
 # Policy-as-Code
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Define and manage your AI agent governance policies declaratively using YAML files. Version-control your policies alongside your code.
 
 ---
 
 ## Overview
+
+![The Policies page with the rules, YAML and sensitive data tabs](../../assets/screenshots/guide/policies.png)
 
 Policy-as-code lets you:
 

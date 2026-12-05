@@ -16,6 +16,7 @@ import {
   storedForm,
   summarize,
   withSensitiveData,
+  scannedTypes,
 } from './sensitive-data-policy';
 
 describe('sensitive-data-policy', () => {
@@ -323,5 +324,56 @@ describe('sensitive-data-policy', () => {
     expect(
       storedForm(text, matches, { email: 'redact', phone: 'deny' }).blocked
     ).to.equal(true);
+  });
+});
+
+// #2824: hand-written rules are read, never duplicated by the console.
+describe('hand-written rule coverage', () => {
+  const block = {
+    rules: [
+      {
+        id: 'mask-mail',
+        on: ['tool.result'],
+        types: ['email'],
+        action: 'redact',
+      },
+      { id: 'off', enabled: false, types: ['iban'], action: 'deny' },
+    ],
+  };
+
+  it('records the types enabled hand-written rules cover', () => {
+    const form = blockToForm(block);
+    expect(form.handWritten).to.deep.equal({
+      email: { ruleId: 'mask-mail', action: 'redact' },
+    });
+    expect(form.types).to.deep.equal({});
+  });
+
+  it('never adds a covered type to a console rule', () => {
+    const form = blockToForm(block);
+    form.types.email = 'notify';
+    form.types.iban = 'deny';
+    const rules = formToBlock(form, block)!.rules as Array<{
+      id: string;
+      types?: string[];
+    }>;
+    expect(rules.map((rule) => rule.id)).to.deep.equal([
+      'console-deny',
+      'mask-mail',
+      'off',
+    ]);
+    expect(rules[0].types).to.deep.equal(['iban']);
+  });
+});
+
+describe('scannedTypes', () => {
+  it('scans hand-written types whatever their action', () => {
+    const form = blockToForm({
+      rules: [
+        { id: 'ask', types: ['iban'], action: 'require_approval' },
+        { id: 'console-notify', types: ['email'], action: 'notify' },
+      ],
+    });
+    expect(scannedTypes(form).sort()).to.deep.equal(['email', 'iban']);
   });
 });

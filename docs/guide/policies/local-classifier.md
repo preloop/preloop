@@ -1,16 +1,16 @@
 # Classifier detector with a local model
 
-Editions: OSS, Cloud, Enterprise. The classifier detector is being built in
-phases ([#2760](https://github.com/preloop/preloop/issues/2760)). Phase A
-shipped the configuration, the check that the model is local, the
-injection-hardened prompt and the evaluation harness. **Phase B** enforces
-classifier verdicts on `model.request`: only new content is classified,
-verdicts are cached, approvals apply per segment, and hits never store scanned
-text. **Phase C** enforces classifiers on tool targets (`tool.args`,
-`tool.result`), adds segment redaction, and adds the console: classifier
-settings and a test box on the Sensitive data page, a Classifier toggle on
-model I/O rules, and an Attention card when a classifier is unavailable.
-Measure a classifier on your own data before you rely on it.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. The classifier detector is
+off unless the server sets `PRELOOP_CLASSIFIER_DETECTOR` (tracked in
+[#2760](https://github.com/preloop/preloop/issues/2760)).
+
+A classifier checks model requests (`model.request`) and tool calls
+(`tool.args`, `tool.result`). Only new content is classified, verdicts are
+cached, approvals apply per segment, flagged segments can be redacted, and
+hits never store the scanned text. In the console you get classifier settings
+and a test box on the **Sensitive data** page, a **Classifier** toggle on model
+I/O rules, and an Attention card when a classifier is unavailable. Measure a
+classifier on your own data before you rely on it.
 
 ## What it is
 
@@ -36,7 +36,7 @@ The check runs again before every call, so a model row edited to point at a
 hosted provider makes the classifier unavailable; it is never called.
 
 "Before it leaves the team" holds only when the Preloop gateway itself runs
-inside your network (self-hosted OSS or Enterprise). On Preloop Cloud a
+inside your network (self-hosted Preloop or Preloop Enterprise). On Preloop Cloud a
 runner-local classifier still keeps the text away from the model provider,
 but the prompt has already reached the Cloud gateway.
 

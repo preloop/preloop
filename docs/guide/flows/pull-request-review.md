@@ -1,10 +1,13 @@
 # Pull Request Reviewer preset
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Reviews a GitHub pull request or a GitLab merge request: security, quality,
-performance, tests, documentation impact, and (since this slice) whether the
-PR actually does what the issue it references asked for.
+performance, tests, documentation impact, and whether the PR actually does
+what the issue it references asked for. Azure DevOps and Bitbucket pull
+requests are also handled where noted below.
+
+To create a flow from this preset, see [Create a flow](creating-flows.md).
 
 The preset ships as `backend/presets/002-pull-request-reviewer.yaml`
 (slug `pull-request-reviewer`).
@@ -37,7 +40,8 @@ To dismiss a finding, tick it under **Issues Found** using an account with repos
 On GitHub, the reviewer verifies the checkbox edit and keeps the entry under
 **Dismissed by _login_**. GitLab, Bitbucket, and Azure DevOps use the existing
 checkbox convention where their PR comment APIs lack editor-attributed body
-revisions. Existing flows need the updated reviewer prompt to use this feature.
+revisions. Flows created before this feature need the updated reviewer prompt (sync the
+flow from the preset) to use it.
 
 ## Issue coverage
 
@@ -74,12 +78,12 @@ stated only in prose.
 
 ### 2. Reading the issue
 
-The preset's tool allowlist gained exactly one entry, the read-only
-`get_issue`:
+The preset's tool allowlist includes the read-only `get_issue` tool for
+this step:
 
 ```yaml
 allowed_mcp_tools:
-  - name: get_issue          # new: issue coverage
+  - name: get_issue          # issue coverage (read-only)
   - name: get_pull_request
   - name: update_pull_request
   - name: add_comment
@@ -418,7 +422,7 @@ and Preloop posts only the error status, never a passing verdict. Add
 bound to the commit it describes. See
 [Result binding and repository inspection](restricted-ci.md#result-binding-and-repository-inspection).
 
-## Not in this slice
+## Current limits
 
 - No tracker-side relation read (GitLab's `/merge_requests/:iid/closes_issues`
   endpoint is not wired into the tracker client, so the body and branch are

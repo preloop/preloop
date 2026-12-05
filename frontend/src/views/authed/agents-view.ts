@@ -4184,12 +4184,8 @@ export class AgentsView extends LitElement {
                   @pointerdown=${(event: Event) => event.stopPropagation()}
                   >${displayName}</a
                 >
-                <div
-                  class="agent-meta"
-                  title="${sessionSourceId ? sessionSourceId : ''}"
-                >
+                <div class="agent-meta">
                   ${isFlow ? 'Flow' : this.getSourceLabel(agentKind)}
-                  ${sessionSourceId ? ` · ${sessionSourceId}` : ''}
                 </div>
                 ${
                   !isFlow && agent
@@ -4737,13 +4733,23 @@ export class AgentsView extends LitElement {
                             title="${
                               isFlow
                                 ? flowNode?.description || ''
-                                : agent?.session_source_id || ''
+                                : agent
+                                  ? this.getSourceLabel(
+                                      agent.agent_kind ||
+                                        agent.session_source_type
+                                    )
+                                  : ''
                             }"
                           >
                             ${
                               isFlow
                                 ? flowNode?.description || ''
-                                : agent?.session_source_id
+                                : agent
+                                  ? this.getSourceLabel(
+                                      agent.agent_kind ||
+                                        agent.session_source_type
+                                    )
+                                  : ''
                             }
                           </div>
                           ${

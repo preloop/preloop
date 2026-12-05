@@ -1,16 +1,16 @@
 # Preloop repository issue readiness policy
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 This policy names the labels used to assess issues in `preloop/preloop`.
 It is project policy, not a label taxonomy imposed by the generic triage preset.
-Triage updates the issue assessment and applies its complexity label through the
-scoped provider tool. Readiness and risk remain assessments in the issue body;
-this repository also uses the labels below for maintainer-led reviews. Priority
-and component labels remain independent.
+The [Issue Triage Assistant](issue-triage.md) updates the issue assessment and
+applies one complexity, risk and readiness label through the scoped provider
+tool. Maintainers use the same labels for manual reviews. Priority and component
+labels remain independent.
 
-The generic triage preset reuses an existing project complexity scheme. It creates
-the standard complexity family below only when none exists in a complete catalogue.
+The generic triage preset reuses an existing project scheme for each family. It
+creates the standard families below only when none exists in a complete catalogue.
 Ambiguous schemes or missing evidence remain explicit; they do not authorize a
 new competing taxonomy.
 

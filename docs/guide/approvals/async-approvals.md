@@ -1,6 +1,6 @@
 # Async Approvals
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Reference-only approvals have different replay and original-argument rules.
 See [Sensitive-data handling](../sensitive-data.md#reference-only-records-and-verification)

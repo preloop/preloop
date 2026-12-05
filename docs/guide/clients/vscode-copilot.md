@@ -1,6 +1,6 @@
 # Configure VS Code / Copilot with Preloop
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Choose one of two paths:
 

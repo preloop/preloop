@@ -146,6 +146,7 @@ nav:
       - Claude Team in Docker Compose: guide/clients/claude-team-compose.md
       - Claude Desktop: guide/clients/claude-desktop.md
       - Claude telemetry ingest: guide/clients/claude-telemetry-ingest.md
+      - Recover a Claude subscription login: guide/clients/subscription-recovery.md
       - Codex CLI: guide/codex-cli.md
       - Gemini CLI: guide/clients/gemini-cli.md
       - OpenCode: guide/clients/opencode.md
@@ -193,9 +194,11 @@ nav:
       - Operator notes: guide/operator-notes.md
       - Operator note verification: guide/operator-notes-smoke.md
       - Spawning workers: guide/spawning-workers.md
-      - Attaching to a session: guide/sessions-attach.md
+      - Attach to a session: guide/sessions-attach.md
 
   - Sessions, search and audit:
+      - Audit events: guide/audit-events.md
+      - Records, retention and legal holds: guide/records.md
       - Fleet Map: guide/fleet-map.md
       - Device fleet: guide/device-fleet.md
       - Compliance: guide/compliance.md
@@ -238,6 +241,8 @@ nav:
   - Flows:
       - Creating flows: guide/flows/creating-flows.md
       - Flow triggers: guide/flows/flow-triggers.md
+      - Flow change proposals: guide/flows/flow-proposals.md
+      - Webhook triggers: webhook-triggers.md
       - Trigger a flow from a webhook: webhook-triggers.md
       - Flow execution: guide/flows/flow-execution.md
       - Persistent execution: guide/flows/persistent-execution.md
@@ -312,11 +317,13 @@ nav:
 
   - Users and teams:
       - Roles and permissions: guide/users/roles.md
-      - Managing teams: guide/users/managing-teams.md
+      - Manage teams: guide/users/managing-teams.md
       - Passkeys and passkey-only sign-in: guide/users/passkeys.md
       - Authenticator app and recovery codes: guide/users/authenticator-app.md
       - Operating authenticator authentication: operations/mfa.md
       - Accounts and CLI profiles: guide/accounts-and-profiles.md
+      - API keys: guide/api-keys.md
+      - Console theme: guide/appearance.md
       - Removing a member: guide/removing-members.md
       - Single sign-on and SCIM: guide/users/single-sign-on.md
       - Deleting your account: guide/users/deleting-your-account.md
