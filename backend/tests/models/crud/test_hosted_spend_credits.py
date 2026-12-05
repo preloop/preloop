@@ -775,3 +775,63 @@ def test_real_account_lock_blocks_second_reserve_and_refreshes_stale_balance(
     with Session(db_engine) as db:
         assert credit.balance(db, account_id=account_id)["reserved"] == Decimal("1.1")
         assert_reconciled(db, account_id)
+
+
+def test_credit_held_by_a_sibling_is_a_distinct_refusal(
+    db_engine: Engine, account_id: UUID
+) -> None:
+    """Credit that only outstanding holds block raises the typed held error."""
+    with Session(db_engine) as db:
+        grant(db, account_id, "4")
+        db.commit()
+        first = reserve(db, account_id, amount="3", monthly="0")
+        db.commit()
+        with pytest.raises(spend.HostedCreditHeldError) as caught:
+            reserve(db, account_id, amount="3", monthly="0")
+        db.rollback()
+        assert caught.value.reason == "held"
+        assert caught.value.required == Decimal("3.30")
+        assert caught.value.held == Decimal("3.30")
+        assert isinstance(caught.value, spend.HostedSpendExceededError)
+        spend.settle(db, account_id=account_id, reservation_id=first.id, actual="0.1")
+        db.commit()
+        second = reserve(db, account_id, amount="3", monthly="0")
+        spend.settle(db, account_id=account_id, reservation_id=second.id, actual="0.1")
+        db.commit()
+        assert credit.balance(db, account_id=account_id)["balance"] >= 0
+        assert_reconciled(db, account_id)
+
+
+def test_held_allowance_alone_can_make_credit_contention(
+    db_engine: Engine, account_id: UUID
+) -> None:
+    """A sibling's allowance hold that pushes this call onto credit is a hold."""
+    with Session(db_engine) as db:
+        grant(db, account_id, "1")
+        db.commit()
+        first = reserve(db, account_id, amount="2", monthly="2")
+        db.commit()
+        assert credit.balance(db, account_id=account_id)["reserved"] == 0
+        with pytest.raises(spend.HostedCreditHeldError):
+            reserve(db, account_id, amount="2", monthly="2")
+        db.rollback()
+        spend.settle(db, account_id=account_id, reservation_id=first.id, actual="0")
+        db.commit()
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+def test_spent_credit_is_still_plain_exhaustion(
+    db_engine: Engine, account_id: UUID, sibling: bool
+) -> None:
+    """Without enough purchased credit, holds or not, the refusal is not held."""
+    with Session(db_engine) as db:
+        grant(db, account_id, "2")
+        db.commit()
+        if sibling:
+            reserve(db, account_id, amount="1", monthly="0")
+            db.commit()
+        with pytest.raises(spend.HostedSpendExceededError) as caught:
+            reserve(db, account_id, amount="3", monthly="0")
+        db.rollback()
+        assert not isinstance(caught.value, spend.HostedCreditHeldError)
+        assert str(caught.value) == "Prepaid credit is exhausted"
