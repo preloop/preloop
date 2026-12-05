@@ -1,6 +1,6 @@
 # System Overview
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
 
 Preloop is an open-source, responsible AI automation platform with a REST API, web console, MCP server, and model gateway. This chapter is the system map: the high-level diagram, key components, the API server, and the REST search path.
 

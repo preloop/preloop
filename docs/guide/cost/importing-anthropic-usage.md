@@ -1,6 +1,6 @@
 # Importing Claude Code Usage from Anthropic
 
-Editions: OSS, Cloud, Enterprise. Everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Everything on this page ships in open-source Preloop.
 
 After this page you can bring Claude Code usage that never passed through the Preloop gateway into Cost analytics: developers signed in with a subscription seat, Anthropic keys used outside Preloop, and sessions from before rollout.
 

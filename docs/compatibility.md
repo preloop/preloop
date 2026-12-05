@@ -1,14 +1,15 @@
 # Compatibility policy
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
 Operators upgrading a self-hosted install, and anyone scripting against
 Preloop, need to know which surfaces are stable and how a change to them
-is announced. This page is that contract. It is a prerequisite for 1.0.0.
+is announced. This page is that contract. It has applied since Preloop
+1.0.0.
 
 Preloop versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-A minor release line is one `X.Y` (for example every `0.18.z` patch). The
-rules below apply only to the public surfaces.
+A *minor release line* is one `X.Y` version (for example every `1.1.z`
+patch). The rules below apply only to the public surfaces listed next.
 
 ## Public surfaces
 
@@ -50,8 +51,8 @@ undocumented endpoints.
    one minor release ahead, in the changelog and, where the surface allows
    it, at runtime (a response header, a CLI warning, a log line).
 3. The removal ships no earlier than two minor releases after the
-   deprecation. A surface deprecated in `0.18.0` is still present in
-   `0.19.x` and is not removed before `0.20.0`.
+   deprecation. A surface deprecated in `1.2.0` is still present in
+   `1.3.x` and is not removed before `1.4.0`.
 4. Security fixes may break this rule when there is no safe additive path.
    The changelog says so and names the affected surface.
 5. Migrations are forward-only. Downgrade means restore from backup.
@@ -60,8 +61,8 @@ undocumented endpoints.
 
 Status: accepted on 2026-10-13 in
 [ADR 0001](architecture/decisions/0001-api-versioning.md) for
-[#977](https://github.com/preloop/preloop/issues/977). This section becomes
-binding at 1.0.0. Pending implementation work is identified below.
+[#977](https://github.com/preloop/preloop/issues/977). This section has been
+binding since 1.0.0.
 
 ### What `/api/v1` promises
 
@@ -168,3 +169,10 @@ current URLs and prepare clients for deliberate future version selection;
 changing a constant is not an automatic migration of all clients to a new
 REST contract. OAuth, MCP, WebSocket and provider gateway URLs retain their
 own protocol contracts.
+
+## Related
+
+- [Upgrade Preloop](operations/upgrade.md)
+- [Schema migrations](operations/schema-migrations.md)
+- [ADR 0001: API versioning](architecture/decisions/0001-api-versioning.md)
+- [MCP protocol compatibility](architecture/mcp-protocol-compatibility.md)

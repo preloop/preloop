@@ -1,11 +1,12 @@
 # Interactive hosted conversations
 
-Start a conversation from a flow's **Start conversation** action. It opens the
-existing Talk page on that flow's hosted OpenCode or DeepSeek Harness runtime. No chat connection is
-needed. The execution and Sessions pages link back to the same durable thread;
+An interactive conversation lets you talk to a flow's hosted agent turn by
+turn, instead of starting a one-shot run. Start one from the flow page with
+**Start conversation**. It opens the Talk page on that flow's hosted OpenCode
+or DeepSeek Harness runtime. No chat connection is needed. The execution and Sessions pages link back to the same durable thread;
 reloading or opening another tab does not create another conversation.
 
-## Configuration and defaults
+## Enable interactive mode on a flow
 
 Choose OpenCode or DeepSeek Harness and a configured model, such as a DeepSeek
 flash model. Model calls use the Preloop gateway. Pi, Codex and other harnesses
@@ -25,8 +26,7 @@ The flow stores the setting in `agent_config`:
 
 Interactive mode defaults **off**. An enabled flow defaults to **30 user turns**
 and **600 seconds of idle time**. Both numbers are configurable positive integers;
-there is no additional conversation-turn ceiling. These defaults are initial
-product choices, open for revision. The first flow prompt counts as a turn even
+there is no additional conversation-turn ceiling. The first flow prompt counts as a turn even
 if no optional message was supplied. The flow's existing model-request iteration
 limit is separate: one user turn can make several model requests and tool calls.
 
@@ -114,7 +114,7 @@ identity must match. Missing, expired or incompatible checkpoints fail visibly
 and offer a new conversation; they never silently start a fresh session.
 
 Resume requires both artifacts to remain available. The existing workspace and
-native-session retention settings apply independently (OSS defaults: workspace
+native-session retention settings apply independently (open-source defaults: workspace
 24 hours, native session 168 hours). The shorter available lifetime governs
 whether this conversation can resume.
 
@@ -135,16 +135,16 @@ child-status tools; it does not park this conversation behind its owner’s back
 An idle container is still a running execution and occupies the account's hosted
 concurrency allowance. Idle time counts toward execution duration and the conversation wall-clock
 allowance. Waiting by itself makes no model request and adds no model-token charge.
-This change adds no idle-compute billing meter; the operator continues to pay for
+Preloop has no idle-compute billing meter; the operator continues to pay for
 the container infrastructure under their hosting arrangement. Model and tool calls that are still finishing retain
 their normal charges. Stopping the container releases capacity; restoring it
-requires capacity again. No separate per-message charge is introduced here.
+requires capacity again. There is no separate per-message charge.
 
-## Shared API
+## Use the conversation API
 
 All routes use the existing authenticated account API. Writes require
-`execute_flows` and ownership. The browser, mobile apps and future chat follow-ups
-can use the same contract:
+`execute_flows` and ownership. The browser, mobile apps and chat connections
+use the same contract:
 
 | Method and path | Operation |
 | --- | --- |
@@ -195,7 +195,7 @@ Use `end` and `status` (Discord: `/preloop message:/end` and
 `/preloop message:/status`). End the active conversation before another `ask`.
 Flows without interactive enabled retain separate one-shot runs.
 
-## Validation boundary
+## Test the integration (contributors)
 
 Automated tests use synthetic upstreams with telemetry disabled. A real hosted
 DeepSeek run requires a local model credential, a repository clone and a local

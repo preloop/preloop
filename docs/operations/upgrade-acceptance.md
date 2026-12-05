@@ -1,11 +1,15 @@
-# Rehearsing an upgrade locally
+# Rehearse an upgrade locally
 
-Editions: OSS. This gate exercises the published Docker Compose service definitions
+Editions: Preloop (open source). This page is for release engineers and
+operators who want to test an upgrade before running it. For the normal upgrade
+steps, see [Upgrade Preloop](upgrade.md).
+
+This gate exercises the published Docker Compose service definitions
 and Helm charts with disposable synthetic data. It never targets an existing
 installation or Kubernetes context. It supports [the 1.0 upgrade gate](https://github.com/preloop/preloop/issues/1869).
 
 Use `--baseline v1.0.2` to select the published 1.0.2 release. Without that
-option, the runner retains discovery of the highest stable **published** 0.17.x
+option, the runner finds the highest stable **published** 0.17.x
 release using the GitHub releases API. Drafts, prereleases, and unpaired tags are ineligible. It
 exports that tag's source, pulls the published backend image, and checks its OCI
 source revision against the tag commit. The candidate is either a local image

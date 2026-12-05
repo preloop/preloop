@@ -10,6 +10,8 @@ that every device is in policy.
 
 ## What the page shows
 
+![The Compliance page with decision counts and the list of extensions in use](../assets/screenshots/guide/compliance.png)
+
 - **Summary.** Counts for **Needs a decision**, **Not allowed, still in use**
   and **Approved** (each switches the table below to that tab), agents found
   but not onboarded, and whether extension blocking (Claude Code) is on.

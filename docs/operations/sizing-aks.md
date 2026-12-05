@@ -1,10 +1,10 @@
-# Reference sizing for Helm on AKS
+# Size a Helm install on AKS
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Enterprise. Self-hosted Helm installs on Azure Kubernetes Service (AKS).
 
 !!! warning "Not load tested"
     Nothing on this page comes from a load test on Azure Kubernetes Service.
-    Every number is either **from production shape** (a value in
+    Every number is either **chart default** (a value in
     `helm/preloop/values.yaml`, its comments, or
     [Gateway memory](gateway-memory.md)), **derived** (arithmetic on those
     values, shown on this page), **Azure docs** (a cited Microsoft Learn
@@ -18,7 +18,7 @@ The three tiers are ready-made overlays in the chart:
 | Tier | Overlay | Shape |
 |---|---|---|
 | Small | `helm/preloop/values-aks-small.yaml` | Chart default topology (one of each process), external Postgres |
-| Medium | `helm/preloop/values-aks-medium.yaml` | The production shape the `database.pool` comment in `values.yaml` budgets for |
+| Medium | `helm/preloop/values-aks-medium.yaml` | The deployment shape the `database.pool` comment in `values.yaml` budgets for |
 | Large | `helm/preloop/values-aks-large.yaml` | Production shape with more flow-execution workers and a higher gateway ceiling |
 
 ```bash
@@ -51,18 +51,18 @@ Fill that column for your own workload with the
 Where the numbers come from:
 
 - **Concurrent hosted agents (instance)**, derived: flow-execution replicas
-  times `flowExecution.maxInflight` (10, from production shape). Each
+  times `flowExecution.maxInflight` (10, chart default). Each
   flow-execution process monitors at most that many agent Jobs. The Large
   value, 50, equals `agentExecution.resourceQuota.maxJobs` (50), the
   chart's cap on concurrent agent Jobs; going past Large means raising that
   quota too.
 - **Concurrent hosted agents (one account)**: `flowExecution.maxRunningPerAccount`
-  (5, from production shape) caps one account on hosted compute. An
+  (5, chart default) caps one account on hosted compute. An
   instance with a single account never runs more than 5 hosted agents at
   once unless you raise that value or the per-account override. Agents
   running on laptops or private runners only send traffic through the
   gateway; they do not count here.
-- **API 2, gateway 2 / 5, flow-execution 3**, from production shape: the
+- **API 2, gateway 2 / 5, flow-execution 3**, from the
   `database.pool` budget comment (api=2, gateway min 2 / max 5,
   flow-execution=3, other workers=5). We read "other workers=5" as the
   default pool (3) plus the scheduler (1) plus the monitor (1), which all
@@ -86,7 +86,7 @@ process.
 
 ## Pod resources and HPA
 
-All tiers keep the chart's requests and limits (from production shape,
+All tiers keep the chart's requests and limits (chart default,
 `values.yaml`):
 
 | Component | Request | Limit | Pool (size + overflow) |
@@ -100,9 +100,9 @@ All tiers keep the chart's requests and limits (from production shape,
 | Console | 50m / 64Mi | 200m / 256Mi | none |
 | Health monitor | 10m / 16Mi | 50m / 64Mi | none |
 
-Gateway HPA, all tiers (from production shape): CPU target 75%, memory
+Gateway HPA, all tiers (chart default): CPU target 75%, memory
 target 90%. The memory target is 90% of a 768Mi request, about 691Mi,
-because idle gateway RSS on hosted clusters is 630-700Mi; a lower request
+because idle gateway RSS is 630-700Mi; a lower request
 pins the HPA at `maxReplicas` while CPU is idle (see
 [Gateway memory](gateway-memory.md#requests-and-limits)).
 
@@ -144,7 +144,7 @@ the rule uses VM memory and is therefore a floor.
 | Large | 42304Mi | 4 | 3 | 3 x Standard_D8s_v5 |
 
 **Agent pool.** Agent containers get the chart's LimitRange defaults
-(from production shape): request 250m / 512Mi, limit 1 CPU / 4Gi. Run this
+(chart default): request 250m / 512Mi, limit 1 CPU / 4Gi. Run this
 pool with the cluster autoscaler: the minimum node count covers the
 requests of every concurrent agent, the maximum covers their limits
 (derived, D8s_v5 nodes):
@@ -229,7 +229,7 @@ Suggested SKUs:
 
 | Tier | SKU | Why |
 |---|---|---|
-| Small | D2ds_v5 | Connection budget fits (derived). The chart's in-cluster database runs with a 1500m / 2Gi limit (from production shape); D2ds_v5 is larger than that. |
+| Small | D2ds_v5 | Connection budget fits (derived). The chart's in-cluster database runs with a 1500m / 2Gi limit (chart default); D2ds_v5 is larger than that. |
 | Medium | D4ds_v5 | Estimate, not load-tested. |
 | Large | D8ds_v5 | Estimate, not load-tested. |
 
@@ -252,7 +252,7 @@ which AKS creates for Premium SSD managed disks
 ([Azure docs](https://learn.microsoft.com/en-us/azure/aks/azure-csi-disk-storage-provision)).
 
 All tiers run one NATS server. Preloop creates its `tasks` stream with
-one replica and a 24 hour `max_age` (from production shape,
+one replica and a 24 hour `max_age` (chart default,
 `backend/preloop/sync/services/nats_worker.py`), so a three-server NATS
 cluster (`nats.config.cluster.enabled`) would not replicate that stream;
 it would only add connection failover. The PVC is what keeps queued tasks
@@ -304,4 +304,4 @@ carry, not a whole cluster.
    small.
 
 Please send results back (an issue on preloop/preloop is fine) so this page
-can carry measured numbers instead of production shape.
+can carry measured numbers instead of chart defaults.

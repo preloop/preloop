@@ -1,6 +1,6 @@
 # Read-only production access for agents
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 An incident investigation flow needs to read production: pod state and logs,
 rows in the database, errors in Sentry. It should have no way to change any of

@@ -130,7 +130,7 @@ stores. Arbitrary legacy writers must be retired at cutover; ORM changes to a
 membership's verification flag no longer verify a Person. Credential backfill
 cannot safely be reversed into membership cascades; downgrade refuses and rollback
 uses a forward repair. Membership expansion policy and enterprise endpoints stay
-in EE; core identity ownership and retention need no plugin registration.
+in the Preloop Enterprise plugins; core identity ownership and retention need no plugin registration.
 
 Human authentication resolves the canonical Person in core, independently of
 enterprise login hooks. Account memberships retain their original user IDs,
@@ -179,7 +179,7 @@ canonical Person. Self profile and avatar edits update that Person from either
 membership; an email change follows the canonical verification/conflict contract
 and revokes every session. Username and recovery-email edits require an
 authenticated login session; API keys may edit display names but cannot change
-those identifiers through either OSS or EE profile routes. An unavailable
+those identifiers through either the open source or the Preloop Enterprise profile routes. An unavailable
 canonical self profile returns 401. Tenant membership administration changes account
 access, not another person's profile or credentials.
 
@@ -224,11 +224,11 @@ issuance, access and refresh. A membership-local `non_sso_auth_generation` is se
 from canonical person/session revocation; all session types still honor ordinary
 `auth_generation`. Original authentication account/generation remain distinct from
 the selected account to prevent switches from upgrading or reviving assurance.
-The schema also holds durable SSO owner notices; delivery and enforcement stay in EE.
+The schema also holds durable SSO owner notices; delivery and enforcement live in the Preloop Enterprise plugins.
 SAML persistence remains edition-neutral: `AccountSsoConnection` stores the
 public SP certificate paired with its SecretReference, and replay CRUD atomically
 consumes expiring pending SAML requests. Protocol implementation and certificate
-creation stay in EE. The shared identity CRUD accepts explicit OIDC/SAML sources
+creation live in the Preloop Enterprise plugins. The shared identity CRUD accepts explicit OIDC/SAML sources
 while preserving canonical verified-email linkage, account membership boundaries
 and provider-link locking. The optional `ee` dependency extra supplies the SAML
 XML toolkit; core modules do not import it.

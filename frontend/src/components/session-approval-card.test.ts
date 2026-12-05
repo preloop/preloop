@@ -364,4 +364,21 @@ describe('inline session decisions', () => {
     expect(el.shadowRoot!.querySelector('[data-testid="approve-always"]')).to
       .exist;
   });
+
+  it('draws Pending as the neutral tinted chip and styles its links (#2819)', async () => {
+    const element = await mount(
+      request({ external_url: 'https://approvals.example.com/r/1' })
+    );
+    const badge = element.shadowRoot!.querySelector('header sl-badge')!;
+    expect(badge.getAttribute('variant')).to.equal('neutral');
+    expect(badge.hasAttribute('pill')).to.equal(true);
+    expect(badge.classList.contains('chip')).to.equal(true);
+    expect(badge.classList.contains('solid')).to.equal(false);
+    const links = [...element.shadowRoot!.querySelectorAll('a')];
+    expect(links.length).to.equal(2);
+    for (const link of links) {
+      // The console link rule: link colour, no underline until hover.
+      expect(getComputedStyle(link).textDecorationLine).to.equal('none');
+    }
+  });
 });

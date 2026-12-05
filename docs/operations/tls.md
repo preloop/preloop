@@ -1,8 +1,15 @@
-# Expose Preloop With TLS
+# Expose Preloop with TLS
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Enterprise. Preloop Cloud handles TLS for you.
 
-The OSS installer starts Preloop on local HTTP ports:
+!!! tip "Let the installer do it"
+    The simplest path is to re-run the installer with an `https://` public URL
+    (`curl -fsSL https://preloop.ai/install/oss | PRELOOP_URL=https://preloop.example.com sh`).
+    It sets up an nginx + certbot proxy with a Let's Encrypt certificate for
+    you. See [Install the open-source stack](installation.md). Use this page only
+    if you want to run your own reverse proxy (then set `PRELOOP_SKIP_TLS=1`).
+
+The installer starts Preloop on local HTTP ports:
 
 - Console: `http://localhost:3000`
 - API: `http://localhost:8000`
@@ -19,9 +26,9 @@ The examples below assume a single public hostname:
 https://preloop.example.com
 ```
 
-## Updating a bundled TLS proxy
+## Update the installer's TLS proxy
 
-Rerun the updated OSS installer to replace the generated NGINX 1.27 proxy with
+If the installer set up the TLS proxy for you, re-run the installer to replace the generated NGINX 1.27 proxy with
 the pinned 1.30.7 image. HTTP/2 stays enabled. If you manage the proxy image
 yourself, update it separately. Kubernetes installations also need a patched
 ingress controller when that controller terminates HTTP/2. Updating the
@@ -41,14 +48,15 @@ sudo apt-get update
 sudo apt-get install -y nginx certbot python3-certbot-nginx
 ```
 
-## Configure Preloop's Public URL
+## Set Preloop's public URL
 
-Set `PRELOOP_URL` to the public HTTPS origin in `~/.preloop-oss/docker-compose.yaml`
-for the `api`, `gateway`, `scheduler`, and `worker` services:
+Set `PRELOOP_URL` to the public HTTPS origin in `~/.preloop-oss/.env`. The
+Compose file passes it to the `api`, `gateway`, `scheduler`, and `worker`
+services. Do not edit `docker-compose.yaml`: the installer replaces it on
+every upgrade.
 
-```yaml
-environment:
-  PRELOOP_URL: https://preloop.example.com
+```bash
+PRELOOP_URL=https://preloop.example.com
 ```
 
 `PRELOOP_URL` is used for OAuth metadata, MCP resource URLs, webhook registration,
@@ -62,7 +70,7 @@ cd ~/.preloop-oss
 docker compose up -d
 ```
 
-## Nginx Reverse Proxy
+## Configure the nginx reverse proxy
 
 Create `/etc/nginx/sites-available/preloop`:
 
@@ -174,7 +182,7 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-## Issue a Certificate
+## Issue a certificate
 
 Use Certbot's Nginx integration:
 
@@ -192,7 +200,7 @@ systemctl list-timers | grep certbot
 sudo certbot renew --dry-run
 ```
 
-## Verify
+## Verify the setup
 
 From a different machine:
 
@@ -216,6 +224,9 @@ PRELOOP_URL=https://preloop.example.com preloop login --headless
 ## Notes
 
 - Keep Postgres and NATS unexposed. Only the reverse proxy needs public ports.
+  The release Compose file publishes ports `3000`, `8000` and `8001` on all
+  interfaces, so block them at the host firewall (or the cloud security group)
+  and allow only `80` and `443` from the internet.
 - Gateway routes can stream for a long time, so the example disables proxy
   buffering and raises read/send timeouts for `/openai/`, `/anthropic/`, and
   `/gemini/`.
@@ -228,7 +239,7 @@ from the edge proxy straight to the gateway. To split that hop from the
 Preloop process itself, measure HTTP to port 8001 and HTTPS on the public
 origin with the same script: [Gateway overhead](../guide/concepts/gateway-overhead.md).
 
-## Strict-Transport-Security (HSTS)
+## Configure Strict-Transport-Security (HSTS) {#strict-transport-security-hsts}
 
 Preloop sends `Strict-Transport-Security` on responses to requests that arrived
 over HTTPS: the request carries `X-Forwarded-Proto: https` (the reverse proxy
@@ -276,6 +287,8 @@ curl -sI https://preloop.example.com/api/v1/health | grep -i strict-transport-se
 
 ## Related
 
+- [Install the open-source stack](installation.md)
+- [Which gateway URL an agent calls](model-gateway-url.md)
 - [Gateway overhead](../guide/concepts/gateway-overhead.md)
 - [Quick Start: CLI onboarding](../guide/quickstart-cli.md)
 - [What Preloop includes](../guide/functionality.md)

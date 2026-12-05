@@ -1,6 +1,6 @@
 # Runner end-to-end smoke test (staging)
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Internal checklist: verify the self-hosted runner path end-to-end
 against staging (`https://review.preloop.ai`) before handing it to a

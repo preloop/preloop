@@ -6,7 +6,7 @@ status: non-normative
 
 > **Status: findings / design note. Not shipped behaviour.** This page records observations or a proposed design. Nothing here is a product capability unless a linked release note says so.
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in Preloop (open source).
 
 Tracking issue: #623. Sibling PRDs: #621 (flow to flow delegation) and #622
 (agent authored operator notes). The shipped behaviour is documented in

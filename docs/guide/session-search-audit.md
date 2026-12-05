@@ -1,6 +1,6 @@
 # Auditing session content search
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Opening one session somebody linked reads one session. A content search reads
 every captured prompt, response and tool call the account holds, ranks them,

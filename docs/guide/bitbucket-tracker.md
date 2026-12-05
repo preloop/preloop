@@ -1,13 +1,14 @@
 # Bitbucket Cloud tracker
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 A Bitbucket tracker connects Preloop to one Bitbucket Cloud workspace. Its
 repositories become Preloop projects, pull request events start flows, and the
 pull request reviewer preset can read a pull request, comment on it and record
 a verdict. Issues are not synced: keep them in Jira.
 
-Bitbucket Data Center is not supported.
+This page covers Bitbucket Cloud. Bitbucket Data Center is a separate,
+optional provider: see [Bitbucket Data Center](bitbucket-data-center.md).
 
 For the end-to-end setup where a Jira ticket becomes a Bitbucket pull request
 (tracker, Jira repository binding, presets, review policy, first ticket), see
@@ -87,7 +88,7 @@ unmanaged: Preloop does not refresh it, so replace the token before it expires
 
 Editions: Enterprise (the consent and refresh service is a managed-provider
 plugin). The console, REST, MCP, scanner, flow clone and publication paths
-that consume it ship in OSS and stay inert without the plugin.
+that consume it ship in open-source Preloop and stay inert without the plugin.
 
 When the deployment advertises `bitbucket_cloud_oauth` in `/api/v1/features`,
 **Add tracker > Bitbucket Cloud** offers **Connect Bitbucket**. The browser is
@@ -283,12 +284,6 @@ verdict is not mistaken for a person's.
 
 ## MCP tools
 
-`create_pull_request` opens a Bitbucket Cloud pull request for a synced
-repository identified by `workspace/repo` or its repository URL. Push the
-source branch to Bitbucket before calling it. Pass reviewer account IDs or
-UUIDs in `reviewers` and use `extra_options.close_source_branch` to request
-branch deletion on merge.
-
 `get_pull_request`, `add_comment`, `update_pull_request` and `update_comment`
 accept a Bitbucket pull request URL
 (`https://bitbucket.org/<workspace>/<repo>/pull-requests/<id>`) or
@@ -310,8 +305,10 @@ accept a Bitbucket pull request URL
   the thread. Pass the thread's top comment as `thread_id` when you resolve
   from a reply.
 
-`create_pull_request` opens a pull request from `source_branch` to
-`target_branch`. `reviewers` takes Bitbucket account IDs, user UUIDs or
+`create_pull_request` opens a Bitbucket Cloud pull request from
+`source_branch` to `target_branch` for a synced repository, identified by
+`workspace/repo` or its repository URL. Push the source branch to Bitbucket
+before calling it. `reviewers` takes Bitbucket account IDs, user UUIDs or
 nicknames; unresolvable entries are reported as ignored, never fail the
 creation. `extra_options.close_source_branch` (or `remove_source_branch`,
 the GitLab spelling) sets the close-source-branch flag. Draft, labels,
@@ -336,7 +333,8 @@ the status before merge.
 
 ## Not supported yet
 
-- Bitbucket Data Center (see the separate guide for the 10.2 adapter).
+- Bitbucket Data Center through this provider. Use the separate
+  [Bitbucket Data Center](bitbucket-data-center.md) provider (10.2 LTS).
 - Refresh of a pasted OAuth access token: it is not renewed, the tracker must
   be edited with a new token when it expires. Only the managed connection is
   renewed.

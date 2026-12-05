@@ -1,6 +1,6 @@
 # Connect Your MCP Client
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page is in open-source Preloop.
 
 Connect your client to the Preloop MCP gateway to apply its tool rules,
 approvals, and audit trail. You can connect directly with your Preloop account
@@ -77,7 +77,7 @@ attributes calls to the key and its owner.
 
 Open **Settings → API Keys** from the MCP client setup instructions, or visit
 `/console/settings/api-keys?purpose=mcp_client` on your Preloop instance.
-Click **Create API key**, name the key for the client, and copy it when shown.
+Click **Create API key**, enter a **Key name** for the client in the **Create MCP client key** dialog, and click **Create**. Copy the key when it is shown; it is not shown again.
 This path grants `mcp:read` and `mcp:write`.
 
 To create the same key through the API, sign in with `preloop auth login` and run:
@@ -108,7 +108,6 @@ Use `https://preloop.example.com/mcp/v1` and set
 3. Search for "Cline"
 4. Click **Install**
 
-<!-- TODO screenshot: `vscode-cline-extension.png` -->
 
 ### Configuration
 
@@ -132,7 +131,6 @@ Use `https://preloop.example.com/mcp/v1` and set
 
 4. Click **Save** and **Test Connection**
 
-<!-- TODO screenshot: `cline-mcp-settings.png` -->
 
 #### Method 2: Via Configuration File
 
@@ -165,7 +163,6 @@ Use `https://preloop.example.com/mcp/v1` and set
 3. You should see "Preloop" with green status
 4. Click to expand and verify tools are listed
 
-<!-- TODO screenshot: `cline-connected.png` -->
 
 ### Usage
 
@@ -222,7 +219,6 @@ Headers:
 
 6. Click **Save**
 
-<!-- TODO screenshot: `zed-mcp-config.png` -->
 
 #### Alternative: Configuration File
 
@@ -251,7 +247,6 @@ Zed stores MCP config in `~/.config/zed/mcp.json`:
 5. Select "preloop"
 6. Verify tools are shown
 
-<!-- TODO screenshot: `zed-mcp-connected.png` -->
 
 ### Usage
 
@@ -299,10 +294,10 @@ curl -X POST https://preloop.ai/mcp/v1 \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"request_approval","arguments":{"reason":"Testing my custom MCP client"}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"request_approval","arguments":{"operation":"Test call","context":"Custom MCP client","reasoning":"Testing my custom MCP client"}}}'
 ```
 
-If the tool is prelooped, the call blocks until the approval is granted or declined: approval enforcement happens server-side, and your client just sees the final tool result (or an error if declined).
+`request_approval` requires `operation`, `context` and `reasoning`. If a tool has an approval policy, the call blocks until the approval is granted or declined: approval enforcement happens server-side, and your client just sees the final tool result (or an error if declined).
 
 ## Next Steps
 

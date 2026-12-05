@@ -133,7 +133,7 @@ time they act. Channel membership alone does not grant a vote.
    [manifest](#set-up-slack-with-an-app-manifest)) and invite the bot to the
    channel. In Slack, open the channel details and add the app from
    **Agents & apps → Add agents and apps**.
-2. In **Tools → Workflows**, edit or create a human workflow. Select **Slack:
+2. On the **Tools** page, open the **Workflows** menu and edit a human workflow or choose **New workflow**. Select **Slack:
    approve from the message**, choose the channel, keep **Send to approvers’ DMs**
    enabled if you want both deliveries, and save the workflow. Assign the
    workflow to the rule that needs review.

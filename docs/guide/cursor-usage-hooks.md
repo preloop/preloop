@@ -1,6 +1,6 @@
 # Cursor hooks: live conversation tracking in Cost analytics
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 This page moved to the harness-agnostic guide:
 

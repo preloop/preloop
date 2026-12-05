@@ -1,6 +1,6 @@
 # Automated Issue Implementation preset
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Turns a tracker issue into a working change. The agent reads the issue,
 implements it, adds tests, runs the project's checks, and commits to the
@@ -8,7 +8,9 @@ checkout it was given. Preloop pushes the branch and opens the pull request
 after the run.
 
 The preset ships as `backend/presets/011-automated-issue-implementation.yaml`
-(slug `automated-issue-implementation`).
+(slug `automated-issue-implementation`). To create a flow from it, see
+[Create a flow](creating-flows.md). To have triage start it automatically, see
+[Dispatch: starting implementation from triage tags](issue-triage.md#dispatch-starting-implementation-from-triage-tags).
 
 ## What the agent does and what the flow does
 
@@ -157,7 +159,8 @@ recoverable (the workspace snapshot and the `verification_failed` /
 `verification_blocked` failure categories tell you which kind of gap it
 was). Rejected work goes back to the agent; missing dependencies are an
 environment problem, visible as `verification_blocked`, and a runnable
-setup (see `setup_commands` in the architecture docs) is how you repair it.
+setup (see `setup_commands` in
+[Flows architecture](../../architecture/flows.md)) is how you repair it.
 
 ## Choosing which issues qualify
 
@@ -168,9 +171,17 @@ trigger_event_types:
   - issue_labeled
   - comment_created
 trigger_config:
-  filter_conditions:
-    labels: ["agent-ready"]
+  labels: ["agent-ready"]
 ```
+
+The older nested form (`filter_conditions: {labels: [...]}`) is still
+accepted and is flattened to the same top-level keys.
+
+The shipped preset also subscribes to review and CI events
+(`pull_request_review`, `pull_request_review_comment`, `check_run`,
+`check_suite`, `workflow_run`, `status`, `pipeline`, `job`). Those only
+continue a pull request the flow already opened; see
+[Resume on pull request comments](#resume-on-pull-request-comments).
 
 Every `issue_labeled` event whose labels intersect the list starts a
 run. Matching reads label names from the webhook enrichment

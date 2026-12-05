@@ -1,6 +1,6 @@
 # Security & Privacy
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
 This page explains what Preloop sees and stores, and how to deploy it securely.
 

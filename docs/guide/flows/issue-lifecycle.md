@@ -1,6 +1,6 @@
 # Issue readiness and completion audits
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 The lifecycle controller connects triage output, authorized implementation pickup,
 and an independent audit after a merged PR closes an issue. GitHub is the first
@@ -10,9 +10,12 @@ linkage adapter is installed.
 ## Configure a project
 
 Clone **Issue Refinement and Readiness** and **Merged Issue Completion Audit**
-from the preset catalog. Scope each flow to its tracker/project. The refinement
-flow can follow normal triage; its structured result is a proposal, not permission
-to implement. The audit flow subscribes to `issue.closed`.
+from the preset catalog (slugs `issue-refinement-readiness` and
+`merged-issue-completion-audit`). Scope each flow to its tracker/project. The
+refinement flow can follow normal [triage](issue-triage.md); its structured result is a proposal, not permission
+to implement. The audit flow declares `issue.closed`, which matches `issue_closed` events;
+the controller dispatches the flow named in `audit_flow_id` once it has
+verified the closing merge (see [Audit the actual merge](#audit-the-actual-merge)).
 
 Configure `project.settings.issue_lifecycle` through the existing project settings
 API, using the account's actual flow IDs:
@@ -27,7 +30,8 @@ API, using the account's actual flow IDs:
 }
 ```
 
-The implementation flow must select an operator-approved environment profile
+The implementation flow (for example one created from
+[Automated Issue Implementation](automated-issue-implementation.md)) must select an operator-approved environment profile
 with named `test_commands`. Readiness consumes the environment capability
 service; it does not define image setup or replace the pre-push verification
 gate. Runtime setup still performs its own preflight before running an agent.
@@ -45,7 +49,7 @@ profile with the relevant checks and dependency services for the application.
 All endpoints below require tenant authentication and existing issue/flow
 permissions. Paths are relative to `/api/v1/issues/{issue_uuid}/lifecycle`.
 
-1. `GET /` returns the live issue scope fingerprint and operation history.
+1. `GET /api/v1/issues/{issue_uuid}/lifecycle` (no trailing slash) returns the live issue scope fingerprint and operation history.
 2. `POST /refine` stores a `ReadinessContract`, either submitted directly or
    produced by the refinement flow. Include the live `issue_revision`, problem,
    user outcome, constraints, non-goals, ordinary assumptions, materially blocking
@@ -152,7 +156,7 @@ each minute. Retries read check runs only; the full evidence bundle is fetched
 once checks are terminal or the wait expires. A missing check-run list gets a
 one-minute grace period for GitHub to register the suite. An unreadable list
 waits until the cap. Completed failed or cancelled checks are terminal. The
-report policy's
+[Delivery Report](delivery-report.md) policy's
 `audit_ci_max_wait_minutes` caps the wait (30 minutes by default); at the cap,
 the audit runs with the still-pending checks and records the timeout under
 `runtime_evidence.unavailable`. Pending check ids cannot support a complete
@@ -220,7 +224,6 @@ pins checkout to the deployed revision and publishes a separate audit comment.
 Repeating the same target/revisions reuses that execution. The deployment record
 is an assertion by the authenticated CD/operator caller; it must come from the
 actual deployment system. The issue-close flow never probes production.
-
 
 ### Bounded audit publication
 

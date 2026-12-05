@@ -1,7 +1,7 @@
 # Local and OpenAI-compatible models
 
-Editions: OSS and Enterprise on infrastructure you control. A hosted Preloop
-service can use your endpoint only when its gateway can reach that endpoint.
+Editions: Preloop and Preloop Enterprise on infrastructure you control.
+Preloop Cloud can use your endpoint only when its gateway can reach that endpoint.
 
 Register Ollama, vLLM, LM Studio or llama.cpp as **OpenAI-compatible**
 (`openai-compatible` in the API). The provider identifies the wire protocol;

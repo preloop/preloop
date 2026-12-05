@@ -1,6 +1,6 @@
 # Agent discovery reporting
 
-Editions: OSS, Cloud, Enterprise
+Editions: Preloop, Preloop Cloud, Preloop Enterprise.
 
 `preloop agents discover` scans the local machine for known agent tools
 (Claude Code, Cursor, Codex CLI and the rest). By default the scan stays on
@@ -41,8 +41,8 @@ report never fails onboarding and is not retried.
 In **Console → Agents → Extensions**, use **Collect an inventory of agents and
 extensions from onboarded machines**. It is on by default. Where account RBAC
 is enabled, owners and admins have the `manage_account` permission that controls
-changes. In OSS without RBAC, account members have full account access. Each
-change records who made it and the previous and new value in the audit log.
+changes. Open-source Preloop has no RBAC, so every account member has full
+account access. Each change records who made it and the previous and new value in the audit log.
 
 Turning collection off stops onboarding, manual discovery and automatic runner
 inventory reports, including extension text. The server refuses uploads from
@@ -431,7 +431,7 @@ Use `preloop agents discover --all-users --report` from an elevated process
 explicit `--report` or `--inventory`; the environment variable alone does not
 select all-user reporting. The elevated process needs the reporting token or
 login. For an offline scan, use `--all-users --inventory`; this makes no network
-calls and prints a `preloop.inventory.v2` envelope. Both modes print safe
+calls and prints a `preloop.inventory.v4` envelope. Both modes print safe
 inventory JSON and do not onboard agents.
 
 The scan enumerates local profiles from `/Users` on macOS, `/home` and `/root`
@@ -1044,7 +1044,7 @@ this account inventory.
 
 ## Extension content
 
-Editions: OSS, Cloud, Enterprise
+Editions: Preloop, Preloop Cloud, Preloop Enterprise.
 
 An approver cannot judge "skill careful" or "hook PreToolUse (1 command)" from
 a name and a hash. After a manual or automatic runner report, the collector also uploads the text behind each reported content hash. This is

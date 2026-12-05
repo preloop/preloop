@@ -1,5 +1,5 @@
 import { formatUsd } from '../utils/money';
-import { billingAttribution } from '../utils/billing-attribution';
+import { renderBillingAttribution } from '../utils/billing-attribution';
 import { LitElement, html, css, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type {
@@ -573,7 +573,7 @@ ${previewText}</pre>
         this.hideBilling
           ? ''
           : html`<p class="gateway-event-summary-meta">
-              ${billingAttribution(payload)}
+              ${renderBillingAttribution(payload)}
             </p>`
       }
       <sl-details

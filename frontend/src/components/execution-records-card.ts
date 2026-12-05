@@ -12,23 +12,24 @@ import {
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
   OBJECT_LOCK_NOTE,
+  EVIDENCE_STATUS_LABEL,
   downloadBlob,
   evidenceVerifyCommand,
   formatBytes,
   truncateMiddle,
 } from '../utils/records-format';
 
-const STATUS_LABEL: Record<string, string> = {
-  available: 'Present',
-  missing: 'Missing',
-  expired: 'Expired',
-  failed: 'Failed',
-};
-
 @customElement('execution-records-card')
 export class ExecutionRecordsCard extends LitElement {
   @property({ attribute: 'execution-id' })
   executionId = '';
+
+  /**
+   * The run's status. A live run's pack reads "Available when the run
+   * ends", so the card asks again when the status changes (#2816).
+   */
+  @property({ attribute: 'run-status' })
+  runStatus = '';
 
   @state() private evidence: EvidenceStatus | null = null;
   @state() private error: string | null = null;
@@ -74,7 +75,9 @@ export class ExecutionRecordsCard extends LitElement {
   }
 
   updated(changed: Map<string, unknown>): void {
-    if (changed.has('executionId') && this.executionId) {
+    const runChanged =
+      changed.has('runStatus') && changed.get('runStatus') !== undefined;
+    if ((changed.has('executionId') || runChanged) && this.executionId) {
       void this.load();
     }
   }
@@ -119,7 +122,7 @@ export class ExecutionRecordsCard extends LitElement {
   render() {
     const evidence = this.evidence;
     const label = evidence
-      ? STATUS_LABEL[evidence.status] || evidence.status
+      ? EVIDENCE_STATUS_LABEL[evidence.status] || evidence.status
       : 'Unknown';
     return html`
       <sl-card class="content-card" data-testid="execution-records">

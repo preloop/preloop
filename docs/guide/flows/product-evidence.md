@@ -1,11 +1,11 @@
 # Product evidence mapping and provenance limits
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 This runbook is for **product-mode** CRA audits: one supported release
 built from several code repositories plus a dedicated compliance
-repository. It does not replace
-[security-audit-presets.md](security-audit-presets.md). That guide still
+repository. It does not replace the
+[CRA security audit presets](security-audit-presets.md) guide, which still
 owns the four preset contracts. This page is the mapping and publication
 contract those presets rely on when the unit of analysis is a product.
 
@@ -35,7 +35,7 @@ needs **at least one** of:
   refused, because an unauthorized remote is the one thing the mapping
   exists to prevent.
 - `sbom.digest` (`sha256:` plus 64 hex), which is what an **SBOM-only**
-  flow supplies. SBOM Verify (preset 004) ships `git_clone_config: null`
+  flow supplies. SBOM Verify (`sbom-verify`) ships `git_clone_config: null`
   and has no constituent repositories to name.
 
 `repositories` used to be mandatory, which made the mapping unusable on
@@ -280,7 +280,7 @@ claim in the evidence pack. But naming one path only lets you verify
 one of them, and the others are then delivered to the run without ever
 being bound to the release.
 
-The proposed shape, **not implemented**, is an optional `artefacts[]`
+The proposed shape (**not implemented**, a proposal only) is an optional `artefacts[]`
 alongside `sbom`, with `sbom` remaining the single-artefact spelling:
 
 ```json

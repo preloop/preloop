@@ -1,6 +1,6 @@
 # DORA: the AI-agent slice
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Preloop holds the AI-agent slice of an ICT estate: the agents, the tools and
 MCP servers they reach, the models and providers they call through the

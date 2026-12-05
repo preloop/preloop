@@ -2919,7 +2919,8 @@ def get_flow_execution_evidence_status(
 ) -> Dict[str, Any]:
     """Report evidence availability without downloading the pack.
 
-    Status is one of ``available``, ``missing``, ``expired``, or ``failed``.
+    Status is one of ``available``, ``pending`` (the run has not ended, so
+    no pack was captured yet), ``missing``, ``expired``, or ``failed``.
     Served from the persisted execution receipt when one is bound, else
     from the same evidence record the download serves (no decrypt either
     way), so a pack the download returns is never reported missing. Availability

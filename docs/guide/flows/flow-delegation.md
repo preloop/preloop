@@ -1,6 +1,6 @@
 # Delegation: one flow running another with `run_flow`
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 A flow execution can start another flow of the same account as a child of
 itself. The tool is `run_flow`, it is off by default, and every rule that
@@ -12,7 +12,7 @@ needs an outcome can poll with `get_execution`, or pass `wait` to wait for
 every child this execution has started. The way it waits is a park: see
 [Waiting for children](#waiting-for-children).
 
-## Turning it on for a flow
+## Turn on delegation for a flow
 
 Two independent switches, both on the calling flow:
 
@@ -44,12 +44,12 @@ its own flow's routing, never on routing chosen by the calling agent.
 ## What comes back
 
 One task record, in the delegation shapes frozen in
-`docs/guide/flow-delegation-shapes.md`: the child execution id, the root of
+[Flow to flow delegation: the object shapes](../flow-delegation-shapes.md): the child execution id, the root of
 the delegation tree as `contextId`, the state, and the depth. There are no
 artifacts on a child that has not run and no cost on one that has spent
 nothing.
 
-A refusal is a record too, not an exception: state `TASK_STATE_REJECTED`
+A refusal is a record too, not an exception: it has state `TASK_STATE_REJECTED`
 with `preloop.ai/refusalReason` naming the rule that declined the call. The
 agent reads a reason instead of parsing prose.
 
@@ -82,7 +82,7 @@ refused by the halt exactly as a manual start is.
 
 ## What a tree may cost
 
-Delegation makes one tool call able to start twenty five runs, so money is
+Delegation makes one tool call able to start up to 25 runs (the default `FLOW_DELEGATION_MAX_CHILDREN`), so money is
 a rule like any other and it is the last one checked.
 
 Every child is admitted under a **cost ceiling** in USD. The agent may ask
@@ -132,7 +132,7 @@ from the parent execution, so one fan out is a batch in the same sense a
 matrix trigger is:
 
 ```
-GET /flows/batches/{batch_id}/executions
+GET /api/v1/flows/batches/{batch_id}/executions
 ```
 
 returns the siblings and a rollup of their status, tokens, tool calls and
@@ -144,7 +144,7 @@ The lineage columns answer the other question: the whole tree, at any depth,
 is the root row plus every row whose `root_execution_id` names it, which is
 the query the ceiling above is enforced with.
 
-## Reading a child with `get_execution`
+## Read a child with `get_execution`
 
 `get_execution` is the other half of the pair and the same two switches do
 not apply to it: it needs only to be in the flow's `allowed_mcp_tools`, and
@@ -187,7 +187,7 @@ error string.
 A result larger than `FLOW_DELEGATION_RESULT_MAX_BYTES` comes back truncated
 rather than whole: the artifact carries the serialised document cut to the
 cap, says so in its description, flags it with `preloop.ai/truncated`, and
-points at `GET /flows/executions/{id}/result`, which still serves the whole
+points at `GET /api/v1/flows/executions/{id}/result`, which still serves the whole
 document. One tool call cannot fill the caller's context window with a
 child's output.
 
@@ -225,6 +225,9 @@ The wait has two phases.
    run holds nothing while its children run. It is resumed as a new
    execution that natively continues the same agent session when the last
    tracked child reaches a terminal state.
+
+A child that asks a human a question is not terminal; see
+[Where an approval raised inside a child execution goes](../flow-delegation-child-approvals.md).
 
 Terminal means finished, not successful: completed, failed, stopped and
 refused all release the parent. A parent that waits for six flows and gets
@@ -270,7 +273,7 @@ once: the claim is a single conditional update, and the loser does nothing.
 | `FLOW_DELEGATION_WAIT_SECONDS` | `90` | How long `run_flow(wait=true)` waits in process before parking the run. `0` parks immediately. |
 | `FLOW_DELEGATION_CHILD_WAIT_SECONDS` | `21600` | How long a parked parent waits for its children before it is resumed anyway with expired records. Six hours. |
 
-## Stopping a parent parked on children
+## Stop a parent parked on children
 
 **Stopping a parent stops the flows it was waiting for.** An operator who
 stops a tree stops it because it is costing too much or because it is doing
@@ -322,7 +325,7 @@ A run that started flows and never waited for them is not parked on anything,
 so stopping it stops that run only. Stopping a tree is not a refund: a child
 that was stopped was still paid for, and nothing here adjusts billing.
 
-## Reading the tree
+## Read the delegation tree
 
 Every delegated child carries its parent execution, the root of its tree,
 and its depth, so a tree can be reconstructed from the execution rows alone

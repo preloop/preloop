@@ -1,6 +1,6 @@
 # trigger.dev Integration
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 After this page you have a [trigger.dev](https://trigger.dev) task, written with the Vercel AI SDK, whose model calls go through the Preloop gateway and whose risky tool call (a refund) waits for a Preloop human approval before it runs.
 
