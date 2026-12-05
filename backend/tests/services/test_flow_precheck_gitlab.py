@@ -52,7 +52,7 @@ def gitlab_api(monkeypatch: pytest.MonkeyPatch) -> tuple[dict, list]:
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
         assert url.netloc == "forge.example.com"
         assert request.method == "GET"
-        assert request.headers["PRIVATE-TOKEN"] == "synthetic-token"
+        assert request.headers["PRIVATE-TOKEN"] in ("synthetic-token", "rotated-token")
         assert kwargs["allow_redirects"] is False
         assert 0 < kwargs["timeout"] <= 10
         assert url.path.startswith(ROOT)
@@ -337,6 +337,27 @@ async def test_issue_pages_are_capped_and_etag_preserves_pagination(
     with pytest.raises(PrecheckError) as error:
         await limited.list_issues(REPO, labels_all=[], milestone=None, unassigned=False)
     assert error.value.cause == CAUSE_REQUEST_BUDGET
+
+
+@pytest.mark.asyncio
+async def test_rotated_credential_cannot_reuse_an_old_response(
+    gitlab_api: tuple[dict, list],
+) -> None:
+    """Partition the TTL and ETag caches when a tracker changes credentials."""
+    routes, calls = gitlab_api
+    routes[("/issues", 1)] = (200, [{"iid": 1}], {"ETag": '"v1"'})
+    first = await build_reader(TRACKER, PrecheckBudget())
+    await first.list_issues(REPO, labels_all=[], milestone=None, unassigned=False)
+
+    rotated = SimpleNamespace(**{**vars(TRACKER), "resolved_api_key": "rotated-token"})
+    routes[("/issues", 1)] = (200, [{"iid": 2}], {})
+    second = await build_reader(rotated, PrecheckBudget())
+    result = await second.list_issues(
+        REPO, labels_all=[], milestone=None, unassigned=False
+    )
+    assert [issue.number for issue in result.items] == [2]
+    assert calls[-1][2]["PRIVATE-TOKEN"] == "rotated-token"
+    assert "If-None-Match" not in calls[-1][2]
 
 
 @pytest.mark.parametrize(

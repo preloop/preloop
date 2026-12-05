@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hmac
+import secrets
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from hashlib import sha256
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -53,6 +54,7 @@ _MAX_JOB_PAGES = 3
 _MAX_MERGE_REQUEST_DETAILS = 12
 _MAX_DISCUSSION_PAGES = 2
 _MAX_LABEL_EVENT_PAGES = 2
+_CACHE_KEY_SECRET = secrets.token_bytes(32)
 
 _STATUS = {
     "success": "success",
@@ -124,7 +126,10 @@ class GitLabPrecheckReader:
         self._client = client
         self._budget = budget
         self._cache_ttl = cache_ttl_seconds()
-        credential_digest = sha256(client.api_key.encode()).hexdigest()
+        # A process-local key scopes credential fingerprints to this cache.
+        credential_digest = hmac.new(
+            _CACHE_KEY_SECRET, client.api_key.encode(), "sha256"
+        ).hexdigest()
         self._scope = f"gitlab:{client.tracker_id}:{client.url}:{credential_digest}"
 
     @classmethod
