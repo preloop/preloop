@@ -109,8 +109,20 @@ export function emptyClassifier(): ClassifierForm {
   };
 }
 
+/** A data type a hand-written (non-console) rule already acts on. */
+export interface HandWrittenCoverage {
+  ruleId: string;
+  action: string;
+}
+
 export interface SensitiveDataForm {
   types: Record<string, TypeAction>;
+  /**
+   * Types covered by enabled hand-written rules. Read-only in the form: the
+   * console never adds them to its own rules, so ticking cannot duplicate
+   * a rule the policy author wrote (#2824).
+   */
+  handWritten: Record<string, HandWrittenCoverage>;
   locales: string[];
   customPatterns: CustomPatternForm[];
   keywords: KeywordListForm[];
@@ -153,6 +165,7 @@ function scopeMode(scope: Scope): ScopeMode {
 export function emptyForm(): SensitiveDataForm {
   return {
     types: {},
+    handWritten: {},
     locales: [],
     customPatterns: [],
     keywords: [],
@@ -199,9 +212,21 @@ export function blockToForm(block: unknown): SensitiveDataForm {
     .filter(isObject)
     .map((item) => readClassifier(item));
 
-  const rules = (Array.isArray(block.rules) ? block.rules : []).filter(
-    isConsoleRule
-  );
+  const allRules: Json[] = (
+    Array.isArray(block.rules) ? block.rules : []
+  ).filter(isObject);
+  for (const rule of allRules) {
+    if (rule.enabled === false) continue;
+    if (String(rule.id ?? '').startsWith(CONSOLE_RULE_PREFIX)) continue;
+    for (const type of strings(rule.types)) {
+      if (type in form.handWritten) continue;
+      form.handWritten[type] = {
+        ruleId: String(rule.id ?? ''),
+        action: String(rule.action ?? ''),
+      };
+    }
+  }
+  const rules = allRules.filter(isConsoleRule);
   let shared: Json | undefined;
   for (const action of ACTION_ORDER) {
     const rule = rules.find(
@@ -385,10 +410,18 @@ export function formToBlock(
   ) as Json[];
   const kept = previousRules.filter((rule) => !isConsoleRule(rule));
   const scope = effectiveScope(form);
+  // A type a hand-written rule covers joins a console rule only if a console
+  // rule already listed it: that keeps what is stored, and never adds a
+  // second rule for the same type.
+  const storedConsoleTypes = new Set(
+    previousRules.filter(isConsoleRule).flatMap((rule) => strings(rule.types))
+  );
   const consoleRules: Json[] = [];
   for (const action of ACTION_ORDER) {
     const types = Object.keys(form.types).filter(
-      (type) => form.types[type] === action
+      (type) =>
+        form.types[type] === action &&
+        (!(type in form.handWritten) || storedConsoleTypes.has(type))
     );
     if (!types.length) continue;
     const id = `${CONSOLE_RULE_PREFIX}${action}`;

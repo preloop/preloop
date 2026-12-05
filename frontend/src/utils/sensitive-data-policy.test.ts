@@ -325,3 +325,37 @@ describe('sensitive-data-policy', () => {
     ).to.equal(true);
   });
 });
+
+// #2824: hand-written rules are read, never duplicated by the console.
+describe('hand-written rule coverage', () => {
+  const block = {
+    rules: [
+      { id: 'mask-mail', on: ['tool.result'], types: ['email'], action: 'redact' },
+      { id: 'off', enabled: false, types: ['iban'], action: 'deny' },
+    ],
+  };
+
+  it('records the types enabled hand-written rules cover', () => {
+    const form = blockToForm(block);
+    expect(form.handWritten).to.deep.equal({
+      email: { ruleId: 'mask-mail', action: 'redact' },
+    });
+    expect(form.types).to.deep.equal({});
+  });
+
+  it('never adds a covered type to a console rule', () => {
+    const form = blockToForm(block);
+    form.types.email = 'notify';
+    form.types.iban = 'deny';
+    const rules = formToBlock(form, block)!.rules as Array<{
+      id: string;
+      types?: string[];
+    }>;
+    expect(rules.map((rule) => rule.id)).to.deep.equal([
+      'console-deny',
+      'mask-mail',
+      'off',
+    ]);
+    expect(rules[0].types).to.deep.equal(['iban']);
+  });
+});

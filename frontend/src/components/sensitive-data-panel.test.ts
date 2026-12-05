@@ -121,6 +121,56 @@ describe('sensitive-data-panel', () => {
     );
   });
 
+  // #2824: a type a hand-written rule covers reads as covered, and the form
+  // cannot add a second rule for it.
+  const HAND_WRITTEN = `version: "1.0"
+sensitive_data:
+  rules:
+    - id: mask-mail
+      on: [tool.result]
+      types: [email]
+      action: redact
+`;
+
+  it('shows a type a hand-written rule covers as ticked and read-only', async () => {
+    const el = await mount(HAND_WRITTEN);
+    const email = $<HTMLInputElement>(el, '#type-email');
+    expect(email.checked).to.equal(true);
+    expect(email.disabled).to.equal(true);
+    const note = $(el, '#type-email-rule');
+    expect(note.textContent).to.contain('mask-mail');
+    expect(note.textContent).to.contain('Redact in logs');
+    expect(email.getAttribute('aria-describedby')).to.equal('type-email-rule');
+    // Clicking a disabled box does nothing; the YAML keeps one rule.
+    email.click();
+    await el.updateComplete;
+    expect(generated(el)).to.deep.equal(parse(HAND_WRITTEN).sensitive_data && {
+      sensitive_data: parse(HAND_WRITTEN).sensitive_data,
+    });
+  });
+
+  it('keeps a duplicate that was already stored, without adding another', async () => {
+    const stored = `version: "1.0"
+sensitive_data:
+  rules:
+    - id: console-notify
+      on: [model.request, model.response, tool.args, tool.result]
+      types: [email]
+      action: notify
+    - id: mask-mail
+      on: [tool.result]
+      types: [email, iban]
+      action: redact
+`;
+    const el = await mount(stored);
+    // The console rule owns email, so its row stays editable.
+    expect($<HTMLInputElement>(el, '#type-email').disabled).to.equal(false);
+    expect($<HTMLInputElement>(el, '#type-iban').disabled).to.equal(true);
+    expect(generated(el)).to.deep.equal({
+      sensitive_data: parse(stored).sensitive_data,
+    });
+  });
+
   it('renders a stored policy and writes it back unchanged', async () => {
     const el = await mount(POLICY);
     expect($<HTMLInputElement>(el, '#type-iban').checked).to.equal(true);

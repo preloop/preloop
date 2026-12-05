@@ -130,6 +130,10 @@ export class SensitiveDataPanel extends LitElement {
       padding: 0.5rem 0;
       border-top: 1px solid var(--sl-color-neutral-100);
     }
+    .hint.type-rule {
+      margin: 0;
+      max-width: 22rem;
+    }
     .type-row:first-of-type {
       border-top: none;
     }
@@ -613,12 +617,18 @@ export class SensitiveDataPanel extends LitElement {
   private _renderTypeRow(type: SensitiveDataTypeInfo) {
     const action = this._form.types[type.id];
     const id = `type-${type.id}`;
+    // A hand-written rule already acts on this type. The form shows that and
+    // leaves the rule to the YAML: a console rule for the same type would be
+    // a duplicate (#2824).
+    const handWritten = action ? undefined : this._form.handWritten[type.id];
     return html`<div class="type-row" data-type=${type.id}>
       <label for=${id}>
         <input
           id=${id}
           type="checkbox"
-          .checked=${!!action}
+          .checked=${!!action || !!handWritten}
+          ?disabled=${!!handWritten}
+          aria-describedby=${handWritten ? `${id}-rule` : nothing}
           @change=${(e: Event) =>
             this._update((form) => {
               if ((e.target as HTMLInputElement).checked) {
@@ -657,7 +667,17 @@ export class SensitiveDataPanel extends LitElement {
                   >`
               )}
             </fieldset>`
-          : html`<span></span>`
+          : handWritten
+            ? html`<span class="hint type-rule" id="${id}-rule"
+                >${
+                  handWritten.action in ACTION_LABELS
+                    ? `${ACTION_LABELS[handWritten.action as TypeAction]}, set`
+                    : 'Set'
+                }
+                by the rule <code>${handWritten.ruleId || 'without an id'}</code>
+                in the policy YAML. Edit that rule there.</span
+              >`
+            : html`<span></span>`
       }
     </div>`;
   }
