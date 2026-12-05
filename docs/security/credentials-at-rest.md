@@ -1,81 +1,96 @@
 # Credentials at rest
 
-Every credential Preloop stores is either encrypted with the server's Fernet
-key or kept only as a one-way hash. This page lists each stored column that
-could hold one, how it is protected, and the migration that introduced that
-protection. A test (`backend/tests/models/test_credentials_at_rest_doc.py`)
-fails when a model gains a column whose name contains `secret`, `token`,
-`key`, `password` or `credential` without an entry here. Credentials inside
-JSON documents are listed separately below; a JSON column with a neutral name
-is not caught by that test, so review new configuration documents by hand.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop. Some listed tables (for example single sign-on and SCIM) are created by the shared schema but only used by Preloop Enterprise or Preloop Cloud features.
 
-## Key management
+Every credential Preloop stores in its database is either encrypted with the
+server's key or kept only as a one-way hash. This page lists each stored column
+that could hold a credential, how it is protected, and the database migration
+that added that protection.
 
-All encryption goes through `preloop.utils.encryption` (Fernet). The key is
-`SECURITY__ENCRYPTION_KEY`, or, when unset, a key derived from
-`SECURITY__SECRET_KEY`. There is one key for the whole deployment; changing it
-makes stored credentials unreadable, so rotate it only with a re-encryption
-plan.
+A test (`backend/tests/models/test_credentials_at_rest_doc.py`) fails when a
+model gains a column whose name contains `secret`, `token`, `key`, `password`
+or `credential` and this page has no row for it. Credentials inside JSON
+documents are listed separately below. The test does not catch a JSON column
+with a neutral name, so review new configuration documents by hand.
 
-Three forms of encryption are in use:
+## Manage the encryption key
 
-- **Fernet**: the column holds a Fernet token written by the owning service.
+All encryption goes through `preloop.utils.encryption`, which uses Fernet
+(symmetric authenticated encryption from the Python `cryptography` package).
+The key is `SECURITY__ENCRYPTION_KEY`. If that is not set, Preloop derives a key
+from `SECRET_KEY`. Set a dedicated `SECURITY__ENCRYPTION_KEY` for new
+deployments.
+
+There is one key for the whole deployment. Changing it makes stored
+credentials unreadable, so rotate it only with a plan to re-encrypt them.
+
+Three forms of protection appear in the tables below:
+
+- **Fernet**: the column holds a Fernet token written by the service that owns
+  it.
 - **Reference**: the column points to a `secret_reference` row whose
-  `encrypted_value` is a Fernet token (or an external secret manager
-  reference).
+  `encrypted_value` is a Fernet token (or a reference to an external secret
+  manager).
 - **Sealed**: the column type (`EncryptedText` or `SecretFieldsJSON` in
   `preloop.models.db.encrypted_types`) stores `enc:v1:<fernet token>` and
-  decrypts on read, so application code sees plaintext.
+  decrypts on read, so application code sees plain text.
 
-### Execution fingerprint rollout
+## Seal existing rows after an upgrade
 
-Revision `20261224_seal_exec_fp` registers the inventory backfill. Fresh
-databases enable protected writes immediately. Existing installations stay
-in compatibility mode during a rolling upgrade. Old and new workers can
-read newly issued credentials' masking inventories during that transition.
-The previous unkeyed digests remain readable in storage during this window.
+Revision `20261119_credentials_at_rest` changes no data inside the migration
+itself. It registers one backfill per sealed column in `agent_usage_backfill`.
+After the deploy, the sync scheduler seals existing rows in committed batches
+of 200, keeping a cursor per column. Rows that are already sealed are skipped,
+so you can stop and rerun the backfill safely. Until it finishes, the
+application reads both sealed and plain text values.
 
-Once all APIs, workers and schedulers are on the new release, run the following
-from an upgraded server with the deployment key. This switches writers together
-and releases the scheduler to seal historical prefixes and digests in batches.
+To run it by hand and see counts per column (never values):
+
+```bash
+python -m preloop.models.credential_encryption --dry-run   # count plain text values
+python -m preloop.models.credential_encryption             # seal everything
+```
+
+The manual run scans every row, so it also seals values that an older release
+wrote during a rolling upgrade.
+
+Before you roll back to a release without encryption at rest, run
+`python -m preloop.models.credential_encryption --decrypt`. That older release
+cannot read sealed values.
+
+### Turn on protected execution fingerprints
+
+Flow executions keep *credential fingerprints* so Preloop can mask issued
+credentials in captured output. Revision `20261224_seal_exec_fp` registers a
+backfill that protects them with a keyed HMAC.
+
+- New databases turn on protected writes right away.
+- Existing installations stay in compatibility mode during a rolling upgrade.
+  Old and new workers can both read the masking data of newly issued
+  credentials, and the old unkeyed digests stay readable in storage.
+
+Once every API, worker and scheduler runs the new release, run this from an
+upgraded server that has the deployment key. It switches all writers together
+and lets the scheduler seal the old prefixes and digests in batches:
 
 ```bash
 python -m preloop.models.credential_encryption --enable-execution-fingerprints
 ```
 
-New records retain their previous reader's digest and prefix under Fernet
-encryption alongside the deployment-keyed HMAC. Before starting older workers,
-run the following on the new release and let it finish. It switches writers
-back to compatibility mode, parks the background backfill, and unseals the
-legacy verifier. Old readers ignore the additional HMAC field. The global
-`--decrypt` command performs the same cutover while also unsealing other
-credential columns. Both procedures require the original deployment key.
+New records keep the old reader's digest and prefix, Fernet-encrypted, next to
+the deployment-keyed HMAC.
+
+Before you start older workers again, run this on the new release and let it
+finish. It switches writers back to compatibility mode, pauses the background
+backfill and unseals the legacy digest. Old readers ignore the extra HMAC
+field.
 
 ```bash
 python -m preloop.models.credential_encryption --restore-execution-fingerprints
 ```
 
-## Sealing existing rows
-
-Revision `20261119_credentials_at_rest` changes no data in the migration hook.
-It registers one backfill per sealed column in `agent_usage_backfill`; the
-sync scheduler seals existing rows after the deploy, 200 rows per committed
-batch, from a cursor per column. Rows already sealed are skipped, so the
-backfill can be stopped and rerun. Until it finishes, the application reads
-both sealed and plaintext values.
-
-Operators can run it by hand and get counts per column (never values):
-
-```bash
-python -m preloop.models.credential_encryption --dry-run   # count plaintext
-python -m preloop.models.credential_encryption             # seal everything
-```
-
-The manual run scans every row, so it also seals values that a previous
-release wrote during a rolling upgrade. Before rolling back to a release
-without encryption at rest, run
-`python -m preloop.models.credential_encryption --decrypt`; that release
-cannot read sealed values.
+The global `--decrypt` command does the same switch and also unseals the other
+credential columns. Both commands need the original deployment key.
 
 ## Credentials inside JSON documents
 
@@ -89,7 +104,7 @@ cannot read sealed values.
 | `managed_agent_enrollment.managed_config` | Same as `discovered_config` | `20261119_credentials_at_rest` |
 | `managed_agent_enrollment.backup_metadata` | Same as `discovered_config` | `20261119_credentials_at_rest` |
 
-Other encrypted columns whose names do not match the audit pattern:
+Other encrypted columns whose names do not match the test's name pattern:
 `secret_reference.encrypted_value`, `support_conversation.contact_encrypted`,
 `support_message.content_encrypted`,
 `upstream_mcp_oauth_transaction.context_encrypted` and
@@ -98,11 +113,12 @@ Other encrypted columns whose names do not match the audit pattern:
 ## Legacy columns not mapped by the application
 
 `ai_model.api_key`, `api_key.key` and `tracker.jira_webhook_secret` stay in
-the database for rolling upgrades but are no longer mapped. Revision
+the database for rolling upgrades, but the application models no longer map
+them. Revision
 `20261110_credential_backfill` moved their values to `secret_reference` rows
 or hashes; the release that drops them reruns that backfill first.
 
-## Deferred
+## Known plain text tokens (deferred)
 
 `approval_request.approval_token`, `user_invitation.token` and
 `registration_token.token` are random link tokens stored in plaintext. They

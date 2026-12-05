@@ -1,6 +1,6 @@
 # Daily CI and QA review preset
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 The **Daily CI and QA review** preset
 (`backend/presets/023-daily-ci-qa-review.yaml`) reviews your repositories'
@@ -107,10 +107,11 @@ The same data is `GET /api/v1/flows/{flow_id}/ci-health?days=7`.
 
 ## Running it often, cheaply
 
-New clones check an hour at a time for GitHub and GitLab. They run when
-the default branch is red, a run on the default branch or a pull or merge
-request has failed since the last run, or 24 hours have elapsed without
-a run. The preset stores this configuration.
+New clones use an hourly
+[pre-check](flow-triggers.md#pre-check-skip-a-tick-when-there-is-nothing-to-do)
+for GitHub and GitLab. They run when the default branch is red, a run on
+the default branch or a pull or merge request has failed since the last
+run, or 24 hours have elapsed without a run.
 
 <!-- example: fragment -->
 ```yaml

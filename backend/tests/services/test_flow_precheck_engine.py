@@ -796,3 +796,15 @@ class TestDigest:
         assert compute_digest(one) == compute_digest(two)
         two["a"]["items"][0]["head_sha"] = "z"
         assert compute_digest(one) != compute_digest(two)
+
+
+@pytest.mark.parametrize("base", ["forge.example.com", "https://forge.example.com:443"])
+def test_gitlab_clone_scope_normalizes_default_https_origin(base: str) -> None:
+    """Accept clone spellings that identify the saved GitLab server."""
+    tracker = SimpleNamespace(
+        connection_details={"url": "https://forge.example.com/gitlab/api/v4"},
+    )
+    assert (
+        engine._gitlab_clone_slug(f"{base}/gitlab/team/sub/app.git", tracker)
+        == "team/sub/app"
+    )

@@ -1,6 +1,6 @@
 # GitHub Copilot usage import
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Copilot requests go from the editor straight to GitHub, so the gateway never
 sees them. This import reads what GitHub reports about seats, premium-request
@@ -272,11 +272,11 @@ usage, budgets, quota, execution costs or per-issue cost rollups.
 
 ## Optional organization activity and inventory
 
-When the server exposes `copilot_seat_activity`, the OSS console adds vendor
+When the server exposes `copilot_seat_activity`, the open-source console adds vendor
 activity in Cost and inventory gaps in Agents. Access requires `view_cost`
 and the installed billing service's `reconciliation` capability. An absent
 plugin or a denied entitlement hides this data without a background upgrade
-prompt. The original OSS connection and cost summary remain available.
+prompt. The original open-source connection and cost summary remain available.
 
 The extension reads `GET /orgs/{org}/copilot/metrics/reports/organization-1-day`
 using the existing connection's token and daily import schedule. It needs

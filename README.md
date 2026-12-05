@@ -36,23 +36,28 @@ Works with Claude Code, Codex CLI, OpenCode, Pi, Deepseek Harness, Hermes, OpenC
 curl -fsSL https://preloop.ai/install/cli | sh
 
 # Windows, native (PowerShell): irm https://preloop.ai/install/cli.ps1 | iex
-# Details: docs/windows-cli.md
+# Details: docs/windows-cli.md. Contributors without Docker: docs/native-dev.md
 
 # The installer continues into sign-in and agent setup in your terminal.
 ```
 
-Press Enter for **Full onboarding**, then choose the agents to configure. Preloop connects their tools, routes supported model calls for budgets, enables live console control where supported, and sends an extension report. The optional flow runner defaults to No. Choose **Tools and approval hooks** for built-in shell and edit checks, or **MCP tools only** for a single MCP entry. The CLI backs up settings and prints the undo command. You can also connect an MCP client directly from **Tools → Connect an agent**. [Onboard local agents](docs/guide/quickstart-cli.md)
+Press Enter for **Full onboarding**, then choose the agents to configure. Preloop connects their tools, routes supported model calls for budgets, enables live console control where supported, and sends an extension report. The optional flow runner defaults to No. Choose **Tools and approval hooks** for built-in shell and edit checks, or **MCP tools only** for a single MCP entry. The CLI backs up settings and prints the undo command. You can also connect an MCP client directly from **Tools > Connect an agent**. [Onboard local agents](docs/guide/quickstart-cli.md)
 
 Claude Team and Enterprise admins can deliver the Preloop MCP server and optional subscription routing through [Claude organization managed settings](docs/guide/clients/claude-code.md#deliver-through-claude-organization-managed-settings). Teams that run Claude Code in Docker Compose can bake the Preloop hook bundle and extension restrictions into the image and check each role with `preloop agents status --check`: [Claude Team in Docker Compose](docs/guide/clients/claude-team-compose.md).
+
+For scripts, name the agent, for example `preloop agents onboard "Claude Code"`. Add `--level tools` for MCP only or `--level native` for MCP and built-in approval hooks. [Native approvals](docs/guide/cli.md#native-approvals)
+Claude Code users can choose a dedicated subscription token with `--setup-token` for unattended hosts. [Subscription setup and recovery](docs/guide/clients/subscription-recovery.md)
+
+For Claude Code fleet administrators, [extension restrictions](docs/operations/mdm-recipes.md#extension-restrictions)
+export reviewed account plugin denials and marketplace policy as a managed-settings
+drop-in. Preview and registration do not prove installation; vendor admin-console
+delivery for Preloop-routed agents remains unverified.
 
 <p align="center">
   <img alt="Preloop onboarding local agents into the control plane" src="frontend/public/assets/screenshots/quickstart/dark/agents-onboarding.webp" style="width: 100%; max-width: 1135px; border-radius: 12px;" />
 </p>
 
 ## Watch it work
-
-For scripts, name the agent, for example `preloop agents onboard "Claude Code"`. Add `--level tools` for MCP only or `--level native` for MCP and built-in approval hooks. [Native approvals](docs/guide/cli.md#native-approvals)
-Claude Code users can choose a dedicated subscription token with `--setup-token` for unattended hosts. [Subscription setup and recovery](docs/guide/clients/subscription-recovery.md)
 
 Onboarding, the MCP firewall, human approvals, and cutting session cost. Recorded against a real stack, no slideware.
 
@@ -85,7 +90,6 @@ Talk starts Claude Code and Codex conversations in a selected working directory.
 Session headers include the native session id and a copyable terminal resume
 command; `preloop sessions list --wide` and `--json` expose the same fields.
 
-
 ```text
 AI Agent → Preloop → [Policy]  → Allow / Deny / Require Approval → Execute
                    → [Gateway] → Budget + attribution             → Model
@@ -95,7 +99,9 @@ AI Agent → Preloop → [Policy]  → Allow / Deny / Require Approval → Execu
 
 One loop, end to end: an issue event arrives from GitHub, GitLab, Bitbucket Cloud or Jira. A flow starts an agent in a hosted container or on your own runner. Every tool call it makes passes the same firewall and approvals as your own agents, and every model call is charged to the flow's budget. The agent opens a pull request; the [Pull Request Reviewer](docs/guide/flows/pull-request-review.md) reviews it; review or CI feedback resumes [the implementation](docs/guide/flows/durable-implementation-feedback.md) on the same branch, and the result is a pull request you can review. You can steer the run with an operator note at any point, and the whole run is one timeline.
 
-[21 presets](backend/presets/README.md) ship in this repository, including:
+Flows can also open [interactive hosted conversations](docs/guide/flows/interactive-conversations.md) in the console or through Slack, Mattermost, Discord and Microsoft Teams using OpenCode or DeepSeek Harness, with live follow-ups and checkpoint-based resume.
+
+[25 presets](backend/presets/README.md) ship in this repository, including:
 
 - [Issue Triage Assistant](docs/guide/flows/issue-triage.md) and issue refinement
 - [Pull Request Reviewer](docs/guide/flows/pull-request-review.md)
@@ -106,7 +112,7 @@ One loop, end to end: an issue event arrives from GitHub, GitLab, Bitbucket Clou
 - [Security audit presets](docs/guide/flows/security-audit-presets.md): SBOM verify, exploit check, release audit. They collect machine evidence for CRA- and EU AI Act-style reviews. That is not a conformity assessment, certification, or legal advice.
 - [Observe / Eval](./backend/presets/003-observe-eval.yaml)
 - Component due diligence, architecture and strategy review, repo code health review
-- Standards compliance walk, release backport, weekly model price review
+- Standards compliance walk, release backport, weekly model price review, docs currency review, portfolio review, audio transcription and transcript evaluation, Ask Preloop and Ask an onboarded agent
 
 Or write your own. Trigger from CI with the [`run-flow` GitHub Action](docs/guide/flows/github-actions.md); run agents on [private runners](docs/guide/runners/quickstart-linux.md); let a flow start child flows with [flow delegation](docs/guide/flows/flow-delegation.md). Tracker setup: [Bitbucket and Jira quickstart](docs/guide/bitbucket-jira-quickstart.md); [Bitbucket Data Center](docs/guide/bitbucket-data-center.md) is available as an opt-in provider. [Azure DevOps](docs/guide/azure-devops-tracker.md) supports Azure Repos reviews with diff-anchored findings, one updated summary, optional token-owner voting, and Azure Boards work items as issues.
 
@@ -252,10 +258,3 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Maintainers: follow the [protected-branc
 [Apache License 2.0](LICENSE). Copyright (c) 2026 Spacecode AI Inc.
 
 Release assets carry signed Sigstore build provenance and checksums ([verification](./docs/release-verification.md)). The [release SBOM audit gate](./docs/release-sbom-audit.md) checks both architectures of every release image and the tag's security workflows. Windows CLI notes: [windows-cli.md](./docs/windows-cli.md), [code signing policy](./docs/code-signing-policy.md). Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-Flows can also open [interactive hosted conversations](docs/guide/flows/interactive-conversations.md) in the console or through Slack, Mattermost, Discord and Microsoft Teams using OpenCode or DeepSeek Harness, with live follow-ups and checkpoint-based resume.
-
-For Claude Code fleet administrators, [extension restrictions](docs/operations/mdm-recipes.md#extension-restrictions)
-export reviewed account plugin denials and marketplace policy as a managed-settings
-drop-in. Preview and registration do not prove installation; vendor admin-console
-delivery for Preloop-routed agents remains unverified.

@@ -1,6 +1,6 @@
 # Sample signed evidence pack
 
-Editions: OSS, Cloud, Enterprise.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
 
 This is a signed evidence pack you can check yourself, without an account
 and without asking us. We pointed our own Release Security Audit at our own

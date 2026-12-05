@@ -1,6 +1,6 @@
 # Signed releases and verification
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
 Version tags published by `scripts/release.sh` run the GitHub Actions
 [Release workflow](https://github.com/preloop/preloop/blob/main/.github/workflows/release.yml). Since v0.15.0, that workflow

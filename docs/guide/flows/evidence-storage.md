@@ -1,16 +1,15 @@
 # Evidence storage and retention
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-Audit-style flows write a human-readable pack under `/workspace/evidence/`
-plus `/workspace/result.json`. This page is the operator runbook for how
+Audit-style flows write an evidence pack (a set of human-readable files
+under `/workspace/evidence/`) plus `/workspace/result.json`. This page is the operator runbook for how
 that pack is transported, stored, retrieved and retained. It does **not**
 claim WORM, object-lock, certification, or CRA Article 14 filing. It does
 now carry a legal hold, which is a Preloop-level control and not a storage
 guarantee: see [Retention and legal hold](#retention-and-legal-hold) for
-exactly what that does and does not mean. Cross-link the
-[security audit presets](security-audit-presets.md) guide for the JSON
-contracts themselves.
+exactly what that does and does not mean. For the JSON contracts
+themselves, see [security audit presets](security-audit-presets.md).
 
 ## Inspect an execution outcome
 
@@ -47,7 +46,7 @@ channels, incomplete publications and results without matching proof report
 `unconfirmed`. Reads use stored evidence. Historical executions can have an
 empty selection list and unknown capture or validation.
 
-## Transports
+## How evidence travels from the agent
 
 **Legacy log channel (default).** `FLOW_ARTIFACT_DIRECT_UPLOAD` is off and
 `FLOW_EVIDENCE_LOG_PLAINTEXT` is on (the default). Hosted Docker copies the
@@ -76,9 +75,8 @@ what was captured. Every response from `evidence-status` carries `signed`,
 and any available pack without a signature carries `unsigned_reason`
 (`legacy_transport`, or `no_signature` for an artifact captured before signing
 existed or when the account key could not be used); the console labels both.
-Failed
-persist is visible as `evidence-status: failed` or `missing`; it must not
-look like a successful receipt. Existing downloads keep working.
+A failed persist shows as `evidence-status: failed` or `missing`, never as
+a successful receipt. Existing downloads keep working.
 
 **Plaintext log channel off.** Set `FLOW_EVIDENCE_LOG_PLAINTEXT=false`
 (`flow_evidence_log_plaintext`) when a deployment must not put evidence in
@@ -122,8 +120,8 @@ operation. It is not a storage credential. Agent containers never receive
 else. An account bearer token, however privileged, is refused with `401`
 and a body naming the operator endpoints instead
 (`.../evidence`, `.../evidence-status`), and the pair is deliberately absent
-from `openapi.yaml`: it is not a read path for people or SDKs. Undocumented
-is not disabled, the runner still calls it.
+from `openapi.yaml`: it is not a read path for people or SDKs. It is
+undocumented but not disabled, because the runner still calls it.
 
 Private Docker completions report the final evidence PUT as top-level
 `evidence_upload` (`uploaded`, `failed`, or `absent`) next to `result`.
@@ -384,7 +382,7 @@ GET  /api/v1/retention/purge-preview   # what today's purge would remove, per cl
 
 ### In the console
 
-Settings > Records edits days per class, never below the floor, and previews
+Audit > Records edits days per class, never below the floor, and previews
 what a purge would remove. Purge itself stays a deployment setting. The page
 says when the sweeper is off, so a stated policy is not mistaken for a
 deletion that already happened.
@@ -474,7 +472,7 @@ POST /api/v1/retention/holds/{id}/release     # {"reason": "..."}
 
 ### In the console
 
-Settings > Records lists legal holds, and the same page is where retention
+Audit > Records lists legal holds, and the same page is where retention
 days are edited. A flow execution, an approval, and a runtime session each
 offer place and release for that one record. A hold is still not object lock:
 the execution page shows `object_lock` as false.
@@ -563,7 +561,7 @@ generated files) are exported with their bytes. Add
 `&runtime_session_id=<id>` to limit the artifact members to one session; the
 other record classes still cover the whole period. In the console, the
 session toolbar's **Add to evidence export** opens this export on
-Settings > Records with the session and its dates filled in.
+Audit > Records with the session and its dates filled in.
 
 `artifacts/manifest.json` is a JSON list of A2A v1 `Artifact` objects built
 with the same mapping the rest of the artifact surface uses
@@ -672,7 +670,7 @@ each audit row.
 
 ### In the console
 
-Settings > Records, under Audit integrity, shows sealed and unsealed counts,
+Audit > Records, under Audit integrity, shows sealed and unsealed counts,
 the seal lag, and the latest checkpoint. Verify chain runs on the server.
 Verify offline shows `preloop audit verify` and the account key id, with a
 download of the public key. The audit timeline links there. A clean result
@@ -740,7 +738,7 @@ all. `preloop audit keys` prints them for that purpose.
 
 ### In the console
 
-Settings > Records lists the active key and retired keys, and can rotate a
+Audit > Records lists the active key and retired keys, and can rotate a
 key. Period exports are on the same page: the download names the signing key
 from the response headers and shows `preloop evidence verify` with that key
 file. The execution page downloads an evidence pack and shows the integrity
@@ -811,14 +809,14 @@ the storage layer.
 7. Decide record retention per class and set `RETENTION_PURGE_ENABLED`
    deliberately. Until it is on, nothing is deleted and the stated retention
    is not enforced. Run `GET /api/v1/retention/purge-preview`, or Preview
-   purge on Settings > Records, before the first enabled pass.
+   purge on Audit > Records, before the first enabled pass.
 8. Place a legal hold before an incident review starts, not after the
    payload window has closed. A hold pins bytes that are still there; it
-   cannot bring back bytes already cleared. Place it from Settings > Records
+   cannot bring back bytes already cleared. Place it from Audit > Records
    or from the execution, approval, or session page, or with
    `POST /api/v1/retention/holds`.
 9. Copy signed checkpoints (`GET /api/v1/audit/chain/checkpoints`, or the
-   table on Settings > Records) and the public keys (`preloop audit keys`,
+   table on Audit > Records) and the public keys (`preloop audit keys`,
    or Download public key on that page) somewhere Preloop cannot write. Held
    only here, they prove consistency between two things under the same
    control. Run `preloop audit verify` on a schedule and treat a break as an
@@ -830,7 +828,7 @@ the storage layer.
 Cloud plans can limit the age of reports, session replay events, and derived
 optimization records visible in the product. With the new pricing ladder
 activated, Free includes 183 days, Pro 365 days, and Team and Business 730 days.
-Legacy and custom subscriptions retain longer agreed terms. Self-hosted OSS
+Legacy and custom subscriptions retain longer agreed terms. Self-hosted open-source Preloop
 has no cloud analytics cutoff. An upgrade cannot restore records already
 removed; the advertised period is a maximum available window, not a promise
 of historical backfill.

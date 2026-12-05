@@ -64,3 +64,6 @@ someone answers.
 
 The agent writes `/workspace/result.json` with `"status": "success" | "error"`,
 the transcript and summary artifact ids and `audio_stored`.
+
+To evaluate the transcripts this flow deposits on a schedule, use the
+[Transcript evaluation preset](transcript-evaluation.md).

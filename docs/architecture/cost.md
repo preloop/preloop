@@ -1,5 +1,13 @@
 # Cost Analytics and Budgeting
 
+Editions: Preloop (open source). Contributor documentation for this repository.
+
+For usage, see [Session optimization](../guide/cost/session-optimization.md). Related: [data model](data-model.md).
+
+![Cost > Spend in the console: totals, spend over time and breakdown tabs](../images/reference/console-cost.png)
+
+Cost analytics turns gateway telemetry into explainable spend and budget health. This chapter covers the `ApiUsage` ledger, OSS API/UX boundaries, and the Enterprise plugin split.
+
 ## Weekly report links
 
 Weekly report links reuse Spend, Approvals, Attention and Weekly Review with
@@ -25,10 +33,6 @@ suggestions are the report's current account-wide top three; cache findings
 come from its bounded scan of the sessions ranked by cache writes in the week.
 These scopes are stated on their lists. Reads never request model analysis
 or refresh external outcome evidence.
-
-Editions: OSS. Contributor documentation for this repository.
-
-Cost analytics turns gateway telemetry into explainable spend and budget health. This chapter covers the `ApiUsage` ledger, OSS API/UX boundaries, and the Enterprise plugin split.
 
 ## Progressive reporting
 
@@ -84,7 +88,7 @@ import. Each of those writes bumps the account's `cost_cache_revision` in
 The metadata is part of every key and is read fresh on each request, so every
 worker and replica stops serving older aggregates at once; the worker that
 handled an OSS reprice or CSV reconciliation also drops its entries,
-including in-flight ones. EE repricing that does not go through these paths
+including in-flight ones. Preloop Enterprise repricing that does not go through these paths
 may take up to the TTL to appear.
 
 The console keeps `GET /cost/summary` and `GET /cost/timeseries` answers for
@@ -129,7 +133,7 @@ session or a run"; migration `20261203_session_keys_idx`). Before that index
 the planner walked the global `ix_api_usage_timestamp` and discarded every
 other tenant's rows, so the cost grew with the whole table, not the account.
 
-## Cost Analytics and Budgeting
+## Cost analytics design boundaries
 *   **Purpose:** Turn model usage telemetry into explainable spend, enforceable budgets, and optimization guidance.
 *   **Canonical Ledger:** `ApiUsage` remains the source of truth for model call tokens, estimated cost, provider, model, runtime principal, API key, flow, managed agent, and runtime-session attribution.
 *   **Idle Cache Expiry:** `preloop.services.context_analysis` extends `CacheProfile` with `CacheIdleExpiryEvent` rows when consecutive content-stable gateway calls are separated by more than the provider idle TTL (Anthropic 5m, OpenAI 10m, Gemini 1h, DeepSeek 2h) and ApiUsage shows a cache_read collapse plus cache_creation spike. Extra cost is `(write_price_per_1k - read_price_per_1k) * rewritten_tokens` from the vendored catalog; optimize/replay surfaces only measured, per-session figures.
@@ -142,7 +146,7 @@ other tenant's rows, so the cost grew with the whole table, not the account.
 *   **OSS UX Boundary:** Open source should answer "how much was spent?", "who or what spent it?", and "which budget applies?" with enough drill-down to inspect the related session timeline.
 *   **Enterprise UX Boundary:** Enterprise should answer "why was it spent?", "was it worth it?", and "how could it be optimized?" at scale with LLM-assisted reviews, anomaly detection, forecasting, showback/chargeback, credits/promotions, exports, and workflow automation.
 *   **Default AI Model Use:** Enterprise session-value analysis should call the account's default AI model through the Preloop Gateway, producing an auditable meta-usage record for the evaluation itself. The analysis should reference redacted session summaries, gateway events, tool calls, approvals, and final outcomes rather than unrestricted raw prompts.
-*   **Plugin Boundary:** Backend features beyond OSS summaries and budget-health tracking must live in Enterprise plugins under `./plugins/`, likely extending `plugins/billing/` for budget policy enforcement, pricing overrides, FinOps, credits, promotions, forecasting, exports, and value-review jobs. The shared frontend should gate those panels with feature flags.
+*   **Plugin Boundary:** Backend features beyond OSS summaries and budget-health tracking must live in Preloop Enterprise plugins (the billing plugin, which is not part of this repository) for budget policy enforcement, pricing overrides, FinOps, credits, promotions, forecasting, exports, and value-review jobs. The shared frontend should gate those panels with feature flags.
 *   **Budget Actions:** Core enforcement should continue to block or warn before upstream dispatch. Enterprise plugins can add escalations, Slack/mobile notifications, approval requirements for expensive calls, and post-hoc anomaly workflows.
 
 ## Cost per work item
@@ -456,7 +460,6 @@ regional feed, and report providers or cache policies that could not be verified
 Alibaba prices land in the dedicated region store of each process; scoped regional
 allowlists can admit newly reviewed SKUs, while freshness and effective dates
 prevent stale native overlays or newer tariffs from corrupting historical estimates. See [configuration and publication](../guide/model-price-refresh.md).
-
 
 Governance analysis remains visible through purpose-targeted reads for its own
 allowance and the weekly policy section. It does not consume customer budget

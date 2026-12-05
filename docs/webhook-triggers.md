@@ -1,11 +1,11 @@
-# Webhook Triggers
+# Trigger a flow from a webhook
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in Preloop (open source).
 
-Flows can be triggered by an inbound webhook:
+A flow can start when another system sends it an HTTP request (an inbound webhook). Send a JSON body to the flow's webhook URL:
 
 ```
-POST /webhooks/flows/{flow_id}/{webhook_secret}
+POST /api/v1/webhooks/flows/{flow_id}/{webhook_secret}
 Content-Type: application/json
 ```
 
@@ -23,7 +23,11 @@ Flow reads and lists never return the credential. They return
 `webhook_secret_rotated_at` (null when no explicit rotation was recorded).
 The same redaction applies to create, update and preset responses.
 
-To obtain a new credential, use the **Rotate webhook secret** button on the
+## Rotate the webhook secret
+
+![The Flows list. Open a flow to find the Rotate webhook secret button](images/reference/console-flows.png)
+
+To get a new secret, use the **Rotate webhook secret** button on the
 flow page, or:
 
 ```bash
@@ -56,7 +60,7 @@ one. Supplying a replacement secret through the existing flow-update API
 remains supported and records rotation metadata and an audit event without
 returning the value.
 
-## Prompt placeholders
+## Cap long payload fields in prompts {#prompt-placeholders}
 
 Webhook fields are unbounded. A Dependabot pull-request body can be tens of
 KiB of release notes, and interpolating it with
@@ -85,7 +89,7 @@ without the filter are unchanged. Preset 002 (pull-request reviewer) caps the
 description at 16 KiB. Flows cloned from that preset keep their own prompt
 copy until someone refreshes it.
 
-## Seeding `/workspace` files (`workspace_files`)
+## Seed files into `/workspace` (`workspace_files`)
 
 Instead of embedding large fixtures into the prompt via
 `{{trigger_event.payload.*}}` (brittle, token-expensive), the payload may
@@ -114,7 +118,7 @@ commands can consume them.
 
 ### Validation rules
 
-The declaration is validated at trigger time. `POST /flows/{flow_id}/trigger`
+The declaration is validated at trigger time. `POST /api/v1/flows/{flow_id}/trigger`
 and the webhook trigger endpoint reject an invalid declaration with `400` and
 an oversized one with `413`, naming the cap, the actual size and the overage.
 No execution record is created. Trigger paths that do not go through those
@@ -152,7 +156,7 @@ workspace (including a symlinked target file) are refused and fail the
 execution. The workspace root itself is canonicalized first, so images
 where `/workspace` resolves through a symlink work normally.
 
-### Audit & prompt hygiene
+### Audit and prompt hygiene
 
 - The validated path list is stamped onto the execution record under
   `trigger_event_details._workspace_file_paths`.
@@ -162,6 +166,9 @@ where `/workspace` resolves through a symlink work normally.
 
 ### See also
 
+- [Flow triggers](guide/flows/flow-triggers.md): every way a flow can start.
+- [Restricted CI](guide/flows/restricted-ci.md): trigger flows from CI with scoped credentials.
+- [Pull Request Reviewer](guide/flows/pull-request-review.md): the preset that caps the PR description with `truncate`.
 - [Security audit presets](guide/flows/security-audit-presets.md): CI-fed
   SBOM verification, exploit checking, and release audits that consume
   `workspace_files`-seeded artifacts.

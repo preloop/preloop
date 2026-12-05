@@ -1,6 +1,6 @@
 # Security Considerations
 
-Editions: OSS. Contributor documentation for this repository.
+Editions: Preloop (open source). Contributor documentation for this repository.
 
 Auth, tenancy, redaction, and secret custody are platform concerns, not agent self-reporting. This chapter covers the security checklist, redaction policy, secret service, the tamper-evident audit chain and record signatures, security-screen scoring, and `preloop.security`.
 
@@ -388,7 +388,7 @@ snapshots account, principal, project, flow and repository immutably; historical
 account-wide endpoints are never inferred to be machine-owned.
 
 Dispatch requires the stable principal's current `subscription:create` grant,
-active account/principal and unchanged resource binding, plus any EE denial.
+active account/principal and unchanged resource binding, plus any denial from a Preloop Enterprise plugin.
 Removing that action or disabling the principal prevents future delivery,
 including queued retries. Revoking an initiating API key blocks that key's API
 use while retaining principal-owned subscriptions and accepted delivery rights.

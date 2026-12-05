@@ -26,6 +26,40 @@ class HostedSpendExceededError(ValueError):
     """The verified included balance cannot cover a requested reservation."""
 
 
+class HostedCreditHeldError(HostedSpendExceededError):
+    """Purchased credit is held by other reservations, not spent.
+
+    Raised instead of the plain prepaid-credit refusal when the request would
+    fit if the account's outstanding holds (allowance and credit) were
+    released. Callers may wait for those holds to settle and reserve again; a
+    plain ``HostedSpendExceededError`` means the purchased credit is spent.
+    """
+
+    def __init__(
+        self,
+        *,
+        required: Decimal,
+        balance: Decimal,
+        held: Decimal,
+        allowance_held: Decimal = ZERO,
+    ) -> None:
+        """Record the arithmetic behind the refusal.
+
+        Args:
+            required: Credit share this request needs once no hold is
+                outstanding (zero when its allowance would cover it).
+            balance: Credit balance before outstanding holds.
+            held: Credit held by outstanding reservations.
+            allowance_held: Monthly allowance held by outstanding reservations.
+        """
+        super().__init__("Prepaid credit is held by outstanding calls")
+        self.reason = "held"
+        self.required = required
+        self.balance = balance
+        self.held = held
+        self.allowance_held = allowance_held
+
+
 def money(value: Any) -> Decimal:
     try:
         amount = Decimal(str(value))
@@ -135,6 +169,46 @@ def snapshot(
     }
 
 
+def _raise_if_only_held(
+    db: Session,
+    *,
+    account_id: Any,
+    amount: Decimal,
+    monthly_limit: Any | None,
+    period: models.HostedSpendMonth,
+    multiplier: Decimal,
+) -> None:
+    """Raise ``HostedCreditHeldError`` when only outstanding holds block credit.
+
+    Recomputes the credit share as if no reservation were outstanding: the
+    allowance minus what is spent, and the credit balance without holds. Never
+    authorizes anything; the caller still refuses this attempt.
+    """
+    from preloop.models.crud import hosted_credit
+
+    capacity = hosted_credit.reservation_capacity(db, account_id=account_id)
+    if capacity is None:
+        return
+    balance, credit_held = capacity
+    if credit_held <= ZERO and period.reserved <= ZERO:
+        return
+    allowance_part = amount
+    if monthly_limit is not None:
+        allowance_part = min(amount, max(money(monthly_limit) - period.spent, ZERO))
+    credit_part = money((amount - allowance_part) * multiplier)
+    # Debt above the floor never blocks a request its allowance covers, so a
+    # zero credit share only needs the floor; any other share needs balance.
+    if balance > hosted_credit.CREDIT_FLOOR and (
+        credit_part == ZERO or credit_part <= balance
+    ):
+        raise HostedCreditHeldError(
+            required=credit_part,
+            balance=balance,
+            held=credit_held,
+            allowance_held=period.reserved,
+        )
+
+
 def reserve(
     db: Session,
     *,
@@ -213,6 +287,14 @@ def reserve(
         if available <= hosted_credit.CREDIT_FLOOR or (
             credit_part > ZERO and credit_part > available
         ):
+            _raise_if_only_held(
+                db,
+                account_id=account_id,
+                amount=amount,
+                monthly_limit=monthly_limit,
+                period=period,
+                multiplier=multiplier,
+            )
             raise HostedSpendExceededError("Prepaid credit is exhausted")
     elif monthly_limit is not None and period.spent + period.reserved + amount > money(
         monthly_limit

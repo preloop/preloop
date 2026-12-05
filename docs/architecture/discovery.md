@@ -1,6 +1,8 @@
 # Discovery Source Observations
 
-This chapter covers the core and plugin split for discovery evidence: observation storage, scoped reads and the console presentation.
+Editions: Preloop (open source) stores observations. Correlation and read policy come from an optional plugin in Preloop Cloud and Preloop Enterprise. Contributor documentation for this repository.
+
+This page explains how discovery evidence is split between the core and a plugin. It covers how observations are stored, how reads are scoped to a tenant, and how the console shows them.
 
 ## Discovery evidence storage
 

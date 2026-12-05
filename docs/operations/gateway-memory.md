@@ -1,6 +1,6 @@
 # Gateway memory: what a concurrent large response costs
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Gateway replicas were OOMKilled while three agents called
 `/openai/v1/responses` at the same time (issue #670). Losing a replica

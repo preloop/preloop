@@ -1,6 +1,6 @@
 # Deploy agents onto remote Linux hosts
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 The console's SSH and GCP deployment actions run the same `preloop agents
 install-runtime` and live validation path as the CLI. Success requires a real
