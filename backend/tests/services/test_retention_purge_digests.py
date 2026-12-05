@@ -262,9 +262,7 @@ def test_session_and_digest_batches_share_one_budget(db_session, account):
     assert len(result.applied_cutoffs) == 3
 
 
-def test_a_dry_run_leaves_out_segments_of_sessions_it_would_purge(
-    db_session, account
-):
+def test_a_dry_run_leaves_out_segments_of_sessions_it_would_purge(db_session, account):
     """The preview key means what the real run means: kept sessions only."""
     gone = _session(db_session, account.id, started_days=900, active_days=900)
     _segment(db_session, gone, index=0, age_days=900)
