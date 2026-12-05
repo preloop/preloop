@@ -2008,7 +2008,7 @@ def _schedule_talk_push(database: Any, **kwargs: Any) -> None:
         try:
             await database.run(partial(talk_push.notify_talk_event, **kwargs))
         except Exception:  # noqa: BLE001 - a push must not break the socket
-            logger.warning("Talk push failed", exc_info=True)
+            logger.warning("Talk push failed")
 
     task = asyncio.get_running_loop().create_task(_send())
     _talk_push_tasks.add(task)
