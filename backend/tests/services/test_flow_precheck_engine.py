@@ -30,6 +30,7 @@ from preloop.services.flow_precheck_reader import (
     CheckRunState,
     FailedRun,
     IssueState,
+    OpenFixCandidate,
     PrecheckBudget,
     PrecheckError,
     PullRequestState,
@@ -73,12 +74,14 @@ class FakeReader:
         *,
         prs: Sequence[PullRequestState] = (),
         branch: Optional[BranchCheckState] = None,
+        fixes: Sequence[OpenFixCandidate] = (),
         runs: Sequence[FailedRun] = (),
         issues: Sequence[IssueState] = (),
         error: Optional[PrecheckError] = None,
         delay: float = 0.0,
     ) -> None:
         self.prs, self.branch, self.runs, self.issues = prs, branch, runs, issues
+        self.fixes = fixes
         self.error, self.delay = error, delay
         self.calls: List[Dict[str, Any]] = []
 
@@ -95,6 +98,9 @@ class FakeReader:
     ) -> ReadPage:
         items = tuple(p for p in self.prs if include_drafts or not p.is_draft)
         return await self._answer(ReadPage(items=items), kind="prs")
+
+    async def list_open_fix_candidates(self, repository: str, *, base: str) -> ReadPage:
+        return await self._answer(ReadPage(tuple(self.fixes)), kind="fixes")
 
     async def default_branch_check_state(
         self, repository: str, *, branch: str, required_only: bool
@@ -166,7 +172,7 @@ def facts(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
     monkeypatch.setattr(
         engine,
         "_read_internal_facts",
-        lambda db, flow, needs_active: engine._InternalFacts(
+        lambda db, flow, **kwargs: engine._InternalFacts(
             last_run_at=state["last_run_at"],
             last_real_run_at=state["last_real_run_at"],
             active_pull_request_urls=set(state["active"]),
@@ -184,7 +190,7 @@ def facts(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
 
 def flow_with(precheck: Dict[str, Any]) -> Any:
     return SimpleNamespace(
-        id="flow-1",
+        id="11111111-2222-4333-8444-555555555555",
         account_id="account-1",
         precheck=precheck,
         trigger_project_ids=None,
@@ -225,6 +231,7 @@ class TestSchema:
         assert parsed.applies_to == ["schedule"]
         assert parsed.on_error == "fail"
         assert parsed.run_if == "any"
+        assert parsed.governor == "exempt"
         check = parsed.checks[0]
         assert check.exclude.approved_and_mergeable is True
         assert check.exclude.active_execution is True
@@ -234,6 +241,18 @@ class TestSchema:
         "document",
         [
             {"checks": []},
+            {"governor": "hold", **PRS},
+            {"governor": None, **PRS},
+            {
+                "checks": [
+                    {
+                        "id": "red",
+                        "type": "default_branch_ci",
+                        "branch": "next",
+                        "skip_if_own_fix_open": True,
+                    }
+                ]
+            },
             {"checks": [{"id": "x", "type": "script"}]},
             {"checks": [{"id": "x", "type": "issues", "typo": 1}]},
             {"checks": [{"id": "x", "type": "issues", "max_items": 51}]},
@@ -254,6 +273,16 @@ class TestSchema:
             FlowPrecheck.model_validate(
                 {"checks": [{"id": "x", "type": "failed_ci_runs", "since": since}]}
             )
+
+
+async def test_governor_only_precheck_runs_without_tracker_reads(facts: Any) -> None:
+    """The reserved governor marker allows a pre-check with no flow checks."""
+    reader = FakeReader()
+    outcome = await run({"governor": "obey", "checks": []}, reader)
+    assert outcome.action == "run"
+    assert outcome.document["governor"] == "obey"
+    assert outcome.document["checks"] == {}
+    assert reader.calls == []
 
 
 # -- scope ------------------------------------------------------------------

@@ -34,6 +34,7 @@ from preloop.services.flow_precheck_reader import (
     IssueState,
     PrecheckBudget,
     PrecheckError,
+    OpenFixCandidate,
     PullRequestState,
     ReadPage,
     _parse_time,
@@ -147,12 +148,14 @@ class GitLabPrecheckReader:
         client = GitLabTracker(tracker_id, token, details, authenticate=False)
         return cls(client, budget)
 
-    async def _get(self, path: str, **params: Any) -> ConditionalResponse:
+    async def _get(
+        self, path: str, *, fresh: bool = False, **params: Any
+    ) -> ConditionalResponse:
         """GET a fixed API path, preserving pagination metadata on cache hits."""
         if params:
             path = f"{path}?{urlencode(sorted(params.items()))}"
         key = f"{self._scope} GET {path}"
-        cached: ConditionalResponse | None = RESULT_CACHE.get(key)
+        cached: ConditionalResponse | None = None if fresh else RESULT_CACHE.get(key)
         if cached is not None:
             return cached
         previous: ConditionalResponse | None = ETAG_CACHE.get(key)
@@ -223,12 +226,20 @@ class GitLabPrecheckReader:
         return branch
 
     async def _pages(
-        self, path: str, *, max_pages: int, per_page: int = _PAGE_SIZE, **params: Any
+        self,
+        path: str,
+        *,
+        max_pages: int,
+        per_page: int = _PAGE_SIZE,
+        fresh: bool = False,
+        **params: Any,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Follow pagination hints using only a locally generated page number."""
         items: list[dict[str, Any]] = []
         for page in range(1, max_pages + 1):
-            response = await self._get(path, per_page=per_page, page=page, **params)
+            response = await self._get(
+                path, fresh=fresh, per_page=per_page, page=page, **params
+            )
             rows = _rows(response)
             items.extend(rows)
             next_page = response.headers.get("X-Next-Page")
@@ -368,6 +379,31 @@ class GitLabPrecheckReader:
         )
         return item, truncated
 
+    async def list_open_fix_candidates(self, repository: str, *, base: str) -> ReadPage:
+        """Read fresh same-project merge requests without enrichment."""
+        rows, truncated = await self._pages(
+            f"{_project_path(repository)}/merge_requests",
+            max_pages=MAX_PULL_REQUEST_PAGES,
+            fresh=True,
+            state="opened",
+            scope="all",
+            target_branch=base,
+        )
+        return ReadPage(
+            items=tuple(
+                OpenFixCandidate(
+                    _number(row, "iid"),
+                    row["web_url"],
+                    row["source_branch"],
+                    row["title"],
+                )
+                for row in rows
+                if row.get("source_project_id") is not None
+                and row["source_project_id"] == row.get("target_project_id")
+            ),
+            truncated=truncated,
+        )
+
     async def default_branch_check_state(
         self, repository: str, *, branch: str, required_only: bool
     ) -> BranchCheckState:
@@ -396,7 +432,7 @@ class GitLabPrecheckReader:
         if pipeline is None:
             return BranchCheckState(repository, branch, sha, ())
         pipeline_id = _number(pipeline, "id")
-        jobs, _ = await self._pages(
+        jobs, truncated = await self._pages(
             f"{path}/pipelines/{pipeline_id}/jobs", max_pages=_MAX_JOB_PAGES
         )
         checks = [
@@ -418,6 +454,8 @@ class GitLabPrecheckReader:
                     pipeline.get("web_url"),
                 )
             )
+        if truncated:
+            checks.append(CheckRunState("pipeline jobs", "pending"))
         return BranchCheckState(repository, branch, sha, tuple(checks))
 
     async def list_failed_ci_runs(

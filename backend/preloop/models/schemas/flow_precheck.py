@@ -160,6 +160,10 @@ class DefaultBranchCiCheck(_CheckBase):
         description="Branch to read; empty means the repository default branch.",
     )
     state: Literal["failing", "passing"] = "failing"
+    skip_if_own_fix_open: bool = Field(
+        default=False,
+        description="Skip the tick when this flow has an open fix for the red default branch.",
+    )
     required_only: bool = Field(
         default=True,
         description=(
@@ -168,6 +172,15 @@ class DefaultBranchCiCheck(_CheckBase):
             "credential cannot read branch protection."
         ),
     )
+
+    @model_validator(mode="after")
+    def _validate_own_fix_guard(self) -> DefaultBranchCiCheck:
+        """Only a failing default-branch check can guard red-branch fixes."""
+        if self.skip_if_own_fix_open and (self.branch or self.state != "failing"):
+            raise ValueError(
+                "skip_if_own_fix_open requires a failing default-branch check"
+            )
+        return self
 
 
 class PrecheckSinceHours(_Strict):
@@ -247,6 +260,10 @@ class FlowPrecheck(_Strict):
     """A flow's pre-check: run only when the tracker says there is work."""
 
     version: Literal[1] = 1
+    governor: Literal["obey", "exempt"] = Field(
+        default="exempt",
+        description="Whether this flow opts into the account governor.",
+    )
     applies_to: List[PrecheckTriggerKind] = Field(
         default_factory=_default_applies_to,
         min_length=1,
@@ -285,7 +302,17 @@ class FlowPrecheck(_Strict):
             "max_skip_hours still forces a run."
         ),
     )
-    checks: List[PrecheckCheck] = Field(min_length=1, max_length=MAX_PRECHECK_CHECKS)
+    checks: List[PrecheckCheck] = Field(
+        max_length=MAX_PRECHECK_CHECKS,
+        description="At least one check is required unless governor is obey.",
+    )
+
+    @model_validator(mode="after")
+    def _require_checks_when_exempt(self) -> FlowPrecheck:
+        """Permit an empty check list for a governor-only pre-check."""
+        if not self.checks and self.governor != "obey":
+            raise ValueError("checks may be empty only when governor is obey")
+        return self
 
     @field_validator("applies_to")
     @classmethod

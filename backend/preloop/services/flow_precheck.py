@@ -46,7 +46,12 @@ from urllib.parse import unquote, urlsplit
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from preloop.models.schemas.flow_precheck import FlowPrecheck, OpenPullRequestsCheck
+from preloop.models.crud.default_branch_ci import Observation
+from preloop.models.schemas.flow_precheck import (
+    DefaultBranchCiCheck,
+    FlowPrecheck,
+    OpenPullRequestsCheck,
+)
 from preloop.services.flow_precheck_reader import (
     CAUSE_ENGINE_ERROR,
     CAUSE_TIMEOUT,
@@ -157,6 +162,7 @@ class CheckResult:
     items: List[Dict[str, Any]]
     truncated: bool
     summary: str
+    blocked_by: Optional[Dict[str, Any]] = None
 
     def as_document(self, check_type: str) -> Dict[str, Any]:
         """The check's entry in the decision document."""
@@ -184,6 +190,9 @@ class CheckContext:
     previous_tick_at: Optional[datetime]
     #: Normalized URLs of pull requests a live execution is bound to.
     active_pull_request_urls: Set[str]
+    flow_id: str = ""
+    legacy_fixes: Optional[Callable[[Mapping[str, bool]], Awaitable[Set[str]]]] = None
+    branch_observations: List[Observation] = field(default_factory=list)
 
 
 CheckFunction = Callable[[Any, CheckContext], Awaitable[CheckResult]]
@@ -636,7 +645,9 @@ async def evaluate_precheck(
                     git_clone_config=flow.git_clone_config,
                 ),
                 _read_internal_facts(
-                    db, flow, needs_active=_needs_active_executions(parsed)
+                    db,
+                    flow,
+                    needs_active=_needs_active_executions(parsed),
                 ),
             )
         )
@@ -661,11 +672,30 @@ async def evaluate_precheck(
             readers[key] = await factory(repo.tracker, budget)
         return readers[key]
 
+    async def legacy_fixes(candidates: Mapping[str, bool]) -> Set[str]:
+        from preloop.models.crud import crud_flow_execution
+
+        return await _off_loop(
+            lambda: crud_flow_execution.published_default_branch_fixes(
+                db, flow_id=flow.id, account_id=flow.account_id, candidates=candidates
+            )
+        )
+
     results: Dict[str, Dict[str, Any]] = {}
     error: Optional[PrecheckError] = None
+    blocked_by: Optional[Dict[str, Any]] = None
+    branch_observations: List[Observation] = []
 
     async def run_all() -> None:
-        for check, repositories in plans:
+        nonlocal blocked_by
+        # A guard must get its answer before an unrelated check can fail or match.
+        for check, repositories in sorted(
+            plans,
+            key=lambda plan: not (
+                isinstance(plan[0], DefaultBranchCiCheck)
+                and plan[0].skip_if_own_fix_open
+            ),
+        ):
             evaluate = CHECKS.get(check.type)
             if evaluate is None:
                 raise PrecheckError(
@@ -680,6 +710,9 @@ async def evaluate_precheck(
                 last_run_at=facts.last_run_at,
                 previous_tick_at=previous_tick,
                 active_pull_request_urls=facts.active_pull_request_urls,
+                flow_id=str(flow.id),
+                legacy_fixes=legacy_fixes,
+                branch_observations=branch_observations,
             )
             try:
                 result = await evaluate(check, context)
@@ -687,8 +720,11 @@ async def evaluate_precheck(
                 exc.check = exc.check or check.id
                 raise
             results[check.id] = result.as_document(check.type)
+            if result.blocked_by:
+                blocked_by = result.blocked_by
+                break
 
-    current = parsed.checks[0].id
+    current = parsed.checks[0].id if parsed.checks else None
     try:
         await asyncio.wait_for(run_all(), timeout=budget.remaining_seconds())
     except PrecheckError as exc:
@@ -712,10 +748,23 @@ async def evaluate_precheck(
             check=pending[0] if pending else current,
         )
 
+    if branch_observations and trigger_kind != "dry_run":
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from preloop.services.ci_health.branch_history import record_observations
+
+        try:
+            await _off_loop(lambda: record_observations(branch_observations))
+        except SQLAlchemyError as exc:
+            logger.warning(
+                "Could not save default-branch CI history: %s", type(exc).__name__
+            )
+
     document: Dict[str, Any] = {
         "version": 1,
         "evaluated_at": iso(moment),
         "run_if": parsed.run_if,
+        "governor": parsed.governor,
         "forced": False,
         "requests": budget.requests,
         "checks": results,
@@ -743,8 +792,22 @@ async def evaluate_precheck(
             error_message=message[:2000],
         )
 
+    if blocked_by:
+        reason = "open_default_branch_fix"
+        document.update(decision="skip", reason=reason, blocked_by=blocked_by)
+        cap_document(document)
+        summary = (
+            f"Default branch already has an open fix from this flow: "
+            f"{blocked_by['repository']} #{blocked_by['number']} ({blocked_by['url']})"
+        )
+        return PrecheckOutcome(
+            action="skip", document=document, summary=summary[:1000], reason=reason
+        )
+
     matched = [entry["matched"] for entry in results.values()]
-    should_run = any(matched) if parsed.run_if == "any" else all(matched)
+    should_run = not matched or (
+        any(matched) if parsed.run_if == "any" else all(matched)
+    )
     # Computed before capping, so a truncation does not change the identity
     # of the work.
     digest = compute_digest(results)

@@ -15,6 +15,7 @@ import re
 import shlex
 import tarfile
 import uuid
+from urllib.parse import quote, urlsplit
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable, Any, Dict, List, Optional
@@ -337,6 +338,7 @@ def evidence_capture_max_bytes() -> int:
 PR_RESPONSE_FILE = f"{EVIDENCE_DIR_PATH}/pr.json"
 PR_LOOKUP_FILE = f"{EVIDENCE_DIR_PATH}/pr-lookup.json"
 PR_PAYLOAD_FILE = f"{EVIDENCE_DIR_PATH}/pr-payload.json"
+PR_FIX_LABEL_FILE = f"{EVIDENCE_DIR_PATH}/pr-fix-label.json"
 PR_OPENED_LOG_MARKER = "PRELOOP_PR_OPENED"
 FLOW_PR_TITLE_FILE = "/tmp/preloop-flow-pr-title.txt"
 FLOW_PR_BODY_FILE = "/tmp/preloop-flow-pr-body.txt"
@@ -372,6 +374,7 @@ out_path, head, base, kind = sys.argv[1:5]
 issue_number, flow_name, execution_link = sys.argv[5:8]
 commit_count = int(sys.argv[8] or "0")
 head_sha = sys.argv[9] if len(sys.argv) > 9 else ""
+fix_title, fix_label, fix_label_path = (sys.argv[10:] + ["", "", ""])[:3]
 
 
 def _read(path):
@@ -408,6 +411,15 @@ title, body, warnings = select_metadata(
     commit_body=commit_body,
     issue_number=issue_number,
 )
+if fix_title:
+    title = fix_title
+if fix_label_path:
+    Path(fix_label_path).unlink(missing_ok=True)
+if fix_label and title.startswith(DEFAULT_BRANCH_FIX_TITLE_PREFIX):
+    if kind == "github":
+        Path(fix_label_path).write_text(json.dumps({"labels": [fix_label]}), encoding="utf-8")
+else:
+    fix_label = ""
 for warning in warnings:
     print("PRELOOP_PR_METADATA_WARNING: " + warning, file=sys.stderr)
 if execution_link and head_sha:
@@ -432,6 +444,8 @@ if reason and not applied:
         body += extra if len(encoded) <= budget else encoded[:budget].decode("utf-8", "ignore")
 if kind == "gitlab":
     payload = {"title": title, "description": body, "source_branch": head, "target_branch": base}
+    if fix_label:
+        payload["labels"] = fix_label
 elif kind == "bitbucket":
     payload = {
         "title": title,
@@ -823,6 +837,33 @@ def interpolate_git_config_text(
     return resolved.strip()
 
 
+def _github_fix_label_shell(*, token_ref: str, api_url: str, label: str) -> str:
+    """Apply the configured label only after this run opened its own PR."""
+    label_path = quote(label, safe="")
+    create_json = shlex.quote(json.dumps({"name": label, "color": "b60205"}))
+    auth = f'-H "Authorization: token {token_ref}"'
+    return f"""
+    if [ "${{HTTP_CODE:-}}" = "201" ] && [ -s {PR_FIX_LABEL_FILE} ]; then
+      PR_NUMBER=$("$PRELOOP_PR_PY" -c 'import json,sys; n=json.load(sys.stdin)["number"]; assert type(n) is int and n > 0; print(n)' < {PR_RESPONSE_FILE}) || PR_NUMBER=
+      if [ -n "$PR_NUMBER" ]; then
+        LABEL_HTTP=$(curl -sS -o /dev/null -w "%{{http_code}}" {auth} \
+          "{api_url}/labels/{label_path}") || LABEL_HTTP=000
+        # A concurrent publisher may create it between these requests.
+        if [ "$LABEL_HTTP" = "404" ]; then
+          curl -sS -o /dev/null {auth} -H 'Content-Type: application/json' \
+            --data-binary {create_json} "{api_url}/labels" || true
+        fi
+        LABEL_HTTP=$(curl -sS -o /dev/null -w "%{{http_code}}" {auth} \
+          -H 'Content-Type: application/json' \
+          --data-binary @{PR_FIX_LABEL_FILE} "{api_url}/issues/$PR_NUMBER/labels") || LABEL_HTTP=000
+        if [ "$LABEL_HTTP" != "200" ]; then
+          echo "PRELOOP_PR_METADATA_WARNING: default-branch fix label could not be applied (HTTP $LABEL_HTTP)" >&2
+        fi
+      fi
+    fi
+"""
+
+
 def build_write_pr_payload_shell(
     *,
     head: str,
@@ -831,6 +872,8 @@ def build_write_pr_payload_shell(
     issue_number: str = "",
     flow_name: str = "",
     execution_link: str = "",
+    fix_title: str = "",
+    fix_label: str = "",
 ) -> str:
     """Shell that JSON-encodes the create-PR/MR body from files + result.json."""
 
@@ -857,7 +900,7 @@ def build_write_pr_payload_shell(
     if [ -z "$PRELOOP_PR_PY" ]; then
       echo "Cannot encode PR payload: python3 is required in the agent image"
     else
-      $PRELOOP_PR_PY - {argv} "$(git rev-parse HEAD)" <<'PRELOOP_PR_PY'
+      $PRELOOP_PR_PY - {argv} "$(git rev-parse HEAD)" {shlex.quote(fix_title)} {shlex.quote(fix_label)} {PR_FIX_LABEL_FILE} <<'PRELOOP_PR_PY'
 {WRITE_PR_PAYLOAD_PY}
 PRELOOP_PR_PY
     fi
@@ -5093,6 +5136,78 @@ fi
         )
         return []
 
+    def _default_branch_fix(
+        self, execution_context: Dict[str, Any], repo_url: str | None
+    ) -> tuple[str, str] | None:
+        """Return the observed default branch and repair title for this clone."""
+        config = execution_context.get("git_clone_config") or {}
+        if not config.get("default_branch_fix_label") or not repo_url:
+            return None
+        trigger = execution_context.get("trigger_event_data")
+        if not isinstance(trigger, dict) or trigger.get("source") != "schedule":
+            return None
+        payload = trigger.get("payload")
+        precheck = payload.get("precheck") if isinstance(payload, dict) else None
+        if (
+            not isinstance(precheck, dict)
+            or precheck.get("decision") != "run"
+            or precheck.get("precheck_error")
+        ):
+            return None
+        checks = precheck.get("checks")
+        check = checks.get("main_red") if isinstance(checks, dict) else None
+        if (
+            not isinstance(check, dict)
+            or not check.get("matched")
+            or check.get("type") != "default_branch_ci"
+        ):
+            return None
+        path = (
+            urlsplit(strip_url_credentials(repo_url))
+            .path.rstrip("/")
+            .removesuffix(".git")
+        )
+        items = check.get("items")
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            repository = item.get("repository")
+            branch = _validated_git_ref(item.get("branch"))
+            if (
+                item.get("state") == "failing"
+                and branch
+                and isinstance(repository, str)
+                and path.casefold().endswith("/" + repository.casefold())
+            ):
+                failures = item.get("failing_checks")
+                first = failures[0] if isinstance(failures, list) and failures else None
+                name = str(first.get("name") or "") if isinstance(first, dict) else ""
+                name = " ".join(name.split())[:55]
+                title = pr_metadata.DEFAULT_BRANCH_FIX_TITLE_PREFIX + name
+                return branch, (
+                    pr_metadata.bounded_text(title, title=True) if name else ""
+                ) or (pr_metadata.DEFAULT_BRANCH_FIX_TITLE_PREFIX + "required CI")
+        return None
+
+    def _ci_health_target(
+        self, execution_context: Dict[str, Any], *, red: bool = False
+    ) -> str | None:
+        """Return the stable namespace for this flow's auto-generated CI branches."""
+        config = execution_context.get("git_clone_config") or {}
+        if (
+            not config.get("default_branch_fix_label")
+            or config.get("publication_mode", "legacy") != "legacy"
+            or self._is_resume_execution(execution_context)
+        ):
+            return None
+        try:
+            prefix = pr_metadata.ci_health_branch_prefix(
+                str(execution_context["flow_id"]), red=red
+            )
+            return prefix + uuid.UUID(str(execution_context["execution_id"])).hex[:8]
+        except (KeyError, ValueError):
+            return None
+
     def _resolve_git_branch_plan(
         self, execution_context: Dict[str, Any], git_config: Dict[str, Any]
     ) -> tuple[str, str, Optional[str], str, str]:
@@ -5165,7 +5280,9 @@ fi
                     safe_flow_name = branch_slug(
                         execution_context.get("flow_name", "flow")
                     )
-                    target_branch = f"preloop/{safe_flow_name}-{execution_id[:8]}"
+                    target_branch = self._ci_health_target(execution_context) or (
+                        f"preloop/{safe_flow_name}-{execution_id[:8]}"
+                    )
 
         commit_sha = self._extract_commit_sha_from_trigger(trigger_data)
         if commit_sha:
@@ -6103,6 +6220,10 @@ true
             not repo_source
         )
         repo_target = str(repo_config.get("target_branch") or "") or target_branch
+        fix = self._default_branch_fix(execution_context, repo_url)
+        if fix and (red_target := self._ci_health_target(execution_context, red=True)):
+            repo_source = fix[0]
+            repo_target = red_target
         pin_sha = self._repository_pin_sha(repo_config)
         if pin_sha:
             commands = [
@@ -6436,6 +6557,22 @@ true
             else ""
         )
 
+        fix = self._default_branch_fix(execution_context, repo_url)
+        fix_title = fix[1] if fix and fix[0] == safe_source else ""
+        default_base = (repo_config or {}).get("default_branch")
+        uses_default_base = (
+            safe_source == default_base
+            if default_base
+            else not (
+                (repo_config or {}).get("source_branch")
+                or git_config.get("source_branch")
+            )
+        )
+        fix_label = (
+            str(git_config.get("default_branch_fix_label") or "")
+            if fix_title or uses_default_base
+            else ""
+        )
         prepare = (
             build_flow_pr_text_files_shell(title=flow_title, body=flow_body)
             + build_commit_pr_text_files_shell(source_branch=safe_source)
@@ -6446,6 +6583,8 @@ true
                 issue_number=issue_number,
                 flow_name=flow_name,
                 execution_link=execution_link,
+                fix_title=fix_title,
+                fix_label=fix_label,
             )
         )
         if effective_type == "github":
@@ -6477,6 +6616,15 @@ true
             return (
                 prepare
                 + curl_cmd
+                + (
+                    _github_fix_label_shell(
+                        token_ref=token_ref,
+                        api_url=f"https://api.github.com/repos/{owner}/{repo}",
+                        label=fix_label,
+                    )
+                    if fix_label
+                    else ""
+                )
                 + build_github_pr_capture_shell(
                     token_ref=token_ref,
                     owner=owner,
@@ -7110,7 +7258,12 @@ true
             explicit_source = execution_context.get(
                 "_git_explicit_source_branch", source_branch
             )
+            default_target = safe_target
             for idx, repo_config in enumerate(repositories):
+                safe_target = default_target
+                repo_url = self._resolve_repository_clone_url(
+                    repo_config, idx, execution_context, publication_trigger
+                )
                 # Each repository's PR targets its own base, not the first's.
                 publication_base = (
                     _validated_git_ref(
@@ -7120,6 +7273,11 @@ true
                     )
                     or safe_source
                 )
+                fix = self._default_branch_fix(execution_context, repo_url)
+                if fix and (
+                    red_target := self._ci_health_target(execution_context, red=True)
+                ):
+                    publication_base, safe_target = fix[0], red_target
                 resumed_on_target = publication_base == safe_target
                 if resumed_on_target:
                     publication_base = _validated_git_ref(
@@ -7155,10 +7313,6 @@ true
                         execution_context, idx, token
                     )
 
-                trigger_data = execution_context.get("trigger_event_data", {})
-                repo_url = self._resolve_repository_clone_url(
-                    repo_config, idx, execution_context, trigger_data
-                )
                 host_kind = (
                     tracker_host_kind(strip_url_credentials(repo_url))
                     if repo_url

@@ -415,3 +415,31 @@ async def test_gitlab_api_error_follows_on_error(
         "cause": "server_error",
     }
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_open_fix_scan_ignores_forks_and_revalidates(
+    gitlab_api: tuple[dict, list],
+) -> None:
+    """Read live same-project fixes with no MR detail or review requests."""
+    routes, calls = gitlab_api
+    row = {
+        "iid": 11,
+        "web_url": f"{ORIGIN}/gitlab/{REPO}/-/merge_requests/11",
+        "title": "Fix the default branch: tests",
+        "source_project_id": 171,
+        "target_project_id": 171,
+        "source_branch": "preloop/ci-health-123-red-deadbeef",
+    }
+    routes[("/merge_requests", 1)] = (200, [], {"X-Next-Page": ""})
+    reader = await build_reader(TRACKER, PrecheckBudget())
+    assert not (await reader.list_open_fix_candidates(REPO, base="main")).items
+    routes[("/merge_requests", 1)] = (
+        200,
+        [row, {**row, "iid": 12, "source_project_id": 172}],
+        {"X-Next-Page": ""},
+    )
+    page = await reader.list_open_fix_candidates(REPO, base="main")
+    assert [candidate.number for candidate in page.items] == [11]
+    assert len(calls) == 2
+    assert {query["target_branch"] for _, query, _ in calls} == {"main"}

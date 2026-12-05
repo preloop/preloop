@@ -47,6 +47,7 @@ from .ai_model import AIModel
 from .flow_change_proposal import FlowChangeProposal
 from .flow_state import FlowState
 from .flow_artifact import FlowArtifact
+from .default_branch_ci import DefaultBranchCiTransition
 from .flow import Flow
 from .flow_definition_snapshot import (
     ExecutionConfigurationSelection,
@@ -345,6 +346,7 @@ __all__ = [
     "ClientVersionLog",
     "Comment",
     "AIModel",
+    "DefaultBranchCiTransition",
     "Flow",
     "FlowChangeProposal",
     "FlowState",

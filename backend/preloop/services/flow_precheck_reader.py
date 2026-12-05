@@ -29,6 +29,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
+from urllib.parse import quote
 
 import httpx
 
@@ -217,6 +218,16 @@ class PullRequestState:
 
 
 @dataclass(frozen=True)
+class OpenFixCandidate:
+    """An open PR to the default branch from the same repository."""
+
+    number: int
+    url: str
+    head_branch: str
+    title: str
+
+
+@dataclass(frozen=True)
 class CheckRunState:
     """One check or commit status on a commit."""
 
@@ -285,6 +296,10 @@ class PrecheckTrackerReader(Protocol):
         claim_labels: Sequence[str] = (),
     ) -> ReadPage:
         """Open pull requests with review, merge, check and thread state."""
+        ...
+
+    async def list_open_fix_candidates(self, repository: str, *, base: str) -> ReadPage:
+        """Read open PRs targeting the default branch without review enrichment."""
         ...
 
     async def default_branch_check_state(
@@ -634,6 +649,33 @@ class GitHubPrecheckReader:
             truncated=result.truncated,
         )
 
+    async def list_open_fix_candidates(self, repository: str, *, base: str) -> ReadPage:
+        """Read fresh, bounded same-repository pulls targeting the given base."""
+        self._split(repository)
+        items: list[OpenFixCandidate] = []
+        for page in range(1, MAX_PULL_REQUEST_PAGES + 1):
+            rows = await self._get(
+                f"/repos/{repository}/pulls",
+                {"state": "open", "base": base, "per_page": 100, "page": page},
+                what=f"open fixes on {repository}",
+            )
+            if not isinstance(rows, list) or not all(
+                isinstance(row, dict) for row in rows
+            ):
+                raise PrecheckError(CAUSE_BAD_RESPONSE, "GitHub returned invalid pulls")
+            for row in rows:
+                head = row.get("head") or {}
+                source = (head.get("repo") or {}).get("full_name") or ""
+                if source.casefold() == repository.casefold():
+                    items.append(
+                        OpenFixCandidate(
+                            row["number"], row["html_url"], head["ref"], row["title"]
+                        )
+                    )
+            if len(rows) < 100:
+                return ReadPage(tuple(items), truncated=False)
+        return ReadPage(tuple(items), truncated=True)
+
     async def default_branch_check_state(
         self, repository: str, *, branch: str, required_only: bool
     ) -> BranchCheckState:
@@ -642,22 +684,29 @@ class GitHubPrecheckReader:
 
         async def load() -> BranchCheckState:
             target = branch or await self._default_branch(repository)
-            runs = await self._get(
-                f"/repos/{repository}/commits/{target}/check-runs",
-                {"per_page": 100, "filter": "latest"},
-                what=f"check runs on {repository}@{target}",
-            )
+            ref = quote(target, safe="")
             statuses = await self._get(
-                f"/repos/{repository}/commits/{target}/status",
+                f"/repos/{repository}/commits/{ref}/status",
                 {"per_page": 100},
                 what=f"commit statuses on {repository}@{target}",
             )
-            checks: List[CheckRunState] = []
             head_sha = statuses.get("sha") if isinstance(statuses, dict) else None
+            if not isinstance(head_sha, str) or not re.fullmatch(
+                r"[a-fA-F0-9]{3,64}", head_sha
+            ):
+                raise PrecheckError(
+                    CAUSE_BAD_RESPONSE, "GitHub returned no branch head"
+                )
+            # A push between these requests must not pair two different heads.
+            runs = await self._get(
+                f"/repos/{repository}/commits/{head_sha}/check-runs",
+                {"per_page": 100, "filter": "latest"},
+                what=f"check runs on {repository}@{target}",
+            )
+            checks: List[CheckRunState] = []
             for run in (runs or {}).get("check_runs") or []:
                 if not isinstance(run, dict):
                     continue
-                head_sha = head_sha or run.get("head_sha")
                 if run.get("status") != "completed":
                     state = "pending"
                 else:
@@ -687,7 +736,7 @@ class GitHubPrecheckReader:
             if required_only:
                 try:
                     protection = await self._get(
-                        f"/repos/{repository}/branches/{target}/protection/"
+                        f"/repos/{repository}/branches/{ref}/protection/"
                         "required_status_checks",
                         what=f"required checks of {repository}@{target}",
                     )
