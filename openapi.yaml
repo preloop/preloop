@@ -50327,6 +50327,16 @@ components:
           maxItems: 20
           title: Branches
           description: Only these branches; empty means all.
+        scope:
+          type: string
+          enum:
+          - all
+          - default_branch_and_pull_requests
+          title: Scope
+          description: With default_branch_and_pull_requests, include runs on the
+            default branch and runs triggered by pull or merge requests. Omit branches
+            when using this scope.
+          default: all
         workflows:
           items:
             type: string

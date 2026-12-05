@@ -5092,7 +5092,9 @@ def update_flow(
 
     prepare_flow_update(db=db, flow=flow, flow_in=flow_in, current_user=current_user)
     sent = flow_in.model_fields_set
-    if sent & {"precheck", "trigger_project_ids", "git_clone_config"}:
+    if sent & {"precheck", "trigger_project_ids", "git_clone_config"} or (
+        "is_enabled" in sent and flow_in.is_enabled is True and not flow.is_enabled
+    ):
         # The scope is the flow after the save: a sent field replaces the
         # stored one, an omitted field keeps it.
         _reject_invalid_precheck(

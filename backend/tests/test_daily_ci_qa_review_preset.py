@@ -74,8 +74,11 @@ def test_schedule_payload_carries_the_knobs(preset: dict[str, Any]) -> None:
     """Every knob is in the payload with a generic default."""
     schedule = preset["schedule_config"]
     assert preset["trigger_event_types"] == ["schedule"]
-    assert schedule["type"] == "daily"
-    assert schedule["at"] == "06:00"
+    assert (schedule["type"], schedule["every"], schedule["unit"]) == (
+        "interval",
+        1,
+        "hours",
+    )
     assert schedule["payload"] == KNOBS
 
 
@@ -237,7 +240,7 @@ GUIDE_PATH = (
 
 
 def _guide_precheck_setup() -> dict[str, Any]:
-    """The hourly schedule and pre-check the guide recommends for GitHub."""
+    """Read the hourly setup documented for GitHub and GitLab."""
     text = GUIDE_PATH.read_text()
     section = text[text.index("## Running it often, cheaply") :]
     block = section[section.index("```yaml") + len("```yaml") :]
@@ -245,21 +248,14 @@ def _guide_precheck_setup() -> dict[str, Any]:
     return loaded
 
 
-def test_the_preset_ships_without_a_precheck(preset: dict[str, Any]) -> None:
-    """GitLab has no pre-check reader yet, so the preset keeps none (#2544)."""
-    assert "precheck" not in preset
-
-
-def test_the_guide_setup_is_a_valid_flow(preset: dict[str, Any]) -> None:
-    """The documented hourly schedule and pre-check validate on the preset."""
+def test_the_preset_ships_the_documented_precheck(preset: dict[str, Any]) -> None:
+    """The preset stores the exact hourly schedule and pre-check from the guide."""
     setup = _guide_precheck_setup()
-    data = {k: v for k, v in preset.items() if k not in {"slug"}}
-    data["precheck"] = setup["precheck"]
-    data["schedule_config"] = {
-        **setup["schedule_config"],
-        "payload": preset["schedule_config"]["payload"],
+    assert setup["precheck"] == preset["precheck"]
+    assert setup["schedule_config"] == {
+        k: v for k, v in preset["schedule_config"].items() if k != "payload"
     }
-    flow = schemas.FlowCreate(**data)
+    flow = schemas.FlowCreate(**preset)
     assert flow.precheck is not None
     assert flow.precheck.max_skip_hours == 24
     assert flow.precheck.skip_unchanged is True
@@ -288,11 +284,17 @@ def test_prompt_puts_a_red_default_branch_first(prompt: str, phrase: str) -> Non
     assert phrase in prompt
 
 
-class TestGuidePrecheckDecisions:
-    """The guide's pre-check skips a quiet hour, runs on red, forces daily."""
+class TestPresetPrecheckDecisions:
+    """The stored pre-check skips a quiet hour, runs on red, forces daily."""
 
-    @pytest.fixture
-    def evaluate(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+    @pytest.fixture(params=["github", "gitlab"])
+    def evaluate(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        preset: dict[str, Any],
+        request: pytest.FixtureRequest,
+    ) -> Any:
+        from dataclasses import replace
         from datetime import timedelta
 
         from preloop.services import flow_precheck as engine
@@ -303,8 +305,9 @@ class TestGuidePrecheckDecisions:
         )
 
         state: dict[str, Any] = {"last_real_run_at": NOW - timedelta(hours=1)}
+        repo = replace(REPOSITORY, tracker_type=request.param)
         monkeypatch.setattr(
-            engine, "resolve_flow_repositories", lambda db, **kw: [REPOSITORY]
+            engine, "resolve_flow_repositories", lambda db, **kw: [repo]
         )
         monkeypatch.setattr(
             engine,
@@ -320,7 +323,7 @@ class TestGuidePrecheckDecisions:
             return operation()
 
         monkeypatch.setattr(engine, "_off_loop", inline)
-        precheck = _guide_precheck_setup()["precheck"]
+        precheck = preset["precheck"]
 
         async def run(reader: Any, *, hours_since_run: float = 1) -> Any:
             state["last_real_run_at"] = NOW - timedelta(hours=hours_since_run)
@@ -364,6 +367,6 @@ class TestGuidePrecheckDecisions:
     async def test_a_quiet_day_still_gets_its_daily_run(self, evaluate: Any) -> None:
         from tests.services.test_flow_precheck_engine import FakeReader, green_branch
 
-        outcome = await evaluate(FakeReader(branch=green_branch()), hours_since_run=25)
+        outcome = await evaluate(FakeReader(branch=green_branch()), hours_since_run=24)
         assert outcome.action == "run"
         assert outcome.document["forced"] is True
