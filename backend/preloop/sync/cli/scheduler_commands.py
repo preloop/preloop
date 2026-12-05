@@ -356,6 +356,24 @@ async def run_scheduler_async(
         misfire_grace_time=3600,
     )
 
+    # Keep local classifier models loaded (#2779). The interval stays below
+    # the model server's unload timeout; a pass with no classifiers is one
+    # indexed query.
+    async def _publish_classifier_keep_warm() -> None:
+        try:
+            await event_bus_service.publish_task("keep_classifier_models_warm")
+        except Exception:
+            logger.error("Failed to publish keep_classifier_models_warm")
+
+    scheduler.add_job(
+        _publish_classifier_keep_warm,
+        trigger=IntervalTrigger(seconds=settings.classifier_keep_warm_interval_seconds),
+        id="classifier_keep_warm",
+        replace_existing=True,
+        max_instances=1,
+        misfire_grace_time=60,
+    )
+
     # Post-deploy data backfills. Migrations only register them (the Helm
     # pre-upgrade hook has a five-minute budget); a worker advances pending
     # ones in committed batches. The first pass runs shortly after start, so

@@ -415,7 +415,16 @@ row also carries `derived_deleted`: rows removed from tables that quote the
 records, counted separately so a report says how many sessions went without
 inflating the number by their search chunks. A runtime-session purge also
 names `runtime_session_artifact`, the artifact rows the session delete
-cascades.
+cascades, and `governance_session_digest`, the per-session digest segments
+it cascades.
+
+Digest segments of a session that is still kept follow the same
+runtime-session retention: a segment whose window ended before the cutoff is
+deleted even while its session stays active, and the audit row counts these
+as `governance_session_digest_expired`. Two kinds stay: every segment of a
+held session, and each session's newest segment, which the digest sweep reads
+to continue the session. A dry run counts the expired segments without
+deleting them.
 
 Two high-volume tables are not record classes of their own and are swept
 only when `RETENTION_PURGE_HIGH_VOLUME_ENABLED=true` as well. It is a second

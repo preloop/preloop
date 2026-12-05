@@ -3,7 +3,8 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func, text
+from sqlalchemy import cast, func, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.future import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -88,6 +89,24 @@ class CRUDAccount(CRUDBase[Account]):
         update_data["last_updated"] = datetime.now(timezone.utc)
 
         return super().update(db=db, db_obj=db_obj, obj_in=update_data)
+
+    def ids_with_meta_key(self, db: Session, *, key: str) -> List[Any]:
+        """Ids of accounts whose ``meta_data`` has a top-level ``key``.
+
+        Args:
+            db: Database session.
+            key: Top-level metadata key.
+
+        Returns:
+            Account ids, in no particular order.
+        """
+        return list(
+            db.execute(
+                select(Account.id).where(cast(Account.meta_data, JSONB).has_key(key))
+            )
+            .scalars()
+            .all()
+        )
 
     def get_active(
         self, db: Session, *, skip: int = 0, limit: int = 100

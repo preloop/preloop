@@ -1161,6 +1161,16 @@ class Settings(BaseSettings):
             "these on upgrade (RETENTION_PURGE_HIGH_VOLUME_ENABLED)."
         ),
     )
+    classifier_keep_warm_interval_seconds: int = Field(
+        240,
+        ge=60,
+        le=3600,
+        description=(
+            "Seconds between keep-warm pings of local classifier models. Keep "
+            "it below the model server's unload timeout (Ollama unloads after "
+            "5 minutes by default) (CLASSIFIER_KEEP_WARM_INTERVAL_SECONDS)."
+        ),
+    )
     retention_purge_interval_seconds: int = Field(
         3600,
         ge=60,

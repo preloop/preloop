@@ -114,7 +114,7 @@ model_io:
 | `scan_roles` | user, tool, system | Assistant text is off by default. |
 | `skip_local_destinations` | true | No call when the destination model is itself local. |
 | `approver_view` | redacted | Approvals show metadata only in this release. |
-| `keep_warm` | false | Reserved for the scheduler ping. |
+| `keep_warm` | false | Ping the model so it stays loaded even when no enabled rule uses the classifier. See [Keep the model loaded](#keep-the-model-loaded). |
 | `max_concurrency` | 2 | Concurrent calls to the model for this classifier (1 to 8). |
 
 Limits: at most 10 classifiers per account and one classifier per rule.
@@ -314,6 +314,42 @@ your machine.
 
 Each text is judged on its own, as segments are at enforcement; the `split`
 tag measures what that misses.
+
+## Keep the model loaded
+
+A model server unloads an idle model (Ollama after 5 minutes by default), and
+loading it again took 9 to 39 seconds in our measurements, longer than the
+10 second default `timeout_ms`. The first guarded request after an unload
+would time out and fail closed.
+
+Preloop keeps the model loaded with a ping: a one-token generation whose
+whole prompt is the fixed text `ok`. It never carries account content. A
+model is pinged when a classifier on it sets `keep_warm: true`, or when an
+enabled rule uses the classifier (a sensitive-data rule's `classifiers` or a
+model I/O rule's classifier binding). A model that several classifiers share
+is pinged once.
+
+- **Interval.** Every `CLASSIFIER_KEEP_WARM_INTERVAL_SECONDS` (default 240,
+  60 to 3600). Keep it below the server's unload timeout.
+- **Path.** The same path as classifier calls: the runner tunnel for runner
+  models, the server-side client for private endpoints. The ping is not a
+  gateway request: it is not evaluated against policy, captured, or written
+  to usage, and it is not billed.
+- **Bounds.** At most one ping per model is in flight across every worker;
+  a ping gives up after 60 seconds, and its claim expires on its own if the
+  worker dies.
+- **Safety.** Nothing is pinged while `PRELOOP_CLASSIFIER_DETECTOR` is off
+  on the worker, and a model that no longer passes the locality check is
+  never pinged.
+- **Status.** `GET /api/v1/policies/classifiers/status` reports per
+  classifier whether its model is kept warm (`keep_warm`) and the model's
+  last ping outcome: `keep_warm_last_success_at`, `keep_warm_last_failure_at`
+  and `keep_warm_last_failure_reason` (`timeout`, `upstream_error` or a
+  classifier unavailable reason).
+
+For Ollama you can also set `OLLAMA_KEEP_ALIVE` on the server (see
+[Runner local models](../runner-local-models.md)); the ping covers servers
+where that is not possible.
 
 ## Hardware
 

@@ -14,9 +14,10 @@ from typing import Any, Literal, Mapping, Optional, Sequence, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import Integer, and_, func, literal, or_, text
+from sqlalchemy import exists as db_exists
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
 from preloop.models.models import governance_review as gov
@@ -1138,6 +1139,142 @@ class CRUDGovernanceSessionDigest(CRUDBase[GovernanceSessionDigest]):
                 GovernanceSessionDigest.segment_index.asc(),
             )
             .all()
+        )
+
+    def count_for_sessions(self, db: Session, *, session_ids: Sequence[Any]) -> int:
+        """Segments stored for ``session_ids``.
+
+        The retention purge counts these before deleting the sessions, whose
+        ``ON DELETE CASCADE`` takes them, so its record names them.
+
+        Args:
+            db: Database session.
+            session_ids: Runtime session ids.
+
+        Returns:
+            Matching segment rows.
+        """
+        if not session_ids:
+            return 0
+        return int(
+            db.query(func.count(GovernanceSessionDigest.id))
+            .filter(GovernanceSessionDigest.runtime_session_id.in_(list(session_ids)))
+            .scalar()
+            or 0
+        )
+
+    def _expired_segment_filters(
+        self,
+        *,
+        account_id: UUID,
+        cutoff: datetime,
+        session_hold_filters: Sequence[Any],
+    ) -> list[Any]:
+        newest = aliased(GovernanceSessionDigest)
+        return [
+            GovernanceSessionDigest.account_id == account_id,
+            GovernanceSessionDigest.window_end < cutoff,
+            # The newest segment of a session stays: the digest sweep reads
+            # its request watermark and rolling summary to start the next one.
+            db_exists().where(
+                newest.runtime_session_id == GovernanceSessionDigest.runtime_session_id,
+                newest.segment_index > GovernanceSessionDigest.segment_index,
+            ),
+            db_exists().where(
+                models.RuntimeSession.id == GovernanceSessionDigest.runtime_session_id,
+                *session_hold_filters,
+            ),
+        ]
+
+    def expired_segment_ids(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        cutoff: datetime,
+        session_hold_filters: Sequence[Any],
+        limit: int,
+    ) -> list[UUID]:
+        """Ids of segments past retention whose session is still kept.
+
+        A segment goes when its ``window_end`` is before ``cutoff``, its
+        session is not held, and a newer segment of the same session exists.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            cutoff: Retention cutoff (aware UTC).
+            session_hold_filters: Legal hold predicate on ``RuntimeSession``.
+            limit: Batch size.
+
+        Returns:
+            Up to ``limit`` ids.
+        """
+        return [
+            row[0]
+            for row in db.query(GovernanceSessionDigest.id)
+            .filter(
+                *self._expired_segment_filters(
+                    account_id=account_id,
+                    cutoff=cutoff,
+                    session_hold_filters=session_hold_filters,
+                )
+            )
+            # Oldest first, on the account/window_end index.
+            .order_by(GovernanceSessionDigest.window_end, GovernanceSessionDigest.id)
+            .limit(limit)
+            .all()
+        ]
+
+    def count_expired_segments(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        cutoff: datetime,
+        session_hold_filters: Sequence[Any],
+    ) -> int:
+        """How many segments :meth:`expired_segment_ids` would return in all.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            cutoff: Retention cutoff (aware UTC).
+            session_hold_filters: Legal hold predicate on ``RuntimeSession``.
+
+        Returns:
+            Matching segment rows.
+        """
+        return int(
+            db.query(func.count(GovernanceSessionDigest.id))
+            .filter(
+                *self._expired_segment_filters(
+                    account_id=account_id,
+                    cutoff=cutoff,
+                    session_hold_filters=session_hold_filters,
+                )
+            )
+            .scalar()
+            or 0
+        )
+
+    def delete_ids(self, db: Session, *, ids: Sequence[UUID]) -> int:
+        """Delete segments by id without committing.
+
+        Args:
+            db: Database session.
+            ids: Segment ids.
+
+        Returns:
+            Rows deleted.
+        """
+        if not ids:
+            return 0
+        return int(
+            db.query(GovernanceSessionDigest)
+            .filter(GovernanceSessionDigest.id.in_(list(ids)))
+            .delete(synchronize_session=False)
+            or 0
         )
 
 

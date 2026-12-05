@@ -190,5 +190,7 @@ local limits.
 For Ollama, loading a model counts against the first-response silence limit.
 Keep it resident with `OLLAMA_KEEP_ALIVE` on the Ollama server (for example,
 `OLLAMA_KEEP_ALIVE=24h`), or the native Ollama API's `keep_alive` option, and
-preload it before starting the flow. Size the silence budget for prompt evaluation
+preload it before starting the flow. A model that a local classifier uses is
+kept loaded by Preloop's keep-warm ping (see
+[Keep the model loaded](policies/local-classifier.md#keep-the-model-loaded)). Size the silence budget for prompt evaluation
 as well as loading; keeping the model resident only removes the loading delay.
