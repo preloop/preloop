@@ -9,7 +9,7 @@ import { test } from "node:test";
 process.env.PRELOOP_DISABLE_TELEMETRY = "true";
 
 import { PreloopOpenCodePlugin } from "../dist/index.js";
-import { sanitizeFilename } from "../dist/attachments.js";
+import { attachmentContentUrl, sanitizeFilename } from "../dist/attachments.js";
 
 const baseConfig = {
   runtime: "opencode",
@@ -458,4 +458,25 @@ test("sidecar: start_new_session creates a session even when a target is configu
   await plugin.dispatch({ type: "command", name: "send_message", payload: { text: "again" } });
   assert.equal(created, 2);
   assert.equal(calls[1].path.id, "ses_new2");
+});
+
+test("attachment urls: foreign hosts and other paths are refused, accepted ones are rebuilt", () => {
+  const origin = "https://example.com";
+  assert.equal(
+    attachmentContentUrl("/api/v1/agents/ag1/control/attachments/att1/content", origin),
+    "https://example.com/api/v1/agents/ag1/control/attachments/att1/content",
+  );
+  assert.equal(
+    attachmentContentUrl("https://example.com/api/v1/agents/ag1/control/attachments/att1/content?x=1#y", origin),
+    "https://example.com/api/v1/agents/ag1/control/attachments/att1/content",
+  );
+  assert.throws(
+    () => attachmentContentUrl("https://other.example.org/api/v1/agents/ag1/control/attachments/att1/content", origin),
+    /not a Preloop attachment/,
+  );
+  assert.throws(() => attachmentContentUrl("/api/v1/agents/ag1/control/ws", origin), /not a Preloop attachment/);
+  assert.throws(
+    () => attachmentContentUrl("/api/v1/agents/ag1/control/attachments/att1/content/../../../ws", origin),
+    /not a Preloop attachment/,
+  );
 });
