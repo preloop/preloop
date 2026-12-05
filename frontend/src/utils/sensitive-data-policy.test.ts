@@ -16,6 +16,7 @@ import {
   storedForm,
   summarize,
   withSensitiveData,
+  scannedTypes,
 } from './sensitive-data-policy';
 
 describe('sensitive-data-policy', () => {
@@ -362,5 +363,17 @@ describe('hand-written rule coverage', () => {
       'off',
     ]);
     expect(rules[0].types).to.deep.equal(['iban']);
+  });
+});
+
+describe('scannedTypes', () => {
+  it('scans hand-written types whatever their action', () => {
+    const form = blockToForm({
+      rules: [
+        { id: 'ask', types: ['iban'], action: 'require_approval' },
+        { id: 'console-notify', types: ['email'], action: 'notify' },
+      ],
+    });
+    expect(scannedTypes(form).sort()).to.deep.equal(['email', 'iban']);
   });
 });

@@ -789,11 +789,6 @@ export interface MatchSpan {
 }
 
 /**
- * What the stores keep for `text` under the form's actions: blocked calls
- * store nothing, redact types become `[REDACTED:<type>]`, detect-only types
- * stay as written.
- */
-/**
  * The action each type gets under the whole policy: the console's own
  * choice, else a hand-written rule's when its action is one the console
  * knows. Used by the test preview so "Stored as" matches the policy.
@@ -810,6 +805,22 @@ export function effectiveTypes(
   return { ...types, ...form.types };
 }
 
+/**
+ * Every type the policy acts on, for the test request: console types and
+ * every type a hand-written rule covers, whatever its action, so the test
+ * scans what the Summary says is handled.
+ */
+export function scannedTypes(form: SensitiveDataForm): string[] {
+  return [
+    ...new Set([...Object.keys(form.types), ...Object.keys(form.handWritten)]),
+  ];
+}
+
+/**
+ * What the stores keep for `text` under the form's actions: blocked calls
+ * store nothing, redact types become `[REDACTED:<type>]`, detect-only types
+ * stay as written.
+ */
 export function storedForm(
   text: string,
   matches: MatchSpan[],
