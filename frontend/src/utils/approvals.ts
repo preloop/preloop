@@ -163,15 +163,29 @@ export function partitionApprovalRequests(
 }
 
 /**
+ * True when the agent that raised this request stopped waiting for it.
+ *
+ * The call can no longer run, so no surface shows an expiry countdown for
+ * it: the window no longer bounds anything the agent is waiting on (#2818).
+ */
+export function callerStoppedWaiting(
+  request: Pick<ApprovalRequest, 'rule_context'>
+): boolean {
+  return !!request.rule_context?.caller_stopped_at;
+}
+
+/**
  * Shoelace badge variant for an approval status. One map, so a denied
- * request is red on Approvals, the detail page, Audit and in a session.
+ * request is red on Approvals, the detail page, Audit, in a session and on
+ * a run's timeline. Pending is neutral (DESIGN.md, Chips): a request in
+ * flight is a state, not a problem, and green is kept for approved.
  */
 export function approvalStatusVariant(
   status: string
 ): 'primary' | 'success' | 'warning' | 'danger' | 'neutral' {
   switch (status) {
     case 'pending':
-      return 'warning';
+      return 'neutral';
     case 'approved':
       return 'success';
     case 'declined':

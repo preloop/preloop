@@ -16,6 +16,7 @@ import {
   publishAttentionSummary,
   readAttentionSummary,
   summariseAttentionItems,
+  withLiveApprovalCount,
 } from './attention-summary';
 
 function item(
@@ -105,5 +106,56 @@ describe('attention summary', () => {
     // or the next account reads the previous one's.
     invalidateApiCaches();
     expect(readAttentionSummary()).to.equal(null);
+  });
+});
+
+// #2822: approvals come from the header's live list, other kinds from the
+// snapshot, so the bell matches the sidebar's Approvals badge.
+describe('withLiveApprovalCount', () => {
+  it('keeps no summary as none', () => {
+    expect(withLiveApprovalCount(null, 1)).to.equal(null);
+  });
+
+  it('replaces a stale approval count and keeps the other kinds', () => {
+    const result = withLiveApprovalCount(
+      {
+        total: 3,
+        counts: [
+          { kind: 'approval', count: 2 },
+          { kind: 'flow', count: 1 },
+        ],
+        lowOnly: false,
+      },
+      1
+    );
+    expect(result).to.deep.equal({
+      total: 2,
+      counts: [
+        { kind: 'approval', count: 1 },
+        { kind: 'flow', count: 1 },
+      ],
+      lowOnly: false,
+    });
+  });
+
+  it('drops the approval kind when none is pending any more', () => {
+    const result = withLiveApprovalCount(
+      { total: 1, counts: [{ kind: 'approval', count: 1 }], lowOnly: false },
+      0
+    );
+    expect(result?.total).to.equal(0);
+    expect(result?.counts).to.deep.equal([]);
+  });
+
+  it('lets a live approval replace a low-only slice', () => {
+    const result = withLiveApprovalCount(
+      { total: 2, counts: [{ kind: 'model', count: 2 }], lowOnly: true },
+      1
+    );
+    expect(result).to.deep.equal({
+      total: 1,
+      counts: [{ kind: 'approval', count: 1 }],
+      lowOnly: false,
+    });
   });
 });

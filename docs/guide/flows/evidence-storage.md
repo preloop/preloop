@@ -310,7 +310,8 @@ as `integrity_verified: false`, which reads as a corrupt pack.
 | `status` | HTTP on download | Meaning |
 | --- | --- | --- |
 | `available` | 200 | Bytes present; digest is verified only on download |
-| `missing` | 404 `evidence_missing` | No pack was captured |
+| `pending` | 404 `evidence_missing` | The run has not ended, so no pack was captured yet; the download returns 404 until it ends |
+| `missing` | 404 `evidence_missing` | The run has ended and no pack was captured |
 | `expired` | 410 `evidence_expired` | Retention elapsed; ciphertext removed |
 | `failed` | 409 `evidence_failed` | Transport, integrity, or persist failed |
 

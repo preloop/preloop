@@ -343,7 +343,9 @@ decision tracked in issue #268. `GET .../result` and `GET .../evidence-status`
 report the persisted receipt (`kind=evidence`) when bound, else the record
 the download serves, without decrypt; download
 verifies digest and tenancy and reports `available` / `missing` / `expired`
-/ `failed` distinctly. Packs are signed at capture with the account Ed25519
+/ `failed` distinctly. The status poll answers `pending` instead of
+`missing` while the run has not ended (any status outside the CRUD layer's
+terminal set), because the pack is captured when it ends. Packs are signed at capture with the account Ed25519
 key; the signature lives beside the archive so the content-addressed digest
 does not change. See
 [evidence-storage.md](../guide/flows/evidence-storage.md). This is operational

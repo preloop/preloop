@@ -875,8 +875,8 @@ export class FlowView extends LitElement {
               )
             : html`None.
                 <span class="meta" data-run-limits-hint
-                  >Set agent_config.limits (tokens, turns, USD) to bound each
-                  run.</span
+                  >Edit the flow and set a spend or model-call limit under
+                  Advanced limits to bound each run.</span
                 >`
         }
       </span>

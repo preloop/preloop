@@ -24,7 +24,10 @@ describe('ExecutionRecordsCard', () => {
   afterEach(() => {
     fetchStub.restore();
     localStorage.clear();
+    evidence = EVIDENCE;
   });
+
+  let evidence: Record<string, unknown> = EVIDENCE;
 
   function install() {
     invalidateApiCaches();
@@ -46,7 +49,7 @@ describe('ExecutionRecordsCard', () => {
           permissions: null,
         });
       }
-      if (url.includes('/evidence-status')) return json(EVIDENCE);
+      if (url.includes('/evidence-status')) return json(evidence);
       if (url.endsWith('/evidence') && method === 'GET') {
         return new Response(new Uint8Array([1, 2]), {
           status: 200,
@@ -94,5 +97,31 @@ describe('ExecutionRecordsCard', () => {
     );
     expect(el.shadowRoot!.textContent).to.contain('preloop evidence verify');
     click.restore();
+  });
+
+  it('says a live run has no pack yet, and asks again when the run ends', async () => {
+    evidence = { ...EVIDENCE, status: 'pending', size_bytes: null };
+    install();
+    const el = await fixture<ExecutionRecordsCard>(html`
+      <execution-records-card
+        execution-id=${EXECUTION}
+        run-status="RUNNING"
+      ></execution-records-card>
+    `);
+    await waitUntil(
+      () =>
+        (el.shadowRoot?.textContent || '').includes(
+          'Available when the run ends'
+        ),
+      'pending status did not render'
+    );
+    expect(el.shadowRoot!.textContent).not.to.contain('Missing');
+
+    evidence = { ...EVIDENCE, status: 'missing', size_bytes: null };
+    el.runStatus = 'FAILED';
+    await waitUntil(
+      () => (el.shadowRoot?.textContent || '').includes('Missing'),
+      'status was not reloaded when the run ended'
+    );
   });
 });

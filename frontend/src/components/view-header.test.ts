@@ -2,9 +2,50 @@ import { html, fixture, expect } from '@open-wc/testing';
 
 import './view-header';
 import type { ViewHeader } from './view-header';
+import { resetInputModalityForTests } from '../utils/input-modality';
 import { PHONE_WIDTH, renderInPhoneFrame } from '../test-helpers/phone-frame';
 
 describe('ViewHeader', () => {
+  // #2820: the shell focuses the heading after navigation for screen readers.
+  // Only a keyboard navigation should draw the ring.
+  describe('focus ring after navigation', () => {
+    afterEach(() => resetInputModalityForTests());
+
+    async function focusHeading(): Promise<HTMLElement> {
+      const el = (await fixture(
+        html`<view-header headerText="Spend"></view-header>`
+      )) as ViewHeader;
+      const h1 = el.shadowRoot!.querySelector('h1') as HTMLElement;
+      h1.focus();
+      return h1;
+    }
+
+    it('hides the ring when the last input was a pointer', async () => {
+      document.body.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, composed: true })
+      );
+      const h1 = await focusHeading();
+      expect(h1.matches(':focus')).to.be.true;
+      expect(h1.hasAttribute('data-quiet-focus')).to.be.true;
+      expect(getComputedStyle(h1).outlineStyle).to.equal('none');
+    });
+
+    it('hides the ring after a direct load with no input yet', async () => {
+      const h1 = await focusHeading();
+      expect(getComputedStyle(h1).outlineStyle).to.equal('none');
+    });
+
+    it('keeps the ring when the navigation came from the keyboard', async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+      );
+      const h1 = await focusHeading();
+      expect(h1.hasAttribute('data-quiet-focus')).to.be.false;
+      h1.blur();
+      expect(h1.hasAttribute('data-quiet-focus')).to.be.false;
+    });
+  });
+
   it('renders the headerText as the page title', async () => {
     const el = (await fixture(
       html`<view-header headerText="Cost Analytics"></view-header>`
