@@ -627,6 +627,25 @@ def public_evidence_status(execution: Any) -> dict[str, Any]:
     )
 
 
+def execution_has_ended(execution: Any) -> bool:
+    """Whether the run finished, however it finished.
+
+    Uses the CRUD layer's authoritative terminal set, which also covers
+    ``SKIPPED``, ``TIMEOUT``, ``ABORTED`` and ``CANCELED``. The narrower
+    ``execution_is_terminal`` stays as it is for the evidence refresh path.
+
+    Args:
+        execution: The flow execution row.
+
+    Returns:
+        True once the execution is in a terminal status.
+    """
+    from preloop.models.crud import crud_flow_execution
+
+    status = str(getattr(execution, "status", "") or "")
+    return status in crud_flow_execution.TERMINAL_EXECUTION_STATUSES
+
+
 def evidence_status(db: Session, *, account_id: UUID, execution: Any) -> dict[str, Any]:
     """Status poll answer taken from the record the download serves (#2189).
 
@@ -652,7 +671,7 @@ def evidence_status(db: Session, *, account_id: UUID, execution: Any) -> dict[st
     if isinstance(raw, dict) and raw.get("status") and not stale_legacy:
         return public_evidence_status(execution)
     receipt = inspect_evidence(db, account_id=account_id, execution=execution)
-    if receipt.get("status") == "missing" and not execution_is_terminal(execution):
+    if receipt.get("status") == "missing" and not execution_has_ended(execution):
         # The pack is captured when the run ends, so a live run without one
         # has nothing missing yet (#2816).
         return {**receipt, "status": "pending"}
