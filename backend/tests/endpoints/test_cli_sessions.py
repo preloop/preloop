@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -23,6 +23,10 @@ from preloop.api.auth.jwt import (
     decode_token,
     get_user_from_token_if_valid_sync,
 )
+
+# Imported at module level: the client fixture patches get_db_session, and a
+# first import under that patch would bind the mock into the route signature.
+from preloop.api.endpoints.flow_reviews import human_session
 from preloop.api.endpoints.oauth_server import router as oauth_router
 from preloop.models.crud import crud_cli_session
 from preloop.models.db.session import get_db_session
@@ -352,3 +356,42 @@ def test_oauth_revoke_with_expired_cli_token_revokes_its_session(
     db_session.expire_all()
     assert crud_cli_session.list_active(db_session, user_id=test_user.id) == []
     assert _me(client, tokens["access_token"]).status_code == 401
+
+
+def test_cli_login_token_cannot_make_flow_review_decisions(
+    client, db_session, test_user
+):
+    """Only a console session may set a review grant or decide a proposal."""
+    probe = FastAPI()
+    probe.dependency_overrides[get_db_session] = lambda: db_session
+
+    @probe.get("/probe")
+    def _probe(user: User = Depends(human_session)) -> dict:
+        return {"id": str(user.id)}
+
+    cli_token = _cli_login(client, test_user)["access_token"]
+    console_token = create_access_token(
+        {"sub": str(test_user.id), "scopes": []},
+        expires_delta=timedelta(minutes=5),
+        auth_generation=test_user.auth_generation,
+        auth_context={
+            "amr": ["password"],
+            "auth_account_id": str(test_user.account_id),
+            "nsg": test_user.non_sso_auth_generation,
+        },
+    )
+    probe_client = TestClient(probe)
+
+    def call(token: str):
+        return probe_client.get("/probe", headers={"Authorization": f"Bearer {token}"})
+
+    with patch(
+        "preloop.models.db.session.get_db_session",
+        side_effect=lambda: iter([_NoCloseSession(db_session)]),
+    ):
+        cli = call(cli_token)
+        console = call(console_token)
+
+    assert cli.status_code == 403
+    assert cli.json()["detail"] == "Sign in to review flow changes"
+    assert console.status_code == 200, console.text

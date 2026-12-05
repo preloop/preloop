@@ -399,7 +399,9 @@ cannot change its own authority.
 
 Open **Flows → Review proposals** to read the diff and evidence. Accepting
 applies a new revision in the same transaction as the decision and audit
-record. A changed base marks the proposal stale. Rejection records the note.
+record. Only a signed-in console session can change the review scope or
+decide a proposal: API keys, paired channel actions and `preloop` CLI login
+tokens get 403. A changed base marks the proposal stale. Rejection records the note.
 Historical proposals with unverified evidence remain readable as stale.
 The proposer reads its decisions with `list_flow_change_decisions`. After
 the evaluation window closes, the tool computes the same metric over an
