@@ -15,19 +15,29 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
+from pytest_mock import MockerFixture
 from sqlalchemy.orm import Session
 
-from preloop.agents.base import AgentStatus
+from preloop.agents.base import AgentExecutionResult, AgentStatus
 from preloop.agents.container import (
     RUNTIME_DEADLINE_CONTEXT_KEY as CONTAINER_DEADLINE_KEY,
     runtime_deadline_seconds,
 )
-from preloop.models.crud import crud_account, crud_flow, crud_user
-from preloop.models.models import Account, Flow
-from preloop.models.models.user import User
-from preloop.models.schemas.flow import FlowCreate
+from preloop.api.auth import get_current_active_user
+from preloop.models import models
+from preloop.models.crud import (
+    crud_account,
+    crud_api_usage,
+    crud_flow,
+    crud_flow_execution,
+    crud_user,
+)
+from preloop.models.schemas.flow import FlowCreate, FlowUpdate
+from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.services import flow_orchestrator as orchestrator_module
 from preloop.services.flow_orchestrator import (
+    FLOW_SUCCESS_SENTINEL,
     RUNTIME_DEADLINE_CONTEXT_KEY,
     RUNTIME_DEADLINE_GRACE_SECONDS,
     ExecutionDeadline,
@@ -58,7 +68,7 @@ class FakeClock:
 
 
 @pytest.fixture
-def account(db_session: Session) -> Account:
+def account(db_session: Session) -> models.Account:
     return crud_account.create(
         db_session,
         obj_in={"organization_name": f"Deadline {uuid4().hex[:8]}", "is_active": True},
@@ -66,7 +76,7 @@ def account(db_session: Session) -> Account:
 
 
 @pytest.fixture
-def user(db_session: Session, account: Account) -> User:
+def user(db_session: Session, account: models.Account) -> models.User:
     created = crud_user.create(
         db_session,
         obj_in={
@@ -88,7 +98,9 @@ def user(db_session: Session, account: Account) -> User:
 
 
 @pytest.fixture
-def flow(db_session: Session, account: Account, user: User) -> Flow:
+def flow(
+    db_session: Session, account: models.Account, user: models.User
+) -> models.Flow:
     return crud_flow.create(
         db=db_session,
         flow_in=FlowCreate(
@@ -294,6 +306,174 @@ async def test_slow_status_calls_spend_the_budget(db_session, flow, clock):
     # the 60 the sleep counter allowed.
     assert len(status_calls) <= (BUDGET - SLOW_START) // (SLOW_STATUS + POLL) + 1
     assert len(_milestones(orchestrator, "agent_execution_timeout")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "duration",
+        "status_code",
+        "idle_override",
+        "succeeds",
+        "expected_category",
+        "expected_advice",
+    ),
+    [
+        (
+            638.0,
+            502,
+            None,
+            False,
+            "model_stream_idle",
+            "A model call took 638 seconds and returned HTTP 502. "
+            "The stream idle bound was 600 seconds. "
+            "Lower agent_config.stream_idle_timeout_seconds to give up on a "
+            "silent stream sooner, or try a different model or provider.",
+        ),
+        (
+            42.0,
+            502,
+            None,
+            False,
+            "model_transient",
+            "A model call took 42 seconds and returned HTTP 502. "
+            "Check the provider or try a different model. "
+            "The stream idle bound was 600 seconds and can be set with "
+            "agent_config.stream_idle_timeout_seconds.",
+        ),
+        (
+            181.0,
+            200,
+            180,
+            False,
+            "model_stream_idle",
+            "A model call took 181 seconds and returned HTTP 200. "
+            "The stream idle bound was 180 seconds. "
+            "Lower agent_config.stream_idle_timeout_seconds to give up on a "
+            "silent stream sooner, or try a different model or provider.",
+        ),
+        (
+            600.0,
+            200,
+            None,
+            False,
+            "timeout",
+            "Raise timeout_seconds on the flow if the work genuinely needs longer.",
+        ),
+        (638.0, 502, None, True, None, None),
+    ],
+    ids=["stall-and-502", "502-only", "duration-only", "plain-timeout", "success"],
+)
+async def test_deadline_uses_its_own_model_calls_for_failure_advice(
+    db_session: Session,
+    flow: models.Flow,
+    user: models.User,
+    clock: FakeClock,
+    client: TestClient,
+    mocker: MockerFixture,
+    duration: float,
+    status_code: int,
+    idle_override: int | None,
+    succeeds: bool,
+    expected_category: str | None,
+    expected_advice: str | None,
+) -> None:
+    """Persist the diagnosis and expose it on the execution detail API."""
+    agent_config = (
+        {"stream_idle_timeout_seconds": idle_override} if idle_override else {}
+    )
+    crud_flow.update(
+        db_session,
+        db_obj=flow,
+        flow_in=FlowUpdate(timeout_seconds=1800, agent_config=agent_config),
+        account_id=flow.account_id,
+    )
+    unrelated = crud_flow_execution.create(
+        db_session, FlowExecutionCreate(flow_id=flow.id, status="SUCCEEDED")
+    )
+    crud_api_usage.log_gateway_request(
+        db_session,
+        endpoint="/openai/v1/responses",
+        method="POST",
+        duration=720.0,
+        status_code=503,
+        flow_execution_id=str(unrelated.id),
+        account_id=str(flow.account_id),
+    )
+    orchestrator = _orchestrator(db_session, flow)
+    executor = _slow_executor(clock, [])
+    original_start = executor.start
+    usage_lookup = mocker.spy(crud_api_usage, "find_model_call_timeout_evidence")
+
+    async def start(context: dict[str, object]) -> str:
+        reference = await original_start(context)
+        execution = orchestrator.execution_log
+        ordinary = [5.0, 6.0, 8.0, 13.0, 17.0, 7.0, 11.0] * 4
+        slower = [42.0, 55.0, 64.0, 80.0, 97.0, 112.0, 129.0, 150.0]
+        calls: list[tuple[float, int, bool]] = [
+            (seconds, 200, False) for seconds in ordinary + slower
+        ]
+        calls.extend([(duration, status_code, False), (92.0, 200, True)])
+        calls.append((64.0, 200 if succeeds else 499, False))
+        assert len(calls) == 39
+        for seconds, status, is_retry in calls:
+            crud_api_usage.log_gateway_request(
+                db_session,
+                endpoint="/openai/v1/responses",
+                method="POST",
+                duration=seconds,
+                status_code=status,
+                is_retry=is_retry,
+                flow_execution_id=str(execution.id),
+                account_id=str(flow.account_id),
+            )
+        db_session.commit()
+        clock.advance((1795 if succeeds else 1800) - SLOW_START)
+        return reference
+
+    executor.start = AsyncMock(side_effect=start)
+    if succeeds:
+        executor.get_status = AsyncMock(return_value=AgentStatus.SUCCEEDED)
+        executor.get_result = AsyncMock(
+            return_value=AgentExecutionResult(
+                status=AgentStatus.SUCCEEDED,
+                session_reference="example-session",
+                exit_code=0,
+            )
+        )
+        orchestrator._agent_exec_started = True
+        orchestrator._success_sentinel_seen.set()
+        executor.get_logs = AsyncMock(return_value=[FLOW_SUCCESS_SENTINEL])
+
+    with (
+        patch.object(
+            orchestrator_module, "create_executor_for_execution", return_value=executor
+        ),
+        patch.object(orchestrator_module.settings, "flow_execution_max_attempts", 1),
+    ):
+        await orchestrator.run()
+
+    if succeeds:
+        usage_lookup.assert_not_called()
+    else:
+        usage_lookup.assert_called_once_with(
+            db_session,
+            execution_id=orchestrator.execution_log.id,
+            idle_seconds=agent_config.get("stream_idle_timeout_seconds", 600),
+        )
+    client.app.dependency_overrides[get_current_active_user] = lambda: user
+    response = client.get(f"/api/v1/flows/executions/{orchestrator.execution_log.id}")
+    assert response.status_code == 200
+    execution = response.json()
+    assert execution["status"] == ("SUCCEEDED" if succeeds else "FAILED")
+    assert execution["failure_category"] == expected_category
+    expected_message = (
+        "Execution timed out after 1800 seconds (this flow's timeout budget). "
+        f"{expected_advice}"
+        if expected_advice is not None
+        else None
+    )
+    assert execution["error_message"] == expected_message
 
 
 @pytest.mark.asyncio

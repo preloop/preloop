@@ -3369,6 +3369,36 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
         return models_by_execution
 
+    def find_model_call_timeout_evidence(
+        self, db: Session, *, execution_id: uuid.UUID, idle_seconds: int
+    ) -> tuple[float, int] | None:
+        """Find the longest model call that can explain an execution timeout.
+
+        Args:
+            db: Database session.
+            execution_id: Owning execution, matched by its indexed foreign key.
+            idle_seconds: Effective stream idle bound for the execution.
+
+        Returns:
+            Duration in seconds and HTTP status of the longest qualifying call,
+            or None when no call exceeded the idle bound or returned a 5xx.
+        """
+        row = db.execute(
+            select(ApiUsage.duration, ApiUsage.status_code)
+            .where(
+                ApiUsage.flow_execution_id == execution_id,
+                gateway_action_condition(),
+                exclude_customer_overhead_condition(),
+                or_(
+                    ApiUsage.duration > idle_seconds,
+                    ApiUsage.status_code.between(500, 599),
+                ),
+            )
+            .order_by(ApiUsage.duration.desc(), ApiUsage.status_code.desc())
+            .limit(1)
+        ).first()
+        return (row.duration, row.status_code) if row is not None else None
+
     def review_request_facts(
         self, db: Session, *, execution_id: Any, account_id: Any
     ) -> list[dict[str, Any]]:
