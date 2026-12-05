@@ -470,3 +470,17 @@ def test_the_task_is_dispatchable_and_scheduled_below_ollama_unload() -> None:
     assert "keep_classifier_models_warm" in tasks.DISPATCHABLE_TASKS
     assert settings.classifier_keep_warm_interval_seconds < 300
     assert keep_warm.PING_TIMEOUT_S * 2 <= keep_warm.LEASE.total_seconds()
+
+
+def test_a_deactivated_account_is_left_out_of_the_full_pass(
+    db_session: Any, test_user: Any, detector_on: None, upstream: FakeUpstream
+) -> None:
+    account_id = test_user.account_id
+    _local_model(db_session, account_id, upstream.url)
+    _set_policy(db_session, account_id, keep=True)
+    db_session.get(models.Account, account_id).is_active = False
+    db_session.flush()
+
+    keep_warm.run_keep_warm(db_session)
+
+    assert upstream.bodies == []

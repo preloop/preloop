@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Optional, Sequence
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, not_, select, update
 from sqlalchemy.orm import Session
 
 from preloop.config import settings
@@ -499,11 +499,22 @@ def purge_class(
             db, account_id=account_id, record_class=record_class, cutoff=cutoff
         )
         if record_class == CLASS_RUNTIME_SESSIONS:
+            # Only sessions this pass would keep: segments of a purgeable
+            # session leave by cascade and are not "expired" in a real run.
             expired = crud_governance_session_digest.count_expired_segments(
                 db,
                 account_id=account_id,
                 cutoff=cutoff,
-                session_hold_filters=_hold_filters_for_model(models.RuntimeSession),
+                session_hold_filters=[
+                    *_hold_filters_for_model(models.RuntimeSession),
+                    not_(
+                        and_(
+                            *class_filters(
+                                CLASS_RUNTIME_SESSIONS, cutoff, account_id=account_id
+                            )
+                        )
+                    ),
+                ],
             )
             if expired:
                 result.cascade_counts[DIGEST_EXPIRED_KEY] = expired
@@ -605,7 +616,7 @@ def purge_class(
             effective_policy=effective_policy,
             result=result,
             batch_size=batch_size,
-            max_batches=max_batches,
+            max_batches=max(0, max_batches - result.batches),
             deadline=deadline,
         )
     if record_class == CLASS_EVIDENCE:
@@ -647,9 +658,11 @@ def _purge_expired_digest_segments(
     Segments of a held session stay, and so does each session's newest
     segment, which the digest sweep needs to continue the session.
 
-    Same bounds as the class itself: batches of ``batch_size``, each its own
-    transaction under a fresh account lock and policy read, at most
-    ``max_batches``, and the class deadline.
+    Same bounds as the class itself, and the same budget: batches of
+    ``batch_size``, each its own transaction under a fresh account lock and
+    policy read, at most ``max_batches`` (what the session batches left of
+    ``RETENTION_PURGE_MAX_BATCHES``), and the class deadline. Each batch
+    counts in ``result.batches`` and ``applied_cutoffs``.
 
     Args:
         db: Database session.
@@ -657,10 +670,24 @@ def _purge_expired_digest_segments(
         effective_policy: The class's policy reader (days, cutoff).
         result: The class result; updated in place.
         batch_size: Rows per batch.
-        max_batches: Batch ceiling.
+        max_batches: Batches left in the class budget.
         deadline: Monotonic deadline, if any.
     """
     hold = _hold_filters_for_model(models.RuntimeSession)
+    if max_batches <= 0:
+        # The session batches spent the budget. Say whether segments wait.
+        if result.retention_days != -1:
+            waiting = crud_governance_session_digest.expired_segment_ids(
+                db,
+                account_id=account_id,
+                cutoff=result.cutoff,
+                session_hold_filters=hold,
+                limit=1,
+            )
+            if waiting:
+                result.more_remaining = True
+        db.commit()
+        return
     for _ in range(max_batches):
         if deadline is not None and time.monotonic() >= deadline:
             result.more_remaining = True
@@ -687,6 +714,10 @@ def _purge_expired_digest_segments(
         db.commit()
         result.cascade_counts[DIGEST_EXPIRED_KEY] = (
             result.cascade_counts.get(DIGEST_EXPIRED_KEY, 0) + deleted
+        )
+        result.batches += 1
+        result.applied_cutoffs.append(
+            {"retention_days": retained_days, "cutoff": cutoff.isoformat()}
         )
         if len(ids) < batch_size:
             return

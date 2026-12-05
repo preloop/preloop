@@ -252,7 +252,7 @@ def run_keep_warm(
     clock: Callable[[], datetime] = _now,
     max_parallel: int = MAX_PARALLEL_PINGS,
 ) -> KeepWarmResult:
-    """One keep-warm pass over every account with classifiers.
+    """One keep-warm pass over every active account with classifiers.
 
     Args:
         db: Database session; committed by the lease writes.
@@ -270,7 +270,9 @@ def run_keep_warm(
     if not classifier_detector_enabled():
         return result
     if account_ids is None:
-        account_ids = crud_account.ids_with_meta_key(db, key=SENSITIVE_DATA_META_KEY)
+        account_ids = crud_account.ids_with_meta_key(
+            db, key=SENSITIVE_DATA_META_KEY, active_only=True
+        )
     claimed: List[KeepWarmTarget] = []
     for account_id in account_ids:
         try:

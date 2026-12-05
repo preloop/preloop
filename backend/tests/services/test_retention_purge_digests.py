@@ -235,3 +235,47 @@ def _exists(db_session, session_id) -> bool:
         ).scalar_one_or_none()
         is not None
     )
+
+
+def test_session_and_digest_batches_share_one_budget(db_session, account):
+    """RETENTION_PURGE_MAX_BATCHES bounds the class, digest batches included."""
+    for _ in range(2):
+        _session(db_session, account.id, started_days=900, active_days=900)
+    live = _session(db_session, account.id, started_days=900, active_days=0)
+    for index in range(3):
+        _segment(db_session, live, index=index, age_days=900 - index)
+    _segment(db_session, live, index=3, age_days=1)
+    db_session.commit()
+
+    result = _purge_sessions(db_session, account, max_batches=2, size=1)
+
+    assert result.deleted == 2
+    assert result.batches == 2
+    assert purge.DIGEST_EXPIRED_KEY not in result.as_details()
+    assert result.more_remaining is True
+    assert _segment_indexes(db_session, live.id) == [0, 1, 2, 3]
+
+    result = _purge_sessions(db_session, account, max_batches=3, size=1)
+
+    assert result.batches == 3
+    assert result.as_details()[purge.DIGEST_EXPIRED_KEY] == 3
+    assert len(result.applied_cutoffs) == 3
+
+
+def test_a_dry_run_leaves_out_segments_of_sessions_it_would_purge(
+    db_session, account
+):
+    """The preview key means what the real run means: kept sessions only."""
+    gone = _session(db_session, account.id, started_days=900, active_days=900)
+    _segment(db_session, gone, index=0, age_days=900)
+    _segment(db_session, gone, index=1, age_days=899)
+    live = _session(db_session, account.id, started_days=900, active_days=0)
+    _segment(db_session, live, index=0, age_days=900)
+    _segment(db_session, live, index=1, age_days=1)
+    db_session.commit()
+
+    preview = _purge_sessions(db_session, account, dry_run=True)
+    real = _purge_sessions(db_session, account)
+
+    assert preview.as_details()[purge.DIGEST_EXPIRED_KEY] == 1
+    assert real.as_details()[purge.DIGEST_EXPIRED_KEY] == 1

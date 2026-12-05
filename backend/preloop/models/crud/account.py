@@ -90,23 +90,23 @@ class CRUDAccount(CRUDBase[Account]):
 
         return super().update(db=db, db_obj=db_obj, obj_in=update_data)
 
-    def ids_with_meta_key(self, db: Session, *, key: str) -> List[Any]:
+    def ids_with_meta_key(
+        self, db: Session, *, key: str, active_only: bool = False
+    ) -> List[Any]:
         """Ids of accounts whose ``meta_data`` has a top-level ``key``.
 
         Args:
             db: Database session.
             key: Top-level metadata key.
+            active_only: Leave out deactivated accounts.
 
         Returns:
             Account ids, in no particular order.
         """
-        return list(
-            db.execute(
-                select(Account.id).where(cast(Account.meta_data, JSONB).has_key(key))
-            )
-            .scalars()
-            .all()
-        )
+        stmt = select(Account.id).where(cast(Account.meta_data, JSONB).has_key(key))
+        if active_only:
+            stmt = stmt.where(Account.is_active.is_(True))
+        return list(db.execute(stmt).scalars().all())
 
     def get_active(
         self, db: Session, *, skip: int = 0, limit: int = 100
