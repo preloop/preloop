@@ -101,6 +101,7 @@ def test_tools_are_the_collector_and_read_only_tracker_tools(
 
     tools = {tool["name"] for tool in preset["allowed_mcp_tools"]}
     assert tools == {
+        "list_flow_executions",
         "ci_health_report",
         "get_flow_state",
         "search_issues",

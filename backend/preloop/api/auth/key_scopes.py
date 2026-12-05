@@ -211,6 +211,24 @@ def _mode_denies(api_key: Any, where: str) -> bool:
     if is_read_only_review_api_key(api_key):
         return True
     mode = getattr(settings, "api_key_scope_enforcement", "enforce")
+    context = getattr(api_key, "context_data", None)
+    if isinstance(context, dict) and context.get("flow_execution_id"):
+        from preloop.schemas.flow_change import FLOW_DEFINITION_TOOLS
+        from preloop.services.mcp_config_service import (
+            DEFAULT_TOOL_SERVER,
+            MCPConfigService,
+        )
+
+        grants = context.get("allowed_mcp_tools") or []
+        if any(
+            MCPConfigService.validate_tool_access(
+                DEFAULT_TOOL_SERVER, tool["name"], grants
+            )
+            for tool in FLOW_DEFINITION_TOOLS
+        ):
+            # A reviewer must go through its scoped tools even on accounts
+            # that allow legacy clients on generic REST and console channels.
+            return True
     if mode == "off" or not is_mcp_only_api_key(api_key):
         return False
     if mode == "audit":

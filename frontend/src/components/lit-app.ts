@@ -444,6 +444,7 @@ export class LitApp extends LitElement {
             children: [
               { path: '', component: 'flows-view' },
               { path: 'new', component: 'flow-view' },
+              { path: 'proposals', component: 'flow-proposals-view' },
               { path: 'executions', component: 'flow-executions-view' },
               {
                 path: 'executions/:executionId',

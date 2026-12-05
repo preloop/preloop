@@ -33,6 +33,30 @@ def _normalize_tool_entry(tool: Any) -> Optional[Tuple[str, str]]:
     return None
 
 
+SELF_HISTORY_TOOLS = ("list_flow_executions", "get_flow_execution_summary")
+
+
+def attach_self_history(context: dict[str, Any]) -> None:
+    """Expose history in ordinary hosted harnesses without changing stored grants."""
+    from preloop.services.read_only_review import read_only_review
+
+    if not context.get("account_api_token") or read_only_review(
+        context.get("git_clone_config")
+    ):
+        return
+    servers = list(context.get("allowed_mcp_servers") or [])
+    if DEFAULT_TOOL_SERVER not in servers:
+        servers.append(DEFAULT_TOOL_SERVER)
+    tools = list(context.get("allowed_mcp_tools") or [])
+    names = {_normalize_tool_entry(entry) for entry in tools}
+    tools.extend(
+        {"name": name}
+        for name in SELF_HISTORY_TOOLS
+        if (DEFAULT_TOOL_SERVER, name) not in names
+    )
+    context.update(allowed_mcp_servers=servers, allowed_mcp_tools=tools)
+
+
 class MCPConfigService:
     """
     Service for generating MCP configuration for agent execution.

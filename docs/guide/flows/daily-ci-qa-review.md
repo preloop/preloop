@@ -25,7 +25,8 @@ before/after numbers, but only when the fix clears a value bar.
 
    It also returns the flow's failure ledger and the previous run's
    headline numbers. The agent never pages the CI API and never holds a
-   CI token.
+   CI token. It reads its own prior executions with `list_flow_executions`
+   to compare run duration, tokens, cost and recorded delivery.
 2. **Stops early when nothing changed.** If no run finished since the
    previous run and no signature regressed, the run writes a three-line
    report and ends without reading the repository or running tests.

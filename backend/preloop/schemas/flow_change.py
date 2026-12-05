@@ -1,5 +1,6 @@
 """Closed inputs and review records for the flow definition tools."""
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -15,7 +16,7 @@ class ClosedModel(BaseModel):
 class InspectFlows(ClosedModel):
     """Supply a flow ID for detail, or a cursor for the next list page."""
 
-    project_id: UUID
+    project_id: UUID | None = None
     flow_id: UUID | None = None
     after: UUID | None = None
 
@@ -28,15 +29,93 @@ class InspectFlows(ClosedModel):
 
 
 class FlowTarget(ClosedModel):
-    """One flow explicitly scoped to one project."""
+    """A target flow with an optional project filter."""
 
-    project_id: UUID
+    project_id: UUID | None = None
     flow_id: UUID
 
 
-class RunSettings(ClosedModel):
-    """Numeric edits leave credentials, tool grants and schedule payloads intact."""
+class ReviewGrant(ClosedModel):
+    """Human-selected review scope. Project mode defaults to the caller's project."""
 
+    mode: Literal["project", "flows", "account"] = "project"
+    flow_ids: list[UUID] = Field(default_factory=list, max_length=100)
+    project_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def consistent(self) -> "ReviewGrant":
+        """Require one unambiguous scope."""
+        if (self.mode == "flows") != bool(self.flow_ids):
+            raise ValueError("Selected flows require a nonempty flow list")
+        if self.project_id and self.mode != "project":
+            raise ValueError("Project applies only to project scope")
+        return self
+
+
+class HistoryCursor(ClosedModel):
+    """Stable continuation within a fixed window."""
+
+    start_time: datetime
+    execution_id: UUID
+
+
+class FlowHistory(ClosedModel):
+    """Omitting the flow reads this execution's own flow history."""
+
+    flow_id: UUID | None = None
+    project_id: UUID | None = None
+    days: int = Field(default=14, ge=1, le=90)
+    limit: int = Field(default=10, ge=1, le=25)
+    before: HistoryCursor | None = None
+
+
+class ExecutionSummary(ClosedModel):
+    """Read one bounded execution outcome in the authorized flow."""
+
+    flow_id: UUID | None = None
+    project_id: UUID | None = None
+    execution_id: UUID
+
+
+class CronEdit(ClosedModel):
+    """Editable timing fields of a cron schedule."""
+
+    type: Literal["cron"]
+    expr: str = Field(max_length=128)
+    timezone: str = Field(default="UTC", max_length=80)
+
+
+class IntervalEdit(ClosedModel):
+    """Editable timing fields of an interval schedule."""
+
+    type: Literal["interval"]
+    every: int = Field(ge=1, le=527040)
+    unit: Literal["minutes", "hours", "days"]
+    timezone: str = Field(default="UTC", max_length=80)
+
+
+class ToolGrant(ClosedModel):
+    """Identifying fields of an existing grant. Additional authority is refused."""
+
+    name: str | None = Field(default=None, max_length=256)
+    tool_name: str | None = Field(default=None, max_length=256)
+    source: str | None = Field(default=None, max_length=256)
+    server_id: UUID | None = None
+    server_name: str | None = Field(default=None, max_length=256)
+
+
+class RunSettings(ClosedModel):
+    """Allowlisted edits to the target definition."""
+
+    prompt_template: str | None = Field(default=None, min_length=1, max_length=32768)
+    ai_model_id: UUID | None = None
+    schedule: CronEdit | IntervalEdit | None = None
+    allowed_mcp_tools: list[ToolGrant] | None = Field(default=None, max_length=128)
+    trigger_event_source: Literal["manual", "schedule"] | None = None
+    trigger_event_types: list[str] | None = Field(
+        default=None, min_length=1, max_length=32
+    )
+    source_preset_id: UUID | None = None
     timeout_seconds: Annotated[int, Field(strict=True, ge=60, le=86400)] | None = None
     max_budget: Annotated[float, Field(strict=True, gt=0, le=1_000_000)] | None = None
     max_iterations: Annotated[int, Field(strict=True, ge=1, le=1_000_000)] | None = None
@@ -65,6 +144,41 @@ class Observation(ClosedModel):
     sample_count: Annotated[int, Field(strict=True, ge=1, le=1_000_000)]
 
 
+Metric = Literal[
+    "runs",
+    "runs_per_day",
+    "success_rate",
+    "no_op_rate",
+    "p50_duration_seconds",
+    "p90_duration_seconds",
+    "tokens",
+    "cost_usd",
+]
+
+
+class Evidence(ClosedModel):
+    """Request an observed metric and optionally cite specific runs."""
+
+    metric: Metric | None = None
+    execution_ids: list[UUID] = Field(default_factory=list, max_length=25)
+
+    @model_validator(mode="after")
+    def references_required(self) -> "Evidence":
+        """A claim must be verifiable."""
+        if not self.metric and not self.execution_ids:
+            raise ValueError("Reference a metric or at least one execution")
+        return self
+
+
+class VerifiedEvidence(Evidence):
+    """Server result for the fixed baseline window."""
+
+    start: datetime
+    end: datetime
+    runs: int
+    value: float | None
+
+
 Reason = Literal["excessive_cost", "run_timeouts", "iteration_limit", "run_frequency"]
 Outcome = Literal[
     "lower_run_cost", "fewer_timeouts", "more_completed_runs", "adjust_run_frequency"
@@ -76,10 +190,10 @@ class ProposeFlowChange(FlowTarget):
 
     base_revision: Annotated[int, Field(strict=True, ge=1)]
     changes: RunSettings
-    reason: Reason
-    evidence: Observation
-    expected_outcome: Outcome
-    evaluation_window_days: Annotated[int, Field(strict=True, ge=1, le=365)]
+    reason: str = Field(min_length=1, max_length=1000)
+    evidence: Evidence
+    expected_outcome: str = Field(min_length=1, max_length=1000)
+    evaluation_window_days: Annotated[int, Field(strict=True, ge=1, le=90)]
 
 
 class ReadFlowProposal(FlowTarget):
@@ -114,17 +228,72 @@ class ProposalDocument(FlowTarget):
     access_changes: tuple[()] = ()
 
 
+class FieldChange(ClosedModel):
+    """A redacted, canonical change to one explicitly supported field."""
+
+    field: str
+    before: Any
+    after: Any
+
+
+class VerifiedProposal(FlowTarget):
+    """Immutable version two document bound to its proposing flow."""
+
+    version: Literal[2] = 2
+    account_id: UUID
+    proposer_user_id: UUID
+    proposer_flow_id: UUID
+    proposer_execution_id: UUID
+    base_revision: int
+    diff: list[FieldChange]
+    requested_changes: dict[str, Any]
+    interval_unit: str | None
+    reason: str
+    expected_outcome: str
+    evidence: VerifiedEvidence
+    evaluation_window_days: int
+    access_changes: list[FieldChange]
+
+
+class ProposalFeedback(ClosedModel):
+    """Read earlier decisions belonging to this flow."""
+
+    after: UUID | None = None
+    limit: int = Field(default=10, ge=1, le=25)
+
+
 class ProposalReceipt(ClosedModel):
     """The canonical document and its review identifier."""
 
     digest: str
-    document: ProposalDocument
+    document: VerifiedProposal | ProposalDocument
 
 
 class ProposalReview(ProposalReceipt):
     """The stored review with a fresh target revision for comparison."""
 
     current_revision: int
+
+
+ReviewStatus = Literal["pending", "accepted", "rejected", "applied", "stale"]
+
+
+class HumanProposalReview(ProposalReceipt):
+    """Review document and durable human decision returned by the console API."""
+
+    status: ReviewStatus
+    flow_name: str | None = None
+    note: str | None
+    created_at: datetime
+    decided_at: datetime | None
+    applied_revision: int | None
+
+
+class ProposalPage(ClosedModel):
+    """One bounded page of proposals visible to the operator."""
+
+    proposals: list[HumanProposalReview]
+    next_after: UUID | None
 
 
 def _tool(name: str, description: str, request: type[ClosedModel]) -> dict[str, Any]:
@@ -137,7 +306,7 @@ def _tool(name: str, description: str, request: type[ClosedModel]) -> dict[str, 
         description=description,
         source="builtin",
         default_enabled=False,
-        requires_tracker=True,
+        requires_tracker=False,
         required_tracker_types=[],
         schema=arguments.model_json_schema(),
     )
@@ -146,20 +315,35 @@ def _tool(name: str, description: str, request: type[ClosedModel]) -> dict[str, 
 FLOW_DEFINITION_TOOLS = (
     _tool(
         "inspect_flows",
-        "List visible flows in the calling flow's single project, or inspect one "
+        "List flows in the operator-granted scope, or inspect one "
         "current redacted definition.",
         InspectFlows,
     ),
     _tool(
         "propose_flow_change",
-        "Record a reviewable change to run limits or interval frequency at an "
+        "Record a reviewable field-level flow change at an "
         "exact current base revision. Submission grants no authority to apply it.",
         ProposeFlowChange,
     ),
     _tool(
         "get_flow_change_proposal",
         "Read the original scoped change proposal by its digest, including its "
-        "base revision and numeric diff.",
+        "base revision and field-level diff.",
         ReadFlowProposal,
+    ),
+    _tool(
+        "list_flow_executions",
+        "List past runs and window aggregates. Omit flow_id for your own history.",
+        FlowHistory,
+    ),
+    _tool(
+        "get_flow_execution_summary",
+        "Read a bounded execution summary and recorded delivery evidence.",
+        ExecutionSummary,
+    ),
+    _tool(
+        "list_flow_change_decisions",
+        "Read your previous proposals, human decisions and measured follow-up.",
+        ProposalFeedback,
     ),
 )
