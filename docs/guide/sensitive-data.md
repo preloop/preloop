@@ -71,6 +71,44 @@ the prompt has already reached the Cloud gateway. Configuration, the
 evaluation workflow and the hardware table are in
 [Classifier detector with a local model](policies/local-classifier.md).
 
+#### Local model setup for classifiers
+
+Use an instruction model and serve it with an OpenAI-compatible server
+(llama.cpp `llama-server`, vLLM, LM Studio, Ollama). Thinking models (Qwen 3
+and later, DeepSeek R1 distills, gpt-oss) need their reasoning phase off for
+classification:
+
+- Every classifier call sends `chat_template_kwargs: {"enable_thinking":
+  false}`, on runner models and on private endpoints routed as
+  OpenAI-compatible (`openai/`, `hosted_vllm/`, `lm_studio/`, `llamafile/`).
+  llama.cpp, vLLM and SGLang pass it to the chat template; Qwen-style
+  templates honour it. Your other `chat_template_kwargs` on the model row are
+  kept; `enable_thinking` is always false for the classifier.
+- If the server or template ignores the switch, turn thinking off on the
+  server, for example `llama-server --reasoning-budget 0`, or pick a model
+  without a thinking mode.
+- A reply that starts with a `<think>...</think>` block is accepted; the block
+  is dropped before the verdict is read.
+
+With thinking on, llama.cpp puts the whole reply in `reasoning_content` and
+leaves `content` empty. The classifier then reports the distinct reason
+`empty_reply` (in `preloop policy classifier eval`, the classifier test on the
+Sensitive data page, and the server log) instead of a generic invalid reply,
+and the rule follows `on_detector_timeout` as for any other unavailable
+classifier.
+
+#### Rule order with classifiers
+
+Rules evaluate in order and the first terminal match wins. `model_io` rules
+keep the order you write. Rules from `sensitive_data.rules` that use no
+classifier (types, patterns, keyword lists) run before the first `model_io`
+rule that uses a classifier, except `require_approval` holds. After the
+`model_io` rules come the `sensitive_data` rules that use a classifier, then
+every `sensitive_data` `require_approval` rule (with or without a classifier),
+each group in the order you write. A keyword deny therefore decides before any
+classifier call, and a `sensitive_data` approval hold never preempts a
+classifier deny (approving the hold would let the content through).
+
 ## Actions and upstream behavior
 
 | Configuration | Effect |

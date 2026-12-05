@@ -935,8 +935,53 @@ def compile_model_io_rules(
 def merge_model_io_rules(
     stored: Iterable[ModelIORule], compiled: Iterable[ModelIORule]
 ) -> List[ModelIORule]:
-    """Hand-written rules first, then compiled ones (first match wins)."""
-    return list(stored) + list(compiled)
+    """Merge ``model_io`` rules with the ones compiled from ``sensitive_data``.
+
+    Rules evaluate in order and the first terminal match wins. ``model_io``
+    rules keep their order. A compiled rule without a classifier (regex,
+    checksum, keyword) runs before the first ``model_io`` rule that uses
+    one, so a cheap deterministic deny decides before any classifier call
+    (#2760 section 4). Only rules that cannot weaken a later classifier
+    decision are hoisted: ``deny`` is at least as strict, ``notify`` and
+    ``redact`` do not end the evaluation, and ``sensitive_data`` rules cannot
+    ``allow``. A ``require_approval`` rule is not hoisted: an approved hold
+    would let through content a classifier ``deny`` blocks. After the
+    ``model_io`` rules come the compiled classifier rules that do not hold,
+    then every compiled ``require_approval`` rule (with or without a
+    classifier), each group in listed order.
+
+    Args:
+        stored: The account's ``model_io`` rules, in order.
+        compiled: Rules compiled from ``sensitive_data.rules``, in order.
+
+    Returns:
+        The evaluation order.
+    """
+    stored_rules = list(stored)
+    compiled_rules = list(compiled)
+    cut = next(
+        (index for index, rule in enumerate(stored_rules) if rule.uses_classifier()),
+        len(stored_rules),
+    )
+    hoisted = [
+        rule
+        for rule in compiled_rules
+        if not rule.uses_classifier() and not _holds_for_approval(rule)
+    ]
+    holds = [rule for rule in compiled_rules if _holds_for_approval(rule)]
+    classifier_rules = [
+        rule for rule in compiled_rules if rule.uses_classifier() and rule not in holds
+    ]
+    return stored_rules[:cut] + hoisted + stored_rules[cut:] + classifier_rules + holds
+
+
+def _holds_for_approval(rule: ModelIORule) -> bool:
+    """True when a condition of ``rule`` ends evaluation with an approval hold."""
+    return any(
+        getattr(condition.action, "value", condition.action)
+        == ConditionAction.REQUIRE_APPROVAL.value
+        for condition in rule.conditions
+    )
 
 
 def redact_tool_result(result: Any, detector_config: DetectorConfig) -> Any:

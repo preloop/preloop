@@ -50,11 +50,23 @@ MAX_ATTEMPTS = 2
 UNAVAILABLE_TIMEOUT = "timeout"
 UNAVAILABLE_UPSTREAM = "upstream_error"
 UNAVAILABLE_INVALID_REPLY = "invalid_reply"
+#: Every attempt came back with no answer text. The usual cause is a thinking
+#: model whose server put the whole reply in ``reasoning_content``.
+UNAVAILABLE_EMPTY_REPLY = "empty_reply"
 UNAVAILABLE_NOT_LOCAL = "model_not_local"
 UNAVAILABLE_MODEL_MISSING = "model_missing"
 UNAVAILABLE_DISABLED = "disabled"
 UNAVAILABLE_NOT_CONFIGURED = "not_configured"
 UNAVAILABLE_NOT_ENFORCED = "not_enforced"
+
+#: Operator-facing hint for :data:`UNAVAILABLE_EMPTY_REPLY`.
+EMPTY_REPLY_HINT = (
+    "The classifier model returned no answer text. Thinking models (Qwen 3 "
+    "and later, DeepSeek R1, gpt-oss) can spend the reply on reasoning: turn "
+    "thinking off for this model (llama.cpp: --reasoning-budget 0, or "
+    "chat_template_kwargs enable_thinking=false on the model row) or pick a "
+    "model without thinking."
+)
 
 
 class ClassifierUnavailableError(Exception):
@@ -97,6 +109,10 @@ class ClassifierCall:
         temperature: Always 0.
         cache_prompt: Ask the local server to reuse the cached prefill of
             the system message, which is identical across calls.
+        disable_thinking: Ask the server to skip the reasoning phase
+            (``chat_template_kwargs.enable_thinking=false``). A thinking
+            model otherwise spends the token budget on ``reasoning_content``
+            and returns an empty ``content``.
     """
 
     model_alias: str
@@ -107,15 +123,25 @@ class ClassifierCall:
     metadata: Dict[str, str]
     temperature: float = 0.0
     cache_prompt: bool = True
+    disable_thinking: bool = True
 
 
 @dataclass(frozen=True)
 class TransportReply:
-    """What a transport returns: the reply text and token usage if known."""
+    """What a transport returns: the reply text and token usage if known.
+
+    Attributes:
+        content: The answer text.
+        prompt_tokens: Reported prompt tokens.
+        completion_tokens: Reported completion tokens.
+        reasoning: True when the server returned reasoning text separately
+            (``reasoning_content``). Only the flag is kept, never the text.
+    """
 
     content: Optional[str]
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
+    reasoning: bool = False
 
 
 #: Sends one :class:`ClassifierCall` and returns the reply. Real transports
@@ -342,6 +368,8 @@ class ClassifierClient:
         started = self.clock()
         stats = CallStats(items=len(items), chars=chars, latency_ms=0.0, attempts=0)
         last_error: Optional[ClassifierReplyError] = None
+        reasoning_seen = False
+        all_empty = True
         for _attempt in range(MAX_ATTEMPTS):
             stats.attempts += 1
             prompt = build_prompt(self.config, items)
@@ -383,16 +411,33 @@ class ClassifierClient:
                 )
             except ClassifierReplyError as exc:
                 last_error = exc
+                all_empty = all_empty and exc.reason == "empty"
+                reasoning_seen = reasoning_seen or reply.reasoning
                 logger.info(
-                    "Classifier reply rejected classifier=%s reason=%s attempt=%s",
+                    "Classifier reply rejected classifier=%s reason=%s attempt=%s "
+                    "reasoning=%s",
                     self.config.name,
                     exc.reason,
                     stats.attempts,
+                    reply.reasoning,
                 )
                 continue
             stats.latency_ms = (self.clock() - started) * 1000.0
             self._log(stats, started, outcome="ok")
             return verdicts, stats
+        if last_error is not None and all_empty:
+            # Every attempt was empty: report it apart from a reply that is
+            # merely malformed, with the likely fix.
+            self._log(stats, started, outcome=UNAVAILABLE_EMPTY_REPLY)
+            logger.warning(
+                "Classifier returned an empty reply classifier=%s model=%s "
+                "reasoning=%s: %s",
+                self.config.name,
+                self.config.model,
+                reasoning_seen,
+                EMPTY_REPLY_HINT,
+            )
+            raise ClassifierUnavailableError(UNAVAILABLE_EMPTY_REPLY, EMPTY_REPLY_HINT)
         self._log(stats, started, outcome=UNAVAILABLE_INVALID_REPLY)
         raise ClassifierUnavailableError(
             UNAVAILABLE_INVALID_REPLY,

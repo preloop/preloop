@@ -115,13 +115,6 @@ def check_policy_classifiers(
             f"{CLASSIFIER_FLAG_ENV} is off: rules that use a classifier treat "
             "it as unavailable and follow on_detector_timeout (deny by default)."
         )
-    elif _document_uses_classifiers(policy):
-        result.warnings.append(
-            "Classifier enforcement is not available yet (#2760 Phase A): rules "
-            "that use a classifier treat it as unavailable and follow "
-            "on_detector_timeout (deny by default). Use "
-            "'preloop policy classifier eval' to measure a classifier first."
-        )
     return result
 
 

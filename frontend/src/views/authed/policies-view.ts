@@ -550,6 +550,13 @@ export class PoliciesView extends LitElement {
         margin-bottom: var(--sl-spacing-medium);
       }
 
+      /* Sits under the target radio group: one 16px step (2 x the 8px
+         base unit) separates the two controls. */
+      .redact-upstream {
+        display: block;
+        margin-top: var(--sl-spacing-medium, 1rem);
+      }
+
       .model-io-hint {
         font-size: var(--sl-font-size-x-small);
         color: var(--console-meta-color);
@@ -2907,6 +2914,7 @@ export class PoliciesView extends LitElement {
                   ${
                     form.target === 'model.request'
                       ? html`<sl-checkbox
+                            class="redact-upstream"
                             data-testid="redact-upstream"
                             ?checked=${form.redactUpstream}
                             @sl-change=${(e: any) =>

@@ -217,4 +217,27 @@ describe('PoliciesView classifier detector', () => {
       name: 'program_secrets',
     });
   });
+
+  it('spaces the rewrite-upstream checkbox below the target radio group', async () => {
+    // protects=the form's vertical rhythm (DESIGN.md 8px base unit);
+    // fails_when=the checkbox sits flush under the radio group;
+    // no_claim=pixel-exact layout (screenshots in the PR).
+    const element = await mountWithDialog();
+    (element as any)._patchModelIOForm({ target: 'model.request' });
+    await element.updateComplete;
+    const radios = element.shadowRoot!.querySelector(
+      '[data-testid="rule-target"]'
+    ) as HTMLElement;
+    const checkbox = element.shadowRoot!.querySelector(
+      '[data-testid="redact-upstream"]'
+    ) as HTMLElement;
+    await waitUntil(
+      () => checkbox.getBoundingClientRect().height > 0,
+      'checkbox not laid out'
+    );
+    const gap =
+      checkbox.getBoundingClientRect().top -
+      radios.getBoundingClientRect().bottom;
+    expect(gap).to.be.at.least(12);
+  });
 });
