@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Route jobs using one snapshot of online, idle runner registrations.
+# Route jobs using idle runner registrations and observed hosted queue pressure.
 # early: optional capacity for Lint and CLI Fast after path detection.
 # late: allocate backend shards first, then frontend and the reusable leaves.
-# Backend shards require Postgres and demonstrated shard capacity.
+# Local backend shards require idle slots with Postgres. AWS starts on demand.
 # Frontend and AWS browser fixture jobs require Chromium readiness.
 # A snapshot cannot reserve slots or prevent another run from taking them.
 set -uo pipefail
@@ -12,10 +12,12 @@ LOCAL='["self-hosted","Linux","X64","preloop-ci-local"]'
 LOCAL_POSTGRES='["self-hosted","Linux","X64","preloop-ci-local","preloop-ci-postgres"]'
 LOCAL_BROWSER='["self-hosted","Linux","X64","preloop-ci-local","preloop-ci-browser"]'
 AWS='["self-hosted","Linux","X64","preloop-ci-aws"]'
-AWS_POSTGRES='["self-hosted","Linux","X64","preloop-ci-aws","preloop-ci-postgres"]'
+AWS_BACKEND='["self-hosted","preloop-ci-aws"]'
 AWS_BROWSER='["self-hosted","Linux","X64","preloop-ci-aws","preloop-ci-browser"]'
 # Concurrent legs of fuzz.yml (its matrix max-parallel).
 FUZZ_SLOTS=2
+# Only divert when a hosted shard has waited longer than the ~60s cold start.
+HOSTED_QUEUE_SECONDS=120
 
 out() { echo "$1" >> "$GITHUB_OUTPUT"; }
 note() { echo "$1"; echo "- $1" >> "$GITHUB_STEP_SUMMARY"; }
@@ -39,19 +41,56 @@ count_idle() {
     end' 2>/dev/null
 }
 
+# Sample the latest other active CI runs for an actual hosted backend queue.
+# Workflow-level status includes time spent running dependencies and self-hosted
+# jobs. Only an aged queued hosted shard is positive evidence of pressure.
+hosted_queue_backed_up() {
+  local runs ids run_id jobs now cutoff
+  runs=$(timeout 5s gh api \
+    "repos/${REPO}/actions/workflows/ci.yml/runs?status=in_progress&per_page=6" 2>/dev/null) || return 1
+  ids=$(jq -r --arg current "${GITHUB_RUN_ID:-}" '
+    [.workflow_runs[].id | select(type == "number" and tostring != $current)]
+    | .[:5][]' <<< "$runs" 2>/dev/null) || return 1
+  now=$(date +%s)
+  cutoff=$((now - HOSTED_QUEUE_SECONDS))
+  while IFS= read -r run_id; do
+    [[ -n "$run_id" ]] || continue
+    jobs=$(timeout 5s gh api \
+      "repos/${REPO}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null) || continue
+    if jq -e --argjson cutoff "$cutoff" '
+      .jobs as $jobs
+      | all(["Detect changed paths", "Plan backend shards", "Pick test runner"][];
+          . as $prerequisite
+          | any($jobs[];
+              .name == $prerequisite and .conclusion == "success"
+              and ((.completed_at | fromdateiso8601?) <= $cutoff)))
+      and any($jobs[];
+        .status == "queued" and .labels == ["ubuntu-24.04"]
+        and (.name | test("^Backend Tests \\(\\d+/\\d+\\)$"))
+        and ((.created_at | fromdateiso8601?) <= $cutoff))' \
+      <<< "$jobs" >/dev/null 2>&1; then
+      return 0
+    fi
+  done <<< "$ids"
+  return 1
+}
+
 local_idle=0
 local_postgres=0
 local_browser=0
 aws_idle=0
-aws_postgres=0
 aws_browser=0
+trusted_attempt=false
 if [[ "${TRUSTED_SOURCE:-false}" != true || "${RUN_ATTEMPT:-1}" != 1 ]]; then
   note "Untrusted sources and later attempts use hosted runners."
 elif [[ "${LOCAL_RUNNERS:-}" == false && "${AWS_RUNNERS:-}" != true ]]; then
   note "Private runner pools are disabled."
 elif [[ -z "${RUNNER_READ_TOKEN:-}" ]]; then
   note "CI_RUNNER_READ_TOKEN is unavailable; using hosted runners."
-elif runners=$(GH_TOKEN="$RUNNER_READ_TOKEN" timeout 15s gh api \
+else
+  trusted_attempt=true
+fi
+if [[ "$trusted_attempt" == true ]] && runners=$(GH_TOKEN="$RUNNER_READ_TOKEN" timeout 15s gh api \
     "repos/${REPO}/actions/runners" --paginate 2>/dev/null); then
   if [[ "${LOCAL_RUNNERS:-}" != false ]]; then
     local_limit="${LOCAL_PARALLELISM:-3}"
@@ -62,14 +101,13 @@ elif runners=$(GH_TOKEN="$RUNNER_READ_TOKEN" timeout 15s gh api \
   fi
   if [[ "${AWS_RUNNERS:-}" == true ]]; then
     aws_idle=$(count_idle "$AWS") || aws_idle=0
-    aws_postgres=$(count_idle "$AWS_POSTGRES") || aws_postgres=0
     aws_browser=$(count_idle "$AWS_BROWSER") || aws_browser=0
   fi
-else
-  note "Could not list repository runners; using hosted runners."
+elif [[ "$trusted_attempt" == true ]]; then
+  note "Could not list repository runners; no idle private slots observed."
 fi
 
-note "Idle slots: local $local_idle ($local_postgres Postgres), AWS $aws_idle ($aws_postgres Postgres, $aws_browser Chromium)."
+note "Idle slots: local $local_idle ($local_postgres Postgres), AWS $aws_idle ($aws_browser Chromium)."
 
 case "${1:-}" in
   early)
@@ -104,15 +142,28 @@ case "${1:-}" in
         ;;
       aws)
         aws_idle=$((aws_idle - light_claimed))
-        aws_postgres=$((aws_postgres - light_claimed))
         aws_browser=$((aws_browser - light_claimed))
         ;;
     esac
 
     # Routes are keyed by the exact GitHub matrix group, starting at one.
-    # Place the serial group on hosted when the private pools cannot fit it.
     splits="${BACKEND_SHARDS:-0}"
     [[ "$splits" =~ ^[1-9][0-9]?$ && "${BACKEND_REQUIRED:-false}" == true ]] || splits=0
+    aws_limit=0
+    if [[ "$trusted_attempt" == true && "${AWS_RUNNERS:-}" == true &&
+          "${AWS_BACKEND_RECOVERABLE:-false}" == true ]]; then
+      cap="${AWS_MAX_SHARDS:-1}"
+      [[ "$cap" =~ ^(0|[1-9][0-9]?)$ ]] || cap=1
+      # Skip the pressure probe when the matrix already fits on local slots.
+      if (( cap > 0 && splits > 0 && (splits > local_idle || splits > local_postgres) )); then
+        if hosted_queue_backed_up; then
+          aws_limit=$cap
+          note "Hosted backend shard queued for at least ${HOSTED_QUEUE_SECONDS}s after prerequisites. AWS spillover is capped at $aws_limit per run."
+        else
+          note "No sustained hosted backend queue observed."
+        fi
+      fi
+    fi
     routes='{'
     local_shards=0
     aws_shards=0
@@ -124,9 +175,8 @@ case "${1:-}" in
         local_postgres=$((local_postgres - 1))
         local_browser=$((local_browser - 1))
         local_shards=$((local_shards + 1))
-      elif (( aws_postgres > 0 && aws_idle > 0 )); then
-        runner="$AWS_POSTGRES"
-        aws_postgres=$((aws_postgres - 1))
+      elif (( aws_shards < aws_limit )); then
+        runner="$AWS_BACKEND"
         aws_browser=$((aws_browser - 1))
         aws_idle=$((aws_idle - 1))
         aws_shards=$((aws_shards + 1))
@@ -136,7 +186,7 @@ case "${1:-}" in
     out "backend_runner=${routes%,}}"
     private_shards=$((local_shards + aws_shards))
     out "self_hosted=$([ "$private_shards" -gt 0 ] && echo true || echo false)"
-    out "observed_idle=$private_shards"
+    out "observed_idle=$local_shards"
     reason="Backend shards: local $local_shards, AWS $aws_shards, hosted $((splits - private_shards))."
     out "routing_reason=$reason"
     note "$reason"

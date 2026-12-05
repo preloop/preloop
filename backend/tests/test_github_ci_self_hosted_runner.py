@@ -6,18 +6,21 @@ import json
 import os
 import shutil
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
-from tests.ci_workflow import load_ci_jobs, step_script
+from tests.ci_workflow import REPO_ROOT, load_ci_jobs, step_script
 
 PICKER = Path(__file__).resolve().parents[2] / ".github/scripts/pick-runners.sh"
+CANARY = REPO_ROOT / ".github/workflows/ci-aws-backend-canary.yml"
 LOCAL = ["self-hosted", "Linux", "X64", "preloop-ci-local"]
 LOCAL_POSTGRES = [*LOCAL, "preloop-ci-postgres"]
 LOCAL_BROWSER = [*LOCAL, "preloop-ci-browser"]
 AWS = ["self-hosted", "Linux", "X64", "preloop-ci-aws"]
-AWS_POSTGRES = [*AWS, "preloop-ci-postgres"]
+AWS_BACKEND = ["self-hosted", "preloop-ci-aws"]
 AWS_BROWSER = [*AWS, "preloop-ci-browser"]
 
 HOSTED_JOBS = ("test-runtime-plugins",)
@@ -60,6 +63,79 @@ def test_backend_shards_route_through_pick_runner_plan() -> None:
     # GitHub expressions have no arithmetic. `matrix.group - 1` makes the
     # workflow file invalid and no job starts.
     assert "matrix.group - 1" not in str(backend)
+
+
+def test_aws_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
+    workflow = yaml.safe_load(CANARY.read_text())
+    assert set(workflow.get("on", workflow.get(True))) == {"workflow_dispatch"}
+    assert list(workflow["jobs"]) == ["backend"]
+    canary = workflow["jobs"]["backend"]
+    assert canary["if"] == (
+        "github.repository == 'preloop/preloop' && github.ref == 'refs/heads/main'"
+    )
+    assert canary["runs-on"] == AWS_BACKEND
+    steps = {step.get("name"): step for step in canary["steps"]}
+    for name in (
+        "Prepare Postgres",
+        "Initialize database",
+        "Run tests",
+        "Check subscription aggregates with current SQLAlchemy",
+        "Drop CI database",
+    ):
+        assert steps[name]["run"] == step_script(load_ci_jobs()["test-backend"], name)
+
+
+@pytest.mark.parametrize("result", ["measured", "no test step", "api error"])
+def test_aws_canary_reports_available_timings(tmp_path: Path, result: str) -> None:
+    steps: list[dict[str, str]] = []
+    run_job = {
+        "name": "AWS backend shard canary",
+        "created_at": "2026-12-04T22:00:00Z",
+        "started_at": "2026-12-04T22:01:00Z",
+        "steps": steps,
+    }
+    queue, setup, tests = "60 s", "unavailable", "unavailable"
+    if result == "measured":
+        steps.append(
+            {
+                "name": "Run tests",
+                "started_at": "2026-12-04T22:02:30Z",
+                "completed_at": "2026-12-04T22:13:30Z",
+                "conclusion": "success",
+            }
+        )
+        setup, tests = "90 s", "660 s"
+    payload = tmp_path / "jobs.json"
+    payload.write_text(json.dumps({"jobs": [run_job]}))
+    gh = tmp_path / "gh"
+    if result == "api error":
+        gh.write_text("#!/bin/sh\nexit 1\n")
+        queue = "unavailable"
+    else:
+        gh.write_text('#!/bin/sh\ncat "$JOBS_FIXTURE"\n')
+    gh.chmod(0o755)
+    summary = tmp_path / "summary"
+    canary = yaml.safe_load(CANARY.read_text())["jobs"]["backend"]
+    script = step_script(canary, "Print queue, setup and test times")
+    proc = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", script],
+        env=dict(
+            os.environ,
+            PATH=f"{tmp_path}:{os.environ['PATH']}",
+            JOBS_FIXTURE=str(payload),
+            GITHUB_REPOSITORY="example/repo",
+            GITHUB_RUN_ID="123",
+            GITHUB_RUN_ATTEMPT="1",
+            GITHUB_STEP_SUMMARY=str(summary),
+            GH_TOKEN="synthetic",
+        ),
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=True,
+    )
+    assert summary.read_text() == f"- Queue {queue}\n- Setup {setup}\n- Tests {tests}\n"
+    assert ("::warning::" in proc.stdout) == (result == "api error")
 
 
 def test_extra_suites_stay_on_hosted_and_do_not_wait() -> None:
@@ -127,6 +203,9 @@ def test_private_picker_keeps_the_pr_trust_checks() -> None:
         assert env["AWS_RUNNERS"] == "${{ vars.CI_AWS_RUNNERS }}"
         assert env["LIGHT_RUNNERS"] == "${{ vars.CI_LIGHT_RUNNERS }}"
         assert env["LOCAL_PARALLELISM"] == "${{ vars.CI_LOCAL_PARALLELISM }}"
+    late = _pick_step("pick-runner")["env"]
+    assert late["AWS_MAX_SHARDS"] == "${{ vars.CI_AWS_MAX_SHARDS }}"
+    assert late["GH_TOKEN"] == "${{ github.token }}"
 
 
 def test_ci_aggregator_fails_when_pick_runner_fails() -> None:
@@ -234,6 +313,9 @@ def _pick(
     tmp_path: Path,
     mode: str,
     runners: list[dict] | str | None,
+    *,
+    other_jobs: list[dict] | None = None,
+    prerequisites_age_seconds: int = 180,
     **env: str,
 ) -> dict[str, str]:
     """Run the picker script against a fake ``gh`` and return its outputs.
@@ -242,6 +324,8 @@ def _pick(
         tmp_path: Scratch directory for the fake binary and output files.
         mode: ``early`` or ``late``.
         runners: Registrations to report, raw stdout, or None for an API error.
+        other_jobs: Jobs in another active CI run. None simulates an API error.
+        prerequisites_age_seconds: Time since completion of that run's prerequisites.
         **env: Overrides for the picker environment.
 
     Returns:
@@ -249,18 +333,42 @@ def _pick(
     """
     if not shutil.which("jq"):
         pytest.skip("jq required to execute the picker")
-    payload = tmp_path / "runners.json"
-    if runners is None:
-        body = "sys.exit(1)"
-    else:
-        text = runners if isinstance(runners, str) else json.dumps({"runners": runners})
-        payload.write_text(text)
-        body = f"print(open({str(payload)!r}).read())"
+    actions = "repos/example/repository/actions"
+    jobs = load_ci_jobs()
+    completed = datetime.now(timezone.utc) - timedelta(
+        seconds=prerequisites_age_seconds
+    )
+    prerequisites = [
+        {
+            "name": jobs[dependency]["name"],
+            "conclusion": "success",
+            "completed_at": completed.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        for dependency in jobs["test-backend"]["needs"]
+    ]
+    responses = {
+        f"{actions}/runners": json.dumps({"runners": runners})
+        if isinstance(runners, list)
+        else runners,
+        f"{actions}/workflows/ci.yml/runs?status=in_progress&per_page=6": json.dumps(
+            {"workflow_runs": [{"id": 123}, {"id": 456}]}
+        )
+        if other_jobs is not None
+        else None,
+        f"{actions}/runs/456/jobs?per_page=100": json.dumps(
+            {"jobs": [*prerequisites, *(other_jobs or [])]}
+        ),
+    }
     gh = tmp_path / "gh"
     gh.write_text(
-        "#!/usr/bin/env python3\nimport sys\n"
-        "assert sys.argv[2] == 'repos/example/repository/actions/runners'\n"
-        f"{body}\n"
+        "#!/usr/bin/env python3\nimport os\nimport sys\n"
+        f"responses = {responses!r}\n"
+        "endpoint = sys.argv[2]\n"
+        "assert os.environ['GH_TOKEN'] == "
+        "('inventory-token' if endpoint.endswith('/runners') else 'actions-token')\n"
+        "response = responses[endpoint]\n"
+        "if response is None:\n    sys.exit(1)\n"
+        "print(response)\n"
     )
     gh.chmod(0o755)
     output = tmp_path / "output"
@@ -272,7 +380,12 @@ def _pick(
         BACKEND_SHARDS="7",
         TRUSTED_SOURCE="true",
         RUN_ATTEMPT="1",
-        RUNNER_READ_TOKEN="synthetic",
+        RUNNER_READ_TOKEN="inventory-token",
+        GH_TOKEN="actions-token",
+        GITHUB_RUN_ID="123",
+        AWS_RUNNERS="",
+        AWS_MAX_SHARDS="",
+        AWS_BACKEND_RECOVERABLE="true",
         LOCAL_RUNNERS="",
         REPO="example/repository",
         GITHUB_OUTPUT=str(output),
@@ -293,28 +406,26 @@ def _pick(
 HOSTED = "ubuntu-24.04"
 
 
-@pytest.mark.parametrize(
-    ("local", "aws", "expected"),
-    [
-        (2, 1, [LOCAL_POSTGRES, LOCAL_POSTGRES, AWS_POSTGRES, HOSTED]),
-        (0, 2, [AWS_POSTGRES, AWS_POSTGRES, HOSTED, HOSTED]),
-        (4, 3, [LOCAL_POSTGRES] * 4),
-        (0, 0, [HOSTED] * 4),
-    ],
-)
-def test_shards_take_only_idle_capable_slots_in_order(
-    tmp_path: Path, local: int, aws: int, expected: list
-) -> None:
-    """Each shard takes local, then Postgres-ready AWS, then hosted."""
+def _queued_backend(age_seconds: int = 180, **overrides: object) -> dict:
+    """Build a hosted shard queue record as returned by the Actions API."""
+    created = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
+    return {
+        "name": "Backend Tests (1/7)",
+        "labels": [HOSTED],
+        "status": "queued",
+        "created_at": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        **overrides,
+    }
+
+
+def test_local_ready_slots_take_priority_over_aws_then_hosted(tmp_path: Path) -> None:
+    """Only a ready local slot can claim a shard ahead of AWS spillover."""
     runners = [
-        *([_runner(LOCAL_POSTGRES)] * local),
-        *([_runner(AWS_POSTGRES)] * aws),
+        _runner(LOCAL_POSTGRES),
+        _runner(LOCAL_POSTGRES),
         _runner(LOCAL_POSTGRES, busy=True),
         _runner(LOCAL),
         _runner(LOCAL_POSTGRES, status="offline"),
-        _runner(AWS_POSTGRES, status="offline"),
-        _runner(AWS),
-        _runner(AWS_BROWSER),
         _runner([*LOCAL_POSTGRES, "gce-tests-only"]),
         _runner([*LOCAL[:-3], LOCAL[-1]]),
     ]
@@ -322,20 +433,75 @@ def test_shards_take_only_idle_capable_slots_in_order(
         tmp_path,
         "late",
         runners,
+        other_jobs=[_queued_backend()],
         BACKEND_SHARDS="4",
         AWS_RUNNERS="true",
         LOCAL_PARALLELISM="8",
     )
-    assert json.loads(outputs["backend_runner"]) == dict(
-        zip(map(str, range(1, 5)), expected, strict=True)
+    assert list(json.loads(outputs["backend_runner"]).values()) == [
+        LOCAL_POSTGRES,
+        LOCAL_POSTGRES,
+        AWS_BACKEND,
+        HOSTED,
+    ]
+    assert outputs["observed_idle"] == "2"
+    assert outputs["self_hosted"] == "true"
+
+
+def test_aws_off_even_with_hosted_congestion(tmp_path: Path) -> None:
+    outputs = _pick(tmp_path, "late", [], other_jobs=[_queued_backend()])
+    assert set(json.loads(outputs["backend_runner"]).values()) == {HOSTED}
+    assert outputs["self_hosted"] == "false"
+
+
+def test_aws_on_without_hosted_queue_pressure(tmp_path: Path) -> None:
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(AWS)],
+        other_jobs=[
+            _queued_backend(age_seconds=30),
+            _queued_backend(status="in_progress"),
+            _queued_backend(labels=AWS_BACKEND),
+            _queued_backend(name="Plan backend shards"),
+        ],
+        AWS_RUNNERS="true",
     )
-    assert int(outputs["observed_idle"]) == expected.count(
-        LOCAL_POSTGRES
-    ) + expected.count(AWS_POSTGRES)
-    assert (
-        outputs["self_hosted"]
-        == str(any(route != HOSTED for route in expected)).lower()
+    assert set(json.loads(outputs["backend_runner"]).values()) == {HOSTED}
+    assert outputs["self_hosted"] == "false"
+
+
+def test_dependency_wait_does_not_count_as_hosted_queue(tmp_path: Path) -> None:
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [],
+        other_jobs=[_queued_backend()],
+        prerequisites_age_seconds=30,
+        AWS_RUNNERS="true",
     )
+    assert set(json.loads(outputs["backend_runner"]).values()) == {HOSTED}
+
+
+@pytest.mark.parametrize("runners", [[], None])
+@pytest.mark.parametrize(("cap", "expected"), [("", 1), ("2", 2), ("0", 0), ("bad", 1)])
+def test_congested_hosted_queue_routes_aws_up_to_cap_from_zero(
+    tmp_path: Path, runners: list[dict] | None, cap: str, expected: int
+) -> None:
+    outputs = _pick(
+        tmp_path,
+        "late",
+        runners,
+        other_jobs=[_queued_backend()],
+        AWS_RUNNERS="true",
+        AWS_MAX_SHARDS=cap,
+        BACKEND_SHARDS="4",
+    )
+    assert list(json.loads(outputs["backend_runner"]).values()) == (
+        [AWS_BACKEND] * expected + [HOSTED] * (4 - expected)
+    )
+    assert outputs["self_hosted"] == str(expected > 0).lower()
+    assert outputs["observed_idle"] == "0"
 
 
 @pytest.mark.parametrize(
@@ -370,12 +536,13 @@ def test_hosted_for_disabled_untrusted_or_repeated_runs(
     tmp_path: Path, env: dict[str, str]
 ) -> None:
     """Forks, bots and reruns stay hosted even with compatible idle slots."""
-    runners = [_runner(LOCAL_POSTGRES), _runner(AWS_POSTGRES), _runner(AWS_BROWSER)]
+    runners = [_runner(LOCAL_POSTGRES), _runner(AWS_BROWSER)]
     config = {"AWS_RUNNERS": "true", **env}
     late = _pick(
         tmp_path,
         "late",
         runners,
+        other_jobs=[_queued_backend()],
         BACKEND_SHARDS="1",
         FRONTEND_REQUIRED="true",
         LEAF_FUZZ="true",
@@ -388,6 +555,18 @@ def test_hosted_for_disabled_untrusted_or_repeated_runs(
         assert json.loads(late[key]) == HOSTED
     for key in ("lint_runner", "cli_fast_runner"):
         assert json.loads(early[key]) == HOSTED
+
+
+def test_aws_backends_require_a_recoverable_event(tmp_path: Path) -> None:
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [],
+        other_jobs=[_queued_backend()],
+        AWS_RUNNERS="true",
+        AWS_BACKEND_RECOVERABLE="false",
+    )
+    assert set(json.loads(outputs["backend_runner"]).values()) == {HOSTED}
 
 
 @pytest.mark.parametrize("runners", [None, "", "null", "invalid json", "{}", []])

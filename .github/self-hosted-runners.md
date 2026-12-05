@@ -145,14 +145,45 @@ reruns stay hosted like for the local pool. When on:
 - light jobs take a local slot first, then an idle aws runner, then hosted. An
   aws VM is never reused, so Lint & Format and CLI Fast cannot take the VM
   that Detect changed paths used;
-- a backend set goes to the general pool, else local, else aws when there is
-  one idle aws runner per group, else hosted. One class per run, as before;
+- backend shards take Postgres-ready local slots first. AWS takes backend
+  shards only under hosted pressure: the picker samples up to five other
+  in-progress CI runs and diverts only when one of them has a hosted
+  `Backend Tests (n/m)` shard still queued at least 120 seconds after its
+  prerequisites (changed paths, shard plan, runner pick) succeeded. Idle AWS
+  registrations are not counted for backend shards. The pressure probe runs
+  only on trusted first attempts of PRs and `main` (the runs hosted recovery
+  covers) and is skipped when local slots already fit the matrix;
+- `CI_AWS_MAX_SHARDS` caps AWS backend shards per run (default `1`, `0`
+  disables AWS backend spillover, invalid values fall back to `1`). The
+  remaining shards stay hosted;
+- AWS backend shards ask only for `self-hosted` and `preloop-ci-aws`, so a job
+  launches a VM from zero registrations. Light jobs and leaves still need an
+  idle AWS registration;
+- AWS VMs do not carry `preloop-ci-postgres`. Backend shards there start the
+  pre-pulled `pgvector/pgvector:pg16` image through the Docker Postgres
+  fallback on `127.0.0.1` port `15432 + shard`, so loopback
+  port 5432 must stay free and `PRELOOP_CI_POSTGRES_*` unset;
 - fuzz, browser-fixture and docs leaves never use aws runners;
-- backend shards queued on the pool are watched by hosted recovery.
+- backend shards queued on the pool are watched by hosted recovery. A queued
+  AWS shard gets three minutes from job creation to start. With no other
+  failure, recovery then cancels the run and retries it hosted. If another
+  test has already failed, recovery cancels only the stalled run and leaves
+  that failure for investigation, with no hosted retry.
 
 The security boundary is the same as for the local pool: a fork PR can name
 `preloop-ci-aws` in its own `runs-on`, so fork-workflow approval must stay on.
-Turn the variable on only after the infrastructure canary passes.
+
+Rollout order:
+
+1. After merge, with the pool at zero, run
+   `gh workflow run ci-aws-backend-canary.yml --repo preloop/preloop --ref main`.
+   It checks the baked Docker image, starts Postgres, initializes the database
+   and runs group 1 of the standard backend plan with the production flags and
+   two workers. Require a green job, recorded queue, setup and test timings,
+   and startup inside the three-minute grace. If it stays queued past three
+   minutes, cancel it and diagnose scale-up before enabling.
+2. Set `CI_AWS_MAX_SHARDS=1`.
+3. Set `CI_AWS_RUNNERS=true`.
 ## Hosted control jobs
 
 The runner pickers and the final CI aggregator always run on GitHub-hosted
