@@ -18,9 +18,10 @@ agent:
 | --- | --- | --- |
 | `control_capabilities` | `string[]` | Built from what the agent's plugin reports in its `hello`/`capabilities` event, intersected with what the server supports. No hardcoded list. |
 | `control_online` | `bool` | A control channel is connected now. |
-| `control_offline_reason` | `string \| null` | *new*. `null` when online. Otherwise one of `not_installed`, `plugin_outdated`, `sidecar_stopped`, `agent_window_closed`, `never_connected`, `disconnected`. Clients show it next to the agent and in Talk. |
+| `control_offline_reason` | `string \| null` | *new*. `null` when online. Otherwise one of `agent_inactive`, `not_installed`, `never_connected`, `sidecar_stopped`, `disconnected` (OpenCode reports `sidecar_stopped` only when neither an OpenCode window nor its headless sidecar is connected). Clients must show unknown values as-is. Clients show it next to the agent and in Talk. |
 | `control_models` | `{id, label}[]` | *new*. Models the plugin reports as selectable. Empty when `set_model` is not a capability. |
 | `control_modes` | `{id, label}[]` | *new*. Modes (for example `default`, `plan`, `accept_edits`, `full_auto`) the plugin reports. |
+| `control_current_model` | `string \| null` | *new*. Model the plugin reports as active. |
 
 Capability ids (a client shows a control only when its id is present):
 
@@ -31,12 +32,14 @@ Capability ids (a client shows a control only when its id is present):
 
 When the plugin has not reported yet (old plugin), the server falls back to
 the minimal set `send_text_prompt`, `target_existing_session`,
-`queue_prompt`.
+`queue_prompt`. `queue_prompt` is always present. `approval_scope_session`
+and `approval_scope_always` are added by the server for every
+control-enabled agent, because the server enforces them.
 
 ## 2. Prompts: always a prompt, never a note
 
 `POST /api/v1/agents/{agent_id}/control/prompts` (body unchanged:
-`text`, optional `runtime_session_id`/`session_reference`, *new* optional
+`message`, optional `runtime_session_id`/`session_reference`, *new* optional
 `attachment_ids: string[]`).
 
 Response (202) adds *new* `delivery: "immediate" | "queued"`:
@@ -54,9 +57,10 @@ be controlled at all (`409 control_unsupported`) or invalid input.
 Queued prompts:
 
 - `GET /api/v1/agents/{agent_id}/control/queue?runtime_session_id=` *new*
-  returns `{items: [{command_id, text, created_at, position}]}`.
+  returns `{items: [{command_id, runtime_session_id, text, created_at, position}]}`.
 - `DELETE /api/v1/agents/{agent_id}/control/queue/{command_id}` *new* cancels
-  a queued prompt that has not been delivered.
+  a queued prompt that has not been delivered (204; 409 if it already left
+  the queue).
 
 ## 3. Session commands: model and mode
 
@@ -77,7 +81,8 @@ kind `model_changed` / `mode_changed`.
 `file`. Images (`image/png`, `image/jpeg`, `image/gif`, `image/webp`) need
 `attachments_image`; anything else needs `attachments_file`. Limit 10 MB per
 file, 5 files per prompt. Returns
-`{attachment_id, filename, content_type, size}`. Pass the ids in
+`{attachment_id, filename, content_type, kind, size}` (`kind` is `image` or
+`file`). Pass the ids in
 `attachment_ids` on the prompt. Unused attachments expire after 24 hours.
 
 ## 5. Approvals with scope
@@ -107,9 +112,14 @@ Account WebSocket topic `session_progress`, payload per event:
 - Kinds: `turn_started`, `turn_completed`, `assistant_delta`, `status_title`,
   `tool_start`, `tool_end`, `usage`, *new* `waiting_input`, `prompt_queued`,
   `prompt_dequeued`, `model_changed`, `mode_changed`, `file_edit` (carries
-  `path` and a unified `diff`, capped at 64 KB).
+  `path` and a unified `diff`, capped at 64 KB); `diff_truncated: true` when cut).
+- Client-facing fields: `turn_completed` carries `final_text`;
+  `waiting_input` carries `reason` and `text`; `prompt_queued` and
+  `prompt_dequeued` carry `queued_command_id` and `position` (`prompt_dequeued`
+  adds `reason: sent|cancelled`). A top-level `command_id` on an event always
+  means the command whose turn is running.
 - Resume: `GET /api/v1/runtime-sessions/{id}/progress?after_seq=N` *new*
-  returns `{events: [...], latest_seq}` for events after `N` still in the
+  returns `{runtime_session_id, events: [...], latest_seq, reset}` for events after `N` still in the
   replay window (last 2000 events or 1 hour). If `N` is older than the
   window the response has `reset: true` and the client reloads the thread.
 
@@ -123,7 +133,7 @@ deep-linking into Talk:
 
 | Category | When |
 | --- | --- |
-| `TALK_TURN_FINISHED` (`talk_turn_finished`) | A turn started from a remote client finished and no client of that user is viewing the session. Body: first line of the final reply. |
+| `TALK_TURN_FINISHED` (`talk_turn_finished`) | A turn started from a remote client finished. (Suppressing it while the user is viewing the session is not implemented yet; clients should drop a push for the session already on screen.) Body: first line of the final reply. |
 | `TALK_WAITING_INPUT` (`talk_waiting_input`) | The agent is blocked on the user (question, plan approval) outside the approval-request flow. |
 
 Users can switch each category off in notification preferences.
@@ -135,13 +145,14 @@ Users can switch each category off in notification preferences.
 ```json
 {"items": [{
   "runtime_session_id": "…", "managed_agent_id": "…", "agent_kind": "codex",
-  "agent_name": "…", "title": "…", "status": "running|waiting_input|idle|ended",
+  "agent_name": "…", "title": "…", "live": true, "status": "running|waiting_input|idle|ended",
   "last_activity_at": "…", "latest_seq": 1042, "queued_prompts": 0,
   "control_online": true, "control_offline_reason": null
 }], "next_cursor": null}
 ```
 
-Live sessions first, then by `last_activity_at` descending. This is the
+Live sessions first, then recent ones (last 7 days) by `last_activity_at`
+descending. `cursor` is the opaque `next_cursor` from the previous page. This is the
 sessions-first home for mobile and web.
 
 ## 9. Plugin wire (server <-> claude/codex/opencode plugins)
