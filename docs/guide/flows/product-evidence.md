@@ -280,7 +280,7 @@ claim in the evidence pack. But naming one path only lets you verify
 one of them, and the others are then delivered to the run without ever
 being bound to the release.
 
-The proposed shape (**not implemented**, design note only) is an optional `artefacts[]`
+The proposed shape (**not implemented**, a proposal only) is an optional `artefacts[]`
 alongside `sbom`, with `sbom` remaining the single-artefact spelling:
 
 ```json
