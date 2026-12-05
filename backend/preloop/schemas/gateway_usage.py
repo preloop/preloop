@@ -388,6 +388,10 @@ class RuntimeSessionSummary(BaseModel):
     first_prompt: Optional[str] = None
     summary: Optional[str] = None
     summary_updated_at: Optional[datetime] = None
+    #: Why the latest summary attempt produced no text, for example
+    #: ``output_budget_exhausted`` or ``no_default_model``. ``None`` once a
+    #: summary is stored or when no attempt has run.
+    summary_failure_reason: Optional[str] = None
     started_at: datetime
     last_activity_at: Optional[datetime] = None
     ended_at: Optional[datetime] = None

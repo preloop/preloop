@@ -259,10 +259,7 @@ from preloop.services.gateway_usage_index_queue import (
     get_gateway_usage_index_queue,
 )
 from preloop.services.gateway_usage_search import GatewayUsageSearchService
-from preloop.services.session_search_index import (
-    index_gateway_interaction,
-    index_session_summary,
-)
+from preloop.services.session_search_index import index_gateway_interaction
 from preloop.services.model_content_policy import (
     enforce_request_policy,
     enforce_response_policy,
@@ -270,6 +267,7 @@ from preloop.services.model_content_policy import (
     wrap_stream_for_response_policy,
 )
 from preloop.services import operator_notes
+from preloop.services import runtime_session_summary as summary_job
 from preloop.services.secret_service import (
     ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE,
     CredentialRefreshError,
@@ -12736,6 +12734,12 @@ class OpenAIGatewayService:
             account_id=self.auth_context.account_id,
         )
         if default_model is None:
+            self._record_runtime_session_summary_outcome(
+                runtime_session,
+                summary=None,
+                failure_reason=summary_job.REASON_NO_DEFAULT_MODEL,
+                observed_at=observed_at,
+            )
             return
         if self._owns_db_session:
             default_model = GatewayModelSnapshot.from_model(default_model)
@@ -12755,58 +12759,57 @@ class OpenAIGatewayService:
                 ),
             )
         except Exception as exc:
+            reason = summary_job.failure_reason_for(exc)
             logger.info(
-                "Optional runtime session summary refresh failed: session_id=%s error_type=%s",
+                "Optional runtime session summary refresh failed: session_id=%s reason=%s",
                 runtime_session.id,
-                type(exc).__name__,
+                reason,
+            )
+            self._record_runtime_session_summary_outcome(
+                runtime_session,
+                summary=None,
+                failure_reason=reason,
+                observed_at=observed_at,
             )
             return
 
-        if not summary:
-            return
-
-        stored_summary = summary[:1000]
-        existing_updated_at = summary_state.get("summary_updated_at")
-        summary_changed = (
-            stored_summary != existing_summary or existing_updated_at is None
+        self._record_runtime_session_summary_outcome(
+            runtime_session,
+            summary=summary,
+            failure_reason=None,
+            observed_at=observed_at,
         )
-        if summary_changed:
-            self.db.execute(
-                text(
-                    "UPDATE runtime_session "
-                    "SET summary = :summary, summary_updated_at = :summary_updated_at "
-                    "WHERE id = :runtime_session_id"
-                ),
-                {
-                    "summary": stored_summary,
-                    "summary_updated_at": observed_at,
-                    "runtime_session_id": runtime_session.id,
-                },
-            )
-            self.db.commit()
-            occurred_at = observed_at
-        else:
-            # Same sentence as the stored one: keep summary_updated_at so
-            # the search chunk is not deleted and reinserted unchanged.
-            occurred_at = existing_updated_at or observed_at
+
+    def _record_runtime_session_summary_outcome(
+        self,
+        runtime_session: Any,
+        *,
+        summary: Optional[str],
+        failure_reason: Optional[str],
+        observed_at: datetime,
+    ) -> None:
+        """Persist a summary or its failure reason without failing the call.
+
+        Args:
+            runtime_session: Session the attempt was for.
+            summary: Generated text, or ``None`` when the attempt failed.
+            failure_reason: Reason stored when ``summary`` is ``None``.
+            observed_at: Time of the triggering gateway call.
+        """
         try:
-            index_session_summary(
+            crud_runtime_session.record_summary_outcome(
                 self.db,
                 account_id=self.auth_context.account_id,
                 runtime_session_id=runtime_session.id,
-                title=getattr(runtime_session, "title", None),
-                summary=stored_summary,
-                occurred_at=occurred_at,
-                meta_data={
-                    "session_source_type": getattr(
-                        runtime_session, "session_source_type", None
-                    )
-                },
-                commit=True,
+                summary=summary,
+                failure_reason=failure_reason,
+                observed_at=observed_at,
             )
-        except Exception:  # noqa: BLE001 - a summary is never lost over search
+        except Exception:  # noqa: BLE001 - optional work never fails the call
+            self.db.rollback()
             logger.warning(
-                "Session summary indexing failed for session %s", runtime_session.id
+                "Runtime session summary outcome not stored for session %s",
+                runtime_session.id,
             )
 
     def _runtime_session_summary_state(
@@ -12855,15 +12858,6 @@ class OpenAIGatewayService:
                 self._compact_gateway_event_payload(payload)
                 for payload in (recent_interactions or [])
             ],
-            "usage": {
-                "model": usage.model_alias,
-                "provider": usage.provider_name,
-                "status_code": usage.status_code,
-                "prompt_tokens": usage.prompt_tokens,
-                "completion_tokens": usage.completion_tokens,
-                "total_tokens": usage.total_tokens,
-                "estimated_cost": usage.estimated_cost,
-            },
         }
         summary_provider: GatewayProvider = (
             "anthropic"
@@ -12886,28 +12880,22 @@ class OpenAIGatewayService:
             response = summary_gateway._call_litellm(
                 summary_model,
                 messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "Write one concise runtime session summary for a cost "
-                            "analytics table. Return only the summary text. Mention "
-                            "the agent's apparent goal and latest meaningful work. "
-                            "Keep it under 140 characters. Do not include prices."
-                        ),
-                    },
+                    {"role": "system", "content": summary_job.SUMMARY_SYSTEM_PROMPT},
                     {
                         "role": "user",
-                        "content": json.dumps(context, ensure_ascii=False),
+                        "content": summary_job.bounded_context_json(context),
                     },
                 ],
-                payload={"temperature": 0.1, "max_tokens": 80},
+                payload={
+                    "temperature": 0.1,
+                    "max_tokens": summary_job.SUMMARY_OUTPUT_TOKEN_BUDGET,
+                },
                 provider=summary_provider,
                 purpose="runtime_session_summary",
             )
         finally:
             summary_gateway._close_owned_db()
-        content = response.choices[0].message.content if response else None
-        return str(content).strip() if content else None
+        return summary_job.summary_text_from_response(response)
 
     @classmethod
     def _compact_gateway_event_payload(cls, payload: Dict[str, Any]) -> Dict[str, Any]:
