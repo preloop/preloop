@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from starlette import status
 from starlette.requests import Request
@@ -43,6 +44,9 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
 )
 from preloop.models.crud import agent_control_connection as control_connection
+from preloop.models.crud import (
+    agent_control_command as crud_agent_control_command_module,
+)
 from preloop.models.crud.agent_control_connection import AgentControlConnectionContext
 from preloop.models.db.session import get_db_session
 from preloop.utils.redaction import redact_dict
@@ -509,6 +513,21 @@ def _queue_prompt_for_hooks(
         payload=OperatorNoteCreate(text=text, runtime_session_id=session.id),
         route_session=False,
     )
+    # Followed, listed and cancelled like a queued command (never a note).
+    stored = crud_agent_control_command.get_by_command_id(
+        db, account_id=current_user.account_id, command_id=str(queued.command_id)
+    )
+    if stored is not None and isinstance(stored.envelope, dict):
+        stored.envelope = {
+            **stored.envelope,
+            crud_agent_control_command_module.HOOK_PROMPT_KEY: True,
+            "payload": {
+                **(stored.envelope.get("payload") or {}),
+                "text": text,
+            },
+        }
+        flag_modified(stored, "envelope")
+        db.commit()
     envelope = AgentControlEnvelope(
         type="command",
         name="send_message",
@@ -754,6 +773,15 @@ def _mark_control_verified_from_capabilities(
         **ownership,
         "talk_connection_id": context.connection_id,
         "talk_capabilities": inbound.payload.get("capabilities", {}),
+        # The remote control ids, kept so every replica (and a request made
+        # while the plugin is briefly disconnected) sees what it reported.
+        "control_capability_ids": [
+            str(item)[:64]
+            for item in (inbound.payload.get("capability_ids") or [])[:64]
+            if isinstance(item, str)
+        ]
+        if isinstance(inbound.payload.get("capability_ids"), list)
+        else None,
         "talk_version": inbound.payload.get("version"),
         "talk_default_directory": inbound.payload.get("default_directory"),
         "talk_checkouts": inbound.payload.get("checkouts", []),
@@ -3217,18 +3245,25 @@ def get_managed_agent_command_status(
         managed_agent_id=agent_uuid,
         command_id=command_id.strip(),
     )
-    if record is None or record.kind != "command":
+    if record is None or not crud_agent_control_command_module.is_prompt_record(record):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Command not found"
         )
     delivery_state, result_status = command_delivery_state(record)
+    if crud_agent_control_command_module.is_hook_prompt(record):
+        # The session's hooks take it at the next turn boundary; nothing
+        # reports back after that, so handing it over is the end state.
+        delivery_state = "queued" if record.status == "pending" else "delivered"
+        terminal = record.status != "pending"
+    else:
+        terminal = delivery_state in TERMINAL_COMMAND_DELIVERY_STATES
     return AgentControlCommandStatusResponse(
         command_id=record.command_id,
         runtime_session_id=record.runtime_session_id,
         managed_agent_id=record.managed_agent_id,
         status=record.status,
         delivery_state=delivery_state,
-        terminal=delivery_state in TERMINAL_COMMAND_DELIVERY_STATES,
+        terminal=terminal,
         result_status=result_status,
         prompt_delivery=(record.envelope or {}).get("_prompt_delivery"),
         last_error=record.last_error,

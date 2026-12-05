@@ -39,6 +39,7 @@ from preloop.models.crud.approval_request import (
     get_approval_request_for_update_async,
 )
 from preloop.models.crud.approval_scope_grant import find_scope_grant_async
+from preloop.services.approval_rule_context import asked_by_argument_rule
 from preloop.models.crud.approval_bypass import (
     get_active_bypass_async,
     record_bypass_use_async,
@@ -2144,6 +2145,10 @@ class ApprovalService:
         Returns:
             The approved request, or None when no grant covers it.
         """
+        if asked_by_argument_rule(getattr(approval_request, "rule_context", None)):
+            # The rule decided on these arguments; a tool-wide grant must not
+            # wave through a call the rule singled out.
+            return None
         try:
             grant = await find_scope_grant_async(
                 self.db,

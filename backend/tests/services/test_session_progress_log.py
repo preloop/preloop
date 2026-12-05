@@ -51,3 +51,26 @@ def test_publish_emits_stamped_event_on_session_progress_topic() -> None:
     assert event["topic"] == "session_progress"
     assert event["payload"] == stamped
     assert stamped["seq"] == 1 and stamped["runtime_session_id"] == "s"
+
+
+def test_large_diffs_stop_retaining_past_the_session_byte_budget() -> None:
+    diff = "+" * (64 * 1024)
+    for _ in range(100):
+        log.record("s-big", {"kind": "file_edit", "path": "a.txt", "diff": diff})
+    replay = log.events_after("s-big", 0)
+    retained = sum(len(event["diff"]) for event in replay.events)
+    assert retained <= log.MAX_BYTES_PER_SESSION
+    assert replay.latest_seq == 100
+    # The oldest events were dropped, so resuming from the start resets.
+    assert replay.reset is True
+    assert replay.events[-1]["seq"] == 100
+
+
+def test_total_budget_drops_least_recent_sessions() -> None:
+    diff = "+" * (64 * 1024)
+    with patch.object(log, "MAX_TOTAL_BYTES", 4 * 64 * 1024):
+        for session in ("s-1", "s-2", "s-3", "s-4", "s-5", "s-6"):
+            log.record(session, {"kind": "file_edit", "path": "a", "diff": diff})
+        assert log.latest_seq("s-1") == 0
+        assert log.latest_seq("s-6") == 1
+        assert log._total_bytes <= 4 * 64 * 1024 + 1024

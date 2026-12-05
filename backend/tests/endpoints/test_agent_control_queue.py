@@ -287,3 +287,39 @@ def test_plugin_queue_events_drive_the_held_marker() -> None:
     )
     assert _held_prompt_change({"kind": "turn_started"}) is None
     assert _held_prompt_change({"kind": "assistant_delta", "command_id": "c1"}) is None
+
+
+def test_terminal_session_prompt_can_be_followed_listed_and_cancelled(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A prompt the session's hooks deliver behaves like any queued prompt."""
+    agent, session = native_session(client, db_session, test_user)
+    session.turn_state, session.control_owned = "working", False
+    db_session.commit()
+    with (
+        patch(_SEND, new_callable=AsyncMock, return_value=True) as send,
+        patch("preloop.services.session_progress_log.publish"),
+    ):
+        response = _prompt(client, agent, session)
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["delivery"] == "queued" and body["note_id"] is None
+    send.assert_not_called()
+
+    status = client.get(
+        f"/api/v1/agents/{agent.id}/control/commands/{body['command_id']}"
+    )
+    assert status.status_code == 200, status.text
+    assert status.json()["terminal"] is False
+    assert status.json()["delivery_state"] == "queued"
+
+    items = client.get(f"/api/v1/agents/{agent.id}/control/queue").json()["items"]
+    assert [item["command_id"] for item in items] == [body["command_id"]]
+    assert items[0]["text"] == "Example follow-up"
+
+    with patch("preloop.services.session_progress_log.publish"):
+        cancelled = client.delete(
+            f"/api/v1/agents/{agent.id}/control/queue/{body['command_id']}"
+        )
+    assert cancelled.status_code == 204, cancelled.text
+    assert client.get(f"/api/v1/agents/{agent.id}/control/queue").json()["items"] == []

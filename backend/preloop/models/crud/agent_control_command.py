@@ -18,6 +18,26 @@ from .base import CRUDBase
 #: Envelope key set while the agent holds a forwarded prompt behind a turn.
 #: Server-only bookkeeping; stripped from what is sent to the agent.
 HELD_BY_AGENT_KEY = "_held_by_agent"
+#: Envelope key on a note row that is really a Talk prompt for a terminal
+#: session, delivered by the session's hooks. It is listed, followed and
+#: cancelled like a queued command.
+HOOK_PROMPT_KEY = "_talk_prompt"
+
+
+def is_hook_prompt(record: Any) -> bool:
+    """Whether a note row carries a Talk prompt for the session's hooks."""
+    envelope = getattr(record, "envelope", None)
+    return (
+        getattr(record, "kind", None) == "note"
+        and isinstance(envelope, dict)
+        and envelope.get(HOOK_PROMPT_KEY) is True
+    )
+
+
+def is_prompt_record(record: Any) -> bool:
+    """A command row, or a note row carrying a hook-delivered Talk prompt."""
+    return getattr(record, "kind", None) == "command" or is_hook_prompt(record)
+
 
 AgentControlCommand = models.AgentControlCommand
 
@@ -413,14 +433,18 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
                 AgentControlCommand.consuming_account_id == account_id,
             ),
             AgentControlCommand.managed_agent_id == managed_agent_id,
-            AgentControlCommand.kind == "command",
+            or_(
+                (AgentControlCommand.kind == "command")
+                & (AgentControlCommand.envelope["name"].astext == "send_message"),
+                (AgentControlCommand.kind == "note")
+                & (AgentControlCommand.envelope[HOOK_PROMPT_KEY].astext == "true"),
+            ),
             or_(
                 AgentControlCommand.status == "pending",
                 # Forwarded mid-turn: the agent holds it until the turn ends.
                 (AgentControlCommand.status.in_(("delivered", "acked")))
                 & (AgentControlCommand.envelope[HELD_BY_AGENT_KEY].astext == "true"),
             ),
-            AgentControlCommand.envelope["name"].astext == "send_message",
             (AgentControlCommand.expires_at.is_(None))
             | (AgentControlCommand.expires_at > now),
         )
@@ -555,7 +579,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             managed_agent_id=managed_agent_id,
             command_id=command_id,
         )
-        if record is None or record.kind != "command":
+        if record is None or not is_prompt_record(record):
             return None
         if record.status == "pending":
             record.status = "cancelled"

@@ -92,10 +92,17 @@ file, 5 files per prompt. Returns
 `scope: "once" | "session" | "always"` (default `once`):
 
 - `once`: this call only.
-- `session`: same tool (and same argument pattern where the agent reports
-  one) is auto-approved for the rest of this runtime session.
-- `always`: adds an allow rule for this tool on this agent; shown and
-  revocable in the agent's policy page.
+- `session`: every later call of the same tool is auto-approved for the rest
+  of this runtime session.
+- `always`: every later call of this tool on this agent is auto-approved;
+  listed by `GET /api/v1/agents/{agent_id}/approval-grants` and revoked with
+  `DELETE /api/v1/agents/{agent_id}/approval-grants/{grant_id}`.
+
+Both are tool-wide. They are refused (400) for questions and notes, for
+requests without an agent (or, for `session`, without a session), and for a
+request raised by a rule on the call's arguments; such a rule is also never
+satisfied by an existing grant. Clients offer the buttons only where they
+apply.
 
 `deny` is unchanged. A client offers `session`/`always` only when the agent
 has `approval_scope_session`/`approval_scope_always`.

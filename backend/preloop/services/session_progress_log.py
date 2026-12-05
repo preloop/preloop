@@ -20,6 +20,7 @@ clients treat a ``seq`` lower than their last one as a reset.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections import OrderedDict, deque
@@ -32,15 +33,19 @@ MAX_EVENTS_PER_SESSION = 2000
 EVENT_TTL = 3600.0
 #: Sessions tracked at once; the least recently written is dropped first.
 MAX_SESSIONS = 5000
+#: Retained bytes per session; the oldest events go first past this.
+MAX_BYTES_PER_SESSION = 2 * 1024 * 1024
+#: Retained bytes across all sessions; least recently written sessions go
+#: first past this, so one noisy agent cannot grow a replica without bound.
+MAX_TOTAL_BYTES = 64 * 1024 * 1024
 
 
 @dataclass
 class _SessionLog:
     next_seq: int = 1
-    # (seq, monotonic time written, event payload)
-    events: deque[tuple[int, float, dict[str, Any]]] = field(
-        default_factory=lambda: deque(maxlen=MAX_EVENTS_PER_SESSION)
-    )
+    # (seq, monotonic time written, event payload, approximate size in bytes)
+    events: deque[tuple[int, float, dict[str, Any], int]] = field(default_factory=deque)
+    size: int = 0
 
 
 @dataclass(frozen=True)
@@ -61,11 +66,37 @@ class ReplayResult:
 
 _lock = threading.Lock()
 _logs: "OrderedDict[str, _SessionLog]" = OrderedDict()
+_total_bytes = 0
+
+
+def _event_size(event: dict[str, Any]) -> int:
+    """Approximate retained size of one event, in bytes."""
+    try:
+        return len(json.dumps(event, default=str))
+    except (TypeError, ValueError):
+        return len(str(event))
+
+
+def _drop_oldest(log: _SessionLog) -> None:
+    global _total_bytes
+    dropped = log.events.popleft()
+    log.size -= dropped[3]
+    _total_bytes -= dropped[3]
 
 
 def _prune(log: _SessionLog, now: float) -> None:
-    while log.events and now - log.events[0][1] > EVENT_TTL:
-        log.events.popleft()
+    while log.events and (
+        now - log.events[0][1] > EVENT_TTL
+        or len(log.events) > MAX_EVENTS_PER_SESSION
+        or log.size > MAX_BYTES_PER_SESSION
+    ):
+        _drop_oldest(log)
+
+
+def _drop_session(key: str) -> None:
+    global _total_bytes
+    log = _logs.pop(key)
+    _total_bytes -= log.size
 
 
 def record(runtime_session_id: str, event: dict[str, Any]) -> dict[str, Any]:
@@ -78,21 +109,30 @@ def record(runtime_session_id: str, event: dict[str, Any]) -> dict[str, Any]:
     Returns:
         A copy of ``event`` with ``seq`` and ``runtime_session_id`` set.
     """
+    global _total_bytes
     key = str(runtime_session_id)
     now = time.monotonic()
     with _lock:
         log = _logs.get(key)
         if log is None:
             if len(_logs) >= MAX_SESSIONS:
-                _logs.popitem(last=False)
+                _drop_session(next(iter(_logs)))
             log = _SessionLog()
             _logs[key] = log
         else:
             _logs.move_to_end(key)
         stamped = {**event, "runtime_session_id": key, "seq": log.next_seq}
         log.next_seq += 1
-        log.events.append((stamped["seq"], now, stamped))
+        size = _event_size(stamped)
+        log.events.append((stamped["seq"], now, stamped, size))
+        log.size += size
+        _total_bytes += size
         _prune(log, now)
+        while _total_bytes > MAX_TOTAL_BYTES and len(_logs) > 1:
+            oldest = next(iter(_logs))
+            if oldest == key:
+                break
+            _drop_session(oldest)
     return stamped
 
 
@@ -174,5 +214,7 @@ def publish(
 
 def clear() -> None:
     """Drop every log (tests)."""
+    global _total_bytes
     with _lock:
         _logs.clear()
+        _total_bytes = 0

@@ -56,6 +56,7 @@ from preloop.services.question_schema import (
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 from preloop.schemas.approval_readiness import ApprovalReadiness
+from preloop.services.approval_rule_context import asked_by_argument_rule
 from preloop.services.approval_readiness import describe_readiness
 from preloop.models.crud import crud_account, crud_approval_workflow
 
@@ -683,6 +684,14 @@ def _require_scopable(approval_request: Any, scope: str) -> None:
         raise HTTPException(
             status_code=400,
             detail="scope needs a request raised by a managed agent",
+        )
+    if asked_by_argument_rule(getattr(approval_request, "rule_context", None)):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "this request was raised by a rule on the call's arguments; "
+                "a remembered decision would cover every call of the tool"
+            ),
         )
     if scope == "session" and approval_request.runtime_session_id is None:
         raise HTTPException(

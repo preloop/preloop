@@ -325,3 +325,54 @@ async def test_service_auto_approves_covered_request() -> None:
             )
             is None
         )
+
+
+def test_scope_refused_for_a_request_raised_by_an_argument_rule(
+    client: TestClient, db_session: Any, test_user: Any, service: Any
+) -> None:
+    """A rule on the arguments must not become a tool-wide remembered grant."""
+    agent, session = _agent_and_session(db_session, test_user)
+    row = _pending(db_session, test_user, agent=agent, session=session)
+    row.rule_context = {
+        "source": "approval_rule",
+        "expression": "args.command.contains('rm -rf')",
+        "referenced_args": ["command"],
+    }
+    db_session.commit()
+    _approve_returns(row, service)
+    for scope in ("session", "always"):
+        response = client.post(
+            f"/api/v1/approval-requests/{row.id}/approve", json={"scope": scope}
+        )
+        assert response.status_code == 400, response.text
+    service.approve_request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_grant_is_not_applied_to_a_request_raised_by_an_argument_rule() -> None:
+    """A tool-wide grant never waves through a call an argument rule flagged."""
+    from preloop.services.approval_service import ApprovalService
+
+    service = ApprovalService(AsyncMock(), "https://app.example.com")
+    request = MagicMock(
+        id=uuid4(),
+        account_id=uuid4(),
+        rule_context={"expression": "args.command.contains('rm -rf')"},
+    )
+    lookup = AsyncMock(return_value=MagicMock(id=uuid4(), scope="always"))
+    with patch("preloop.services.approval_service.find_scope_grant_async", lookup):
+        result = await service._auto_approve_via_scope_grant(
+            request, managed_agent_id=uuid4(), runtime_session_id=None, tool_name="Bash"
+        )
+    assert result is None
+    lookup.assert_not_awaited()
+
+
+def test_asked_by_argument_rule() -> None:
+    from preloop.services.approval_rule_context import asked_by_argument_rule
+
+    assert asked_by_argument_rule({"referenced_args": ["command"]})
+    assert asked_by_argument_rule({"expression": "args.path.startsWith('/etc')"})
+    assert not asked_by_argument_rule({"expression": "true"})
+    assert not asked_by_argument_rule({"expression": "tool.name == 'Bash'"})
+    assert not asked_by_argument_rule(None)

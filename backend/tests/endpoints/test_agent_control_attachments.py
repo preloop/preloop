@@ -160,3 +160,24 @@ def test_resolve_rejects_unknown_foreign_and_too_many(
         )
     assert many.value.detail["code"] == "too_many_attachments"
     assert resolve_attachments(db_session, test_user.account_id, agent.id, []) == []
+
+
+def test_reported_capability_ids_allow_upload_without_patching(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """The ids a plugin reports on its capabilities frame gate the upload."""
+    from preloop.api.endpoints.agent_control import agent_control_manager
+
+    agent = _agent(client, db_session, test_user, "openclaw-attach-live")
+    refused = _upload(client, agent, "shot.png", PNG, "image/png")
+    assert refused.status_code == 409, refused.text
+    agent_control_manager.record_presence(
+        str(agent.id), {"capability_ids": ["send_text_prompt", "attachments_image"]}
+    )
+    try:
+        allowed = _upload(client, agent, "shot.png", PNG, "image/png")
+        assert allowed.status_code == 201, allowed.text
+        still_refused = _upload(client, agent, "notes.txt", b"hello", "text/plain")
+        assert still_refused.status_code == 409, still_refused.text
+    finally:
+        agent_control_manager._presence.pop(str(agent.id), None)
