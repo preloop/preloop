@@ -1,8 +1,8 @@
 # Workspace recovery acceptance
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
-Issue #386 extends the shipped checkpoint transport rather than adding another
+[Issue #386](https://github.com/preloop/preloop/issues/386) extends the shipped checkpoint transport rather than adding another
 storage path. The following acceptance was exercised on 2026-09-19 using
 PostgreSQL, local Docker, and a disposable kind cluster. No model calls or live
 application environments were used. Production enablement remains a deployment
@@ -18,7 +18,7 @@ step; see [the checkpoint configuration guide](durable-implementation-feedback.m
 | Preserve local work when comparing remote heads; explicit missing/unusable recovery | `test_unpublished_workspace_recovery.py` executes the real generated shell against local Git repositories: remote branch absent, behind, equal, divergent, unreachable, and wrong local branch; missing restored repository cannot fall back to cloning. None of these paths overwrite the recovered index or worktree. |
 | Retention, byte quotas, zero retention and cleanup leases | `test_workspace_snapshot_cleanup.py`, `test_cleanup_respects_lease_and_reports_expiry`, and Go workspace quota/lease/expiry tests. Metadata continues to report loss of resumability after payload deletion. |
 | Private state stays local, owning-runner affinity, visible offline wait and deadline | `test_workspace_recovery_acceptance.py` covers owner/peer lease decisions, offline notices and operator blocking at the deadline, including lookup failures. Go runner tests cover missing workspaces, lease-only directories, expiry tombstones, idle cleanup, active leases and zero retention. These are runner/service tests; no two-host deployment claim is made. |
-| Tenant/thread isolation, archive validation and encryption | `test_flow_artifacts.py` and `test_flow_artifacts_db.py` cover scoped retrieval, ciphertext, integrity, unsafe archive members, expansion limits, and expiry. Private storage permissions and operator disk-encryption responsibilities remain documented in the environments guide. |
+| Tenant/thread isolation, archive validation and encryption | `test_flow_artifacts.py` and `test_flow_artifacts_db.py` cover scoped retrieval, ciphertext, integrity, unsafe archive members, expansion limits, and expiry. Private storage permissions and operator disk-encryption responsibilities remain documented in [Execution environments and checkpoint recovery](environments-and-recovery.md). |
 
 ## Repeat the hosted loss tests
 

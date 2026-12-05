@@ -1,6 +1,6 @@
 # Per-Tool Justification
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Require or optionally request agents to explain *why* a tool is being called before approval.
 
@@ -132,7 +132,7 @@ Arguments: {"command": "kubectl rollout restart deployment/api"}
 The justification is stored as `agent_reasoning` on the approval request, so it is visible wherever the request is: notifications, the request detail page, and webhook payloads.
 
 !!! cloud "Cloud and Enterprise"
-    The **Audit > All events** view, which lists every tool call with its arguments, reasoning and action, comes from the audit plugin. On OSS, the same calls appear in each runtime session's timeline.
+    The **Audit > All events** view, which lists every tool call with its arguments, reasoning and action, comes from the audit plugin. In open-source Preloop, the same calls appear in each runtime session's timeline.
 
 ---
 

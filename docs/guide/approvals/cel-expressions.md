@@ -1,10 +1,10 @@
 # Conditional Approval with CEL
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 After reading this page you can write approval conditions that only trigger when a tool call's arguments match (for example, `deploy` needs approval for production but not staging, and `pay` needs approval above $1000), and test those conditions before saving them.
 
-Both condition types are evaluated by the open-source server. Cloud and Enterprise add a syntax check that rejects invalid CEL when a policy is uploaded; on OSS, an invalid CEL expression surfaces when it is evaluated.
+Both condition types are evaluated by the open-source server. Preloop Cloud and Preloop Enterprise add a syntax check that rejects invalid CEL when a policy is uploaded. In open-source Preloop, an invalid CEL expression surfaces when it is evaluated.
 
 ---
 

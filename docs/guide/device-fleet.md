@@ -1,6 +1,6 @@
 # Device fleet
 
-Editions: Cloud, Enterprise. The page appears when the account has the fleet
+Editions: Preloop Cloud, Preloop Enterprise. The page appears when the account has the fleet
 capability; the alert rules are served by the enterprise fleet service.
 
 Device fleet (**Settings > Device fleet**, `/console/settings/device-fleet`)

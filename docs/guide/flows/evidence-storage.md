@@ -1,16 +1,15 @@
 # Evidence storage and retention
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
-Audit-style flows write a human-readable pack under `/workspace/evidence/`
-plus `/workspace/result.json`. This page is the operator runbook for how
+Audit-style flows write an evidence pack (a set of human-readable files
+under `/workspace/evidence/`) plus `/workspace/result.json`. This page is the operator runbook for how
 that pack is transported, stored, retrieved and retained. It does **not**
 claim WORM, object-lock, certification, or CRA Article 14 filing. It does
 now carry a legal hold, which is a Preloop-level control and not a storage
 guarantee: see [Retention and legal hold](#retention-and-legal-hold) for
-exactly what that does and does not mean. Cross-link the
-[security audit presets](security-audit-presets.md) guide for the JSON
-contracts themselves.
+exactly what that does and does not mean. For the JSON contracts
+themselves, see [security audit presets](security-audit-presets.md).
 
 ## Inspect an execution outcome
 
@@ -47,7 +46,7 @@ channels, incomplete publications and results without matching proof report
 `unconfirmed`. Reads use stored evidence. Historical executions can have an
 empty selection list and unknown capture or validation.
 
-## Transports
+## How evidence travels from the agent
 
 **Legacy log channel (default).** `FLOW_ARTIFACT_DIRECT_UPLOAD` is off and
 `FLOW_EVIDENCE_LOG_PLAINTEXT` is on (the default). Hosted Docker copies the
@@ -76,9 +75,8 @@ what was captured. Every response from `evidence-status` carries `signed`,
 and any available pack without a signature carries `unsigned_reason`
 (`legacy_transport`, or `no_signature` for an artifact captured before signing
 existed or when the account key could not be used); the console labels both.
-Failed
-persist is visible as `evidence-status: failed` or `missing`; it must not
-look like a successful receipt. Existing downloads keep working.
+A failed persist shows as `evidence-status: failed` or `missing`, never as
+a successful receipt. Existing downloads keep working.
 
 **Plaintext log channel off.** Set `FLOW_EVIDENCE_LOG_PLAINTEXT=false`
 (`flow_evidence_log_plaintext`) when a deployment must not put evidence in
@@ -122,8 +120,8 @@ operation. It is not a storage credential. Agent containers never receive
 else. An account bearer token, however privileged, is refused with `401`
 and a body naming the operator endpoints instead
 (`.../evidence`, `.../evidence-status`), and the pair is deliberately absent
-from `openapi.yaml`: it is not a read path for people or SDKs. Undocumented
-is not disabled, the runner still calls it.
+from `openapi.yaml`: it is not a read path for people or SDKs. It is
+undocumented but not disabled, because the runner still calls it.
 
 Private Docker completions report the final evidence PUT as top-level
 `evidence_upload` (`uploaded`, `failed`, or `absent`) next to `result`.
@@ -830,7 +828,7 @@ the storage layer.
 Cloud plans can limit the age of reports, session replay events, and derived
 optimization records visible in the product. With the new pricing ladder
 activated, Free includes 183 days, Pro 365 days, and Team and Business 730 days.
-Legacy and custom subscriptions retain longer agreed terms. Self-hosted OSS
+Legacy and custom subscriptions retain longer agreed terms. Self-hosted open-source Preloop
 has no cloud analytics cutoff. An upgrade cannot restore records already
 removed; the advertised period is a maximum available window, not a promise
 of historical backfill.

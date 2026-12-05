@@ -1,6 +1,6 @@
 # Execution environments and checkpoint recovery
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
 Default images are generic harness/toolchain images. They do not bundle the
 Preloop application, PostgreSQL, or another customer's application. A project can
@@ -237,8 +237,10 @@ Capabilities permit one artifact kind and operation for one execution, account,
 flow and implementation thread. They confer no general storage access. Reads
 check the persisted thread binding, manifest identity and payload digest.
 Native-session archives use their own artifact kind and capability;
-`FLOW_NATIVE_SESSION_RETENTION_HOURS` (168 by default) caps their manifest expiry
-independently of workspace retention, so either artifact can report its own expiry; workspace
+`FLOW_NATIVE_SESSION_RETENTION_HOURS` (168 by default) caps their expiry
+independently of workspace retention (the archive's own manifest expiry, set
+inside the agent container, is also 168 hours, and the earlier of the two
+applies), so either artifact can report its own expiry; workspace
 capture excludes session directories. Agent containers never receive the
 control plane's encryption key. Use a dedicated `SECURITY__ENCRYPTION_KEY` in
 production, protect it separately from the database, and retain it across
@@ -279,8 +281,8 @@ upload a workspace checkpoint; the run logs
 `PRELOOP_CHECKPOINT skipped workspace_snapshots_never`). Preset 002 and the
 other review and implementation presets set nothing and inherit `when_dirty`.
 
-`WORKSPACE_SNAPSHOT_TTL_HOURS` defaults to 24 in open source. Hosted Preloop
-sets it to 168. With `when_dirty`, clean review runs store no workspace
+`WORKSPACE_SNAPSHOT_TTL_HOURS` defaults to 24 in open source Preloop. Preloop
+Cloud sets it to 168. With `when_dirty`, clean review runs store no workspace
 payload, so that window applies to implementation snapshots and to the
 metadata row of a clean run.
 
@@ -356,7 +358,7 @@ runner without the workspace it was told to resume, the runner refuses it
 unpublished work; the local `.expired` tombstone distinguishes retention or
 quota loss from a wrong host.
 
-## Republishing a refused push
+## Republish a refused push
 
 When the agent commits a change and the code host then refuses the push, the
 execution fails with category `publication_failed` and a message that starts
@@ -387,6 +389,10 @@ pull request, or rerun the flow once the permission is in place.
 
 ## Validation
 
+The recorded acceptance run is in
+[Workspace recovery acceptance](workspace-recovery-acceptance.md).
+
+
 The repository includes archive security, tenant/thread isolation, encrypted
 roundtrip, lease/expiry, setup timeout, cache invalidation and private runner
 contract tests. `scripts/tests/flow_environment_integration.py` runs real SQL and
@@ -395,7 +401,6 @@ the sandbox, and checks exact unpushed/dirty/untracked recovery in a new one.
 Supply a migrated disposable `DATABASE_URL`, image digests and, for Kubernetes,
 an explicit disposable `--kubeconfig`. It never invokes a model. Set
 `PRELOOP_DISABLE_TELEMETRY=true` for all such tests and setup scripts.
-
 
 This fixture verifies the generic runtime and recovery contract. The SQL/browser
 probe is an optional example, not a required application stack or a claim that a

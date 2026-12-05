@@ -1,6 +1,6 @@
 # Full-repo review presets (architecture-strategy, code health, standards walk, docs currency)
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
 These flow presets review a **whole repository** rather than a diff. They
 complement the diff-scoped [Pull Request Reviewer preset](pull-request-review.md): PR review runs
@@ -109,7 +109,7 @@ All four presets follow the same guarantees:
   or recorded full-repo searches, and `pass` requires the plan to have
   completed.
 - **Budget knobs** (payload, all optional): `depth`
-  (`quick | standard | deep` → 60 / 150 / 400 files opened),
+  (`quick | standard | deep`, default `standard`: 60, 150 or 400 files opened),
   `max_files_opened`, `max_file_kb`, `focus_paths` / `exclude_paths`,
   plus a per-finding verification budget (at most 2 greps and 2 file
   reads) inherited from the Pull Request Reviewer.
@@ -120,7 +120,7 @@ All four presets follow the same guarantees:
   run classifies everything as new / persisting / resolved. Previous open
   items are a floor: each must reappear re-verified against the current
   checkout or be resolved with a reason and evidence; silently dropping
-  one fails the `freeze_floor` check. No baseline delivered → `drift` is
+  one fails the `freeze_floor` check. With no baseline delivered, `drift` is
   `null`; a baseline is never guessed.
 - **Verdict honesty.** Verdicts (`pass | pass_with_findings | fail`) are
   computed only from open findings, open gap/partial rows, coverage, and
@@ -151,7 +151,7 @@ skipped inputs.
 Declared intent is attached or discovered, in order of precedence:
 
 1. Payload `intent_docs`: workspace-relative paths (deliverable inline
-   via the standard [`workspace_files` seed](../../webhook-triggers.md))
+   via the standard [`workspace_files` seed](../../webhook-triggers.md#seeding-workspace-files-workspace_files))
    or hygiene-checked URLs.
 2. Repository conventions: `ARCHITECTURE.md`, `docs/architecture*`,
    `README.md` (head), `MISSION.md`, `STRATEGY.md`, `VISION.md`,
@@ -247,14 +247,14 @@ plan with nothing drifted and nothing `not_checkable`.
 
 ## Baseline from a previous run
 
-Drift needs a baseline, and until now the only way to deliver one was to
-attach the previous `result.json` as a file: `previous_result_path`
-pointing at a [`workspace_files` seed](../../webhook-triggers.md), or a
+Drift needs a baseline. One way to deliver it is to attach the previous
+`result.json` as a file: `previous_result_path`
+pointing at a [`workspace_files` seed](../../webhook-triggers.md#seeding-workspace-files-workspace_files), or a
 hygiene-checked URL. Both need a human holding the previous result, and
 the seed transport is capped at 96 KiB base64 per file, below a full
 review envelope.
 
-`previous_result_execution_id` removes the file from the loop. The
+`previous_result_execution_id` avoids handling the file. The
 payload names a previous **execution**; the runner reads that execution's
 stored result and writes it into the workspace at `previous/result.json`
 before the agent starts, which is exactly where a seeded baseline would
@@ -420,7 +420,7 @@ read-only reviews additionally expose a controller-computed
 [diff identity and completion evidence](restricted-ci.md#reproduce-the-reviewed-diff),
 which bind the admitted repository input without relying on model-authored fields.
 
-Preset **003 Observe / Eval** now includes the documented
+The **Observe / Eval** preset (`observe-eval`) includes the documented
 `preloop.eval.result/v1` schema. It requires schema, status, summary, numeric
 metrics, named boolean checks with details, and string artifact references.
 Sync the global preset through the normal preset-sync deployment operation;

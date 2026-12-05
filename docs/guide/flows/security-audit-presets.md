@@ -1,8 +1,8 @@
 # Security audit presets (CRA evidence packs)
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
-These Apache presets turn a CI-emitted SBOM and optional build evidence
+These presets (Apache-2.0 licensed, open source) turn a CI-emitted SBOM and optional build evidence
 into a versioned `result.json` plus a human-readable evidence pack. They
 shipped as `backend/presets/004` through `006` in 0.15.0; `007`
 (Component Due Diligence) and the gap register / evidence storage /
@@ -1214,8 +1214,9 @@ means no files were seeded, whatever the request said.
 
 Top-level keys are otherwise free-form and usable as
 `{{template}}` variables, with one exception: keys the platform writes
-itself (`_resume`, `_answers`, `_answers_prompt`, `_feedback_prompt`,
-`_ci_failure`, `_workspace_file_paths`, `_subject`) are rejected with a
+itself (for example `_resume`, `_answers`, `_answers_prompt`, `_feedback_prompt`,
+`_ci_failure`, `_workspace_file_paths`, `_subject`; the full list is
+`RESERVED_TRIGGER_KEYS` in `backend/preloop/api/endpoints/flows.py`) are rejected with a
 `400` naming the key rather than being quietly accepted.
 
 Recommended CI job outputs to retain and deliver: the SPDX / CycloneDX

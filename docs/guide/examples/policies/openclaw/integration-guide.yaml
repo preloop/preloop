@@ -26,7 +26,7 @@ metadata:
     - openclaw
     - example
   author: "Preloop Team"
-  documentation: "../../../docs/guide/integrations/openclaw.md"
+  # Setup guide: docs/guide/integrations/openclaw.md
 
 # ============================================================================
 # APPROVAL POLICIES

@@ -1,7 +1,7 @@
 # Sensitive-data handling
 
-Editions: OSS, Cloud, Enterprise. Detection and the policy configuration ship
-in OSS. Audit views, chain exports and other extension-backed stores are
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Detection and the policy configuration ship
+in open-source Preloop. Audit views, chain exports and other extension-backed stores are
 available when those services are installed.
 
 Use **Policies → Sensitive data** to select detectors, configure actions and

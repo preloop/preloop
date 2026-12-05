@@ -1,6 +1,6 @@
 # Quick Start: AI Agent Control in 5 Minutes
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page is in open-source Preloop.
 
 Welcome! This guide walks you through setting up Preloop end-to-end, from signup to testing layered access rules with Claude Code.
 
@@ -32,7 +32,7 @@ Welcome! This guide walks you through setting up Preloop end-to-end, from signup
 3. Open the email "Verify your Preloop account" and click **Verify your email**
 4. Sign in with your username and password
 
-!!! cloud "Cloud and Enterprise"
+!!! cloud "Preloop Cloud and Preloop Enterprise"
     On Preloop Cloud a new account starts a trial of a paid plan. When the
     trial ends without a subscription, the account moves to the Free plan. See
     [Account setup](getting-started/account.md).
@@ -55,9 +55,10 @@ We host an example MCP server with a `pay` tool for testing.
 3. Fill in:
     - **Server Name:** `Example MCP Server`
     - **Server URL:** `https://example-mcp.preloop.ai/mcp`
-    - **Transport:** HTTP Streaming (fixed)
     - **Authentication Type:** None
-4. Click **Add**, then **Scan for tools**
+4. Click **Add**. Preloop lists the server's tools. If the tool list is empty, click **Scan for tools** on the server.
+
+Preloop connects only to MCP servers that use the Streamable HTTP transport.
 
 <figure>
   <video autoplay muted loop playsinline style="width: 100%; border-radius: 8px;">
@@ -78,9 +79,9 @@ Preloop lets you layer multiple rules on each tool. In this demo we create two a
 2. Create a **Support** workflow of type **Standard Human Approval** with one approver, and click **Create Policy**
 3. Create a **CFO** workflow the same way, with your finance approver
 
-!!! cloud "Cloud and Enterprise"
+!!! cloud "Preloop Cloud and Preloop Enterprise"
     Workflows with several approvers, team approvers, a quorum above one or
-    escalation need Cloud or Enterprise. See [Team Approvals](approvals/teams.md).
+    escalation need Preloop Cloud or Preloop Enterprise. See [Team Approvals](approvals/teams.md).
 
 <figure>
   <video autoplay muted loop playsinline style="width: 100%; border-radius: 8px;">
@@ -106,7 +107,7 @@ Set **Justification requirement** to **Required** so agents must explain why the
   <video autoplay muted loop playsinline style="width: 100%; border-radius: 8px;">
     <source src="../../assets/animations/quickstart/access_rules.mp4" type="video/mp4">
   </video>
-  <figcaption>Layered access rules: allow → approval → deny based on amount</figcaption>
+  <figcaption>Layered access rules: allow, then approval, then deny based on amount</figcaption>
 </figure>
 
 !!! tip "What just happened?"
@@ -143,7 +144,7 @@ claude mcp add \
 ```
 
 !!! tip "One-command alternative"
-    **Tools > Connect an agent** shows the same path: install the CLI, run `preloop login`, then `preloop agents discover`. The CLI detects Claude Code (and Codex, Gemini, OpenClaw, OpenCode and others), wires the MCP server through Preloop with the correct token, and lets you confirm each change. See [Onboard local agents with the CLI](quickstart-cli.md).
+    On **Tools**, click **Connect an agent** and open **Full onboarding with the Preloop CLI**. It shows the install command and `preloop agents onboard <agent>`. The CLI detects Claude Code (and Codex, Gemini, OpenClaw, OpenCode and others), wires the MCP server through Preloop with the correct token, and lets you confirm each change. See [Onboard local agents with the CLI](quickstart-cli.md).
 
 !!! tip "Claude Code in a container or sandbox"
     If Claude Code runs in a container and its settings file is read-only, the CLI prints the change for you to apply and verifies it afterwards. See [Sandboxed and containerised agents](clients/sandboxed-agents.md).
@@ -224,7 +225,7 @@ The payment is between $100 and $200, triggering the **Support** approval workfl
 
 Every tool call (allowed, denied, or approved) is recorded. Open **Audit > Sessions** for the session timeline and **Audit > Approvals** for the decisions:
 
-!!! cloud "Cloud and Enterprise"
+!!! cloud "Preloop Cloud and Preloop Enterprise"
     **Audit > All events** lists every audit event across the account.
 
 
@@ -296,7 +297,7 @@ You've just:
 
     ---
 
-    Configure quorum, escalation, and team-based approval workflows (Cloud and Enterprise).
+    Configure quorum, escalation, and team-based approval workflows (Preloop Cloud and Preloop Enterprise).
 
     [**Team Approvals**](approvals/teams.md)
 

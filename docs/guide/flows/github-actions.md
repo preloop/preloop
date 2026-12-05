@@ -1,6 +1,6 @@
 # Trigger flows from GitHub Actions
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
 For a machine identity limited to one project and dedicated hosted review flow,
 use [native restricted CI setup](restricted-ci.md). It includes a distinct
@@ -11,7 +11,7 @@ optional runner enrollment, and explicitly rejects restricted `ci_` tokens.
 There are two ways to run a Preloop flow from a GitHub Actions job, and
 the only difference between them is where the agent container runs:
 
-1.  **Hosted** (works today): the job triggers the flow and waits.
+1.  **Hosted**: the job triggers the flow and waits.
     Preloop runs the agent on its own compute. The GitHub job is a
     thin client: it holds a token, streams the execution log, and fails
     on the execution's verdict.
@@ -28,8 +28,8 @@ Both are packaged as a composite action in this repository at
 
 ## Token setup
 
-The action needs an **account API token**, not a GitHub token. Create one
-in the console (Settings > API tokens), then add it as a repository or
+The action needs a Preloop **account API key**, not a GitHub token. Create
+one in the console under **Settings > API keys** (`/console/settings/api-keys`), then add it as a repository or
 organization secret:
 
 ```
@@ -105,8 +105,8 @@ The step fails when the execution does. The outputs (`execution-id`,
           payload: payload.json
           token: ${{ secrets.PRELOOP_TOKEN }}
           mode: runner
-          # 0.16.0 is the first release with `runner fg --once --ephemeral`.
-          cli-version: '0.16.0'
+          # 1.0.0 is the first release with `runner fg --once --ephemeral`.
+          cli-version: '1.0.0'
 ```
 
 In `runner` mode the action:
@@ -133,12 +133,12 @@ console. See
 *   **The agent image is pulled on every job.** A hosted GitHub runner is
     a fresh VM with a cold Docker cache, so each run pays the pull before
     the agent starts. This is the cost you trade for running on the job's
-    own machine. (A measured number on `ubuntu-latest` is pending; it
-    needs a live run against a control plane.)
+    own machine.
 *   `cli-version` must be a release that has `runner fg --once
-    --ephemeral`, which is the first release after this feature lands
-    (`0.16.0` once published). The action checks the installed CLI and
-    fails with that message rather than dying on an unknown flag.
+    --ephemeral`: `1.0.0` or later. The action's default pin (`0.15.0`)
+    is older, so `mode: runner` needs an explicit `cli-version`. The
+    action checks the installed CLI and fails with a clear message rather
+    than dying on an unknown flag.
 *   The default `labels` is unique per run and attempt. Override it only
     when the trigger side already knows a different label, and pass one
     label: the action rejects a comma, because the CLI would register
@@ -184,13 +184,13 @@ cache, image pulled every time.
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `flow` | required | Flow id or name |
-| `payload` | `''` | JSON object or array, or a path to a file containing one |
-| `token` | required | Account API token |
+| `payload` | `''` | JSON object or array, or a path to a file containing one. Empty triggers the flow with no payload |
+| `token` | required | Account API key |
 | `url` | `https://preloop.ai` | Control plane |
 | `mode` | `hosted` | `hosted` or `runner` |
 | `timeout` | `40m` | How long to wait for the execution |
 | `labels` | per-run label | One runner label for `mode: runner` (no commas) |
-| `cli-version` | pinned | CLI release to install |
+| `cli-version` | `0.15.0` | CLI release to install (use `1.0.0` or later for `mode: runner`) |
 
 | Output | Meaning |
 | --- | --- |

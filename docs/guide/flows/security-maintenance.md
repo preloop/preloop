@@ -1,22 +1,26 @@
 # Supported-release vulnerability maintenance
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
 This controller keeps one durable work item per opted-in product, supported
 release, and advisory/component pair. It is not a backport factory, not a
 conformity assessment, and not an SLA. Finding absence on a later scan is not
 resolution. Failed, incomplete, or unknown audits never become a new baseline.
 
-Clone **Automated Issue Implementation** (`011`) for the repair flow and a
-read-only CRA audit preset (`004`–`007`, unchanged) for the recheck. Optional
-preset `014` is a conservative implementation overlay: isolated publication,
+Clone the [Automated Issue Implementation](automated-issue-implementation.md)
+preset for the repair flow, and one of the read-only
+[CRA audit presets](security-audit-presets.md) (SBOM Verify, SBOM Exploit
+Check, Release Security Audit or Component Due Diligence Record, unchanged)
+for the audit and recheck flow. The optional **Security Maintenance
+Implementation** preset (`security-maintenance-implementation`) is a
+conservative implementation overlay: isolated publication,
 a verification gate, and no agent approval tools. Configure inventory through
-the API, not by pasting a model-output URL. Scan ingest must name an existing
+the API, not by pasting a model-output URL. Scan ingest (`POST /api/v1/security-maintenance/scans`) must name an existing
 tracker issue so implementation receives a real issue body, number, and
 repository. The trigger payload carries the pinned build, SBOM bytes or path,
 prior baseline result, and published SHA on the existing workspace/trigger
 contracts. After human approval, a rebuilt SBOM for that published commit
-must be submitted (`POST /items/{id}/build`); the controller does not rebuild
+must be submitted (`POST /api/v1/security-maintenance/items/{id}/build`); the controller does not rebuild
 the product. Recheck then checks out the verified published commit. Human
 decisions go through the platform approval workflow (owner, escalation, quorum,
 expiry); approving the linked request in the console advances the item without
@@ -110,7 +114,7 @@ supplied SBOM bytes. Filename and pin matches alone are not enough.
    SBOM bytes is rejected. The controller parses the submitted CycloneDX or
    SPDX JSON and derives component identities from those bytes; a model
    inventory that omits a still-present target cannot prove removal. Removal
-   requires a supported CycloneDX JSON (`specVersion` 1.2–1.6) or SPDX JSON
+   requires a supported CycloneDX JSON (`specVersion` 1.2 to 1.6) or SPDX JSON
    (`spdxVersion` SPDX-2.2 or SPDX-2.3) document with an explicit component
    list (`components` or `packages`). Omitted or null lists, unsupported
    versions, and malformed nesting are rejected; an explicit empty list is

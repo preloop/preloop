@@ -1,7 +1,7 @@
 # Governing back-office AI use
 
-Editions: OSS, Cloud, Enterprise. The policy pack and Attention notices ship in
-OSS. Weekly digest delivery requires the Enterprise optimization plugin.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. The policy pack and Attention notices ship in
+open-source Preloop. Weekly digest delivery requires the Enterprise optimization plugin.
 
 Assistants connected to CRM, marketing, warehouse and CDN analytics servers can
 read or change company data. This pack gives an administrator an initial set of
@@ -19,7 +19,7 @@ rules for traffic that passes through Preloop.
    `model.name`, the provider model identifier when available, rather than a
    database UUID. Include every top-tier name you want to monitor in the first
    list and your approved subset in the second list.
-4. Choose **Policies > Import**, upload the YAML, review the preview and apply.
+4. On the **Policies** page, choose **Import YAML**, upload the file, review the preview and apply.
    On an account with existing policies, merge the pack's `sensitive_data` and
    `model_io` sections into your exported YAML first: supplied sections replace
    their current contents. Named approval workflows are added or updated.
@@ -99,7 +99,7 @@ notices; notify has no approve/deny button and does not stop the call.
 
 The weekly optimization digest includes a **Policy notices** section with rule
 hit counts, last user and a redacted excerpt when the Enterprise optimization
-plugin sends it. OSS retains Attention notices and the notice summary API;
+plugin sends it. Open-source Preloop retains Attention notices and the notice summary API;
 importing this pack alone does not schedule an email digest.
 
 Approval requests appear in the approval workflow and its configured channels.

@@ -1,6 +1,6 @@
 # Copilot cloud agent: Preloop MCP on GitHub.com
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Repository admins can give the Copilot cloud agent on GitHub.com access
 to Preloop tools by pasting an MCP config into the repository's Copilot

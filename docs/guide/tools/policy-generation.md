@@ -1,6 +1,6 @@
 # Policy Generation
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Generate Preloop policy YAML using AI from natural-language descriptions or historical audit-log patterns.
 

@@ -5,7 +5,7 @@ Editions: Preloop Cloud, Preloop Enterprise.
 Assign roles to users and teams to control what they can do in your Preloop account. Roles and every other access control between users of an account are part of Preloop Cloud and Preloop Enterprise.
 
 !!! info "Editions"
-    Preloop (OSS) includes multiple users, invitations, teams and team membership, with no roles and no access controls between users: every user of an account can do everything in that account. Accounts stay isolated from each other. Roles, role assignment, owner protection and RBAC/ABAC require Preloop Cloud or Preloop Enterprise; in Preloop (OSS) the console offers an upgrade instead of role controls.
+    Preloop (open source) includes multiple users, invitations, teams and team membership, with no roles and no access controls between users: every user of an account can do everything in that account. Accounts stay isolated from each other. Roles, role assignment, owner protection and RBAC/ABAC require Preloop Cloud or Preloop Enterprise; in Preloop (open source) the console offers an upgrade instead of role controls.
 
 ---
 
@@ -57,7 +57,6 @@ Preloop Cloud and Preloop Enterprise provide the system roles below, plus accoun
 - Person responsible for payment
 - **Limit to 1-2 users** for security
 
-<!-- TODO screenshot: `role-owner-permissions.png` -->
 
 ---
 
@@ -301,43 +300,31 @@ grant after the upgrade.
 
 ## Managing User Roles
 
-### Adding a New User
+### Invite a user with a role
 
-1. Go to **Settings > Users**
-2. Click **+ Invite User**
-3. Fill in the form:
-   ```
-   Email: alice@acme.com
-   Role: Editor
-   Teams: [Optional - add to teams]
-   Send invitation email: ✅
-   ```
-4. Click **Send Invitation**
-
-<!-- TODO screenshot: `users-invite-form.png` -->
+1. Go to **Settings > Invitations** (`/console/settings/invitations`).
+2. Click **Send invitation**. The **Invite team members** dialog opens.
+3. Enter one or more **Email addresses**, pick the **Roles** and, optionally,
+   **Teams (optional)**.
+4. Click **Send invitations**.
 
 **What happens:**
 
-- Invitation email sent to user
-- User clicks link and creates account
-- User automatically added with specified role
-- User appears in Users list
+- Each address gets an invitation email.
+- The person follows the link and signs up or signs in.
+- They join the account with the roles and teams you picked, and appear in
+  **Settings > Users**.
 
 ---
 
-### Changing a User's Role
+### Change a user's roles
 
-1. Go to **Settings > Users**
-2. Find the user
-3. Click **Edit** (pencil icon)
-4. Select new role from dropdown:
-   ```
-   Current Role: Executor
-   New Role: Editor
-   ```
-5. Click **Save**
+1. Go to **Settings > Users** (`/console/settings/users`).
+2. Open the user's action menu and choose **Manage roles**.
+3. Tick or clear roles in the **Manage roles** dialog. Each change is saved
+   when you click the checkbox. You need the `assign_roles` permission.
+4. Click **Close**.
 
-<!-- TODO screenshot: `users-change-role.png` -->
 
 **Important notes:**
 
@@ -355,18 +342,15 @@ grant after the upgrade.
 
 ---
 
-### Removing a User
+### Remove a user
 
-1. Go to **Settings > Users**
-2. Find the user
-3. Click **Remove** (trash icon)
-4. Confirm removal
+1. Go to **Settings > Users**.
+2. Open the user's action menu and choose **Deactivate account membership**.
+3. Confirm with **Deactivate**.
 
-**What happens:**
-
-- User immediately loses access
-- User's API keys revoked
-- Audit logs retained
+The user loses access to this account. Their memberships in other accounts
+are kept. See [Removing members](../removing-members.md) for exactly what is
+revoked.
 
 **Who can remove users:**
 
@@ -400,14 +384,12 @@ Teams can be assigned roles, granting all team members those permissions.
 
 ### Assigning a Role to a Team
 
-1. Go to **Settings > Teams**
-2. Find the team
-3. Open **Manage Team Roles**
-4. Assign the role (e.g. Editor)
+1. Go to **Settings > Teams**.
+2. Open the team's action menu and choose **Manage roles**.
+3. Assign the role (for example, Editor).
 
-<!-- TODO screenshot: `team-role-assign.png` -->
 
-All team members immediately get Editor permissions. See [Managing Teams](managing-teams.md) for the rest of team management.
+All team members immediately get Editor permissions. See [Manage teams](managing-teams.md) for the rest of team management.
 
 ---
 

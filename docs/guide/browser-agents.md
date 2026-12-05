@@ -1,6 +1,6 @@
 # Browser steps
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud and Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
 An agent that drives a browser can attach what it did to its runtime
 session. Each step is an observation: the action the agent reports, the

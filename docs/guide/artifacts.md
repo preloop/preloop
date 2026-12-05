@@ -1,6 +1,6 @@
 # Session artifacts
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 An artifact is a file an agent produced or captured during a runtime session:
 a screenshot, a call transcript, a summary document, a generated report, a
@@ -51,7 +51,7 @@ such strings. These keys are reserved and have a documented meaning:
 | `site` | Physical or logical site the artifact belongs to, for example a plant. |
 | `tenant_ref` | Your own customer or tenant reference. |
 | `consent_basis` | Why recording this person is allowed, for example `contract`. |
-| `retention_class` | Retention bucket name, enforced by the Enterprise records policy. |
+| `retention_class` | Retention bucket name, enforced by the Preloop Enterprise records policy. |
 | `tags` | Free-form list of short strings. |
 
 Any other key that follows the rules is stored as given. A label that breaks a
@@ -289,7 +289,7 @@ calling agent identity, across all its runs. For a flow the identity is the
 flow: a run sees the artifacts of every run of the same flow, not of other
 flows. `scope: "account"` reads every
 artifact of the account and needs the `artifact_search.account_scope` grant
-for that agent (granted through the Enterprise Edition governance settings).
+for that agent (granted through the Preloop Enterprise governance settings).
 Without the grant the call is refused with `account_scope_not_granted`, naming
 the grant; it is never quietly narrowed. `get_artifact` answers an id outside
 the caller's scope with `artifact_not_found`. Every call, answered or refused,

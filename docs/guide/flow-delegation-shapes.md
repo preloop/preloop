@@ -1,6 +1,9 @@
 # Flow to flow delegation: the object shapes
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+
+For how to turn delegation on and the rules that govern it, see
+[Delegation: one flow running another](flows/flow-delegation.md).
 
 When one flow runs another, three records describe the call: the **request**
 the parent sends, the **task** record the child execution is represented by,
@@ -35,7 +38,7 @@ ProtoJSON is why the records look the way they do:
   discriminator of A2A 0.2.x is not part of the protocol any more and is not
   emitted here.
 
-Operator notes (`docs/guide/operator-notes.md`) store an A2A shaped message in
+[Operator notes](operator-notes.md) store an A2A shaped message in
 the older 0.2.x style, with a `kind` discriminator. That predates this page.
 Delegation does not copy it, and converting the note envelope is its own
 change, not a side effect of this one.
@@ -167,8 +170,8 @@ list:
 
 | Reason | Meaning |
 | --- | --- |
-| `flow_not_found` | No flow with that id in the caller's account |
-| `flow_not_callable` | The target flow does not list the caller in its callable flows allowlist |
+| `flow_not_found` | No flow with that slug or name in the caller's account |
+| `flow_not_callable` | The target flow is disabled, or is not on the calling flow's `callable_flows` allowlist |
 | `tool_not_allowed` | The calling flow is not allowed the delegation tool at all |
 | `firewall_denied` | The tool policy firewall denied this specific call |
 | `depth_exceeded` | The child would sit deeper than the delegation depth cap |
@@ -195,9 +198,9 @@ list:
 }
 ```
 
-Which rules exist, and in what order they run, belongs to the issue that
-implements the call. This page fixes only the vocabulary a refusal is reported
-in.
+This page fixes only the vocabulary a refusal is reported in. Which rules
+exist, and the order they run in, is in
+[The rules, in the order they run](flows/flow-delegation.md#the-rules-in-the-order-they-run).
 
 ## Metadata keys
 
@@ -255,8 +258,9 @@ That is the point of freezing them: an unknown key is a mistake caught in a
 test, not a field half the codebase later has to support.
 
 `validate_delegation_request` and `validate_delegation_task` import
-`jsonschema` lazily, because validation is a build and test time guard; no
-request path validates a record today, since no request path produces one yet.
+`jsonschema` lazily, because validation is a build and test time guard. The
+`run_flow` and `get_execution` tools produce these records, but no request
+path validates them at run time.
 
 ## Deliberately not implemented
 
@@ -267,7 +271,7 @@ request path validates a record today, since no request path produces one yet.
   vendor's agent.
 - No streaming events: no `TaskStatusUpdateEvent`, no
   `TaskArtifactUpdateEvent`, no Server-Sent Events.
-- No delegation tool, no lineage writes, no parking on children, no budgets,
-  no console tree. Those are separate changes that will use these shapes.
-- No migration and no behaviour change: this page and the files beside it add
-  a vocabulary, not a code path.
+
+The delegation tool, lineage, parking on children, budgets and the console
+tree are built on these shapes; see
+[Delegation: one flow running another](flows/flow-delegation.md).

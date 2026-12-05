@@ -1,6 +1,6 @@
 # `preloop cursor`: spawn Cursor Agent and record estimated usage
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 `preloop cursor` starts the Cursor Agent CLI (`cursor-agent`) from the
 Preloop CLI. v1 does two things: pass through an interactive session

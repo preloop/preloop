@@ -1,12 +1,15 @@
 # Native restricted CI setup
 
-Restricted CI credentials are available in OSS for an account's human owner.
-They identify a stable machine principal bound to one project and one approved
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise.
+
+Restricted CI credentials (CI identities) are available in open source Preloop
+for an account's human owner. Each one identifies a stable machine principal
+(a non-human identity that a CI job uses) bound to one project and one approved
 hosted flow. The flow is either dedicated to that project, as described next,
 or a [shared read-only review flow](#shared-read-only-review-flows) that an
 administrator has opened to several projects of the account; either way the
-identity reaches its own project only. They are not account keys with scope strings. Existing account keys
-remain broader; adding a scope or renaming one never converts it. There is no
+identity reaches its own project only. They are not account keys with scope
+strings. Existing account keys remain broader; adding a scope or renaming one never converts it. There is no
 OIDC or federation exchange in this version.
 
 ## Prepare a dedicated hosted flow
@@ -1256,7 +1259,7 @@ a command, verdict, helper challenge or accepted result.
 ## Console and CLI setup
 
 Open **Settings → CI identities**. The console uses the common human permissions
-API, stays in OSS, and offers only currently admissible project/flow bindings
+API, stays in open-source Preloop, and offers only currently admissible project/flow bindings
 (hosted, or a read-only review on a private runner host profile). Preview
 the chosen grant before creation. Choose an expiry and the least actions needed.
 The backend capability check prevents issuance during an incomplete rollout.

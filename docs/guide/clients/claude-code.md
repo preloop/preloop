@@ -1,6 +1,6 @@
 # Claude Code Reference
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 How to onboard Claude Code (Anthropic's agentic coding CLI) into Preloop's Safety Layer with the `preloop` CLI.
 
@@ -18,8 +18,7 @@ so calls that need approval wait for a person in Preloop.
 
 ## Before confirming gateway enrollment
 
-Verified with Claude Code **2.1.332** using an isolated home and synthetic
-credentials pointed at a local endpoint:
+With Claude Code pointed at the Preloop gateway, expect the following:
 
 - The banner displays **API Usage Billing**. With a local claude.ai login still
   present, it warns that both claude.ai and `ANTHROPIC_API_KEY` are set.
@@ -117,8 +116,6 @@ curl -fsSL https://preloop.ai/install/cli | sh
 ```
 
 The installer discovers local agents, walks you through login/signup, and offers to onboard everything it found. See the [CLI quickstart](../quickstart-cli.md) for the full flow.
-
-<!-- TODO screenshot: `claude-cli-version.png` -->
 
 ## MCP servers missing in Claude
 
@@ -218,7 +215,7 @@ Or run `preloop agents discover` and accept the interactive onboarding prompt. O
 
 1. Creates (or locates) the managed agent identity in your Preloop account and issues a **durable credential** for it.
 2. **Backs up** your existing Claude Code config next to the original so you can roll back at any time.
-3. Adds a managed `preloop` MCP server entry to `~/.claude/settings.json`.
+3. Adds a managed `preloop` MCP server entry to Claude Code's user MCP file, `~/.claude.json`, and removes any project-scoped `preloop` entry from the current project's `.mcp.json`.
 4. Configures supported Claude Code model routes through the Preloop Gateway (sets `env.ANTHROPIC_BASE_URL` to your Preloop gateway's `/anthropic` endpoint, `env.ANTHROPIC_API_KEY` to the managed credential, and lets stock Opus/Sonnet/Haiku selectors follow Claude Code defaults).
 5. Sends a direct gateway route/accounting probe using managed configuration (disable with `--skip-live-validate`). It does not launch Claude Code or verify that Claude Code consumed its configuration.
 
@@ -234,8 +231,6 @@ Useful flags (see `preloop agents onboard --help`):
 | `--skip-live-validate` | Skip the post-onboarding direct gateway probe |
 | `--tags key=value` | Add key-value tags to the enrolled agent |
 
-<!-- TODO screenshot: `claude-mcp-list-connected.png` -->
-
 On subscription OAuth, stock families follow Claude Code defaults. With subscription OAuth and Claude family autoregistration enabled, new Anthropic releases need no manual refresh: after a Claude Code update, the gateway registers first-used identifiers against the agent's subscription credential. Custom models retain explicit mappings.
 
 Fable follows the same rule on Claude Code 2.1.321 and later, the first build with a built-in fable default: with subscription OAuth and no `--pin-model-families`, onboarding and refresh write no `ANTHROPIC_DEFAULT_FABLE_MODEL` pair and no Fable custom model option, so `/model fable` asks for Claude Code's own newest Fable id and the gateway registers it on first use. On older Claude Code builds, API-key accounts, or with `--pin-model-families`, the Fable pair is kept; `preloop agents refresh` moves it to the newest Fable release the agent may use and prints a warning when a newer release exists that is not yet in the account catalog or the agent's allowed models.
@@ -246,14 +241,14 @@ Anthropic API-key credentials do not support this automatic registration. Onboar
 
 ### What gets written
 
-After onboarding, `~/.claude/settings.json` contains a managed entry like:
+After onboarding, `~/.claude.json` contains a managed user-scoped entry like:
 
 ```json
 {
-  "servers": {
+  "mcpServers": {
     "preloop": {
-      "url": "https://preloop.ai/mcp/v1",
-      "transport": "http-streaming",
+      "type": "http",
+      "url": "https://preloop.example.com/mcp/v1",
       "headers": {
         "Authorization": "Bearer <managed credential>"
       }
@@ -262,8 +257,11 @@ After onboarding, `~/.claude/settings.json` contains a managed entry like:
 }
 ```
 
+`~/.claude/settings.json` holds the gateway `env` settings and, with
+`--approvals`, the approval hook.
+
 !!! note "Configuration file location"
-    Preloop treats `~/.claude/settings.json` as Claude Code's primary configuration file. `~/.claude/mcp-servers.json` is only read as a legacy fallback when `settings.json` is absent. When the `claude` binary is on `PATH`, the CLI registers the managed server through `claude mcp add --scope user` instead of editing files directly.
+    Preloop treats `~/.claude/settings.json` as Claude Code's primary configuration file. `~/.claude/mcp-servers.json` is only read as a legacy fallback when `settings.json` is absent. The managed MCP server is registered at user scope by editing `~/.claude.json` directly; the CLI does not run `claude mcp add`.
 
 !!! tip "Read-only settings file (containers, sandboxes)"
     Onboarding tests whether it can write these files before it changes anything, and honours `CLAUDE_CONFIG_DIR`. When a file is read-only, nothing is written: the CLI prints the exact merge for you to apply, the agent shows as **Waiting for local configuration**, and `preloop agents onboard --resume "Claude Code"` checks the change and makes one real request before it reports the agent as onboarded. See [Sandboxed and containerised agents](sandboxed-agents.md).
@@ -279,7 +277,7 @@ preloop agents list                     # all managed agents in your account
 
 A successful direct probe verifies the gateway route and accounting; application behavior remains unverified. Only calls routed through the managed MCP entry reach Preloop.
 
-You can also open **`https://preloop.ai/console/agents`**: Claude Code appears as a card with its onboarding state (`Fully onboarded`, `MCP proxy only`, `Model gateway only`, or `Incomplete`).
+You can also open the **Agents** page in the Preloop Console (`/console/agents`): Claude Code appears as a card with its onboarding state (`Fully onboarded`, `MCP only`, `Gateway only`, `Waiting for local configuration`, or `Incomplete`).
 
 !!! note "Pro/Max subscriptions (OAuth) work too"
     If your Claude Code runs on a Pro/Max subscription instead of an API key, onboarding stores the OAuth credential and the gateway proxies that traffic **byte-faithfully**: Anthropic requires the exact Claude Code request shape, so Preloop forwards it untouched while still applying budgets, governance tool-stripping, and usage recording. Message-level context optimizations do not apply to this traffic, and the credential is bound to this agent's model: other agents cannot use it. If the post-onboarding live check is throttled or refused upstream, the agent shows an **unverified** badge until `preloop agents validate "claude code" --live` passes. Details: [Model Gateway → Subscription OAuth Passthrough](../concepts/model-gateway.md#subscription-oauth-passthrough).
@@ -296,11 +294,9 @@ preloop agents onboard "claude code" --approvals
 
 (Interactive onboarding also offers this as a `Route Claude Code's native tool calls ... through Preloop approvals?` prompt.)
 
-This installs a `PreToolUse` hook entry in `~/.claude/settings.json` that runs `preloop agents permission-hook --source claude_code` before each tool call, plus a per-agent credential under `~/.preloop/agents/`. Because Claude Code's `PreToolUse` fires on *every* tool call, the hook first evaluates your own Claude Code permission settings and only escalates calls that **would have prompted you**, those become Preloop approval requests you can answer from the [mobile apps](mobile-apps.md), watch, or web console. Calls your own config already allows proceed untouched.
+This installs a `PreToolUse` hook entry in `~/.claude/settings.json` that runs `preloop agents permission-hook --source claude_code` before each tool call, plus a per-agent credential under `~/.preloop/agents/`. Because Claude Code's `PreToolUse` fires on *every* tool call, the hook first evaluates your own Claude Code permission settings and only escalates calls that **would have prompted you**. Those become Preloop approval requests you can answer from the [mobile apps](mobile-apps.md), watch, or web console. Calls your own config already allows proceed untouched.
 
 If that hook cannot reach Preloop, see [If approvals cannot reach Preloop](../cli.md#if-approvals-cannot-reach-preloop).
-
-<!-- TODO screenshot: `claude-cli-approval-flow.png` -->
 
 ---
 
@@ -309,8 +305,6 @@ If that hook cannot reach Preloop, see [If approvals cannot reach Preloop](../cl
 Once onboarded, tools exposed through the managed `preloop` MCP server are subject to your account's access rules and approval workflows. When Claude Code invokes a tool that requires approval, the call blocks until you approve or deny it (dashboard, email, or mobile), then the result is returned to the agent as usual.
 
 Multi-step workflows behave the same way: each governed tool call in the sequence creates its own approval request as your rules dictate.
-
-<!-- TODO screenshot: `claude-multi-tool-workflow.png` -->
 
 The always-available `request_approval` tool lets the agent explicitly ask for human sign-off with custom context, see [Built-in Tools](../tools/builtin.md).
 
@@ -393,6 +387,15 @@ settings fetch. Claude Code waits for confirmation from Anthropic before
 using a cached managed MCP server or cached routing environment variables.
 [Claude Code server-managed settings](https://code.claude.com/docs/en/server-managed-settings)
 
+Organization delivery and CLI onboarding are separate paths:
+
+- Delivering only `managedMcpServers` works with nothing installed on the
+  device. It covers the Preloop MCP tools. It does not cover Claude Code's
+  built-in tools, approval hooks, the extension inventory, or model
+  metering (metering needs **Tool governance and model routing**).
+- Onboarding a device with the Preloop CLI does not apply the
+  organization's managed settings. Each path configures only its own part.
+
 Governance for Claude Code's built-in tools and extension inventory require
 the Preloop CLI. Add the separate **Optional: approval hooks** block only
 after each device has a Preloop hook credential. The hooks deny tool calls
@@ -452,7 +455,7 @@ check for updates, enroll a device, or install the overlay. The command accepts
 Use an absolute executable path on the target device; Windows requires a local
 `.exe` path and the documented PowerShell hook support. The host timeout must
 exceed the separately provisioned approval wait budget plus process headroom;
-the exporter accepts 30–3600 seconds and does not query account defaults.
+the exporter accepts 30 to 3600 seconds (default 300) and does not query account defaults.
 
 `manifest.json` includes `policy_revision_hash`: lowercase SHA-256 of the
 exact UTF-8 bytes written to `managed-settings.json`, including two-space JSON

@@ -1,6 +1,6 @@
 # Portfolio Review preset (many projects, one repository, one fan out)
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
 The [full-repo review presets](repo-review-presets.md) each review **one
 project**. This preset sits one layer above them: it takes a repository
@@ -22,7 +22,7 @@ cover.
 | Preset file | `backend/presets/017-portfolio-review.yaml` |
 | Flow slug | `portfolio-review` |
 | Result schema | `preloop.review.portfolio/v1` |
-| Lenses it may start | Docs Currency Review, Repo Code Health Review, Release Security Audit, and nothing else |
+| Lenses it may start | Docs Currency Review, Full Repo Code Health Review, Release Security Audit, and nothing else |
 | Platform tools | `ask_user` (questions), `run_flow` (start a lens), `get_execution` (read a child back, and the spend meter), none of them a write tool |
 | Report publication | platform step after the agent exits: `PORTFOLIO.md` on `preloop/report/portfolio`, as a pull request |
 | Follow up filing | platform step after the agent exits: one issue per approved follow up, keyed on the follow up id |
@@ -36,14 +36,14 @@ A portfolio review is four flows, not one: the orchestrator plus every
 lens it is allowed to start. Nothing here is automatic, so the order
 below is the order a first run needs.
 
-**1. Create the lens flows first.** Open Flows, then Browse presets, and
+**1. Create the lens flows first.** Open **Flows**, select **Show presets** if the presets are hidden, and
 clone one flow from each preset the run will use. A run that only checks
 documentation currency needs the first one:
 
 | preset | flow this creates | needed for |
 | --- | --- | --- |
 | `016-docs-currency-review.yaml` | Docs Currency Review | `lenses: ["docs-currency-review"]` |
-| `009-repo-code-health-review.yaml` | Repo Code Health Review | `lenses: ["repo-code-health-review"]` |
+| `009-repo-code-health-review.yaml` | Full Repo Code Health Review | `lenses: ["repo-code-health-review"]` |
 | `006-release-security-audit.yaml` | Release Security Audit | `lenses: ["release-security-audit"]` |
 
 The same thing over the API, one call per lens:
@@ -69,7 +69,7 @@ already on its callable list, each carrying its own `max_children` and
 to **your account's clone** of that preset, which is why the lens flows
 have to exist first: with no clone of 016 in the account,
 `docs-currency-review` names nothing and every call to it is refused.
-Open the orchestrator and use "Flows this flow may start" to confirm the
+Open the orchestrator and use **Flows this flow may call** in the flow form to confirm the
 entries point at real flows, or to swap a slug for a flow you renamed. A
 lens that is not on the list is **refused at call time**, recorded in
 `fan_out.lenses_refused`, and the run continues without it; the refusal
@@ -132,13 +132,9 @@ same way after the children finish, one row per candidate follow up. Both
 windows are three days, both park the run while they wait, and both fail
 closed if they expire (inventory only, and keep nothing).
 
-**Known limitation (2026-09-18).** The park is attempted in the agent
-process about 90 seconds after the question is asked, but the agent's
-tool transport can close first, and when it does the run fails while the
-approval sits unanswered in the queue: the three day window is the
-design, not yet the measured behaviour. Track it on issue #792, and
-until it closes answer a portfolio review's questions promptly rather
-than leaving them overnight.
+An earlier limitation, where the run could fail before it parked and
+leave the question unanswered in the queue, was fixed in issue #792. If a
+run still fails while its question is pending, open a new issue that links to it.
 
 **What a run costs and how long it takes.** Measured on 2026-09-18 on a
 local stack against a public repository of 82 projects (issue #647):

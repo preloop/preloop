@@ -1,6 +1,6 @@
-# Agent credentials in the console
+# Manage agent keys in the console
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Open **Agents**, select an agent, and use its **Credentials** card to manage
 keys. The card lists each key's name, prefix, creation time, last use, expiry,
@@ -15,7 +15,9 @@ Viewing credentials requires `view_agents`. Creating and revoking requires
 `manage_agents`, and only active agents can receive new keys. Shared agents
 are managed from their owning account. The server enforces these rules.
 
-## Reusing the create action
+Next step: use the key to [connect an MCP client](getting-started/connect-mcp-client.md).
+
+## For console developers: reuse the create dialog
 
 Console integrations can call `AgentDetailView.openCreateCredential()` or
 `AgentCredentialsCard.openCreate()` to open the same dialog. The promise

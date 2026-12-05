@@ -1,8 +1,8 @@
 # Enterprise Billing & FinOps
 
-Editions: Cloud, Enterprise. Nothing on this page ships in OSS unless it says so.
+Editions: Preloop Cloud, Preloop Enterprise. Nothing on this page ships in open-source Preloop unless it says so.
 
-Preloop Cloud and Preloop Enterprise extend the OSS **Cost** views with a
+Preloop Cloud and Preloop Enterprise extend the open-source **Cost** views with a
 billing plugin that adds negotiated model pricing, provider billing
 reconciliation, metered hosted-model analysis, subscriptions, and notifications
 on budget limits.
@@ -25,9 +25,9 @@ these flags are true:
 
 ---
 
-## OSS vs Cloud and Enterprise
+## Preloop compared with Preloop Cloud and Preloop Enterprise
 
-| Capability | OSS | Cloud and Enterprise |
+| Capability | Preloop (open source) | Preloop Cloud and Preloop Enterprise |
 |------------|-----|----------------------|
 | Spend summaries and trends | `GET /api/v1/cost/summary` | Same |
 | Budgets on the account, flows, API keys and managed agents | `GET/POST/PUT/DELETE /api/v1/budget/policies` | Same |
@@ -102,7 +102,7 @@ endpoints ship in the Enterprise billing plugin.
 ## Session optimization
 
 The full optimization loop (analyze, one-click apply, replay
-verification) ships in OSS and is documented at
+verification) ships in open-source Preloop and is documented at
 [Session Optimization](../cost/session-optimization.md). What Cloud/Enterprise
 add on top:
 

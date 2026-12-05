@@ -1,6 +1,6 @@
 # Trigger a flow from CI
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
 GitHub Actions and GitLab CI call the Preloop CLI. Preloop does not dispatch
 into your CI APIs. The CLI blocks (when stdin is not a TTY), streams
@@ -55,14 +55,15 @@ a top-level `ci` block to the trigger body:
   "payload": {"pull_request": {}, "repository": {}},
   "ci": {
     "provider": "github-actions",
-    "run_url": "https://github.com/acme/backend/actions/runs/1234567890"
+    "run_url": "https://github.com/example-org/example-repo/actions/runs/1234567890"
   }
 }
 ```
 
-`provider` is required; `run_url` is optional and only needs to be an
-`http(s)` URL (the console refuses anything else). The console maps these
-`provider` values to a human-readable label:
+`provider` is required. `run_url` is optional. The console links the hint
+only when `run_url` is an `http(s)` URL; any other value shows as plain
+text with no link. Preloop maps these `provider` values (case-insensitive)
+to a human-readable label:
 
 | `provider` | label |
 | --- | --- |
@@ -77,11 +78,12 @@ a top-level `ci` block to the trigger body:
 | `teamcity` | TeamCity |
 | `travis`, `travis-ci` | Travis CI |
 
-An unknown `provider` still renders: its value is title-cased
-(`my-internal-bot` becomes "My Internal Bot"). A run a person or webhook
+An unknown `provider` still renders: dashes and underscores become spaces
+and the value is title-cased (`my-internal-bot` becomes "My Internal Bot"). A run a person or webhook
 started carries no `ci` block, so it shows no hint.
 
-`PRELOOP_TOKEN` is an account API token. OIDC exchange is not part of this
+`PRELOOP_TOKEN` is an account API key (create one under **Settings > API
+keys**, `/console/settings/api-keys`). OIDC exchange is not part of this
 command yet. Use `--payload -` to pipe a JSON event file from a previous step.
 Omit `--wait` in CI; waiting is the default when stdin is not a TTY.
 
@@ -143,7 +145,8 @@ preloop runner fg --labels local
 preloop flow trigger pull-request-reviewer --runner local --wait
 ```
 
-If no matching runner heartbeats within 15 minutes the execution fails.
+If no matching runner picks up the execution within 15 minutes, the
+execution fails.
 There is no fallback onto hosted compute.
 
 To set up a runner on plain Linux or Proxmox, see the

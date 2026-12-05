@@ -1,8 +1,8 @@
 # Flow Execution
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
-Monitor, debug, and manage flow executions.
+Monitor, debug, and manage flow executions. To create a flow first, see [Creating flows](creating-flows.md).
 
 ---
 
@@ -29,39 +29,29 @@ If a tool call requires approval, the execution stays `RUNNING` while it waits: 
 
 ---
 
-## Viewing Executions
+## View executions
 
-### All Executions
+### All executions
 
-View all flow executions across all flows:
+Open **Flows**, then go to `/console/flows/executions` to see every run across
+all flows. To see the runs of one flow only, add `?flow_id=<flow-id>` (the
+flow inventory card links there).
 
-1. On **Flows**, click **View all** next to **In flight**
-2. See table of all executions
+While runs are active, the **Flows** page also shows an **In flight** section
+with up to five of them.
 
-**Table Columns:**
+### Runs of one flow
 
-- **Status** - Current state (pending, running, succeeded, failed)
-- **Flow** - Which flow executed
-- **Trigger** - What triggered it (webhook, GitHub issue, etc.)
-- **Started** - Start timestamp
-- **Duration** - How long it took/is taking
-- **Actions** - View details button
+1. Open **Flows** and select a flow.
+2. The **Recent executions** section lists its last 10 runs.
+3. A summary line above it shows the run count, runs in progress, estimated
+   cost, the failure rate and average duration of recent finished runs, and
+   when the flow last succeeded.
 
-### Flow-Specific Executions
+### Real-time updates
 
-View executions for a single flow:
-
-1. Navigate to **Flows** → Select a flow
-2. Scroll to **Recent Executions** section
-3. Shows last 10 executions for this flow
-
-### Real-Time Updates
-
-Execution pages update in real-time via WebSocket:
-- Status changes immediately
-- Logs stream as they happen
-- New executions appear automatically
-- No page refresh needed
+Execution pages update in real time over a WebSocket connection. Status
+changes, new log lines and new runs appear without a page refresh.
 
 ---
 
@@ -164,9 +154,9 @@ Execution pages update in real-time via WebSocket:
 
 **How to Stop:**
 
-1. Go to execution details page
-2. Click **Cancel**
-3. Confirm
+1. Go to the execution details page.
+2. Click **Cancel run**.
+3. Confirm with **Cancel run**.
 
 **Effect:**
 
@@ -178,146 +168,33 @@ Execution pages update in real-time via WebSocket:
 
 ---
 
-## Execution Details Page
+## Read the execution details page
 
-### Overview Section
+The details page lives at `/console/flows/executions/<execution-id>`. It shows
+the status, timing and trigger at the top, and these tabs:
 
-**Information Displayed:**
+| Tab | What it shows |
+|---|---|
+| **Timeline** | The steps of the run in order, including tool calls and approval waits. |
+| **Output** | **Summary**, **Result**, **Actions taken**, and, when the run failed, **Error**, **Why it stopped** and **Container exit**. |
+| **Report** | The run's report, when the flow produces one. |
+| **Transcript** | The agent conversation. |
+| **Logs** | Streaming container and agent logs. |
+| **Input** | **Trigger event** and **Resolved prompt** (the prompt after template variables were filled in). |
 
-
-**Status Badge**
-
-- Color-coded by state
-- Real-time updates
-
-**Timing:**
-
-- Started: Timestamp when execution began
-- Duration: How long it took (or is taking)
-- Ended: Timestamp when completed (if finished)
-
-**Trigger Info:**
-
-- Trigger type (webhook, GitHub issue, etc.)
-- Trigger event data (issue #, PR #, webhook payload)
-- Link to source (GitHub issue, GitLab MR, etc.)
-
-**Flow Details:**
-
-- Flow name
-- Agent type and model used
-- Tools available to agent
-
----
-
-### Agent Logs
-
-Real-time streaming logs from the AI agent.
+### Logs
 
 The log panel shows up to 1,000 loaded lines at a time. Use **Earlier lines**
 and **Later lines** to browse them, or **Load previous logs** to fetch older
 history. Search and **Copy logs** include all loaded lines. Pause following
 live output to keep your place while reading.
 
-**What You'll See:**
+### Approvals
 
-
-**Agent Reasoning:**
-
-```
-[2025-01-25 10:30:15] Starting task: Process payment for contractor
-[2025-01-25 10:30:16] Reading prompt template...
-[2025-01-25 10:30:18] Recipient: contractor@example.com
-[2025-01-25 10:30:18] Amount: $1500
-[2025-01-25 10:30:19] Contract: CONTRACT-2025-001
-[2025-01-25 10:30:20] Calling pay tool with arguments...
-```
-
-**Tool Calls:**
-
-```
-[2025-01-25 10:30:21] Tool: pay
-[2025-01-25 10:30:21] Arguments: {"recipient": "contractor@example.com", "amount": 1500, "contract_id": "CONTRACT-2025-001"}
-[2025-01-25 10:30:22] Status: Waiting for approval (tool is prelooped)
-```
-
-**Approval Waiting:**
-
-```
-[2025-01-25 10:30:23] Approval request sent to: alice@example.com
-[2025-01-25 10:30:23] Waiting for approval... (timeout: 10 minutes)
-```
-
-**Approval Granted:**
-
-```
-[2025-01-25 10:35:45] Approval received from: alice@example.com
-[2025-01-25 10:35:46] Executing tool...
-[2025-01-25 10:35:48] Tool result: {"transaction_id": "tx_abc123", "status": "completed"}
-```
-
-**Completion:**
-
-```
-[2025-01-25 10:35:50] Payment processed successfully
-[2025-01-25 10:35:51] Transaction ID: tx_abc123
-[2025-01-25 10:35:52] Task completed
-```
-
-**Features:**
-
-- Auto-scroll to latest log
-- Pause auto-scroll to review earlier logs
-- Timestamps on every line
-- Color-coded by log level (info, warning, error)
-
----
-
-### Tool Calls
-
-List of all tools called during execution.
-
-**Table Columns:**
-
-- **Tool Name** - Which tool was called
-- **Status** - Succeeded, failed, waiting for approval
-- **Arguments** - JSON of arguments passed
-- **Result** - JSON of result returned
-- **Duration** - How long the call took
-- **Approval** - Link to approval request (if prelooped)
-
-**Example:**
-
-
-| Tool | Status | Arguments | Result | Duration |
-|------|--------|-----------|--------|----------|
-| pay | Succeeded | `{"recipient": "test@example.com", "amount": 1500}` | `{"transaction_id": "tx_123", "status": "completed"}` | 5.2s |
-| update_contract | Succeeded | `{"contract_id": "CONTRACT-001", "status": "paid"}` | `{"updated": true}` | 0.8s |
-
-**Click a tool call to see:**
-
-- Full arguments (formatted JSON)
-- Full result (formatted JSON)
-- Error details (if failed)
-- Approval details (if prelooped)
-
----
-
-### Approval Requests
-
-If the agent called prelooped tools, approval requests are shown here.
-
-**Information:**
-- **Tool** - Which tool required approval
-- **Status** - Pending, approved, declined, timeout
-- **Requester** - Who/what triggered the approval
-- **Approver** - Who approved/declined
-- **Requested At** - Timestamp
-- **Responded At** - When approval was granted/declined
-- **Reason** - Approval/decline reason (if provided)
-
-**Link to Approval:**
-Click to view full approval request details in the Approvals section.
+If the agent called a tool that requires approval, the run waits in `RUNNING`
+until someone responds. Open the request from **Approvals** in the console to
+see who approved or declined and why. See
+[Async approvals](../approvals/async-approvals.md).
 
 ---
 
@@ -338,16 +215,9 @@ Both are also surfaced on the execution details page.
 
 ---
 
-### Error Details
+### Error details
 
-If execution failed, error details are shown prominently.
-
-**Information:**
-- **Error Type** - Tool failure, agent error, tool-call timeout, approval declined
-- **Error Message** - Detailed error message
-- **Stack Trace** - If applicable
-- **Failed Tool** - Which tool call failed (if any)
-- **Suggestions** - Potential fixes
+If the run failed, the **Output** tab shows **Error** and **Why it stopped**.
 
 **Example Error Messages (illustrative):**
 
@@ -396,6 +266,9 @@ Each flow execution runs inside an isolated container. The agent type determines
 
 ### Supported Agents
 
+The `agent_type` values the runtime accepts are `codex`, `gemini`, `opencode`,
+`openhands`, `aider`, `pi` and `deepseek`. The most common ones:
+
 | Agent | CLI | MCP Integration | Key Feature |
 |-------|-----|-----------------|-------------|
 | **Codex** | `codex exec` | Preloop MCP server | Fast non-interactive coding |
@@ -436,34 +309,9 @@ When a flow uses a gateway-enabled AI model, the agent does not need to talk dir
 
 ## Monitoring Executions
 
-### Dashboard View
-
-The main dashboard combines execution and runtime-control-plane stats:
-
-1. Open **Overview** (the console home page)
-2. See metrics:
-   - **Active Runtime Sessions** - Managed sessions currently active across flows and enrolled agents
-   - **Recent Tool Calls** - Tool-call volume across managed runtimes
-   - **Daily Model Spend** - Current day gateway cost aggregated from model traffic
-   - **Gateway Success Rate** - Recent success rate for model-gateway traffic
-3. Use recent executions, runtime sessions, and model views together when debugging automation behavior
-
-### Flow Health
-
-On each flow's details page:
-
-**Recent Executions Chart:**
-- Bar chart of last 10 executions
-- Green = succeeded, Red = failed
-- Click bar to view that execution
-
-**Success Rate:**
-- Percentage of successful executions (last 30 days)
-- Color-coded: Green (>90%), Yellow (70-90%), Red (<70%)
-
-**Average Duration:**
-- Mean execution time for this flow
-- Helps identify performance issues
+Use the **Flows** page (**In flight**), the executions list and each flow's
+summary line (see [View executions](#view-executions)). For model traffic and
+spend, open **Overview** (the console home page).
 
 ---
 
@@ -471,13 +319,12 @@ On each flow's details page:
 
 ### Step 1: Review Error Message
 
-1. Go to execution details page
-2. Look at the error section (shown prominently if failed)
-3. Read error message and suggestions
+1. Go to the execution details page.
+2. Open the **Output** tab and read **Error** and **Why it stopped**.
 
 ### Step 2: Check Agent Logs
 
-1. Scroll to Agent Logs section
+1. Open the **Logs** tab
 2. Look for ERROR or WARNING messages
 3. Find where execution stopped
 4. Identify which tool call failed
@@ -490,7 +337,7 @@ If the flow uses a gateway-enabled model, also review the execution's gateway ev
 ```
 [ERROR] Tool 'deploy_production' not found in allowed tools
 ```
-**Fix:** Edit flow → Tools → Check "deploy_production"
+**Fix:** Edit the flow and add `deploy_production` to its allowed tools.
 
 **Invalid Arguments:**
 ```
@@ -506,14 +353,13 @@ If the flow uses a gateway-enabled model, also review the execution's gateway ev
 
 ### Step 3: Check Tool Calls
 
-1. Go to Tool Calls section
-2. Find the failed tool call
-3. Click to see full details
-4. Review arguments sent vs. expected
+1. Open the **Timeline** tab.
+2. Find the failed tool call.
+3. Compare the arguments sent with what the tool expects.
 
 ### Step 4: Review Trigger Data
 
-1. Check trigger event payload
+1. Open the **Input** tab and check **Trigger event**
 2. Verify template variables resolved correctly
 3. Ensure all required data was present
 
@@ -521,13 +367,13 @@ If the flow uses a gateway-enabled model, also review the execution's gateway ev
 ```
 Prompt Template: Amount: ${{trigger_event.payload.amount}}
 Trigger Payload: {"payment": 1500}  # Wrong key!
-Result: Amount: $undefined
+Result: Amount: $ (empty value)
 ```
 **Fix:** Update prompt to use `{{trigger_event.payload.payment}}`
 
 ### Step 5: Test with Simpler Case
 
-1. Click **Test Run** on the flow
+1. Click **Run now** on the flow (this is a real run and spends real credits)
 2. Provide minimal test data
 3. See if it succeeds with simple input
 4. Gradually add complexity

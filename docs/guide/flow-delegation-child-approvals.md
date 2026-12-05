@@ -6,7 +6,7 @@ status: non-normative
 
 > **Status: findings / design note. Not shipped behaviour.** This page records observations or a proposed design. Nothing here is a product capability unless a linked release note says so.
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. The behaviour this note describes is in open source Preloop.
 
 A child execution that asks a human must not park a subtree forever. This page
 records what happens today, decides the three open questions, and states what
@@ -15,7 +15,9 @@ of the delegation PRD can be implemented without guessing.
 
 It is a design note, not a feature. Nothing in this page changes behaviour.
 The object shapes it refers to are frozen in
-`docs/guide/flow-delegation-shapes.md`.
+[Flow to flow delegation: the object shapes](flow-delegation-shapes.md). For
+the shipped delegation feature, see
+[Delegation: one flow running another](flows/flow-delegation.md).
 
 Verified on main `5b592ece`.
 
@@ -102,8 +104,8 @@ API key, which managed agent and which runtime session, and no lineage.
 This note is written from the code, and from the park and delegation test
 suites that exercise these paths (`backend/tests/test_approval_park.py`,
 `backend/tests/a2a/`). It is **not** written from a live child run, because
-the tool that lets one execution start another does not exist yet: on
-`5b592ece` nothing writes `parent_execution_id`, so no child execution can be
+the tool that lets one execution start another (`run_flow`) did not exist
+when this note was written: on `5b592ece` nothing wrote `parent_execution_id`, so no child execution can be
 produced to observe. The decisions below therefore have to be re-checked the
 first time a real `run_flow` child raises a question, and the pins in
 `backend/tests/a2a/test_child_approval_routing.py` are what will fail if any
@@ -170,7 +172,7 @@ and reports it. The child keeps its window and keeps its human.
 ## What the parent's completion record says
 
 A child that is waiting for a human is reported with the shapes already frozen
-in `docs/guide/flow-delegation-shapes.md`. No new metadata key is needed and
+in [the object shapes](flow-delegation-shapes.md). No new metadata key is needed and
 none may be added: that vocabulary is closed.
 
 ```json

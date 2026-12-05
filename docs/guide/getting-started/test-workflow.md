@@ -1,6 +1,6 @@
 # Testing Your Approval Workflow
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page is in open-source Preloop.
 
 Verify your Preloop setup end-to-end: call a prelooped tool from your MCP client, receive the approval request, approve it, and confirm the tool executes and everything lands in the audit trail.
 
@@ -34,7 +34,6 @@ If you haven't already:
    ```
    Server Name: Example MCP Server
    Server URL: https://example-mcp.preloop.ai/mcp
-   Transport: HTTP Streaming
    Authentication Type: None
    ```
 3. Click **Add**
@@ -66,7 +65,7 @@ Expected: the client sends the request and waits, the tool does NOT execute imme
 
 Within 30 seconds:
 
-- **Email:** message from `hello@preloop.ai`, subject "Approval Required: pay", with the tool name, arguments, request ID, and Approve/Decline buttons
+- **Email:** message from `hello@preloop.ai`, subject "Tool Approval Required: pay", with the tool name, arguments, request ID, and Approve/Decline buttons
 - **Web Dashboard:** notification bell (top-right) shows a badge; click it to see the pending request
 - **Mobile (if configured):** push notification with tool name and key arguments
 
@@ -74,7 +73,7 @@ Within 30 seconds:
 
 Approve from any one channel:
 
-- **Email:** click **Approve**, confirmation page shows "Approval recorded successfully"
+- **Email:** click **Approve**. The approval page opens and shows the request as approved
 - **Web Dashboard:** click the notification → review → **Approve** (optionally add a reason)
 - **Mobile App:** tap the notification → **Approve** → authenticate
 
@@ -189,8 +188,8 @@ Expected: approval request sent, client waits, tool executes after you approve.
 
 Once tests 1-3 pass, the core Safety Layer works. Run through these quicker checks as needed:
 
-- **Team-based approval with quorum** (needs 2+ users): (Cloud and Enterprise) create a team under **Settings > Teams**, set it as the approver of the `pay` workflow with **Approvals Required** 2, and trigger a call. The tool must wait for the second approval before executing, and the audit log should show both approvers. See [Team-Based Approvals](../approvals/teams.md).
-- **Timeout and escalation** (Cloud and Enterprise): set a short timeout (e.g. 120s) and escalation delay (e.g. 60s) on the `pay` policy, trigger a call, and don't respond. The escalation contact should be notified after the delay, and after the timeout the client should receive a timeout error with the tool NOT executed.
+- **Team-based approval with quorum** (needs 2 or more users; Preloop Cloud and Preloop Enterprise): create a team under **Settings > Teams**, set it as the approver of the `pay` workflow with **Approvals Required** 2, and trigger a call. The tool must wait for the second approval before executing, and the audit log should show both approvers. See [Team-Based Approvals](../approvals/teams.md).
+- **Timeout and escalation** (Preloop Cloud and Preloop Enterprise): on the `pay` approval workflow, set a short **Timeout in seconds** (for example 120) and add a contact under **Escalation (Optional)**. Trigger a call and don't respond. Escalation recipients are notified when the timeout is reached. What the client then gets depends on the workflow's timeout decision; with the default, the tool does NOT execute.
 - **Multiple notification channels:** enable email, web, Slack, and mobile for the `pay` policy and trigger a call. All configured channels should notify within ~30 seconds, and approving from one channel should update the others.
 - **Non-prelooped tool:** call `get_random_number` from the example server, which has no rule. It should execute immediately with no notification, but still appear in the audit trail.
 - **Error handling:** trigger a call with invalid arguments (e.g. `pay invalid-email $-100`) and approve it: the execution failure should be reported clearly. Then point the example server at an invalid URL and confirm you get a clean "server unavailable" error instead of a silent failure; restore the URL to `https://example-mcp.preloop.ai/mcp` afterwards.

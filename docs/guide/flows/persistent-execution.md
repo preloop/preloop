@@ -1,10 +1,13 @@
 # Persistent flow execution
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
-Use **Persistent (Govern persistent agent node)** when the work should run on
-an already-enrolled managed agent that is connected to Agent Control, instead
-of provisioning a short-lived container.
+In the flow form, choose **Existing agent (a long-running agent you
+connected)** instead of **On-demand (new sandbox per run)** when the work
+should run on an already-enrolled managed agent instead of a short-lived
+container. The agent must be connected to Agent Control, the channel Preloop
+uses to send commands to a managed agent (see
+[Agent Control](../../architecture/agent-control.md)).
 
 Typical reasons to pick it:
 
@@ -24,6 +27,8 @@ immediately when:
   and DeepSeek); persistent start always opens a new session
 * Agent Control is not verified on that agent
 * the agent's control heartbeat is stale (it is offline)
+
+In the saved flow configuration this choice is `"execution_path": "persistent"`.
 
 The flow form shows each target's Agent Control state and disables agents that
 are not online. If you save an offline target, start still fails until that
@@ -45,7 +50,7 @@ picker; start refuses them because they cannot open a new session.
 See [Flow execution on a persistent agent](../../architecture/agent-control.md#flow-execution-on-a-persistent-agent)
 for the envelope, binding, and status table.
 
-## Checkout and clone-less
+## Choose checkout or clone-less
 
 Persistent execution sends a `workspace` object on the `send_message`.
 
@@ -205,8 +210,10 @@ Also recommended:
   or set `allow_dirty` deliberately.
 * Set the flow timeout to cover the whole run.
 
-## What this does not do yet
+## Limitations
 
-Persistent mode does not forward git credentials. The Claude sidecar and
-the Codex sidecar both implement this workspace checkout contract. Codex
-is already on the Agent Control allow-list.
+* Persistent mode does not forward git credentials. A checkout uses the
+  host's own git credentials.
+* Both the Claude Code and Codex sidecars implement the checkout contract
+  above. Only Claude Code supports a named directory
+  (`agent_config.workspace`).

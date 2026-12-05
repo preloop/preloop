@@ -1,8 +1,8 @@
 # Model routing on a flow
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
-A flow can choose a model and harness per execution from the issue's current labels. The flow's selected model and harness remain the default. This is not an automatic swap mid-conversation.
+A flow can choose a model and harness (the agent runtime, such as Codex or OpenCode) per execution from the issue's current labels. The flow's selected model and harness remain the default. This is not an automatic swap mid-conversation.
 
 For Alibaba-hosted chat models, see [Alibaba Cloud Model Studio](../alibaba-model-studio.md)
 for regional endpoints, live discovery, agent controls, and cost reporting.
@@ -12,12 +12,12 @@ credentials, a first request, and how the Cost page prices them.
 
 ## Configure rules
 
-On Create / Edit Flow, under **Model routing rules**:
+On the create or edit flow form, under **Model routing rules**:
 
-1. Add a rule and give it a stable id (recorded on the execution when it matches).
+1. Add a rule and give it a stable **Rule id** (recorded on the execution when it matches).
 2. Enter comma-separated labels using the project's existing names. `any` matches if at least one listed label is present. `all` matches only if every listed label is present. Both constraints apply together when both are set.
 3. Pick a harness and an account model from the same dropdowns as the flow default.
-4. Reorder with Up / Down. The first matching rule wins.
+4. Reorder with **Up** and **Down**. The first matching rule wins.
 
 If no rule matches, the flow's selected model and harness are used. Removing every rule deletes `agent_config.model_routing` and leaves the rest of `agent_config` (sandbox, image, iteration limits, and so on) unchanged.
 
@@ -78,7 +78,7 @@ curl -X PUT https://preloop.example.com/api/v1/flows/$FLOW_ID \
 The effort reaches the harness the same way a label rule's does (Codex: `model_reasoning_effort`). Whether the provider receives it depends on the provider:
 
 - **DeepSeek** (provider `deepseek`): sent as the top-level `reasoning_effort` field described in DeepSeek's [thinking mode guide](https://api-docs.deepseek.com/guides/thinking_mode). DeepSeek accepts `low`, `high` and `max` and runs `medium` as `high`, so `low` becomes `low`, and `medium` and `high` both become `high`. It is sent only for the models listed on DeepSeek's [models page](https://api-docs.deepseek.com/quick_start/pricing) (`deepseek-flash`, `deepseek-v4-pro` and the legacy flash names they serve), and only to the default DeepSeek endpoint (`api.deepseek.com`). For any other model or endpoint the effort is not sent, so the provider never rejects the request because of it.
-- **Alibaba Model Studio** and **OpenRouter**: forwarded as before.
+- **Alibaba Model Studio** and **OpenRouter**: forwarded unchanged.
 - Other providers: not sent.
 
 ### Check what reached the provider
@@ -93,12 +93,13 @@ Webhook bodies, tracker payloads, and authenticated trigger JSON are not authori
 
 Invalid or foreign models are rejected on save (HTTP 422) and at dispatch. There is no silent fallback to a more expensive model. Account budgets still apply.
 
-## Not in this slice
+## Limitations
 
 Routing does not read structured assessment fields from triage output or from the event payload. Same-execution stage handoffs (for example "plan on one model, implement on another") need explicit new sessions later. Public benchmark ranking is not used as scheduling authority.
 
-Current normalized label arrays take precedence, including an empty array. Provider issue or PR arrays are used only when no normalized array exists. Singular label-event deltas never count as current labels.
+Routing reads the issue's current labels. Preloop's normalized label list takes precedence, even when it is empty. The provider's own issue or PR label list is used only when no normalized list exists. A single label-added or label-removed event never counts as the current labels.
 
+## Use Cursor on a private runner
 
 Private Cursor defaults require a valid named `host_exec_profile` and an explicit
 private runner pool. The console does not use the Preloop model catalog for

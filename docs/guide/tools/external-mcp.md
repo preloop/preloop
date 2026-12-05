@@ -1,6 +1,6 @@
 # Prelooping External MCP Tools
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Add external MCP servers to Preloop and wrap their tools with approval workflows.
 
@@ -31,7 +31,7 @@ Built-in tools (create_issue, update_issue) are limited to what Preloop provides
 - **Modify databases** - Require approval before DROP/ALTER
 - **Process payments** - Approve large transactions
 - **Modify infrastructure** - Approve firewall/scaling changes
-- **ANY operation** - If it's exposed via MCP, you can preloop it
+- **ANY operation** - If a tool is exposed over MCP, Preloop can govern it
 
 ### Real-World Examples
 
@@ -108,7 +108,6 @@ The console form has these fields:
 
 Click **Add** to save the server. The API also accepts `auth_type: api_key` and a `status` of `active`, `error` or `disabled`.
 
-<!-- TODO screenshot: `external-mcp-add.png` -->
 
 ### Step 3: Scan for Tools
 
@@ -118,8 +117,6 @@ After adding the server:
 2. Preloop discovers available tools
 3. Tools appear in your tools list
 4. Each tool shows its source server
-
-<!-- TODO screenshot: `external-mcp-scan.png`, `external-mcp-tools-list.png` -->
 
 ---
 
@@ -336,7 +333,6 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 5. Drag rules to reorder priority
 6. Click **Save**
 
-<!-- TODO screenshot: `tool-config-external.png` -->
 
 ### Option 2: Via Policy-as-Code (YAML)
 
@@ -496,7 +492,7 @@ How a filter works:
 - Filtering only applies to results that parse as a JSON object (or a list of objects). Non-JSON output passes through unchanged, and any filtering error leaves the original result intact: filters can trim a result, never break it.
 
 !!! cloud "Cloud and Enterprise"
-    Filter enforcement runs in OSS. Creating and managing filters is part of the cost-optimization tooling in **Preloop Cloud** and **Preloop Enterprise**: the Console's session-optimization suggestions open a filter dialog prefilled with a tool's droppable fields, and the billing API exposes CRUD at `/api/v1/billing/cost/output-filters` (`GET` list, `POST` create, `DELETE /{filter_id}`).
+    Filter enforcement runs in open-source Preloop. Creating and managing filters is part of the cost-optimization tooling in **Preloop Cloud** and **Preloop Enterprise**: the Console's session-optimization suggestions open a filter dialog prefilled with a tool's droppable fields, and the billing API exposes CRUD at `/api/v1/billing/cost/output-filters` (`GET` list, `POST` create, `DELETE /{filter_id}`).
 
 ---
 

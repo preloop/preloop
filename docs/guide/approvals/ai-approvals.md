@@ -1,6 +1,6 @@
 # AI-Driven Approvals
 
-Editions: Cloud, Enterprise in the console. The OSS server also evaluates `ai_driven` workflows created through the API or policy-as-code.
+Editions: Preloop Cloud and Preloop Enterprise in the console. The open-source Preloop server also evaluates `ai_driven` workflows created through the API or policy-as-code.
 
 Use AI models to automatically evaluate tool call requests and make approval decisions based on configurable guidelines.
 

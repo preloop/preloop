@@ -1,6 +1,6 @@
 # `preloop copilot`: GitHub Copilot CLI through the Preloop gateway
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 `preloop copilot` starts the GitHub Copilot CLI (`copilot`) with BYOK
 environment variables pointed at the Preloop model gateway. Interactive
@@ -261,7 +261,8 @@ Named errors:
 | `copilot_hooks_unavailable` | Preloop could not install or read its own hooks file under `~/.copilot/hooks` (or `$COPILOT_HOME/hooks`). The run fails before Copilot starts. |
 
 This path does not run custom commands or clone setup commands, and
-does not resume sessions. Pull requests are opened only through the
+does not resume sessions outside the managed feedback continuation
+above. Pull requests are opened only through the
 opt-in managed publication above (one repository, legacy
 mode). Other requests are refused before the run with a message naming
 the missing capability; they are not silently dropped. See

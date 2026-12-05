@@ -1,14 +1,21 @@
 # Jira project repository binding
 
-Editions: OSS, Cloud, Enterprise. Unless stated otherwise, everything on this page ships in OSS.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
 
 A Jira project tracks issues but has no git repository. A flow triggered by a
 Jira issue event can still clone, push and open a pull request once the Jira
-project is bound to a repository on a code host (GitHub, GitLab or Bitbucket
-Cloud). A
-new code host becomes bindable by registering it in `TRACKER_CLASSES` and
-setting `hosts_repositories` on its client; issue-only triggers are gated on
-`hosts_issues`, so registering a code host does not treat it as Jira-like.
+project is bound to a repository on a code host. Any connected tracker that
+hosts repositories can be bound: GitHub, GitLab, Bitbucket Cloud, Bitbucket
+Data Center or Azure DevOps.
+
+To connect Jira first, see [Jira tracker](../jira-tracker.md). For a
+step-by-step Bitbucket setup, see the
+[Bitbucket and Jira quickstart](../bitbucket-jira-quickstart.md).
+
+For contributors: a new code host becomes bindable by registering it in
+`TRACKER_CLASSES` and setting `hosts_repositories` on its client. Issue-only
+triggers are gated on `hosts_issues`, so registering a code host does not
+treat it as Jira-like.
 
 ## Where the binding lives
 
@@ -43,8 +50,8 @@ no form for it in the console yet. Each entry:
 
 Only when all of these hold: git clone is enabled, the flow lists no
 `repositories` of its own, the trigger came from an issue-only tracker (Jira),
-and a binding exists. GitHub, GitLab and Bitbucket triggered flows are
-unchanged.
+and a binding exists. Flows triggered by a code host (GitHub, GitLab,
+Bitbucket, Azure DevOps) are unchanged.
 
 The execution fails with a clear message, before any token is minted, when
 the binding names a tracker of another account, a deleted or inactive
@@ -103,8 +110,8 @@ the delivery.
 
 ## Known limits
 
-- Isolated publication binds GitHub repositories only, so a GitLab or
-  Bitbucket binding runs in the default publication mode.
+- Isolated publication binds GitHub repositories only, so a binding to any
+  other code host runs in the default publication mode.
 - The issue lifecycle merge audit is GitHub-only and expects the issue and
   the pull request in the same project, so it does not follow a bound Jira
   pull request yet.
