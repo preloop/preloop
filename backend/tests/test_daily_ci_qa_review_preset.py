@@ -410,7 +410,7 @@ class TestGuidePrecheckDecisions:
         'put_flow_state with key "ci_qa.findings"',
         "Pass no labels, no assignee",
         "is due for promotion and needs an action like a fail breach",
-        "no warn finding in \"ci_qa.findings\" is due for promotion",
+        'no warn finding in "ci_qa.findings" is due for promotion',
         "A red default branch in any other repository is acted on in step 6",
     ],
 )
@@ -444,8 +444,7 @@ def test_red_branch_uses_only_report_fields(prompt: str) -> None:
 def test_report_exposes_the_fields_the_budgets_read() -> None:
     """The collector puts branch on failures and default_branch_state on repos."""
     source = (
-        Path(__file__).resolve().parents[1]
-        / "preloop/services/ci_health/collector.py"
+        Path(__file__).resolve().parents[1] / "preloop/services/ci_health/collector.py"
     ).read_text()
     assert '"branch": run.branch' in source
     assert '"default_branch_state"' in source
@@ -486,7 +485,7 @@ def test_duration_breach_needs_a_slow_typical_run(prompt: str, phrase: str) -> N
         "cost = minutes over budget times runs in the window",
         "never in another repository's",
         "finding count before and after grouping",
-        "group across them and use \"pipeline\" as the workflow in the id",
+        'group across them and use "pipeline" as the workflow in the id',
         "An issue closed as a duplicate is never reopened",
     ],
 )
