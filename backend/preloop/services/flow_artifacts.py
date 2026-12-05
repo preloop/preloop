@@ -652,6 +652,10 @@ def evidence_status(db: Session, *, account_id: UUID, execution: Any) -> dict[st
     if isinstance(raw, dict) and raw.get("status") and not stale_legacy:
         return public_evidence_status(execution)
     receipt = inspect_evidence(db, account_id=account_id, execution=execution)
+    if receipt.get("status") == "missing" and not execution_is_terminal(execution):
+        # The pack is captured when the run ends, so a live run without one
+        # has nothing missing yet (#2816).
+        return {**receipt, "status": "pending"}
     archive = (
         _legacy_archive_bytes(execution)
         if str(receipt.get("transport") or "") == "legacy"

@@ -4991,6 +4991,7 @@ ${execution.resolved_input_prompt}</pre>
           <execution-records-card
             class="records-after-tabs"
             execution-id=${execution.id}
+            run-status=${execution.status || ''}
           ></execution-records-card>
         </div>
       </div>
