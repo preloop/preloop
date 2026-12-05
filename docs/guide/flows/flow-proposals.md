@@ -58,7 +58,7 @@ Each proposal shows:
 
 ## Accept or reject a proposal
 
-1. Type a **Decision note**. A note is required.
+1. In the note box under the proposal, type the reason for your decision. A note is required.
 2. Click **Accept and apply** or **Reject**.
 
 When you accept, Preloop applies the change and the page says the flow was
