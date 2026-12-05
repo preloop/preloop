@@ -1010,6 +1010,80 @@ describe('ConsoleShell', () => {
     ).to.not.contain('Needs attention');
   });
 
+  // #2822: with one approval pending, the sidebar badge and the bell agree,
+  // even when the Overview published its attention counts before another
+  // approval was decided elsewhere (a snapshot that still says two).
+  it('counts one pending approval as 1 on both the Audit badge and the bell', async () => {
+    const approval = (id: string) => ({
+      id,
+      kind: 'approval' as const,
+      severity: 'critical' as const,
+      title: 'pay',
+      detail: '',
+      href: `/console/approval/${id}`,
+      at: null,
+      fingerprint: id,
+      dismissable: false,
+    });
+    publishAttentionSummary([approval('a-1'), approval('a-2')]);
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('/api/v1/approval-requests')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'a-1',
+              status: 'pending',
+              tool_name: 'pay',
+              tool_args: {},
+              requested_at: '2026-12-05T10:00:00Z',
+              expires_at: null,
+              my_decision: null,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      const body = url.endsWith('/api/v1/auth/users/me')
+        ? {
+            username: 'test',
+            email: 'test@example.com',
+            email_verified: true,
+            permissions: null,
+          }
+        : url.endsWith('/api/v1/features')
+          ? { plugins: [], features: { audit_logs: false } }
+          : url.endsWith('/api/v1/trackers') ||
+              url.startsWith('/api/v1/flows/executions')
+            ? []
+            : {};
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const el = (await fixture(
+      html`<console-shell></console-shell>`
+    )) as ConsoleShell;
+    const header = () =>
+      el.shadowRoot?.querySelector('console-header') as
+        | (HTMLElement & { updateComplete: Promise<unknown> })
+        | null;
+    await waitUntil(
+      () =>
+        el.shadowRoot
+          ?.querySelector('details.nav-section summary sl-badge.nav-section-badge')
+          ?.textContent?.trim() === '1',
+      'Audit badge did not show the pending approval'
+    );
+    await header()!.updateComplete;
+    const bell = header()!
+      .shadowRoot!.querySelector('.notification-badge')
+      ?.textContent?.trim();
+    expect(bell).to.equal('1');
+  });
+
   it('badges Approvals with the pending count published by the header', async () => {
     const el = (await fixture(
       html`<console-shell></console-shell>`
