@@ -3151,6 +3151,8 @@ func resolveCodexCachedModelRef() string {
 			priority = int(typed)
 		case int:
 			priority = typed
+		case int64:
+			priority = int(typed)
 		}
 		if bestSlug == "" || priority < bestPriority {
 			bestSlug = slug

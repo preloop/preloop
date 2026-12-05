@@ -6707,11 +6707,40 @@ func deepCopyMap(value map[string]interface{}) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to clone config document: %w", err)
 	}
+	// Decode numbers as json.Number so an integer stays an integer: TOML
+	// writes a float64 as `0.0`, and Codex rejects a float where it expects
+	// an integer and then loads none of config.toml.
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	var out map[string]interface{}
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := decoder.Decode(&out); err != nil {
 		return nil, fmt.Errorf("failed to clone config document: %w", err)
 	}
+	restoreJSONNumbers(out)
 	return out, nil
+}
+
+// restoreJSONNumbers replaces each json.Number in place with an int64 when
+// it is an integer literal and a float64 otherwise.
+func restoreJSONNumbers(value interface{}) interface{} {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		for key, item := range typed {
+			typed[key] = restoreJSONNumbers(item)
+		}
+	case []interface{}:
+		for index, item := range typed {
+			typed[index] = restoreJSONNumbers(item)
+		}
+	case json.Number:
+		if integer, err := typed.Int64(); err == nil && !strings.ContainsAny(typed.String(), ".eE") {
+			return integer
+		}
+		if float, err := typed.Float64(); err == nil {
+			return float
+		}
+	}
+	return value
 }
 
 type genericManagedMCPAdapter struct {
