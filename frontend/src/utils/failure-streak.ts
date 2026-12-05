@@ -23,6 +23,7 @@ export interface FailureStreak {
 }
 
 const FAILED_STATUSES = new Set(['FAILED', 'ERROR', 'TIMEOUT', 'TIMED_OUT']);
+const NEUTRAL_STATUSES = new Set(['SKIPPED']);
 
 /** Fewer failures in a row than this is noise, not a streak. */
 export const MIN_FAILURE_STREAK = 2;
@@ -37,7 +38,11 @@ export function failureStreak(
 ): FailureStreak | null {
   const streak: StreakRun[] = [];
   for (const run of runs) {
-    if (!FAILED_STATUSES.has((run.status || '').toUpperCase())) break;
+    const status = (run.status || '').toUpperCase();
+    // A skipped tick ran nothing, so it neither extends nor ends a streak
+    // (#2541, the same rule as the server's failure alerts).
+    if (NEUTRAL_STATUSES.has(status)) continue;
+    if (!FAILED_STATUSES.has(status)) break;
     streak.push(run);
   }
   if (streak.length < MIN_FAILURE_STREAK) return null;

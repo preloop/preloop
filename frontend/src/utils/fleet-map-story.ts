@@ -32,6 +32,7 @@ const TERMINAL = new Set([
   'CANCELED',
   'STOPPED',
   'EXPIRED',
+  'SKIPPED',
 ]);
 
 /**

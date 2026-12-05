@@ -23100,6 +23100,20 @@ paths:
               type: string
           - type: 'null'
           title: Status
+      - name: exclude_status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          description: Statuses to leave out, repeated or comma-separated. The console's
+            Hide skipped toggle sends SKIPPED.
+          title: Exclude Status
+        description: Statuses to leave out, repeated or comma-separated. The console's
+          Hide skipped toggle sends SKIPPED.
       - name: search
         in: query
         required: false
@@ -39979,6 +39993,47 @@ components:
           $ref: '#/components/schemas/ExecutionRunnerSummary'
           description: Where this execution ran. List rows carry kind and name; detail
             adds id and pool.
+        precheck_decision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Decision
+          description: 'The flow pre-check''s decision for this row: run, skip or
+            fail. Null when no pre-check was evaluated.'
+        precheck_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Reason
+          description: 'Why a SKIPPED row skipped: nothing_to_do, unchanged or held.'
+        precheck_skip_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Precheck Skip Count
+          description: How many consecutive skips with the same reason this SKIPPED
+            row folds. Null on every other row.
+        precheck_first_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck First Skipped At
+          description: First skip folded into this SKIPPED row.
+        precheck_last_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck Last Skipped At
+          description: Latest skip folded into this SKIPPED row.
+        precheck_summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Summary
+          description: The pre-check's one-line summary of a SKIPPED row. Null on
+            rows that ran.
         matrix:
           anyOf:
           - additionalProperties: true
@@ -48135,6 +48190,47 @@ components:
           $ref: '#/components/schemas/ExecutionRunnerSummary'
           description: Where this execution ran. List rows carry kind and name; detail
             adds id and pool.
+        precheck_decision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Decision
+          description: 'The flow pre-check''s decision for this row: run, skip or
+            fail. Null when no pre-check was evaluated.'
+        precheck_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Reason
+          description: 'Why a SKIPPED row skipped: nothing_to_do, unchanged or held.'
+        precheck_skip_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Precheck Skip Count
+          description: How many consecutive skips with the same reason this SKIPPED
+            row folds. Null on every other row.
+        precheck_first_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck First Skipped At
+          description: First skip folded into this SKIPPED row.
+        precheck_last_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck Last Skipped At
+          description: Latest skip folded into this SKIPPED row.
+        precheck_summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Summary
+          description: The pre-check's one-line summary of a SKIPPED row. Null on
+            rows that ran.
         label:
           anyOf:
           - type: string
@@ -51391,6 +51487,47 @@ components:
           $ref: '#/components/schemas/ExecutionRunnerSummary'
           description: Where this execution ran. List rows carry kind and name; detail
             adds id and pool.
+        precheck_decision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Decision
+          description: 'The flow pre-check''s decision for this row: run, skip or
+            fail. Null when no pre-check was evaluated.'
+        precheck_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Reason
+          description: 'Why a SKIPPED row skipped: nothing_to_do, unchanged or held.'
+        precheck_skip_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Precheck Skip Count
+          description: How many consecutive skips with the same reason this SKIPPED
+            row folds. Null on every other row.
+        precheck_first_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck First Skipped At
+          description: First skip folded into this SKIPPED row.
+        precheck_last_skipped_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Precheck Last Skipped At
+          description: Latest skip folded into this SKIPPED row.
+        precheck_summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Summary
+          description: The pre-check's one-line summary of a SKIPPED row. Null on
+            rows that ran.
       type: object
       required:
       - id

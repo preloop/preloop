@@ -1350,6 +1350,13 @@ def read_flow_executions(
     limit: int = 25,
     flow_id: Optional[uuid.UUID] = None,
     status: Optional[List[str]] = Query(default=None),
+    exclude_status: Optional[List[str]] = Query(
+        default=None,
+        description=(
+            "Statuses to leave out, repeated or comma-separated. The console's "
+            "Hide skipped toggle sends SKIPPED."
+        ),
+    ),
     search: Optional[str] = None,
     started_after: Optional[datetime] = None,
     current_user: models.User | CiAuthorizationContext = Depends(get_current_actor),
@@ -1360,6 +1367,7 @@ def read_flow_executions(
     console page of 25 can say "25 of 1,412 executions" honestly.
     """
     statuses = _normalize_status_filters(status)
+    excluded = _normalize_status_filters(exclude_status)
     if isinstance(current_user, CiAuthorizationContext):
         if (flow_id is not None and flow_id != current_user.flow_id) or search:
             raise HTTPException(403, "Restricted CI list filter denied")
@@ -1393,6 +1401,7 @@ def read_flow_executions(
         limit=limit,
         flow_id=flow_id,
         statuses=statuses,
+        exclude_statuses=excluded,
         search=search_term or None,
         started_after=started_after,
         eager_load=True,
@@ -1403,6 +1412,7 @@ def read_flow_executions(
         account_id=current_user.account_id,
         flow_id=flow_id,
         statuses=statuses,
+        exclude_statuses=excluded,
         search=search_term or None,
         started_after=started_after,
     )
