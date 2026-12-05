@@ -30,26 +30,60 @@ before/after numbers, but only when the fix clears a value bar.
 2. **Stops early when nothing changed.** If no run finished since the
    previous run and no signature regressed, the run writes a three-line
    report and ends without reading the repository or running tests.
-3. **Assesses.** The agent estimates the weekly value of each candidate
-   from the report: developer minutes and runner minutes saved by fixing
-   a flaky or failing signature, shortening the critical-path gate or
-   rebalancing shards. It also considers coverage, Playwright or
-   performance tests where risk is high. It drops anything an open issue
-   or pull request already covers.
-4. **Decides.** It changes nothing in report-only mode, when the flow
-   already has `max_open_pull_requests` open pull requests, or when no
-   candidate clears the value bar. Otherwise it picks the single best
-   candidate.
+3. **Checks the budgets** on every repository in the report, including
+   ones the flow only reads. Each breach is a finding, whatever its
+   estimated saving:
+
+   - `job_duration`: a job whose duration p95 is over
+     `job_duration_fail_minutes` (fail) or `job_duration_warn_minutes`
+     (warn);
+   - `red_branch`: a job failing on the default branch while its latest
+     run is red, for `red_branch_consecutive_runs` distinct commits in a
+     row (counted in the findings ledger, reset when the branch is green);
+   - `flaky`: a test or job that failed then passed on the same commit
+     `flaky_min_occurrences` times in the window;
+   - `queue`: a repository whose queue p95 is over
+     `queue_p95_budget_minutes`;
+   - `failing`: any other open or regressed signature on a protected
+     branch.
+
+   Warn breaches are tracked; one still seen 7 days after it was first
+   seen is promoted and acted on like a fail breach.
+4. **Picks at most one code change.** A red default branch comes first.
+   Otherwise a breach with a mechanical fix in the cloned repository, or
+   an improvement that clears the value bar (flaky signature, critical
+   path, shard imbalance, high-risk coverage), is a candidate. It changes
+   no code in report-only mode or when the flow already has
+   `max_open_pull_requests` open pull requests.
 5. **Changes one thing, measured**, with tests, the same before/after
    measurement and the repository's pre-commit hooks.
-6. **Updates the ledger** (links to covering issues, "ignored" with a
-   reason). A signature the change fixes is listed in
-   `change.signatures`. The flow marks it fixed when the pull request
-   merges, and "regressed" if it fails again.
-7. **Reports**: `/workspace/evidence/ci-qa-report.md` (one page) and
-   `/workspace/result.json`. The result carries the metrics, the ranked
-   candidates with their estimates, the change with its estimated weekly
-   saving, and the pull request title and body.
+6. **Acts on every breach**, in this order of preference, or records why
+   not:
+   1. the finding already has an issue: comment when the evidence moved
+      (at most once per 20 hours), or reopen it when the breach recurred
+      after it was closed;
+   2. otherwise file one issue in the finding's own repository, with the
+      budget, the measured value, run links, durations, failing tests and
+      first and last seen, at most `max_new_issues_per_run` per run;
+   3. the run's pull request, when it fixes the finding.
+
+   Report-only mode stops code changes, not issues. Findings are deduped
+   by id (`<kind>:<repository>:<workflow>/<subject>`) through the flow's own
+   `ci_qa.findings` state key, so a finding never gets a second issue.
+   An issue carries only data from the repository it is filed in. The
+   repository scope of these writes is a prompt rule: to enforce it, add
+   an approval policy for `create_issue`, `add_comment` and `update_issue`
+   on this flow, or connect only the reviewed repositories' trackers.
+7. **Updates the ledgers**: the findings ledger, and the collector's
+   failure ledger (links to covering issues, "ignored" with a reason). A
+   signature the change fixes is listed in `change.signatures`. The flow
+   marks it fixed when the pull request merges, and "regressed" if it
+   fails again.
+8. **Reports**: `/workspace/evidence/ci-qa-report.md` (one page) and
+   `/workspace/result.json`. The result carries the metrics, the budgets
+   checked, each breach with the action taken and its link (or the
+   reason), the ledger changes, the ranked candidates, the change with its
+   estimated weekly saving, and the pull request title and body.
 
 ## Knobs
 
@@ -68,14 +102,23 @@ All knobs live in the schedule payload, which reaches the prompt through
 | `value_threshold_runner_minutes_per_week` | `60` | ...or this many runner minutes per week. |
 | `max_open_pull_requests` | `2` | Open pull requests from this flow at which it stops opening new ones. |
 | `focus` | none | Free-text hint, for example `flaky e2e` or `shard balance`. |
+| `job_duration_warn_minutes` | `5` | A job whose duration p95 is above this is a warn breach. |
+| `job_duration_fail_minutes` | `10` | ...above this, a fail breach that needs an action. |
+| `red_branch_consecutive_runs` | `2` | A job red on the default or a protected branch in this many consecutive runs. |
+| `flaky_min_occurrences` | `2` | A test or job that failed then passed on the same commit this many times in the window. |
+| `queue_p95_budget_minutes` | `10` | Queue time p95 per repository. |
+| `max_new_issues_per_run` | `3` | New issues per run at most; `0` turns filing off. The rest are listed and wait for a later run. |
 
-The per-run budget is `agent_config.limits.max_usd` (10 USD), enforced by
-the gateway, and the wall-clock cap is `timeout_seconds` (90 minutes).
+The per-run budget is `agent_config.limits.max_usd` (10 USD) and
+`max_total_tokens` (4M; a typical run uses about 0.3M), enforced by the
+gateway, and the wall-clock cap is `timeout_seconds` (90 minutes).
 
 ## Guardrails
 
-- The agent is read-only towards every remote: no pushes, no pull request
-  edits, no comments, no CI reruns, and no direct CI API calls. The
+- The agent's only remote writes are issues: it files new ones, comments
+  on the ones it tracks, and reopens them. No pushes, no pull request
+  edits or comments, no labels, no CI reruns, and no direct CI API calls.
+  The
   platform publishes at most one pull request per run, on a new branch,
   after the agent exits, so a run never pushes to an existing pull
   request, approved or not. The pull request body is the
