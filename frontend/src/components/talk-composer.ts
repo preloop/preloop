@@ -15,12 +15,13 @@
  * - **The turn is a user turn**, not a system prompt: the server records it as
  *   an operator message on the session and the runtime injects it into the
  *   agent's normal conversation.
- * - **A message goes where it can arrive.** For a session-bound window the
- *   server says, per session, whether a line is a turn (command mode) or a
- *   note (`/runtime-sessions/<id>/control`). A terminal session Preloop
- *   cannot type into gets a note, read at its next tool call, at the end of
- *   the turn, or with the next prompt typed in that terminal; the bubble says
- *   when it was read. Interrupt and Release show only in command mode.
+ * - **A follow-up is always a prompt** (docs/remote-control-api.md §2). It
+ *   goes to `/control/prompts`, which starts it now or queues it until the
+ *   running turn ends or the agent reconnects. It is never turned into a
+ *   note. The composer shows the queue, with cancel, and why an offline
+ *   agent is offline.
+ * - **Stop is always there** while a session is open; it is enabled while a
+ *   turn runs and the agent can be interrupted.
  */
 import { LitElement, css, html, nothing } from 'lit';
 import type { PropertyValues } from 'lit';
@@ -29,29 +30,46 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
+import '@shoelace-style/shoelace/dist/components/option/option.js';
+import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 
 import {
+  cancelAgentControlQueued,
+  getAgentControlQueue,
   getRuntimeSessionControl,
-  sendOperatorNote,
   getAgentControlCommandStatus,
   getTalkStartOptions,
   sendAgentControlCommand,
+  sendAgentControlPrompt,
   sendAgentControlRelease,
+  sendAgentControlSetting,
   sendAgentControlTakeover,
   sendAgentControlVoiceTranscript,
   transcribeAudio,
+  uploadAgentControlAttachment,
 } from '../api';
-import type { RuntimeSessionControl, TalkStartOptions } from '../api';
+import type {
+  AgentControlAttachment,
+  QueuedPrompt,
+  RuntimeSessionControl,
+  TalkStartOptions,
+} from '../api';
 import type { ManagedAgentSummary } from '../types';
 import {
   getAgentControlInstallHint,
   getAgentControlSessionMode,
   getAgentControlState,
-  noteModeLine,
   noteReadPointLabel,
 } from '../utils/agent-control';
+import {
+  attachmentAccept,
+  attachmentRejection,
+  controlOptions,
+  offlineReasonText,
+  queuedLabel,
+} from '../utils/talk-control';
 import type { PendingTalkMessage } from './session-chat-view';
 import './talk-command-menu';
 import './talk-start-picker';
@@ -337,6 +355,28 @@ export class TalkComposer extends LitElement {
   @property({ type: Boolean })
   sessionIdle = false;
 
+  /** A turn is running in the open session: Stop is enabled. */
+  @property({ type: Boolean })
+  turnRunning = false;
+
+  /** Prompts waiting for the running turn or for the agent to reconnect. */
+  @state()
+  private queue: QueuedPrompt[] = [];
+
+  /** Files uploaded for the next prompt. */
+  @state()
+  private attachments: AgentControlAttachment[] = [];
+
+  @state()
+  private uploading = false;
+
+  /** The model and mode last chosen in this window (the plugin confirms). */
+  @state()
+  private chosenModel = '';
+
+  @state()
+  private chosenMode = '';
+
   /** The open session failed to load: show no control buttons at all. */
   @property({ type: Boolean })
   sessionLoadFailed = false;
@@ -390,6 +430,9 @@ export class TalkComposer extends LitElement {
 
   /** Position in this session's history while Up/Down recall; null = live. */
   private historyCursor: number | null = null;
+
+  @query('input[type=file]')
+  private fileInput?: HTMLInputElement;
 
   @query('sl-textarea')
   private textarea!: HTMLElement & { focus: () => void };
@@ -531,6 +574,66 @@ export class TalkComposer extends LitElement {
       margin-top: var(--sl-spacing-2x-small);
     }
 
+    .control-row {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--sl-spacing-x-small);
+      margin-bottom: var(--sl-spacing-x-small);
+    }
+
+    .control-row .mode {
+      flex: 1;
+      min-width: 8rem;
+    }
+
+    .control-row sl-select {
+      width: 10rem;
+    }
+
+    .offline-reason {
+      color: var(--sl-color-warning-700);
+      font-size: var(--console-text-meta, 13px);
+      margin-bottom: var(--sl-spacing-x-small);
+    }
+
+    .queue,
+    .attachments {
+      display: flex;
+      flex-direction: column;
+      gap: var(--sl-spacing-2x-small);
+      margin-bottom: var(--sl-spacing-x-small);
+      font-size: var(--console-text-meta, 13px);
+    }
+
+    .queue-item,
+    .attachment {
+      align-items: center;
+      background: var(--console-page, var(--sl-color-neutral-50));
+      border-radius: var(--sl-border-radius-medium);
+      display: flex;
+      gap: var(--sl-spacing-x-small);
+      padding: var(--sl-spacing-2x-small) var(--sl-spacing-x-small);
+    }
+
+    .queue-item span,
+    .attachment span {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .queue-badge {
+      color: var(--console-meta-color, var(--sl-color-neutral-600));
+      flex: none !important;
+    }
+
+    input[type='file'] {
+      display: none;
+    }
+
     .error {
       color: var(--sl-color-danger-700);
       font-size: var(--console-text-meta, 13px);
@@ -663,6 +766,91 @@ export class TalkComposer extends LitElement {
     window.setTimeout(focus, 120);
   }
 
+  /** Re-read the queued prompts of the open session. */
+  public async refreshQueue(): Promise<void> {
+    const agentId = this.agent?.id;
+    if (!agentId || this.sendMessage) {
+      this.queue = [];
+      return;
+    }
+    const sessionId = this.sessionId;
+    const items = await getAgentControlQueue(agentId, sessionId).catch(
+      () => [] as QueuedPrompt[]
+    );
+    if (this.agent?.id !== agentId || this.sessionId !== sessionId) return;
+    this.queue = items;
+  }
+
+  private async cancelQueued(commandId: string): Promise<void> {
+    if (!this.agent) return;
+    this.controlError = null;
+    try {
+      await cancelAgentControlQueued(this.agent.id, commandId);
+      this.queue = this.queue.filter((item) => item.command_id !== commandId);
+      this.setPending(
+        this.pending.filter((item) => item.commandId !== commandId)
+      );
+    } catch (error) {
+      this.controlError =
+        error instanceof Error ? error.message : 'Could not cancel';
+    }
+  }
+
+  private async applySetting(
+    type: 'set_model' | 'set_mode',
+    value: string
+  ): Promise<void> {
+    if (!this.agent || !value) return;
+    this.controlError = null;
+    if (type === 'set_model') this.chosenModel = value;
+    else this.chosenMode = value;
+    try {
+      await sendAgentControlSetting(this.agent.id, {
+        type,
+        runtime_session_id: this.sessionId,
+        ...(type === 'set_model' ? { model: value } : { mode: value }),
+      });
+      this.statusMessage =
+        type === 'set_model'
+          ? 'Model applies from the next turn.'
+          : 'Mode applies from the next turn.';
+    } catch (error) {
+      this.controlError =
+        error instanceof Error ? error.message : `Could not apply ${type}`;
+    }
+  }
+
+  private async attachFiles(files: FileList | null): Promise<void> {
+    if (!files?.length || !this.agent) return;
+    const accept = attachmentAccept(this.agent);
+    this.controlError = null;
+    this.uploading = true;
+    try {
+      for (const file of Array.from(files)) {
+        const rejected = attachmentRejection(
+          file,
+          accept,
+          this.attachments.length
+        );
+        if (rejected) {
+          this.controlError = rejected;
+          continue;
+        }
+        const uploaded = await uploadAgentControlAttachment(
+          this.agent.id,
+          file
+        );
+        this.attachments = [...this.attachments, uploaded];
+      }
+    } catch (error) {
+      this.controlError =
+        error instanceof Error ? error.message : 'Upload failed';
+    } finally {
+      this.uploading = false;
+      if (this.fileInput) this.fileInput.value = '';
+    }
+  }
+
   /** Every pending turn, across sessions. */
   public get pendingMessages(): PendingTalkMessage[] {
     return this.pending;
@@ -723,6 +911,24 @@ export class TalkComposer extends LitElement {
     )
       void this.loadDirectories();
     if (changed.has('sessionIdle')) this.checkStaleNotes();
+    if (
+      changed.has('agent') ||
+      changed.has('sessionId') ||
+      changed.has('turnRunning')
+    ) {
+      if (changed.has('agent') && changed.get('agent')?.id !== this.agent?.id) {
+        this.chosenModel = '';
+        this.chosenMode = '';
+      }
+      // A queue exists only behind a running turn or an offline agent;
+      // otherwise the queued reply or a prompt_queued event refreshes it.
+      if (
+        this.sessionId &&
+        (this.turnRunning || this.agent?.control_online === false)
+      )
+        void this.refreshQueue();
+      else if (!this.turnRunning) this.queue = [];
+    }
     if (!changed.has('sessionId')) return;
     void this.loadSessionControl();
     // Re-emit for the new session: its pending turns, never the old one's.
@@ -919,11 +1125,6 @@ export class TalkComposer extends LitElement {
     return getAgentControlSessionMode(this.agent);
   }
 
-  /** The open session takes notes, not turns (server's per-session answer). */
-  private get noteMode(): boolean {
-    return Boolean(this.sessionId) && this.sessionControl?.mode === 'note';
-  }
-
   /**
    * Whether Interrupt, Release and "You have this session" may show: only
    * when the server says this session takes commands. Before that answer
@@ -932,6 +1133,15 @@ export class TalkComposer extends LitElement {
   private get sessionDrivable(): boolean {
     if (!this.sessionId || this.sessionControlLegacy) return true;
     return this.sessionControl?.mode === 'command';
+  }
+
+  /** The server has answered how this session is routed (or none is open). */
+  private get routingKnown(): boolean {
+    return (
+      !this.sessionId ||
+      this.sessionControlLegacy ||
+      this.sessionControl !== null
+    );
   }
 
   private get startsNewSession(): boolean {
@@ -997,7 +1207,6 @@ export class TalkComposer extends LitElement {
   private get canInterrupt(): boolean {
     return (
       this.controlRowVisible &&
-      !this.noteMode &&
       this.sessionDrivable &&
       Boolean(this.agent?.supports_interrupt) &&
       this.controlMode === 'remote'
@@ -1007,7 +1216,6 @@ export class TalkComposer extends LitElement {
   private get canRelease(): boolean {
     return (
       this.controlRowVisible &&
-      !this.noteMode &&
       this.sessionDrivable &&
       this.controlMode === 'remote' &&
       Boolean(this.agent?.control_capabilities?.includes('release'))
@@ -1035,12 +1243,12 @@ export class TalkComposer extends LitElement {
   /** The words of the line above the input, also what `/status` says. */
   private get modeLine(): string {
     if (this.startsNewSession) return 'New session';
-    if (this.noteMode)
-      return noteModeLine(
-        this.sessionControl?.reason_code,
-        this.sessionControl?.reason,
-        this.sessionIdle
-      );
+    if (this.controlMode === 'offline')
+      return 'Offline. Your message is queued for the agent.';
+    if (this.turnRunning)
+      return 'Agent is working. A message is queued as the next prompt.';
+    if (this.sessionId && !this.sessionDrivable)
+      return 'Your message is queued as the next prompt for this session.';
     if (this.controlMode === 'remote') return 'You have this session';
     if (this.controlMode === 'local')
       return 'Local session. Sending takes it over.';
@@ -1192,26 +1400,22 @@ export class TalkComposer extends LitElement {
     if (!found) return;
     // Route by what the server says now, not by the shape the turn had when
     // it failed: the session's mode may have been learned since.
-    let message = found;
-    if (
-      found.targetSessionId &&
-      found.targetSessionId === this.sessionId &&
-      found.noteId === undefined &&
-      this.noteMode
-    ) {
-      message = { ...found, noteId: '' };
-    }
+    // A retried line is a prompt even if it once went as a note.
+    const message: PendingTalkMessage = { ...found, noteId: undefined };
     this.setPending(
       this.pending.map((item) =>
         item.id === id ? { ...item, state: 'sending', error: undefined } : item
       )
     );
     // The turn goes where it was typed, not wherever the window is now.
-    await this.deliver({
-      ...message,
-      targetSessionId: message.targetSessionId ?? null,
-      startNewSession: Boolean(message.startNewSession),
-    });
+    await this.deliver(
+      {
+        ...message,
+        targetSessionId: message.targetSessionId ?? null,
+        startNewSession: Boolean(message.startNewSession),
+      },
+      message.attachmentIds ?? []
+    );
   }
 
   /** An explicit new target releases a completed start that could not bind. */
@@ -1316,6 +1520,8 @@ export class TalkComposer extends LitElement {
     // The turn shows in the thread before the server has seen it: a chat that
     // swallows what you typed until a round trip finishes reads as broken.
     // Clearing the box now also means a second Enter cannot resend it.
+    const attachmentIds = this.attachments.map((item) => item.attachment_id);
+    if (attachmentIds.length) pending.attachmentIds = attachmentIds;
     this.setPending([...this.pending, pending]);
     this.setMessage('');
     this.historyCursor = null;
@@ -1323,95 +1529,17 @@ export class TalkComposer extends LitElement {
     // names the session it created (deliver), never under a shared key.
     if (targetSessionId) this.remember(targetSessionId, text);
     this.lastInputMode = 'text';
-    const asNote = targetSessionId
-      ? await this.sessionTakesNotes(targetSessionId)
-      : false;
-    const routed: PendingTalkMessage = asNote
-      ? { ...pending, noteId: '' }
-      : pending;
-    if (asNote) {
-      this.setPending(
-        this.pending.map((item) => (item.id === id ? routed : item))
-      );
-    }
-    await this.deliver(routed);
+    // The turn owns its files from here: Retry resends them, and they are
+    // never left in the composer to ride along with a later line.
+    this.attachments = [];
+    await this.deliver(pending, pending.attachmentIds ?? []);
   }
 
-  /**
-   * Whether a line typed on ``sessionId`` goes as a note. Uses the known
-   * answer for the open session, otherwise asks the server for that session.
-   * A failed read routes as a command; a terminal session then answers 409
-   * and the line is resent as a note.
-   */
-  private async sessionTakesNotes(sessionId: string): Promise<boolean> {
-    if (sessionId === this.sessionId) {
-      if (this.sessionControlLegacy) return false;
-      if (this.sessionControl) return this.sessionControl.mode === 'note';
-    }
-    try {
-      const control = await getRuntimeSessionControl(sessionId);
-      return control?.mode === 'note';
-    } catch {
-      return false;
-    }
-  }
-
-  /** Send one line as an operator note the session reads at its next hook. */
-  private async deliverNote(turn: PendingTalkMessage): Promise<void> {
-    const { id, text } = turn;
-    this.sending = true;
-    this.controlError = null;
-    try {
-      const note = await sendOperatorNote({
-        text,
-        runtime_session_id: turn.targetSessionId ?? undefined,
-      });
-      this.setPending(
-        this.pending.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                state: note.command_id ? 'sent' : 'waiting',
-                noteId: note.command_id ? undefined : note.note_id,
-                commandId: note.command_id ?? undefined,
-              }
-            : item
-        )
-      );
-      this.statusMessage = null;
-      if (note.command_id) this.followCommand(id, note.command_id);
-      this.watchStaleNotes();
-      this.dispatchEvent(
-        new CustomEvent(TALK_MESSAGE_SENT_EVENT, {
-          detail: { response: note, pendingId: id },
-          bubbles: true,
-          composed: true,
-        })
-      );
-    } catch (error) {
-      this.setPending(
-        this.pending.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                state: 'failed',
-                error:
-                  error instanceof Error ? error.message : 'Failed to send',
-              }
-            : item
-        )
-      );
-    } finally {
-      this.sending = false;
-    }
-  }
-
-  private async deliver(turn: PendingTalkMessage): Promise<void> {
-    if (!this.agent) return;
-    if (turn.noteId !== undefined && turn.targetSessionId) {
-      await this.deliverNote(turn);
-      return;
-    }
+  private async deliver(
+    turn: PendingTalkMessage,
+    attachmentIds: string[] = []
+  ): Promise<boolean> {
+    if (!this.agent) return false;
     const { id, text } = turn;
     const inputMode = turn.inputMode ?? 'text';
     const targetSessionId = turn.targetSessionId ?? null;
@@ -1447,24 +1575,46 @@ export class TalkComposer extends LitElement {
                 transcript_source: 'browser_speech_recognition',
               },
             })
-          : await sendAgentControlCommand(this.agent.id, {
-              message: text,
-              working_directory: this.workingDirectory || undefined,
-              target_session_id: targetSessionId,
-              session_mode: targetSessionId
-                ? 'existing'
-                : startNewSession
-                  ? 'new'
-                  : 'current',
-              start_new_session: startNewSession,
-              metadata,
-            });
+          : !startNewSession
+            ? await sendAgentControlPrompt(this.agent.id, {
+                message: text,
+                working_directory: this.workingDirectory || undefined,
+                target_session_id: targetSessionId,
+                session_mode: targetSessionId ? 'existing' : 'current',
+                start_new_session: false,
+                metadata,
+                ...(attachmentIds.length
+                  ? { attachment_ids: attachmentIds }
+                  : {}),
+              })
+            : await sendAgentControlCommand(this.agent.id, {
+                message: text,
+                working_directory: this.workingDirectory || undefined,
+                target_session_id: targetSessionId,
+                session_mode: targetSessionId
+                  ? 'existing'
+                  : startNewSession
+                    ? 'new'
+                    : 'current',
+                start_new_session: startNewSession,
+                metadata,
+                ...(attachmentIds.length
+                  ? { attachment_ids: attachmentIds }
+                  : {}),
+              });
+      const queued = response.delivery === 'queued';
+      const offline =
+        typeof response.control_offline_reason === 'string' &&
+        Boolean(response.control_offline_reason);
       this.statusMessage =
         startNewSession && !response.target_session_id
           ? 'Starting session…'
-          : response.status === 'queued' || response.published
-            ? 'Queued for delivery'
-            : 'Delivered';
+          : queued
+            ? queuedLabel(response.queue_position, offline)
+            : response.status === 'queued' || response.published
+              ? 'Queued for delivery'
+              : 'Delivered';
+      if (queued) void this.refreshQueue();
       this.recognitionStartedAt = null;
       const commandId =
         typeof response.command_id === 'string'
@@ -1484,17 +1634,13 @@ export class TalkComposer extends LitElement {
           item.id === id
             ? {
                 ...item,
-                state: response.note_id ? 'waiting' : 'sent',
-                deliveryMessage:
-                  response.note_id || startNewSession
-                    ? undefined
-                    : this.agent?.agent_kind === 'codex'
-                      ? 'Queued, runs when this step finishes'
-                      : 'Sent',
-                noteId:
-                  typeof response.note_id === 'string'
-                    ? response.note_id
-                    : undefined,
+                state: 'sent',
+                deliveryMessage: startNewSession
+                  ? undefined
+                  : queued
+                    ? queuedLabel(response.queue_position, offline)
+                    : 'Sent',
+                noteId: undefined,
                 commandId,
                 ...(createdSessionId
                   ? { targetSessionId: createdSessionId }
@@ -1503,7 +1649,7 @@ export class TalkComposer extends LitElement {
             : item
         )
       );
-      if (commandId && !response.note_id) this.followCommand(id, commandId);
+      if (commandId) this.followCommand(id, commandId);
       this.dispatchEvent(
         new CustomEvent(TALK_MESSAGE_SENT_EVENT, {
           detail: { response, pendingId: id },
@@ -1511,6 +1657,7 @@ export class TalkComposer extends LitElement {
           composed: true,
         })
       );
+      return true;
     } catch (error) {
       this.setPending(
         this.pending.map((item) =>
@@ -1525,25 +1672,9 @@ export class TalkComposer extends LitElement {
         )
       );
       this.statusMessage = null;
-      // The server refused a command because this session is a terminal it
-      // cannot type into: resend the same line as a note, and learn the mode.
-      if (
-        (error as { code?: string } | null)?.code === 'terminal_session' &&
-        targetSessionId &&
-        !startNewSession
-      ) {
-        void this.loadSessionControl();
-        this.setPending(
-          this.pending.map((item) =>
-            item.id === id
-              ? { ...item, state: 'sending', error: undefined, noteId: '' }
-              : item
-          )
-        );
-        this.sending = false;
-        await this.deliverNote({ ...turn, noteId: '' });
-        return;
-      }
+      // A refused prompt stays a failed prompt with Retry; it never turns
+      // into a note.
+      return false;
     } finally {
       this.sending = false;
     }
@@ -1653,6 +1784,154 @@ export class TalkComposer extends LitElement {
     `;
   }
 
+  private renderOfflineReason() {
+    if (this.agent?.control_online !== false) return nothing;
+    const reason = offlineReasonText(this.agent?.control_offline_reason);
+    if (!reason) return nothing;
+    return html`<div
+      class="offline-reason"
+      role="status"
+      data-testid="composer-offline-reason"
+    >
+      ${reason} Messages are queued and sent when it reconnects.
+    </div>`;
+  }
+
+  /** Mode line, model and mode pickers, Stop (always shown) and Release. */
+  private renderControlRow() {
+    const models = controlOptions(this.agent, 'model');
+    const modes = controlOptions(this.agent, 'mode');
+    const hasSession = Boolean(this.sessionId);
+    // Stop stays on screen; it is enabled only while a turn runs.
+    const stopEnabled = this.turnRunning && this.canInterrupt;
+    return html`<div class="control-row">
+      <span class="mode" data-testid="composer-mode">${this.modeLine}</span>
+      ${
+        models.length
+          ? html`<sl-select
+              size="small"
+              hoist
+              data-testid="composer-model"
+              placeholder="Model"
+              aria-label="Model"
+              .value=${this.chosenModel}
+              @sl-change=${(event: Event) =>
+                void this.applySetting(
+                  'set_model',
+                  String((event.target as HTMLSelectElement).value)
+                )}
+            >
+              ${models.map(
+                (option) =>
+                  html`<sl-option value=${option.id}
+                    >${option.label}</sl-option
+                  >`
+              )}
+            </sl-select>`
+          : nothing
+      }
+      ${
+        modes.length
+          ? html`<sl-select
+              size="small"
+              hoist
+              data-testid="composer-mode-picker"
+              placeholder="Mode"
+              aria-label="Mode"
+              .value=${this.chosenMode}
+              @sl-change=${(event: Event) =>
+                void this.applySetting(
+                  'set_mode',
+                  String((event.target as HTMLSelectElement).value)
+                )}
+            >
+              ${modes.map(
+                (option) =>
+                  html`<sl-option value=${option.id}
+                    >${option.label}</sl-option
+                  >`
+              )}
+            </sl-select>`
+          : nothing
+      }
+      ${
+        hasSession || !this.startsNewSession
+          ? html`<sl-button
+              size="small"
+              variant=${stopEnabled ? 'danger' : 'default'}
+              data-testid="composer-stop"
+              ?disabled=${!stopEnabled}
+              @click=${() => void this.interruptSession()}
+            >
+              <sl-icon slot="prefix" name="stop-fill"></sl-icon>
+              Stop
+            </sl-button>`
+          : nothing
+      }
+      ${
+        this.canRelease
+          ? html`<sl-button
+              size="small"
+              @click=${() => void this.releaseSession()}
+            >
+              Release
+            </sl-button>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  private renderQueue() {
+    if (!this.queue.length) return nothing;
+    const offline = this.agent?.control_online === false;
+    return html`<div
+      class="queue"
+      role="status"
+      aria-label="Queued prompts"
+      data-testid="composer-queue"
+    >
+      ${this.queue.map(
+        (item) =>
+          html`<div class="queue-item" data-testid="queued-prompt">
+            <span class="queue-badge"
+              >${queuedLabel(item.position, offline)}</span
+            >
+            <span>${item.text}</span>
+            <sl-icon-button
+              name="x-lg"
+              label="Cancel queued prompt"
+              data-testid="queued-cancel"
+              @click=${() => void this.cancelQueued(item.command_id)}
+            ></sl-icon-button>
+          </div>`
+      )}
+    </div>`;
+  }
+
+  private renderAttachments() {
+    if (!this.attachments.length) return nothing;
+    return html`<div class="attachments" data-testid="composer-attachments">
+      ${this.attachments.map(
+        (item) =>
+          html`<div class="attachment">
+            <sl-icon
+              name=${item.content_type.startsWith('image/') ? 'image' : 'file-earmark'}
+            ></sl-icon>
+            <span>${item.filename}</span>
+            <sl-icon-button
+              name="x-lg"
+              label=${`Remove ${item.filename}`}
+              @click=${() => {
+                this.attachments = this.attachments.filter(
+                  (other) => other.attachment_id !== item.attachment_id
+                );
+              }}
+            ></sl-icon-button>
+          </div>`
+      )}
+    </div>`;
+  }
+
   render() {
     const state = getAgentControlState(this.agent);
     const hint = getAgentControlInstallHint(this.agent);
@@ -1665,6 +1944,7 @@ export class TalkComposer extends LitElement {
 
     const showControlRow = !this.sendMessage && this.controlRowVisible;
     const menu = this.sendMessage ? [] : this.menuCommands;
+    const accept = this.sendMessage ? '' : attachmentAccept(this.agent);
     return html`
       ${
         !this.sendMessage
@@ -1707,48 +1987,10 @@ export class TalkComposer extends LitElement {
             `
           : nothing
       }
-      ${
-        showControlRow && this.noteMode
-          ? html`
-              <div class="control-row">
-                <span class="mode" data-testid="composer-mode">
-                  ${this.modeLine}
-                </span>
-              </div>
-            `
-          : nothing
-      }
-      ${
-        showControlRow && !this.noteMode && this.sessionDrivable
-          ? html`
-              <div class="control-row">
-                <span class="mode" data-testid="composer-mode">
-                  ${this.modeLine}
-                </span>
-                ${
-                  this.canInterrupt
-                    ? html`<sl-button
-                        size="small"
-                        @click=${() => void this.interruptSession()}
-                      >
-                        Interrupt
-                      </sl-button>`
-                    : nothing
-                }
-                ${
-                  this.canRelease
-                    ? html`<sl-button
-                        size="small"
-                        @click=${() => void this.releaseSession()}
-                      >
-                        Release
-                      </sl-button>`
-                    : nothing
-                }
-              </div>
-            `
-          : nothing
-      }
+      ${showControlRow ? this.renderOfflineReason() : nothing}
+      ${showControlRow && this.routingKnown ? this.renderControlRow() : nothing}
+      ${showControlRow ? this.renderQueue() : nothing}
+      ${this.renderAttachments()}
       ${
         menu.length
           ? html`<talk-command-menu
@@ -1803,6 +2045,34 @@ export class TalkComposer extends LitElement {
                           : this.startListening()}
                   >
                     <sl-icon name=${listening ? 'mic-mute' : 'mic'}></sl-icon>
+                  </sl-button>
+                </sl-tooltip>
+              `
+            : nothing
+        }
+        ${
+          enabled && accept
+            ? html`
+                <input
+                  type="file"
+                  multiple
+                  aria-label="Attach files"
+                  accept=${accept}
+                  data-testid="composer-file-input"
+                  @change=${(event: Event) =>
+                    void this.attachFiles(
+                      (event.target as HTMLInputElement).files
+                    )}
+                />
+                <sl-tooltip content="Attach files">
+                  <sl-button
+                    size="medium"
+                    circle
+                    data-testid="composer-attach"
+                    ?loading=${this.uploading}
+                    @click=${() => this.fileInput?.click()}
+                  >
+                    <sl-icon name="paperclip" label="Attach files"></sl-icon>
                   </sl-button>
                 </sl-tooltip>
               `

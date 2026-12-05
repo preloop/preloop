@@ -191,3 +191,35 @@ export class LauncherBridge {
     this.client!.write(`${JSON.stringify(message)}\n`);
   }
 }
+
+/** One selectable entry in the `models` / `modes` presence lists. */
+export type ControlOption = { id: string; label: string };
+
+/**
+ * Remote-selectable Codex modes. A mode is a Codex sandbox mode; it never
+ * touches the approval policy, so the Preloop approval hook stays in force.
+ * Full access is listed only when the config allows it
+ * (`codex_allow_full_access`), the same gate `resolveSandboxMode` applies.
+ */
+export function availableModes(allowFullAccess: boolean): ControlOption[] {
+  const modes: ControlOption[] = [
+    { id: "read-only", label: "Read only" },
+    { id: "workspace-write", label: "Workspace write" },
+  ];
+  if (allowFullAccess) modes.push({ id: "danger-full-access", label: "Full access" });
+  return modes;
+}
+
+/** The app-server `sandboxPolicy` turn override for a mode id. */
+export function appServerSandboxPolicy(mode: string): { type: string } | undefined {
+  switch (mode) {
+    case "read-only":
+      return { type: "readOnly" };
+    case "workspace-write":
+      return { type: "workspaceWrite" };
+    case "danger-full-access":
+      return { type: "dangerFullAccess" };
+    default:
+      return undefined;
+  }
+}

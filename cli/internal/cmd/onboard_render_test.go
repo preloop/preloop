@@ -463,3 +463,18 @@ func TestOnboardingPathDoesNotPrintToProcessStdout(t *testing.T) {
 		t.Fatalf("the onboarding path prints to the process stdout:\n%s", strings.Join(offenders, "\n"))
 	}
 }
+
+// protects=the Codex hook-trust instruction survives compact onboarding
+// output; fails_when=the notice writer drops the "Action needed:" line.
+func TestNoticeWriterKeepsCodexHookTrustNote(t *testing.T) {
+	var out bytes.Buffer
+	notices := newNoticeWriter(&out, 200)
+	_, _ = notices.Write([]byte("  Mobile approvals: installed codex_cli hook (/tmp/hooks.json)\n" + codexHookTrustNote + "\n"))
+	notices.Flush()
+	if !strings.Contains(out.String(), "run /hooks and trust the Preloop hooks") {
+		t.Fatalf("trust note dropped:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "Mobile approvals: installed") {
+		t.Fatalf("routine line kept:\n%s", out.String())
+	}
+}

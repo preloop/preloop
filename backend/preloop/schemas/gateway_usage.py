@@ -654,6 +654,13 @@ class ManagedAgentSummary(BaseModel):
     tags: dict[str, str] = Field(default_factory=dict)
     control_feature_name: str = "Agent Control"
     control_capabilities: List[str] = Field(default_factory=list)
+    #: Why the agent cannot take a prompt now; None when online.
+    control_offline_reason: Optional[str] = None
+    #: Models and modes the plugin reported as selectable (``{id, label}``).
+    control_models: List[dict[str, str]] = Field(default_factory=list)
+    control_modes: List[dict[str, str]] = Field(default_factory=list)
+    control_current_model: Optional[str] = None
+    control_current_mode: Optional[str] = None
     control_state: str = "unsupported"
     control_enabled: bool = False
     control_online: bool = False

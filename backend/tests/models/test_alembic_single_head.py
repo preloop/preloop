@@ -776,4 +776,10 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert summary_failure.down_revision == flow_review.revision
     keep_warm = script.get_revision("20270124_local_model_keep_warm")
     assert keep_warm.down_revision == summary_failure.revision
-    assert script.get_heads() == [keep_warm.revision]
+    talk_turn_push = script.get_revision("20270125_talk_turn_push")
+    assert talk_turn_push.down_revision == keep_warm.revision
+    scope_grant = script.get_revision("20270125_approval_scope_grant")
+    assert scope_grant.down_revision == talk_turn_push.revision
+    attachment = script.get_revision("20270125_control_attachment")
+    assert attachment.down_revision == scope_grant.revision
+    assert script.get_heads() == [attachment.revision]

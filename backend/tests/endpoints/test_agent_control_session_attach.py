@@ -79,7 +79,7 @@ def test_hook_governed_session_stays_note_and_says_why(client, db_session, test_
     assert body["managed_agent_id"] is None
 
 
-def test_offline_agent_is_note_mode(client, db_session, test_user):
+def test_offline_agent_queues_prompts(client, db_session, test_user):
     agent, _ = _setup_controllable_agent(
         client, db_session, test_user, session_source_id="attach-offline"
     )
@@ -88,9 +88,10 @@ def test_offline_agent_is_note_mode(client, db_session, test_user):
 
     body = _mode(client, agent.runtime_session_id)
 
-    assert body["mode"] == "note"
+    assert body["mode"] == "command"
     assert body["reason_code"] == "control_offline"
-    assert "no live Agent Control connection" in body["reason"]
+    assert "queued" in body["reason"]
+    assert body["delivery_preview"]["state"] == "queued"
 
 
 def test_agent_without_control_plugin_is_note_mode(client, db_session, test_user):

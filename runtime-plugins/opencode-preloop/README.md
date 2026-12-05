@@ -106,12 +106,95 @@ operator can drive it remotely like `@preloop-ai/openclaw-plugin`,
 - **Session targeting.** The target session id comes from the envelope
   (`target_session_id`, `session_reference`, `runtime_session_id`) with a
   fallback to `preloop.control.session_reference`. OpenCode sessions are
-  addressed by their native session id; the plugin steers existing sessions and
-  does not create new ones (`new_session: false` in its presence payload).
+  addressed by their native session id. Inside a window the plugin steers
+  existing sessions; the headless sidecar (below) also starts a new session
+  when a prompt names none (`start_new_session`).
+- **Follow-ups while a turn runs.** A prompt that arrives while the session is
+  busy is never rejected and never turned into a note: it is queued FIFO per
+  session, reported as `session_progress` `prompt_queued {command_id,
+  position}`, started after the running turn (`prompt_dequeued
+  {command_id}`), and its `command_result` is sent when its own turn ends.
+- **Model and mode.** Presence carries `models` (OpenCode's provider/model
+  list, ids like `example/model-a`), `modes` (OpenCode primary agents such as
+  `build` and `plan`) and `current_model`. `set_model` / `set_mode` commands
+  apply to the session's next turn and emit `model_changed` / `mode_changed`.
+- **Attachments.** `send_message` may carry up to 5 `attachments` (10 MB
+  each), downloaded with the agent bearer token. Images go to the model as
+  OpenCode file parts (data URL + mime); other files are written to
+  `<workspace>/.preloop/attachments/<id>-<name>` and referenced by path in
+  the prompt text.
+- **Progress.** `turn_completed {final_text}` when a turn ends and
+  `waiting_input {reason: "permission" | "question", text}` when the agent
+  blocks on an approval or a question.
+- **Approval scope.** An approval with `scope: "session"` or `"always"` is
+  answered with OpenCode's `always` reply (allowed for the rest of the
+  session); `always` rules are also kept server-side.
 - **Status events.** Every command emits a `command_result` frame on success
   (which the backend accepts as the command ack) or `command_error` on
   failure, mirroring the other runtime plugins. Replayed `message_id`s are
   acknowledged as completed duplicates without re-executing.
+
+Presence also lists `capability_ids`, limited to what works with the current
+client and config: `send_text_prompt`, `target_existing_session`,
+`queue_prompt`, `attachments_image`, `attachments_file`, `interrupt`,
+`set_model` / `set_mode` (when the catalog loaded), `start_new_session`
+(sidecar only) and `approval_scope_session` / `approval_scope_always` (when
+approvals are on). Voice, takeover and release are not offered.
+
+### Headless sidecar
+
+Without a window open, the sidecar keeps OpenCode reachable from Preloop:
+
+```bash
+node <package>/dist/index.js run --config ~/.config/opencode/opencode.json
+# alias: preloop-opencode-plugin sidecar --config ~/.config/opencode/opencode.json
+```
+
+`preloop opencode sidecar run` installs and supervises this as a
+launchd/systemd service. It runs in the foreground, logs to stdout, exits 78
+on a fatal config error, and exits 75 when it should be restarted after a
+plugin update (same maintenance socket protocol as the Claude sidecar, at
+`~/.preloop/opencode-control.sock.update`).
+
+It reads the same `preloop.control` block as the plugin, then starts
+`opencode serve --hostname 127.0.0.1 --port <free port>` (with
+`PRELOOP_OPENCODE_SIDECAR_CHILD=1`, so the plugin loaded inside that server
+gates tools and bridges approvals but does not open its own Agent Control
+connection), and drives it over the HTTP API and `/event` stream. Inputs:
+
+| Setting | Env override | Default |
+| --- | --- | --- |
+| `--config <path>` | `PRELOOP_OPENCODE_CONTROL_CONFIG` | `~/.config/opencode/opencode.json` |
+| `opencode_server_url` / `--server-url` | `PRELOOP_OPENCODE_SERVER_URL` | spawn a server |
+| `opencode_server_port` / `--port` | `PRELOOP_OPENCODE_SERVER_PORT` | a free port |
+| `opencode_bin` | `PRELOOP_OPENCODE_BIN` | `opencode` |
+| `workspace_root` | `PRELOOP_OPENCODE_WORKDIR` | home directory |
+
+When attaching to a server you started yourself, start it with
+`PRELOOP_OPENCODE_SIDECAR_CHILD=1` (otherwise its plugin claims the
+connection as a window), or set `PRELOOP_OPENCODE_SIDECAR_BRIDGE=1` on the
+sidecar if that server does not load the plugin, so the sidecar bridges
+approvals itself.
+
+**Working directory.** A prompt with a `working_directory` runs its session
+in that directory (`?directory=` on every OpenCode call for the session).
+The directory follows the same rules as the Codex sidecar. It must be
+absolute and must not be the filesystem root, your home directory or a
+credential directory. It must also be authorized for writing in
+`~/.preloop/runner.json` (`preloop runner dirs add <path>`). Without that
+file it must be inside `workspace_root`. OpenCode publishes a session's
+events only on its own directory's `/event` stream. So the sidecar opens a
+stream per directory (up to 32) before it creates or prompts the session.
+Turns there report `session_progress` like any other: `turn_started`,
+`tool_start`/`tool_end`, `assistant_delta`, `waiting_input` and
+`turn_completed`.
+
+**One connection at a time: the window wins.** Each connected OpenCode window
+writes `~/.preloop/opencode-windows/<pid>.json`. While any live window lock
+exists the sidecar closes its Agent Control socket, and it reconnects within
+a few seconds after the last window exits (stale locks are removed by pid
+check). A window renders turns live, so steering goes through it when one is
+open.
 
 Remote steering can be disabled entirely by setting
 `remote_control_enabled: false`; presence then advertises `text: false` and
