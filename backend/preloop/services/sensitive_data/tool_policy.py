@@ -941,10 +941,12 @@ def merge_model_io_rules(
     rules keep their order. A compiled rule without a classifier (regex,
     checksum, keyword) runs before the first ``model_io`` rule that uses
     one, so a cheap deterministic deny decides before any classifier call
-    (#2760 section 4). Compiled classifier rules come last, after every
-    deterministic rule, each group in listed order.
-    Hoisting cannot weaken a classifier rule: ``sensitive_data`` rules cannot
-    ``allow``, and ``notify`` and ``redact`` do not end the evaluation.
+    (#2760 section 4). Only rules that cannot weaken a later classifier
+    decision are hoisted: ``deny`` is at least as strict, ``notify`` and
+    ``redact`` do not end the evaluation, and ``sensitive_data`` rules cannot
+    ``allow``. A ``require_approval`` rule is not hoisted: an approved hold
+    would let through content a classifier ``deny`` blocks. The remaining
+    compiled rules follow the ``model_io`` rules in listed order.
 
     Args:
         stored: The account's ``model_io`` rules, in order.
@@ -959,9 +961,22 @@ def merge_model_io_rules(
         (index for index, rule in enumerate(stored_rules) if rule.uses_classifier()),
         len(stored_rules),
     )
-    deterministic = [rule for rule in compiled_rules if not rule.uses_classifier()]
-    classifier = [rule for rule in compiled_rules if rule.uses_classifier()]
-    return stored_rules[:cut] + deterministic + stored_rules[cut:] + classifier
+    hoisted = [
+        rule
+        for rule in compiled_rules
+        if not rule.uses_classifier() and not _holds_for_approval(rule)
+    ]
+    rest = [rule for rule in compiled_rules if rule not in hoisted]
+    return stored_rules[:cut] + hoisted + stored_rules[cut:] + rest
+
+
+def _holds_for_approval(rule: ModelIORule) -> bool:
+    """True when a condition of ``rule`` ends evaluation with an approval hold."""
+    return any(
+        getattr(condition.action, "value", condition.action)
+        == ConditionAction.REQUIRE_APPROVAL.value
+        for condition in rule.conditions
+    )
 
 
 def redact_tool_result(result: Any, detector_config: DetectorConfig) -> Any:

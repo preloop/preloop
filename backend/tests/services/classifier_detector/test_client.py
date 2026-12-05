@@ -271,10 +271,14 @@ def test_empty_replies_are_reported_as_empty_reply(
     assert any("enable_thinking" in record.getMessage() for record in caplog.records)
 
 
-def test_empty_then_malformed_reply_stays_invalid_reply(pool: ClassifierPool) -> None:
+@pytest.mark.parametrize("replies", [["", "not json"], ["not json", ""]])
+def test_mixed_empty_and_malformed_replies_stay_invalid_reply(
+    pool: ClassifierPool, replies: list
+) -> None:
     """protects=empty_reply only when every attempt was empty; fails_when=a
-    malformed second reply is blamed on thinking mode; no_claim=none."""
-    fake = ScriptedFake(replies=["", "not json"])
+    malformed reply is blamed on thinking mode, in either order;
+    no_claim=none."""
+    fake = ScriptedFake(replies=replies)
     client = ClassifierClient(classifier_definition(), fake, pool=pool)
     with pytest.raises(ClassifierUnavailableError) as info:
         client.classify(["anything"])

@@ -369,6 +369,7 @@ class ClassifierClient:
         stats = CallStats(items=len(items), chars=chars, latency_ms=0.0, attempts=0)
         last_error: Optional[ClassifierReplyError] = None
         reasoning_seen = False
+        all_empty = True
         for _attempt in range(MAX_ATTEMPTS):
             stats.attempts += 1
             prompt = build_prompt(self.config, items)
@@ -410,6 +411,7 @@ class ClassifierClient:
                 )
             except ClassifierReplyError as exc:
                 last_error = exc
+                all_empty = all_empty and exc.reason == "empty"
                 reasoning_seen = reasoning_seen or reply.reasoning
                 logger.info(
                     "Classifier reply rejected classifier=%s reason=%s attempt=%s "
@@ -423,10 +425,9 @@ class ClassifierClient:
             stats.latency_ms = (self.clock() - started) * 1000.0
             self._log(stats, started, outcome="ok")
             return verdicts, stats
-        if last_error is not None and last_error.reason == "empty":
-            # Every attempt was empty (a later non-empty but invalid reply
-            # would have replaced last_error): report it apart from a reply
-            # that is merely malformed, with the likely fix.
+        if last_error is not None and all_empty:
+            # Every attempt was empty: report it apart from a reply that is
+            # merely malformed, with the likely fix.
             self._log(stats, started, outcome=UNAVAILABLE_EMPTY_REPLY)
             logger.warning(
                 "Classifier returned an empty reply classifier=%s model=%s "

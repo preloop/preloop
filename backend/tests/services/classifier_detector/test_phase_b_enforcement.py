@@ -724,3 +724,39 @@ def test_merge_keeps_model_io_order_and_puts_classifier_rules_last() -> None:
     assert "sd-keyword" in order[1]
     assert order[2] == "classify-secrets"
     assert "sd-classifier" in order[3]
+
+
+def test_deterministic_approval_hold_does_not_preempt_a_classifier_deny(
+    pool: ClassifierPool,
+) -> None:
+    """protects=classifier deny over a sensitive_data approval hold;
+    fails_when=a deterministic require_approval rule is hoisted before a
+    model_io classifier deny, so approving the hold bypasses the deny;
+    no_claim=none."""
+    from preloop.services.sensitive_data.policy_store import detector_config_from
+    from preloop.services.sensitive_data.tool_policy import (
+        compile_model_io_rules,
+        merge_model_io_rules,
+    )
+
+    sensitive = _keyword_block(
+        {
+            "id": "hold-codenames",
+            "on": ["model.request"],
+            "types": ["codenames"],
+            "action": "require_approval",
+            "approval_workflow": "security-review",
+        }
+    )
+    rules = merge_model_io_rules([rule("deny")], compile_model_io_rules(sensitive))
+    assert [r.id for r in rules][0] == "classify-secrets"
+    rt = runtime(
+        _messages({"role": "user", "content": f"Phoenix {CANARY} secret"}),
+        binding(ScriptedFake(judge_secret)),
+        pool=pool,
+    )
+    decision = _evaluate(
+        rules, rt, record=False, detector_config=detector_config_from(sensitive)
+    )
+    assert decision.action == "deny"
+    assert decision.rule_id == "classify-secrets"
