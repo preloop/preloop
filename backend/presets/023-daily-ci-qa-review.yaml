@@ -63,6 +63,7 @@ schedule_config:
     max_new_issues_per_run: 3
 precheck:
   version: 1
+  governor: exempt
   applies_to: [schedule]
   run_if: any
   max_skip_hours: 24
@@ -72,6 +73,7 @@ precheck:
       type: default_branch_ci
       state: failing
       required_only: true
+      skip_if_own_fix_open: true
     - id: new_failures
       type: failed_ci_runs
       since: last_run
@@ -140,8 +142,8 @@ prompt_template: |
   object, work exactly as below.
 
   The default branch is red when a default_branch_ci check in precheck
-  matched with state failing, or when the report shows the latest run on
-  the default branch failing a required or critical-path job.
+  matched with state failing, or when the collector observes
+  default_branch_head.state = failing on the current head.
 
   ## Hard rules
 
@@ -185,8 +187,9 @@ prompt_template: |
   and max_runs 150. If a repository comes back with a provider error (for
   example 502), call it once more for that repository alone before treating
   it as unavailable.
-  It returns, per repository: totals (success rate, rerun rate, queue and
-  run p50/p95, runner minutes), workflows, the slowest jobs, the
+  It returns default_branch_red_time keyed by repository, plus per-repository
+  totals (success rate, rerun rate, queue and run p50/p95, runner minutes),
+  workflows, the slowest jobs, the
   critical-path gate, shard imbalance, flaky jobs and the failed jobs with
   their failure signatures and failure lines. It also returns the flow's
   ledger summary (signatures with first/last seen, counts, flaky, status,
@@ -204,7 +207,8 @@ prompt_template: |
 
   If the report has partial: true, say so in the report and work with what
   it has. If it fails or no repository could be read, write the report
-  with the error, set status to failure with the reason, and stop.
+  with the error, set status to failure with the reason, set
+  default_branch_red_time to null if the collector returned no data, and stop.
 
   Call list_flow_executions with no flow_id and days 14 for this flow's
   past runs. Compare prior run outcomes, duration, tokens, recorded cost
@@ -216,10 +220,11 @@ prompt_template: |
   empty, no ledger signature is "regressed", the default branch is not red,
   no observed green default branch needs a red_head_shas reset,
   no warn finding in "ci_qa.findings" is due for promotion (step 3), and
-  focus is empty: write a three-line report (window, "no new CI
-  results", the current headline numbers), result.json with status
-  success, change null and "early_stop": true, and stop. Do not read the
-  repository or run tests.
+  focus is empty: write a short report (window, "no new CI results",
+  the current headline numbers and time the default branch spent red).
+  Write result.json with status success, default_branch_red_time, change
+  null and "early_stop": true, and stop. Do not read the repository or
+  run tests.
 
   ## 3. Check the budgets
 
@@ -419,13 +424,19 @@ prompt_template: |
   Write /workspace/evidence/ci-qa-report.md: at most one page, a metrics
   table per repository with today's value and the previous one, the
   budgets checked with their limits, each breach with the action taken and
-  its link (or the reason none was taken), what you changed with the
-  before/after numbers and the estimated weekly saving, and the ledger
-  changes.
+  its link (or the reason none was taken), time the default branch spent
+  red in the window per repository, what you changed with the before/after
+  numbers and the estimated weekly saving, and the ledger changes.
+
+  In both outputs, copy the collector's default_branch_red_time values
+  for the report window. Each entry has seconds and covered_from. If
+  seconds is null, say coverage is incomplete and give covered_from
+  when known.
 
   Write /workspace/result.json last, a JSON object with
   "status": "success" | "failure", plus summary, early_stop, mode,
   default_branch_red (null, or failing_checks and head_sha),
+  default_branch_red_time (copied from the report),
   window (start, end, partial), metrics (per repository: success_rate,
   queue_p95_s, slowest_gate, slowest_gate_p95_s, runner_minutes,
   rerun_rate), budgets (name and limit for each budget checked), breaches
@@ -457,6 +468,7 @@ git_clone_config:
   # verification image; add both before switching to it.
   publication_mode: legacy
   pull_request_title: "CI and QA improvement"
+  default_branch_fix_label: "ci-fix"
   # Fallback only: the agent's result.json pull_request.body, which carries
   # the before/after numbers, takes precedence.
   pull_request_description: >-

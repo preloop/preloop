@@ -1,6 +1,7 @@
 """``ci_health_report`` over the registered MCP server, with the ledger in flow state."""
 
 from contextlib import contextmanager, nullcontext
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -8,12 +9,13 @@ import pytest
 import pytest_asyncio
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from preloop.models import models
-from preloop.models.crud import crud_api_key
+from preloop.models.crud import crud_api_key, default_branch_ci
 from preloop.models.crud import flow_state as crud_flow_state
 from preloop.services import flow_state_tools
 from preloop.services.ci_health import ledger as ledger_mod
@@ -22,6 +24,7 @@ from preloop.services.ci_health.transport import Budget
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.initialize_mcp import initialize_mcp_with_tools
 from tests.services.ci_health.conftest import FakeCi, make_providers
+from tests.services.test_flow_precheck_engine import FakeReader, green_branch
 
 TOOLS = ["ci_health_report", "get_flow_state"]
 
@@ -145,6 +148,21 @@ async def run(
             open_sessions["n"] -= 1
 
     monkeypatch.setattr(ci_tool, "get_session_factory", lambda: counted)
+    monkeypatch.setattr(ci_tool.branch_history, "get_session_factory", factory)
+    reader = FakeReader(branch=green_branch())
+    read_state = reader.default_branch_check_state
+
+    async def read_without_session(*args: Any, **kwargs: Any) -> Any:
+        assert open_sessions["n"] == 0
+        return await read_state(*args, **kwargs)
+
+    monkeypatch.setattr(reader, "default_branch_check_state", read_without_session)
+
+    async def build_inside_session(*args: Any, **kwargs: Any) -> FakeReader:
+        assert open_sessions["n"] == 1
+        return reader
+
+    monkeypatch.setattr(ci_tool, "build_reader", build_inside_session)
     real_collect = ci_tool.collect
 
     async def collect_without_session(*args: Any, **kwargs: Any) -> Any:
@@ -178,6 +196,22 @@ async def _call(client: Client, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+async def test_report_records_unknown_when_reader_setup_fails(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tracker setup error leaves its head unknown and the report available."""
+    client, _, _, _, _ = run
+    monkeypatch.setattr(ci_tool, "build_reader", AsyncMock(side_effect=SQLAlchemyError))
+    report = await _call(client, {})
+    assert report["repositories"][0]["default_branch_head"] == {
+        "branch": None,
+        "head_sha": None,
+        "state": "unknown",
+    }
+    assert report["ledger"]["saved"] is True
+
+
+@pytest.mark.asyncio
 async def test_report_and_persisted_ledger(run: Any, db_session: Session) -> None:
     client, flow, user, _, _ = run
     report = await _call(
@@ -185,6 +219,10 @@ async def test_report_and_persisted_ledger(run: Any, db_session: Session) -> Non
     )
     assert [r["repository"] for r in report["repositories"]] == ["example-org/app"]
     assert report["changed_since_last_run"] is True
+    assert report["default_branch_red_time"]["example-org/app"] == {
+        "seconds": None,
+        "covered_from": report["window"]["end"],
+    }
     # The pre-check's matched run is read first.
     assert report["precheck_focus"] == [
         "https://github.com/example-org/app/actions/runs/101"
@@ -223,6 +261,40 @@ async def test_report_and_persisted_ledger(run: Any, db_session: Session) -> Non
     # The agent can read the ledger, but cannot overwrite it.
     read = await client.call_tool("get_flow_state", {"key": ledger_mod.LEDGER_KEY})
     assert read.structured_content["reserved"] is True
+
+
+@pytest.mark.asyncio
+async def test_report_combines_precheck_and_collector_observations(
+    run: Any, db_session: Session, test_tracker: models.Tracker
+) -> None:
+    """An observed green head closes the red interval in the tool's window."""
+    client, _, _, _, _ = run
+    repo = "example-org/app"
+    sample_at = datetime.now(UTC)
+    for hours, state, sha in [(2, "passing", "old"), (0.5, "failing", "red")]:
+        default_branch_ci.record(
+            db_session,
+            default_branch_ci.Observation(
+                test_tracker.id,
+                repo,
+                "main",
+                sha,
+                state,
+                sample_at - timedelta(hours=hours),
+            ),
+            keep=100,
+        )
+    report = await _call(client, {"window_hours": 1})
+    assert report["repositories"][0]["default_branch_head"]["head_sha"] == "abc"
+    assert report["default_branch_red_time"][repo] == {
+        "seconds": int(
+            (
+                datetime.fromisoformat(report["window"]["end"]) - sample_at
+            ).total_seconds()
+            + 1800
+        ),
+        "covered_from": report["window"]["start"],
+    }
 
 
 @pytest.mark.asyncio

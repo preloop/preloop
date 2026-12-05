@@ -340,6 +340,9 @@ def test_daily_ci_precheck_only_reaches_new_clones(
     assert original.schedule_config["type"] == "daily"
     clone = after.json()
     assert clone["precheck"]["max_skip_hours"] == 24
+    assert clone["precheck"]["governor"] == "exempt"
+    assert clone["precheck"]["checks"][0]["skip_if_own_fix_open"] is True
+    assert clone["git_clone_config"]["default_branch_fix_label"] == "ci-fix"
     assert clone["trigger_event_source"] == "schedule"
     assert clone["schedule_config"]["type"] == "interval"
     assert clone["schedule_config"]["every"] == 1

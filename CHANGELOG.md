@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prompt reads failing checks and failed runs from the pre-check and gives
   a red default branch first priority. Existing clones keep their schedule
   and pre-check settings.
+- Daily CI and QA (#2544) skips a red-branch repair while its own fix request
+  is open, labels new repairs `ci-fix` by default, and reports time spent red
+  with explicit coverage. Flow pre-checks accept the `governor: obey | exempt`
+  setting for #2542 and default to `exempt`.
 
 - Flows can inspect their own run history and propose evidence-backed changes
   to flows in an operator-selected scope. Review diffs and apply or reject

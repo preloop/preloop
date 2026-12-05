@@ -3427,7 +3427,29 @@ class FlowTriggerService:
         scheduled_at = now.isoformat()
         previous_scheduled_at = _previous_fire_iso(raw_schedule, now)
 
-        running = crud_flow_execution.get_running_by_flow(self.db, flow_id=flow.id)
+        from preloop.services.flow_precheck import precheck_enabled
+
+        stored_precheck = flow.precheck
+        configured_checks = (
+            stored_precheck.get("checks") if isinstance(stored_precheck, dict) else None
+        )
+        repair_guard = (
+            precheck_enabled()
+            and isinstance(configured_checks, list)
+            and any(
+                isinstance(check, dict)
+                and check.get("type") == "default_branch_ci"
+                and check.get("skip_if_own_fix_open") is True
+                for check in configured_checks
+            )
+        )
+        running = crud_flow_execution.get_running_by_flow(
+            self.db,
+            flow_id=flow.id,
+            running_statuses=list(crud_flow_execution.PRECHECK_ACTIVE_STATUSES)
+            if repair_guard
+            else None,
+        )
         if running:
             logger.info(
                 f"Skipping scheduled tick for flow '{flow.name}' ({flow.id}) - "

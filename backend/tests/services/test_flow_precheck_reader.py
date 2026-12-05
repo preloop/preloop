@@ -210,6 +210,7 @@ def test_the_reader_has_no_write_method() -> None:
     }
     assert public == {
         "list_open_pull_requests_with_state",
+        "list_open_fix_candidates",
         "default_branch_check_state",
         "list_failed_ci_runs",
         "list_issues",
@@ -489,3 +490,39 @@ async def test_failed_runs_scope_includes_the_default_branch_and_pr_events() -> 
         (request.url.params.get("branch"), request.url.params.get("event"))
         for request in recorder.requests[1:]
     ] == [("trunk", None), (None, "pull_request"), (None, "pull_request_target")]
+
+
+async def test_open_fix_scan_reads_the_current_base_and_excludes_forks() -> None:
+    """The guard reads the live pull list using GET and ignores a fork's branch."""
+    response = []
+    repo_head = {
+        "ref": "preloop/ci-health-123-red-deadbeef",
+        "repo": {"full_name": REPO},
+    }
+
+    def pull(number: int, head: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "number": number,
+            "html_url": f"https://github.com/{REPO}/pull/{number}",
+            "title": "Fix the default branch: tests",
+            "head": head,
+        }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == f"/repos/{REPO}/pulls"
+        assert request.url.params["base"] == "main"
+        assert request.url.params["state"] == "open"
+        return httpx.Response(200, json=response)
+
+    recorder = Recorder(handler)
+    reader = _reader(recorder)
+    assert not (await reader.list_open_fix_candidates(REPO, base="main")).items
+    response.extend(
+        [
+            pull(1, repo_head),
+            pull(2, {**repo_head, "repo": {"full_name": "example/fork"}}),
+        ]
+    )
+    page = await reader.list_open_fix_candidates(REPO, base="main")
+    assert [candidate.number for candidate in page.items] == [1]

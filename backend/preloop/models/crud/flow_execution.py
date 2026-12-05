@@ -4,7 +4,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import (
     ColumnElement,
@@ -1934,6 +1934,43 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         if account_id:
             query = query.join(Flow).filter(Flow.account_id == account_id)
         return query.order_by(FlowExecution.start_time.desc()).first()
+
+    def published_default_branch_fixes(
+        self,
+        db: Session,
+        *,
+        flow_id: uuid.UUID,
+        account_id: uuid.UUID,
+        candidates: Mapping[str, bool],
+    ) -> set[str]:
+        """Identify open URLs this flow published as default-branch repairs.
+
+        Args:
+            db: Scoped read session.
+            flow_id: Flow that must have published the pull request.
+            account_id: Account owning the flow.
+            candidates: Forge URLs mapped to whether their current title identifies a repair.
+
+        Returns:
+            Candidate URLs with a matching publication and red evidence.
+        """
+        url = FlowExecution.result["pr_url"].astext
+        red = func.jsonb_typeof(FlowExecution.result["default_branch_red"]) == "object"
+        rows = db.execute(
+            select(url, red)
+            .select_from(FlowExecution)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .where(
+                FlowExecution.flow_id == flow_id,
+                Flow.account_id == account_id,
+                url.in_(candidates),
+            )
+        )
+        return {
+            href
+            for href, red_at_publication in rows
+            if red_at_publication or candidates[href]
+        }
 
     def list_outcomes(
         self,

@@ -45875,6 +45875,12 @@ components:
           - passing
           title: State
           default: failing
+        skip_if_own_fix_open:
+          type: boolean
+          title: Skip If Own Fix Open
+          description: Skip the tick when this flow has an open fix for the red default
+            branch.
+          default: false
         required_only:
           type: boolean
           title: Required Only
@@ -52836,6 +52842,14 @@ components:
           const: 1
           title: Version
           default: 1
+        governor:
+          type: string
+          enum:
+          - obey
+          - exempt
+          title: Governor
+          description: Whether this flow opts into the account governor.
+          default: exempt
         applies_to:
           items:
             type: string
@@ -52901,8 +52915,8 @@ components:
                 open_pull_requests: '#/components/schemas/OpenPullRequestsCheck'
           type: array
           maxItems: 8
-          minItems: 1
           title: Checks
+          description: At least one check is required unless governor is obey.
       additionalProperties: false
       type: object
       required:
@@ -55257,6 +55271,16 @@ components:
           - type: 'null'
           title: Pull Request Title
           description: Title for the Pull/Merge Request
+        default_branch_fix_label:
+          anyOf:
+          - type: string
+            maxLength: 50
+            minLength: 1
+            pattern: ^[^,\x00-\x1f\x7f]+$
+          - type: 'null'
+          title: Default Branch Fix Label
+          description: Label to apply when legacy publication opens a default-branch
+            CI fix.
         pull_request_description:
           anyOf:
           - type: string
@@ -55419,6 +55443,16 @@ components:
           - type: 'null'
           title: Pull Request Title
           description: Title for the Pull/Merge Request
+        default_branch_fix_label:
+          anyOf:
+          - type: string
+            maxLength: 50
+            minLength: 1
+            pattern: ^[^,\x00-\x1f\x7f]+$
+          - type: 'null'
+          title: Default Branch Fix Label
+          description: Label to apply when legacy publication opens a default-branch
+            CI fix.
         pull_request_description:
           anyOf:
           - type: string
