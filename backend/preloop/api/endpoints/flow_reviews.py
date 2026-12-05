@@ -93,7 +93,7 @@ def set_review_grant(
     """Authorize a project, selected flows, or the account for future reviews."""
     ensure_permission_in_oss(db, current_user, "edit_flows")
     flow = _flow(db, current_user, flow_id, lock=True)
-    for target in grant.flow_ids:
+    for target in [*grant.flow_ids, *grant.exclude_flow_ids]:
         _flow(db, current_user, target)
     if grant.project_id and not project_visible(
         db, current_user.account_id, grant.project_id

@@ -113,9 +113,15 @@ class CRUDFlow(CRUDBase[models.Flow]):
         after: UUID | None = None,
         limit: int = 1,
         lock: bool = False,
+        exclude_ids: list[UUID] | None = None,
+        enabled_only: bool = False,
     ) -> list[models.Flow]:
         """Resolve the intersection of account, grant and requested target."""
         query = select(models.Flow).where(models.Flow.account_id == account_id)
+        if exclude_ids:
+            query = query.where(models.Flow.id.not_in(exclude_ids))
+        if enabled_only:
+            query = query.where(models.Flow.is_enabled.is_(True))
         if project_id:
             query = query.where(models.Flow.trigger_project_ids == [str(project_id)])
         if ids is not None:

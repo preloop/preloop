@@ -383,7 +383,11 @@ workspace contents and raw results.
 To review another flow, grant the history and inspection tools and choose
 **May review flows** under the reviewing flow's **Governance** section.
 The default scope covers flows with exactly the same single trigger project.
-An operator can select a project, specific flows or the account. All reads
+An operator can select a project, specific flows or the account. Project and
+account scopes accept an exclusion list (`exclude_flow_ids`, for example
+canary or other reviewer flows) and skip disabled flows unless
+`include_disabled` is set. Selected flows are reviewed whether enabled or
+not. A flow can never review itself. All reads
 check account, resource visibility and the applicable tracker scope.
 Restricted CI reviews retain their isolated execution policy.
 
