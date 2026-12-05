@@ -1775,7 +1775,9 @@ class FlowExecutionLimits(BaseModel):
         description=(
             "Hard ceiling on input+output tokens attributed to one execution. "
             "The gateway sums the run's usage before each model request and "
-            "refuses once the total has reached it."
+            "refuses once the total has reached it. Cached input tokens "
+            "count toward it; the stop message shows the cached and uncached "
+            "split."
         ),
     )
     max_usd: Optional[float] = Field(
@@ -1784,8 +1786,9 @@ class FlowExecutionLimits(BaseModel):
         le=1_000_000,
         description=(
             "Hard ceiling in USD on the estimated cost attributed to one "
-            "execution. Unpriced runs are not compared (an unknown cost is "
-            "not an exceeded one)."
+            "execution. Subscription-covered requests, which record $0, "
+            "count at their API-equivalent catalog estimate. Unpriced runs "
+            "are not compared (an unknown cost is not an exceeded one)."
         ),
     )
     max_turns: Optional[int] = Field(

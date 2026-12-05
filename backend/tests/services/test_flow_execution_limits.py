@@ -945,3 +945,22 @@ def test_fail_if_active_moves_a_running_execution_exactly_once(
     assert crud_flow_execution.fail_if_active(db_session, **kwargs) is False
     db_session.refresh(execution)
     assert execution.status == "FAILED"
+
+
+def test_token_stop_message_shows_the_cached_split():
+    """Cached input counts toward the token ceiling and the message says so."""
+    limits = ExecutionLimits(max_total_tokens=1000)
+    usage = ExecutionUsage(
+        total_tokens=1200, cost_usd=None, turns=3, cache_read_tokens=900
+    )
+    violation = evaluate_execution_limits(limits, usage)
+    assert violation is not None
+    assert "1200 tokens used of 1000 allowed" in violation.message
+    assert "900 cached input, 300 uncached" in violation.message
+
+
+def test_token_stop_message_without_cache_reads_has_no_split():
+    limits = ExecutionLimits(max_total_tokens=1000)
+    violation = evaluate_execution_limits(limits, ExecutionUsage(total_tokens=1000))
+    assert violation is not None
+    assert "cached" not in violation.message

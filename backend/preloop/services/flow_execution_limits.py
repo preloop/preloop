@@ -34,6 +34,14 @@ unpriced-model ruling in :mod:`preloop.services.model_gateway_budget_enforcer`
 run whose gateway usage is entirely unpriced passes the USD check rather than
 being refused on a number nobody can compute.
 
+Subscription-covered requests (a Claude or ChatGPT subscription login, as used
+by hosted Codex and Claude Code runs) record $0 spend and keep the catalog
+price of the same tokens as ``meta_data.api_equivalent_cost``. ``max_usd`` is
+compared against recorded spend plus that API-equivalent estimate, and the
+stop message says when the estimate is part of the number. A subscription
+request whose model has no catalog price adds nothing; the flow's
+``config_warnings`` say so when ``max_usd`` is set for such a model.
+
 ``max_turns`` is counted at the gateway as one turn per model request. No
 runtime in this tree exposes a usable max-turns flag today, so the gateway
 count is the enforcement; if a harness grows one, it can read the same value
@@ -218,6 +226,28 @@ class ExecutionUsage:
     cost_usd: Optional[float] = None
     #: One turn per gateway request; see the module docstring.
     turns: int = 0
+    #: Catalog price of subscription-covered (OAuth) requests, which record
+    #: $0 spend. An estimate, not a charge; ``None`` when none was priced.
+    api_equivalent_cost_usd: Optional[float] = None
+    #: Subscription-covered requests, and how many of them had no price.
+    subscription_requests: int = 0
+    subscription_unestimated_requests: int = 0
+    #: Prompt tokens served from the provider's cache. They are part of
+    #: ``total_tokens`` and count toward ``max_total_tokens``; the stop
+    #: message names them so an operator can see how much was cache.
+    cache_read_tokens: int = 0
+
+    @property
+    def usd_for_ceiling(self) -> Optional[float]:
+        """What ``max_usd`` is compared against, or ``None`` when unknown.
+
+        Recorded spend plus the API-equivalent estimate of subscription
+        requests: a subscription run records $0, so without the estimate a
+        USD ceiling could never act on it.
+        """
+        if self.cost_usd is None and self.api_equivalent_cost_usd is None:
+            return None
+        return (self.cost_usd or 0.0) + (self.api_equivalent_cost_usd or 0.0)
 
 
 @dataclass(frozen=True)
@@ -344,8 +374,9 @@ def resolve_execution_limits(
 
     Per ceiling: the flow's own value wins; otherwise the instance default
     (``PRELOOP_DEFAULT_*``, where ``0`` means none); otherwise no ceiling.
-    Subscription runs priced at $0 are still bounded by tokens and
-    turns, because those are compared independently of cost.
+    Subscription runs record $0 spend; they are bounded by tokens and
+    turns independently of cost, and by ``max_usd`` through the
+    API-equivalent estimate (see :attr:`ExecutionUsage.usd_for_ceiling`).
 
     Args:
         agent_config: The flow's ``agent_config`` JSON, possibly None.
@@ -397,23 +428,37 @@ def get_execution_usage(db: Session, execution_id: Any) -> ExecutionUsage:
             crud_api_usage.get_gateway_usage_for_execution(db, str(item))
             for item in conversations.executions(db, UUID(conversation_id))
         ]
-        return ExecutionUsage(
-            total_tokens=sum(
-                int((item.get("token_usage") or {}).get("total_tokens") or 0)
-                for item in usages
-            ),
-            cost_usd=sum(float(item.get("estimated_cost") or 0) for item in usages)
-            if any(item.get("estimated_cost") is not None for item in usages)
-            else None,
-            turns=sum(int(item.get("api_requests") or 0) for item in usages),
-        )
-    usage = crud_api_usage.get_gateway_usage_for_execution(db, str(execution_id))
-    token_usage = usage.get("token_usage") or {}
-    raw_cost = usage.get("estimated_cost")
+    else:
+        usages = [crud_api_usage.get_gateway_usage_for_execution(db, str(execution_id))]
+    return _sum_usage(usages)
+
+
+def _optional_sum(usages: Sequence[Mapping[str, Any]], key: str) -> Optional[float]:
+    """Sum ``key`` over ``usages``; ``None`` when every value is ``None``."""
+    values = [float(item[key]) for item in usages if item.get(key) is not None]
+    return sum(values) if values else None
+
+
+def _sum_usage(usages: Sequence[Mapping[str, Any]]) -> ExecutionUsage:
+    """Fold gateway usage totals (one per execution) into one usage."""
     return ExecutionUsage(
-        total_tokens=int(token_usage.get("total_tokens") or 0),
-        cost_usd=None if raw_cost is None else float(raw_cost),
-        turns=int(usage.get("api_requests") or 0),
+        total_tokens=sum(
+            int((item.get("token_usage") or {}).get("total_tokens") or 0)
+            for item in usages
+        ),
+        cost_usd=_optional_sum(usages, "estimated_cost"),
+        turns=sum(int(item.get("api_requests") or 0) for item in usages),
+        api_equivalent_cost_usd=_optional_sum(usages, "api_equivalent_cost"),
+        subscription_requests=sum(
+            int(item.get("subscription_requests") or 0) for item in usages
+        ),
+        subscription_unestimated_requests=sum(
+            int(item.get("subscription_unestimated_requests") or 0) for item in usages
+        ),
+        cache_read_tokens=sum(
+            int((item.get("token_usage") or {}).get("cache_read_tokens") or 0)
+            for item in usages
+        ),
     )
 
 
@@ -447,6 +492,24 @@ def load_execution_limits(db: Session, execution: Any) -> ExecutionLimits:
     return resolve_execution_limits(getattr(flow, "agent_config", None))
 
 
+def _tokens_used(usage: ExecutionUsage, limit: int) -> str:
+    """Describe token usage, naming the cached share when there is one.
+
+    Cached input tokens count toward ``max_total_tokens`` like any other
+    token: the ceiling bounds how much context a run pushes through the
+    model, and a cache read is still context. The split is shown so the
+    number is not mistaken for uncached spend.
+    """
+    used = f"{usage.total_tokens} tokens used of {limit} allowed"
+    if usage.cache_read_tokens:
+        uncached = max(usage.total_tokens - usage.cache_read_tokens, 0)
+        used += (
+            f" ({usage.cache_read_tokens} cached input, {uncached} uncached;"
+            " cached input counts toward the ceiling)"
+        )
+    return used
+
+
 def evaluate_execution_limits(
     limits: ExecutionLimits, usage: ExecutionUsage
 ) -> Optional[LimitViolation]:
@@ -478,22 +541,26 @@ def evaluate_execution_limits(
             limit=limits.max_total_tokens,
             observed=usage.total_tokens,
             noun="token",
-            used=(
-                f"{usage.total_tokens} tokens used of {limits.max_total_tokens} allowed"
-            ),
+            used=_tokens_used(usage, limits.max_total_tokens),
         )
     if (
         limits.max_usd is not None
-        and usage.cost_usd is not None
-        and usage.cost_usd >= limits.max_usd - _EPSILON
+        and (usd := usage.usd_for_ceiling) is not None
+        and usd >= limits.max_usd - _EPSILON
     ):
+        used = f"${usd:.2f} spent of ${limits.max_usd:.2f} allowed"
+        if usage.api_equivalent_cost_usd:
+            used = (
+                f"{used}, including a ${usage.api_equivalent_cost_usd:.2f} "
+                "API-equivalent estimate for subscription-covered requests"
+            )
         return _violation(
             limits,
             MAX_USD_KEY,
             limit=limits.max_usd,
-            observed=usage.cost_usd,
+            observed=usd,
             noun="USD",
-            used=f"${usage.cost_usd:.2f} spent of ${limits.max_usd:.2f} allowed",
+            used=used,
         )
     if limits.max_turns is not None and usage.turns >= limits.max_turns:
         return _violation(

@@ -3436,6 +3436,15 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             # to price; it must not make the execution's cost look partial.
             ApiUsage.total_tokens > 0,
         )
+        # Subscription (OAuth) rows record $0 spend and keep the catalog
+        # price of the same tokens in meta_data.api_equivalent_cost. That
+        # estimate is what a USD ceiling can compare for such runs.
+        subscription_condition = and_(
+            ApiUsage.cost_source == "subscription",
+            ApiUsage.total_tokens > 0,
+        )
+        equivalent = ApiUsage.meta_data["api_equivalent_cost"]
+        has_equivalent = func.jsonb_typeof(equivalent) == "number"
         row = (
             db.query(
                 func.count(ApiUsage.id).label("api_requests"),
@@ -3461,6 +3470,15 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 func.coalesce(
                     func.sum(ApiUsage.completion_tokens).filter(unpriced_condition), 0
                 ).label("unpriced_completion_tokens"),
+                func.count(ApiUsage.id)
+                .filter(subscription_condition)
+                .label("subscription_requests"),
+                func.count(ApiUsage.id)
+                .filter(subscription_condition, has_equivalent)
+                .label("subscription_estimated_requests"),
+                func.sum(cast(equivalent.astext, Float))
+                .filter(subscription_condition, has_equivalent)
+                .label("api_equivalent_cost"),
                 *cache_split_columns(),
             )
             .filter(
@@ -3486,9 +3504,14 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "unpriced_tokens": 0,
                 "unpriced_prompt_tokens": 0,
                 "unpriced_completion_tokens": 0,
+                "subscription_requests": 0,
+                "subscription_unestimated_requests": 0,
+                "api_equivalent_cost": None,
             }
 
         priced_requests = int(row.priced_requests or 0)
+        subscription_requests = int(row.subscription_requests or 0)
+        raw_equivalent = row.api_equivalent_cost
         unpriced_requests = int(row.unpriced_requests or 0)
         raw_cost = row.estimated_cost
         return {
@@ -3510,6 +3533,15 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             "unpriced_tokens": int(row.unpriced_tokens or 0),
             "unpriced_prompt_tokens": int(row.unpriced_prompt_tokens or 0),
             "unpriced_completion_tokens": int(row.unpriced_completion_tokens or 0),
+            # Subscription-covered requests record $0 spend. The catalog
+            # estimate of the same tokens (an estimate, not a charge) is
+            # summed separately; None when no such request had a price.
+            "subscription_requests": subscription_requests,
+            "subscription_unestimated_requests": subscription_requests
+            - int(row.subscription_estimated_requests or 0),
+            "api_equivalent_cost": (
+                round(float(raw_equivalent), 6) if raw_equivalent is not None else None
+            ),
         }
 
     def count_by_execution_timeframe(

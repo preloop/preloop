@@ -24517,7 +24517,8 @@ paths:
         \      defaults included\n    - limit_sources: Where each ceiling came from\
         \ (``flow``,\n      ``environment`` or ``default``)\n    - limit_status: Current\
         \ usage against those ceilings\n      (``total_tokens``, ``estimated_cost_usd``,\
-        \ ``turns``)"
+        \ ``turns``, and\n      ``api_equivalent_cost_usd`` for subscription-covered\
+        \ requests)"
       operationId: get_flow_execution_metrics_api_v1_flows_executions__execution_id__metrics_get
       security:
       - bearerAuth: []

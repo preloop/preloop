@@ -3655,7 +3655,8 @@ def get_flow_execution_metrics(
         - limit_sources: Where each ceiling came from (``flow``,
           ``environment`` or ``default``)
         - limit_status: Current usage against those ceilings
-          (``total_tokens``, ``estimated_cost_usd``, ``turns``)
+          (``total_tokens``, ``estimated_cost_usd``, ``turns``, and
+          ``api_equivalent_cost_usd`` for subscription-covered requests)
     """
     from preloop.services.execution_metrics import ExecutionMetricsService
 
@@ -3686,6 +3687,9 @@ def get_flow_execution_metrics(
             "total_tokens": usage.total_tokens,
             "estimated_cost_usd": usage.cost_usd,
             "turns": usage.turns,
+            # Catalog estimate of subscription-covered requests (recorded at
+            # $0); max_usd compares estimated_cost_usd plus this.
+            "api_equivalent_cost_usd": usage.api_equivalent_cost_usd,
         }
         return metrics
     except Exception as e:
@@ -3713,6 +3717,7 @@ def get_flow_execution_metrics(
                 "total_tokens": 0,
                 "estimated_cost_usd": None,
                 "turns": 0,
+                "api_equivalent_cost_usd": None,
             },
         }
 

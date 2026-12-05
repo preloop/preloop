@@ -21,6 +21,8 @@ from preloop.services.litellm_routing import is_openrouter_model
 logger = logging.getLogger(__name__)
 
 OPENROUTER_UNPINNED_STRUCTURED_RESULT = "openrouter_unpinned_structured_result"
+MAX_USD_UNPRICED_MODEL = "max_usd_unpriced_model"
+MAX_USD_SUBSCRIPTION_ESTIMATE = "max_usd_subscription_estimate"
 
 
 def tracker_trigger_source_error(
@@ -105,6 +107,77 @@ def _model_ids(flow: Any) -> list[Any]:
     return list(dict.fromkeys(str(value) for value in ids))
 
 
+def _max_usd_pricing_warnings(
+    db: Session, flow: Any, *, account_id: Optional[Any]
+) -> list[dict[str, Any]]:
+    """Warn when ``max_usd`` cannot see the real spend of this flow's runs.
+
+    A subscription login records $0 per request, so ``max_usd`` compares the
+    API-equivalent catalog estimate instead. A model with neither a catalog
+    price nor a pricing override records no cost at all, so ``max_usd`` never
+    fires for it.
+    """
+    from preloop.services.flow_execution_limits import resolve_execution_limits
+    from preloop.services.model_pricing import estimate_ai_model_usage_cost
+    from preloop.services.pricing_overrides import resolve_pricing_override
+
+    max_usd = resolve_execution_limits(getattr(flow, "agent_config", None)).max_usd
+    if max_usd is None:
+        return []
+    warnings: list[dict[str, Any]] = []
+    found = crud_ai_model.get_by_ids(db, _model_ids(flow))
+    for model in found.values():
+        if (
+            account_id is not None
+            and model.account_id is not None
+            and str(model.account_id) != str(account_id)
+        ):
+            continue
+        override = (
+            resolve_pricing_override(db, account_id=model.account_id, ai_model=model)
+            if model.account_id
+            else None
+        )
+        # Any token count works: the question is only whether a price exists.
+        priced = (
+            estimate_ai_model_usage_cost(
+                model,
+                prompt_tokens=1000,
+                completion_tokens=1000,
+                total_tokens=2000,
+                pricing_override=override,
+            )
+            is not None
+        )
+        if not priced:
+            warnings.append(
+                {
+                    "code": MAX_USD_UNPRICED_MODEL,
+                    "ai_model_id": str(model.id),
+                    "message": (
+                        f"max_usd is {max_usd:g} but {model.name} has no price, so "
+                        "its runs record no cost and the USD ceiling cannot stop "
+                        "them. Add a pricing override for the model, or bound the "
+                        "flow with max_total_tokens or max_turns."
+                    ),
+                }
+            )
+        elif model.is_principal_bound_oauth and not override:
+            warnings.append(
+                {
+                    "code": MAX_USD_SUBSCRIPTION_ESTIMATE,
+                    "ai_model_id": str(model.id),
+                    "message": (
+                        f"{model.name} uses a subscription login, so its runs "
+                        "record $0 spend. max_usd is compared against the "
+                        "API-equivalent catalog estimate of their tokens, not "
+                        "a charge."
+                    ),
+                }
+            )
+    return warnings
+
+
 def flow_config_warnings(
     db: Session,
     flow: Any,
@@ -159,6 +232,10 @@ def flow_config_warnings(
                     "docs_url": "https://docs.preloop.ai/guide/flows/model-routing/#subscription-credentials-and-execution-identity",
                 }
             )
+        try:
+            warnings.extend(_max_usd_pricing_warnings(db, flow, account_id=account_id))
+        except Exception:  # noqa: BLE001 - keep the other warnings
+            logger.warning("max_usd pricing warning failed")
         if not _structured_result(db, flow):
             return warnings
         ids = _model_ids(flow)
