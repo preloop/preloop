@@ -42,6 +42,7 @@ import {
   ATTENTION_SUMMARY_EVENT,
   formatAttentionSummary,
   readAttentionSummary,
+  withLiveApprovalCount,
   type AttentionSummary,
 } from '../utils/attention-summary';
 import { debugLog } from '../utils/debug';
@@ -142,6 +143,9 @@ export class ConsoleHeader extends LitElement {
 
   @state()
   private _pendingApprovals: ApprovalRequest[] = [];
+  /** True once the pending approvals list has been read from the server. */
+  @state()
+  private _pendingApprovalsLoaded = false;
 
   @state()
   private _userNotifications: UserNotification[] = [];
@@ -676,6 +680,7 @@ export class ConsoleHeader extends LitElement {
             !this.resolvedApprovals.has(approval.id)
         );
         this.forgetApprovalsSettledBefore(startedAt);
+        this._pendingApprovalsLoaded = true;
       } while (this.pendingApprovalsReload && this.isConnected);
     } catch (error) {
       console.error('Failed to load pending approvals:', error);
@@ -794,6 +799,20 @@ export class ConsoleHeader extends LitElement {
     if (notification.href) {
       Router.go(notification.href);
     }
+  }
+
+  /**
+   * The published attention counts, with approvals taken from this header's
+   * live list: the sidebar's Approvals badge reads that list too, so the
+   * bell and the badge cannot disagree about the same approval.
+   */
+  private liveAttentionSummary(): AttentionSummary | null {
+    // Until the list has been read once, the snapshot is all there is.
+    if (!this._pendingApprovalsLoaded) return this._attentionSummary;
+    return withLiveApprovalCount(
+      this._attentionSummary,
+      this.unexpiredPendingApprovals().length
+    );
   }
 
   private get totalNotificationCount(): number {
@@ -1517,7 +1536,7 @@ export class ConsoleHeader extends LitElement {
    * at, from the summary the Overview or the Attention page published.
    */
   private renderEmptyState() {
-    const attention = formatAttentionSummary(this._attentionSummary);
+    const attention = formatAttentionSummary(this.liveAttentionSummary());
     return html`
       <div class="empty-state">
         <sl-icon name="bell-slash"></sl-icon>
@@ -1595,7 +1614,7 @@ export class ConsoleHeader extends LitElement {
   }
 
   render() {
-    const attentionCount = this._attentionSummary?.total || 0;
+    const attentionCount = this.liveAttentionSummary()?.total || 0;
     const bellCount = attentionCount || this.totalNotificationCount;
     const hasContent =
       this._runningExecutions.length > 0 ||
